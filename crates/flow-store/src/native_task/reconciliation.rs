@@ -52,6 +52,10 @@ impl ConsumptionReconciliationHistory for SqliteTaskStore {
 }
 
 impl ProtectedConsumptionReconciliation for SqliteTaskStore {
+    fn check_reconciliation_authority(&self) -> Result<()> {
+        require_active(&self.conn, &self.deployment)
+    }
+
     fn reconcile_consumption(
         &mut self,
         request: &ReconcileConsumption,

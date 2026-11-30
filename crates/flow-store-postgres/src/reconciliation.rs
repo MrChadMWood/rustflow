@@ -50,6 +50,21 @@ impl ConsumptionReconciliationHistory for PostgresTasks {
 }
 
 impl ProtectedConsumptionReconciliation for PostgresTasks {
+    fn check_reconciliation_authority(&self) -> Result<(), Error> {
+        self.inspect(|tx| {
+            let active: bool = tx
+                .query_one(
+                    "SELECT active FROM flow_native_v1.deployment WHERE singleton",
+                    &[],
+                )?
+                .try_get(0)?;
+            if !active {
+                return Err(Rejection::Inactive.into());
+            }
+            Ok(())
+        })
+    }
+
     fn reconcile_consumption(
         &mut self,
         request: &ReconcileConsumption,

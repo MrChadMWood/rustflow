@@ -1279,6 +1279,10 @@ fn reconciliation_restore_preserves_audit_and_original_attempt() {
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
     let mut staged = PostgresTasks::attach(client(), copied.clone()).unwrap();
     let winner = invocation(RECONCILE_WINNER, "", String::new()).id;
+    assert!(matches!(
+        staged.check_reconciliation_authority(),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
     let record = staged
         .lookup_consumption_reconciliation(&winner)
         .unwrap()

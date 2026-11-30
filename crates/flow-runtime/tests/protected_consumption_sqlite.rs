@@ -257,6 +257,7 @@ impl Drop for Fixture {
 struct Destination {
     journal: PathBuf,
     index_receipt: bool,
+    final_outcome: bool,
     calls: Vec<(&'static str, String)>,
 }
 
@@ -268,6 +269,7 @@ impl Destination {
         Self {
             journal,
             index_receipt,
+            final_outcome: true,
             calls: vec![],
         }
     }
@@ -343,6 +345,9 @@ impl DestinationLookup for Destination {
 
 impl DestinationReconciliation for Destination {
     fn verify_final_outcome(&mut self, request: &ReconcileConsumption) -> Result<(), Error> {
+        if !self.final_outcome {
+            return Err(Error("FIXTURE_DESTINATION_MAY_STILL_WRITE"));
+        }
         // Fixture writes are synchronous and the journal row is the entire effect.
         self.verify_confirmation(&request.confirmation)
     }
@@ -460,6 +465,163 @@ fn held_lookup_finds_original_receipt_without_accepting_or_reapplying() {
             ("verify", OPERATION.into())
         ]
     );
+}
+
+#[test]
+fn operator_reconciliation_requires_session_and_exact_scope_authority() {
+    use flow_model::native_consumption::{ConsumptionReconciliationHistory, HeldConsumption};
+    use flow_model::native_task::Deployment;
+    use flow_runtime::operator_recovery::{
+        OperatorAccess, OperatorRecoveryError as Refusal, ReconcileHeldSelection,
+        reconcile_selected,
+    };
+
+    struct Session {
+        actor: Option<StableKey>,
+        inspect: bool,
+        allowed_writes: Option<WriteSet>,
+    }
+    impl OperatorAccess for Session {
+        fn authenticated_actor(&mut self) -> Option<StableKey> {
+            self.actor.clone()
+        }
+        fn permits_inspection(&mut self, _: &StableKey, _: &Deployment, _: &InvocationId) -> bool {
+            self.inspect
+        }
+        fn permits_reconciliation(
+            &mut self,
+            _: &StableKey,
+            _: &ReconcileHeldSelection,
+            held: &HeldConsumption,
+        ) -> bool {
+            self.allowed_writes.as_ref() == Some(&held.hold.writes)
+        }
+    }
+    let (fixture, mut store) = Fixture::new();
+    let load = fixture.submit(&mut store);
+    let mut destination = Destination::new(&fixture, true);
+    let plan = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&plan, OPERATION).unwrap();
+    let declaration = protected_admission(&plan, OPERATION, fixture.writes.clone()).unwrap();
+    store
+        .claim_protected(&load, &fixture.worker, LEASE, &declaration)
+        .unwrap()
+        .unwrap();
+    destination.apply_once(&intent, &plan);
+    store.cancel(&load).unwrap();
+    let hold = store.inspect_hold(&load).unwrap().unwrap();
+    let key = |value| StableKey::new(value).unwrap();
+    let selection = ReconcileHeldSelection {
+        deployment: store.deployment().clone(),
+        invocation: load.clone(),
+        attempt: key(&hold.summary.attempt),
+        hold_generation: hold.summary.generation,
+        reason: key("original-receipt"),
+        commit: key("operator-commit"),
+    };
+    let mut session = Session {
+        actor: None,
+        inspect: true,
+        allowed_writes: Some(hold.writes.clone()),
+    };
+    let calls = destination.calls.len();
+    assert_eq!(
+        reconcile_selected(
+            &mut store,
+            &mut session,
+            &mut destination,
+            selection.clone()
+        ),
+        Err(Refusal::Denied)
+    );
+    session.actor = Some(key("authenticated-operator"));
+    session.inspect = false;
+    assert_eq!(
+        reconcile_selected(
+            &mut store,
+            &mut session,
+            &mut destination,
+            selection.clone()
+        ),
+        Err(Refusal::Denied)
+    );
+    session.inspect = true;
+    session.allowed_writes = Some(writes("different-target"));
+    assert_eq!(
+        reconcile_selected(
+            &mut store,
+            &mut session,
+            &mut destination,
+            selection.clone()
+        ),
+        Err(Refusal::Denied)
+    );
+    session.allowed_writes = Some(hold.writes.clone());
+    let stale = ReconcileHeldSelection {
+        hold_generation: selection.hold_generation + 1,
+        ..selection.clone()
+    };
+    assert_eq!(
+        reconcile_selected(&mut store, &mut session, &mut destination, stale),
+        Err(Refusal::StaleSelection)
+    );
+    assert_eq!(destination.calls.len(), calls);
+    assert_eq!(store.inspect_hold(&load).unwrap(), Some(hold));
+    store.deactivate().unwrap();
+    assert_eq!(
+        reconcile_selected(
+            &mut store,
+            &mut session,
+            &mut destination,
+            selection.clone()
+        ),
+        Err(Refusal::StaleSelection)
+    );
+    assert_eq!(destination.calls.len(), calls);
+    store.activate_restored().unwrap();
+    let mut store = fixture.reopen();
+    let selection = ReconcileHeldSelection {
+        deployment: store.deployment().clone(),
+        ..selection
+    };
+    destination.final_outcome = false;
+    assert_eq!(
+        reconcile_selected(
+            &mut store,
+            &mut session,
+            &mut destination,
+            selection.clone()
+        ),
+        Err(Refusal::UnresolvedDestination)
+    );
+    assert!(store.inspect_hold(&load).unwrap().is_some());
+    assert!(
+        store
+            .lookup_consumption_reconciliation(&load)
+            .unwrap()
+            .is_none()
+    );
+    destination.final_outcome = true;
+    let result = reconcile_selected(
+        &mut store,
+        &mut session,
+        &mut destination,
+        selection.clone(),
+    )
+    .unwrap();
+    let history = store
+        .lookup_consumption_reconciliation(&load)
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.actor.as_str(), "authenticated-operator");
+    assert_eq!(history.result, result);
+    let calls = destination.calls.len();
+    assert_eq!(
+        reconcile_selected(&mut store, &mut session, &mut destination, selection),
+        Err(Refusal::StaleSelection)
+    );
+    assert_eq!(destination.calls.len(), calls);
+    assert_eq!(destination.effects().len(), 1);
 }
 
 #[test]

@@ -9,6 +9,7 @@ pub mod metrics;
 pub mod native_worker;
 #[cfg(target_os = "linux")]
 pub mod observation;
+pub mod operator_recovery;
 #[cfg(target_os = "linux")]
 pub mod output;
 pub mod protected_consumption;

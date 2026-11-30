@@ -149,6 +149,10 @@ pub trait ConsumptionReconciliationHistory {
 /// Trusted operator mutation. Verification runs outside the write transaction;
 /// implementations must recheck the exact held reservation before writing.
 pub trait ProtectedConsumptionReconciliation: ProtectedConsumptionHistory {
+    /// Refuse inactive or stale deployment handles before destination I/O.
+    /// The subsequent mutation must still recheck authority in its transaction.
+    fn check_reconciliation_authority(&self) -> Result<(), Self::Error>;
+
     fn reconcile_consumption(
         &mut self,
         request: &ReconcileConsumption,

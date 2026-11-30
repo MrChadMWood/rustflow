@@ -60,3 +60,22 @@ resolution of the exact hold and the lookup adapter verifies that the original
 operation is durably complete for all held scopes, including that it cannot
 produce later effects. A receipt by itself is not that guarantee. Exact replay
 can return the existing receipt without querying the destination again.
+
+### Operator service boundary
+
+`operator_recovery::reconcile_selected` is the transport-facing orchestration
+seam, not a deployed authentication service or a CLI mutation. An operator
+selects the expected deployment, invocation, attempt and hold generation, with
+stable reason and commit identifiers. The deploying service supplies the actor
+from its authenticated session, authorizes inspection and every scope of the
+retained hold, and provisions the read-only adapter for the pinned destination
+incarnation. The service never accepts caller-provided destination evidence or
+credentials. Reason codes and identifiers must not contain secrets.
+
+The seam checks active authority before destination I/O and verifies finality
+before entering the native replay boundary. The write transaction rechecks
+authority and the entire retained hold. An inactive restore remains inspectable
+but cannot begin resolution. After an ambiguous response, use authorized passive
+history and match the exact commit and original hold; do not reconstruct a
+mutation from a completed decision. Production session and adapter wiring remain
+separate work.
