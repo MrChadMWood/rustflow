@@ -127,6 +127,12 @@ enum Args {
         python: PathBuf,
         workers: usize,
     },
+    PostgresRerun {
+        target_database: Option<String>,
+        selected: Vec<String>,
+        python: PathBuf,
+        workers: usize,
+    },
     Execute {
         mode: Mode,
         backend: Backend,
@@ -157,7 +163,8 @@ impl Args {
             Some("resume") => (Some(Mode::Resume), None),
             Some("resume-linked") => (Some(Mode::LinkedResume), None),
             Some("artifact-restore") => return Self::parse_artifact_restore(args),
-            Some("rerun") => return Self::parse_rerun(args),
+            Some("rerun") => return Self::parse_rerun(args, false),
+            Some("rerun-postgres") => return Self::parse_rerun(args, true),
             Some("inspect") => (None, None),
             Some("cancel") => {
                 let task = args
@@ -259,8 +266,9 @@ impl Args {
         })
     }
 
-    fn parse_rerun(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+    fn parse_rerun(mut args: impl Iterator<Item = OsString>, postgres: bool) -> Result<Self> {
         let (mut from_db, mut db, mut python, mut workers) = (None, None, None, None);
+        let mut target_database = None;
         let mut dry = false;
         let (mut include_downstream, mut include_upstream) = (false, false);
         let mut names = BTreeSet::new();
@@ -270,15 +278,32 @@ impl Args {
         while let Some(flag) = args.next() {
             let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
             match flag.to_str() {
-                Some("--artifact-root") if artifact_root.is_none() => {
+                Some("--artifact-root") if !postgres && artifact_root.is_none() => {
                     artifact_root = Some(absolute_path(value()?)?);
                 }
-                Some("--from-db") if from_db.is_none() => from_db = Some(PathBuf::from(value()?)),
-                Some("--db") if db.is_none() && !dry => db = Some(PathBuf::from(value()?)),
-                Some("--dry-run") if db.is_none() && !dry => dry = true,
-                Some("--include-downstream") if !include_downstream => include_downstream = true,
-                Some("--include-upstream") if !include_upstream => include_upstream = true,
-                Some("--repair-task") if repair_task.is_none() => {
+                Some("--from-db") if !postgres && from_db.is_none() => {
+                    from_db = Some(PathBuf::from(value()?))
+                }
+                Some("--db") if !postgres && db.is_none() && !dry => {
+                    db = Some(PathBuf::from(value()?))
+                }
+                Some("--target-database") if postgres && target_database.is_none() && !dry => {
+                    let name = value()?.into_string().map_err(|_| Error::Usage)?;
+                    if name.len() > 63 || !wire::identifier(&name) {
+                        return Err(Error::Usage);
+                    }
+                    target_database = Some(name);
+                }
+                Some("--dry-run") if db.is_none() && target_database.is_none() && !dry => {
+                    dry = true
+                }
+                Some("--include-downstream") if !postgres && !include_downstream => {
+                    include_downstream = true
+                }
+                Some("--include-upstream") if !postgres && !include_upstream => {
+                    include_upstream = true
+                }
+                Some("--repair-task") if !postgres && repair_task.is_none() => {
                     let task = value()?.into_string().map_err(|_| Error::Usage)?;
                     if !wire::identifier(&task) {
                         return Err(Error::Usage);
@@ -307,8 +332,16 @@ impl Args {
                 _ => return Err(Error::Usage),
             }
         }
-        if (db.is_none() && !dry) || selected.is_empty() {
+        if (db.is_none() && target_database.is_none() && !dry) || selected.is_empty() {
             return Err(Error::Usage);
+        }
+        if postgres {
+            return Ok(Self::PostgresRerun {
+                target_database,
+                selected,
+                python: python.ok_or(Error::Usage)?,
+                workers: workers.ok_or(Error::Usage)?,
+            });
         }
         if repair_task
             .as_ref()
@@ -355,6 +388,33 @@ mod selection_args_tests {
                     "1".into(),
                 ]),
         )
+    }
+
+    #[test]
+    fn postgres_rerun_requires_one_destination_and_exact_named_selection() {
+        let parse =
+            |options: &[&str]| args("rerun-postgres", &[&["--task", "B"], options].concat());
+        assert!(matches!(
+            parse(&["--dry-run"]),
+            Ok(Args::PostgresRerun {
+                target_database: None,
+                ..
+            })
+        ));
+        assert!(
+            matches!(parse(&["--target-database", "fresh_1"]), Ok(Args::PostgresRerun { target_database: Some(name), .. }) if name == "fresh_1")
+        );
+        for options in [
+            &["--dry-run", "--target-database", "fresh_1"][..],
+            &["--target-database", "fresh_1", "--dry-run"],
+            &["--target-database", "host=/tmp"],
+            &["--dry-run", "--include-upstream"],
+            &["--dry-run", "--artifact-root", "/tmp"],
+            &["--dry-run", "--from-db", "source.sqlite"],
+            &["--dry-run", "--repair-task", "B"],
+        ] {
+            assert!(matches!(parse(options), Err(Error::Usage)));
+        }
     }
 
     #[test]
@@ -434,6 +494,43 @@ fn command() -> Result<u8> {
             let (snapshot, link) = backend.snapshot()?;
             report(snapshot, link.as_ref())?;
             Ok(0)
+        }
+        Args::PostgresRerun {
+            target_database,
+            selected,
+            python,
+            workers,
+        } => {
+            let plan = Plan::read(io::stdin().lock())?;
+            if plan.artifacts || plan.repair_source.is_some() {
+                return Err(Error::Usage);
+            }
+            let original = Graph::new(&plan)?;
+            let source_endpoint = SocketEndpoint::from_env()?;
+            let target_endpoint = target_database
+                .as_deref()
+                .map(|database| source_endpoint.for_target_database(database))
+                .transpose()?;
+            let source = source_endpoint.open_read_only()?;
+            let link = source.prepare_local_preview_rerun(&original.submissions(), &selected)?;
+            let graph = original.selected(&link, None, None)?;
+            let Some(endpoint) = target_endpoint else {
+                write_response(&DryRunReport {
+                    version: 1,
+                    rerun: RerunReport::new(&link)?,
+                })?;
+                return Ok(0);
+            };
+            let target = endpoint.initialize_rerun(&link)?;
+            run_workers(
+                &target,
+                &python,
+                workers,
+                &graph,
+                Some(&link),
+                None,
+                |deployment| endpoint.open_worker(deployment),
+            )
         }
         Args::Rerun {
             from_db,

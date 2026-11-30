@@ -59,6 +59,34 @@ tasks. It returns `0` on a successful read even if a task failed. A second
 `flow run` against the same database is refused; inspect it instead. To start
 another run, provision another empty dedicated database.
 
+## Rerun named tasks in a separate database
+
+Keep `RUSTFLOW_POSTGRES_DSN` pointed at the original database and use the exact
+original DAG source. For example, if `A` succeeded, `B` failed and `C` was
+blocked, select `B` and `C` to keep `A`'s exact retained scalar result:
+
+```sh
+flow rerun dag.py --postgres --task B --task C --dry-run
+flow rerun dag.py --postgres --task B --task C --target-database flow_repair
+```
+
+Precreate `flow_repair` as an empty dedicated database. Only the database name
+changes; the Unix socket, port and role come from the source configuration.
+Use an ASCII identifier of at most 63 characters. Dry-run only reads the
+source and reports exact receipt pins. Execution creates a linked revision in
+the target, leaving the original unchanged. Point the DSN at the target to
+read its report and lineage with `flow inspect --postgres`.
+
+The SDK equivalent is `local.rerun("dag.py", tasks=["B", "C"], postgres=True,
+target_database="flow_repair")`. Use `dry_run=True` instead of a target for
+planning. An omitted prerequisite needs an accepted success. Held or
+otherwise uncertain work cannot be selected. Only repeat trusted ordinary
+tasks whose external effects you can safely repeat.
+
+This PostgreSQL slice supports exact named selection and scalar/control
+receipt reuse. Expansion, body repair, artifacts, linked-target resume,
+chaining, and linked-target restore are not supported.
+
 ## Verify a composed wheel
 
 From a clean checkout containing the full PostgreSQL preview change, build the
@@ -73,6 +101,7 @@ out=$(mktemp -d "$TMPDIR/rustflow-pg-wheel.XXXXXXXX")
 wheel=$(python3 -B tools/build_local_preview.py --offline --out-dir "$out")
 python3 -B tests/installed/local_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 ```
 
 The PostgreSQL runner installs the wheel using offline `pip` in a fresh venv.
@@ -87,7 +116,8 @@ compatible cached official PostgreSQL 16 image instead; the runner never pulls.
 The overlap test holds both independent task bodies at a rendezvous, observes
 simultaneous PostgreSQL sessions, and checks distinct worker identities and
 exact dependent values including the signed integer limits. The failure case
-checks blocked and independent work, rerun refusal, and no repeated effects.
+checks blocked and independent work, refusal to reuse an occupied run
+database for `flow run`, and no repeated effects.
 Source-free inspection is exercised with read-only transactions the server
 default and with before/after logical dumps. The runner also checks that an
 invalid TCP setting creates no run, and checks credentials and task-output
@@ -98,7 +128,6 @@ the credential check covers data handling, not password authentication.
 
 For [one opt-in ordinary retry and exact resume](ordinary-retry.md), reuse the
 original task source. This preview does not support cross-host workers, TCP or
-TLS, general continuation or
-continuation, task group profiles, or protected operations. It does not qualify
+TLS, general continuation, task group profiles, or protected operations. It does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems. It covers only a slice of R32-M2-02.

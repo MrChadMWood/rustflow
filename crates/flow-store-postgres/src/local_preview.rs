@@ -7,35 +7,15 @@ use flow_store::native_task::local_preview::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod rerun_source;
+mod rerun_target;
+
 impl PostgresTasks {
     /// Initialize a fresh preview in a dedicated, precreated PostgreSQL 16+
     /// database. Schema and identity commit together; no database is created.
     pub fn initialize_local_preview(mut client: Client) -> Result<Self, Error> {
         let mut tx = transaction(&mut client)?;
-        require_preview_server(&mut tx)?;
-        if tx
-            .query_one("SELECT to_regnamespace('flow_native_v1') IS NOT NULL", &[])?
-            .try_get::<_, bool>(0)?
-        {
-            return Err(Error::UnsupportedFormat);
-        }
-        let deployment = Deployment {
-            namespace: NAMESPACE.into(),
-            incarnation: tx
-                .query_one("SELECT pg_catalog.gen_random_uuid()::text", &[])?
-                .try_get(0)?,
-        };
-        Self::initialize_schema(&mut tx, &deployment)?;
-        tx.batch_execute(
-            "CREATE TABLE flow_native_v1.local_preview_v1 (
-                singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-                incarnation text COLLATE \"C\" NOT NULL REFERENCES flow_native_v1.deployment_incarnation
-            )",
-        )?;
-        tx.execute(
-            "INSERT INTO flow_native_v1.local_preview_v1 (incarnation) VALUES ($1)",
-            &[&deployment.incarnation],
-        )?;
+        let deployment = rerun_target::initialize_preview(&mut tx, None)?;
         tx.commit()?;
         Ok(Self {
             client: RefCell::new(client),
@@ -102,6 +82,9 @@ impl PostgresTasks {
         validate_preview_plan(tasks)?;
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
         self.inspect_preview(|tx| {
+            if rerun_target::read_link(tx)?.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
             if read_tasks(tx, &self.deployment, None)?.len() != tasks.len() {
                 return Err(Rejection::Conflict.into());
             }

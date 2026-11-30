@@ -127,10 +127,10 @@ impl Backend {
                 let store = open_sqlite_read_only(db)?;
                 Ok((store.snapshot()?, store.local_preview_rerun_link()?))
             }
-            Self::Postgres => Ok((
-                SocketEndpoint::from_env()?.open_read_only()?.snapshot()?,
-                None,
-            )),
+            Self::Postgres => {
+                let store = SocketEndpoint::from_env()?.open_read_only()?;
+                Ok((store.snapshot()?, store.local_preview_rerun_link()?))
+            }
         }
     }
 
@@ -299,6 +299,22 @@ impl SocketEndpoint {
         )?)
     }
 
+    pub(super) fn for_target_database(&self, database: &str) -> Result<Self> {
+        if self.0.get_dbname() == Some(database) {
+            return Err(Error::Postgres);
+        }
+        let mut config = self.0.clone();
+        config.dbname(database);
+        Ok(Self(config))
+    }
+
+    pub(super) fn initialize_rerun(&self, link: &PreviewRerun) -> Result<PostgresTasks> {
+        Ok(PostgresTasks::initialize_local_preview_rerun(
+            self.connect(false)?,
+            link,
+        )?)
+    }
+
     pub(super) fn open_read_only(&self) -> Result<PostgresTasks> {
         Ok(PostgresTasks::open_local_preview(self.connect(true)?)?)
     }
@@ -308,5 +324,26 @@ impl SocketEndpoint {
             self.connect(false)?,
             deployment.clone(),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postgres_rerun_changes_only_the_database() {
+        let parent = SocketEndpoint::parse(
+            "host=/tmp/rustflow-test port=5433 dbname=original user=operator password=test-only",
+        )
+        .unwrap();
+        assert!(parent.for_target_database("original").is_err());
+        let target = parent.for_target_database("new_run").unwrap();
+        assert_eq!(parent.0.get_dbname(), Some("original"));
+        assert_eq!(target.0.get_dbname(), Some("new_run"));
+        assert_eq!(target.0.get_hosts(), parent.0.get_hosts());
+        assert_eq!(target.0.get_ports(), parent.0.get_ports());
+        assert_eq!(target.0.get_user(), parent.0.get_user());
+        assert!(target.0.get_password() == parent.0.get_password());
     }
 }
