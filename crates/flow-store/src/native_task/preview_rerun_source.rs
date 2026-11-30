@@ -2,8 +2,8 @@
 
 use super::{
     local_preview::{
-        MAX_TASKS, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained, TaskState,
-        artifact_output_contract, preview_artifact,
+        MAX_TASKS, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained,
+        TaskSnapshot, TaskState, artifact_output_contract, preview_artifact,
     },
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins},

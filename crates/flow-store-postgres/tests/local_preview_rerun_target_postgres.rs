@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Barrier, thread, time::Duration};
 
 use flow_model::{
     identity::blob_digest,
-    native_task::Deployment,
+    native_task::{Deployment, TaskCommands},
     ordinary_retry::RetryPolicy,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
