@@ -1,0 +1,522 @@
+"""Exercise installed inactive ordinary and linked-artifact recovery on SQLite/PG16."""
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, command, require
+from ordinary_artifact_recompute import check_artifact
+from ordinary_cancel import check_ack
+from ordinary_postgres_artifact import check_effects
+from ordinary_postgres_rerun import facts as pg_facts
+from ordinary_repair import snapshot as sqlite_snapshot
+from ordinary_rerun import check_plan, facts as sqlite_facts, install
+from ordinary_resume import lose_runner
+from postgres_preview import Journey
+
+DAG = FIXTURES / "local_recovery.py"
+PAYLOAD = bytes(range(256)) * 8
+PENDING = ("pending", NO_VALUE)
+HELD = ("held", NO_VALUE)
+ACCEPTED = ("succeeded", False)
+CONSUMED = ("succeeded", 42)
+
+
+class Case:
+    def __init__(self, root, flow, env, pg, *, linked):
+        name = "linked" if linked else "ordinary"
+        self.cwd = root / name
+        self.cwd.mkdir()
+        self.flow, self.env, self.pg = flow, env, pg
+        self.dag = self.cwd / "dag.py"
+        self.dag.write_bytes(DAG.read_bytes())
+        self.imports = self.cwd / "source-imports"
+        self.source, self.target, self.parent = (
+            f"{name}_{suffix}" if pg else self.cwd / f"{suffix}.sqlite"
+            for suffix in ("source", "target", "parent")
+        )
+        self.artifact = []
+        self.cas = self.cwd / "cas"
+        self.linked = linked
+        if linked:
+            self.cas.mkdir(mode=0o700)
+            self.artifact = ["--artifact-root", self.cas]
+            (self.cwd / "artifact-mode").touch()
+            (self.cwd / "producer-input").write_bytes(PAYLOAD)
+        if pg:
+            databases = [self.source, self.target]
+            if linked:
+                databases.append(self.parent)
+            for db in databases:
+                pg.sql("postgres", f"CREATE DATABASE {db}")
+
+    def storage(self, db):
+        return ["--postgres"] if self.pg else ["--db", db]
+
+    def env_for(self, db):
+        return self.pg.flow_env(db) if self.pg else self.env
+
+    def invoke(self, label, argv, db, *, code=0):
+        env = self.env_for(db)
+        if self.pg:
+            return self.pg.command(label, argv, cwd=self.cwd, env=env, code=code)
+        return command(label, argv, self.cwd, env, code=code)
+
+    def snapshot(self, db):
+        return self.pg.snapshot(db) if self.pg else sqlite_snapshot(db)
+
+    def facts(self, db):
+        return pg_facts(self.pg, db) if self.pg else sqlite_facts(db)
+
+    def recovery(self, verb, db, previous=None, *extra, code=0):
+        args = [self.flow, f"recovery-{verb}", *self.storage(db)]
+        if previous is not None:
+            args.extend(("--expect-incarnation", previous))
+        if verb in {"copy", "validate", "activate"}:
+            args.extend(self.artifact)
+        out = self.invoke(f"recovery-{verb} ({db})", [*args, *extra], db, code=code)
+        if code:
+            require(not out.strip(), f"refused recovery-{verb} returned a report")
+            return None
+        report = json.loads(out)
+        require(
+            set(report) == {"version", "namespace", "incarnation", "active"}
+            and type(report["version"]) is int
+            and report["version"] == 1
+            and type(report["active"]) is bool
+            and all(
+                type(report[key]) is str and report[key]
+                for key in ("namespace", "incarnation")
+            ),
+            f"malformed recovery report: {report!r}",
+        )
+        return report
+
+    def copy_postgres(self):
+        # No external DSN, TCP listener, shared database, pg_dump --create, or
+        # overwriting a target. A custom dump avoids shell pipelines and random
+        # psql restrict keys; each half must succeed on the disposable socket.
+        pg = self.pg
+        pg.command(
+            "offline dump and load into dedicated PG16 database",
+            [
+                *pg.docker,
+                "exec",
+                pg.name,
+                "sh",
+                "-ec",
+                "dump=$(mktemp); trap 'rm -f \"$dump\"' EXIT; "
+                "pg_dump -h /run/rustflow -U postgres -Fc --no-owner --no-acl "
+                '-f "$dump" "$1"; '
+                "pg_restore -h /run/rustflow -U postgres --no-owner --no-acl "
+                '--exit-on-error --single-transaction -d "$2" "$dump"',
+                "sh",
+                self.source,
+                self.target,
+            ],
+            timeout=30,
+        )
+
+    @contextmanager
+    def isolate(self):
+        # The recovered target may not depend on a reachable old database (or,
+        # for linked runs, its original parent). Enforce this server-side in PG.
+        if not self.pg:
+            yield
+            return
+        names = (self.source, self.parent) if self.linked else (self.source,)
+        closed = []
+        try:
+            for name in names:
+                self.pg.sql(
+                    "postgres", f"ALTER DATABASE {name} WITH ALLOW_CONNECTIONS false"
+                )
+                closed.append(name)
+            yield
+        finally:
+            for name in closed:
+                self.pg.sql(
+                    "postgres", f"ALTER DATABASE {name} WITH ALLOW_CONNECTIONS true"
+                )
+
+    def inspect(self, db):
+        args = [self.flow, "inspect", *self.storage(db)]
+        return json.loads(self.invoke("read retained history", args, db))
+
+    def resume(self, db, *, code):
+        verb = "resume-linked" if self.linked else "resume"
+        args = [self.flow, verb, self.dag, *self.storage(db), *self.artifact]
+        out = self.invoke(verb, args, db, code=code)
+        if code == 2:
+            require(not out.strip(), f"refused {verb} returned a report")
+            return None
+        return json.loads(out)
+
+
+def seed(case):
+    cwd, source, parent, flow = case.cwd, case.source, case.parent, case.flow
+    one_worker = ["--workers", "1"]
+    effects = {"a_accepted": 1, "producer": 1, "x_hold": 1}
+    expected = {"a_accepted": ACCEPTED, "x_hold": HELD, "z_consumer": PENDING}
+    launch_db, lineage, retained = source, None, None
+    if case.linked:
+        run = [
+            flow,
+            "run",
+            case.dag,
+            *case.storage(parent),
+            *case.artifact,
+            *one_worker,
+        ]
+        report = json.loads(case.invoke("accept parent artifact", run, parent))
+        ref, relative = check_artifact(
+            report,
+            PAYLOAD,
+            {**expected, "x_hold": ("succeeded", None), "z_consumer": CONSUMED},
+        )
+        blob = case.cas / relative
+        require(blob.read_bytes() == PAYLOAD, "wrong on-disk accepted artifact")
+        (cwd / "producer-input").unlink()  # Linked recovery cannot recompute the input.
+        identity, _, revision, receipts = case.facts(parent)
+        parent_before = case.snapshot(parent)
+        selected = sorted(expected)
+        rerun = [
+            flow,
+            "rerun",
+            case.dag,
+            *case.artifact,
+            *one_worker,
+            *(arg for task in selected for arg in ("--task", task)),
+        ]
+        origin, dest = (
+            (["--postgres"], ["--target-database", source])
+            if case.pg
+            else (["--from-db", parent], ["--db", source])
+        )
+        rerun.extend(origin)
+        dry = json.loads(
+            case.invoke("plan linked artifact run", [*rerun, "--dry-run"], parent)
+        )
+        lineage = check_plan(
+            dry,
+            identity,
+            revision,
+            selected,
+            {"z_consumer": {"producer": receipts["producer"]}},
+        )
+        launch_db, launch = parent, [*rerun, *dest]
+        effects.update(a_accepted=2, z_consumer=1)
+        retained = blob, ref, parent_before
+    else:
+        launch = [flow, "run", case.dag, *case.storage(source), *one_worker]
+        expected["producer"] = ("succeeded", 9)
+
+    def cancel():
+        args = [flow, "cancel", "x_hold", *case.storage(source)]
+        check_ack(case.invoke("fence live body", args, source), "x_hold", "held")
+        require(
+            not (cwd / "late_return.effect").exists(), "fixture released the body early"
+        )
+
+    (cwd / "hold-mode").touch()
+    lose_runner(launch, cwd, case.env_for(launch_db), flow, cancel, held_task="x_hold")
+    if case.linked:
+        require(
+            case.snapshot(parent) == retained[2], "linked launch mutated its parent"
+        )
+    effects["late_return"] = 1
+    check_effects(cwd, effects)
+    require(case.imports.read_bytes(), "source execution probe did not fire")
+    return expected, lineage, effects, retained
+
+
+def check_journey(case):
+    expected, lineage, effects, retained = seed(case)
+    source, target = case.source, case.target
+
+    def check_history(report, states):
+        tasks = report.copy()
+        require(tasks.pop("rerun", None) == lineage, "linked provenance changed")
+        check_report(json.dumps(tasks), states)
+
+    original = case.inspect(source)
+    check_history(original, expected)
+    identity, run, revision, receipts = case.facts(source)
+    require(
+        receipts.keys()
+        == ({"a_accepted"} if case.linked else {"a_accepted", "producer"}),
+        "interruption did not retain exact accepted receipts",
+    )
+    old = identity["incarnation"]
+    active = {"version": 1, **identity, "active": True}
+    inactive = {**active, "active": False}
+    before = case.snapshot(source)
+    require(case.recovery("status", source) == active, "wrong source identity")
+    if not case.pg:
+        case.recovery("copy", source, old, "--target-db", target, code=2)
+        require(not list(target.parent.glob(f"{target.name}*")), "copied active source")
+    # A well-formed but different identity must not deactivate the source.
+    different = old[:-1] + ("0" if old[-1] != "0" else "1")
+    case.recovery("deactivate", source, different, code=2)
+    require(case.snapshot(source) == before, "wrong expectation changed the source")
+    require(case.recovery("deactivate", source, old) == inactive, "source still active")
+    require(case.recovery("status", source) == inactive, "deactivation was not durable")
+    source_before = case.snapshot(source)
+    imported = case.imports.read_bytes()
+
+    def no_dispatch():
+        require(case.imports.read_bytes() == imported, "preflight imported task source")
+        check_effects(case.cwd, effects)
+
+    case.resume(source, code=2)  # Exact source and all retained bytes are available.
+    no_dispatch()
+    require(
+        case.snapshot(source) == source_before, "inactive resume mutated the source"
+    )
+
+    exact = case.dag.read_bytes()
+    case.dag.unlink()  # Metadata recovery never requires or imports author code.
+    if case.pg:
+        case.copy_postgres()
+    else:
+        require(
+            case.recovery("copy", source, old, "--target-db", target) == inactive,
+            "SQLite did not report inactive copy identity",
+        )
+    require(case.recovery("status", target) == inactive, "copy was not inactive")
+    require(case.inspect(target) == original, "copy changed held or accepted history")
+    require(
+        case.facts(target) == (identity, run, revision, receipts),
+        "copy changed receipt pins",
+    )
+    target_before = case.snapshot(target)
+
+    def unchanged():
+        require(
+            case.snapshot(target) == target_before, "inactive preflight mutated target"
+        )
+        require(
+            case.snapshot(source) == source_before, "recovery mutated inactive source"
+        )
+        no_dispatch()
+
+    # Refuse an otherwise exact dispatch on the inactive copy, independently
+    # of artifact availability, malformed source, or missing metadata.
+    case.dag.write_bytes(exact)
+    case.resume(target, code=2)
+    case.dag.unlink()
+    unchanged()
+    require(
+        case.recovery("validate", target, old) == inactive,
+        "validation activated target",
+    )
+    case.recovery("activate", target, different, code=2)
+    unchanged()
+
+    if retained:
+        blob, ref, parent_before = retained
+        backup = case.cwd / "offline-backup.bin"
+        backup.write_bytes(blob.read_bytes())
+        populated = set(case.cas.rglob("*"))
+        blob.unlink()
+        for data in (None, b"\xff" + PAYLOAD[1:]):
+            if data is not None:
+                blob.write_bytes(data)
+                blob.chmod(0o400)  # Valid length/mode; the digest must actually match.
+            for verb in ("validate", "activate"):
+                case.recovery(verb, target, old, code=2)
+                unchanged()
+                require(
+                    case.recovery("status", target) == inactive,
+                    "invalid artifact activated copy",
+                )
+                require(
+                    set(case.cas.rglob("*"))
+                    == (populated if data is not None else populated - {blob})
+                    and (data is None or blob.read_bytes() == data),
+                    "recovery rewrote the missing/corrupt CAS entry",
+                )
+            if not case.pg:
+                rejected = case.cwd / "invalid-copy.sqlite"
+                case.recovery("copy", source, old, "--target-db", rejected, code=2)
+                require(
+                    not list(case.cwd.glob(f"{rejected.name}*")),
+                    "invalid copy published",
+                )
+                unchanged()
+        # Restore from the accepted producer on the original parent, not by
+        # recomputing it or silently changing the linked artifact pin.
+        blob.unlink()
+        args = [
+            case.flow,
+            "artifact-restore",
+            "producer",
+            backup,
+            *case.storage(case.parent),
+            *case.artifact,
+        ]
+        restored = json.loads(
+            case.invoke("restore exact retained bytes", args, case.parent)
+        )
+        require(
+            restored == {"version": 1, "task": "producer", "artifact": ref},
+            "wrong restoration receipt",
+        )
+        require(
+            blob.read_bytes() == PAYLOAD and set(case.cas.rglob("*")) == populated,
+            "restore did not replace only the exact accepted bytes",
+        )
+        backup.unlink()
+        require(
+            case.snapshot(case.parent) == parent_before,
+            "restore changed parent metadata",
+        )
+        unchanged()
+
+    with case.isolate():
+        require(
+            case.recovery("validate", target, old) == inactive, "copy failed validation"
+        )
+        new = case.recovery("activate", target, old)
+        require(
+            new["active"]
+            and new["namespace"] == identity["namespace"]
+            and new["incarnation"]
+            not in {old, lineage["parent"]["incarnation"] if lineage else old},
+            "activation did not create a fresh incarnation in the same namespace",
+        )
+        require(case.recovery("status", target) == new, "activation was not durable")
+        require(case.inspect(target) == original, "activation changed retained history")
+        current, target_run, target_revision, pinned = case.facts(target)
+        require(
+            current == {key: new[key] for key in identity}
+            and (target_run, target_revision, pinned) == (run, revision, receipts),
+            "activation rewrote run, revision, or accepted receipts",
+        )
+        after_activation = case.snapshot(target)
+        case.recovery("activate", target, old, code=2)
+        # A fresh incarnation is not permission to continue different source.
+        case.dag.write_bytes(exact + b"\n# not the retained source\n")
+        case.resume(target, code=2)
+        require(
+            case.snapshot(target) == after_activation, "refused restart mutated target"
+        )
+        no_dispatch()
+
+        case.dag.write_bytes(exact)
+        finished = case.resume(
+            target, code=1
+        )  # Pending consumer succeeds; hold stays held.
+        check_history(finished, {**expected, "z_consumer": CONSUMED})
+        require(
+            {
+                key: value
+                for key, value in finished["tasks"].items()
+                if key != "z_consumer"
+            }
+            == {
+                key: value
+                for key, value in original["tasks"].items()
+                if key != "z_consumer"
+            },
+            "exact restart replaced accepted or held task evidence",
+        )
+        final_receipts = case.facts(target)[3]
+        require(
+            final_receipts.keys() == receipts.keys() | {"z_consumer"}
+            and all(final_receipts[key] == value for key, value in receipts.items()),
+            "exact restart changed pre-recovery receipts",
+        )
+        effects["z_consumer"] = effects.get("z_consumer", 0) + 1
+        check_effects(case.cwd, effects)
+        require(
+            case.inspect(target) == finished,
+            "reopened target lost accepted continuation",
+        )
+
+    require(
+        case.recovery("status", source) == inactive,
+        "target activation reactivated source",
+    )
+    case.resume(source, code=2)
+    require(case.snapshot(source) == source_before, "old source changed after cutover")
+    require(
+        case.inspect(source) == original, "old source history changed after cutover"
+    )
+    if retained:
+        require(
+            case.snapshot(case.parent) == parent_before, "restart wrote linked parent"
+        )
+        require(blob.read_bytes() == PAYLOAD, "restart changed retained bytes")
+    check_effects(case.cwd, effects)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument(
+        "--postgres", action="store_true", help="use disposable socket-only PG16"
+    )
+    parser.add_argument(
+        "--image", default="postgres:16.4", help="cached image for --postgres"
+    )
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-recovery-") as tmp:
+            root = Path(tmp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            if args.postgres:
+                docker = shutil.which("docker")
+                require(
+                    docker is not None,
+                    "Docker with a cached PostgreSQL 16 image is required",
+                )
+                require(
+                    len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                    "set TMPDIR to a shorter path for Unix sockets",
+                )
+                pg = Journey(root, Path(docker).resolve())
+                flow, _ = install(root, wheel, pg.env)
+                with pg.server(args.image) as version:
+                    for linked in (False, True):
+                        check_journey(Case(root, flow, pg.env, pg, linked=linked))
+                backend = f"PostgreSQL {version}"
+            else:
+                env = {
+                    "PATH": os.defpath,
+                    "HOME": str(root),
+                    "TMPDIR": str(root),
+                    "LANG": "C.UTF-8",
+                }
+                flow, _ = install(root, wheel, env)
+                for linked in (False, True):
+                    check_journey(Case(root, flow, env, None, linked=linked))
+    except (
+        AssertionError,
+        KeyError,
+        OSError,
+        sqlite3.Error,
+        subprocess.TimeoutExpired,
+        ValueError,
+    ) as error:
+        print(f"FAIL installed ordinary recovery ({backend}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed ordinary recovery ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
