@@ -811,6 +811,243 @@ fn assert_combined_reconciliation_binds_evidence(
 }
 
 #[test]
+fn combined_reconciliation_accepts_original_evidence_and_survives_inactive_restore() {
+    let (fixture, mut store) = Fixture::new();
+    let plan = Plan::submit(&fixture, &mut store);
+    let (inbox, mut writer) = plan.destination(&fixture);
+    let intent = plan.contract.intent();
+    let writes = plan.contract.writes();
+    writer.allow_apply = true;
+
+    // The original producer durably stages both outputs, but its response is
+    // lost before native acceptance. Keep its evidence outside the inbox.
+    let mut original_bundle = None;
+    assert_eq!(
+        dispatch_combined(
+            &mut store,
+            &mut writer,
+            plan.args(&fixture, &fixture.request()),
+            |selection| fixture.pinned_input_available(selection),
+            |confirmation| {
+                original_bundle = Some(plan.prepare(&fixture, confirmation));
+                Err(Error("ORIGINAL_OUTPUT_ACK_LOST"))
+            },
+        )
+        .unwrap(),
+        DispatchResult::Uncertain
+    );
+    assert_eq!(writer.calls, ["apply"]);
+    drop(writer);
+    assert_eq!(
+        store.cancel(&plan.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let mut store = fixture.reopen();
+    let mut reader = InboxRecovery::open(
+        &fixture.root.join("combined-inbox.sqlite"),
+        &intent.scope_digest(),
+        writes.clone(),
+    )
+    .unwrap();
+    let CombinedHoldObservation::Confirmed { held, confirmation } = observe_combined_hold(
+        &store,
+        &mut reader,
+        &plan.id,
+        CombinedHoldBinding { intent, writes },
+    )
+    .unwrap() else {
+        panic!("expected the durable receipt of the original attempt")
+    };
+    let bundle = original_bundle.unwrap();
+    let original_outputs = blob_digest(bundle.canonical_bytes());
+    let actor = StableKey::new("fixture-authenticated-operator").unwrap();
+    // The fixture has one synchronous writer, now dropped, and the inbox is
+    // terminal for this exact intent. Bind the separate finality assessment.
+    let finality_digest = |receipt: &ConsumptionConfirmation| {
+        blob_digest(format!("fixture-terminal-delivery:{}", receipt.receipt_digest()).as_bytes())
+    };
+    let mut request = ReconcileCombinedConsumption {
+        authority: store.deployment().clone(),
+        hold: held.hold.clone(),
+        contract_digest: held.contract.digest(),
+        actor: actor.clone(),
+        reason: StableKey::new("accept-original-combined-work").unwrap(),
+        commit: StableKey::new("reconciled-combined-work").unwrap(),
+        finality_digest: finality_digest(&confirmation),
+        confirmation: *confirmation,
+        bundle,
+    };
+    let commit = request.commit.as_str().to_owned();
+    let verify = |candidate: &ReconcileCombinedConsumption| {
+        candidate.actor == actor
+            && inbox.lookup(intent).unwrap().as_ref() == Some(&candidate.confirmation)
+            && inbox.effect_count().unwrap() == 1
+            && candidate.finality_digest == finality_digest(&candidate.confirmation)
+            && blob_digest(candidate.bundle.canonical_bytes()) == original_outputs
+    };
+
+    let overlapping: Vec<_> = writes
+        .scopes()
+        .iter()
+        .enumerate()
+        .map(|(i, scope)| {
+            let scoped =
+                WriteSet::new(writes.namespace().clone(), std::slice::from_ref(scope)).unwrap();
+            let contender = invocation(
+                &format!("reconcile-overlap-{i}"),
+                blob_digest(b"in"),
+                blob_digest(b"out"),
+            );
+            store.submit_scoped(&contender, &scoped).unwrap();
+            contender.id
+        })
+        .collect();
+    let assert_unaccepted = || {
+        let mut reopened = fixture.reopen();
+        assert_eq!(
+            reopened.inspect_hold(&plan.id).unwrap(),
+            Some(held.hold.clone())
+        );
+        assert!(reopened.lookup(&commit).unwrap().is_none());
+        assert!(reopened.lookup_bundle(&commit).unwrap().is_none());
+        assert!(reopened.materializations(&commit).unwrap().is_empty());
+        assert_eq!(reopened.pending_outcomes(10).unwrap(), ["capture-commit"]);
+        assert_eq!(
+            reopened
+                .consumed_input(intent.scope(), &fixture.exact[0])
+                .unwrap(),
+            None
+        );
+        for id in &overlapping {
+            assert!(
+                reopened
+                    .claim(id, &fixture.worker, LEASE)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_eq!(inbox.effect_count().unwrap(), 1);
+    };
+
+    request.actor = StableKey::new("untrusted-operator").unwrap();
+    let verified = std::cell::Cell::new(false);
+    assert!(
+        store
+            .reconcile_combined_consumption(
+                &request,
+                |candidate| {
+                    verified.set(true);
+                    verify(candidate)
+                },
+                &fixture.artifacts,
+                OUTPUT_BYTES,
+                deadline(),
+            )
+            .is_err()
+    );
+    assert!(
+        verified.get(),
+        "the unauthorized actor must reach the trusted verifier"
+    );
+    assert_unaccepted();
+    request.actor = actor.clone();
+
+    // Even independently authenticated evidence cannot accept the whole
+    // result when the local artifacts cannot be verified within the budget.
+    assert!(verify(&request));
+    assert!(matches!(
+        store.reconcile_combined_consumption(&request, verify, &fixture.artifacts, 1, deadline()),
+        Err(CommandError::Artifact(_))
+    ));
+    assert_unaccepted();
+
+    let accepted = store
+        .reconcile_combined_consumption(
+            &request,
+            verify,
+            &fixture.artifacts,
+            OUTPUT_BYTES,
+            deadline(),
+        )
+        .unwrap();
+    assert_eq!(
+        accepted.receipt,
+        plan.assert_accepted(&fixture, &inbox, &commit)
+    );
+    let fence = &accepted.receipt.completion.fence;
+    assert_eq!(fence.attempt, held.hold.summary.attempt);
+    assert_eq!(fence.epoch, held.hold.summary.epoch);
+    assert_eq!(fence.worker_incarnation, fixture.worker);
+    assert_eq!(fence.deployment, request.authority);
+    assert!(accepted.resolution_generation > held.hold.summary.generation);
+    assert!(store.lookup_hold_release(&plan.id).unwrap().is_none());
+
+    let no_verify = |_: &ReconcileCombinedConsumption| -> bool { panic!("must not verify replay") };
+    // The same budget that prevented fresh acceptance cannot block replay.
+    assert_eq!(
+        store
+            .reconcile_combined_consumption(&request, no_verify, &fixture.artifacts, 1, deadline())
+            .unwrap(),
+        accepted
+    );
+    let finality = std::mem::replace(
+        &mut request.finality_digest,
+        blob_digest(b"different finality"),
+    );
+    assert!(
+        store
+            .reconcile_combined_consumption(
+                &request,
+                no_verify,
+                &fixture.artifacts,
+                OUTPUT_BYTES,
+                deadline(),
+            )
+            .is_err()
+    );
+    request.finality_digest = finality;
+
+    for id in &overlapping {
+        assert!(store.claim(id, &fixture.worker, LEASE).unwrap().is_some());
+    }
+    store.deactivate().unwrap();
+    let mut restored = SqliteTaskStore::restore_inactive(
+        &fixture.root.join("coord.sqlite"),
+        &fixture.root.join("reconciled-combined-restored.sqlite"),
+    )
+    .unwrap();
+    assert_eq!(restored.lookup(&commit).unwrap(), Some(accepted.receipt));
+    assert_eq!(
+        restored
+            .lookup_bundle(&commit)
+            .unwrap()
+            .unwrap()
+            .canonical_bytes(),
+        request.bundle.canonical_bytes()
+    );
+    assert_eq!(
+        restored
+            .consumed_input(intent.scope(), &fixture.exact[0])
+            .unwrap()
+            .as_deref(),
+        Some(commit.as_str())
+    );
+    assert!(restored.inspect_hold(&plan.id).unwrap().is_none());
+    assert!(
+        restored
+            .reconcile_combined_consumption(
+                &request,
+                no_verify,
+                &fixture.artifacts,
+                OUTPUT_BYTES,
+                deadline(),
+            )
+            .is_err()
+    );
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+}
+
+#[test]
 fn combined_hold_inspection_does_not_classify_legacy_consumption() {
     let (fixture, mut store) = Fixture::new();
     let id = fixture.submit(&mut store);
