@@ -398,6 +398,12 @@ fn named_once_recovery_is_filtered_but_not_spent_by_discovery() {
     );
     assert!(
         store
+            .reserve_gated_once(&replacement.id, &worker, LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
             .reserve_once_recovery(&decision, &worker, LEASE_MS)
             .unwrap()
             .is_some()

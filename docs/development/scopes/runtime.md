@@ -15,6 +15,18 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Protected destination dispatch
 
+For a first-attempt SQLite write-once task, trusted workers use
+`GatedOncePlan::recover` to match the expected invocation pins, predecessor
+keys and write scopes after restart. `run_gated_once` checks pinned input
+availability through a read-only caller callback, then requires both a fresh
+reservation and a separately acknowledged dispatch grant before running the
+body or preparing its ordinary outcome. The native reservation rechecks
+predecessors and excludes named recovery replacements. Missing acknowledgments
+do not prove non-commit and cause no retry or fallback. This seam does not
+construct task bodies, fetch input bytes, or provide a public worker route.
+The worker must use the same exact input identities during execution; the
+availability check does not pin external storage or guarantee its retention.
+
 The trusted native worker's `run_once_replacement` takes an exact retained
 write-once recovery decision. It runs neither the task body nor outcome
 preparation unless it receives both a fresh reservation fence for the named

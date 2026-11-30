@@ -142,7 +142,8 @@ impl SqliteTaskStore {
             }
             if gated
                 && (super::non_start::is_selected_replacement(tx, id)?
-                    || super::repeat::is_selected_replacement(tx, id)?)
+                    || super::repeat::is_selected_replacement(tx, id)?
+                    || (write_once && super::once_recovery::is_selected_replacement(tx, id)?))
             {
                 return Ok(None);
             }

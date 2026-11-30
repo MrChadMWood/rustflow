@@ -8,8 +8,8 @@ use flow_model::native_selection::{
     CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest,
 };
 use flow_model::native_task::{
-    Admission, Completion, Deployment, Fence, InvocationId, OutcomeStatus, ReadyPage, Receipt,
-    Rejection, TaskCommands, valid_key,
+    Admission, Completion, Deployment, Fence, Invocation, InvocationId, OutcomeStatus, ReadyPage,
+    Receipt, Rejection, TaskCommands, valid_key,
 };
 use flow_model::once_recovery::OnceRecoveryRequest;
 pub use flow_model::once_recovery::OnceReplacementCommands;
@@ -26,6 +26,59 @@ pub fn discover_gated_tasks(
     limit: u32,
 ) -> Result<ReadyPage, CommandError> {
     store.ready_planned_gated(after, limit)
+}
+
+/// First-attempt command port. A fence or positive grant must acknowledge a
+/// fresh commit, not a replay. Neither command may leave a transaction open.
+pub trait GatedOnceCommands: TaskCommands {
+    fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Self::Error>;
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error>;
+}
+
+impl GatedOnceCommands for SqliteTaskStore {
+    fn reserve_gated_once(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Fence>, Self::Error> {
+        SqliteTaskStore::reserve_gated_once(self, id, worker, lease_ms)
+    }
+
+    fn authorize_gated_dispatch(&mut self, fence: &Fence) -> Result<bool, Self::Error> {
+        SqliteTaskStore::authorize_gated_dispatch(self, fence)
+    }
+}
+
+/// Exact trusted planner pins matched on an active SQLite incarnation. This
+/// value is neither readiness nor dispatch authority.
+pub struct GatedOncePlan {
+    deployment: Deployment,
+    invocation: Invocation,
+}
+
+impl GatedOncePlan {
+    /// The expected invocation, predecessor set and writes must come from
+    /// trusted configuration. The store retains them immutably for this ID.
+    pub fn recover(
+        store: &SqliteTaskStore,
+        invocation: &Invocation,
+        predecessors: &[String],
+        writes: &WriteSet,
+    ) -> Result<Option<Self>, CommandError> {
+        Ok(store
+            .recover_planned_gated_once(invocation, predecessors, writes)?
+            .then(|| Self {
+                deployment: store.deployment().clone(),
+                invocation: invocation.clone(),
+            }))
+    }
 }
 
 /// Exact handoff from trusted SQLite submission to the native worker.
@@ -184,6 +237,51 @@ pub fn run_ordinary<S: TaskCommands, T, P>(
     finish(store, admission.fence, value, prepare).map(Some)
 }
 
+/// Run a planned first attempt, after checking the availability of its exact
+/// inputs. The availability callback must be read-only. Neither execution nor
+/// outcome preparation runs without fresh reservation and gate acknowledgments.
+/// `Ok(None)` does not establish that no attempt or grant exists. Do not retry
+/// dispatch after ambiguity, and never fall back to a replacement or ordinary route.
+pub fn run_gated_once<S: GatedOnceCommands, T, P>(
+    store: &mut S,
+    plan: &GatedOncePlan,
+    worker_incarnation: &str,
+    lease_ms: u32,
+    inputs_available: impl FnOnce(&Invocation) -> bool,
+    body: impl FnOnce(&Fence) -> T,
+    prepare: impl FnOnce(&T) -> Result<Vec<u8>, P>,
+) -> Result<Option<Accepted<T>>, RunError<S::Error, P>> {
+    if store.deployment() != &plan.deployment {
+        return Err(RunError::Claim(Rejection::Stale.into()));
+    }
+    if !inputs_available(&plan.invocation) {
+        return Ok(None);
+    }
+    let Some(fence) = store
+        .reserve_gated_once(&plan.invocation.id, worker_incarnation, lease_ms)
+        .map_err(RunError::Claim)?
+    else {
+        return Ok(None);
+    };
+    if fence.invocation != plan.invocation.id
+        || fence.deployment != plan.deployment
+        || &fence.deployment != store.deployment()
+        || fence.worker_incarnation != worker_incarnation
+        || fence.epoch != 1
+        || !valid_key(&fence.attempt)
+    {
+        return Err(RunError::Claim(Rejection::Conflict.into()));
+    }
+    if !store
+        .authorize_gated_dispatch(&fence)
+        .map_err(RunError::Authorization)?
+    {
+        return Ok(None);
+    }
+    let value = body(&fence);
+    finish(store, fence, value, prepare).map(Some)
+}
+
 /// Run one named write-once replacement through the trusted native worker seam.
 /// The caller must independently select the exact body and input pins from trusted
 /// configuration. An acknowledged reservation alone is not permission to run.
@@ -267,7 +365,7 @@ fn ordinary_commit(fence: &Fence) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_model::native_task::{Deployment, Invocation, LossPolicy, Recovery, Rejection};
+    use flow_model::native_task::{Deployment, LossPolicy, Recovery, Rejection};
 
     #[derive(Clone, Copy, Debug)]
     enum AckError {

@@ -80,16 +80,7 @@ impl SqliteTaskStore {
                 return Err(Rejection::Stale.into());
             }
             let binding = check_binding(tx, request, true)?;
-            let selected: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM once_recovery WHERE (run,revision,task) = (?1,?2,?3))",
-                params![
-                    request.replacement.run,
-                    request.replacement.revision,
-                    request.replacement.task
-                ],
-                |r| r.get(0),
-            )?;
-            if selected {
+            if is_selected_replacement(tx, &request.replacement)? {
                 return Err(Rejection::Conflict.into());
             }
             tx.execute(
@@ -127,6 +118,14 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(audit)
     }
+}
+
+pub(super) fn is_selected_replacement(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM once_recovery WHERE (run,revision,task) = (?1,?2,?3))",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?)
 }
 
 impl flow_model::once_recovery::OnceReplacementCommands for SqliteTaskStore {
