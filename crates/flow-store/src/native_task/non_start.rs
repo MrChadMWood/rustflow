@@ -192,6 +192,7 @@ fn check_pins(
     if !protected::gated_route(conn, &request.replacement)?
         || original.epoch != seal.original.summary.epoch
         || is_replacement(conn, &seal.original.summary.attempt)?
+        || repeat::is_selected_replacement(conn, &request.original)?
         || !write_scope::matches_declaration(
             conn,
             &request.replacement,
@@ -358,6 +359,9 @@ pub(super) fn validate_key_owner(
     binding: &str,
     namespace: &str,
 ) -> Result<()> {
+    if repeat::validate_replacement_keys(conn, attempt, binding, namespace)? {
+        return Ok(());
+    }
     let original = conn
         .query_row(
             "SELECT a.run,a.revision,a.task FROM non_start_use u
@@ -377,7 +381,7 @@ pub(super) fn validate_key_owner(
     protected::validate_attempt_keys(conn, attempt, binding, namespace)
 }
 
-fn inputs_match_commit(
+pub(super) fn inputs_match_commit(
     conn: &Connection,
     intent: &ProtectedConsumptionIntent,
     commit: Option<&str>,

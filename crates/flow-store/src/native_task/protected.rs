@@ -123,7 +123,10 @@ impl SqliteTaskStore {
             if gated_route(tx, id)? != gated {
                 return Ok(None);
             }
-            if gated && super::non_start::is_selected_replacement(tx, id)? {
+            if gated
+                && (super::non_start::is_selected_replacement(tx, id)?
+                    || super::repeat::is_selected_replacement(tx, id)?)
+            {
                 return Ok(None);
             }
             if let Some(expected) = expected_consumption {

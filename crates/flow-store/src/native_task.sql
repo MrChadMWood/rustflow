@@ -154,6 +154,12 @@ CREATE TABLE deliberate_repeat (
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE deliberate_repeat_use (
+    attempt TEXT PRIMARY KEY REFERENCES deliberate_repeat (attempt),
+    replacement_attempt TEXT NOT NULL UNIQUE REFERENCES attempt (id) CHECK (replacement_attempt <> attempt),
+    replacement_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation)
+) STRICT, WITHOUT ROWID;
+
 -- The reservation references the exact attempt and its immutable declaration.
 -- The binding digest ties the receipt to the audit fields and exact hold,
 -- including the declaration and preserved historical hold reason.

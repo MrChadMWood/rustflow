@@ -174,12 +174,14 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
         LEFT JOIN hold_release h ON h.hold_generation = r.generation
         LEFT JOIN dispatch_gate_seal s0 ON s0.hold_generation = r.generation
         LEFT JOIN non_start_use u ON u.attempt = s0.attempt
+        LEFT JOIN deliberate_repeat d0 ON d0.hold_generation = r.generation
+        LEFT JOIN deliberate_repeat_use du ON du.attempt = d0.attempt
         WHERE i.scope_count != (SELECT count(*) FROM declared_write d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task))
            OR (r.generation IS NOT NULL) != (i.scope_count > 0 AND i.epoch > 0)
            OR (r.generation IS NOT NULL AND (i.epoch != r.epoch OR i.state IN ('ready','cancelled')
-               OR ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL)) > 1
-               OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL OR u.attempt IS NOT NULL)))
+               OR ((coalesce(a.succeeded, 0) = 1) + (h.hold_generation IS NOT NULL) + (u.attempt IS NOT NULL) + (du.attempt IS NOT NULL)) > 1
+               OR r.released != (coalesce(a.succeeded, 0) = 1 OR h.hold_generation IS NOT NULL OR u.attempt IS NOT NULL OR du.attempt IS NOT NULL)))
         UNION ALL SELECT 1 FROM declared_write
         WHERE name GLOB '*[^a-zA-Z0-9_.:-]*' OR slice GLOB '*[^a-zA-Z0-9_.:-]*'
         UNION ALL SELECT 1 FROM write_reservation r

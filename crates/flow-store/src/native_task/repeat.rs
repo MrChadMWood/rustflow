@@ -1,15 +1,32 @@
 //! Audit an explicit repeat decision without changing execution or exclusion.
 use super::*;
 use flow_model::{
+    native_consumption::ProtectedConsumptionIntent,
+    native_dispatch_gate::DispatchGate,
     native_hold::{HoldDetails, HoldReason, HoldSummary},
     native_non_start::GatedConsumptionPins,
     native_repeat::{
         DeliberateRepeatRequest, HeldRepeatOriginal, RepeatRisk, validate_deliberate_repeat,
     },
-    protected_admission::{StableKey, WriteScope},
+    protected_admission::{StableKey, WriteScope, WriteSet},
 };
 
 const RISK: &str = "possible_overlap_and_duplicate_effects";
+
+impl flow_model::native_repeat::DeliberateRepeatReservation for SqliteTaskStore {
+    fn reserve_deliberate_repeat_exact(
+        &mut self,
+        decision: &DeliberateRepeatRequest,
+        worker: &str,
+        lease_ms: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>> {
+        SqliteTaskStore::reserve_deliberate_repeat_exact(
+            self, decision, worker, lease_ms, intent, writes,
+        )
+    }
+}
 
 impl flow_model::native_repeat::RepeatRecording for SqliteTaskStore {
     fn inspect_hold_for_repeat(&self, id: &InvocationId) -> Result<Option<HoldDetails>> {
@@ -22,6 +39,51 @@ impl flow_model::native_repeat::RepeatRecording for SqliteTaskStore {
 }
 
 impl SqliteTaskStore {
+    /// Consume one exact decision and transfer native exclusion. The returned
+    /// fence is reserved only, never a grant to call the destination.
+    pub fn reserve_deliberate_repeat_exact(
+        &mut self,
+        decision: &DeliberateRepeatRequest,
+        worker: &str,
+        lease_ms: u32,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Result<Option<Fence>> {
+        let hold = &decision.original.summary;
+        let id = &decision.replacement;
+        require(
+            hold.invocation.is_valid()
+                && id.is_valid()
+                && valid_key(worker)
+                && (1..=MAX_LEASE_MS).contains(&lease_ms),
+        )?;
+        self.write(|tx, authority| {
+            if authority != &decision.authority { return Err(Rejection::Stale.into()); }
+            let Some(retained) = read_decision(tx, &authority.namespace, &hold.invocation)? else { return Ok(None); };
+            if &retained != decision { return Err(Rejection::Conflict.into()); }
+            if use_link(tx, &hold.attempt)?.is_some() { return Ok(None); }
+            let live = hold::read_details(tx, &hold.invocation, &authority.namespace, false)?;
+            if live.as_ref() != Some(&decision.original) { return Ok(None); }
+            let candidate = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
+            let (pinned, _) = consumption::read_intent_pins(tx, id, &authority.namespace)?.ok_or(CommandError::Format)?;
+            if intent != &pinned || writes != &decision.original.writes { return Err(Rejection::Conflict.into()); }
+            if candidate.epoch != 0 || candidate.state != "ready"
+                || !non_start::inputs_match_commit(tx, &pinned, None)?
+                || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
+                || write_scope::check_claim_except(tx, id, Some(hold.generation))? != Some(true)
+            { return Ok(None); }
+            coverage::validate_pin(tx, &candidate.invocation, &authority.namespace)?;
+            let slot = placement::registered_slot(tx, authority, worker)?;
+            let policy = placement::check_claim(tx, &candidate.invocation, candidate.placement.as_deref(), worker, &slot)?;
+            let (fence, _) = protected::begin_attempt(tx, authority, id, 1, worker, lease_ms, policy, Some(DispatchGate::Reserved.label()))?;
+            let generation = write_scope::reserve(tx, id, fence.epoch)?;
+            if tx.execute("INSERT INTO deliberate_repeat_use VALUES (?1,?2,?3)", params![hold.attempt,fence.attempt,generation])? != 1
+                || tx.execute("UPDATE write_reservation SET released = 1 WHERE generation = ?1 AND released = 0", [hold.generation])? != 1
+            { return Err(CommandError::Format); }
+            Ok(Some(fence))
+        })
+    }
+
     /// Trusted operator command. `false` acknowledges retained audit only.
     pub fn record_deliberate_repeat(&mut self, request: &DeliberateRepeatRequest) -> Result<bool> {
         let id = &request.original.summary.invocation;
@@ -150,6 +212,7 @@ fn check_pins(
         || !protected::gated_route(conn, id)?
         || !protected::gated_route(conn, replacement)?
         || non_start::is_replacement(conn, &hold.attempt)?
+        || is_selected_replacement(conn, id)?
         || !write_scope::matches_declaration(conn, replacement, Some(&request.original.writes))?
     {
         return Err(Rejection::Conflict.into());
@@ -274,11 +337,80 @@ fn read_decision(
     if rows.next()?.is_some() {
         return Err(CommandError::Format);
     }
-    let (_, verified) = check_pins(conn, &request).map_err(|_| CommandError::Format)?;
+    let (candidate, verified) = check_pins(conn, &request).map_err(|_| CommandError::Format)?;
     if verified != digest {
         return Err(CommandError::Format);
     }
+    if let Some((attempt, generation)) = use_link(conn, &request.original.summary.attempt)? {
+        validate_use(conn, &request, &candidate, &attempt, generation)?;
+    } else if candidate.epoch != 0 || !matches!(candidate.state.as_str(), "ready" | "cancelled") {
+        return Err(CommandError::Format);
+    }
     Ok(Some(request))
+}
+
+fn use_link(conn: &Connection, attempt: &str) -> Result<Option<(String, i64)>> {
+    Ok(conn.query_row("SELECT replacement_attempt,replacement_generation FROM deliberate_repeat_use WHERE attempt = ?1",
+        [attempt], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+fn validate_use(
+    conn: &Connection,
+    decision: &DeliberateRepeatRequest,
+    candidate: &StoredInvocation,
+    attempt: &str,
+    generation: i64,
+) -> Result<()> {
+    let id = &decision.replacement;
+    let hold = &decision.original.summary;
+    let (reason, failure) = hold_reason(&hold.reason);
+    let valid: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM attempt a JOIN write_reservation r USING (run,revision,task,epoch)
+        JOIN write_reservation prior ON prior.generation = ?8
+        JOIN invocation original ON (original.run,original.revision,original.task) = (prior.run,prior.revision,prior.task)
+        WHERE a.id = ?1 AND r.generation = ?2 AND (a.run,a.revision,a.task) = (?3,?4,?5)
+        AND a.epoch = 1 AND a.deployment = ?6 AND a.dispatch_gate IS NOT NULL AND prior.released = 1
+        AND ((?9 = 'unresolved' AND original.state IN ('held','cancel_held'))
+          OR (?9 = 'cancelled' AND original.state = 'cancel_held')
+          OR (?9 = 'failed' AND original.state = 'accepted' AND EXISTS(
+            SELECT 1 FROM accepted c WHERE (c.run,c.revision,c.task,c.epoch) = (prior.run,prior.revision,prior.task,prior.epoch)
+            AND c.succeeded = 0 AND c.commit_id = ?10)))
+        AND ((?7 = 'claimed' AND a.state = 'dispatch' AND a.dispatch_gate <> 'sealed_without_authorization')
+          OR (?7 IN ('held','cancel_held') AND a.state = 'held')
+          OR (?7 = 'accepted' AND a.state = 'accepted' AND a.dispatch_gate = 'authorized'))
+        AND NOT EXISTS(SELECT 1 FROM protected_key WHERE attempt = a.id)
+        AND NOT EXISTS(SELECT 1 FROM non_start_eligibility WHERE attempt = a.id)
+        AND NOT EXISTS(SELECT 1 FROM deliberate_repeat WHERE attempt = a.id))",
+        params![attempt,generation,id.run,id.revision,id.task,decision.authority.incarnation,candidate.state,hold.generation,reason,failure], |r| r.get(0))?;
+    if !valid || !valid_key(attempt) || candidate.epoch != 1 || generation <= hold.generation {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_replacement_keys(
+    conn: &Connection,
+    attempt: &str,
+    binding: &str,
+    namespace: &str,
+) -> Result<bool> {
+    let original = conn
+        .query_row(
+            "SELECT a.run,a.revision,a.task FROM deliberate_repeat_use u
+        JOIN attempt a ON a.id = u.attempt WHERE u.replacement_attempt = ?1",
+            [attempt],
+            read_id,
+        )
+        .optional()?;
+    let Some(id) = original else {
+        return Ok(false);
+    };
+    let decision = read_decision(conn, namespace, &id)?.ok_or(CommandError::Format)?;
+    let (_, retained) = consumption::read_intent_pins(conn, &decision.replacement, namespace)?
+        .ok_or(CommandError::Format)?;
+    if binding != retained {
+        return Err(CommandError::Format);
+    }
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]

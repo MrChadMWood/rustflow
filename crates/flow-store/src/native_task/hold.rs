@@ -24,8 +24,10 @@ const AUDIT_COLUMNS: &str = "r.run, r.revision, r.task, a.id, r.epoch, r.generat
           AND (next.sequence IS NULL OR h.release_generation <= next.generation_floor)),
     (EXISTS(SELECT 1 FROM write_generation g WHERE g.highwater >= h.release_generation)
         AND NOT EXISTS(SELECT 1 FROM write_reservation other WHERE other.generation = h.release_generation)),
-    EXISTS(SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
-        WHERE s.hold_generation = r.generation)";
+    (EXISTS(SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
+        WHERE s.hold_generation = r.generation)
+     OR EXISTS(SELECT 1 FROM deliberate_repeat d JOIN deliberate_repeat_use u USING (attempt)
+        WHERE d.hold_generation = r.generation))";
 
 fn summary(row: &Row<'_>) -> Result<Option<HoldSummary>> {
     let reason = match row.get_ref(6)?.as_str().map_err(|_| CommandError::Format)? {
@@ -198,7 +200,9 @@ pub(super) fn exclusion_released(conn: &Connection, id: &InvocationId) -> Result
          WHERE (r.run,r.revision,r.task) = (?1,?2,?3) AND r.released = 1 AND (
              EXISTS(SELECT 1 FROM hold_release h WHERE h.hold_generation = r.generation)
              OR EXISTS(SELECT 1 FROM dispatch_gate_seal s JOIN non_start_use u USING (attempt)
-                WHERE s.hold_generation = r.generation)))",
+                WHERE s.hold_generation = r.generation)
+             OR EXISTS(SELECT 1 FROM deliberate_repeat d JOIN deliberate_repeat_use u USING (attempt)
+                WHERE d.hold_generation = r.generation)))",
         params![id.run, id.revision, id.task],
         |row| row.get(0),
     )?)
