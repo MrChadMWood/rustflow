@@ -405,6 +405,52 @@ fn gated_route_has_one_reservation_and_never_dispatches_from_a_claim() {
         ),
         Ok(EligibilityResult::Retained)
     );
+    {
+        use flow_runtime::operator_recovery::unix_inbox::{
+            InboxHoldSelector, serve_eligibility_once, submit_eligibility, submit_seal,
+        };
+        use std::{io::Read, os::unix::fs::PermissionsExt};
+
+        let socket = fixture.root.join("eligibility.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let hold_only = InboxHoldSelector {
+            deployment: eligibility_selection.deployment.clone(),
+            invocation: eligibility_selection.original.clone(),
+            attempt: eligibility_selection.attempt.clone(),
+            generation: eligibility_selection.hold_generation,
+        };
+        let selection = || EligibilitySelection {
+            deployment: eligibility_selection.deployment.clone(),
+            original: eligibility_selection.original.clone(),
+            attempt: eligibility_selection.attempt.clone(),
+            hold_generation: eligibility_selection.hold_generation,
+            replacement: eligibility_selection.replacement.clone(),
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..2 {
+                    let (stream, _) = listener.accept().unwrap();
+                    serve_eligibility_once(stream, &eligibility_grant, &mut store).unwrap();
+                }
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                std::io::copy(&mut stream.take(2049), &mut std::io::sink()).unwrap();
+                // EOF without a decision reply is ambiguous, not a denial.
+            });
+            assert_eq!(
+                submit_seal(&socket, uid, hold_only),
+                Err(flow_model::Error("INVALID_ARGUMENTS"))
+            );
+            assert_eq!(submit_eligibility(&socket, uid, selection()), Ok(()));
+            assert_eq!(
+                submit_eligibility(&socket, uid, selection()),
+                Err(flow_model::Error("ELIGIBILITY_UNKNOWN_CHECK_HISTORY"))
+            );
+        });
+    }
     let conflicting = flow_model::native_non_start::NonStartEligibilityRequest {
         reason: StableKey::new("different").unwrap(),
         ..decision.clone()

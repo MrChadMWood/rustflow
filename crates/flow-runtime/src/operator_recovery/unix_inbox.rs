@@ -1,4 +1,4 @@
-//! One-request private Linux transport for inbox reconciliation.
+//! One-request private Linux transport for recovery decisions.
 use super::{
     OperatorRecoveryError, ReconcileHeldSelection, reconcile_selected,
     unix_inbox_stop::{InboxStop, InboxStopError, InboxStopGrant, stop_and_release_selected},
@@ -23,9 +23,12 @@ const MAX_REQUEST: usize = 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 mod client;
+mod eligibility;
 pub use client::{
-    InboxHoldSelector, endpoint_mode, submit, submit_seal, submit_stop, trusted_parents,
+    InboxHoldSelector, endpoint_mode, submit, submit_eligibility, submit_seal, submit_stop,
+    trusted_parents,
 };
+pub use eligibility::serve_eligibility_once;
 
 const RECONCILE: u8 = 1;
 const STOP: u8 = 2;
@@ -89,18 +92,17 @@ where
 
 fn read_frame<'a>(
     mut stream: &UnixStream,
-    buffer: &'a mut [u8; MAX_REQUEST + 1],
+    buffer: &'a mut [u8],
 ) -> Result<&'a [u8], OperatorRecoveryError> {
     use OperatorRecoveryError::InvalidSelection;
     let deadline = Instant::now() + IO_TIMEOUT;
     let mut used = 0;
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || used > MAX_REQUEST {
+        if used == buffer.len() {
             return Err(InvalidSelection);
         }
         stream
-            .set_read_timeout(Some(remaining))
+            .set_read_timeout(Some(remaining(deadline).map_err(|_| InvalidSelection)?))
             .map_err(|_| InvalidSelection)?;
         match stream.read(&mut buffer[used..]) {
             Ok(0) => break,
@@ -110,6 +112,28 @@ fn read_frame<'a>(
         }
     }
     Ok(&buffer[..used])
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let duration = deadline.saturating_duration_since(Instant::now());
+    if duration.is_zero() {
+        Err(io::ErrorKind::TimedOut.into())
+    } else {
+        Ok(duration)
+    }
+}
+
+fn write_until(mut stream: &UnixStream, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        stream.set_write_timeout(Some(remaining(deadline)?))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Serve only stop-and-release requests. Reconciliation frames are invalid
@@ -179,33 +203,47 @@ pub fn serve_seal_once(
 }
 
 fn parse_frame(bytes: &[u8], version: u8) -> Result<InboxHoldSelector, OperatorRecoveryError> {
+    parse_object::<Selection>(bytes)?.into_selector(version)
+}
+
+fn parse_object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, OperatorRecoveryError> {
     use OperatorRecoveryError::InvalidSelection;
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(InvalidSelection);
     }
-    let selection: Selection = serde_json::from_slice(bytes).map_err(|_| InvalidSelection)?;
-    let selector = InboxHoldSelector {
-        deployment: Deployment {
-            namespace: selection.namespace,
-            incarnation: selection.incarnation,
-        },
-        invocation: InvocationId {
-            run: selection.run,
-            revision: selection.revision,
-            task: selection.task,
-        },
-        attempt: StableKey::new(&selection.attempt).map_err(|_| InvalidSelection)?,
-        generation: selection.hold_generation,
-    };
-    if selection.version != version
-        || selector.generation <= 0
-        || !valid_key(&selector.deployment.namespace)
-        || !valid_key(&selector.deployment.incarnation)
-        || !selector.invocation.is_valid()
-    {
-        return Err(InvalidSelection);
+    serde_json::from_slice(bytes).map_err(|_| InvalidSelection)
+}
+
+impl Selection {
+    fn into_selector(self, version: u8) -> Result<InboxHoldSelector, OperatorRecoveryError> {
+        use OperatorRecoveryError::InvalidSelection;
+        let selector = InboxHoldSelector {
+            deployment: Deployment {
+                namespace: self.namespace,
+                incarnation: self.incarnation,
+            },
+            invocation: InvocationId {
+                run: self.run,
+                revision: self.revision,
+                task: self.task,
+            },
+            attempt: StableKey::new(&self.attempt).map_err(|_| InvalidSelection)?,
+            generation: self.hold_generation,
+        };
+        if self.version != version || !selector.is_valid() {
+            return Err(InvalidSelection);
+        }
+        Ok(selector)
     }
-    Ok(selector)
+}
+
+impl InboxHoldSelector {
+    fn is_valid(&self) -> bool {
+        self.generation > 0
+            && valid_key(&self.deployment.namespace)
+            && valid_key(&self.deployment.incarnation)
+            && self.invocation.is_valid()
+    }
 }
 
 fn parse_selection(

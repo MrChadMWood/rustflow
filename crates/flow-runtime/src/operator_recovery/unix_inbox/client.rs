@@ -1,9 +1,12 @@
 use super::{
     DELIVERY_WON, IO_TIMEOUT, MAX_REQUEST, RECONCILE, RELEASED, SEAL, SEALED, STOP, Selection,
+    eligibility::{ELIGIBLE, EligibilityFrame, MAX_ELIGIBILITY_REQUEST},
+    remaining, write_until,
 };
+use crate::operator_recovery::unix_eligibility::EligibilitySelection;
 use flow_model::{
     Error,
-    native_task::{Deployment, InvocationId, valid_key},
+    native_task::{Deployment, InvocationId},
     protected_admission::StableKey,
 };
 use rustix::net::{
@@ -11,19 +14,20 @@ use rustix::net::{
 };
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, Read},
     net::Shutdown,
     os::unix::{
         fs::{FileTypeExt, MetadataExt},
         net::UnixStream,
     },
     path::{Component, Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const INVALID: Error = Error("INVALID_ARGUMENTS");
 const ENDPOINT: Error = Error("RECOVERY_ENDPOINT_UNAVAILABLE");
 const UNKNOWN: Error = Error("RECONCILIATION_UNKNOWN_CHECK_HISTORY");
+const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// An exact hold identity, not authorization or destination proof.
 #[derive(Clone, PartialEq, Eq)]
@@ -73,6 +77,26 @@ pub fn submit_seal(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result
     }
 }
 
+/// Submit once to the eligibility-only endpoint. Success intentionally does
+/// not distinguish recording from retention. On ambiguity, inspect passive
+/// eligibility history; this client never retries the decision.
+pub fn submit_eligibility(
+    path: &Path,
+    uid: u32,
+    selection: EligibilitySelection,
+) -> Result<(), Error> {
+    let unknown = Error("ELIGIBILITY_UNKNOWN_CHECK_HISTORY");
+    let frame = EligibilityFrame::new(selection).ok_or(INVALID)?;
+    let bytes = serde_json::to_vec(&frame).map_err(|_| INVALID)?;
+    match request_frame(path, uid, &bytes, MAX_ELIGIBILITY_REQUEST, unknown)? {
+        ELIGIBLE => Ok(()),
+        1 => Err(Error("ELIGIBILITY_DENIED")),
+        2 => Err(INVALID),
+        3 => Err(Error("STALE_RECOVERY_SELECTION")),
+        _ => Err(unknown),
+    }
+}
+
 fn request(
     path: &Path,
     uid: u32,
@@ -80,11 +104,7 @@ fn request(
     version: u8,
     unknown: Error,
 ) -> Result<u8, Error> {
-    if !valid_key(&selector.deployment.namespace)
-        || !valid_key(&selector.deployment.incarnation)
-        || !selector.invocation.is_valid()
-        || selector.generation <= 0
-    {
+    if !selector.is_valid() {
         return Err(INVALID);
     }
     let bytes = serde_json::to_vec(&Selection {
@@ -98,7 +118,17 @@ fn request(
         hold_generation: selector.generation,
     })
     .map_err(|_| INVALID)?;
-    if bytes.len() > MAX_REQUEST {
+    request_frame(path, uid, &bytes, MAX_REQUEST, unknown)
+}
+
+fn request_frame(
+    path: &Path,
+    uid: u32,
+    bytes: &[u8],
+    max_request: usize,
+    unknown: Error,
+) -> Result<u8, Error> {
+    if bytes.len() > max_request {
         return Err(INVALID);
     }
     let mode = endpoint_mode(path, uid)?;
@@ -125,17 +155,20 @@ fn request(
     }
     let mut stream = UnixStream::from(fd);
     stream.set_nonblocking(false).map_err(|_| ENDPOINT)?;
-    stream
-        .set_write_timeout(Some(IO_TIMEOUT))
-        .map_err(|_| ENDPOINT)?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .map_err(|_| ENDPOINT)?;
-    stream.write_all(&bytes).map_err(|_| unknown)?;
+    write_until(&stream, bytes, Instant::now() + IO_TIMEOUT).map_err(|_| unknown)?;
     stream.shutdown(Shutdown::Write).map_err(|_| unknown)?;
+    let deadline = Instant::now() + REPLY_TIMEOUT;
     let mut reply = [0];
-    stream.read_exact(&mut reply).map_err(|_| unknown)?;
-    Ok(reply[0])
+    loop {
+        stream
+            .set_read_timeout(Some(remaining(deadline).map_err(|_| unknown)?))
+            .map_err(|_| unknown)?;
+        match stream.read(&mut reply) {
+            Ok(1) => return Ok(reply[0]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+            _ => return Err(unknown),
+        }
+    }
 }
 
 /// Check prefixes from root. A root-owned sticky ancestor is permitted
