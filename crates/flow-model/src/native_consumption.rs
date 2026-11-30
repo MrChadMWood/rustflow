@@ -17,6 +17,48 @@ use std::{collections::BTreeSet, num::NonZeroU64};
 const INVALID: Error = Error("INVALID_CONSUMPTION_EVIDENCE");
 const MISMATCH: Error = Error("CONSUMPTION_SELECTION_MISMATCH");
 
+#[cfg(test)]
+mod protected_key_tests {
+    use super::*;
+
+    #[test]
+    fn protected_keys_ignore_target_replacement_but_not_authorized_generation() {
+        let inputs = [
+            format!("materialization:sha256:{}", "a".repeat(64)),
+            format!("materialization:sha256:{}", "b".repeat(64)),
+        ];
+        let scope = |target_incarnation, generation| {
+            ConsumptionScope::new(
+                "space",
+                "consumer",
+                "target",
+                target_incarnation,
+                generation,
+            )
+            .unwrap()
+        };
+        let original = scope("first", NonZeroU64::MIN);
+        let replacement = scope("second", NonZeroU64::MIN);
+        let advanced = scope("second", NonZeroU64::new(2).unwrap());
+        let (_, applications) = original
+            .protected_keys("operation-1", inputs.iter().map(String::as_str))
+            .unwrap();
+        let (_, regrouped) = replacement
+            .protected_keys("operation-2", std::iter::once(inputs[1].as_str()))
+            .unwrap();
+        let (_, reprocessed) = advanced
+            .protected_keys("operation-2", std::iter::once(inputs[1].as_str()))
+            .unwrap();
+        assert_eq!(applications[1].digest(), regrouped[0].digest());
+        assert_ne!(applications[1].digest(), reprocessed[0].digest());
+        assert!(
+            original
+                .protected_keys("operation-1", std::iter::repeat_n(inputs[0].as_str(), 2))
+                .is_err()
+        );
+    }
+}
+
 /// Stable progress domain. Policy, schema reader, operation, page and attempt
 /// are not part of this key: changing them cannot erase prior progress.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
