@@ -3,6 +3,12 @@ use flow_model::{
     native_hold::{HeldResolutionAction, HeldResolutionRequest, HoldDetails},
     native_non_start::NonStartEligibilityRequest,
 };
+#[cfg(target_os = "linux")]
+use flow_runtime::operator_recovery::unix_held_resolution::{
+    HeldResolutionError, HeldResolutionSelection, PeerHeldResolutionGrant, record_selected,
+};
+#[cfg(target_os = "linux")]
+use std::os::unix::net::UnixStream;
 
 const FAILED: &str = "resolution-failed";
 const ABANDON_THEN_RESULT: &str = "abandon-then-result";
@@ -34,6 +40,109 @@ fn assert_stale<T: std::fmt::Debug>(result: Result<T, Error>) {
         matches!(result, Err(Error::Rejected(Rejection::Stale))),
         "{result:?}"
     );
+}
+
+#[cfg(target_os = "linux")]
+fn peer_selection(decision: &HeldResolutionRequest) -> HeldResolutionSelection {
+    let hold = &decision.hold.summary;
+    HeldResolutionSelection {
+        deployment: decision.authority.clone(),
+        invocation: hold.invocation.clone(),
+        attempt: key(&hold.attempt),
+        hold_generation: hold.generation,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn peer_record(
+    store: &mut PostgresTasks,
+    decision: &HeldResolutionRequest,
+) -> Result<i64, HeldResolutionError> {
+    let (server, _peer) = UnixStream::pair().unwrap();
+    let grant = PeerHeldResolutionGrant {
+        uid: rustix::process::geteuid().as_raw(),
+        decision: decision.clone(),
+    };
+    record_selected(&server, &grant, store, &peer_selection(decision))
+}
+
+#[cfg(target_os = "linux")]
+fn assert_peer_refusals(
+    store: &mut PostgresTasks,
+    keep: &HeldResolutionRequest,
+    replacement: &InvocationId,
+) {
+    let (server, _peer) = UnixStream::pair().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut grant = PeerHeldResolutionGrant {
+        uid: uid ^ 1,
+        decision: keep.clone(),
+    };
+    let select = || peer_selection(keep);
+    assert_eq!(
+        record_selected(&server, &grant, store, &select()),
+        Err(HeldResolutionError::Denied)
+    );
+
+    grant.uid = uid;
+    for (field, selection) in [
+        (
+            "deployment",
+            HeldResolutionSelection {
+                deployment: deployment("unselected-resolution-incarnation"),
+                ..select()
+            },
+        ),
+        (
+            "invocation",
+            HeldResolutionSelection {
+                invocation: replacement.clone(),
+                ..select()
+            },
+        ),
+        (
+            "attempt",
+            HeldResolutionSelection {
+                attempt: key("unselected-resolution-attempt"),
+                ..select()
+            },
+        ),
+        (
+            "generation",
+            HeldResolutionSelection {
+                hold_generation: keep.hold.summary.generation + 1,
+                ..select()
+            },
+        ),
+    ] {
+        assert_eq!(
+            record_selected(&server, &grant, store, &selection),
+            Err(HeldResolutionError::Denied),
+            "{field} must match the grant"
+        );
+    }
+
+    let mut unattached = keep.clone();
+    unattached.authority = deployment("unattached-resolution-incarnation");
+    assert_eq!(
+        peer_record(store, &unattached),
+        Err(HeldResolutionError::StaleSelection)
+    );
+
+    // The selector still matches the grant and shares the live hold's IDs;
+    // PostgreSQL must reject the changed full hold inside the command.
+    let mut partial = keep.clone();
+    partial.hold.writes = writes(FAILED);
+    assert_ne!(partial.hold.writes, keep.hold.writes);
+    let mut wrong_reason = keep.clone();
+    wrong_reason.hold.summary.reason = HoldReason::PriorDispatchUnresolved;
+    for decision in [partial, wrong_reason] {
+        grant.decision = decision;
+        assert_eq!(
+            record_selected(&server, &grant, store, &select()),
+            Err(HeldResolutionError::DecisionUnconfirmed)
+        );
+    }
 }
 
 enum Replacement {
@@ -154,7 +263,12 @@ fn rollback_and_history(
     let mut partial = keep.clone();
     partial.hold.writes = writes(FAILED); // Omit one of the two scopes.
     assert_stale(store.record_held_resolution(&partial));
+    #[cfg(target_os = "linux")]
+    assert_peer_refusals(store, &keep, &repeat.replacement);
     assert!(reader.lookup_held_resolutions(id).unwrap().is_empty());
+    #[cfg(target_os = "linux")]
+    let kept_at = peer_record(store, &keep).unwrap();
+    #[cfg(not(target_os = "linux"))]
     let kept_at = store.record_held_resolution(&keep).unwrap();
     assert!(kept_at > keep.hold.summary.generation);
 
@@ -169,6 +283,12 @@ fn rollback_and_history(
         matches!(store.record_held_resolution(&request), Err(Error::Database(err))
         if err.as_db_error().is_some_and(|e| e.message() == "fixture deferred held resolution failure"))
     );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        peer_record(store, &request),
+        Err(HeldResolutionError::DecisionUnconfirmed)
+    );
+    // Read from a separate connection without replaying the unconfirmed abandon.
     assert_eq!(
         reader.lookup_held_resolutions(id).unwrap(),
         [(keep.clone(), kept_at)]
@@ -189,6 +309,9 @@ fn rollback_and_history(
     // A rolled-back abandon must not veto recording. Leave the decision
     // unspent so restore can inspect its history along with the later veto.
     assert!(store.record_deliberate_repeat(&repeat).unwrap());
+    #[cfg(target_os = "linux")]
+    let abandoned_at = peer_record(store, &request).unwrap();
+    #[cfg(not(target_os = "linux"))]
     let abandoned_at = store.record_held_resolution(&request).unwrap();
     // PostgreSQL sequences may leave gaps after an aborted transaction.
     assert!(abandoned_at > kept_at);
@@ -197,6 +320,11 @@ fn rollback_and_history(
         store.record_held_resolution(&request).unwrap(),
         abandoned_at
     );
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(peer_record(store, &keep), Ok(kept_at));
+        assert_eq!(peer_record(store, &request), Ok(abandoned_at));
+    }
     assert!(matches!(
         store.record_held_resolution(&HeldResolutionRequest {
             reason: key("different-reason"),
@@ -287,6 +415,8 @@ fn postgres_held_resolution_rolls_back_and_arbitrates() {
                 assert_stale(stale);
                 assert_eq!(reader.inspect_hold(id).unwrap(), None);
                 assert_eq!(store.record_held_resolution(&keep).unwrap(), kept_at);
+                #[cfg(target_os = "linux")]
+                assert_eq!(peer_record(&mut store, &keep), Ok(kept_at));
                 assert_eq!(
                     reader.lookup_held_resolutions(id).unwrap(),
                     [(keep, kept_at)]
