@@ -606,8 +606,6 @@ def _run_request(
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
-    if postgres is True and artifact_root is not None:
-        raise ValueError("--artifact-root is supported only with SQLite")
     return _execution_request(
         command,
         source,
@@ -621,8 +619,6 @@ def _run_request(
 def _resume_linked_request(
     source, db, workers, *, postgres=False, repair_source=None, artifact_root=None
 ):
-    if postgres is True and artifact_root is not None:
-        raise ValueError("--artifact-root is supported only with SQLite")
     return _execution_request(
         "resume-linked",
         source,
@@ -675,8 +671,6 @@ def _rerun_request(
             raise ValueError(
                 "target_database must be a plain ASCII identifier up to 63 characters"
             )
-        if artifact_root is not None:
-            raise ValueError("--artifact-root is supported only with SQLite")
     else:
         if target_database is not None:
             raise ValueError("target_database requires postgres=True")
@@ -732,7 +726,7 @@ def _cancel_request(task, db, *, postgres=False):
     return ["cancel", task, *_backend_args(db, postgres)], None
 
 
-def _restore_artifact_request(task, file, db, *, artifact_root):
+def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
     file = _absolute_path(file, "FILE requires a nonempty path")
@@ -741,8 +735,7 @@ def _restore_artifact_request(task, file, db, *, artifact_root):
         "artifact-restore",
         task,
         file,
-        "--db",
-        _db_path(db),
+        *_backend_args(db, postgres),
         "--artifact-root",
         root,
     ], None
@@ -874,7 +867,6 @@ def _report(
     require_rerun=False,
     dry_run=False,
     allow_artifacts=False,
-    allow_recomputed=False,
     allow_placement=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
@@ -888,7 +880,7 @@ def _report(
         if dry_run:
             if report.keys() != {"version", "rerun"}:
                 raise ValueError
-            _check_rerun(report["rerun"], allow_recomputed=allow_recomputed)
+            _check_rerun(report["rerun"], allow_recomputed=allow_artifacts)
             return report
         fields = {"version", "tasks"}
         if require_rerun or (allow_rerun and "rerun" in report):
@@ -907,7 +899,7 @@ def _report(
         ):
             raise ValueError
         if "rerun" in fields:
-            _check_rerun(report["rerun"], allow_recomputed=allow_recomputed)
+            _check_rerun(report["rerun"], allow_recomputed=allow_artifacts)
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
         task_fields = {"status", "value", "worker", "eligible_at_ms"}
@@ -957,9 +949,10 @@ def run(
 
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
-    For SQLite only, pass an existing private artifact_root to let tasks
-    return bytes up to 2 KiB. The successful task's report contains a local
-    ArtifactRef in "artifact" instead of a "value" member.
+    On either backend, pass an existing private artifact_root on persistent
+    local storage to let tasks return bytes up to 2 KiB. The successful
+    task's report contains a local ArtifactRef in "artifact" instead of a
+    "value" member.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement and artifact_root are mutually exclusive. A configured report
@@ -989,7 +982,7 @@ def inspect(db=None, *, postgres=False):
     """Read a stored report without executing tasks or loading source.
 
     SQLite and PostgreSQL reports may include the bounded lineage object
-    described by rerun(). SQLite artifact references are reported without
+    described by rerun(). Local artifact references are reported without
     opening the artifact store. Configured ordinary runs instead include their
     current placement_revision.
     """
@@ -997,8 +990,7 @@ def inspect(db=None, *, postgres=False):
         _native(_inspect_request(db, postgres=postgres), capture=True),
         running=False,
         allow_rerun=True,
-        allow_artifacts=not postgres,
-        allow_recomputed=not postgres,
+        allow_artifacts=True,
         allow_placement=True,
     )
 
@@ -1032,18 +1024,22 @@ def cancel(task, db=None, *, postgres=False):
     return reply
 
 
-def restore_artifact(task, file, db, *, artifact_root):
-    """Restore missing local bytes for one task's accepted SQLite artifact.
+def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
+    """Restore missing local bytes for one task's accepted artifact.
 
-    Pass an exact copy as file and the original private artifact_root. The
-    native engine opens the file and verifies digest and length. It does not
-    overwrite a corrupt object, change the accepted result, or run tasks.
+    Select the existing SQLite db or postgres=True for the local database
+    configured in RUSTFLOW_POSTGRES_DSN. Pass an exact copy as file and the
+    original private artifact_root. The native engine opens the file and
+    verifies digest and length. It does not overwrite a corrupt object,
+    change the accepted result, or run tasks.
 
     Return a version-1 report with the exact task name and its retained local
     artifact reference. LocalCommandError means no usable report was received,
     not that nothing changed. The SDK never automatically retries.
     """
-    request = _restore_artifact_request(task, file, db, artifact_root=artifact_root)
+    request = _restore_artifact_request(
+        task, file, db, postgres=postgres, artifact_root=artifact_root
+    )
     result = _native(request, capture=True)
     if result.returncode != 0:
         raise LocalCommandError(
@@ -1113,8 +1109,8 @@ def resume_linked(
     target, the exact repair source used to create it. The target pins the
     selection, any repair, and retained inputs; the parent database is not
     needed. Accepted work is preserved, and holds and cancellations are not reset.
-    If SQLite artifacts were enabled, pass the private artifact root used for
-    the rerun. PostgreSQL targets do not support artifacts.
+    If artifacts were enabled, pass the same private artifact root used for
+    the rerun.
 
     Return the execution report with linked lineage, or raise
     LocalRunIncomplete with .report if any selected task has not succeeded.
@@ -1134,7 +1130,6 @@ def resume_linked(
         running=True,
         require_rerun=True,
         allow_artifacts=artifact_root is not None,
-        allow_recomputed=not postgres,
     )
 
 
@@ -1160,9 +1155,9 @@ def rerun(
     parent. Pass dry_run=True or name a separate precreated, empty database on
     the same local Unix-socket endpoint via target_database. The name must be a
     plain ASCII identifier matching [A-Za-z_][A-Za-z0-9_]{0,62}; connection
-    settings other than the database name stay unchanged. PostgreSQL operates on
-    scalar/control runs only: no SQLite paths or artifacts. Linked PostgreSQL
-    targets can be inspected and resumed, but not used as rerun parents.
+    settings other than the database name stay unchanged. Do not pass SQLite
+    paths. Linked PostgreSQL targets can be inspected and resumed, but not
+    used as rerun parents.
 
     Pass an iterable of 1–64 distinct task names. By default only those tasks
     are selected. include_downstream=True includes all transitive
@@ -1216,5 +1211,4 @@ def rerun(
         require_rerun=True,
         dry_run=dry_run,
         allow_artifacts=artifact_root is not None,
-        allow_recomputed=not postgres,
     )

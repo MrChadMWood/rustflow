@@ -27,7 +27,7 @@ def _add_artifact_root(parser):
     parser.add_argument(
         "--artifact-root",
         metavar="PATH",
-        help="existing private artifact store for bounded bytes returns (SQLite only)",
+        help="existing private local artifact store for bounded bytes returns",
     )
 
 
@@ -158,14 +158,12 @@ def main(argv=None):
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
-        help="restore missing bytes for one accepted artifact (SQLite only)",
+        help="restore missing bytes for one accepted artifact",
         allow_abbrev=False,
     )
     restore.add_argument("task", metavar="TASK", help="exact task name")
     restore.add_argument("file", metavar="FILE", help="file containing an exact copy")
-    restore.add_argument(
-        "--db", metavar="DB", required=True, help="existing SQLite database"
-    )
+    _add_backend(restore, db_help="existing SQLite database")
     restore.add_argument(
         "--artifact-root",
         metavar="ROOT",
@@ -179,7 +177,11 @@ def main(argv=None):
             return 0
         if options.command == "artifact-restore":
             report = local.restore_artifact(
-                options.task, options.file, options.db, artifact_root=options.artifact_root
+                options.task,
+                options.file,
+                options.db,
+                postgres=options.postgres,
+                artifact_root=options.artifact_root,
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0

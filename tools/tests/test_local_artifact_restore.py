@@ -22,6 +22,7 @@ _REF = {
 }
 _REPORT = {"version": 1, "task": _TASK, "artifact": _REF}
 _ARGS = [_TASK, "link/../copy bytes", "--db", "preview db", "--artifact-root", "cas"]
+_PG_ARGS = [*_ARGS[:2], "--postgres", *_ARGS[4:]]
 _PRIVATE = "operator-private-detail"
 
 
@@ -31,13 +32,20 @@ def _result(message, status=0):
 
 class LocalArtifactRestore(unittest.TestCase):
     def test_cli_and_sdk_send_same_source_free_path_only_request(self):
+        for cli, selector, kwargs in (
+            (_ARGS, ["--db", str(Path.cwd() / "preview db")], {"db": "preview db"}),
+            (_PG_ARGS, ["--postgres"], {"postgres": True}),
+        ):
+            with self.subTest(selector=selector):
+                self._check_requests(cli, selector, kwargs)
+
+    def _check_requests(self, cli, selector, kwargs):
         native = [
             local._NATIVE,
             "artifact-restore",
             _TASK,
             str(Path.cwd() / _ARGS[1]),
-            "--db",
-            str(Path.cwd() / "preview db"),
+            *selector,
             "--artifact-root",
             str(Path.cwd() / "cas"),
         ]
@@ -52,7 +60,7 @@ class LocalArtifactRestore(unittest.TestCase):
         ):
             self.assertEqual(
                 local.restore_artifact(
-                    _TASK, Path(_ARGS[1]), "preview db", artifact_root=Path("cas")
+                    _TASK, Path(_ARGS[1]), artifact_root=Path("cas"), **kwargs
                 ),
                 _REPORT,
             )
@@ -67,7 +75,7 @@ class LocalArtifactRestore(unittest.TestCase):
             sdk_call = run.call_args
             run.reset_mock()
             with redirect_stdout(StringIO()) as stdout:
-                self.assertEqual(_local_cli.main(["artifact-restore", *_ARGS]), 0)
+                self.assertEqual(_local_cli.main(["artifact-restore", *cli]), 0)
             self.assertEqual(json.loads(stdout.getvalue()), _REPORT)
             self.assertEqual(run.call_args_list, [sdk_call])
 
@@ -84,10 +92,9 @@ class LocalArtifactRestore(unittest.TestCase):
                         with self.assertRaises(ValueError) as error:
                             local.restore_artifact(_TASK, **arguments)
                         self.assertNotIn(_PRIVATE, str(error.exception))
-            with self.assertRaises(TypeError):
-                local.restore_artifact(
-                    _TASK, "copy", "db", artifact_root="root", postgres=True
-                )
+            for kwargs in ({}, {"db": "db", "postgres": True}, {"postgres": 1}):
+                with self.subTest(backend=kwargs), self.assertRaises(ValueError):
+                    local.restore_artifact(_TASK, "copy", artifact_root="root", **kwargs)
             run.assert_not_called()
 
     def test_cli_refuses_invalid_options_and_values_before_launch(self):
@@ -96,7 +103,9 @@ class LocalArtifactRestore(unittest.TestCase):
                 [_TASK],
                 _ARGS[:4],
                 [*_ARGS[:2], *_ARGS[4:]],
-                [*_ARGS, "--postgres", _PRIVATE],
+                _PG_ARGS[:3],
+                [*_ARGS, "--postgres"],
+                [*_PG_ARGS, _PRIVATE],
                 [*_ARGS, "--python", _PRIVATE],
                 [*_ARGS[:4], "--artifact", _PRIVATE],
             ):
@@ -166,7 +175,7 @@ class LocalArtifactRestore(unittest.TestCase):
             redirect_stdout(StringIO()) as stdout,
             redirect_stderr(StringIO()) as stderr,
         ):
-            self.assertEqual(_local_cli.main(["artifact-restore", *_ARGS]), 2)
+            self.assertEqual(_local_cli.main(["artifact-restore", *_PG_ARGS]), 2)
         self.assertEqual(stdout.getvalue(), "")
         self.assertIn("invalid artifact restoration report", stderr.getvalue())
         self.assertNotIn(_PRIVATE, stderr.getvalue())
