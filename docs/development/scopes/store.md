@@ -18,6 +18,23 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Assessed exclusion release
+
+The stopped-and-assessed command is a trusted native-library boundary, not a
+public assertion of physical stop. Its operator adapter must authenticate the
+actor and validate a retained assessment for the exact attempt, destination
+operation and complete declared write set. The assessment must establish that
+neither the old execution nor delayed requests can still write, and account for
+partial effects. Lease expiry, a cancellation acknowledgement, or loss of a
+launcher is not enough. The SQL store retains a digest and a secret-free reason
+code, not external credentials, raw adapter responses, or free-form evidence.
+
+Evidence verification runs outside SQL. The write transaction compares the
+current deployment and exact hold, then records the release and removes the
+exclusion together. The release generation orders native decisions; it does not
+fence destination writes. The attempt, accepted outcome and protected keys stay
+unchanged. The command never enqueues work or grants repeat authorization.
+
 ### Native trigger acceptance
 
 `SqliteTaskStore` reads a trigger cursor before evaluation and compares its
