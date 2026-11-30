@@ -122,6 +122,21 @@ CREATE TABLE write_reservation (
 
 CREATE INDEX write_reservation_unreleased ON write_reservation (generation) WHERE released = 0;
 
+CREATE TABLE once_recovery (
+    hold_generation INTEGER PRIMARY KEY REFERENCES write_reservation (generation),
+    authority TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 128),
+    reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128),
+    action TEXT NOT NULL CHECK (action IN ('non_start', 'accept_possible_overlap_and_duplicate_effects')),
+    hold_reason TEXT NOT NULL CHECK (hold_reason IN ('unresolved', 'cancelled', 'failed')),
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    binding TEXT NOT NULL CHECK (length(binding) = 71),
+    UNIQUE (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE dispatch_gate_seal (
     attempt TEXT PRIMARY KEY REFERENCES attempt (id),
     hold_generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation),

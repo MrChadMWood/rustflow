@@ -54,8 +54,9 @@ of non-start.
 
 Use of a matching audit would be one-shot and transfer only exclusion. The
 original attempt owns the guards permanently, and the replacement would need
-a fresh acknowledged gate grant before dispatch. This is a pure model; neither
-backend nor the operator CLI implements these once-specific transitions yet.
+a fresh acknowledged gate grant before dispatch. SQLite implements
+[audit recording and lookup](store.md#write-once-enforcement-boundary), not
+decision use. The operator CLI does not expose these once-specific actions.
 
 ### Keep-held and abandon decisions
 
