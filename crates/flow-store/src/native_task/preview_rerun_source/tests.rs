@@ -88,14 +88,15 @@ fn selected_rerun_pins_an_exact_local_artifact_without_reading_its_bytes() {
     let path = scratch.path().join("source.db");
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
     let cas = LocalArtifacts::initialize(scratch.path(), NAMESPACE).unwrap();
-    let invocations = ["producer", "consumer"].map(|name| Invocation {
+    let invocations = ["seed", "producer", "consumer"].map(|name| Invocation {
         output_contract: artifact_output_contract(),
         ..invocation(name)
     });
-    let predecessors = [keys(&[]), keys(&["producer"])];
-    let source = read_plan(&invocations, &predecessors, &[None; 2]);
+    let predecessors = [keys(&[]), keys(&["seed"]), keys(&["producer"])];
+    let source = read_plan(&invocations, &predecessors, &[None; 3]);
     store.submit_local_preview_plan(&source).unwrap();
     let worker = store.register_worker("worker").unwrap();
+    accept_success(&mut store, &invocations[0], &worker);
     let deadline = Instant::now() + Duration::from_secs(10);
     let reference = cas
         .install(
@@ -114,7 +115,7 @@ fn selected_rerun_pins_an_exact_local_artifact_without_reading_its_bytes() {
     )
     .unwrap();
     let request = Completion {
-        fence: admit(&mut store, &invocations[0], &worker),
+        fence: admit(&mut store, &invocations[1], &worker),
         commit: "accepted-artifact".into(),
         status: OutcomeStatus::Succeeded,
         outcome: bundle.outcome_digest(),
@@ -122,7 +123,11 @@ fn selected_rerun_pins_an_exact_local_artifact_without_reading_its_bytes() {
     store
         .complete_local_bundle(&request, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline)
         .unwrap();
-    accept_success(&mut store, &invocations[1], &worker);
+    accept_success(&mut store, &invocations[2], &worker);
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let plan_selected =
+        || reader.prepare_local_preview_rerun(&source, &keys(&["consumer", "seed", "producer"]));
+    let present = plan_selected().unwrap();
     drop(cas);
     std::fs::remove_file(
         scratch
@@ -132,21 +137,62 @@ fn selected_rerun_pins_an_exact_local_artifact_without_reading_its_bytes() {
     )
     .unwrap();
 
-    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
     reader.verify_local_preview_plan(&source).unwrap();
+    let missing = plan_selected().unwrap();
+    assert_eq!(missing, present);
+    assert_eq!(missing.recomputed.len(), 1);
+    let replaced = &missing.recomputed["producer"];
+    assert_eq!(replaced.commit, request.commit);
+    assert_eq!(replaced.outcome, request.outcome);
+    assert_eq!(replaced.value, reference.to_value());
+    assert_eq!(missing.tasks[2].predecessors, ["producer"]);
+    assert!(missing.tasks.iter().all(|task| task.retained.is_empty()));
+    assert!(missing.validate().is_ok());
+    assert_eq!(
+        reader
+            .prepare_local_preview_rerun_with_selection(&source, &keys(&["seed"]), true, false)
+            .unwrap(),
+        missing,
+    );
+    assert_eq!(
+        reader.lookup(&request.commit).unwrap().unwrap().completion,
+        request
+    );
+
     let linked = reader
         .prepare_local_preview_rerun(&source, &keys(&["consumer"]))
         .unwrap();
     assert!(linked.artifacts);
+    assert!(linked.recomputed.is_empty());
     let retained = &linked.tasks[0].retained["producer"];
     assert_eq!(retained.commit, request.commit);
     assert_eq!(retained.outcome, request.outcome);
     assert_eq!(retained.value, reference.to_value());
     assert_eq!(preview_value_artifact(&retained.value), Some(reference));
-    let invocations = linked.invocations().unwrap();
-    assert_eq!(invocations.len(), 1);
-    assert_eq!(invocations[0].id.task, "consumer");
-    assert_eq!(invocations[0].output_contract, artifact_output_contract());
+    let target = linked.invocations().unwrap();
+    assert_eq!(target.len(), 1);
+    assert_eq!(target[0].id.task, "consumer");
+    assert_eq!(target[0].output_contract, artifact_output_contract());
+
+    // Selection does not make a corrupt historical receipt eligible.
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET digest = ?1 WHERE commit_id = ?2",
+            params![blob_digest(b"changed outcome"), request.commit],
+        )
+        .unwrap();
+    assert!(matches!(
+        plan_selected(),
+        Err(PreviewRerunError::Native(CommandError::Format))
+    ));
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET digest = ?1 WHERE commit_id = ?2",
+            params![request.outcome, request.commit],
+        )
+        .unwrap();
 
     // The same canonical receipt and bundle are not eligible under the scalar contract.
     store

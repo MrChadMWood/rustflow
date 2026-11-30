@@ -1,4 +1,4 @@
-//! Content-addressed SQLite preview selection, retained results, and repair pins.
+//! Content-addressed SQLite preview selection, result provenance, and repair pins.
 
 use super::{
     local_preview::{
@@ -23,6 +23,9 @@ pub struct PreviewRerun {
     /// Bind the opt-in scalar-or-local-bytes contract for this linked revision.
     #[serde(default, skip_serializing_if = "is_false")]
     pub artifacts: bool,
+    /// Historical artifact receipts of selected tasks, never used as target inputs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recomputed: BTreeMap<String, PreviewRetained>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -100,7 +103,18 @@ impl PreviewRerun {
         }
         let mut seen = BTreeSet::new();
         let mut history = BTreeMap::new();
-        let mut bundles = BTreeSet::new();
+        let mut commits = BTreeSet::new();
+        require(self.artifacts || self.recomputed.is_empty())?;
+        for (producer, result) in &self.recomputed {
+            require(
+                selected.contains(producer.as_str())
+                    && valid_key(&result.commit)
+                    && valid_digest(&result.outcome)
+                    && commits.insert(&result.commit),
+            )?;
+            let reference = preview_value_artifact(&result.value).ok_or(Rejection::Invalid)?;
+            validate_outcome(result, ReturnValue::Artifact(reference))?;
+        }
         for task in &self.tasks {
             require(
                 identifier(&task.name)
@@ -125,7 +139,7 @@ impl PreviewRerun {
                     require(previous == result)?;
                 } else {
                     require(
-                        bundles.insert(&result.commit)
+                        commits.insert(&result.commit)
                             && history.len() + selected.len() <= MAX_TASKS as usize,
                     )?;
                     let returned = match &result.value {
@@ -139,16 +153,7 @@ impl PreviewRerun {
                         ),
                         _ => return Err(Rejection::Invalid.into()),
                     };
-                    let bundle = ResultBundle::new(
-                        NAMESPACE,
-                        ProposedOutcome::Succeeded {
-                            returned: Some(returned),
-                            outputs: vec![],
-                            checks: vec![],
-                        },
-                    )
-                    .map_err(|_| Rejection::Invalid)?;
-                    require(bundle.outcome_digest() == result.outcome)?;
+                    validate_outcome(result, returned)?;
                 }
             }
             seen.insert(task.name.as_str());
@@ -187,6 +192,19 @@ impl PreviewRerun {
     }
 }
 
+fn validate_outcome(result: &PreviewRetained, returned: ReturnValue) -> Result<()> {
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(returned),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .map_err(|_| Rejection::Invalid)?;
+    require(bundle.outcome_digest() == result.outcome)
+}
+
 fn digest(domain: &[u8], value: &impl Serialize) -> Result<String> {
     let mut bytes = domain.to_vec();
     serde_json::to_writer(&mut bytes, value).map_err(|_| CommandError::Format)?;
@@ -212,6 +230,7 @@ mod tests {
         let plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
         assert_eq!(plan.repair, None);
         assert!(!plan.artifacts);
+        assert!(plan.recomputed.is_empty());
         assert_eq!(serde_json::to_string(&plan).unwrap(), UNREPAIRED_MANIFEST);
         assert_eq!(
             plan.revision().unwrap(),
@@ -250,21 +269,10 @@ mod tests {
         plan.artifacts = true;
         assert_ne!(plan.revision().unwrap(), old_revision);
         let hash = blob_digest(b"retained bytes");
-        let bundle_for = |reference: &ArtifactRef| {
-            ResultBundle::new(
-                reference.workspace_id(),
-                ProposedOutcome::Succeeded {
-                    returned: Some(ReturnValue::Artifact(reference.clone())),
-                    outputs: vec![],
-                    checks: vec![],
-                },
-            )
-            .unwrap()
-        };
         let reference = ArtifactRef::local(NAMESPACE, &hash, MAX_ARTIFACT_BYTES).unwrap();
         let result = PreviewRetained {
             commit: "accepted-artifact".into(),
-            outcome: bundle_for(&reference).outcome_digest(),
+            outcome: artifact_outcome(&reference),
             value: reference.to_value(),
         };
         plan.tasks[0]
@@ -299,13 +307,111 @@ mod tests {
                 .into_iter()
                 .chain(rejected_refs.iter().map(|reference| PreviewRetained {
                     commit: result.commit.clone(),
-                    outcome: bundle_for(reference).outcome_digest(),
+                    outcome: artifact_outcome(reference),
                     value: reference.to_value(),
                 }))
         {
-            plan.tasks[0].retained.insert("producer".into(), invalid);
+            plan.tasks[0]
+                .retained
+                .insert("producer".into(), invalid.clone());
             assert!(plan.validate().is_err());
+            plan.tasks[0].retained.clear();
+            plan.recomputed.insert("consumer".into(), invalid);
+            assert!(plan.validate().is_err());
+            plan.recomputed.clear();
         }
+    }
+
+    #[test]
+    fn recomputed_pins_bind_revision_without_binding_inputs() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        plan.artifacts = true;
+        let before = plan.invocations().unwrap().remove(0);
+        let reference =
+            ArtifactRef::local(NAMESPACE, &blob_digest(b"historical bytes"), 16).unwrap();
+        let artifact = PreviewRetained {
+            commit: "historical-artifact".into(),
+            outcome: artifact_outcome(&reference),
+            value: reference.to_value(),
+        };
+        plan.recomputed.insert("consumer".into(), artifact.clone());
+        let after = plan.invocations().unwrap().remove(0);
+        assert_ne!(before.id.revision, after.id.revision);
+        assert_eq!(before.inputs, after.inputs);
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PreviewRerun>(&bytes).unwrap(),
+            plan
+        );
+
+        let mut changed_receipt = plan.clone();
+        changed_receipt
+            .recomputed
+            .get_mut("consumer")
+            .unwrap()
+            .commit = "other-commit".into();
+        assert_ne!(changed_receipt.revision().unwrap(), after.id.revision);
+
+        let scalar = PreviewRetained {
+            commit: "historical-scalar".into(),
+            outcome: ResultBundle::new(
+                NAMESPACE,
+                ProposedOutcome::Succeeded {
+                    returned: Some(ReturnValue::Null),
+                    outputs: vec![],
+                    checks: vec![],
+                },
+            )
+            .unwrap()
+            .outcome_digest(),
+            value: Value::Null,
+        };
+        let mut invalid = plan.clone();
+        invalid.artifacts = false;
+        assert!(invalid.validate().is_err());
+        invalid = plan.clone();
+        invalid.recomputed = BTreeMap::from([("omitted".into(), artifact.clone())]);
+        assert!(invalid.validate().is_err());
+        invalid = plan.clone();
+        invalid.recomputed.insert("consumer".into(), scalar);
+        assert!(invalid.validate().is_err());
+        invalid = plan.clone();
+        invalid
+            .recomputed
+            .get_mut("consumer")
+            .unwrap()
+            .commit
+            .clear();
+        assert!(invalid.validate().is_err());
+
+        // Retained and recomputed producers must not share commit identifiers.
+        invalid = plan.clone();
+        invalid.tasks[0]
+            .retained
+            .insert("omitted".into(), artifact.clone());
+        assert!(invalid.validate().is_err());
+
+        let mut sibling = plan.tasks[0].clone();
+        sibling.name = "sibling".into();
+        plan.tasks.push(sibling);
+        plan.recomputed.insert("sibling".into(), artifact);
+        assert!(plan.validate().is_err());
+        plan.recomputed.get_mut("sibling").unwrap().commit = "sibling-commit".into();
+        // The same artifact/outcome may legitimately come from two producers.
+        assert!(plan.validate().is_ok());
+    }
+
+    fn artifact_outcome(reference: &ArtifactRef) -> String {
+        ResultBundle::new(
+            reference.workspace_id(),
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(reference.clone())),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+        .outcome_digest()
     }
 
     #[test]
@@ -341,6 +447,7 @@ mod tests {
             }],
             repair: None,
             artifacts: false,
+            recomputed: BTreeMap::new(),
         };
         let before = plan.invocations().unwrap().remove(0);
         plan.tasks[0].retained.get_mut("producer").unwrap().commit = "commit2".into();

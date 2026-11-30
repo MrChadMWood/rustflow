@@ -37,6 +37,8 @@ impl SqliteTaskStore {
     /// nor permanently failure-blocked and never attempted. The source remains
     /// unchanged. The returned plan has no repair pin. Retained artifacts pin
     /// metadata only: the caller must verify required bytes before target creation.
+    /// Prior artifact successes of selected tasks are pinned only as history;
+    /// their old bytes are not inputs to the new target.
     pub fn prepare_local_preview_rerun_with_selection(
         &self,
         source: &[PreviewSubmission<'_>],
@@ -152,10 +154,16 @@ impl SqliteTaskStore {
         }
 
         let mut tasks = Vec::with_capacity(names.len());
+        let mut recomputed = BTreeMap::new();
         for task in source {
             let name = &task.invocation.id.task;
             if !names.contains(name.as_str()) {
                 continue;
+            }
+            if let Some(TaskState::Succeeded { bundle, .. }) = states.get(name.as_str())
+                && preview_artifact(bundle).is_some()
+            {
+                recomputed.insert(name.clone(), pin_success(&tx, &task.invocation.id, bundle)?);
             }
             let mut predecessors = Vec::new();
             let mut retained = BTreeMap::new();
@@ -189,6 +197,7 @@ impl SqliteTaskStore {
             tasks,
             repair: None,
             artifacts,
+            recomputed,
         })
     }
 }
