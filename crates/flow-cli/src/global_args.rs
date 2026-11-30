@@ -13,6 +13,7 @@ fn arity(flag: &OsStr) -> usize {
     match flag.to_str() {
         Some("--select-output") => 2,
         Some("--secret-env") => 3,
+        Some("--postgres-socket") => 6,
         Some(
             "--profile"
             | "--archive-budget"
@@ -281,4 +282,24 @@ mod tests {
             );
         }
     }
+}
+#[test]
+fn postgres_socket_owns_its_literal_values() {
+    let args = [
+        "recovery",
+        "list",
+        "--postgres-socket",
+        "/socket",
+        "5432",
+        "--json",
+        "operator",
+        "space",
+        "inc",
+        "--limit",
+        "1",
+        "--json",
+    ];
+    let parsed = extract(args.into_iter().map(OsString::from).collect());
+    assert_eq!(parsed.json, 1);
+    assert_eq!(parsed.args[5], "--json");
 }
