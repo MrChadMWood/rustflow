@@ -85,6 +85,9 @@ docker exec "$cid" pg_restore -U postgres --single-transaction --exit-on-error \
     --no-owner --no-privileges --dbname=native_once_restored /tmp/native-once.dump
 run_case native_once_restored once_admission_postgres restore_retains_once_admission
 
+docker exec "$cid" createdb -U postgres native_stable_partition_once
+run_case native_stable_partition_once stable_partition_once_postgres stable_partition_once_guard_survives_membership_successor
+
 docker exec "$cid" createdb -U postgres native_protected_source
 run_case native_protected_source protected_postgres admission_race_regrouping_loss_and_rollback
 docker exec "$cid" pg_dump -U postgres --format=custom \
