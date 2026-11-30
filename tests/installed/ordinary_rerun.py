@@ -1,0 +1,419 @@
+"""Verify ordinary selected rerun using an exact installed SQLite wheel."""
+
+import argparse
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+from local_preview import (
+    FIXTURES,
+    NO_VALUE,
+    ROOT,
+    check_report,
+    command,
+    db_snapshot,
+    require,
+)
+
+TRANSITIVE = b"""
+
+
+@task(inputs={"c": "C"})
+def E(c):
+    record("E")
+    return c + 1
+"""
+
+SDK = """\
+import json
+import sys
+
+from flow_sdk.local import rerun
+
+source, original, target, *tasks = sys.argv[1:]
+if target == "--dry-run":
+    report = rerun(source, original, tasks, dry_run=True, workers=2)
+else:
+    report = rerun(source, original, tasks, target, workers=2)
+print(json.dumps(report))
+"""
+
+IMPORT_PROBE = """\
+import sys
+
+
+def observe(event, args):
+    if event == "exec" and SENTINEL in args[0].co_consts:
+        with open("source-imports", "ab") as imports:
+            imports.write(b"imported\\n")
+
+
+SENTINEL = "Installed selected-rerun fixture: import probe 86d71120."
+sys.addaudithook(observe)
+"""
+
+
+def install(root, wheel, env):
+    venv = root / "venv"
+    command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
+    bin_dir = venv / "bin"
+    env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
+    python = bin_dir / "python"
+    command(
+        "install wheel",
+        [
+            python,
+            "-I",
+            "-m",
+            "pip",
+            "--isolated",
+            "--disable-pip-version-check",
+            "install",
+            "--no-index",
+            wheel,
+        ],
+        root,
+        env,
+    )
+    # Ordinary DAGs admit no arbitrary module-level expressions. Observe their
+    # actual module execution, not compilation, even in env-cleared workers.
+    site = Path(
+        command(
+            "locate private site-packages",
+            [
+                python,
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            root,
+            env,
+        ).strip()
+    )
+    require(site.is_relative_to(venv), "probe must stay within the private venv")
+    (site / "_rerun_import_probe.py").write_text(IMPORT_PROBE, encoding="utf-8")
+    (site / "_rerun_import_probe.pth").write_text(
+        "import _rerun_import_probe\n", encoding="utf-8"
+    )
+    return bin_dir / "flow", python
+
+
+def facts(db):
+    # Public original inspect omits native identities. Read the exact persisted
+    # parent receipts as an oracle; never manufacture claims or other records.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        namespace, incarnation = con.execute(
+            "SELECT namespace, incarnation FROM deployment"
+        ).fetchone()
+        [(run, revision)] = con.execute("SELECT DISTINCT run, revision FROM invocation")
+        receipts = {
+            name: {"commit": commit, "outcome": outcome}
+            for name, commit, outcome in con.execute(
+                "SELECT task, commit_id, digest FROM accepted WHERE succeeded = 1"
+            )
+        }
+    return {"namespace": namespace, "incarnation": incarnation}, run, revision, receipts
+
+
+def check_effects(cwd, expected):
+    actual = {path.stem: path.read_text() for path in cwd.glob("*.effect")}
+    require(
+        actual == {name: (name + "\n") * n for name, n in expected.items()},
+        f"unexpected task effects: {actual}",
+    )
+
+
+def check_selection(
+    root, flow, python, env, name, value, *, sdk=False, transitive=False
+):
+    cwd = root / name
+    cwd.mkdir()
+    source, parent, target = (
+        cwd / path for path in ("dag.py", "original.sqlite", "target.sqlite")
+    )
+    exact = (FIXTURES / "rerun.py").read_bytes() + (TRANSITIVE if transitive else b"")
+    source.write_bytes(exact)
+    (cwd / "value.json").write_text(json.dumps(value), encoding="utf-8")
+    imports = cwd / "source-imports"
+    selected = ["B", "C", "E"] if transitive else ["B", "C"]
+
+    def invoke(label, argv, *, code=0):
+        return command(label, argv, cwd, env, code=code)
+
+    def cli(tasks):
+        return [
+            flow,
+            "rerun",
+            source,
+            "--from-db",
+            parent,
+            *(item for task in tasks for item in ("--task", task)),
+        ]
+
+    original = invoke(
+        "original failure",
+        [flow, "run", source, "--db", parent, "--workers", "2"],
+        code=1,
+    )
+    check_report(
+        original,
+        {
+            "A": ("succeeded", value),
+            "B": ("failed", NO_VALUE),
+            "D": ("succeeded", -9),
+            **dict.fromkeys(selected[1:], ("blocked", NO_VALUE)),
+        },
+    )
+    initial_effects = dict.fromkeys(("A", "B", "D"), 1)
+    check_effects(cwd, initial_effects)
+    initial_imports = imports.read_bytes()
+    require(initial_imports, "module import probe did not observe original execution")
+    retained = db_snapshot(parent, ignore_empty_wal=True)
+    identity, run, revision, receipts = facts(parent)
+    require(receipts.keys() == {"A", "D"}, "expected exactly two accepted successes")
+    (cwd / "ready").touch()
+
+    # Run every refusal with the fixture repaired: accidental dispatch is observable.
+    invoke("omitted failed prerequisite", [*cli(selected[1:]), "--db", target], code=2)
+    source.write_bytes(exact + b"\n# same declarations, different bytes\n")
+    invoke("source-byte drift", [*cli(selected), "--db", target], code=2)
+    source.write_bytes(exact)
+    invoke("original is not a fresh target", [*cli(selected), "--db", parent], code=2)
+    target.write_bytes(b"already occupied\n")
+    invoke("occupied target", [*cli(selected), "--db", target], code=2)
+    require(
+        target.read_bytes() == b"already occupied\n", "refusal rewrote an occupied path"
+    )
+    target.unlink()
+    invoke("PostgreSQL refused", [*cli(selected), "--db", target, "--postgres"], code=2)
+
+    dry = json.loads(
+        invoke("CLI dry-run", [*cli(selected), "--dry-run", "--workers", "2"])
+    )
+    require(
+        dry.keys() == {"version", "rerun"}
+        and type(dry["version"]) is int
+        and dry["version"] == 1,
+        "wrong dry-run envelope",
+    )
+    lineage = dry["rerun"]
+    require(
+        isinstance(lineage.get("revision"), str)
+        and lineage["revision"]
+        and lineage["revision"] != revision,
+        "dry-run did not propose a new revision",
+    )
+    require(
+        lineage
+        == {
+            "parent": identity,
+            "parent_revision": revision,
+            "revision": lineage["revision"],
+            "selected": selected,
+            "reused": {"B": {"A": receipts["A"]}},
+        },
+        f"dry-run did not pin the exact parent receipt: {lineage}",
+    )
+    sdk_call = [python, "-I", "-c", SDK, source, parent]
+    require(
+        json.loads(invoke("SDK dry-run", [*sdk_call, "--dry-run", *selected])) == dry,
+        "CLI and SDK dry-run disagree",
+    )
+    require(
+        not list(cwd.glob("target.sqlite*")),
+        "refusal or dry-run touched the fresh target",
+    )
+    require(
+        imports.read_bytes() == initial_imports, "refusal or dry-run imported source"
+    )
+    require(
+        db_snapshot(parent, ignore_empty_wal=True) == retained,
+        "refusal or dry-run wrote to the parent",
+    )
+    check_effects(cwd, initial_effects)
+
+    argv = (
+        [*sdk_call, target, *selected]
+        if sdk
+        else [*cli(selected), "--db", target, "--workers", "1"]
+    )
+    executed = json.loads(invoke("selected execution", argv))
+    require(
+        executed.pop("rerun") == lineage, "execution disagreed with the dry-run lineage"
+    )
+    check_report(
+        json.dumps(executed),
+        {task: ("succeeded", 41 + i) for i, task in enumerate(selected)},
+    )
+    expected_effects = {**initial_effects, **dict.fromkeys(selected, 1), "B": 2}
+    check_effects(cwd, expected_effects)
+    target_identity, target_run, target_revision, target_receipts = facts(target)
+    require(
+        target_run == run and target_revision == lineage["revision"],
+        "target changed run or revision identity",
+    )
+    require(
+        target_identity["namespace"] == identity["namespace"]
+        and target_identity["incarnation"] != identity["incarnation"],
+        "target did not get a distinct incarnation",
+    )
+    require(
+        target_receipts.keys() == set(selected),
+        "target fabricated or omitted task receipts",
+    )
+    durable_target = db_snapshot(target, ignore_empty_wal=True)
+
+    source.unlink()
+    for db, expected in (
+        (parent, json.loads(original)),
+        (target, {**executed, "rerun": lineage}),
+    ):
+        actual = command(
+            "source-free inspect", [flow, "inspect", "--db", db], root, env
+        )
+        require(
+            json.loads(actual) == expected,
+            f"source-free inspect changed the report for {db.name}",
+        )
+    require(
+        db_snapshot(parent, ignore_empty_wal=True) == retained, "parent history changed"
+    )
+    require(
+        db_snapshot(target, ignore_empty_wal=True) == durable_target,
+        "inspect wrote to the target",
+    )
+    check_effects(cwd, expected_effects)
+
+
+def check_accepted_success(root, flow, env):
+    cwd = root / "accepted-success"
+    cwd.mkdir()
+    source, parent, target = (
+        cwd / path for path in ("dag.py", "original.sqlite", "target.sqlite")
+    )
+    source.write_bytes((FIXTURES / "rerun.py").read_bytes())
+    (cwd / "value.json").write_text("false", encoding="utf-8")
+    command("seed original", [flow, "run", source, "--db", parent], cwd, env, code=1)
+    retained = db_snapshot(parent, ignore_empty_wal=True)
+    (cwd / "ready").touch()
+    reran = json.loads(
+        command(
+            "rerun accepted A without implicit descendants",
+            [flow, "rerun", source, "--from-db", parent, "--task", "A", "--db", target],
+            cwd,
+            env,
+        )
+    )
+    lineage = reran.pop("rerun")
+    require(
+        lineage["selected"] == ["A"] and lineage["reused"] == {}, "wrong A-only lineage"
+    )
+    check_report(json.dumps(reran), {"A": ("succeeded", -11)})
+    check_effects(cwd, {"A": 2, "B": 1, "D": 1})
+    require(
+        db_snapshot(parent, ignore_empty_wal=True) == retained,
+        "A rerun wrote to the parent",
+    )
+
+
+def check_held(root, flow, env):
+    cwd = root / "held"
+    cwd.mkdir()
+    source, parent, target = (
+        cwd / path for path in ("dag.py", "original.sqlite", "target.sqlite")
+    )
+    source.write_bytes((FIXTURES / "rerun.py").read_bytes())
+    (cwd / "value.json").write_text("false", encoding="utf-8")
+    (cwd / "lose-b").touch()
+    command(
+        "lose B after its effect",
+        [flow, "run", source, "--db", parent],
+        cwd,
+        env,
+        code=2,
+    )
+    report = json.loads(
+        command("inspect held B", [flow, "inspect", "--db", parent], cwd, env)
+    )
+    require(
+        report["tasks"]["B"]["status"] == "held"
+        and report["tasks"]["C"]["status"] == "blocked",
+        "fixture did not retain a hold and its blocked descendant",
+    )
+    retained = db_snapshot(parent, ignore_empty_wal=True)
+    effects = {p.stem: p.read_text().count("\n") for p in cwd.glob("*.effect")}
+    require(
+        effects.get("B") == 1 and "C" not in effects,
+        "loss fixture did not run B exactly once",
+    )
+    imports = (cwd / "source-imports").read_bytes()
+    (cwd / "lose-b").unlink()
+    (cwd / "ready").touch()
+    for selected in (["--task", "B", "--task", "C"], ["--task", "C"]):
+        command(
+            "held or hold-blocked selection refused",
+            [flow, "rerun", source, "--from-db", parent, *selected, "--db", target],
+            cwd,
+            env,
+            code=2,
+        )
+    require(not list(cwd.glob("target.sqlite*")), "held refusal touched the target")
+    require(
+        db_snapshot(parent, ignore_empty_wal=True) == retained,
+        "held refusal wrote to the parent",
+    )
+    require(
+        (cwd / "source-imports").read_bytes() == imports, "held refusal imported source"
+    )
+    check_effects(cwd, effects)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    wheel = parser.parse_args().wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-rerun-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            env = {
+                "PATH": os.defpath,
+                "HOME": str(root),
+                "TMPDIR": str(root),
+                "LANG": "C.UTF-8",
+            }
+            flow, python = install(root, wheel, env)
+            check_selection(root, flow, python, env, "false", False)
+            check_selection(
+                root, flow, python, env, "none", None, sdk=True, transitive=True
+            )
+            check_selection(root, flow, python, env, "integer", 2**63 - 1)
+            check_accepted_success(root, flow, env)
+            check_held(root, flow, env)
+    except (
+        AssertionError,
+        KeyError,
+        OSError,
+        sqlite3.Error,
+        subprocess.TimeoutExpired,
+        ValueError,
+    ) as error:
+        print(f"FAIL installed ordinary rerun (SQLite): {error}", file=sys.stderr)
+        return 1
+
+    print(f"PASS installed ordinary rerun (SQLite): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
