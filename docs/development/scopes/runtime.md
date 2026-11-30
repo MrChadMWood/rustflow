@@ -54,6 +54,20 @@ one matching-incarnation snapshot. An exact miss is distinct from invalid
 retained history. This does not read artifact bytes or the destination, replay
 the decision, or grant authority. Legacy reconciliation lookup stays separate.
 
+On Linux, use the read-only SQLite CLI projection:
+
+```text
+flow recovery combined-reconciliation NATIVE_DB RUN REVISION TASK --json
+```
+
+Select the original invocation. A successful `found: false` with `record: null`
+is a confirmed miss, not a read error. A hit includes the original hold and
+scopes, decision authority, actor and reason, commit and resolution generation,
+the retained destination confirmation and local output bundle metadata, and
+the contract, finality, and outcome digests. No destination credentials or
+artifact bytes are returned. This command does not support PostgreSQL or mutate
+the hold or decision.
+
 For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 `GatedOncePlan::recover` to match the expected invocation pins, predecessor
 keys and write scopes after restart. `run_gated_once` checks pinned input

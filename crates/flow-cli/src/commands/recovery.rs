@@ -191,8 +191,15 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             let holds: Vec<_> = page.holds.iter().map(summary).collect();
             json!({"holds":holds,"scanned":page.scanned,"next":page.next.map(|n| n.to_string())})
         }
-        "hold" | "release" | "reconciliation" | "seal" | "eligibility" | "deliberate-repeat"
-        | "held-resolutions" | "once-recovery" => {
+        "hold"
+        | "release"
+        | "reconciliation"
+        | "seal"
+        | "eligibility"
+        | "deliberate-repeat"
+        | "held-resolutions"
+        | "once-recovery"
+        | "combined-reconciliation" => {
             let [run, revision, task] = rest else {
                 return Err(INVALID);
             };
@@ -203,6 +210,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Output, Error> {
             };
             if !id.is_valid() {
                 return Err(INVALID);
+            }
+            if action == "combined-reconciliation" {
+                return combined_history(connection, id);
             }
             let store = connection.open()?;
             if action == "held-resolutions" {
@@ -262,6 +272,41 @@ fn output(data: Value) -> Output {
             outcomes: command::no_domain_outcomes(),
         },
         output_limit: Some(OUTPUT_LIMIT),
+    }
+}
+
+fn combined_history(connection: Connection<'_>, id: InvocationId) -> Result<Output, Error> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (connection, id);
+        Err(Error("UNSUPPORTED_COMBINED_RECONCILIATION"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Connection::Sqlite(path) = connection else {
+            return Err(Error("UNSUPPORTED_COMBINED_RECONCILIATION"));
+        };
+        let store = SqliteTaskStore::open_read_only(path).map_err(read_error)?;
+        let record = store
+            .lookup_combined_reconciliation(&id)
+            .map_err(read_error)?;
+        let record = record.map(|record| -> Result<Value, Error> {
+            let request = record.request;
+            let bundle: Value = serde_json::from_slice(request.bundle.canonical_bytes())
+                .map_err(|_| Error("CORRUPT_STORE"))?;
+            Ok(json!({
+                "authority":request.authority,"original":details(&request.hold),
+                "actor":request.actor.as_str(),"reason":request.reason.as_str(),
+                "commit":request.commit.as_str(),
+                "resolution_generation":record.result.resolution_generation.to_string(),
+                "contract_digest":request.contract_digest,"finality_digest":request.finality_digest,
+                "confirmation":request.confirmation,"bundle":bundle,
+                "outcome_digest":record.result.receipt.completion.outcome,
+            }))
+        }).transpose()?;
+        Ok(output(
+            json!({"invocation":id,"found":record.is_some(),"record":record}),
+        ))
     }
 }
 
