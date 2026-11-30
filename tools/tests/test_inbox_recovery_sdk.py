@@ -31,6 +31,7 @@ from flow_sdk import (
     inspect_recovery_hold,
     list_recovery_holds,
     once_recovery_history,
+    combined_reconciliation_history,
     OnceRecoverySelector,
     OnceRecoveryUnknown,
     record_once_recovery,
@@ -48,6 +49,88 @@ def reply(*, data=None, code=None, rc=0):
         "error": None if code is None else {"code": code},
     }
     return subprocess.CompletedProcess([], rc, json.dumps(envelope).encode())
+
+
+class CombinedReconciliationHistorySdk(unittest.TestCase):
+    invocation = {"run": "run", "revision": "rev", "task": "write"}
+
+    def record(self):
+        workspace = "workspace:r128:" + "a" * 32
+        digest = "sha256:" + "b" * 64
+        output = {
+            "kind": "materialized", "binding": "asset_binding:" + digest,
+            "coordinate": "asset_coordinate:" + digest,
+            "artifact": {"format": "artifact-ref-v1", "backend": "local", "workspace_id": workspace,
+                         "blob_digest": digest, "byte_count": "0"},
+        }
+        return {
+            "authority": {"namespace": workspace, "incarnation": "live"},
+            "original": {"namespace": workspace,
+                         "summary": {"invocation": self.invocation.copy(), "attempt": "attempt", "epoch": 1,
+                                     "generation": "9007199254740993", "reason": {"kind": "cancelled_after_admission"}},
+                         "scopes": [{"kind": "asset", "asset": "orders", "partition": None}]},
+            "actor": "operator", "reason": "verified", "commit": "accepted",
+            "resolution_generation": "9007199254740994", "contract_digest": digest,
+            "finality_digest": digest, "outcome_digest": digest,
+            "confirmation": {"scope": {"namespace": workspace, "consumer": "reader", "target": "sink",
+                                       "target_incarnation": "sink-v1", "generation": 2**64 - 1},
+                             "operation": "load", "selection_digest": digest, "receipt_digest": digest,
+                             "applied": ["materialization:" + digest], "changed_rows": 0},
+            "bundle": {"format": "result-bundle-v1", "workspace": workspace, "status": "SUCCEEDED",
+                       "returned": None, "checks": [], "outputs": [output]},
+        }
+
+    def lookup(self):
+        return combined_reconciliation_history(Path("native.sqlite"), **self.invocation, native_executable="/trusted/flow")
+
+    def test_exact_hit_and_confirmed_miss(self):
+        for record in (self.record(), None):
+            with patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+                "invocation": self.invocation, "found": record is not None, "record": record,
+            })) as native:
+                self.assertEqual(self.lookup(), record)
+                native.assert_called_once()
+                self.assertEqual(native.call_args.args[0], [
+                    "/trusted/flow", "recovery", "combined-reconciliation", "native.sqlite", "run", "rev", "write", "--json",
+                ])
+
+    def test_rejects_malformed_nested_evidence(self):
+        for path, value in (
+            (("original", "summary", "invocation", "task"), "different"),
+            (("original", "summary", "reason"), {"kind": "accepted_failure", "commit": "failure"}),
+            (("resolution_generation",), "9007199254740993"),
+            (("confirmation", "scope", "generation"), True),
+            (("confirmation", "changed_rows"), 2**64),
+            (("confirmation", "applied"), [[]]),
+            (("confirmation", "scope", "namespace"), "other"),
+            (("bundle", "outputs", 0, "artifact", "backend"), "s3"),
+            (("bundle", "outputs", 0, "artifact", "byte_count"), "00"),
+            (("bundle", "outputs"), []),
+            (("finality_digest",), "invalid"),
+        ):
+            record = self.record()
+            parent = record
+            for key in path[:-1]:
+                parent = parent[key]
+            parent[path[-1]] = value
+            with self.subTest(path=path), patch("flow_sdk.client.subprocess.run", return_value=reply(data={
+                "invocation": self.invocation, "found": True, "record": record,
+            })):
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    self.lookup()
+
+    def test_read_failure_and_ambiguous_reply_are_not_misses(self):
+        for code in ("READ_FAILED", "CORRUPT_STORE", "UNSUPPORTED_COMBINED_RECONCILIATION"):
+            with patch("flow_sdk.client.subprocess.run", return_value=reply(code=code, rc=1)):
+                with self.assertRaisesRegex(NativeCommandError, code):
+                    self.lookup()
+        miss = {"invocation": self.invocation, "found": False, "record": None}
+        duplicate = reply(data=miss)
+        duplicate.stdout = duplicate.stdout.replace(b'"found": false', b'"found": true, "found": false')
+        for response in (duplicate, reply(data=miss | {"found": 0}), reply(data=miss | {"record": self.record()})):
+            with patch("flow_sdk.client.subprocess.run", return_value=response):
+                with self.assertRaisesRegex(ValueError, "INVALID_NATIVE_RESPONSE"):
+                    self.lookup()
 
 
 class OnceRecoveryRecordingSdk(unittest.TestCase):

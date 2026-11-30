@@ -173,6 +173,17 @@ Only a confirmed miss returns `None`; read failures and malformed replies
 raise. The audit can remain visible after use. This lookup is passive: it
 neither checks a live hold nor authorizes a retry.
 
+### Reading combined reconciliation history
+
+`combined_reconciliation_history(native_db, run, revision, task)` reads one
+retained Linux SQLite audit by its original invocation through the read-only
+CLI. It returns the original hold and write scopes, decision authority, both
+evidence halves, and the recorded digests and generations. A confirmed miss
+returns `None`; read errors and malformed responses raise. The SDK checks the
+response shape and exact selector but does not verify destination finality or
+read artifact bytes. This lookup does not replay a decision or grant retry
+authority.
+
 ### Discovering live recovery holds
 
 Use `list_recovery_holds` to scan live SQLite reservations in generation order.

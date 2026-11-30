@@ -196,11 +196,14 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
     try:
         result = json.loads(
             completed.stdout,
-            parse_constant=_reject_json_constant if action == "record-once-recovery" else None,
+            parse_constant=(
+                _reject_json_constant if action in ("record-once-recovery", "combined-reconciliation") else None
+            ),
             object_pairs_hook=(
                 _unique_json_object
                 if action in (
                     "list", "hold", "held-resolutions", "record-held-resolution", "once-recovery", "record-once-recovery",
+                    "combined-reconciliation",
                 )
                 else None
             ),
@@ -268,6 +271,8 @@ def _recovery_response(executable: str, action: str, args: list[str]) -> Any:
                 known.add("HELD_RESOLUTION_DENIED")
         else:
             known.update({"READ_FAILED", "CORRUPT_STORE"})
+            if action == "combined-reconciliation":
+                known.add("UNSUPPORTED_COMBINED_RECONCILIATION")
         if code in known:
             raise NativeCommandError({"error": {"code": code}})
     raise unknown()
@@ -599,6 +604,108 @@ def inspect_recovery_hold(
         if data["found"] is False and record is None:
             return None
     raise ValueError("INVALID_NATIVE_RESPONSE")
+
+
+def combined_reconciliation_history(
+    native_db: str | os.PathLike[str],
+    run: str,
+    revision: str,
+    task: str,
+    *,
+    native_executable: str | os.PathLike[str] = "flow",
+) -> dict[str, Any] | None:
+    """Read the retained Linux SQLite audit for the original invocation.
+
+    Only a confirmed miss returns None. This lookup never replays a decision
+    or checks present artifact availability or dispatch authority.
+    """
+    invocation = {"run": _recovery_key(run), "revision": _recovery_key(revision), "task": _recovery_key(task)}
+    data = _recovery_response(
+        _recovery_path(native_executable), "combined-reconciliation", [_recovery_path(native_db), *invocation.values()]
+    )
+    if _has_fields(data, "invocation", "found", "record") and data["invocation"] == invocation:
+        if data["found"] is False and data["record"] is None:
+            return None
+        if data["found"] is True and _valid_combined_reconciliation(data["record"], invocation):
+            return data["record"]
+    raise ValueError("INVALID_NATIVE_RESPONSE")
+
+
+def _recovery_digest(value: Any) -> bool:
+    return (
+        type(value) is str and len(value) == 71 and value.startswith("sha256:")
+        and all(char in "0123456789abcdef" for char in value[7:])
+    )
+
+
+def _valid_combined_reconciliation(record: Any, invocation: dict[str, str]) -> bool:
+    if not _has_fields(
+        record, "authority", "original", "actor", "reason", "commit", "resolution_generation",
+        "contract_digest", "finality_digest", "confirmation", "bundle", "outcome_digest",
+    ) or not _valid_recovery_audit_actor(record):
+        return False
+    namespace = record["authority"]["namespace"]
+    original = record["original"]
+    generation = _hold_details_generation(original, invocation, namespace)
+    if (
+        not generation or _history_generation(record["resolution_generation"]) <= generation
+        or original["summary"]["epoch"] != 1
+        or original["summary"]["reason"]["kind"] == "accepted_failure"
+        or any(scope["kind"] != "asset" or scope["partition"] is not None for scope in original["scopes"])
+        or not _is_recovery_key(record["commit"])
+        or not all(_recovery_digest(record[key]) for key in ("contract_digest", "finality_digest", "outcome_digest"))
+    ):
+        return False
+    return _valid_combined_confirmation(record["confirmation"], namespace) and _valid_combined_bundle(
+        record["bundle"], namespace, len(original["scopes"]),
+    )
+
+
+def _valid_combined_confirmation(confirmation: Any, namespace: str) -> bool:
+    if not _has_fields(confirmation, "scope", "operation", "selection_digest", "receipt_digest", "applied", "changed_rows"):
+        return False
+    scope, applied = confirmation["scope"], confirmation["applied"]
+    return (
+        _has_fields(scope, "namespace", "consumer", "target", "target_incarnation", "generation")
+        and scope["namespace"] == namespace
+        and all(_is_recovery_key(scope[k]) for k in ("consumer", "target", "target_incarnation"))
+        and type(scope["generation"]) is int and 0 < scope["generation"] < 2**64
+        and type(confirmation["changed_rows"]) is int and 0 <= confirmation["changed_rows"] < 2**64
+        and _is_recovery_key(confirmation["operation"])
+        and _recovery_digest(confirmation["selection_digest"]) and _recovery_digest(confirmation["receipt_digest"])
+        and type(applied) is list and 1 <= len(applied) <= 256
+        and all(_native_id(item, "materialization", 64) for item in applied)
+        and len(set(applied)) == len(applied)
+    )
+
+
+def _valid_combined_bundle(bundle: Any, namespace: str, scope_count: int) -> bool:
+    if (
+        not _has_fields(bundle, "format", "workspace", "status", "returned", "outputs", "checks")
+        or bundle["format"] != "result-bundle-v1" or bundle["workspace"] != namespace
+        or not _native_id(namespace, "workspace", 32) or bundle["status"] != "SUCCEEDED"
+        or bundle["returned"] is not None or bundle["checks"] != []
+        or type(bundle["outputs"]) is not list or not scope_count <= len(bundle["outputs"]) <= 64
+    ):
+        return False
+    coordinates = set()
+    for output in bundle["outputs"]:
+        if (
+            not _has_fields(output, "kind", "binding", "coordinate", "artifact")
+            or output["kind"] != "materialized" or not _native_id(output["binding"], "asset_binding", 64)
+            or not _native_id(output["coordinate"], "asset_coordinate", 64) or output["coordinate"] in coordinates
+        ):
+            return False
+        artifact = output["artifact"]
+        if (
+            not _has_fields(artifact, "format", "backend", "workspace_id", "blob_digest", "byte_count")
+            or artifact["format"] != "artifact-ref-v1" or artifact["backend"] != "local"
+            or artifact["workspace_id"] != namespace or not _recovery_digest(artifact["blob_digest"])
+            or not _unsigned(artifact["byte_count"])
+        ):
+            return False
+        coordinates.add(output["coordinate"])
+    return True
 
 
 def once_recovery_history(
