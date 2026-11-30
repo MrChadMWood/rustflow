@@ -26,7 +26,7 @@ use std::{
     num::NonZeroU64,
     os::unix::{
         fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-        net::UnixStream,
+        net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -92,6 +92,36 @@ fn start_action(config: &Path, socket: &Path, mode: u32, action: &str) -> Server
     server
 }
 
+fn assert_invalid_config(config: &Path, socket: &Path, service: &str, value: &Value) {
+    fs::write(config, serde_json::to_vec(value).unwrap()).unwrap();
+    let mut process = Server(
+        flow()
+            .arg(service)
+            .arg(config)
+            .arg("--json")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(
+            !socket.exists(),
+            "invalid config unexpectedly bound a socket"
+        );
+        assert!(Instant::now() < deadline, "invalid config was not rejected");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let response: Value = serde_json::from_reader(process.0.stdout.take().unwrap()).unwrap();
+    assert_eq!(response["error"]["code"], "INVALID_RECOVERY_CONFIG");
+    assert!(!socket.exists());
+}
+
 #[derive(Debug, Clone, Copy)]
 enum StopCase {
     Released,
@@ -102,11 +132,17 @@ enum StopCase {
     Eligibility,
     EligibilityLostReply,
     RepeatHistory,
+    RepeatLostReply,
 }
 
 #[test]
-fn cli_reads_deliberate_repeat_without_authorizing_a_claim() {
+fn cli_records_and_replays_deliberate_repeat_without_authorizing_a_claim() {
     journey(false, None, Some(StopCase::RepeatHistory));
+}
+
+#[test]
+fn lost_deliberate_repeat_reply_is_recoverable_from_passive_history_without_retry() {
+    journey(false, None, Some(StopCase::RepeatLostReply));
 }
 
 #[test]
@@ -263,10 +299,13 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
     let key = |s| StableKey::new(s).unwrap();
     let writes = WriteSet::new(key(NS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
-    if matches!(stop, Some(StopCase::RepeatHistory)) {
-        use flow_model::native_repeat::{DeliberateRepeatRequest, RepeatRisk};
-
-        let replacement = invocation("repeat", plan.digest().into(), intent.contract_digest());
+    if matches!(
+        stop,
+        Some(StopCase::RepeatHistory | StopCase::RepeatLostReply)
+    ) {
+        let mut replacement = invocation("repeat", plan.digest().into(), intent.contract_digest());
+        replacement.id.run = "replacement-run".into();
+        replacement.id.revision = "replacement-rev".into();
         let declaration = store
             .submit_gated_consumption(&load, &request, operation, &writes)
             .unwrap();
@@ -280,38 +319,23 @@ fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<Stop
         assert!(store.authorize_gated_dispatch(&fence).unwrap());
         store.cancel(&load.id).unwrap();
         let hold = store.inspect_hold(&load.id).unwrap().unwrap();
-        let history = |path: &Path, task: &str| {
-            result(
-                flow()
-                    .arg("deliberate-repeat")
-                    .arg(path)
-                    .args(["run", "rev", task, "--json"])
-                    .output()
-                    .unwrap(),
-                true,
-            )["data"]
-                .clone()
-        };
-        assert_eq!(history(&db, "load")["found"], false);
-        let decision = DeliberateRepeatRequest {
-            authority: store.deployment().clone(),
-            original: hold.clone(),
-            replacement: replacement.id.clone(),
-            actor: key("repeat-operator"),
-            reason: key("repair"),
-            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
-        };
-        assert!(store.record_deliberate_repeat(&decision).unwrap());
-        let audit = history(&db, "load");
+        let deployment = store.deployment().clone();
+        let audit = repeat_journey(
+            (&config, &socket, &db),
+            &deployment,
+            &hold,
+            &replacement.id,
+            matches!(stop, Some(StopCase::RepeatLostReply)),
+        );
         assert_eq!(
             audit,
             json!({"invocation":load.id,"found":true,"record":{
-            "authority":decision.authority,"original":{"summary":{"invocation":load.id,"attempt":hold.summary.attempt,
+            "authority":deployment,"original":{"summary":{"invocation":load.id,"attempt":hold.summary.attempt,
             "epoch":hold.summary.epoch,"generation":hold.summary.generation.to_string(),"reason":{"kind":"cancelled_after_admission"}},
             "namespace":NS,"scopes":[{"kind":"resource","name":"warehouse"}]},"actor":"repeat-operator",
             "reason":"repair","replacement":replacement.id,"risk":"possible_overlap_and_duplicate_effects"}})
         );
-        assert_eq!(history(&db, "repeat")["found"], false);
+        assert_eq!(repeat_history(&db, &replacement.id)["found"], false);
         if let Some(python) = python {
             let output = Command::new(python)
                 .args([
@@ -323,7 +347,7 @@ import json, sys
 sdk, flow, db = sys.argv[1:]
 sys.path.insert(0, sdk)
 from flow_sdk import deliberate_repeat_history
-assert deliberate_repeat_history(db, 'run', 'rev', 'repeat', native_executable=flow) is None
+assert deliberate_repeat_history(db, 'replacement-run', 'replacement-rev', 'repeat', native_executable=flow) is None
 print(json.dumps(deliberate_repeat_history(db, 'run', 'rev', 'load', native_executable=flow)))
 "#,
                 ])
@@ -352,7 +376,7 @@ print(json.dumps(deliberate_repeat_history(db, 'run', 'rev', 'load', native_exec
         store.deactivate().unwrap();
         let restored = scratch.0.join("restored.sqlite");
         SqliteTaskStore::restore_inactive(&db, &restored).unwrap();
-        assert_eq!(history(&restored, "load"), audit);
+        assert_eq!(repeat_history(&restored, &load.id), audit);
         return;
     }
     let eligibility = matches!(
@@ -712,7 +736,8 @@ else:
                 | StopCase::SealLostReply
                 | StopCase::Eligibility
                 | StopCase::EligibilityLostReply
-                | StopCase::RepeatHistory => unreachable!(),
+                | StopCase::RepeatHistory
+                | StopCase::RepeatLostReply => unreachable!(),
                 StopCase::Released => {
                     assert_eq!(
                         result(call(stop_client, generation), true)["data"]["exclusion_released"],
@@ -924,6 +949,250 @@ assert record['original']['summary']['generation'] == generation
     assert_eq!(inbox.effect_count().unwrap(), 1);
 }
 
+fn repeat_history(db: &Path, id: &InvocationId) -> Value {
+    result(
+        flow()
+            .arg("deliberate-repeat")
+            .arg(db)
+            .args([id.run.as_str(), &id.revision, &id.task, "--json"])
+            .output()
+            .unwrap(),
+        true,
+    )["data"]
+        .clone()
+}
+
+fn repeat_journey(
+    (config, socket, db): (&Path, &Path, &Path),
+    deployment: &Deployment,
+    hold: &HoldDetails,
+    replacement: &InvocationId,
+    lost_reply: bool,
+) -> Value {
+    const SERVICE: &str = "serve-repeat-once";
+    const UNKNOWN: &str = "DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY";
+    const DENIED: &str = "DELIBERATE_REPEAT_DENIED";
+    let uid = rustix::process::geteuid().as_raw();
+    let uid_arg = uid.to_string();
+    let summary = &hold.summary;
+    let id = &summary.invocation;
+    let generation = summary.generation.to_string();
+    let exact = [
+        uid_arg.as_str(),
+        &deployment.namespace,
+        &deployment.incarnation,
+        &id.run,
+        &id.revision,
+        &id.task,
+        &summary.attempt,
+        &generation,
+        &replacement.run,
+        &replacement.revision,
+        &replacement.task,
+    ];
+    let request = |action: &str, endpoint: &Path, args: &[&str]| {
+        let mut command = flow();
+        command.arg(action).arg(endpoint).args(args).arg("--json");
+        command
+    };
+    let record = |args: &[&str]| {
+        request("record-deliberate-repeat", socket, args)
+            .output()
+            .unwrap()
+    };
+    let seal = json!({"attempt":summary.attempt,"hold_generation":summary.generation,
+        "epoch":summary.epoch,"hold_reason":"cancelled_after_admission"});
+    let mut document = json!({"version":1,"socket":socket,"native_db":db,"peer_uid":uid,
+        "actor":"repeat-operator","reason":"repair","namespace":deployment.namespace,
+        "incarnation":deployment.incarnation,"run":id.run,"revision":id.revision,"task":id.task,
+        "writes":[{"kind":"resource","name":"warehouse"}],"repeat":seal});
+    document["repeat"]["replacement_run"] = json!(replacement.run);
+    document["repeat"]["replacement_revision"] = json!(replacement.revision);
+    document["repeat"]["replacement_task"] = json!(replacement.task);
+    document["repeat"]["risk"] = json!("possible_overlap_and_duplicate_effects");
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(config)
+        .unwrap()
+        .write_all(&serde_json::to_vec(&document).unwrap())
+        .unwrap();
+    let write_config =
+        |value: &Value| fs::write(config, serde_json::to_vec(value).unwrap()).unwrap();
+
+    if !lost_reply {
+        let mut eligibility_config = document.clone();
+        let mut eligibility = eligibility_config
+            .as_object_mut()
+            .unwrap()
+            .remove("repeat")
+            .unwrap();
+        eligibility.as_object_mut().unwrap().remove("risk").unwrap();
+        eligibility["seal_actor"] = json!("seal-operator");
+        eligibility["seal_reason"] = json!("verified");
+        eligibility_config["eligibility"] = eligibility;
+        let mut seal_config = document.clone();
+        seal_config.as_object_mut().unwrap().remove("repeat");
+        seal_config["seal"] = seal.clone();
+
+        assert_invalid_config(config, socket, SERVICE, &eligibility_config);
+        assert_invalid_config(config, socket, SERVICE, &seal_config);
+        for mode in [
+            "serve-eligibility-once",
+            "serve-seal-once",
+            "serve-inbox-once",
+            "serve-inbox-stop-once",
+        ] {
+            assert_invalid_config(config, socket, mode, &document);
+        }
+        for (field, value) in [
+            ("seal", seal),
+            ("eligibility", eligibility_config["eligibility"].clone()),
+            (
+                "stop",
+                json!({"attempt":summary.attempt,"hold_generation":summary.generation}),
+            ),
+            ("inbox_db", json!(db.with_file_name("inbox.sqlite"))),
+            ("destination_scope", json!(blob_digest(b"scope"))),
+        ] {
+            let mut mixed = document.clone();
+            mixed[field] = value;
+            assert_invalid_config(config, socket, SERVICE, &mixed);
+        }
+        for field in ["seal_actor", "seal_reason"] {
+            let mut mixed = document.clone();
+            mixed["repeat"][field] = json!("not-repeat-policy");
+            assert_invalid_config(config, socket, SERVICE, &mixed);
+        }
+        let mut unacknowledged = document.clone();
+        unacknowledged["repeat"]
+            .as_object_mut()
+            .unwrap()
+            .remove("risk");
+        assert_invalid_config(config, socket, SERVICE, &unacknowledged);
+        unacknowledged["repeat"]["risk"] = json!("assume_no_duplicate_effects");
+        assert_invalid_config(config, socket, SERVICE, &unacknowledged);
+
+        write_config(&eligibility_config);
+        let mut server = start_action(config, socket, 0o600, "serve-eligibility-once");
+        assert_eq!(
+            result(record(&exact), false)["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+        assert!(server.0.wait().unwrap().success());
+
+        write_config(&document);
+        let mut server = start_action(config, socket, 0o600, SERVICE);
+        assert_eq!(
+            result(
+                request("record-eligibility", socket, &exact)
+                    .output()
+                    .unwrap(),
+                false
+            )["error"]["code"],
+            "INVALID_ARGUMENTS"
+        );
+        assert!(server.0.wait().unwrap().success());
+
+        let wrong_generation = (summary.generation + 1).to_string();
+        for (index, different) in [
+            (6, "other-attempt"),
+            (7, wrong_generation.as_str()),
+            (8, "other-run"),
+            (9, "other-revision"),
+            (10, "other-task"),
+        ] {
+            let mut wrong = exact;
+            wrong[index] = different;
+            let mut server = start_action(config, socket, 0o600, SERVICE);
+            assert_eq!(result(record(&wrong), false)["error"]["code"], DENIED);
+            assert!(server.0.wait().unwrap().success());
+        }
+    }
+
+    assert_eq!(repeat_history(db, id)["found"], false);
+    let mut server = start_action(config, socket, 0o600, SERVICE);
+    if lost_reply {
+        // Relay the actual CLI request to the real service, but shut down the
+        // reply path before delivering EOF. The service commits to SQLite and
+        // its subsequent reply fails; the CLI sees EOF with no answer.
+        let proxy = socket.with_file_name("lost.sock");
+        let listener = UnixListener::bind(&proxy).unwrap();
+        fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = Server(
+            request("record-deliberate-repeat", &proxy, &exact)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let downstream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        client.0.try_wait().unwrap().is_none(),
+                        "client did not connect"
+                    );
+                    assert!(Instant::now() < deadline, "client did not connect");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("accept lost-reply client: {err}"),
+            }
+        };
+        downstream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut frame = Vec::new();
+        (&downstream).take(2049).read_to_end(&mut frame).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame).unwrap(),
+            json!({
+                "version":5,"namespace":deployment.namespace,"incarnation":deployment.incarnation,
+                "run":id.run,"revision":id.revision,"task":id.task,"attempt":summary.attempt,
+                "hold_generation":summary.generation,"replacement_run":replacement.run,
+                "replacement_revision":replacement.revision,"replacement_task":replacement.task,
+            })
+        );
+        let mut upstream = UnixStream::connect(socket).unwrap();
+        upstream.write_all(&frame).unwrap();
+        upstream.shutdown(Shutdown::Both).unwrap();
+        assert!(!server.0.wait().unwrap().success());
+        let response: Value = serde_json::from_reader(server.0.stdout.take().unwrap()).unwrap();
+        assert_eq!(response["error"]["code"], UNKNOWN);
+        drop(downstream);
+        assert!(!client.0.wait().unwrap().success());
+        let response: Value = serde_json::from_reader(client.0.stdout.take().unwrap()).unwrap();
+        assert_eq!(response["error"]["code"], UNKNOWN);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    } else {
+        assert_eq!(
+            result(record(&exact), true)["data"],
+            json!({"deliberate_repeat_recorded":true})
+        );
+        assert!(server.0.wait().unwrap().success());
+    }
+    assert!(!socket.exists());
+    let audit = repeat_history(db, id);
+    if !lost_reply {
+        let mut replay = start_action(config, socket, 0o600, SERVICE);
+        assert_eq!(
+            result(record(&exact), true)["data"],
+            json!({"deliberate_repeat_recorded":true})
+        );
+        assert!(replay.0.wait().unwrap().success());
+        assert!(!socket.exists());
+        assert_eq!(repeat_history(db, id), audit);
+    }
+    audit
+}
+
 fn eligibility_journey(
     (config, socket, db): (&Path, &Path, &Path),
     seal_config: Value,
@@ -972,35 +1241,7 @@ fn eligibility_journey(
     };
     let write_config =
         |value: &Value| fs::write(config, serde_json::to_vec(value).unwrap()).unwrap();
-    let invalid_config = |service: &str, value: &Value| {
-        write_config(value);
-        let mut process = Server(
-            flow()
-                .arg(service)
-                .arg(config)
-                .arg("--json")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = process.0.try_wait().unwrap() {
-                break status;
-            }
-            assert!(
-                !socket.exists(),
-                "invalid config unexpectedly bound a socket"
-            );
-            assert!(Instant::now() < deadline, "invalid config was not rejected");
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        assert!(!status.success());
-        let response: Value = serde_json::from_reader(process.0.stdout.take().unwrap()).unwrap();
-        assert_eq!(response["error"]["code"], "INVALID_RECOVERY_CONFIG");
-        assert!(!socket.exists());
-    };
+    let invalid_config = |service, value| assert_invalid_config(config, socket, service, value);
 
     let mut document = seal_config.clone();
     let seal = document.as_object_mut().unwrap().remove("seal").unwrap();
