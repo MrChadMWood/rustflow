@@ -1,13 +1,14 @@
 use super::{
-    DELIVERY_WON, IO_TIMEOUT, MAX_REQUEST, RECONCILE, RELEASED, SEAL, SEALED, STOP, Selection,
-    remaining,
+    DELIVERY_WON, HELD_RESOLUTION, HELD_RESOLUTION_RECORDED, IO_TIMEOUT, MAX_REQUEST, RECONCILE,
+    RELEASED, SEAL, SEALED, STOP, Selection, remaining,
     replacement::{
         ELIGIBILITY, ELIGIBLE, MAX_REPLACEMENT_REQUEST, REPEAT, REPEAT_RECORDED, ReplacementFrame,
     },
     write_until,
 };
 use crate::operator_recovery::{
-    unix_eligibility::EligibilitySelection, unix_repeat::RepeatSelection,
+    unix_eligibility::EligibilitySelection, unix_held_resolution::HeldResolutionSelection,
+    unix_repeat::RepeatSelection,
 };
 use flow_model::{
     Error,
@@ -76,6 +77,30 @@ pub fn submit_seal(path: &Path, uid: u32, selector: InboxHoldSelector) -> Result
     match request(path, uid, selector, SEAL, unknown)? {
         SEALED => Ok(()),
         1 => Err(Error("DISPATCH_SEAL_DENIED")),
+        2 => Err(INVALID),
+        3 => Err(Error("STALE_RECOVERY_SELECTION")),
+        _ => Err(unknown),
+    }
+}
+
+/// Submit one exact hold selector, acknowledging either a new or retained
+/// audit. On ambiguity, inspect passive held-resolution history; never retry
+/// automatically. The selector does not supply the grant or any of its policy.
+pub fn submit_held_resolution(
+    path: &Path,
+    uid: u32,
+    selector: HeldResolutionSelection,
+) -> Result<(), Error> {
+    let unknown = Error("HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY");
+    let hold = InboxHoldSelector {
+        deployment: selector.deployment,
+        invocation: selector.invocation,
+        attempt: selector.attempt,
+        generation: selector.hold_generation,
+    };
+    match request(path, uid, hold, HELD_RESOLUTION, unknown)? {
+        HELD_RESOLUTION_RECORDED => Ok(()),
+        1 => Err(Error("HELD_RESOLUTION_DENIED")),
         2 => Err(INVALID),
         3 => Err(Error("STALE_RECOVERY_SELECTION")),
         _ => Err(unknown),

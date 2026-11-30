@@ -144,6 +144,166 @@ fn held_resolution_peer_binds_full_grant_and_keeps_exclusion() {
     assert_eq!(store.lookup_held_resolutions(&task.id).unwrap(), history);
 }
 
+#[test]
+fn held_resolution_wire_is_bounded_and_mode_specific() {
+    use flow_model::native_hold::{HeldResolutionAction, HeldResolutionRequest};
+    use flow_runtime::operator_recovery::{
+        unix_held_resolution::{HeldResolutionSelection, PeerHeldResolutionGrant},
+        unix_inbox::{
+            InboxHoldSelector, serve_held_resolution_once, serve_seal_once, submit_held_resolution,
+            submit_seal,
+        },
+        unix_seal::PeerSealGrant,
+    };
+    use serde_json::{json, to_vec};
+    use std::{
+        io::Read,
+        net::Shutdown,
+        os::unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    };
+
+    let (fixture, mut store) = Fixture::new();
+    let task = invocation(
+        "held-wire",
+        blob_digest(b"inputs"),
+        blob_digest(b"contract"),
+    );
+    store.submit_scoped(&task, &fixture.writes).unwrap();
+    store
+        .claim(&task.id, &fixture.worker, LEASE)
+        .unwrap()
+        .unwrap();
+    store.cancel(&task.id).unwrap();
+    let hold = store.inspect_hold(&task.id).unwrap().unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut grant = PeerHeldResolutionGrant {
+        uid,
+        decision: HeldResolutionRequest {
+            authority: store.deployment().clone(),
+            hold: hold.clone(),
+            action: HeldResolutionAction::KeepHeld,
+            actor: StableKey::new("operator").unwrap(),
+            reason: StableKey::new("uncertain").unwrap(),
+        },
+    };
+    let mut frame = json!({
+        "version": 6,
+        "namespace": grant.decision.authority.namespace,
+        "incarnation": grant.decision.authority.incarnation,
+        "run": task.id.run,
+        "revision": task.id.revision,
+        "task": task.id.task,
+        "attempt": hold.summary.attempt,
+        "hold_generation": hold.summary.generation,
+    });
+    let raw_submit = |store: &mut SqliteTaskStore, bytes: &[u8]| {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(bytes).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        serve_held_resolution_once(server, &grant, store).unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).unwrap();
+        reply
+    };
+    for version in 1..=5 {
+        frame["version"] = json!(version);
+        assert_eq!(raw_submit(&mut store, &to_vec(&frame).unwrap()), [2]);
+    }
+    frame["version"] = json!(6);
+    for field in [
+        "action",
+        "actor",
+        "reason",
+        "writes",
+        "proof",
+        "replacement_run",
+    ] {
+        frame[field] = json!("untrusted");
+        assert_eq!(raw_submit(&mut store, &to_vec(&frame).unwrap()), [2]);
+        frame.as_object_mut().unwrap().remove(field);
+    }
+    let mut bytes = to_vec(&frame).unwrap();
+    bytes.resize(1025, b' ');
+    assert_eq!(raw_submit(&mut store, &bytes), [2]);
+    assert!(store.lookup_held_resolutions(&task.id).unwrap().is_empty());
+    bytes.pop();
+    assert_eq!(raw_submit(&mut store, &bytes), [11]);
+
+    let seal_grant = PeerSealGrant {
+        uid,
+        decision: flow_model::native_dispatch_gate::SealDispatchGate {
+            authority: grant.decision.authority.clone(),
+            hold: hold.clone(),
+            actor: grant.decision.actor.clone(),
+            reason: grant.decision.reason.clone(),
+        },
+    };
+    let deployment = store.deployment().clone();
+    let selection = || HeldResolutionSelection {
+        deployment: deployment.clone(),
+        invocation: task.id.clone(),
+        attempt: StableKey::new(&hold.summary.attempt).unwrap(),
+        hold_generation: hold.summary.generation,
+    };
+    let socket = fixture.root.join("held.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut fault = gated_fault::GateFault {
+        store,
+        authorize: |_, _| panic!("audit is not dispatch authority"),
+        lose_replacement_ack: false,
+    };
+    let accept = || listener.accept().unwrap().0;
+    let keep = grant.decision.clone();
+    let replies = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            serve_seal_once(accept(), &seal_grant, &mut fault.store).unwrap();
+            for _ in 0..3 {
+                serve_held_resolution_once(accept(), &grant, &mut fault.store).unwrap();
+            }
+            grant.decision.action = HeldResolutionAction::Abandon;
+            serve_held_resolution_once(accept(), &grant, &mut fault).unwrap();
+        });
+        let seal = selection();
+        let mut wrong = selection();
+        wrong.hold_generation += 1;
+        [
+            submit_held_resolution(&socket, uid, selection()),
+            submit_seal(
+                &socket,
+                uid,
+                InboxHoldSelector {
+                    deployment: seal.deployment,
+                    invocation: seal.invocation,
+                    attempt: seal.attempt,
+                    generation: seal.hold_generation,
+                },
+            ),
+            submit_held_resolution(&socket, uid, wrong),
+            submit_held_resolution(&socket, uid, selection()),
+            submit_held_resolution(&socket, uid, selection()),
+        ]
+    });
+    assert_eq!(
+        replies,
+        [
+            Err(Error("INVALID_ARGUMENTS")),
+            Err(Error("INVALID_ARGUMENTS")),
+            Err(Error("HELD_RESOLUTION_DENIED")),
+            Ok(()),
+            Err(Error("HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY")),
+        ]
+    );
+    let history = fixture.reopen().lookup_held_resolutions(&task.id).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].0, keep);
+    assert_eq!(history[1].0, grant.decision);
+    assert_eq!(fault.store.inspect_hold(&task.id).unwrap(), Some(hold));
+}
+
 #[path = "support/gated_fault.rs"]
 mod gated_fault;
 

@@ -1,6 +1,9 @@
 //! One-request private Linux transport for recovery decisions.
 use super::{
     OperatorRecoveryError, ReconcileHeldSelection, reconcile_selected,
+    unix_held_resolution::{
+        self, HeldResolutionError, HeldResolutionSelection, PeerHeldResolutionGrant,
+    },
     unix_inbox_stop::{InboxStop, InboxStopError, InboxStopGrant, stop_and_release_selected},
     unix_peer::{PeerReconciliationGrant, UnixPeerAccess},
 };
@@ -8,6 +11,7 @@ use crate::destination_inbox::InboxRecovery;
 use flow_model::{
     identity::blob_digest,
     native_consumption::ProtectedConsumptionReconciliation,
+    native_hold::HeldResolutionRecording,
     native_task::{Deployment, InvocationId, TaskCommands, valid_key},
     protected_admission::StableKey,
 };
@@ -25,14 +29,16 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 mod client;
 mod replacement;
 pub use client::{
-    InboxHoldSelector, endpoint_mode, submit, submit_eligibility, submit_repeat, submit_seal,
-    submit_stop, trusted_parents,
+    InboxHoldSelector, endpoint_mode, submit, submit_eligibility, submit_held_resolution,
+    submit_repeat, submit_seal, submit_stop, trusted_parents,
 };
 pub use replacement::{serve_eligibility_once, serve_repeat_once};
 
 const RECONCILE: u8 = 1;
 const STOP: u8 = 2;
 const SEAL: u8 = 3;
+const HELD_RESOLUTION: u8 = 6;
+const HELD_RESOLUTION_RECORDED: u8 = 11;
 const SEALED: u8 = 8;
 const RELEASED: u8 = 6;
 const DELIVERY_WON: u8 = 7;
@@ -200,6 +206,44 @@ pub fn serve_seal_once(
         2
     };
     stream.write_all(&[reply])
+}
+
+/// Serve one v6 held-resolution request on an accepted private blocking stream.
+/// The peer half-closes after at most 1024 bytes. Request and reply I/O each
+/// have a two-second deadline; the caller supplies the store and its limits.
+/// The flat seal selector fields identify the hold; only the grant supplies
+/// policy. Reply `11` acknowledges a new or retained audit; `1` is denied,
+/// `2` invalid, `3` stale, and `5` unconfirmed. If in doubt, inspect passive
+/// history. An acknowledgment never authorizes dispatch.
+pub fn serve_held_resolution_once(
+    stream: UnixStream,
+    grant: &PeerHeldResolutionGrant,
+    store: &mut impl HeldResolutionRecording,
+) -> io::Result<()> {
+    let allowed = rustix::net::sockopt::socket_peercred(&stream)
+        .is_ok_and(|peer| peer.uid.as_raw() == grant.uid);
+    let mut buffer = [0; MAX_REQUEST + 1];
+    // Read a bounded frame even on denial, but never parse or act on it.
+    let frame = read_frame(&stream, &mut buffer);
+    let reply = if !allowed {
+        1
+    } else if let Ok(selector) = frame.and_then(|bytes| parse_frame(bytes, HELD_RESOLUTION)) {
+        let selection = HeldResolutionSelection {
+            deployment: selector.deployment,
+            invocation: selector.invocation,
+            attempt: selector.attempt,
+            hold_generation: selector.generation,
+        };
+        match unix_held_resolution::record_selected(&stream, grant, store, &selection) {
+            Ok(_) => HELD_RESOLUTION_RECORDED,
+            Err(HeldResolutionError::Denied) => 1,
+            Err(HeldResolutionError::StaleSelection) => 3,
+            Err(HeldResolutionError::DecisionUnconfirmed) => 5,
+        }
+    } else {
+        2
+    };
+    write_until(&stream, &[reply], Instant::now() + IO_TIMEOUT)
 }
 
 fn parse_frame(bytes: &[u8], version: u8) -> Result<InboxHoldSelector, OperatorRecoveryError> {

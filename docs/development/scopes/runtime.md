@@ -337,6 +337,7 @@ checks active authority and the full hold for a fresh decision, or acknowledges
 an exact retained decision without changing it. The audit generation is not a
 reservation or dispatch grant. After an uncertain result, read passive
 `flow recovery held-resolutions` history instead of retrying automatically.
+
 On Linux with SQLite, use a separately provisioned one-shot listener:
 
 ```text
@@ -358,5 +359,15 @@ The listener accepts one connection and refuses other modes.
 On `HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY`, use the passive history command
 and compare the recorded authority, action, attempt, hold generation, and
 scopes to the grant. An absent audit is not permission to retry. Neither
-action releases write exclusion, stops an external process, or authorizes dispatch. PostgreSQL
-listener provisioning and Python SDK recording are not provided.
+action releases write exclusion, stops an external process, or authorizes
+dispatch. PostgreSQL listener provisioning and Python SDK recording are not
+provided.
+
+The Linux `unix_inbox::serve_held_resolution_once` handler accepts only v6,
+with the same flat selector fields as sealing and a 1024-byte frame limit.
+The client half-closes its write end; request and reply I/O each have a
+two-second service deadline. No action, actor, reason, scopes or proof travel
+in the request. The reply is a status byte (`11` for a new or exact retained
+audit), not a permit or an audit generation. The matching socket client checks
+the endpoint and server UID before sending; on
+`HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY` or a lost reply, consult passive history.
