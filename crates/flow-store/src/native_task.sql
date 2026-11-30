@@ -240,7 +240,7 @@ CREATE TABLE accepted (
     bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1)),
     consumption TEXT CHECK (consumption IS NULL OR (succeeded = 1 AND captured = 0 AND length(consumption) BETWEEN 1 AND 196608)),
-    reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled = 0 OR (reconciled = 1 AND consumption IS NOT NULL AND bundle IS NULL)),
+    reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled = 0 OR (reconciled = 1 AND consumption IS NOT NULL)),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;
@@ -255,7 +255,8 @@ CREATE TABLE consumption_reconciliation (
     actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 128),
     reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 128),
     prior_state TEXT NOT NULL CHECK (prior_state IN ('held', 'cancel_held')),
-    audit_digest TEXT NOT NULL CHECK (length(audit_digest) = 71)
+    audit_digest TEXT NOT NULL CHECK (length(audit_digest) = 71),
+    finality_digest TEXT CHECK (finality_digest IS NULL OR length(finality_digest) = 71)
 ) STRICT;
 
 CREATE TABLE consumed_input (

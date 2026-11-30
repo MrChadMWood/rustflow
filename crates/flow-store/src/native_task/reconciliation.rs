@@ -35,6 +35,7 @@ impl ConsumptionReconciliationHistory for SqliteTaskStore {
             let mut rows = stmt.query([commit])?;
             match (reconciled, rows.next()?) {
                 (false, None) => None,
+                (true, Some(row)) if row.get::<_, Option<String>>(11)?.is_some() => None,
                 (true, Some(row)) => {
                     let (request, result) = decode_audit(&tx, row, &self.deployment.namespace)?;
                     Some(ConsumptionReconciliationRecord::from_retained(
@@ -108,7 +109,7 @@ impl ProtectedConsumptionReconciliation for SqliteTaskStore {
             };
             if tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1 AND state = 'held'", [&completion.fence.attempt])? != 1
                 || tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run,revision,task,epoch) = (?1,?2,?3,?4) AND state = ?5", params![id.run,id.revision,id.task,epoch,prior])? != 1
-                || tx.execute("INSERT INTO consumption_reconciliation VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                || tx.execute("INSERT INTO consumption_reconciliation VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL)",
                     params![request.held.hold.summary.generation,generation,completion.commit,request.authority.incarnation,
                         request.actor.as_str(),request.reason.as_str(),prior,request.audit_digest(generation)])? != 1
             {
@@ -133,6 +134,9 @@ fn match_request(conn: &Connection, request: &ReconcileConsumption) -> Result<Ca
     let id = &hold.invocation;
     let mut stmt = conn.prepare(&format!("{AUDIT} WHERE q.hold_generation = ?1"))?;
     if let Some(row) = stmt.query([hold.generation])?.next()? {
+        if row.get::<_, Option<String>>(11)?.is_some() {
+            return Err(Rejection::Conflict.into());
+        }
         let (retained, receipt) = decode_audit(conn, row, namespace)?;
         return if &retained == request {
             Ok(Candidate::Replay(receipt))
@@ -166,7 +170,7 @@ fn match_request(conn: &Connection, request: &ReconcileConsumption) -> Result<Ca
     Ok(Candidate::Held(fence))
 }
 
-const AUDIT: &str = "SELECT q.hold_generation,q.resolution_generation,q.commit_id,q.authority,q.actor,q.reason,q.prior_state,q.audit_digest,
+pub(super) const AUDIT: &str = "SELECT q.hold_generation,q.resolution_generation,q.commit_id,q.authority,q.actor,q.reason,q.prior_state,q.audit_digest,
     i.scope_count,a.consumption,
     (r.released = 1 AND a.reconciled = 1 AND a.succeeded = 1 AND i.state = 'accepted' AND t.state = 'accepted'
         AND i.epoch = r.epoch AND (a.run,a.revision,a.task,a.epoch) = (r.run,r.revision,r.task,r.epoch)
@@ -177,7 +181,8 @@ const AUDIT: &str = "SELECT q.hold_generation,q.resolution_generation,q.commit_i
         AND EXISTS(SELECT 1 FROM write_generation g WHERE g.highwater >= q.resolution_generation)
         AND EXISTS(SELECT 1 FROM deployment_history d LEFT JOIN deployment_history n ON n.sequence = d.sequence + 1
             WHERE d.incarnation = q.authority AND q.resolution_generation > d.generation_floor
-                AND (n.sequence IS NULL OR q.resolution_generation <= n.generation_floor)))
+                AND (n.sequence IS NULL OR q.resolution_generation <= n.generation_floor))),
+    q.finality_digest, a.bundle, i.combined_plan
     FROM consumption_reconciliation q JOIN write_reservation r ON r.generation = q.hold_generation
     JOIN accepted a ON a.commit_id = q.commit_id JOIN invocation i ON (i.run,i.revision,i.task) = (r.run,r.revision,r.task)
     JOIN attempt t ON (t.run,t.revision,t.task,t.epoch) = (r.run,r.revision,r.task,r.epoch)";
@@ -259,7 +264,16 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     let mut stmt = conn.prepare(AUDIT)?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        decode_audit(conn, row, namespace)?;
+        if row.get::<_, Option<String>>(11)?.is_some() {
+            super::combined_reconciliation::decode_audit(conn, row, namespace)?;
+        } else {
+            if row.get::<_, Option<String>>(13)?.is_some()
+                || row.get::<_, Option<Vec<u8>>>(12)?.is_some()
+            {
+                return Err(CommandError::Format);
+            }
+            decode_audit(conn, row, namespace)?;
+        }
     }
     Ok(())
 }

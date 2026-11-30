@@ -31,35 +31,43 @@ impl SqliteTaskStore {
         require(id.is_valid())?;
         let tx = self.conn.unchecked_transaction()?;
         require_consumption_snapshot(&tx, &self.deployment)?;
-        let namespace = &self.deployment.namespace;
-        let Some(hold) = super::hold::read_details(&tx, id, namespace, false)? else {
-            return Ok(None);
-        };
-        let Some(raw) = read_combined_plan(&tx, id)? else {
-            return Ok(None);
-        };
-        let contract = checked_combined_plan(&tx, namespace, id, &raw)?;
-        let gate = dispatch_gate::gate(&tx, &hold.summary.attempt)?.ok_or(CommandError::Format)?;
-        if !protected::gated_route(&tx, id)?
-            || hold.writes != *contract.writes()
-            || !matches!(gate, DispatchGate::Reserved | DispatchGate::Authorized)
-            || (matches!(hold.summary.reason, HoldReason::AcceptedFailure { .. })
-                && gate != DispatchGate::Authorized)
-        {
-            return Err(CommandError::Format);
-        }
-        let binding = contract
-            .intent()
-            .binding_pin()
-            .map_err(|_| CommandError::Format)?;
-        protected::validate_attempt_keys(&tx, &hold.summary.attempt, &binding, namespace)?;
+        let result = read_combined_hold(&tx, id, &self.deployment.namespace)?;
         tx.commit()?;
-        Ok(Some(CombinedConsumptionHold {
-            hold,
-            contract,
-            dispatch_gate: gate,
-        }))
+        Ok(result)
     }
+}
+
+pub(super) fn read_combined_hold(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+) -> Result<Option<CombinedConsumptionHold>> {
+    let Some(hold) = super::hold::read_details(conn, id, namespace, false)? else {
+        return Ok(None);
+    };
+    let Some(raw) = read_combined_plan(conn, id)? else {
+        return Ok(None);
+    };
+    let contract = checked_combined_plan(conn, namespace, id, &raw)?;
+    let gate = dispatch_gate::gate(conn, &hold.summary.attempt)?.ok_or(CommandError::Format)?;
+    if !protected::gated_route(conn, id)?
+        || hold.writes != *contract.writes()
+        || !matches!(gate, DispatchGate::Reserved | DispatchGate::Authorized)
+        || (matches!(hold.summary.reason, HoldReason::AcceptedFailure { .. })
+            && gate != DispatchGate::Authorized)
+    {
+        return Err(CommandError::Format);
+    }
+    let binding = contract
+        .intent()
+        .binding_pin()
+        .map_err(|_| CommandError::Format)?;
+    protected::validate_attempt_keys(conn, &hold.summary.attempt, &binding, namespace)?;
+    Ok(Some(CombinedConsumptionHold {
+        hold,
+        contract,
+        dispatch_gate: gate,
+    }))
 }
 
 const MAX_COMBINED_PLAN_BYTES: usize = 256 * 1024;
@@ -880,7 +888,7 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         UNION ALL SELECT 1 FROM accepted a JOIN invocation i USING (run,revision,task)
             WHERE (a.consumption IS NOT NULL) != (a.succeeded = 1 AND (i.consumption_contract IS NOT NULL OR i.combined_plan IS NOT NULL))
                OR (a.consumption IS NOT NULL AND (a.bundle IS NOT NULL) != (i.combined_plan IS NOT NULL))
-               OR (i.combined_plan IS NOT NULL AND (a.reconciled OR (a.bundle IS NOT NULL) != a.succeeded))
+               OR (i.combined_plan IS NOT NULL AND (a.bundle IS NOT NULL) != a.succeeded)
         UNION ALL SELECT 1 FROM consumed_input c JOIN accepted a USING (commit_id) WHERE a.consumption IS NULL)", [], |row| row.get(0))?;
     if invalid {
         return Err(CommandError::Format);

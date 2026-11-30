@@ -37,10 +37,15 @@ releases scopes or grants permission to rerun the operation.
 The combined reconciliation model separately binds an exact hold and
 authorized gate to the original confirmation, complete local output bundle,
 operator identity, reason, and finality evidence digest. It refuses prior
-accepted failures. This is structural validation only: a future writer must
-authenticate the operator, verify finality and original output provenance and
-durability outside SQL, and recheck the exact hold under native arbitration.
-No reconciliation write, release, or repeat is enabled by this model.
+accepted failures. The trusted Linux SQLite command
+`reconcile_combined_consumption` requires caller authentication and exact
+authorization on every call, including replay. For a fresh decision the
+read-only verifier must independently establish destination finality and
+original output provenance; a verified consumption receipt alone is not
+enough. The store verifies the local artifacts outside SQL, then rechecks
+the exact hold and native progress before committing both evidence halves,
+the audit, and full scope release together. Exact replay does not repeat
+external verification. There is no public mutation endpoint or repeat route.
 
 For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 `GatedOncePlan::recover` to match the expected invocation pins, predecessor

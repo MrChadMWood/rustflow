@@ -226,7 +226,7 @@ impl SqliteTaskStore {
 }
 
 #[cfg(target_os = "linux")]
-fn verify_local_outputs(
+pub(super) fn verify_local_outputs(
     bundle: &ResultBundle,
     artifacts: &crate::native_artifacts::LocalArtifacts,
     byte_limit: u64,

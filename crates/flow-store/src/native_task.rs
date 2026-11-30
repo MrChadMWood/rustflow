@@ -19,6 +19,8 @@ mod held_resolution;
 mod hold;
 mod materialization;
 pub use materialization::NativeMaterialization;
+#[cfg(target_os = "linux")]
+mod combined_reconciliation;
 mod dispatch_gate;
 mod non_start;
 mod once;
@@ -42,7 +44,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 40;
+const FORMAT_VERSION: i32 = 41;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
