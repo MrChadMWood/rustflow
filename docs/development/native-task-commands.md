@@ -84,7 +84,7 @@ and deliberate activation.
 The SQLite implementation uses `flow_store::native_task::SqliteTaskStore`.
 Initialize a new file with `initialize` and use `open` from separate processes.
 The file format is marked independently of the older candidate workspace. SQLite
-format 21 includes audited stopped-and-assessed release, bounded hold inspection, protected admission keys, retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
+format 22 includes durable protected consumption intent, audited stopped-and-assessed release, bounded hold inspection, protected admission keys, retention-gap evidence, destination-confirmed consumption, nonempty local capture batches, required local materializations, required empty output coverage, declared write reservations, local artifact-backed returns, completed-empty checkpoints, incarnation history, scoped cancellation, same-revision required-success predecessors, trigger acceptance,
 replay-safe request delivery, exact catalog cuts, and [inline result bundles](result-bundles.md).
 It uses local SQLite WAL with full synchronous writes; do not share the file
 across hosts. The deployment guard is checked at every write. Reads including
@@ -167,8 +167,12 @@ a new group, policy or destination incarnation does not reset them. A trusted
 planner must supply canonical destination scopes and identities. This is a
 native command composition, not an external dispatcher or a policy gate on
 ordinary submissions. Historical consumption confirmed without protected
-admission does not retroactively create protected keys. An exact history
-selection is not proof that an input is still pending.
+admission does not retroactively create protected keys. At claim, the store
+checks the persisted exact IDs against confirmed progress for the pinned scope.
+A single previously consumed input refuses the whole claim before any attempt
+or key is retained. A confirmation-only completion in that same progress scope
+cannot take over inputs already admitted under protected consumption. These
+checks arbitrate native state, not external destination effects.
 
 ### Native hold inspection and assessed release (SQLite)
 

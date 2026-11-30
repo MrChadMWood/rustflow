@@ -353,7 +353,25 @@ fn capture_and_consume(protected: bool) {
     .unwrap();
     let mut load = invocation("load", confirmed.contract_digest());
     load.inputs = plan.digest().into();
+    let mut confirmation_only = None;
     let admission = if protected {
+        let mut contender = load.clone();
+        contender.id.task = "confirmation-only".into();
+        let other = flow_model::protected_admission::WriteSet::new(
+            writes.namespace().clone(),
+            &[flow_model::protected_admission::WriteScope::Resource(
+                flow_model::protected_admission::StableKey::new("other-anchor").unwrap(),
+            )],
+        )
+        .unwrap();
+        peer.submit_consumption(&contender, &request, evidence.operation, &other)
+            .unwrap();
+        confirmation_only = Some(
+            peer.claim(&contender.id, &worker, 60_000)
+                .unwrap()
+                .unwrap()
+                .fence,
+        );
         let whole = flow_model::native_selection::CaptureSelectionRequest {
             exact_inputs: None,
             ..request
@@ -427,6 +445,18 @@ fn capture_and_consume(protected: bool) {
     )
     .unwrap();
     tx.commit().unwrap();
+    if let Some(fence) = confirmation_only {
+        let competing = Completion {
+            fence,
+            commit: "confirmation-only-result".into(),
+            ..cmd.clone()
+        };
+        assert!(matches!(
+            peer.complete_consumption(&competing, &request, &evidence, verify),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(peer.lookup(&competing.commit).unwrap().is_none());
+    }
     if protected {
         let altered = flow_model::native_consumption::protected_admission(
             &plan,
@@ -471,6 +501,23 @@ fn capture_and_consume(protected: bool) {
     let load_receipt = peer
         .complete_consumption(&cmd, &request, &evidence, verify)
         .unwrap();
+    if !protected {
+        let mut replay = invocation(
+            "prior-confirmed",
+            contract_digest(&plan, "new-operation").unwrap(),
+        );
+        replay.inputs = plan.digest().into();
+        let candidate = peer
+            .submit_protected_consumption(&replay, &request, "new-operation", &writes)
+            .unwrap();
+        assert!(
+            peer.claim_protected(&replay.id, &worker, 60_000, &candidate)
+                .unwrap()
+                .is_none()
+        );
+        let counts: (i64, i64, i64) = peer.conn.query_row("SELECT (SELECT count(*) FROM attempt WHERE task = 'prior-confirmed'), (SELECT count(*) FROM write_reservation WHERE task = 'prior-confirmed'), (SELECT count(*) FROM protected_key)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(counts, (0, 0, 0));
+    }
     if protected {
         let subset = flow_model::native_selection::CaptureSelectionRequest {
             exact_inputs: Some(&applied[..1]),

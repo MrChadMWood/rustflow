@@ -2,8 +2,8 @@
 use super::*;
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, contract_digest,
-        protected_admission,
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, ProtectedConsumptionIntent,
+        contract_digest, protected_admission,
     },
     native_selection::CaptureSelectionRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
@@ -137,6 +137,9 @@ impl SqliteTaskStore {
         require(invocation.inputs == selection.digest() && invocation.output_contract == contract)?;
         let admission = protected_admission(&selection, operation, writes.clone())
             .map_err(CommandError::Selection)?;
+        let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
+            .map_err(CommandError::Selection)?
+            .canonical_json();
         self.submit_bound(
             invocation,
             None,
@@ -146,6 +149,7 @@ impl SqliteTaskStore {
             Some(placement::CompletionPin::ProtectedConsumption {
                 binding: &admission.binding_pin(),
                 contract: &contract,
+                intent: &intent,
             }),
         )?;
         Ok(admission)
@@ -197,6 +201,56 @@ pub(super) fn read_contract(conn: &Connection, id: &InvocationId) -> Result<Opti
     )?)
 }
 
+pub(super) fn read_intent(conn: &Connection, id: &InvocationId) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT protected_consumption FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?)
+}
+
+fn checked_intent(
+    raw: &str,
+    namespace: &str,
+    inputs: &str,
+    contract: &str,
+    binding: &str,
+) -> Result<ProtectedConsumptionIntent> {
+    let intent = ProtectedConsumptionIntent::parse_retained(raw, namespace)
+        .map_err(|_| CommandError::Format)?;
+    if intent.selection_digest() != inputs
+        || intent.contract_digest() != contract
+        || intent.binding_pin().ok().as_deref() != Some(binding)
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(intent)
+}
+
+pub(super) fn still_pending(
+    conn: &Connection,
+    invocation: &Invocation,
+    namespace: &str,
+    binding: &str,
+) -> Result<bool> {
+    let id = &invocation.id;
+    let raw = read_intent(conn, id)?;
+    let contract = read_contract(conn, id)?;
+    let (raw, contract) = match (raw, contract) {
+        (None, None) => return Ok(true),
+        (Some(raw), Some(contract)) if contract == invocation.output_contract => (raw, contract),
+        _ => return Err(CommandError::Format),
+    };
+    let intent = checked_intent(&raw, namespace, &invocation.inputs, &contract, binding)?;
+    let scope = intent.scope_digest();
+    for input in intent.inputs() {
+        if lookup_input(conn, &scope, input)?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn lookup_input(conn: &Connection, scope: &str, id: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row(
@@ -230,10 +284,39 @@ pub(super) fn validate_completion(
     {
         return Err(Rejection::Conflict.into());
     }
-    if let Some(binding) = protected::read_binding(conn, id)?
-        && confirmation.protected_binding_pin().ok().as_deref() != Some(&binding)
-    {
-        return Err(Rejection::Conflict.into());
+    if let Some(binding) = protected::read_binding(conn, id)? {
+        let raw = read_intent(conn, id)?.ok_or(CommandError::Format)?;
+        let intent = checked_intent(
+            &raw,
+            &completion.fence.deployment.namespace,
+            &invocation.inputs,
+            &expected,
+            &binding,
+        )
+        .map_err(|_| Rejection::Conflict)?;
+        if !intent.matches_confirmation(confirmation) {
+            return Err(Rejection::Conflict.into());
+        }
+    } else {
+        let keys = serde_json::to_string(
+            &confirmation
+                .application_keys()
+                .map_err(CommandError::Selection)?,
+        )
+        .map_err(|_| CommandError::Format)?;
+        let scope =
+            serde_json::to_string(confirmation.scope()).map_err(|_| CommandError::Format)?;
+        let overlaps: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM json_each(?1) j
+            JOIN protected_key k ON k.kind = 'application' AND k.key = j.value
+            JOIN attempt a ON a.id = k.attempt JOIN invocation i USING (run,revision,task)
+            WHERE json_extract(i.protected_consumption,'$.scope') = ?2)",
+            params![keys, scope],
+            |row| row.get(0),
+        )?;
+        if overlaps {
+            return Err(Rejection::Conflict.into());
+        }
     }
     let scope = confirmation.scope().digest();
     for input in confirmation.applied() {
@@ -267,8 +350,19 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     if invalid {
         return Err(CommandError::Format);
     }
+    let mut intents = conn.prepare("SELECT protected_consumption, inputs, consumption_contract, protected_binding FROM invocation WHERE protected_consumption IS NOT NULL")?;
+    let mut rows = intents.query([])?;
+    while let Some(row) = rows.next()? {
+        checked_intent(
+            row.get_ref(0)?.as_str().map_err(|_| CommandError::Format)?,
+            namespace,
+            &row.get::<_, String>(1)?,
+            &row.get::<_, String>(2)?,
+            &row.get::<_, String>(3)?,
+        )?;
+    }
     let mut query = conn.prepare("SELECT a.commit_id, a.consumption, a.digest, i.inputs, i.consumption_contract,
-        (SELECT count(*) FROM consumed_input c WHERE c.commit_id = a.commit_id), i.protected_binding
+        (SELECT count(*) FROM consumed_input c WHERE c.commit_id = a.commit_id), i.protected_binding, i.protected_consumption
         FROM accepted a JOIN invocation i USING (run,revision,task) WHERE a.consumption IS NOT NULL")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -283,6 +377,13 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
             || row.get::<_, Option<String>>(6)?.is_some_and(|binding| {
                 confirmation.protected_binding_pin().ok().as_deref() != Some(&binding)
             })
+        {
+            return Err(CommandError::Format);
+        }
+        if let Some(raw) = row.get::<_, Option<String>>(7)?
+            && !ProtectedConsumptionIntent::parse_retained(&raw, namespace)
+                .map_err(|_| CommandError::Format)?
+                .matches_confirmation(&confirmation)
         {
             return Err(CommandError::Format);
         }

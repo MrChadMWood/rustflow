@@ -39,6 +39,8 @@ CREATE TABLE invocation (
     capture_contract TEXT CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND length(capture_contract) = 71)),
     protected_binding TEXT CHECK (protected_binding IS NULL OR (scope_count > 0 AND length(protected_binding) BETWEEN 1 AND 19209)),
     consumption_contract TEXT CHECK (consumption_contract IS NULL OR (length(consumption_contract) = 71 AND required_outputs IS NULL AND retry_safe = 0 AND scope_count > 0)),
+    protected_consumption TEXT CHECK ((protected_consumption IS NOT NULL) = (consumption_contract IS NOT NULL AND protected_binding IS NOT NULL)
+        AND (protected_consumption IS NULL OR (length(protected_consumption) BETWEEN 1 AND 24576 AND json_valid(protected_consumption)))),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;

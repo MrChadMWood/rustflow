@@ -84,6 +84,9 @@ impl SqliteTaskStore {
                         || !write_scope::matches_declaration(tx, id, Some(admission.writes()))? {
                         return Err(Rejection::Conflict.into());
                     }
+                    if !consumption::still_pending(tx, &invocation, &deployment.namespace, &raw)? {
+                        return Ok(None);
+                    }
                     keys(&raw, &deployment.namespace)?.collect::<Vec<_>>()
                 }
                 _ => return Ok(None),
