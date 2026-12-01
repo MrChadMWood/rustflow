@@ -412,7 +412,9 @@ impl SqliteTaskStore {
         require(valid_fence(fence) && self.deployment.namespace == NAMESPACE)?;
         let id = &fence.invocation;
         self.write(|tx, deployment| {
-            require(id.run == RUN && dag::role(tx, id)? == dag::Role::CompletedEmptyProducer)?;
+            require(
+                id.run == RUN && matches!(dag::role(tx, id)?, dag::Role::CompletedEmptyProducer),
+            )?;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             let attempt = tx.execute(
                 "UPDATE attempt SET state = 'held' WHERE id = ?1 AND state = 'dispatch'",
