@@ -8,6 +8,8 @@ use flow_model::result_bundle::{EmptyOutputSlot, ProposedOutcome};
 use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
 use std::{fs::Permissions, os::unix::fs::PermissionsExt, path::Path, time::Instant};
 
+mod scope;
+
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const COMBINED_TASK: &str = "planned-combined";
 const SUMMARY: &[u8] = b"summary";

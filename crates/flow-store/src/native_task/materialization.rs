@@ -92,7 +92,9 @@ impl SqliteTaskStore {
         self.complete_evidence(completion, Some(bundle), None, Some(confirmation))
     }
 
-    /// Pin required artifact-producing outputs and their whole-asset scopes.
+    /// Pin required artifact-producing outputs and trusted operational scopes
+    /// before dispatch. An opaque slice key participates in write exclusion;
+    /// it does not author a partition definition or mapping.
     pub fn submit_materialized_outputs(
         &mut self,
         invocation: &Invocation,
@@ -147,6 +149,7 @@ impl SqliteTaskStore {
         contract: &MaterializedOutputContract,
         admission: &ProtectedAdmission,
     ) -> Result<()> {
+        require(!contract.is_sliced())?;
         let writes = contract
             .writes(&self.deployment.namespace)
             .map_err(|_| Rejection::Invalid)?;
@@ -182,7 +185,11 @@ impl SqliteTaskStore {
         contract: &MaterializedOutputContract,
         capture_pin: Option<&str>,
     ) -> Result<()> {
-        require(invocation.output_contract == contract.digest())?;
+        require(
+            invocation.output_contract == contract.digest()
+                && (!contract.is_sliced()
+                    || (capture_pin.is_none() && coverage::standalone_output_id(&invocation.id))),
+        )?;
         let writes = contract
             .writes(&self.deployment.namespace)
             .map_err(|_| Rejection::Invalid)?;

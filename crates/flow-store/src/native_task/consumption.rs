@@ -337,7 +337,7 @@ impl SqliteTaskStore {
         outputs: &flow_model::result_bundle::MaterializedOutputContract,
         writes: &WriteSet,
     ) -> Result<CombinedConsumptionContract> {
-        require(request.exact_inputs.is_some())?;
+        require(request.exact_inputs.is_some() && !outputs.is_sliced())?;
         let selection = self.plan_capture_inputs(request)?;
         CombinedConsumptionContract::for_selection(&selection, operation, outputs, writes)
             .map_err(CommandError::Selection)
@@ -703,6 +703,9 @@ fn checked_combined_pins(
     let intent = ProtectedConsumptionIntent::parse_retained(intent, namespace).map_err(format)?;
     let outputs =
         flow_model::result_bundle::MaterializedOutputContract::parse(outputs).map_err(format)?;
+    if outputs.is_sliced() {
+        return Err(CommandError::Format);
+    }
     let writes = outputs.writes(namespace).map_err(format)?;
     let selection = checkpoint::plan_capture_inputs(conn, namespace, &recipe.as_request())
         .map_err(|error| match error {

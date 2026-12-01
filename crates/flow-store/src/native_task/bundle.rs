@@ -154,26 +154,49 @@ impl SqliteTaskStore {
     }
 
     /// Read a verified canonical bundle by commit ID, including while inactive.
-    /// This verifies metadata, not artifact bytes. Independent receipt lookup
-    /// distinguishes an absent commit from a completion without a bundle.
+    /// This verifies metadata, not artifact bytes. A late report remains tagged
+    /// history; use `lookup_late_reported_materializations` for its attribution.
     pub fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>> {
         require(valid_key(commit))?;
         let tx = self.conn.unchecked_transaction()?;
-        let stored = tx
+        let bundle = self.read_bundle(&tx, commit)?;
+        tx.commit()?;
+        Ok(bundle)
+    }
+
+    pub(super) fn read_bundle(
+        &self,
+        conn: &rusqlite::Connection,
+        commit: &str,
+    ) -> Result<Option<ResultBundle>> {
+        let stored = conn
             .query_row(
-                "SELECT a.run,a.revision,a.task,a.bundle,a.succeeded,coalesce(c.batch_digest,a.digest),i.combined_plan,a.consumption
+                "SELECT a.run,a.revision,a.task,a.bundle,a.succeeded,coalesce(c.batch_digest,a.digest),i.combined_plan,a.consumption,
+                    i.output_contract,a.captured = 0 AND a.reconciled = 0 AND c.commit_id IS NULL
                  FROM accepted a JOIN invocation i USING (run,revision,task)
                  LEFT JOIN source_capture c USING (commit_id)
                  WHERE a.commit_id = ?1 AND a.bundle IS NOT NULL",
                 [commit],
                 |row| Ok((super::read_id(row)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, bool>(4)?,
-                    row.get::<_, String>(5)?, row.get::<_, Option<String>>(6)?, row.get::<_, Option<String>>(7)?)),
+                    row.get::<_, String>(5)?, row.get::<_, Option<String>>(6)?, row.get::<_, Option<String>>(7)?,
+                    row.get::<_, String>(8)?, row.get::<_, bool>(9)?)),
             )
             .optional()?;
-        let Some((id, bytes, succeeded, digest, plan, consumption)) = stored else {
+        let Some((id, bytes, succeeded, digest, plan, consumption, pin, uncaptured)) = stored
+        else {
             return Ok(None);
         };
         let namespace = &self.deployment.namespace;
+        if super::late_report::is_pin(&pin) {
+            if !succeeded
+                || !uncaptured
+                || consumption.is_some()
+                || !super::late_report::valid_route(conn, &id)?
+            {
+                return Err(CommandError::Format);
+            }
+            return super::late_report::decode_retained(&bytes, &digest, namespace).map(Some);
+        }
         let bundle = if let Some(plan) = plan {
             let raw = consumption.ok_or(CommandError::Format)?;
             let confirmation =
@@ -182,7 +205,7 @@ impl SqliteTaskStore {
                 )
                 .map_err(|_| CommandError::Format)?;
             super::consumption::decode_combined_bundle(
-                &tx,
+                conn,
                 namespace,
                 &id,
                 &plan,
@@ -196,19 +219,18 @@ impl SqliteTaskStore {
             }
             let bundle = decode_retained_bundle(&bytes, succeeded, &digest, namespace)?;
             if bundle.checked_materialized_outputs().is_some() {
-                super::coverage::validate_retained_checked(&tx, &id, namespace, &bundle)?;
+                super::coverage::validate_retained_checked(conn, &id, namespace, &bundle)?;
             }
             #[cfg(target_os = "linux")]
             if (bundle.mixed_outputs().is_some()
-                || super::preview_materialization::mixed_route(&tx, &id)?)
-                && (!super::coverage::matches_mixed(&tx, &id, namespace, &bundle)?
-                    || super::checkpoint::lookup_capture(&tx, commit)?.is_some())
+                || super::preview_materialization::mixed_route(conn, &id)?)
+                && (!super::coverage::matches_mixed(conn, &id, namespace, &bundle)?
+                    || super::checkpoint::lookup_capture(conn, commit)?.is_some())
             {
                 return Err(CommandError::Format);
             }
             bundle
         };
-        tx.commit()?;
         Ok(Some(bundle))
     }
 

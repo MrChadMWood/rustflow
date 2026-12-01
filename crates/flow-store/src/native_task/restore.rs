@@ -254,9 +254,11 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     let mut bundles = conn.prepare(
         "SELECT a.bundle, a.succeeded, coalesce(c.batch_digest, a.digest), c.batch_digest IS NOT NULL
             FROM accepted a JOIN invocation i USING (run,revision,task)
-            LEFT JOIN source_capture c USING (commit_id) WHERE a.bundled = 1 AND i.combined_plan IS NULL",
+            LEFT JOIN source_capture c USING (commit_id) WHERE a.bundled = 1 AND i.combined_plan IS NULL
+              AND i.output_contract != ?1",
     )?;
-    let mut rows = bundles.query([])?;
+    // Coverage history validates late bundles against their separate route.
+    let mut rows = bundles.query([flow_model::result_bundle::late_reported_output_contract()])?;
     while let Some(row) = rows.next()? {
         let bundle = super::bundle::decode_retained_bundle(
             row.get_ref(0)?

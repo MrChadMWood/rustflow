@@ -8,6 +8,7 @@ impl SqliteTaskStore {
     /// Publish an immutable catalog fact as a trusted catalog writer. This is
     /// not authority to run a task or mutate an existing catalog cut.
     pub fn publish_catalog_task_cut(&mut self, cut: &CatalogTaskCut) -> Result<String> {
+        require(!super::super::late_report::is_pin(&cut.output_contract))?;
         let digest = cut.digest().ok_or(Rejection::Invalid)?;
         self.write(|tx, _| {
             #[cfg(target_os = "linux")]

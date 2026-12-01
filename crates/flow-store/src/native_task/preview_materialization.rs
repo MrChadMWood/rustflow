@@ -802,7 +802,7 @@ pub fn preview_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
         && outputs.len() <= MAX_OUTPUTS
         && valid_references(outputs.iter().filter_map(|output| match &output.coverage {
             Coverage::Materialized(reference) => Some(reference),
-            Coverage::CompletedEmpty => None,
+            Coverage::CompletedEmpty | Coverage::LateReportedMaterialization { .. } => None,
         })))
     .then_some(outputs)
 }
@@ -814,7 +814,7 @@ pub fn preview_output(bundle: &ResultBundle) -> Option<&ArtifactRef> {
     };
     match &output.coverage {
         Coverage::Materialized(reference) => Some(reference),
-        Coverage::CompletedEmpty => None,
+        Coverage::CompletedEmpty | Coverage::LateReportedMaterialization { .. } => None,
     }
 }
 

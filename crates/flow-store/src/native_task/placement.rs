@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
+    LateReport,
     #[cfg(target_os = "linux")]
     PreviewRetry(RetryPolicy),
     #[cfg(target_os = "linux")]
@@ -102,6 +103,18 @@ impl SqliteTaskStore {
                     .run
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
         )?;
+        let late = matches!(pin, Some(CompletionPin::LateReport));
+        require(late == super::late_report::is_pin(&invocation.output_contract))?;
+        if late {
+            require(
+                coverage::standalone_output_id(&invocation.id)
+                    && invocation.loss_policy == LossPolicy::Hold
+                    && placement.is_none()
+                    && predecessors.is_empty()
+                    && writes.is_none()
+                    && output_contract.is_none(),
+            )?;
+        }
         #[cfg(target_os = "linux")]
         require(
             (invocation.id.run == super::preview_materialization::RUN)
@@ -163,7 +176,7 @@ impl SqliteTaskStore {
                 | CompletionPin::PreviewMaterialization
                 | CompletionPin::PreviewMaterializationFollower,
             ) => (None, None, None, None, false, None),
-            None => (None, None, None, None, false, None),
+            Some(CompletionPin::LateReport) | None => (None, None, None, None, false, None),
         };
         Ok(move |tx: &Connection, deployment: &Deployment| {
             #[cfg(target_os = "linux")]

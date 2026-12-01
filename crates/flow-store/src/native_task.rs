@@ -18,6 +18,7 @@ pub use consumption::{InputAvailability, PendingInputAvailability};
 mod coverage;
 mod held_resolution;
 mod hold;
+mod late_report;
 #[cfg(target_os = "linux")]
 pub mod local_preview;
 mod materialization;

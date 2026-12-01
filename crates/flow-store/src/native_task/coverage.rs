@@ -164,6 +164,19 @@ fn check_pin(
         }
         return Ok(RequiredOutputs::Checked(contract));
     }
+    if let Ok(contract) = MaterializedOutputContract::parse(raw)
+        && contract.digest() == digest
+    {
+        let writes = contract
+            .writes(namespace)
+            .map_err(|_| CommandError::Format)?;
+        if (contract.is_sliced() && !standalone_output_route(conn, id)?)
+            || !write_scope::matches_declaration(conn, id, Some(&writes))?
+        {
+            return Err(CommandError::Format);
+        }
+        return Ok(RequiredOutputs::Materialized(contract));
+    }
     #[cfg(target_os = "linux")]
     if raw.starts_with('{') {
         use super::preview_materialization::{self as preview, dag};
@@ -188,14 +201,38 @@ fn check_pin(
     if !write_scope::matches_declaration(conn, id, Some(&writes))? {
         return Err(CommandError::Format);
     }
-    if contract.digest() == digest {
-        return Ok(RequiredOutputs::Empty(contract));
-    }
-    let materialized = MaterializedOutputContract::parse(raw).map_err(|_| CommandError::Format)?;
-    if materialized.digest() != digest {
+    if contract.digest() != digest {
         return Err(CommandError::Format);
     }
-    Ok(RequiredOutputs::Materialized(materialized))
+    Ok(RequiredOutputs::Empty(contract))
+}
+
+/// The native standalone routes are not partition authoring, capture,
+/// preview, protected dispatch, or a combined destination operation.
+pub(super) fn standalone_output_id(id: &InvocationId) -> bool {
+    #[cfg(target_os = "linux")]
+    if matches!(
+        id.run.as_str(),
+        super::local_preview::RUN | super::preview_materialization::RUN
+    ) {
+        return false;
+    }
+    !id.run
+        .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
+}
+
+pub(super) fn standalone_output_route(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(standalone_output_id(id)
+        && conn.query_row(
+            "SELECT retry_safe = 0 AND retry_delay_ms IS NULL AND predecessors = '[]'
+                AND placement IS NULL AND capture_contract IS NULL AND protected_binding IS NULL
+                AND consumption_contract IS NULL AND protected_consumption IS NULL
+                AND once_only = 0 AND gated_dispatch = 0 AND gated_recipe IS NULL
+                AND combined_plan IS NULL AND preview_materialization_assets IS NULL
+             FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+            params![id.run, id.revision, id.task],
+            |r| r.get::<_, bool>(0),
+        )?)
 }
 
 pub(super) fn validate_pin(
@@ -203,6 +240,11 @@ pub(super) fn validate_pin(
     invocation: &Invocation,
     namespace: &str,
 ) -> Result<()> {
+    if super::late_report::is_pin(&invocation.output_contract)
+        && !super::late_report::valid_route(conn, &invocation.id)?
+    {
+        return Err(CommandError::Format);
+    }
     if let Some(raw) = read_contract(conn, &invocation.id)? {
         check_pin(
             conn,
@@ -222,7 +264,24 @@ pub(super) fn validate_completion(
     namespace: &str,
 ) -> Result<()> {
     let id = &completion.fence.invocation;
-    let Some(raw) = read_contract(conn, id)? else {
+    let (digest, raw): (String, Option<String>) = conn.query_row(
+        "SELECT output_contract,required_outputs FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if super::late_report::is_pin(&digest) {
+        if !super::late_report::valid_route(conn, id)? {
+            return Err(CommandError::Format);
+        }
+        return if (completion.status == OutcomeStatus::Failed && bundle.is_none())
+            || bundle.is_some_and(|b| super::late_report::local_report(b).is_some())
+        {
+            Ok(())
+        } else {
+            Err(Rejection::Conflict.into())
+        };
+    }
+    let Some(raw) = raw else {
         return if !bundle.is_some_and(has_semantic_outputs) {
             Ok(())
         } else {
@@ -233,7 +292,6 @@ pub(super) fn validate_completion(
     if completion.status == OutcomeStatus::Failed && bundle.is_none() {
         return Ok(());
     }
-    let digest = read_digest(conn, id)?;
     let contract = check_pin(conn, id, &digest, namespace, &raw)?;
     if !bundle.is_some_and(|bundle| contract.matches(bundle)) {
         return Err(Rejection::Conflict.into());
@@ -273,7 +331,7 @@ pub(super) fn matches_mixed(
     }
 }
 
-fn read_digest(conn: &Connection, id: &InvocationId) -> Result<String> {
+pub(super) fn read_digest(conn: &Connection, id: &InvocationId) -> Result<String> {
     Ok(conn.query_row(
         "SELECT output_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
         params![id.run, id.revision, id.task],
@@ -286,32 +344,48 @@ fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
         || bundle.materialized_outputs().is_some()
         || bundle.checked_materialized_outputs().is_some()
         || bundle.mixed_outputs().is_some()
+        || bundle.late_reported_materializations().is_some()
 }
 
 #[cfg(target_os = "linux")]
 pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT i.run,i.revision,i.task,i.output_contract,i.required_outputs,
-        a.succeeded,a.bundle FROM invocation i LEFT JOIN accepted a USING (run,revision,task)
-        WHERE i.combined_plan IS NULL AND (i.required_outputs IS NOT NULL OR a.bundle IS NOT NULL)",
+        a.succeeded,a.bundle,a.digest,coalesce(a.captured,0) = 0 AND a.consumption IS NULL AND coalesce(a.reconciled,0) = 0
+        FROM invocation i LEFT JOIN accepted a USING (run,revision,task)
+        WHERE i.output_contract = ?1 OR (i.combined_plan IS NULL AND (i.required_outputs IS NOT NULL OR a.bundle IS NOT NULL))",
     )?;
-    let mut rows = stmt.query([])?;
+    let late_pin = flow_model::result_bundle::late_reported_output_contract();
+    let mut rows = stmt.query([&late_pin])?;
     while let Some(row) = rows.next()? {
+        let id = read_id(row)?;
+        let digest: String = row.get(3)?;
         let raw: Option<String> = row.get(4)?;
         let succeeded: Option<bool> = row.get(5)?;
         let bytes: Option<Vec<u8>> = row.get(6)?;
+        if digest == late_pin {
+            if !row.get::<_, bool>(8)? || !super::late_report::valid_route(conn, &id)? {
+                return Err(CommandError::Format);
+            }
+            match (succeeded, bytes.as_deref()) {
+                (Some(true), Some(bytes)) => {
+                    super::late_report::decode_retained(
+                        bytes,
+                        &row.get::<_, String>(7)?,
+                        namespace,
+                    )?;
+                }
+                (Some(false) | None, None) => (),
+                _ => return Err(CommandError::Format),
+            }
+            continue;
+        }
         let bundle = bytes
             .as_deref()
             .map(ResultBundle::parse)
             .transpose()
             .map_err(|_| CommandError::Format)?;
         if let Some(raw) = raw {
-            let id = InvocationId {
-                run: row.get(0)?,
-                revision: row.get(1)?,
-                task: row.get(2)?,
-            };
-            let digest: String = row.get(3)?;
             let contract = check_pin(conn, &id, &digest, namespace, &raw)?;
             if (succeeded == Some(true) && !bundle.as_ref().is_some_and(|b| contract.matches(b)))
                 || (succeeded != Some(true) && bundle.is_some())
