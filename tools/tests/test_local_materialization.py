@@ -216,17 +216,19 @@ class LocalMaterialization(unittest.TestCase):
         self.source.write_text(_SOURCE, encoding="utf-8")
         self.postgres = postgres
         self.selection = {"postgres": True} if postgres else {"db": _DB}
-        backend = ["--postgres"] if postgres else ["--db", _DB]
+        self.cli_backend = ["--postgres"] if postgres else ["--db", _DB]
         self.native_backend = ["--postgres"] if postgres else ["--db", os.path.abspath(_DB)]
-        self.cli = ["materialize", str(self.source), *backend, "--artifact-root", str(self.root)]
-        self.inspect_cli = ["inspect-materialization", _ASSET, *backend]
+        self.cli = ["materialize", str(self.source), *self.cli_backend, "--artifact-root", str(self.root)]
+        self.inspect_cli = ["inspect-materialization", _ASSET, *self.cli_backend]
 
-    def test_completed_empty_sdk_and_cli_send_only_the_sqlite_plan_and_inspect_passively(self):
-        self._select_backend(False)
+    @_both_backends
+    def test_completed_empty_sdk_and_cli_send_only_the_empty_plan_and_inspect_passively(self):
         self.source.write_text(_EMPTY_SOURCE, encoding="utf-8")
-        cli = ["local", "materialize", str(self.source), "--db", _DB, "--completed-empty"]
+        cli = ["materialize", str(self.source), *self.cli_backend, "--completed-empty"]
         with patch.object(local.subprocess, "run", return_value=_reply(_EMPTY_SUCCESS)) as run:
-            self.assertEqual(local.materialize(self.source, _DB, completed_empty=True), _EMPTY_SUCCESS)
+            self.assertEqual(
+                local.materialize(self.source, completed_empty=True, **self.selection), _EMPTY_SUCCESS
+            )
             sdk_call = run.call_args
             self.assertEqual(sdk_call.args, ([
                 local._NATIVE, "materialize", *self.native_backend,
@@ -243,7 +245,7 @@ class LocalMaterialization(unittest.TestCase):
 
         with patch.object(local.subprocess, "run", return_value=_reply(_FAILED, 1)):
             with self.assertRaises(local.LocalRunIncomplete) as exc:
-                local.materialize(self.source, _DB, completed_empty=True)
+                local.materialize(self.source, completed_empty=True, **self.selection)
             self.assertEqual(exc.exception.report, _FAILED)
             with redirect_stdout(StringIO()) as stdout:
                 self.assertEqual(_local_cli.main(cli), 1)
@@ -252,15 +254,20 @@ class LocalMaterialization(unittest.TestCase):
         self.source.unlink()
         for report in (_EMPTY_SUCCESS, _FAILED, {**_FAILED, "status": "held"}):
             with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
-                self.assertEqual(local.inspect_materialization(_ASSET, _DB), report)
+                self.assertEqual(local.inspect_materialization(_ASSET, **self.selection), report)
                 run.assert_called_once_with(
                     [local._NATIVE, "inspect-materialization", _ASSET, *self.native_backend],
                     input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, check=False,
                 )
+                sdk_call = run.call_args
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(self.inspect_cli), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_completed_empty_reports_cannot_cross_contracts_or_mix_evidence(self):
-        self._select_backend(False)
         self.source.write_text(_EMPTY_SOURCE, encoding="utf-8")
         for malformed in (
             _SUCCESS,
@@ -275,45 +282,54 @@ class LocalMaterialization(unittest.TestCase):
             with self.subTest(malformed=malformed), patch.object(
                 local.subprocess, "run", return_value=_reply(malformed)
             ), self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
-                local.materialize(self.source, _DB, completed_empty=True)
+                local.materialize(self.source, completed_empty=True, **self.selection)
 
-        for bad in (
-            {**_EMPTY_SUCCESS, "status": "held"},
-            {**_EMPTY_SUCCESS, "completed_empty": {}},
-            {**_EMPTY_SUCCESS, "materialization": _EVIDENCE},
-            {**_EMPTY_SUCCESS, "selection": _SELECTION},
+        for bad, status in (
+            ({**_EMPTY_SUCCESS, "status": "failed"}, 0),
+            ({**_EMPTY_SUCCESS, "status": "held"}, 0),
+            ({**_EMPTY_SUCCESS, "status": "unrequested"}, 0),
+            ({**_EMPTY_SUCCESS, "version": True}, 0),
+            ({**_EMPTY_SUCCESS, "asset": _OTHER}, 0),
+            ({**_EMPTY_SUCCESS, "task": []}, 0),
+            ({**_EMPTY_SUCCESS, "completed_empty": {}}, 0),
+            ({**_EMPTY_SUCCESS, "completed_empty": {"commit": "not a native key"}}, 0),
+            ({**_EMPTY_SUCCESS, "materialization": _EVIDENCE}, 0),
+            ({**_EMPTY_SUCCESS, "materializations": _MULTI_EVIDENCE}, 0),
+            ({**_EMPTY_SUCCESS, "selection": _SELECTION}, 0),
+            (_EMPTY_SUCCESS, 1),
         ):
             with self.subTest(bad=bad), patch.object(
-                local.subprocess, "run", return_value=_reply(bad)
-            ), self.assertRaisesRegex(local.LocalCommandError, "invalid materialization report"):
-                local.inspect_materialization(_ASSET, _DB)
+                local.subprocess, "run", return_value=_reply(bad, status)
+            ), self.assertRaisesRegex(local.LocalCommandError, "materialization report"):
+                local.inspect_materialization(_ASSET, **self.selection)
 
         with patch.object(local.subprocess, "run", return_value=_reply(_EMPTY_SUCCESS)):
             with self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
-                local.materialize(self.source, _DB, artifact_root=self.root)
-            with self.assertRaisesRegex(local.LocalCommandError, "invalid materialization report"):
-                local.inspect_materialization(_ASSET, postgres=True)
+                local.materialize(self.source, artifact_root=self.root, **self.selection)
 
+    @_both_backends
     def test_completed_empty_refuses_options_and_unsupported_sources_before_dispatch(self):
-        self._select_backend(False)
-        self.source.write_text(_EMPTY_SOURCE, encoding="utf-8")
         with patch.object(local.subprocess, "run") as run:
-            for kwargs in (
-                {}, {"postgres": True}, {"db": _DB, "artifact_root": self.root},
-                {"db": _DB, "asset": _ASSET}, {"db": _DB, "assets": _PAIR_KEYS},
-            ):
-                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
-                    local.materialize(self.source, completed_empty=True, **kwargs)
-            with self.assertRaisesRegex(ValueError, "must be True or False"):
-                local.materialize(self.source, _DB, completed_empty=1)
-            for flags in (
-                [], ["--postgres"], ["--db", _DB, "--artifact-root", str(self.root)],
-                ["--db", _DB, "--asset", _ASSET], ["--db", _DB, "--dry-run"],
-                ["--db", _DB, "--placement", "placement.json"],
-            ):
-                with self.subTest(flags=flags), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
-                    _local_cli.main(["local", "materialize", str(self.source), "--completed-empty", *flags])
-                self.assertEqual(exc.exception.code, 2)
+            with patch.object(local, "_read_source") as read_source:
+                for kwargs in (
+                    {}, {"db": _DB, "postgres": True}, {"postgres": 1},
+                    {**self.selection, "artifact_root": self.root},
+                    {**self.selection, "asset": _ASSET}, {**self.selection, "assets": _PAIR_KEYS},
+                ):
+                    with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                        local.materialize(self.source, completed_empty=True, **kwargs)
+                with self.assertRaisesRegex(ValueError, "must be True or False"):
+                    local.materialize(self.source, completed_empty=1, **self.selection)
+                for flags in (
+                    [], ["--db", _DB, "--postgres"],
+                    [*self.cli_backend, "--artifact-root", str(self.root)],
+                    [*self.cli_backend, "--asset", _ASSET], [*self.cli_backend, "--dry-run"],
+                    [*self.cli_backend, "--placement", "placement.json"],
+                ):
+                    with self.subTest(flags=flags), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
+                        _local_cli.main(["local", "materialize", str(self.source), "--completed-empty", *flags])
+                    self.assertEqual(exc.exception.code, 2)
+                read_source.assert_not_called()
             for source in (
                 _MULTI_SOURCE, _SUBSET_SOURCE, _SCALAR_PAIR, _GATED_PAIR,
                 _EMPTY_SOURCE + _SECOND_ROOT,
@@ -322,7 +338,7 @@ class LocalMaterialization(unittest.TestCase):
             ):
                 self.source.write_text(source, encoding="utf-8")
                 with self.subTest(source=source), self.assertRaisesRegex(ValueError, "completed-empty requires"):
-                    local.materialize(self.source, _DB, completed_empty=True)
+                    local.materialize(self.source, completed_empty=True, **self.selection)
             run.assert_not_called()
 
     @_both_backends

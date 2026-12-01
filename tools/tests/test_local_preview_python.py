@@ -2085,6 +2085,7 @@ class LocalWorker(unittest.TestCase):
             ("return None", "failed"),
             ("return b''", "failed"),
             ("return b'data'", "failed"),
+            ("return {'warehouse:daily': COMPLETED_EMPTY, 'warehouse:weekly': b''}", "failed"),
             ("return object()", "failed"),
             ("return type('Equal', (), {'__eq__': lambda *args: True})()", "failed"),
             ("raise RetryTask()", "failed"),

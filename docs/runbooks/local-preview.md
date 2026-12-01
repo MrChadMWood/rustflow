@@ -139,7 +139,7 @@ or attest current availability. The [local PostgreSQL preview](postgres-preview.
 supports the same opt-in with the bytes stored on the runner host. Without
 opt-in, bytes are not an accepted result. Do not put secrets in returned values.
 
-### Record completed-empty coverage on SQLite
+### Record completed-empty coverage
 
 If a task intentionally produces no data for one unpartitioned asset, return
 the explicit `COMPLETED_EMPTY` marker from a standalone no-input task with one
@@ -153,7 +153,9 @@ def totals():
     return COMPLETED_EMPTY
 ```
 
-Run against a fresh SQLite database. Omit `--artifact-root` and asset selections:
+Run against a fresh SQLite path or a [precreated empty PostgreSQL database on a
+trusted local Unix socket](postgres-preview.md#record-completed-empty-coverage).
+Omit `--artifact-root` and asset selections. For SQLite:
 
 ```sh
 flow local materialize totals.py --db empty.sqlite --completed-empty
@@ -161,17 +163,20 @@ flow inspect-materialization sales:daily/totals --db empty.sqlite
 ```
 
 The SDK equivalents are `local.materialize(source, db, completed_empty=True)`
-and `local.inspect_materialization("sales:daily/totals", db)`. Success reports
+and `local.inspect_materialization("sales:daily/totals", db)`; on PostgreSQL,
+replace `db` with `postgres=True` in each call. Success reports
 `status: "succeeded"` with `completed_empty: {"commit": ...}` instead of
 materialization evidence. The native commit records coverage for the exact
 declared key without creating an artifact. Inspection can read it after reopening
 the database, without the source, a worker, or an artifact store.
 
 `None`, bytes (even `b""`), and task exceptions are failures in this mode and
-record no coverage. Only this mode accepts the marker; `flow run` and byte
-materialization keep their own return contracts. There is no PostgreSQL, CAS,
-selection, placement, retry, continuation, dependency, or multi-task support
-in this mode.
+record no coverage. Only this mode accepts the marker; `flow run` still accepts
+ordinary `None`, and byte materialization can still publish `b""` as a zero-byte
+artifact. Completed-empty mode does not support an artifact store, multiple
+outputs or tasks, selection, placement, retries, continuation or restore,
+dependencies, partitions, checks, logical versions, historical asset
+satisfaction, distributed storage, or protected operations.
 If a worker is lost or an acknowledgement is missing, inspect the same database.
 A hold does not prove that the task stopped or authorize another attempt.
 

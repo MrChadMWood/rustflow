@@ -1586,12 +1586,13 @@ def materialize(
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
 
-    With ``completed_empty=True``, use a fresh SQLite path and omit the artifact
-    root and any selection. The source must have one standalone task declaring
-    exactly one key, with no inputs, after, retry, or subsettable option. Return
-    the exact ``COMPLETED_EMPTY`` marker. Success records coverage with a
-    ``completed_empty`` commit and no materialization or artifact. ``None`` and
-    all byte returns, including empty bytes, fail this contract.
+    With ``completed_empty=True``, use a fresh SQLite path or a precreated empty
+    PostgreSQL database on the trusted local Unix socket. Omit the artifact root
+    and any selection. The source must have one standalone task declaring
+    exactly one unpartitioned key, with no inputs, after, retry, or subsettable
+    option. Return the exact ``COMPLETED_EMPTY`` marker. Success records coverage
+    with a ``completed_empty`` commit and no materialization or artifact.
+    ``None`` and all byte returns, including empty bytes, fail this contract.
 
     With ``asset=key``, either backend supports one selected key. The source must
     contain one task declaring two to four unpartitioned assets with subsettable=True
@@ -1628,11 +1629,8 @@ def materialize(
     """
     if type(completed_empty) is not bool:
         raise ValueError("completed_empty must be True or False")
-    if completed_empty and (
-        db is None or postgres is not False or artifact_root is not None
-        or asset is not None or assets is not None
-    ):
-        raise ValueError("completed-empty requires SQLite and no selection or artifact store")
+    if completed_empty and (artifact_root is not None or asset is not None or assets is not None):
+        raise ValueError("completed-empty does not support selection or an artifact store")
     parameter, selected = _materialization_selection(asset, assets)
     backend = _backend_args(db, postgres)
     if not completed_empty:
@@ -1688,7 +1686,7 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     accepted "materializations" map.
     For a subsettable task it reports the retained selection and an
     unrequested sibling has status "unrequested" with no evidence.
-    For SQLite completed-empty success it reports the retained commit in
+    On either backend, completed-empty success reports the retained commit in
     "completed_empty", with no materialization evidence.
     No source, task execution, or artifact store access is needed. The report
     describes retained native evidence, not current availability of the bytes.
@@ -1698,7 +1696,7 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
     return _materialization_report(
         _native((args, None), capture=True), asset, inspect_subset=True,
-        inspect_completed_empty=not postgres,
+        inspect_completed_empty=True,
     )
 
 

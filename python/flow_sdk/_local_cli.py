@@ -131,7 +131,10 @@ def main(argv=None):
     )
     materialize.add_argument(
         "--completed-empty", action="store_true",
-        help="record coverage for one standalone SQLite asset returning COMPLETED_EMPTY; no artifact store",
+        help=(
+            "record coverage on either backend when one standalone producer returns "
+            "COMPLETED_EMPTY for one asset; no artifact store"
+        ),
     )
     materialize.add_argument(
         "--asset", metavar="KEY", action="append",
@@ -313,13 +316,14 @@ def main(argv=None):
             materialize.error("expected one key or two distinct keys")
         if options.completed_empty:
             if (
-                options.db is None
-                or options.postgres
+                (options.db is None and not options.postgres)
                 or options.artifact_root is not None
                 or options.asset is not None
                 or options.dry_run
             ):
-                materialize.error("completed-empty requires SQLite and no selection or artifact store")
+                materialize.error(
+                    "completed-empty requires a backend and no selection, dry run, or artifact store"
+                )
         elif options.dry_run:
             if (
                 options.asset is None

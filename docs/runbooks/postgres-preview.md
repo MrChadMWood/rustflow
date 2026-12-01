@@ -120,6 +120,30 @@ Configured placement with artifacts, distributed or S3 storage on this path,
 and linked chaining are not supported. Restoring a blob is not restoring the
 database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 
+## Record completed-empty coverage
+
+Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)
+that declares one unpartitioned asset and returns `COMPLETED_EMPTY`. Point
+`RUSTFLOW_POSTGRES_DSN` at a new, precreated empty dedicated database on the
+[trusted local Unix socket](#install-run-and-inspect). Do not pass
+`--artifact-root`, `--asset`, or `--dry-run`.
+
+```sh
+flow materialize totals.py --postgres --completed-empty
+mv totals.py saved-totals.py
+flow inspect-materialization sales:daily/totals --postgres
+```
+
+The SDK calls are `local.materialize(source, postgres=True, completed_empty=True)`
+and `local.inspect_materialization("sales:daily/totals", postgres=True)`.
+Success reports `status: "succeeded"` with `completed_empty: {"commit": ...}`
+for the exact asset, not a materialization or artifact. After PostgreSQL
+restarts, inspect the same database without the source, a worker, or an
+artifact store. A task exception, `None`, or any bytes return (including `b""`)
+does not assert coverage. If the worker is lost or no usable acknowledgement
+arrives, inspect instead of retrying. A hold does not prove the task stopped
+or authorize another attempt.
+
 ## Materialize assets from committed scalars
 
 Use `flow materialize SOURCE --postgres --artifact-root /absolute/private/cas`
