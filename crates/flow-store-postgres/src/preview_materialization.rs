@@ -17,7 +17,31 @@ use std::time::Instant;
 
 pub(super) use flow_store::native_task::preview_materialization::RUN;
 
+fn require_fresh(client: &mut impl postgres::GenericClient) -> Result<(), Error> {
+    let fresh = client
+        .query_one(
+            "SELECT pg_catalog.current_setting('server_version_num')::int >= 160000
+            AND pg_catalog.to_regnamespace('flow_native_v1') IS NULL
+            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+                  AND n.nspname !~ '^pg_(temp|toast_temp)_[0-9]+$')",
+            &[],
+        )?
+        .try_get::<_, bool>(0)?;
+    if !fresh {
+        return Err(Error::UnsupportedFormat);
+    }
+    Ok(())
+}
+
 impl PostgresTasks {
+    /// Read-only preflight before preparing the local artifact store.
+    /// Initialization repeats the same check inside its write transaction.
+    pub fn require_fresh_preview_materialization(client: &mut Client) -> Result<(), Error> {
+        require_fresh(client)
+    }
+
     /// Atomically initialize the schema and a single materialization graph in
     /// a fresh, precreated dedicated PostgreSQL 16+ database. No CAS I/O.
     pub fn initialize_preview_materialization(
@@ -31,20 +55,7 @@ impl PostgresTasks {
         let contract = expected.contract();
         let writes = contract.writes(NAMESPACE).map_err(|_| Rejection::Invalid)?;
         let mut tx = transaction(&mut client)?;
-        local_preview::require_preview_server(&mut tx)?;
-        if tx
-            .query_one(
-                "SELECT to_regnamespace('flow_native_v1') IS NOT NULL
-                OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c
-                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-                      AND n.nspname !~ '^pg_(temp|toast_temp)_[0-9]+$')",
-                &[],
-            )?
-            .try_get::<_, bool>(0)?
-        {
-            return Err(Error::UnsupportedFormat);
-        }
+        require_fresh(&mut tx)?;
         let deployment = Deployment {
             namespace: NAMESPACE.into(),
             incarnation: tx

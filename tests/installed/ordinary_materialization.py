@@ -231,6 +231,17 @@ def check_journey(root, flow, python, env, pg=None):
     )
     check_effects(cwd, {"producer": 1})
 
+    if pg:
+        cwd, source, db, cas = case("foreign-table")
+        pg.sql(db, "CREATE TABLE public.unrelated (value integer)")
+        before = snapshot(db)
+        refused("occupied non-RustFlow database", materialize(source, db, cas), db, cwd)
+        require(
+            not list(cas.iterdir()), "occupied non-RustFlow database initialized CAS"
+        )
+        require(set(cwd.iterdir()) == {source, cas}, "occupied refusal executed source")
+        unchanged(db, before, "occupied non-RustFlow database")
+
     identities = []
     for name, via_sdk in (("explicit-cli", False), ("explicit-sdk", True)):
         cwd, source, db, cas = case(name)
@@ -392,7 +403,7 @@ def check_journey(root, flow, python, env, pg=None):
     unsupported = {
         "no-output": exact.replace(declaration, "@task"),
         "many-outputs": exact.replace(
-            f'["{ASSET}"]', f'["{ASSET}", "namespace:other"]'
+            f'["{ASSET}"]', repr([ASSET, *(f"namespace:key{i}" for i in range(4))])
         ),
         "retry": with_option('retry={"delay_ms": 1}'),
         "multiple-tasks": exact + upstream,

@@ -66,7 +66,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         }
         Backend::Postgres => {
             let endpoint = SocketEndpoint::from_env()?;
-            endpoint.require_fresh()?;
+            PostgresTasks::require_fresh_preview_materialization(&mut endpoint.connect(true)?)?;
             let cas = initialize_cas(&root)?;
             let store = PostgresTasks::initialize_preview_materialization(
                 endpoint.connect(false)?,

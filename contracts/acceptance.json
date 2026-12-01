@@ -320,7 +320,12 @@
         "R32-M4-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_multi_materialization.py /absolute/path/to/preview.whl --postgres",
+        "covers": "An indivisible local two-asset producer leaves a visible external write for A and raises; neither sibling is published on SQLite or local PostgreSQL.",
+        "limitations": "Ordinary local preview only. No protected finality, external rollback, partitions, distributed storage, or arbitrary mixed workflows.",
+        "inputs": "Matching Linux x86_64 CPython preview wheel and fresh private local storage. PostgreSQL journey uses a disposable PostgreSQL 16 Unix-socket fixture."
+      }
     },
     {
       "acceptance_id": "R32-S05",
@@ -1591,10 +1596,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --locked -p flow-store --lib native_task::preview_materialization::tests::acceptance_is_atomic_and_read_only_after_reopen_without_cas && python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres",
-        "covers": "SQLite: verified local bytes precede native acceptance; forced rollback leaves no receipt, materialization or outbox event. The installed preview projects exact accepted publication evidence and reports no publication on task failure or worker loss. Local PostgreSQL exercises the same installed evidence and refusal boundaries.",
-        "limitations": "One local unpartitioned asset only. No remote upload, multi-output contract, or collection of orphan bytes.",
-        "inputs": "Matching Linux x86_64 CPython preview wheel and fresh private local storage. PostgreSQL journey uses a disposable PostgreSQL 16 Unix-socket fixture."
+        "command": "cargo test --locked -p flow-store --lib native_task::preview_materialization::tests::acceptance_is_atomic_and_read_only_after_reopen_without_cas && python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres && cargo test --locked -p flow-store --lib native_task::preview_materialization::tests::batch_graph_and_acceptance_roll_back_and_either_key_reads_the_full_batch && cargo test --locked -p flow-store-postgres --test preview_materialization_postgres exact_batch_is_verified_and_published_as_one_native_outcome -- --ignored",
+        "covers": "SQLite: verified local bytes precede native acceptance; forced rollback leaves no receipt, materialization or outbox event. The installed preview projects exact accepted publication evidence and reports no publication on task failure or worker loss. Local PostgreSQL exercises the same installed evidence and refusal boundaries. For dedicated multi-output materialization, both native backends verify all local references and force an acceptance rollback with no sibling publication, receipt, or outbox event.",
+        "limitations": "One producer, 1–4 unpartitioned assets, 2 KiB aggregate, same-host CAS only. No remote upload or collection of orphan bytes.",
+        "inputs": "Matching Linux x86_64 CPython preview wheel and fresh private local storage. PostgreSQL journey uses a disposable PostgreSQL 16 Unix-socket fixture. The live Rust batch test needs RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_BATCH pointing to a fresh disposable database."
       }
     },
     {
