@@ -1,6 +1,7 @@
-//! One installed Linux producer with optional scalar control-only followers.
+//! One installed Linux producer with an optional scalar prerequisite and
+//! optional scalar control-only followers.
 //! The database is create-only; no worker can resume it. A failed or lost
-//! attempt retains its reservation. SQL and CAS are not one transaction:
+//! producer attempt retains its reservation. SQL and CAS are not one transaction:
 //! durable bytes left by a failed acceptance are not materializations.
 use super::*;
 use flow_model::result_bundle::{Coverage, ResultBundle};
@@ -10,7 +11,7 @@ use flow_store::{
         local_preview::{NAMESPACE, failed_outcome, valid_preview_asset_key},
         preview_materialization::{
             PreviewMaterialization, PreviewMaterializationDag, PreviewMaterializationReport,
-            preview_outputs,
+            RetainedMaterializationDag, preview_outputs,
         },
     },
 };
@@ -61,13 +62,31 @@ impl PostgresTasks {
     ) -> Result<Self, Error> {
         let dag =
             PreviewMaterializationDag::new(plan, followers).map_err(|_| Rejection::Invalid)?;
-        Self::initialize_materialization_graph(client, plan, Some(&dag))
+        Self::initialize_materialization_graph(
+            client,
+            plan,
+            Some(RetainedMaterializationDag::Root(dag)),
+        )
+    }
+
+    /// Atomically install a scalar prerequisite, a required-output producer
+    /// gated on its committed success, and up to two control-only followers.
+    /// Requires a fresh dedicated PostgreSQL 16+ database. No CAS I/O.
+    pub fn initialize_preview_gated_materialization_dag(
+        client: Client,
+        plan: &PreviewMaterialization,
+        prerequisite: &str,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<Self, Error> {
+        let dag = RetainedMaterializationDag::gated(plan, prerequisite, followers)
+            .map_err(|_| Rejection::Invalid)?;
+        Self::initialize_materialization_graph(client, plan, Some(dag))
     }
 
     fn initialize_materialization_graph(
         mut client: Client,
         plan: &PreviewMaterialization,
-        dag: Option<&PreviewMaterializationDag>,
+        dag: Option<RetainedMaterializationDag>,
     ) -> Result<Self, Error> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
@@ -76,9 +95,13 @@ impl PostgresTasks {
         let contract = expected.contract();
         let writes = contract.writes(NAMESPACE).map_err(|_| Rejection::Invalid)?;
         let canonical = dag
-            .map(PreviewMaterializationDag::canonical)
+            .as_ref()
+            .map(RetainedMaterializationDag::canonical)
             .transpose()
             .map_err(|_| Error::Invariant)?;
+        let producer_after = dag
+            .as_ref()
+            .map_or(&[][..], RetainedMaterializationDag::producer_after);
         let mut tx = transaction(&mut client)?;
         require_fresh(&mut tx)?;
         let deployment = Deployment {
@@ -89,11 +112,14 @@ impl PostgresTasks {
         };
         Self::initialize_schema(&mut tx, &deployment)?;
         tx.batch_execute(include_str!("preview_materialization.sql"))?;
+        for task in producer_after {
+            submit_ordinary(&mut tx, &expected, task, &[])?;
+        }
         if !placement::submit_bound_in(
             &mut tx,
             &expected.invocation,
             None,
-            &[],
+            producer_after,
             Some(&writes),
             Some(&contract.canonical_json()),
             None,
@@ -102,17 +128,7 @@ impl PostgresTasks {
         }
         if let Some(dag) = dag {
             for (task, after) in dag.followers() {
-                if !placement::submit_bound_in(
-                    &mut tx,
-                    &expected.follower(task),
-                    None,
-                    after,
-                    None,
-                    None,
-                    None,
-                )? {
-                    return Err(Error::Invariant);
-                }
+                submit_ordinary(&mut tx, &expected, task, after)?;
             }
         }
         tx.execute(
@@ -166,7 +182,7 @@ impl PostgresTasks {
         self.inspect(|tx| {
             let head = placement::read_head_state(tx)?;
             let graph = read_graph(tx, &self.deployment, &head)?;
-            if !graph.is_root(&completion.fence.invocation)? {
+            if !graph.is_producer(&completion.fence.invocation)? {
                 return Err(Rejection::Conflict.into());
             }
             Ok(())
@@ -190,6 +206,8 @@ impl PostgresTasks {
 
     /// Passively inspect one exact asset using one read-only database snapshot.
     /// A past deadline is displayed as held without updating the attempt.
+    /// A gated producer stays pending if its prerequisite fails or is lost;
+    /// any retained producer attempt must have a successful prerequisite receipt.
     pub fn inspect_preview_materialization(
         client: &mut Client,
         asset: &str,
@@ -225,6 +243,18 @@ impl PostgresTasks {
     }
 }
 
+fn submit_ordinary(
+    tx: &mut Transaction<'_>,
+    producer: &PreviewMaterialization,
+    task: &str,
+    after: &[String],
+) -> Result<(), Error> {
+    if !placement::submit_bound_in(tx, &producer.follower(task), None, after, None, None, None)? {
+        return Err(Error::Invariant);
+    }
+    Ok(())
+}
+
 pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
     Ok(tx
         .query_one(
@@ -247,15 +277,15 @@ pub(super) fn has_route(tx: &mut Transaction<'_>) -> Result<bool, Error> {
 
 struct Graph {
     plan: PreviewMaterialization,
-    root: LockedInvocation,
-    followers: Vec<LockedInvocation>,
+    producer: LockedInvocation,
+    ordinary: Vec<LockedInvocation>,
 }
 
 impl Graph {
-    fn is_root(&self, id: &InvocationId) -> Result<bool, Error> {
-        if self.root.invocation.id == *id {
+    fn is_producer(&self, id: &InvocationId) -> Result<bool, Error> {
+        if self.producer.invocation.id == *id {
             Ok(true)
-        } else if self.followers.iter().any(|f| f.invocation.id == *id) {
+        } else if self.ordinary.iter().any(|node| node.invocation.id == *id) {
             Ok(false)
         } else {
             Err(Rejection::Conflict.into())
@@ -270,7 +300,7 @@ pub(super) fn verify_route(
     head: &placement::Head,
 ) -> Result<Option<PreviewMaterialization>, Error> {
     let graph = read_graph(tx, deployment, head)?;
-    Ok(graph.is_root(id)?.then_some(graph.plan))
+    Ok(graph.is_producer(id)?.then_some(graph.plan))
 }
 
 fn read_graph(
@@ -303,48 +333,48 @@ fn read_graph(
     }
     let dag = row
         .try_get::<_, Option<&str>>(4)?
-        .map(|raw| {
-            let retained: PreviewMaterializationDag =
-                serde_json::from_str(raw).map_err(|_| Error::Invariant)?;
-            let dag = PreviewMaterializationDag::new(&plan, retained.followers())
-                .map_err(|_| Error::Invariant)?;
-            if raw != dag.canonical().map_err(|_| Error::Invariant)? {
-                return Err(Error::Invariant);
-            }
-            Ok::<_, Error>(dag)
-        })
+        .map(|raw| RetainedMaterializationDag::parse(&plan, raw).map_err(|_| Error::Invariant))
         .transpose()?;
+    let producer_after = dag
+        .as_ref()
+        .map_or(&[][..], RetainedMaterializationDag::producer_after);
     let followers = dag
         .as_ref()
-        .map_or(&[][..], PreviewMaterializationDag::followers);
+        .map_or(&[][..], RetainedMaterializationDag::followers);
     let count: i64 = tx
         .query_one(
             "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT 5) graph",
             &[],
         )?
         .try_get(0)?;
-    if count != 1 + followers.len() as i64 {
+    if count != 1 + producer_after.len() as i64 + followers.len() as i64 {
         return Err(Error::Invariant);
     }
     let writes = plan
         .contract()
         .writes(NAMESPACE)
         .map_err(|_| Error::Invariant)?;
-    let root = check_binding(
+    let producer = check_binding(
         tx,
         &plan.invocation,
-        &[],
+        producer_after,
         Some(&writes),
         Some(&plan.contract().canonical_json()),
     )?;
-    let followers = followers
+    let ordinary = producer_after
         .iter()
+        .map(|task| (task, &[][..]))
+        .chain(
+            followers
+                .iter()
+                .map(|(task, after)| (task, after.as_slice())),
+        )
         .map(|(task, after)| check_binding(tx, &plan.follower(task), after, None, None))
         .collect::<Result<_, _>>()?;
     Ok(Graph {
         plan,
-        root,
-        followers,
+        producer,
+        ordinary,
     })
 }
 
@@ -428,20 +458,20 @@ fn accepted(
     Ok((completed, bytes))
 }
 
-fn follower_counts(
+fn ordinary_counts(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
-    followers: &[LockedInvocation],
+    ordinary: &[LockedInvocation],
 ) -> Result<(i64, i64), Error> {
     let (mut attempts, mut acceptances) = (0, 0);
-    for follower in followers {
-        let id = &follower.invocation.id;
+    for node in ordinary {
+        let id = &node.invocation.id;
         let row = read_attempt(tx, deployment, id)?;
-        match (follower.epoch, follower.state.as_str(), row) {
+        match (node.epoch, node.state.as_str(), row) {
             (0, "ready" | "cancelled", None) => continue,
             (1, state, Some(row)) => {
                 if row.try_get::<_, Option<bool>>(4)?.is_some()
-                    || predecessors::successful(tx, id, &follower.predecessors)?.is_none()
+                    || predecessors::successful(tx, id, &node.predecessors)?.is_none()
                 {
                     return Err(Error::Invariant);
                 }
@@ -479,12 +509,17 @@ fn inspect(
     asset: &str,
     active: bool,
 ) -> Result<PreviewMaterializationReport, Error> {
-    let invocation = &graph.root;
+    let invocation = &graph.producer;
     let id = &invocation.invocation.id;
     let plan = &graph.plan;
-    let (follower_attempts, follower_accepted) = follower_counts(tx, deployment, &graph.followers)?;
-    let attempts = follower_attempts + invocation.epoch;
-    let acceptances = follower_accepted + i64::from(invocation.state == "complete");
+    let (ordinary_attempts, ordinary_accepted) = ordinary_counts(tx, deployment, &graph.ordinary)?;
+    let attempts = ordinary_attempts + invocation.epoch;
+    let acceptances = ordinary_accepted + i64::from(invocation.state == "complete");
+    if invocation.epoch == 1
+        && predecessors::successful(tx, id, &invocation.predecessors)?.is_none()
+    {
+        return Err(Error::Invariant);
+    }
     if !tx
         .query_one(
             "SELECT (SELECT count(*) FROM flow_native_v1.attempt) = $1

@@ -5,15 +5,15 @@ ALTER TABLE flow_native_v1.invocation
     ADD CONSTRAINT invocation_preview_materialization CHECK (
         run = 'local-materialization-v1' AND epoch <= 1 AND NOT retry_safe
         AND placement IS NULL AND capture_contract IS NULL
-        AND ((definition = revision AND cardinality(predecessors) = 0
+        AND ((definition = revision AND cardinality(predecessors) <= 1
               AND scope_count BETWEEN 1 AND 4 AND required_outputs IS NOT NULL)
-             OR (cardinality(predecessors) BETWEEN 1 AND 3
-                 AND scope_count = 0 AND required_outputs IS NULL))
+             OR (cardinality(predecessors) <= 3
+                  AND scope_count = 0 AND required_outputs IS NULL))
         AND consumption_contract IS NULL AND protected_binding IS NULL
         AND protected_consumption IS NULL AND NOT once_only AND NOT gated_dispatch
         AND ordinary_retry_delay_ms IS NULL
     );
-CREATE UNIQUE INDEX preview_materialization_single_root ON flow_native_v1.invocation (run)
+CREATE UNIQUE INDEX preview_materialization_single_producer ON flow_native_v1.invocation (run)
     WHERE required_outputs IS NOT NULL;
 
 CREATE TABLE flow_native_v1.preview_materialization_v1 (
