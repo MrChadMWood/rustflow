@@ -18,8 +18,9 @@ try:
         report = local.materialize(source, artifact_root=root, **db, **selection)
     else:
         assert verb == "inspect-materialization"
-        asset, db = args
-        report = local.inspect_materialization(asset, db)
+        asset, backend = args
+        db = {"postgres": True} if backend == "--postgres" else {"db": backend}
+        report = local.inspect_materialization(asset, **db)
 except local.LocalRunIncomplete as exc:
     print(json.dumps(exc.report))
     sys.exit(1)

@@ -1,11 +1,13 @@
-"""Exercise installed single-key subset materialization on SQLite (R32-S05)."""
+"""Exercise installed single-key subset materialization on SQLite or PG16 (R32-S05)."""
 
 import argparse
 import hashlib
 import json
 import os
 import re
+import select
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -14,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from local_preview import FIXTURES, ROOT, SENTINELS, command, db_snapshot, require
-from ordinary_materialization import receipts
+from ordinary_materialization import check_postgres_restart, receipts
 from ordinary_multi_materialization import (
     FIRST,
     check_artifacts,
@@ -24,6 +26,7 @@ from ordinary_multi_materialization import (
     slots,
 )
 from ordinary_rerun import check_effects, install
+from postgres_preview import DSN, Journey
 
 DECLARATION = '@task(assets=["ns:b", "ns:a"], subsettable=True)'
 TWO = ["ns:a", "ns:b"]
@@ -51,65 +54,92 @@ def check_report(report, asset, declared, requested, status):
     )
 
 
-def check_native(db, cas, requested, report):
+def check_native(db, cas, requested, report, pg=None):
     # Inspect only; the installed engine must create the invocation and all evidence.
     asset, coordinate = slots([requested])[requested]
-    succeeded = report["status"] == "succeeded"
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-        [(task, revision, count, required, epoch, selection)] = con.execute(
-            "SELECT task, revision, scope_count, required_outputs, epoch, "
-            "preview_materialization_assets FROM invocation"
+    status = report["status"]
+    succeeded = status == "succeeded"
+
+    def rows(fields, table):
+        if pg:
+            return [
+                tuple(json.loads(row))
+                for row in pg.sql(
+                    db, f"SELECT json_build_array({fields}) FROM flow_native_v1.{table}"
+                ).splitlines()
+            ]
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            return con.execute(f"SELECT {fields} FROM {table}").fetchall()
+
+    [(task, revision, count, required, epoch)] = rows(
+        "task, revision, scope_count, required_outputs, epoch", "invocation"
+    )
+    require((task, count, epoch) == ("producer", 1, 1), "wrong subset invocation")
+    if pg:
+        [(stored_task, stored_revision, selection, outputs)] = rows(
+            "task, revision, plan, assets", "preview_materialization_v1"
         )
-        require((task, count, epoch) == ("producer", 1, 1), "wrong subset invocation")
+        require(
+            (stored_task, stored_revision, outputs) == (task, revision, [requested])
+            and json.loads(selection) == report["selection"],
+            "PostgreSQL did not pin the standalone selection and exact output",
+        )
+    else:
+        [(selection,)] = rows("preview_materialization_assets", "invocation")
         require(
             json.loads(selection) == report["selection"]
-            and not list(
-                con.execute("SELECT singleton FROM preview_materialization_dag")
-            ),
+            and not rows("singleton", "preview_materialization_dag"),
             "native invocation did not pin the standalone subset selection",
         )
-        binding = content_id(
-            "asset_binding",
-            {
-                "preview": "local-materialization-v1",
-                "coordinate": coordinate,
-                "revision": revision,
-                "task": task,
-            },
-        )
+    binding = content_id(
+        "asset_binding",
+        {
+            "preview": "local-materialization-v1",
+            "coordinate": coordinate,
+            "revision": revision,
+            "task": task,
+        },
+    )
+    require(
+        json.loads(required)
+        == [{"asset": asset, "coordinate": coordinate, "binding": binding}],
+        "native invocation did not require exactly the selected output",
+    )
+    require(
+        rows("task, kind, name, slice", "declared_write")
+        == [(task, "asset", asset, "")],
+        "write authority included an unrequested asset",
+    )
+    [(attempt, attempt_task, attempt_epoch)] = rows("id, task, epoch", "attempt")
+    require((attempt_task, attempt_epoch) == (task, 1), "wrong subset attempt")
+    require(
+        rows("task, epoch, generation, released", "write_reservation")
+        == [(task, 1, 1, succeeded)],
+        "expected one reservation with no early release",
+    )
+    if pg:
         require(
-            json.loads(required)
-            == [{"asset": asset, "coordinate": coordinate, "binding": binding}],
-            "native invocation did not require exactly the selected output",
+            rows("kind, name", "write_anchor") == [("asset", asset)],
+            "write exclusion anchored an unrequested asset",
         )
+    else:
         require(
-            list(con.execute("SELECT task, kind, name, slice FROM declared_write"))
-            == [(task, "asset", asset, "")],
-            "write authority included an unrequested asset",
+            rows("highwater", "write_generation") == [(1,)],
+            "an unexpected write generation was allocated",
         )
-        [(attempt, attempt_task, attempt_epoch)] = con.execute(
-            "SELECT id, task, epoch FROM attempt"
-        )
-        require((attempt_task, attempt_epoch) == (task, 1), "wrong subset attempt")
+    outbox = rows("commit_id, pending", "outcome_outbox")
+    retained = receipts(db, pg)
+    if status == "held":
         require(
-            list(
-                con.execute(
-                    "SELECT task, epoch, generation, released FROM write_reservation"
-                )
-            )
-            == [(task, 1, 1, int(succeeded))]
-            and list(con.execute("SELECT highwater FROM write_generation")) == [(1,)],
-            "expected one reservation with no sibling generation or early release",
+            not retained and not outbox and not list(cas.glob("*/blob-*")),
+            "lost worker published a receipt, event or blob",
         )
-        require(
-            list(con.execute("SELECT commit_id, pending FROM outcome_outbox"))
-            == [(f"local:{attempt}", 1)],
-            "expected one native outcome event",
-        )
-    [(receipt_task, commit, ok, bundle, pending)] = receipts(db)
+        return
+    [(receipt_task, commit, ok, bundle, pending)] = retained
     require(
         (receipt_task, commit, ok, pending)
-        == (task, f"local:{attempt}", int(succeeded), 1),
+        == (task, f"local:{attempt}", succeeded, True)
+        and outbox == [(commit, True)],
         "wrong native subset receipt",
     )
     if not succeeded:
@@ -166,7 +196,7 @@ def check_native(db, cas, requested, report):
     )
 
 
-def journey(root, flow, python, env):
+def journey(root, flow, python, env, pg=None):
     operator = root / "operator"
     operator.mkdir()
     driver = operator / "sdk.py"
@@ -174,13 +204,31 @@ def journey(root, flow, python, env):
     sdk = [python, "-I", driver]
     subset = (FIXTURES / "subset_materialization.py").read_text(encoding="utf-8")
     all_required = (FIXTURES / "multi_materialization.py").read_text(encoding="utf-8")
+    fresh = {}
+
+    def snapshot(db):
+        return pg.snapshot(db) if pg else db_snapshot(db, ignore_empty_wal=True)
+
+    def create_db(name):
+        db = "subset_" + name.replace("-", "_")
+        pg.sql("postgres", f"CREATE DATABASE {db}")
+        fresh[db] = snapshot(db)
+        return db
 
     def case(name, definition=subset):
         cwd = root / name
         cwd.mkdir()
-        source, db, cas = cwd / "dag.py", cwd / "run.sqlite", cwd / "cas"
+        source, cas = cwd / "dag.py", cwd / "cas"
         source.write_text(definition, encoding="utf-8")
-        return cwd, source, db, cas
+        return cwd, source, create_db(name) if pg else cwd / "run.sqlite", cas
+
+    def invoke(label, argv, cwd, db, *, code=0):
+        if pg:
+            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
+        return command(label, argv, cwd, env, code=code)
+
+    def backend_args(db):
+        return ["--postgres"] if pg else ["--db", db]
 
     def materialize(route, source, backend, cas, asset):
         if route == "sdk":
@@ -211,31 +259,36 @@ def journey(root, flow, python, env):
 
     def inspect(route, db, asset):
         if route == "sdk":
-            return [*sdk, "inspect-materialization", asset, db]
-        return [flow, "inspect-materialization", asset, "--db", db]
+            return [*sdk, "inspect-materialization", asset, "--postgres" if pg else db]
+        return [flow, "inspect-materialization", asset, *backend_args(db)]
 
-    def untouched(cwd, source, cas=None):
+    def untouched(cwd, source, db, cas=None):
         expected = {source} if cas is None else {source, cas}
         require(
             set(cwd.iterdir()) == expected and (cas is None or not list(cas.iterdir())),
             f"{cwd.name}: static/preflight operation created state or imported source",
         )
+        if pg:
+            require(
+                snapshot(db) == fresh[db], f"{cwd.name}: preflight changed database"
+            )
 
-    for route, keys, requested, mode in (
+    cases = [
         ("cli", TWO, "ns:b", "exact"),
         ("sdk", FOUR, "ns:c", "exact"),
         ("sdk", TWO, "ns:b", "bytearray"),
         ("cli", TWO, "ns:b", "mapping"),
         ("cli", TWO, "ns:b", "oversize"),
         ("sdk", TWO, "ns:b", "exception"),
-    ):
+    ]
+    if pg:
+        cases.append(("sdk", FOUR, "ns:d", "loss"))
+    for route, keys, requested, mode in cases:
         name = f"{route}-{mode}"
         definition = subset.replace('["ns:b", "ns:a"]', json.dumps(keys[::-1]))
         cwd, source, db, cas = case(name, definition)
         if mode == "exact":
-            plan = json.loads(
-                command(name, preview(route, source, requested), cwd, env)
-            )
+            plan = json.loads(invoke(name, preview(route, source, requested), cwd, db))
             require(
                 type(plan["version"]) is int
                 and plan
@@ -249,25 +302,35 @@ def journey(root, flow, python, env):
                 f"{name}: wrong subset preview",
             )
             require(
-                not command(name, preview(route, source, UNKNOWN), cwd, env, code=2),
+                not invoke(name, preview(route, source, UNKNOWN), cwd, db, code=2),
                 f"{name}: preview reported an unknown key",
             )
-            untouched(cwd, source)
+            untouched(cwd, source, db)
         cas.mkdir(mode=0o700)
         (cwd / "mode").write_text(mode, encoding="ascii")
-        success = mode == "exact"
-        report = json.loads(
-            command(
-                name,
-                materialize(route, source, db, cas, requested),
-                cwd,
-                env,
-                code=0 if success else 1,
-            )
+        status = {"exact": "succeeded", "loss": "held"}.get(mode, "failed")
+        success = status == "succeeded"
+        stdout = invoke(
+            name,
+            materialize(route, source, "--postgres" if pg else db, cas, requested),
+            cwd,
+            db,
+            code={"succeeded": 0, "failed": 1, "held": 2}[status],
         )
-        check_report(
-            report, requested, keys, requested, "succeeded" if success else "failed"
-        )
+        if status == "held":
+            require(not stdout, "lost worker emitted an execution report")
+            # No execution evidence to compare against; define only the passive
+            # report expected from the retained selected claim.
+            report = {
+                "version": 1,
+                "task": "producer",
+                "asset": requested,
+                "status": "held",
+                "selection": {"declared_assets": keys, "requested_assets": [requested]},
+            }
+        else:
+            report = json.loads(stdout)
+            check_report(report, requested, keys, requested, status)
         calls = cwd / "requested-assets"
         require(
             calls.read_bytes() == f"{requested}\n".encode(),
@@ -275,15 +338,20 @@ def journey(root, flow, python, env):
         )
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "import probe did not observe execution")
-        check_native(db, cas, requested, report)
+        check_native(db, cas, requested, report, pg)
 
-        before = db_snapshot(db, ignore_empty_wal=True)
+        before = snapshot(db)
         if route == "cli" and success:
-            target = cwd / "rerun.sqlite"
+            target = create_db("rerun-target") if pg else cwd / "rerun.sqlite"
+            rerun_backend = (
+                ["--postgres", "--target-database", target]
+                if pg
+                else ["--from-db", db, "--db", target]
+            )
             for verb, refusal in (
                 (
                     "resume",
-                    [flow, "resume", source, "--db", db, "--artifact-root", cas],
+                    [flow, "resume", source, *backend_args(db), "--artifact-root", cas],
                 ),
                 (
                     "rerun",
@@ -291,10 +359,7 @@ def journey(root, flow, python, env):
                         flow,
                         "rerun",
                         source,
-                        "--from-db",
-                        db,
-                        "--db",
-                        target,
+                        *rerun_backend,
                         "--asset",
                         requested,
                         "--artifact-root",
@@ -303,12 +368,17 @@ def journey(root, flow, python, env):
                 ),
             ):
                 require(
-                    not command(verb, refusal, cwd, env, code=2),
+                    not invoke(verb, refusal, cwd, db, code=2),
                     f"{verb}: returned a report",
                 )
-            require(not list(cwd.glob("rerun.sqlite*")), "rerun initialized a target")
             require(
-                db_snapshot(db, ignore_empty_wal=True) == before,
+                snapshot(target) == fresh[target]
+                if pg
+                else not list(cwd.glob("rerun.sqlite*")),
+                "rerun initialized a target",
+            )
+            require(
+                snapshot(db) == before,
                 "continuation or rerun changed the subset database",
             )
         source.unlink()
@@ -323,44 +393,60 @@ def journey(root, flow, python, env):
             )
             cas.mkdir(mode=0o700)
             require(
-                not command(
+                not invoke(
                     "artifact-restore",
                     [
                         flow,
                         "artifact-restore",
                         "producer",
                         copy,
-                        "--db",
-                        db,
+                        *backend_args(db),
                         "--artifact-root",
                         cas,
                     ],
                     cwd,
-                    env,
+                    db,
                     code=2,
                 )
                 and not list(cas.iterdir()),
                 "artifact restore wrote subset publication state",
             )
             cas.rmdir()
+        if pg:
+            if success or status == "held":
+                pg.crash_and_reopen()
+                after = snapshot(db)
+                check_postgres_restart(before, after)
+                before = after
+                check_native(db, cwd / "offline-cas", requested, report, pg)
+            shutil.rmtree(cwd / "offline-cas")
+            pg.sql(
+                "postgres",
+                f"ALTER DATABASE {db} SET default_transaction_read_only = on",
+            )
+            require(
+                pg.sql(db, "SHOW transaction_read_only").strip() == "on",
+                "inspection did not start with a read-only connection default",
+            )
         for reader in ("cli", "sdk"):
             for asset in keys:
                 retained = json.loads(
-                    command(name, inspect(reader, db, asset), operator, env)
+                    invoke(name, inspect(reader, db, asset), operator, db)
                 )
                 if asset == requested:
+                    check_report(retained, asset, keys, requested, status)
                     require(
                         retained == report,
-                        "retained selected report differs from execution",
+                        f"{name}: incorrect retained selected report",
                     )
                 else:
                     check_report(retained, asset, keys, requested, "unrequested")
             require(
-                not command(name, inspect(reader, db, UNKNOWN), operator, env, code=2),
+                not invoke(name, inspect(reader, db, UNKNOWN), operator, db, code=2),
                 "inspection reported an unknown key",
             )
         require(
-            db_snapshot(db, ignore_empty_wal=True) == before,
+            snapshot(db) == before,
             "inspection changed durable state",
         )
         require(
@@ -373,15 +459,11 @@ def journey(root, flow, python, env):
             "inspection imported source or reran the worker",
         )
 
-    check_preflight(
-        flow, python, env, case, materialize, untouched, subset, all_required
-    )
-
     # Selecting a non-subsettable key is useful as a static preview, but it
     # cannot turn an all-required execution into a one-output execution.
     for route, mode in (("sdk", "exact"), ("cli", "partial")):
         cwd, source, db, cas = case(f"batch-{mode}", all_required)
-        plan = json.loads(command(mode, preview(route, source, "ns:b"), cwd, env))
+        plan = json.loads(invoke(mode, preview(route, source, "ns:b"), cwd, db))
         require(
             type(plan["version"]) is int
             and plan
@@ -394,16 +476,16 @@ def journey(root, flow, python, env):
             },
             "non-subsettable preview did not expose all sibling impacts",
         )
-        untouched(cwd, source)
+        untouched(cwd, source, db)
         cas.mkdir(mode=0o700)
         (cwd / "mode").write_text(mode, encoding="ascii")
         success = mode == "exact"
         report = json.loads(
-            command(
+            invoke(
                 mode,
-                materialize(route, source, db, cas, None),
+                materialize(route, source, "--postgres" if pg else db, cas, None),
                 cwd,
-                env,
+                db,
                 code=0 if success else 1,
             )
         )
@@ -414,14 +496,17 @@ def journey(root, flow, python, env):
             check_artifacts(batch, cas)
         else:
             require(not list(cas.glob("*/blob-*")), "a partial batch wrote CAS blobs")
-        check_batch_native(db, None, status, batch)
+        check_batch_native(db, pg, status, batch)
         check_effects(cwd, {"producer": 1})
 
+    check_preflight(
+        python, env, case, materialize, untouched, subset, all_required, invoke, pg
+    )
     require(set(operator.iterdir()) == {driver}, "inspection wrote operator files")
 
 
 def check_preflight(
-    flow, python, env, case, materialize, untouched, subset, all_required
+    python, env, case, materialize, untouched, subset, all_required, invoke, pg
 ):
     extra = '\n\n@task\ndef extra():\n    Path("extra.effect").touch()\n    return 1\n'
     follower = extra.replace("@task\n", '@task(after=["producer"])\n')
@@ -462,34 +547,42 @@ def check_preflight(
         cas.mkdir(mode=0o700)
         for route in ("cli", "sdk"):
             require(
-                not command(
+                not invoke(
                     label,
-                    materialize(route, source, db, cas, requested),
+                    materialize(
+                        route, source, "--postgres" if pg else db, cas, requested
+                    ),
                     cwd,
-                    env,
+                    db,
                     code=2,
                 ),
                 f"{route}/{label}: returned an execution report",
             )
-            untouched(cwd, source, cas)
+            untouched(cwd, source, db, cas)
 
     cwd, source, db, _ = case("distributed-artifacts")
     for route in ("cli", "sdk"):
         require(
-            not command(
+            not invoke(
                 route,
-                materialize(route, source, db, "s3://unused.example/subset", "ns:b"),
+                materialize(
+                    route,
+                    source,
+                    "--postgres" if pg else db,
+                    "s3://unused.example/subset",
+                    "ns:b",
+                ),
                 cwd,
-                env,
+                db,
                 code=2,
             ),
             "subset accepted a distributed artifact root",
         )
-        untouched(cwd, source)
+        untouched(cwd, source, db)
 
-    cwd, source, db, cas = case("postgres-no-endpoint")
+    cwd, source, db, cas = case("postgres-no-endpoint", subset + follower)
     cas.mkdir(mode=0o700)
-    require("RUSTFLOW_POSTGRES_DSN" not in env, "PostgreSQL DSN must not be configured")
+    require(DSN not in env, "PostgreSQL DSN must not be configured")
     for route in ("cli", "sdk"):
         result = subprocess.run(
             materialize(route, source, "--postgres", cas, "ns:b"),
@@ -503,10 +596,37 @@ def check_preflight(
         require(
             result.returncode == 2
             and not result.stdout
-            and any(word in result.stderr.lower() for word in ("sqlite", "subset")),
-            f"{route}: did not refuse the subset backend before endpoint lookup",
+            and "subsettable" in result.stderr.lower()
+            and "exactly one" in result.stderr.lower(),
+            f"{route}: did not refuse the subset graph before endpoint lookup",
         )
-        untouched(cwd, source, cas)
+        untouched(cwd, source, db, cas)
+
+    if pg:
+        cwd, source, db, cas = case("postgres-tcp-endpoint")
+        cas.mkdir(mode=0o700)
+        # The shape is supported; a listening loopback trap must never see a
+        # connection despite the otherwise usable local artifact root and source.
+        with socket.socket() as trap:
+            trap.bind(("127.0.0.1", 0))
+            trap.listen(2)
+            tcp = pg.flow_env(
+                db, address=f"host=127.0.0.1 port={trap.getsockname()[1]}"
+            )
+            for route in ("cli", "sdk"):
+                require(
+                    not pg.command(
+                        f"{route}: refuse TCP for supported subset",
+                        materialize(route, source, "--postgres", cas, "ns:b"),
+                        cwd=cwd,
+                        env=tcp,
+                        code=2,
+                        timeout=10,
+                    )
+                    and not select.select([trap], [], [], 0)[0],
+                    "invalid endpoint produced a report or attempted TCP",
+                )
+                untouched(cwd, source, db, cas)
 
     # Bypass Python planning without forging any database state. A successful
     # direct request is the control for all subsequent wire mutations.
@@ -537,8 +657,8 @@ def check_preflight(
         "requested_asset": "ns:b",
     }
 
-    def invoke_native(wire, cwd, backend, cas):
-        return subprocess.run(
+    def invoke_native(wire, cwd, backend, cas, selected_env=env):
+        result = subprocess.run(
             [
                 native,
                 "materialize",
@@ -552,27 +672,34 @@ def check_preflight(
             ],
             input=json.dumps(wire),
             cwd=cwd,
-            env=env,
+            env=selected_env,
             capture_output=True,
             text=True,
             timeout=120,
             check=False,
         )
+        require(
+            not any(
+                token in result.stdout or token in result.stderr
+                for token in (pg.sentinels if pg else SENTINELS)
+            ),
+            "native execution leaked a sentinel",
+        )
+        return result
+
+    def connected_native(wire, cwd, db, cas):
+        if pg:
+            return invoke_native(wire, cwd, ["--postgres"], cas, pg.flow_env(db))
+        return invoke_native(wire, cwd, ["--db", db], cas)
 
     cwd, source, db, cas = case("native-valid")
     cas.mkdir(mode=0o700)
     (cwd / "mode").write_text("exact", encoding="ascii")
-    result = invoke_native(frame, cwd, ["--db", db], cas)
-    require(
-        not any(
-            token in result.stdout or token in result.stderr for token in SENTINELS
-        ),
-        "native execution leaked task output",
-    )
+    result = connected_native(frame, cwd, db, cas)
     require(result.returncode == 0, f"native control failed: {result.stderr}")
     report = json.loads(result.stdout)
     check_report(report, "ns:b", TWO, "ns:b", "succeeded")
-    check_native(db, cas, "ns:b", report)
+    check_native(db, cas, "ns:b", report, pg)
     require(
         (cwd / "requested-assets").read_bytes() == b"ns:b\n",
         "native control ran wrong key",
@@ -583,7 +710,7 @@ def check_preflight(
             key: value for key, value in frame.items() if key != "requested_asset"
         },
         "unknown": {**frame, "requested_asset": UNKNOWN},
-        "wrong-type": {**frame, "requested_asset": ["ns:b"]},
+        "multiple-keys": {**frame, "requested_asset": TWO},
         "no-capability": {
             **frame,
             "source": all_required,
@@ -625,55 +752,77 @@ def check_preflight(
     for label, wire in wire_refusals.items():
         cwd, source, db, cas = case(f"native-{label}", wire["source"])
         cas.mkdir(mode=0o700)
-        result = invoke_native(wire, cwd, ["--db", db], cas)
+        result = connected_native(wire, cwd, db, cas)
         require(
             result.returncode == 2 and not result.stdout, f"native accepted {label}"
         )
-        untouched(cwd, source, cas)
+        untouched(cwd, source, db, cas)
 
-    cwd, source, _, cas = case("native-postgres-no-endpoint")
+    graph = wire_refusals["follower"]
+    cwd, source, db, cas = case("native-postgres-no-endpoint", graph["source"])
     cas.mkdir(mode=0o700)
-    result = invoke_native(frame, cwd, ["--postgres"], cas)
+    result = invoke_native(graph, cwd, ["--postgres"], cas)
     require(
         result.returncode == 2 and not result.stdout and result.stderr,
-        "native accepted a PostgreSQL subset request",
+        "native accepted an unsupported PostgreSQL subset graph",
     )
-    # The ordinary all-required native route still reaches endpoint resolution
-    # with otherwise valid inputs. A missing endpoint must not mask subset refusal.
+    # Both supported native shapes must reach endpoint resolution; the graph
+    # diagnostic must differ so a missing DSN cannot mask a graph regression.
     batch = wire_refusals["no-capability"].copy()
     del batch["requested_asset"]
-    control = invoke_native(batch, cwd, ["--postgres"], cas)
-    require(
-        control.returncode == 2
-        and not control.stdout
-        and "postgresql" in control.stderr.lower()
-        and result.stderr != control.stderr,
-        "native PostgreSQL subset refusal was indistinguishable from missing endpoint",
-    )
-    untouched(cwd, source, cas)
+    for wire in (batch, frame):
+        control = invoke_native(wire, cwd, ["--postgres"], cas)
+        require(
+            control.returncode == 2
+            and not control.stdout
+            and "postgresql" in control.stderr.lower()
+            and result.stderr != control.stderr,
+            "native PostgreSQL subset graph refusal was indistinguishable from missing endpoint",
+        )
+        untouched(cwd, source, db, cas)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument("--postgres", action="store_true", help="use socket-only PG16")
+    parser.add_argument(
+        "--image", default="postgres:16.4", help="cached image for --postgres"
+    )
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL 16" if args.postgres else "SQLite"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-subsetmat-") as tmp:
             root = Path(tmp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            env = {
-                "PATH": os.defpath,
-                "HOME": str(root),
-                "TMPDIR": str(root),
-                "LANG": "C.UTF-8",
-            }
-            flow, python = install(root, wheel, env)
-            journey(root, flow, python, env)
+            if args.postgres:
+                docker = shutil.which("docker")
+                require(
+                    docker is not None, "Docker with a cached PG16 image is required"
+                )
+                pg = Journey(root, Path(docker).resolve())
+                require(
+                    len(os.fsencode(pg.socket / ".s.PGSQL.5432")) < 108,
+                    "set TMPDIR to a shorter path for Unix sockets",
+                )
+                flow, python = install(root, wheel, pg.env)
+                with pg.server(args.image, persistent=True) as version:
+                    backend = f"PostgreSQL {version}"
+                    journey(root, flow, python, pg.env, pg)
+            else:
+                env = {
+                    "PATH": os.defpath,
+                    "HOME": str(root),
+                    "TMPDIR": str(root),
+                    "LANG": "C.UTF-8",
+                }
+                flow, python = install(root, wheel, env)
+                journey(root, flow, python, env)
     except (
         AssertionError,
         KeyError,
@@ -682,9 +831,12 @@ def main():
         subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
-        print(f"FAIL installed ordinary subset materialization: {exc}", file=sys.stderr)
+        print(
+            f"FAIL installed ordinary subset materialization ({backend}): {exc}",
+            file=sys.stderr,
+        )
         return 1
-    print(f"PASS installed ordinary subset materialization (SQLite): {wheel}")
+    print(f"PASS installed ordinary subset materialization ({backend}): {wheel}")
     return 0
 
 
