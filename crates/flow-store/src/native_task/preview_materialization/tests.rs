@@ -5,6 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
 
 const ASSET: &str = "warehouse:preview/rows";
 const SIBLING: &str = "warehouse:preview/summary";
+const UNSELECTED: &str = "warehouse:preview/unselected";
 
 fn plan() -> PreviewMaterialization {
     PreviewMaterialization::new("producer", &blob_digest(b"revision"), ASSET).unwrap()
@@ -28,6 +29,18 @@ fn subset_plan(assets: &[&str], requested: &str) -> Result<PreviewMaterializatio
         &blob_digest(b"revision"),
         &assets.iter().map(|key| (*key).into()).collect::<Vec<_>>(),
         requested,
+    )
+}
+
+fn subset_batch_plan(assets: &[&str], requested: &[&str]) -> Result<PreviewMaterialization> {
+    PreviewMaterialization::new_subset_batch(
+        "producer",
+        &blob_digest(b"revision"),
+        &assets.iter().map(|key| (*key).into()).collect::<Vec<_>>(),
+        &requested
+            .iter()
+            .map(|key| (*key).into())
+            .collect::<Vec<_>>(),
     )
 }
 
@@ -1729,6 +1742,12 @@ fn subset_pins_the_sorted_declaration_and_exact_single_contract() {
     let other_request = subset_plan(&[ASSET, SIBLING], SIBLING).unwrap();
     let other_declaration = subset_plan(&[ASSET, "other:rows"], ASSET).unwrap();
     assert_eq!(subset.invocation, reordered.invocation);
+    assert_eq!(
+        subset.invocation.inputs,
+        blob_digest(
+            b"rustflow/local-materialization/v1/subset\0{\"declared_assets\":[\"warehouse:preview/rows\",\"warehouse:preview/summary\"],\"requested_assets\":[\"warehouse:preview/rows\"]}"
+        )
+    );
     assert_ne!(subset.invocation.inputs, other_request.invocation.inputs);
     assert_ne!(
         subset.invocation.inputs,
@@ -1755,6 +1774,281 @@ fn subset_pins_the_sorted_declaration_and_exact_single_contract() {
     ] {
         assert!(subset_plan(&keys, ASSET).is_err());
     }
+}
+
+#[test]
+fn subset_batch_pins_a_canonical_proper_subset_and_fits_maximum_keys() {
+    let declared = [SIBLING, UNSELECTED, ASSET];
+    let pair = subset_batch_plan(&declared, &[SIBLING, ASSET]).unwrap();
+    assert_eq!(pair.assets(), [ASSET, SIBLING]);
+    assert_eq!(
+        pair.selection().unwrap().declared_assets,
+        [ASSET, SIBLING, UNSELECTED]
+    );
+    assert_eq!(
+        pair.invocation,
+        subset_batch_plan(&[UNSELECTED, ASSET, SIBLING], &[ASSET, SIBLING])
+            .unwrap()
+            .invocation
+    );
+    let all_required = batch_plan(&[ASSET, SIBLING]);
+    assert_eq!(pair.contract().digest(), all_required.contract().digest());
+    assert_ne!(pair.invocation.inputs, all_required.invocation.inputs);
+    for invalid in [
+        &[][..],
+        &[ASSET, ASSET],
+        &[ASSET, "other:rows"],
+        &[ASSET, "not a key"],
+        &[ASSET, SIBLING, UNSELECTED],
+    ] {
+        assert!(subset_batch_plan(&declared, invalid).is_err());
+    }
+    assert!(subset_batch_plan(&[ASSET, SIBLING], &[ASSET, SIBLING]).is_err());
+    assert!(subset_batch_plan(&[ASSET, SIBLING, SIBLING], &[ASSET, SIBLING]).is_err());
+
+    let scratch = Scratch::new("preview-subset-batch-max");
+    let mut store = SqliteTaskStore::initialize(&scratch.path().join("native"), NAMESPACE).unwrap();
+    let keys =
+        ['a', 'b', 'c', 'd'].map(|prefix| format!("{prefix}{}:{}", "a".repeat(62), "a".repeat(64)));
+    let plan = PreviewMaterialization::new_subset_batch(
+        "producer",
+        &blob_digest(b"revision"),
+        &keys,
+        &keys[2..],
+    )
+    .unwrap();
+    assert_eq!(plan.retained_assets().unwrap().unwrap().len(), 828);
+    store.submit_preview_materialization(&plan).unwrap();
+    assert_eq!(
+        store
+            .inspect_preview_materialization(&keys[3])
+            .unwrap()
+            .status,
+        "pending"
+    );
+    assert_eq!(
+        store
+            .inspect_preview_materialization(&keys[0])
+            .unwrap()
+            .status,
+        "unrequested"
+    );
+}
+
+#[test]
+fn subset_batch_rolls_back_and_reserves_only_the_pair() {
+    let scratch = Scratch::new("preview-subset-batch");
+    let cas = storage(&scratch);
+    let path = scratch.path().join("native");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let peer = SqliteTaskStore::open_read_only(&path).unwrap();
+    let plan = subset_batch_plan(&[SIBLING, UNSELECTED, ASSET], &[SIBLING, ASSET]).unwrap();
+    assert!(
+        store
+            .submit_preview_materialization_dag(&plan, &followers())
+            .is_err()
+    );
+    store.conn.execute_batch(
+        "CREATE TEMP TRIGGER refuse_pair AFTER UPDATE OF preview_materialization_assets ON invocation
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    ).unwrap();
+    assert!(matches!(
+        store.submit_preview_materialization(&plan),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(peer.conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM invocation) AND NOT EXISTS (SELECT 1 FROM declared_write)",
+        [], |row| row.get::<_, bool>(0),
+    ).unwrap());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_pair")
+        .unwrap();
+    store.submit_preview_materialization(&plan).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let admission = store
+        .claim(&plan.invocation.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let reserved = peer.conn.prepare(
+        "SELECT d.name FROM declared_write d JOIN write_reservation r USING (run, revision, task)
+         WHERE d.kind = 'asset' AND d.slice = '' AND r.epoch = 1 AND r.generation = 1 AND r.released = 0
+         ORDER BY d.name",
+    ).unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>().unwrap();
+    let mut scopes = plan
+        .slots
+        .iter()
+        .map(|slot| slot.asset.clone())
+        .collect::<Vec<_>>();
+    scopes.sort_unstable();
+    assert_eq!(reserved, scopes);
+
+    let refs = batch_refs(&cas);
+    let bundle = plan.bundle_batch(refs.clone()).unwrap();
+    let completion = Completion {
+        fence: admission.fence,
+        commit: "subset-pair-accepted".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let partial = batch_plan(&[ASSET]).bundle(refs[ASSET].clone()).unwrap();
+    let mut extra_refs = refs;
+    extra_refs.insert(UNSELECTED.into(), extra_refs[ASSET].clone());
+    let extra = batch_plan(&[ASSET, SIBLING, UNSELECTED])
+        .bundle_batch(extra_refs)
+        .unwrap();
+    for wrong_bundle in [&partial, &extra] {
+        assert!(matches!(
+            store.complete_local_materializations(
+                &Completion {
+                    outcome: wrong_bundle.outcome_digest(),
+                    ..completion.clone()
+                },
+                wrong_bundle,
+                &cas,
+                MAX_ARTIFACT_BYTES,
+                deadline(),
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_accept AFTER UPDATE OF state ON invocation
+         WHEN NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.complete_local_materializations(
+            &completion,
+            &bundle,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline(),
+        ),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(peer.lookup(&completion.commit).unwrap().is_none());
+    assert!(peer.pending_outcomes(1).unwrap().is_empty());
+    for key in plan.assets() {
+        let report = peer.inspect_preview_materialization(key).unwrap();
+        assert_eq!(report.status, "in_flight");
+        assert!(report.materializations.is_none());
+    }
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_accept")
+        .unwrap();
+    store
+        .complete_local_materializations(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    assert_eq!(
+        peer.pending_outcomes(8).unwrap(),
+        [completion.commit.as_str()]
+    );
+    assert_eq!(peer.materializations(&completion.commit).unwrap().len(), 2);
+    drop(cas);
+    fs::rename(
+        scratch.path().join("cas"),
+        scratch.path().join("offline-cas"),
+    )
+    .unwrap();
+    let evidence = plan.evidence(&completion.commit, &bundle).unwrap();
+    for key in plan.assets() {
+        assert_eq!(
+            serde_json::to_value(peer.inspect_preview_materialization(key).unwrap()).unwrap(),
+            json!({"version":1,"task":"producer","asset":key,"status":"succeeded",
+                "selection":plan.selection(),"materializations":evidence})
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(peer.inspect_preview_materialization(UNSELECTED).unwrap()).unwrap(),
+        json!({"version":1,"task":"producer","asset":UNSELECTED,"status":"unrequested",
+            "selection":plan.selection()})
+    );
+
+    // Even a canonical, digest-matching receipt for only one member is not proof.
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET bundle = ?1, digest = ?2",
+            params![partial.canonical_bytes(), partial.outcome_digest()],
+        )
+        .unwrap();
+    for key in [ASSET, SIBLING, UNSELECTED, "other:rows"] {
+        assert!(matches!(
+            peer.inspect_preview_materialization(key),
+            Err(CommandError::Format)
+        ));
+    }
+}
+
+#[test]
+fn subset_batch_claim_rechecks_selection_and_scopes_and_restore_stays_refused() {
+    let scratch = Scratch::new("preview-subset-batch-fence");
+    let path = scratch.path().join("native");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let plan = subset_batch_plan(&[ASSET, SIBLING, UNSELECTED], &[ASSET, SIBLING]).unwrap();
+    store.submit_preview_materialization(&plan).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    for changed in [
+        Some(json!({"declared_assets":[ASSET,SIBLING,UNSELECTED],"requested_assets":[SIBLING,ASSET]}).to_string()),
+        subset_batch_plan(&[ASSET, SIBLING, UNSELECTED], &[ASSET, UNSELECTED]).unwrap().retained_assets().unwrap(),
+        batch_plan(&[ASSET, SIBLING]).retained_assets().unwrap(),
+        None,
+    ] {
+        store.conn.execute("UPDATE invocation SET preview_materialization_assets = ?1", [changed]).unwrap();
+        assert!(matches!(store.claim(&plan.invocation.id, &worker, 60_000), Err(CommandError::Format)));
+        assert!(matches!(store.inspect_preview_materialization(UNSELECTED), Err(CommandError::Format)));
+    }
+    store
+        .conn
+        .execute(
+            "UPDATE invocation SET preview_materialization_assets = ?1",
+            [plan.retained_assets().unwrap()],
+        )
+        .unwrap();
+    let unselected =
+        PreviewMaterialization::slot("producer", &plan.invocation.id.revision, UNSELECTED).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE declared_write SET name = ?1 WHERE name = ?2",
+            params![unselected.asset, plan.slots[1].asset],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.claim(&plan.invocation.id, &worker, 60_000),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        store.inspect_preview_materialization(ASSET),
+        Err(CommandError::Format)
+    ));
+    assert!(store.conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM attempt) AND (SELECT highwater FROM write_generation) = 0",
+        [], |row| row.get::<_, bool>(0),
+    ).unwrap());
+    store
+        .conn
+        .execute(
+            "UPDATE declared_write SET name = ?1 WHERE name = ?2",
+            params![plan.slots[1].asset, unselected.asset],
+        )
+        .unwrap();
+    store.deactivate().unwrap();
+    let target = scratch.path().join("forbidden-copy");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &target),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(!target.exists());
+    assert!(matches!(
+        store.activate_restored(),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
 }
 
 #[test]

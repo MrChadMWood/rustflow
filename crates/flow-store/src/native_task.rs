@@ -65,7 +65,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 49;
+const FORMAT_VERSION: i32 = 50;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

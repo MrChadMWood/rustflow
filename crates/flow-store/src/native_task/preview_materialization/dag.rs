@@ -729,14 +729,17 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
             Some(&plan.contract.canonical_json()),
             Some(raw),
         )?;
-    } else if read_invocation(tx, id)?
-        .ok_or(CommandError::Format)?
-        .invocation
-        .inputs
-        != no_inputs()
-    {
-        // A removed subset object must not downgrade to a single-output plan.
-        return Err(CommandError::Format);
+    } else {
+        // Only the original all-required single-output route omits key metadata.
+        // Do not downgrade a missing subset object or all-required batch.
+        if !tx.query_row(
+            "SELECT scope_count = 1 AND inputs = ?4 FROM invocation
+             WHERE (run, revision, task) = (?1, ?2, ?3)",
+            params![id.run, id.revision, id.task, no_inputs()],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(CommandError::Format);
+        }
     }
     Ok(Role::Producer)
 }

@@ -47,18 +47,20 @@ CREATE TABLE invocation (
     required_outputs TEXT CHECK (required_outputs IS NULL OR (scope_count > 0 AND length(required_outputs) BETWEEN 1 AND 24576)),
     -- Retain human-readable keys absent from hashed output coordinates: an
     -- all-required array, or the standalone subset's declaration and request.
+    -- A subset object can hold up to six 128-byte keys (828 bytes of JSON).
     preview_materialization_assets TEXT CHECK (preview_materialization_assets IS NULL OR (
         run = 'local-materialization-v1' AND required_outputs IS NOT NULL
-        AND length(CAST(preview_materialization_assets AS BLOB)) BETWEEN 1 AND 700
+        AND length(CAST(preview_materialization_assets AS BLOB)) BETWEEN 1 AND 828
         AND CASE json_type(preview_materialization_assets)
             WHEN 'array' THEN scope_count BETWEEN 2 AND 4
                 AND length(CAST(preview_materialization_assets AS BLOB)) <= 525
                 AND json_array_length(preview_materialization_assets) = scope_count
-            WHEN 'object' THEN scope_count = 1 AND predecessors = '[]'
+            WHEN 'object' THEN scope_count BETWEEN 1 AND 2 AND predecessors = '[]'
                 AND json_type(preview_materialization_assets, '$.declared_assets') IS 'array'
                 AND json_array_length(preview_materialization_assets, '$.declared_assets') BETWEEN 2 AND 4
+                AND json_array_length(preview_materialization_assets, '$.declared_assets') > scope_count
                 AND json_type(preview_materialization_assets, '$.requested_assets') IS 'array'
-                AND json_array_length(preview_materialization_assets, '$.requested_assets') = 1
+                AND json_array_length(preview_materialization_assets, '$.requested_assets') = scope_count
             ELSE 0
         END
     )),

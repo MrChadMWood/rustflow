@@ -1,6 +1,7 @@
 //! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets,
 //! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
-//! A standalone producer can instead request exactly one declared asset.
+//! A standalone producer can instead request one or two declared assets as a
+//! proper subset. Only the selected scopes are reserved and credited.
 //! Gated graphs support one ordinary prerequisite and up to two scalar followers;
 //! the prerequisite can opt into a bounded local artifact return. Both stores
 //! also support two scalar prerequisites and up to one scalar follower. No
@@ -76,7 +77,7 @@ impl PreviewMaterialization {
         &self.contract
     }
 
-    /// The first required output key (the requested key on the subset route).
+    /// The first required output key. Use `assets` for the whole batch.
     pub fn asset(&self) -> &str {
         &self.assets[0]
     }
@@ -104,12 +105,29 @@ impl PreviewMaterialization {
         declared: &[String],
         requested: &str,
     ) -> Result<Self> {
+        Self::new_subset_batch(task, revision, declared, &[requested.into()])
+    }
+
+    /// Bind one or two distinct requested outputs, strictly fewer than the
+    /// 2–4 declared keys. Both lists are sorted and pinned to this standalone
+    /// invocation, whose contract and write scopes cover only the request.
+    pub fn new_subset_batch(
+        task: &str,
+        revision: &str,
+        declared: &[String],
+        requested: &[String],
+    ) -> Result<Self> {
         let declared_assets = Self::canonical_keys(declared)?;
-        require(declared_assets.len() >= 2 && declared_assets.iter().any(|key| key == requested))?;
-        let mut plan = Self::new(task, revision, requested)?;
+        require((1..=2).contains(&requested.len()) && requested.len() < declared_assets.len())?;
+        let mut plan = Self::new_batch(task, revision, requested)?;
+        require(
+            plan.assets()
+                .iter()
+                .all(|key| declared_assets.binary_search(key).is_ok()),
+        )?;
         let selection = PreviewMaterializationSelection {
             declared_assets,
-            requested_assets: vec![requested.into()],
+            requested_assets: plan.assets.clone(),
         };
         let canonical = serde_json::to_string(&selection).map_err(|_| CommandError::Format)?;
         plan.invocation.inputs = blob_digest(
@@ -177,17 +195,12 @@ impl PreviewMaterialization {
             serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
         let plan = match retained {
             RetainedAssets::All(keys) => Self::new_batch(&id.task, &id.revision, &keys),
-            RetainedAssets::Subset(selection) => {
-                let [requested] = selection.requested_assets.as_slice() else {
-                    return Err(CommandError::Format);
-                };
-                Self::new_subset(
-                    &id.task,
-                    &id.revision,
-                    &selection.declared_assets,
-                    requested,
-                )
-            }
+            RetainedAssets::Subset(selection) => Self::new_subset_batch(
+                &id.task,
+                &id.revision,
+                &selection.declared_assets,
+                &selection.requested_assets,
+            ),
         }
         .map_err(|_| CommandError::Format)?;
         if plan.retained_assets()?.as_deref() != Some(raw) {
@@ -392,11 +405,11 @@ impl SqliteTaskStore {
         let id = &plan.invocation.id;
         require(dag.is_none() || plan.selection().is_none())?;
         let expected = if let Some(selection) = plan.selection() {
-            PreviewMaterialization::new_subset(
+            PreviewMaterialization::new_subset_batch(
                 &id.task,
                 &id.revision,
                 &selection.declared_assets,
-                plan.asset(),
+                &selection.requested_assets,
             )?
         } else {
             PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?
@@ -448,6 +461,8 @@ impl SqliteTaskStore {
     }
 
     /// Inspect one exact reserved graph with native receipt and outbox metadata.
+    /// Either selected key shows the entire accepted batch; unrequested keys
+    /// show no evidence, but only after the same full proof has been checked.
     /// Does not verify CAS bytes, mutate lease state, or grant dispatch.
     pub fn inspect_preview_materialization(
         &self,
