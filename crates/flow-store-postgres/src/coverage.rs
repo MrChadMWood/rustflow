@@ -10,7 +10,10 @@ pub(super) enum RequiredOutputs {
 impl RequiredOutputs {
     pub(super) fn matches(&self, bundle: &ResultBundle, local_materialization: bool) -> bool {
         match self {
-            Self::Empty(contract) => !local_materialization && contract.matches(bundle),
+            // The caller has already checked the preview role. The pinned
+            // contract is exact for empty coverage regardless of storage;
+            // only materialized outputs need backend-specific artifact checks.
+            Self::Empty(contract) => contract.matches(bundle),
             Self::Materialized(contract) => {
                 contract.matches(bundle)
                     && if local_materialization {
