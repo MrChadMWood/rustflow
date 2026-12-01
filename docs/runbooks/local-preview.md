@@ -219,13 +219,14 @@ producer fails or is lost before acceptance, no follower runs. A follower's
 failure does not undo the accepted publication or block independent siblings
 whose own predecessors succeeded.
 
-On either backend, a producer with exactly one asset can receive its sole
+On either backend, a producer with one to four assets can receive its sole
 prerequisite’s scalar result using `inputs={"value": "prepare"}` instead of
 `after=["prepare"]`. Declare the matching `value` parameter on the producer.
 RustFlow reads the exact committed `None`, boolean, or signed 64-bit integer
 from the receipt selected by native admission. It does not dispatch the producer
-if that evidence is unavailable or inconsistent. Other data edges, artifact
-inputs, and data inputs to a multi-asset producer are not supported on this route.
+if that evidence is unavailable or inconsistent. The same complete-map and 2 KiB
+aggregate bounds apply when a producer uses the scalar to materialize multiple
+assets. Other data edges and artifact inputs are not supported on this route.
 
 For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map of all ordinary
@@ -266,6 +267,8 @@ python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/p
 python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl --postgres
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the

@@ -179,8 +179,7 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
             if task.after.is_empty()
                 && task.inputs.is_empty()
                 && (producer.inputs.is_empty() && producer.after == [task.name.as_str()]
-                    || producer.assets.len() == 1
-                        && producer.after.is_empty()
+                    || producer.after.is_empty()
                         && producer
                             .inputs
                             .values()
@@ -600,8 +599,14 @@ mod tests {
         assert_eq!(gate.unwrap().name, "p");
         assert_eq!(producer.inputs["value"], "p");
         assert_eq!(followers[0].name, "b");
+        let batch = r#"{"name":"z_root","inputs":{"value":"p"},"assets":["ns:key","ns:extra"]}"#;
+        let plan = parse(&format!("{first},{batch},{prerequisite}"));
+        let (gate, producer, followers) = materialization_order(&plan).unwrap();
+        assert_eq!(gate.unwrap().name, "p");
+        assert_eq!(producer.inputs["value"], "p");
+        assert_eq!(producer.assets, ["ns:extra", "ns:key"]);
+        assert_eq!(followers[0].name, "b");
         for excluded in [
-            r#"{"name":"z_root","inputs":{"value":"p"},"assets":["ns:key","ns:extra"]}"#,
             r#"{"name":"z_root","inputs":{"value":"p"},"after":["p"],"assets":["ns:key"]}"#,
             r#"{"name":"z_root","inputs":{"a":"p","b":"p"},"assets":["ns:key"]}"#,
         ] {
