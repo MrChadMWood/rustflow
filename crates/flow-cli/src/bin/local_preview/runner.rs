@@ -1513,6 +1513,7 @@ where
                         finish(&mut store, &claim, None, cas, started)
                     }
                 }
+                Ok(AttemptReply::Materialized(_)) => Err(Error::Child),
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
@@ -1612,6 +1613,7 @@ where
         task: &entry.task.name,
         inputs,
         artifacts: cas.is_some(),
+        materialization_assets: &[],
     };
     child::run(python, &request, started, claim.lease_until_ms)
 }

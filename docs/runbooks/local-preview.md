@@ -139,7 +139,7 @@ or attest current availability. The [local PostgreSQL preview](postgres-preview.
 supports the same opt-in with the bytes stored on the runner host. Without
 opt-in, bytes are not an accepted result. Do not put secrets in returned values.
 
-### Materialize one declared asset
+### Materialize declared assets from one task
 
 For one unpartitioned asset, use a source file with one no-input task and one
 declared key. For example:
@@ -170,19 +170,31 @@ The SDK equivalents are `local.materialize(source, db, artifact_root=...)`
 and `local.inspect_materialization(asset, db)`. For PostgreSQL, omit `db`
 and pass `postgres=True` to either call. `materialize` needs a fresh database
 and the same trusted, persistent storage on the runner host as bounded local bytes.
-It requires an exact `bytes` return of at most 2 KiB, including empty bytes.
-The native claim reserves the whole asset in that database. It accepts the
-verified reference, receipt, and outbox record together. The same declaration
+One declared key requires a `bytes` return, including empty bytes. For two to
+four declared keys, return a dictionary with every exact key and a `bytes`
+value for each. The total payload must not exceed 2 KiB. For example:
+
+```python
+@task(assets=["sales:daily/totals", "sales:daily/audit"])
+def totals():
+    return {"sales:daily/totals": b"total=12\n", "sales:daily/audit": b"rows=4\n"}
+```
+
+The native claim reserves all declared assets in that database, then accepts
+all verified references with one receipt and one outbox record. A missing,
+extra, invalid, or oversized output publishes no sibling. The same declaration
 under `flow run` still describes producer intent and does not publish an asset.
 
 Inspect reports the accepted materialization ID, receipt commit, and exact
 artifact reference without loading the source or attesting current byte
-availability. A failed or uncertain attempt does not materialize the asset.
+availability. For multiple outputs, inspecting by any declared key returns
+the same complete `materializations` map, with the requested key in `asset`.
+A failed or uncertain attempt does not materialize any of the assets.
 Loss or expiry does not prove that task code stopped. If acknowledgement is
 missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.
 
-This route does not support multi-output or mixed DAGs, retry, resume, rerun,
+This route does not support subset execution or mixed DAGs, retry, resume, rerun,
 restore, configured placement, partitions, checks, logical versions, shared or
 remote storage, protected execution, or historical asset satisfaction. An
 accepted materialization is not proof of logical data change.

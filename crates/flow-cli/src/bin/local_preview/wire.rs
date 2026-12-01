@@ -402,6 +402,12 @@ impl std::fmt::Debug for BytesValue {
     }
 }
 
+impl BytesValue {
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
 fn serialize_hex<S: Serializer>(bytes: &[u8], s: S) -> std::result::Result<S::Ok, S::Error> {
     s.serialize_str(&hex(bytes))
 }
@@ -431,6 +437,8 @@ pub struct Request<'a> {
     pub inputs: BTreeMap<&'a str, WireValue>,
     #[serde(skip_serializing_if = "is_false")]
     pub artifacts: bool,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub materialization_assets: &'a [String],
 }
 
 #[derive(Deserialize)]
@@ -440,6 +448,48 @@ struct Reply {
     status: Status,
     #[serde(default, deserialize_with = "present_value")]
     value: Option<WireValue>,
+    #[serde(default, deserialize_with = "present_outputs")]
+    outputs: Option<OutputBytes>,
+}
+
+type OutputBytes = BTreeMap<String, Vec<u8>>;
+
+fn present_outputs<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<OutputBytes>, D::Error> {
+    struct Outputs;
+    impl<'de> de::Visitor<'de> for Outputs {
+        type Value = OutputBytes;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a bounded map of exact asset keys to bytes")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut outputs = BTreeMap::new();
+            let mut total = 0;
+            while let Some((key, value)) = map.next_entry::<String, BytesValue>()? {
+                total += value.bytes.len();
+                if outputs.len() == 4
+                    || total > MAX_ARTIFACT_BYTES
+                    || !valid_preview_asset_key(&key)
+                    || outputs.insert(key, value.bytes).is_some()
+                {
+                    return Err(de::Error::custom("invalid materialization outputs"));
+                }
+            }
+            if outputs.len() < 2 {
+                return Err(de::Error::custom(
+                    "materialization batch requires at least two outputs",
+                ));
+            }
+            Ok(outputs)
+        }
+    }
+    d.deserialize_map(Outputs).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -459,6 +509,7 @@ fn present_value<'de, D: Deserializer<'de>>(
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttemptReply {
     Succeeded(WireValue),
+    Materialized(OutputBytes),
     Failed,
     Retryable,
 }
@@ -469,10 +520,11 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| Error::Child)?;
-    match (reply.version, reply.status, reply.value) {
-        (1, Status::Succeeded, Some(value)) => Ok(AttemptReply::Succeeded(value)),
-        (1, Status::Failed, None) => Ok(AttemptReply::Failed),
-        (1, Status::Retryable, None) => Ok(AttemptReply::Retryable),
+    match (reply.version, reply.status, reply.value, reply.outputs) {
+        (1, Status::Succeeded, Some(value), None) => Ok(AttemptReply::Succeeded(value)),
+        (1, Status::Succeeded, None, Some(outputs)) => Ok(AttemptReply::Materialized(outputs)),
+        (1, Status::Failed, None, None) => Ok(AttemptReply::Failed),
+        (1, Status::Retryable, None, None) => Ok(AttemptReply::Retryable),
         _ => Err(Error::Child),
     }
 }
@@ -483,6 +535,35 @@ mod tests {
 
     fn read_tasks(tasks: &str) -> Result<Plan> {
         Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())
+    }
+
+    #[test]
+    fn exact_output_wire_rejects_ambiguous_and_oversized_batches() {
+        let reply =
+            |outputs: &str| format!(r#"{{"version":1,"status":"succeeded","outputs":{outputs}}}"#);
+        let exact = reply(&format!(
+            r#"{{"ns:b":{{"bytes_hex":""}},"ns:a":{{"bytes_hex":"{}"}}}}"#,
+            "00".repeat(MAX_ARTIFACT_BYTES)
+        ));
+        assert!(
+            matches!(parse_reply(exact.as_bytes()), Ok(AttemptReply::Materialized(rows))
+            if rows.keys().map(String::as_str).eq(["ns:a", "ns:b"])
+                && rows["ns:a"].len() == MAX_ARTIFACT_BYTES)
+        );
+        let over = reply(&format!(
+            r#"{{"ns:b":{{"bytes_hex":"00"}},"ns:a":{{"bytes_hex":"{}"}}}}"#,
+            "00".repeat(MAX_ARTIFACT_BYTES)
+        ));
+        assert!(parse_reply(over.as_bytes()).is_err());
+        for invalid in [
+            r#"{"ns:a":{"bytes_hex":"00"},"ns:a":{"bytes_hex":"01"}}"#,
+            r#"{"ns:a":{"bytes_hex":"00"}}"#,
+            r#"{"ns:a":{"bytes_hex":"00"},"ns:b":{"path":"secret"}}"#,
+            "null",
+        ] {
+            assert!(parse_reply(reply(invalid).as_bytes()).is_err());
+        }
+        assert!(parse_reply(br#"{"version":1,"status":"succeeded","value":null,"outputs":{"ns:a":{"bytes_hex":""},"ns:b":{"bytes_hex":""}}}"#).is_err());
     }
 
     #[test]
@@ -609,6 +690,7 @@ mod tests {
             task: "input",
             inputs: BTreeMap::from([("value", WireValue::Scalar(Scalar::Bool(false)))]),
             artifacts: false,
+            materialization_assets: &[],
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),

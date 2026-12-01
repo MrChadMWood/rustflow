@@ -81,6 +81,15 @@ pub fn run(
         &frame,
         deadline,
     )?)? {
+        AttemptReply::Materialized(outputs)
+            if request.artifacts && outputs.keys().eq(request.materialization_assets) =>
+        {
+            Ok(AttemptReply::Materialized(outputs))
+        }
+        AttemptReply::Materialized(_) => Err(Error::Child),
+        AttemptReply::Succeeded(_) if !request.materialization_assets.is_empty() => {
+            Err(Error::Child)
+        }
         AttemptReply::Succeeded(WireValue::Bytes(_)) if !request.artifacts => Err(Error::Child),
         reply => Ok(reply),
     }
@@ -246,6 +255,7 @@ mod tests {
                 task: "test",
                 inputs: BTreeMap::new(),
                 artifacts: false,
+                materialization_assets: &[],
             },
             now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
             wall + 5_150,

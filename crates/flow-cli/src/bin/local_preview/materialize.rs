@@ -41,10 +41,11 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let [task] = plan.tasks.as_slice() else {
         return Err(Error::Contract);
     };
-    let [asset] = task.assets.as_slice() else {
+    let [asset, ..] = task.assets.as_slice() else {
         return Err(Error::Contract);
     };
-    if !plan.artifacts
+    if task.assets.len() > 4
+        || !plan.artifacts
         || plan.placement.is_some()
         || plan.repair_source.is_some()
         || !task.inputs.is_empty()
@@ -54,7 +55,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Contract);
     }
     child::verify_asset_declarations(&python, &plan)?;
-    let publication = PreviewMaterialization::new(&task.name, &plan.digest()?, asset)?;
+    let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let completion = match &backend {
         Backend::Sqlite(db) => {
             store::require_fresh_sqlite(db)?;
@@ -79,11 +80,19 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     if report.task != task.name
         || report.asset != *asset
         || report.status != if succeeded { "succeeded" } else { "failed" }
-        || report
-            .materialization
-            .as_ref()
-            .map(|row| row.commit.as_str())
-            != succeeded.then_some(completion.commit.as_str())
+        || !match (&report.materialization, &report.materializations) {
+            (None, None) => !succeeded,
+            (Some(row), None) => {
+                succeeded && task.assets.len() == 1 && row.commit == completion.commit
+            }
+            (None, Some(rows)) => {
+                succeeded
+                    && task.assets.len() > 1
+                    && rows.keys().eq(&task.assets)
+                    && rows.values().all(|row| row.commit == completion.commit)
+            }
+            _ => false,
+        }
     {
         return Err(Error::Materialization);
     }
@@ -164,11 +173,18 @@ where
         task: &publication.invocation.id.task,
         inputs: BTreeMap::new(),
         artifacts: true,
+        materialization_assets: if publication.assets().len() > 1 {
+            publication.assets()
+        } else {
+            &[]
+        },
     };
     let bytes = match child::run(python, &request, started, claim.lease_until_ms) {
-        Ok(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => {
-            WireValue::Bytes(bytes).into_bytes()
-        }
+        Ok(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(BTreeMap::from([(
+            publication.assets()[0].clone(),
+            bytes.into_bytes(),
+        )])),
+        Ok(AttemptReply::Materialized(outputs)) => Some(outputs),
         Ok(AttemptReply::Succeeded(WireValue::Scalar(_)) | AttemptReply::Failed) => None,
         _ => {
             // This run has exactly one claim and no retry route. Cancellation
@@ -182,12 +198,20 @@ where
     let commit = format!("local:{}", claim.fence.attempt);
     let deadline = started + Duration::from_secs(30);
     let bundle = bytes
-        .map(|bytes| {
-            let reference = cas
-                .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
-                .map_err(|_| Error::Materialization)?;
+        .map(|outputs| {
+            // The worker wire validates every key and the aggregate before
+            // installing anything. A failed install can leave an orphan, but
+            // no reference reaches acceptance until every install succeeds.
+            let references = outputs
+                .into_iter()
+                .map(|(asset, bytes)| {
+                    cas.install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
+                        .map(|reference| (asset, reference))
+                        .map_err(|_| Error::Materialization)
+                })
+                .collect::<Result<_>>()?;
             publication
-                .bundle(reference)
+                .bundle_batch(references)
                 .map_err(|_| Error::Materialization)
         })
         .transpose()?;
