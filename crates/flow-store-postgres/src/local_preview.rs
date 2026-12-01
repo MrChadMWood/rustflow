@@ -9,6 +9,8 @@ use flow_store::native_task::local_preview::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod configured_placement;
+#[cfg(target_os = "linux")]
+mod recovery;
 mod rerun_source;
 mod rerun_target;
 
@@ -244,6 +246,14 @@ pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
 }
 
 fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
+    let (deployment, active) = preview_identity(tx)?;
+    if !active {
+        return Err(Error::UnsupportedFormat);
+    }
+    Ok(deployment)
+}
+
+fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Error> {
     if !tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL
@@ -257,9 +267,9 @@ fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
     check_format(tx)?;
     let row = tx
         .query_opt(
-            "SELECT d.incarnation FROM flow_native_v1.deployment d
+            "SELECT d.incarnation, d.active FROM flow_native_v1.deployment d
              JOIN flow_native_v1.local_preview_v1 p USING (singleton, incarnation)
-             WHERE d.singleton AND d.namespace = $1 AND d.active",
+             WHERE d.singleton AND d.namespace = $1",
             &[&NAMESPACE],
         )?
         .ok_or(Error::UnsupportedFormat)?;
@@ -270,7 +280,7 @@ fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
     if !valid_deployment(&deployment) {
         return Err(Error::UnsupportedFormat);
     }
-    Ok(deployment)
+    Ok((deployment, row.try_get(1)?))
 }
 
 fn read_tasks(

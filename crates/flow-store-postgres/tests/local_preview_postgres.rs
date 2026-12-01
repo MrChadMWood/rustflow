@@ -1,5 +1,7 @@
 use std::{sync::Barrier, thread, time::Duration};
 
+#[cfg(target_os = "linux")]
+use flow_model::preview_submission::PreviewSubmission;
 use flow_model::{
     identity::blob_digest,
     native_task::{
@@ -75,6 +77,149 @@ fn state<'a>(tasks: &'a [TaskSnapshot], name: &str) -> &'a TaskState {
 }
 
 mod configured_placement;
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn local_preview_activation_preserves_retry_receipt_and_hold() {
+    let url =
+        &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_RESTORE").expect("fresh fixture config");
+    let mut admin = connect(url);
+    let mut original = call(PostgresTasks::initialize_local_preview(connect(url)));
+    let prior = original.deployment().clone();
+    let expected = &prior.incarnation;
+    let [done, unresolved, pending, retry] = ["done", "unresolved", "pending", "retry"].map(task);
+    call(
+        original.submit_local_preview_plan(&[&done, &unresolved, &pending, &retry].map(
+            |invocation| PreviewSubmission {
+                invocation,
+                predecessors: &[],
+                retry: (invocation == &retry).then_some(RetryPolicy { delay_ms: 1 }),
+            },
+        )),
+    );
+    let worker = call(original.register_worker("original"));
+    let completed = call(original.claim(&done.id, &worker, 60_000)).unwrap();
+    let commit = format!("local:{}", completed.fence.attempt);
+    succeed(&mut original, completed, ReturnValue::Bool(false));
+    let receipt = call(original.lookup(&commit)).unwrap();
+    let old = call(original.claim(&unresolved.id, &worker, 60_000))
+        .unwrap()
+        .fence;
+    let audit = call(original.claim(&retry.id, &worker, 60_000))
+        .unwrap()
+        .fence;
+    assert!(call(original.record_preview_retry(&audit)));
+    let eligible = match state(&call(original.local_preview_snapshot()), "retry") {
+        TaskState::RetryWaiting { eligible_at_ms } => *eligible_at_ms,
+        _ => panic!("missing retry schedule"),
+    };
+    for command in [
+        PostgresTasks::validate_local_preview_restore,
+        PostgresTasks::activate_local_preview_restore,
+    ] {
+        assert!(matches!(
+            command(&mut admin, expected, None),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert!(matches!(
+        PostgresTasks::deactivate_local_preview(&mut admin, "wrong"),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    assert_eq!(
+        call(PostgresTasks::deactivate_local_preview(
+            &mut admin, expected
+        )),
+        prior
+    );
+    assert_eq!(
+        call(PostgresTasks::local_preview_recovery_status(&mut admin)),
+        (prior.clone(), false)
+    );
+    assert!(matches!(
+        original.renew(&old, 60_000),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    admin
+        .execute(
+            "DELETE FROM flow_native_v1.outcome_outbox WHERE commit_id = $1",
+            &[&commit],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::activate_local_preview_restore(&mut admin, expected, None),
+        Err(Error::Invariant)
+    ));
+    assert_eq!(
+        call(PostgresTasks::local_preview_recovery_status(&mut admin)),
+        (prior.clone(), false)
+    );
+    admin
+        .execute(
+            "INSERT INTO flow_native_v1.outcome_outbox (commit_id) VALUES ($1)",
+            &[&commit],
+        )
+        .unwrap();
+    assert_eq!(
+        call(PostgresTasks::validate_local_preview_restore(
+            &mut admin, expected, None
+        )),
+        prior
+    );
+
+    let barrier = Barrier::new(2);
+    let [first, second] = thread::scope(|scope| {
+        let activate = || {
+            let mut admin = connect(url);
+            barrier.wait();
+            PostgresTasks::activate_local_preview_restore(&mut admin, expected, None)
+        };
+        let first = scope.spawn(activate);
+        let second = scope.spawn(activate);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    let fresh = match (first, second) {
+        (Ok(fresh), Err(Error::Rejected(Rejection::Inactive)))
+        | (Err(Error::Rejected(Rejection::Inactive)), Ok(fresh)) => fresh,
+        result => panic!("expected one activation, got {result:?}"),
+    };
+    assert_ne!(fresh, prior);
+    assert_eq!(
+        call(PostgresTasks::local_preview_recovery_status(&mut admin)),
+        (fresh.clone(), true)
+    );
+    let mut resumed = call(PostgresTasks::open_local_preview(connect(url)));
+    assert_eq!(call(resumed.lookup(&commit)), Some(receipt));
+    assert!(matches!(
+        original.lookup(&commit),
+        Err(Error::Rejected(Rejection::Inactive))
+    ));
+    let tasks = call(resumed.local_preview_snapshot());
+    assert!(matches!(state(&tasks, "unresolved"), TaskState::Held));
+    assert!(matches!(state(&tasks, "pending"), TaskState::Queued));
+    assert!(
+        matches!(state(&tasks, "retry"), TaskState::RetryWaiting { eligible_at_ms } if *eligible_at_ms == eligible)
+    );
+    assert!(matches!(
+        resumed.renew(&old, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        resumed.claim(&retry.id, &worker, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let worker = call(resumed.register_worker("resumed"));
+    assert!(call(resumed.claim(&unresolved.id, &worker, 60_000)).is_none());
+    let next = call(resumed.claim(&retry.id, &worker, 60_000)).unwrap();
+    assert_eq!(next.fence.deployment, fresh);
+    assert_eq!(next.fence.epoch, 2);
+    succeed(&mut resumed, next, ReturnValue::Null);
+    assert!(matches!(
+        state(&call(resumed.local_preview_snapshot()), "retry"),
+        TaskState::Succeeded { .. }
+    ));
+}
 
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]

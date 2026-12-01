@@ -15,7 +15,8 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
             SELECT 1 FROM flow_native_v1.attempt h
             JOIN flow_native_v1.worker w ON w.incarnation = h.worker
             WHERE (h.run, h.revision, h.task) = (i.run, i.revision, i.task)
-            AND (h.epoch > i.epoch OR w.deployment <> $3::text
+            AND (h.epoch > i.epoch
+                 OR ((h.state = 'active' OR $4::bigint IS NOT NULL) AND w.deployment <> $3::text)
                  OR (h.placement_revision IS NULL) <> ($4::bigint IS NULL)
                  OR h.placement_revision > $4::bigint OR h.dispatch_gate IS NOT NULL
                  OR h.id !~ '^[a-zA-Z0-9_.:-]{1,128}$' OR h.worker !~ '^[a-zA-Z0-9_.:-]{1,128}$'

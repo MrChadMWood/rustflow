@@ -323,4 +323,66 @@ fn artifact_graph_reopens_with_exact_retained_and_recomputed_lineage() {
         PostgresTasks::stage_restore(&mut connect(&target_url), read_target.deployment()),
         Err(Error::UnsupportedFormat)
     ));
+
+    let mut admin = connect(&target_url);
+    let prior = read_target.deployment().clone();
+    let expected = &prior.incarnation;
+    assert_eq!(
+        PostgresTasks::deactivate_local_preview(&mut admin, expected).unwrap(),
+        prior
+    );
+    assert!(matches!(
+        PostgresTasks::validate_local_preview_restore(&mut admin, expected, None),
+        Err(Error::Artifact(_))
+    ));
+    // The deleted parent recomputation output is deliberately not required.
+    assert_eq!(
+        PostgresTasks::validate_local_preview_restore(&mut admin, expected, Some(&cas)).unwrap(),
+        prior
+    );
+    let inherited = preview_value_artifact(&retained.value).unwrap();
+    let accepted = preview_artifact(&target_bundle).unwrap();
+    for (reference, bytes) in [
+        (&inherited, &[0xA5; MAX_ARTIFACT_BYTES as usize][..]),
+        (accepted, &b"new consumer bytes"[..]),
+    ] {
+        std::fs::remove_file(
+            scratch
+                .0
+                .join(NAMESPACE)
+                .join(reference.local_blob_name().unwrap()),
+        )
+        .unwrap();
+        assert!(matches!(
+            PostgresTasks::activate_local_preview_restore(&mut admin, expected, Some(&cas)),
+            Err(Error::Artifact(_))
+        ));
+        assert_eq!(
+            PostgresTasks::local_preview_recovery_status(&mut admin).unwrap(),
+            (prior.clone(), false)
+        );
+        let restored = cas
+            .install(
+                bytes,
+                MAX_ARTIFACT_BYTES,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(&restored, reference);
+    }
+    let fresh =
+        PostgresTasks::activate_local_preview_restore(&mut admin, expected, Some(&cas)).unwrap();
+    assert_ne!(fresh, prior);
+    let reopened = reader(&target_url);
+    assert_eq!(reopened.deployment(), &fresh);
+    assert_eq!(
+        reopened
+            .verify_local_preview_linked_resume(&revision)
+            .unwrap(),
+        link
+    );
+    assert_eq!(
+        reopened.lookup_bundle("accepted-consumer").unwrap(),
+        Some(target_bundle)
+    );
 }

@@ -84,8 +84,7 @@ impl PostgresTasks {
     }
 
     pub(crate) fn require_unlinked_preview_restore(tx: &mut Transaction<'_>) -> Result<(), Error> {
-        // Linked and configured previews are not qualified for reactivation
-        // under a new deployment incarnation.
+        // The generic restore path is not the dedicated local-preview protocol.
         let head = placement::read_head_state(tx)?;
         if head.installed_preview
             || read_link(tx)?.is_some()
@@ -97,7 +96,7 @@ impl PostgresTasks {
     }
 }
 
-fn read_validated_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
+pub(super) fn read_validated_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
     let Some(link) = read_link(tx)? else {
         return Ok(None);
     };

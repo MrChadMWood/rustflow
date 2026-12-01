@@ -263,6 +263,26 @@ fn configured_placement_rollback_cas_and_claim_race() {
         PostgresTasks::stage_restore(&mut admin, editor.deployment()),
         Err(Error::UnsupportedFormat)
     ));
+    #[cfg(target_os = "linux")]
+    {
+        let expected = &editor.deployment().incarnation;
+        assert!(matches!(
+            PostgresTasks::local_preview_recovery_status(&mut admin),
+            Err(Error::UnsupportedFormat)
+        ));
+        assert!(matches!(
+            PostgresTasks::deactivate_local_preview(&mut admin, expected),
+            Err(Error::UnsupportedFormat)
+        ));
+        assert!(matches!(
+            PostgresTasks::validate_local_preview_restore(&mut admin, expected, None),
+            Err(Error::UnsupportedFormat)
+        ));
+        assert!(matches!(
+            PostgresTasks::activate_local_preview_restore(&mut admin, expected, None),
+            Err(Error::UnsupportedFormat)
+        ));
+    }
 
     call(claimer.renew(&root_grant.fence, 60_000));
     succeed(&mut claimer, root_grant, ReturnValue::Null);

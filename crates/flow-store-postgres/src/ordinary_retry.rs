@@ -202,7 +202,10 @@ pub(super) fn claimable(
         ("ready", 0) => Ok(true),
         ("retry_waiting", 1) => {
             let audit = scheduled(tx, invocation)?.ok_or(Error::Invariant)?;
-            if audit.deployment != deployment.incarnation {
+            // The audit is historical evidence, not dispatch authority. An
+            // unconfigured preview can retain it across local recovery; the
+            // new claim still requires a current-incarnation worker.
+            if placement.revision.is_some() && audit.deployment != deployment.incarnation {
                 return Err(Error::Invariant);
             }
             Ok(clock_ms(tx)? >= audit.eligible)

@@ -71,7 +71,10 @@ impl PostgresTasks {
     }
 }
 
-fn lock_deployment(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<bool, Error> {
+pub(super) fn lock_deployment(
+    tx: &mut Transaction<'_>,
+    copied: &Deployment,
+) -> Result<bool, Error> {
     validate(valid_deployment(copied))?;
     check_format(tx)?;
     // Exclusive against every ordinary writer, not passive snapshot reads.
@@ -111,13 +114,21 @@ fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> R
     Ok(())
 }
 
-fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+pub(super) fn validate_task_history(
+    tx: &mut Transaction<'_>,
+    copied: &Deployment,
+) -> Result<(), Error> {
     if !tx
         .query_one(include_str!("restore.sql"), &[&copied.incarnation])?
         .try_get::<_, bool>(0)?
     {
         return Err(Error::Invariant);
     }
+    Ok(())
+}
+
+fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+    validate_task_history(tx, copied)?;
 
     // Check native trigger identities and typed references using the same
     // decoders as live commands. Cursor pages bound client memory.
