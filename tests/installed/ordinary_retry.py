@@ -317,7 +317,7 @@ def check_cases(root, flow, configure):
         check(cwd, source, flow, storage, invoke, snapshot)
 
 
-def check_sqlite(root, wheel):
+def install_sqlite_venv(root, wheel):
     env = {
         "PATH": os.defpath,
         "HOME": str(root),
@@ -344,6 +344,11 @@ def check_sqlite(root, wheel):
         root,
         env,
     )
+    return bin_dir / "flow", env
+
+
+def check_sqlite(root, wheel):
+    flow, env = install_sqlite_venv(root, wheel)
 
     def configure(cwd):
         db = cwd / "run.sqlite"
@@ -353,7 +358,7 @@ def check_sqlite(root, wheel):
 
         return ["--db", db], invoke, lambda: db_snapshot(db, ignore_empty_wal=True)
 
-    check_cases(root, bin_dir / "flow", configure)
+    check_cases(root, flow, configure)
 
 
 def check_postgres(root, wheel, image):
