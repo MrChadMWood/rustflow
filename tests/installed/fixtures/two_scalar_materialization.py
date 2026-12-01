@@ -4,7 +4,8 @@ import json
 import os
 import signal
 import sqlite3
-from contextlib import closing
+import subprocess
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from flow_sdk.local import task
@@ -17,39 +18,82 @@ def mark(name):
         os.fsync(effect.fileno())
 
 
-def connect():
-    return sqlite3.connect(Path("run.sqlite").resolve().as_uri() + "?mode=ro", uri=True)
+def observe():
+    reader = Path("postgres-reader.json")
+    if reader.exists():
+        assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
+        argv = json.loads(reader.read_bytes())
+
+        def rows(_sqlite, postgres):
+            result = subprocess.run(
+                [*argv, "-c", postgres],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            return [json.loads(row) for row in result.stdout.splitlines()]
+
+        yield rows
+    else:
+        uri = Path("run.sqlite").resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as con:
+            con.execute("BEGIN")
+            yield lambda sqlite, _postgres: [list(row) for row in con.execute(sqlite)]
 
 
-def accepted(con, task_name):
-    [(commit, raw)] = con.execute(
-        "SELECT a.commit_id, a.bundle FROM accepted a JOIN outcome_outbox o USING (commit_id) "
-        "WHERE a.task = ? AND a.succeeded = 1 AND o.pending = 1",
-        (task_name,),
+def accepted(rows):
+    found = {}
+    for task_name, commit, raw in rows(
+        "SELECT a.task, a.commit_id, a.bundle FROM accepted a "
+        "JOIN outcome_outbox o USING (commit_id) WHERE a.succeeded = 1 AND o.pending = 1",
+        "SELECT json_build_array(a.task, a.commit_id, convert_from(a.bundle, 'UTF8')) "
+        "FROM flow_native_v1.acceptance a JOIN flow_native_v1.outcome_outbox o "
+        "USING (commit_id) WHERE a.succeeded AND o.pending",
+    ):
+        bundle = json.loads(raw)
+        assert (
+            bundle["format"] == "result-bundle-v1" and bundle["status"] == "SUCCEEDED"
+        )
+        assert bundle["checks"] == [] and task_name not in found
+        found[task_name] = commit, bundle
+    return found
+
+
+def reservations(rows):
+    return rows(
+        "SELECT task, generation, epoch, released FROM write_reservation",
+        "SELECT json_build_array(task, generation, epoch, released::int) "
+        "FROM flow_native_v1.write_reservation",
     )
-    bundle = json.loads(raw)
-    assert bundle["format"] == "result-bundle-v1" and bundle["status"] == "SUCCEEDED"
-    assert bundle["checks"] == []
-    return commit, bundle
 
 
 def root(name):
     mark(name)
     # Even with one root already accepted, the producer has no write authority.
-    with closing(connect()) as con:
-        assert con.execute(
-            "SELECT epoch FROM invocation WHERE task = 'producer'"
-        ).fetchall() == [(0,)]
-        assert con.execute("SELECT * FROM write_reservation").fetchall() == []
-        assert con.execute("SELECT highwater FROM write_generation").fetchall() == [
-            (0,)
-        ]
+    with contextmanager(observe)() as rows:
+        assert rows(
+            "SELECT epoch FROM invocation WHERE task = 'producer'",
+            "SELECT json_build_array(epoch) FROM flow_native_v1.invocation "
+            "WHERE task = 'producer'",
+        ) == [[0]]
+        assert reservations(rows) == []
+        assert rows(
+            "SELECT highwater = 0 FROM write_generation",
+            "SELECT json_build_array(last_value = 1 AND NOT is_called) "
+            "FROM flow_native_v1.write_reservation_generation_seq",
+        ) == [[True]]
         mode, _ = json.loads(Path("case.json").read_bytes())
-        if name == "z_right" and mode in {"failed-root", "bytes-root"}:
-            # Observe the known failure before running the other root's work.
-            assert con.execute(
-                "SELECT succeeded FROM accepted WHERE task = 'a_left'"
-            ).fetchall() == [(0,)]
+        # The single worker executes the roots in task-name order. Verify the
+        # second probe really sees the first committed receipt, even on failure.
+        assert rows(
+            "SELECT task, succeeded FROM accepted",
+            "SELECT json_build_array(task, succeeded::int) FROM flow_native_v1.acceptance",
+        ) == (
+            [["a_left", int(mode not in {"failed-root", "bytes-root"})]]
+            if name == "z_right"
+            else []
+        )
     seed = Path(f"{name}.json")
     value = json.loads(seed.read_bytes())
     seed.unlink()
@@ -80,10 +124,11 @@ def z_right():
 def producer(z_input, a_input):
     mark("producer")
     bound = []
-    with closing(connect()) as con:
-        con.execute("BEGIN")  # Read both accepted receipts in one committed snapshot.
+    with contextmanager(observe)() as rows:
+        receipts = accepted(rows)  # Read both exact receipts in one SQL snapshot.
+        assert set(receipts) == {"a_left", "z_right"}
         for name, value in (("a_left", z_input), ("z_right", a_input)):
-            commit, bundle = accepted(con, name)
+            commit, bundle = receipts[name]
             kind = {type(None): "null", bool: "bool", int: "integer"}[type(value)]
             expected = {"kind": kind}
             if value is not None:
@@ -93,9 +138,7 @@ def producer(z_input, a_input):
             assert not Path(f"{name}.json").exists()
             bound.append([commit, type(value).__name__, value])
         assert bound[0][0] != bound[1][0]
-        assert con.execute(
-            "SELECT task, generation, epoch, released FROM write_reservation"
-        ).fetchall() == [("producer", 1, 1, 0)]
+        assert reservations(rows) == [["producer", 1, 1, 0]]
     assert not list(Path("cas").glob("*/blob-*"))
     mark("bindings_checked")
 
@@ -119,11 +162,9 @@ def producer(z_input, a_input):
 def follower():
     mark("follower")
     _, keys = json.loads(Path("case.json").read_bytes())
-    with closing(connect()) as con:
-        _, bundle = accepted(con, "producer")
+    with contextmanager(observe)() as rows:
+        _, bundle = accepted(rows)["producer"]
         assert len(bundle["outputs"]) == len(keys)
         assert all(output["kind"] == "materialized" for output in bundle["outputs"])
-        assert con.execute(
-            "SELECT task, generation, epoch, released FROM write_reservation"
-        ).fetchall() == [("producer", 1, 1, 1)]
+        assert reservations(rows) == [["producer", 1, 1, 1]]
     return False

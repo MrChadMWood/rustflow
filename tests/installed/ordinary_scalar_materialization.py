@@ -305,11 +305,6 @@ def journey(root, flow, python, env, pg=None):
         ),
         "three-followers": text + other.replace("@task\n", '@task(after=["leaf"])\n'),
     }
-    if pg:
-        unsupported["two-inputs"] = (short + other).replace(
-            INPUT, 'inputs={"sample": "z_prepare", "extra": "other"}'
-        ).replace("def producer(sample):", "def producer(sample, extra):")
-
     for label, variant in unsupported.items():
         cwd, source, db, cas = case(label, variant)
         before = snapshot(db) if pg else None

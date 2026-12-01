@@ -1,21 +1,19 @@
-"""Verify installed SQLite materialization from two exact committed scalar inputs."""
+"""Verify installed materialization from two exact scalar inputs on SQLite or PG16."""
 
-import argparse
 import json
-import os
 import sqlite3
-import subprocess
-import sys
-import tempfile
 from contextlib import closing
-from pathlib import Path
 
-from local_preview import FIXTURES, ROOT, command, db_snapshot, require
-from ordinary_materialization import receipts
+from local_preview import FIXTURES, command, db_snapshot, require
+from ordinary_materialization import check_postgres_restart, receipts
 from ordinary_materialization_dag import check_producer, check_receipts
-from ordinary_multi_materialization import slots
-from ordinary_rerun import check_effects, install
-from ordinary_scalar_materialization import check_graph
+from ordinary_multi_materialization import content_id, slots
+from ordinary_rerun import check_effects
+from ordinary_scalar_materialization import (
+    check_graph,
+    run_installed,
+    write_postgres_reader,
+)
 
 ROOTS = ("a_left", "z_right")
 INPUTS = 'inputs={"z_input": "a_left", "a_input": "z_right"}'
@@ -23,50 +21,86 @@ DECLARATION = '["ns:d", "ns:c", "ns:b", "ns:a"]'
 FOLLOWER = '@task(after=["producer", "a_left"])'
 
 
-def check_native(db, keys, edges, terminal, lost, values):
-    publication = check_receipts(db, terminal, lost, None)
+def check_native(db, pg, keys, edges, terminal, lost, values):
+    publication = check_receipts(db, terminal, lost, pg)
     claimed = set(terminal) | ({lost} if lost else set())
-    producer_claimed = "producer" in terminal
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-        rows = con.execute(
-            "SELECT task, predecessors, scope_count, epoch, required_outputs FROM invocation"
-        ).fetchall()
-        require(len(rows) == len(edges), "wrong number of invocations")
-        for task, parents, scopes, epoch, contract in rows:
-            require(json.loads(parents) == edges[task], f"{task}: wrong dependencies")
-            require(epoch == int(task in claimed), f"{task}: wrong claim epoch")
-            if task != "producer":
-                require(
-                    scopes == 0 and contract is None, f"{task}: has write authority"
-                )
-            else:
-                pinned = json.loads(contract)
-                expected = set(slots(keys).values())
-                require(
-                    scopes == len(pinned) == len(keys)
-                    and {(row["asset"], row["coordinate"]) for row in pinned}
-                    == expected,
-                    "producer did not pin precisely its required output slots",
-                )
+    producer_claimed = "producer" in claimed
+
+    def rows(fields, table):
+        if pg:
+            return [
+                tuple(json.loads(row))
+                for row in pg.sql(
+                    db, f"SELECT json_build_array({fields}) FROM flow_native_v1.{table}"
+                ).splitlines()
+            ]
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            return con.execute(f"SELECT {fields} FROM {table}").fetchall()
+
+    invocations = rows(
+        "task, predecessors, scope_count, epoch, revision, required_outputs",
+        "invocation",
+    )
+    require(len(invocations) == len(edges), "wrong number of invocations")
+    declarations = slots(keys)
+    require(
+        set(rows("task, kind, name, slice", "declared_write"))
+        == {("producer", "asset", asset, "") for asset, _ in declarations.values()},
+        "wrong declared write scopes",
+    )
+    for task, parents, scopes, epoch, revision, contract in invocations:
         require(
-            con.execute(
-                "SELECT task, generation, epoch, released FROM write_reservation"
-            ).fetchall()
-            == (
-                [("producer", 1, 1, int(publication is not None))]
-                if producer_claimed
-                else []
-            ),
-            "unexpected producer reservation or release",
+            (parents if pg else json.loads(parents)) == edges[task],
+            f"{task}: wrong dependencies",
         )
+        require(epoch == int(task in claimed), f"{task}: wrong claim epoch")
+        if task != "producer":
+            require(scopes == 0 and contract is None, f"{task}: has write authority")
+            continue
+        pinned = json.loads(contract)
+        expected = [
+            {
+                "asset": asset,
+                "coordinate": coordinate,
+                "binding": content_id(
+                    "asset_binding",
+                    {
+                        "preview": "local-materialization-v1",
+                        "coordinate": coordinate,
+                        "revision": revision,
+                        "task": task,
+                    },
+                ),
+            }
+            for asset, coordinate in declarations.values()
+        ]
         require(
-            con.execute("SELECT highwater FROM write_generation").fetchall()
-            == [(int(producer_claimed),)],
-            "unexpected write generation allocation",
+            scopes == len(keys)
+            and pinned == sorted(expected, key=lambda row: row["coordinate"]),
+            "producer did not pin precisely its required output bindings",
         )
+    require(
+        rows(
+            f"task, generation, epoch, released{'::int' if pg else ''}",
+            "write_reservation",
+        )
+        == (
+            [("producer", 1, 1, int(publication is not None))]
+            if producer_claimed
+            else []
+        ),
+        "unexpected producer reservation or release",
+    )
+    require(
+        rows("last_value, is_called", "write_reservation_generation_seq")
+        == [(1, producer_claimed)]
+        if pg
+        else rows("highwater", "write_generation") == [(int(producer_claimed),)],
+        "unexpected write generation allocation (even if rolled back)",
+    )
 
     commits = {}
-    for name, commit, ok, bundle, _ in receipts(db):
+    for name, commit, ok, bundle, _ in receipts(db, pg):
         commits[name] = commit
         if not ok:
             require(bundle == {}, f"{name}: failed task stored a success bundle")
@@ -112,7 +146,7 @@ def check_payloads(keys, values, commits):
     return payloads
 
 
-def journey(root, flow, python, env):
+def journey(root, flow, python, env, pg=None):
     operator = root / "operator"
     operator.mkdir()
     driver = operator / "sdk.py"
@@ -127,18 +161,29 @@ def journey(root, flow, python, env):
         source, db, cas = (cwd / name for name in ("dag.py", "run.sqlite", "cas"))
         source.write_text(variant, encoding="utf-8")
         cas.mkdir(mode=0o700)
+        if pg:
+            db = "two_scalar_" + label.replace("-", "_")
+            pg.sql("postgres", f"CREATE DATABASE {db}")
         return cwd, source, db, cas
 
-    def materialize(route, source, db, cas, *, postgres=False):
-        if route == "sdk":
-            return [*sdk, "materialize", source, "--postgres" if postgres else db, cas]
-        backend = ["--postgres"] if postgres else ["--db", db]
-        return [flow, "materialize", source, *backend, "--artifact-root", cas]
+    def invoke(label, argv, db, cwd, *, code=0):
+        if pg:
+            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
+        return command(label, argv, cwd, env, code=code)
 
-    def inspect(route, asset, db):
+    def materialization(label, route, verb, target, db, cwd, *, cas=None, code=0):
         if route == "sdk":
-            return [*sdk, "inspect-materialization", asset, db]
-        return [flow, "inspect-materialization", asset, "--db", db]
+            argv = [*sdk, verb, target, "--postgres" if pg else db]
+            if cas is not None:
+                argv.append(cas)
+        else:
+            argv = [flow, verb, target, *(["--postgres"] if pg else ["--db", db])]
+            if cas is not None:
+                argv.extend(["--artifact-root", cas])
+        return invoke(label, argv, db, cwd, code=code)
+
+    def snapshot(db):
+        return pg.snapshot(db) if pg else db_snapshot(db, ignore_empty_wal=True)
 
     cases = (
         # name, bound values, asset count, follower style, producer status, lost root
@@ -162,6 +207,8 @@ def journey(root, flow, python, env):
             cwd, source, db, cas = case(
                 label, variant.replace(DECLARATION, json.dumps(keys))
             )
+            if pg:
+                write_postgres_reader(cwd, pg, db)
             (cwd / "case.json").write_text(json.dumps([name, keys]), encoding="ascii")
             values = dict(zip(ROOTS, (left, right), strict=True))
             for task, value in values.items():
@@ -183,8 +230,8 @@ def journey(root, flow, python, env):
                     terminal["follower"] = "succeeded"
 
             code = 2 if lost else int(status != "succeeded")
-            stdout = command(
-                label, materialize(route, source, db, cas), cwd, env, code=code
+            stdout = materialization(
+                label, route, "materialize", source, db, cwd, cas=cas, code=code
             )
             effects = dict.fromkeys((*ROOTS, *(name + "_checked" for name in ROOTS)), 1)
             if "producer" in terminal:
@@ -192,7 +239,9 @@ def journey(root, flow, python, env):
             if "follower" in terminal:
                 effects["follower"] = 1
             check_effects(cwd, effects)
-            publication, commits = check_native(db, keys, edges, terminal, lost, values)
+            publication, commits = check_native(
+                db, pg, keys, edges, terminal, lost, values
+            )
             if lost:
                 require(not stdout, f"{label}: returned a report on worker loss")
                 producer = {
@@ -222,14 +271,41 @@ def journey(root, flow, python, env):
                     )
             check_producer(producer, cas, payloads, status, publication)
 
-            before = db_snapshot(db, ignore_empty_wal=True)
+            before = snapshot(db)
             imports = (cwd / "source-imports").read_bytes()
             require(imports, f"{label}: missed source execution")
             source.unlink()
             cas.rename(cwd / "offline-cas")
+            if pg:
+                if route == "cli" and name in {
+                    "four",
+                    "oversize-output",
+                    "failed-root",
+                    "bytes-root",
+                    "lost-root",
+                }:
+                    pg.crash_and_reopen()
+                    reopened = snapshot(db)
+                    if "producer" in terminal:
+                        check_postgres_restart(before, reopened)
+                    else:
+                        require(
+                            reopened == before, f"{label}: crash changed durable state"
+                        )
+                    before = reopened
+                pg.sql(
+                    "postgres",
+                    f"ALTER DATABASE {db} SET default_transaction_read_only = on",
+                )
+                require(
+                    pg.sql(db, "SHOW transaction_read_only").strip() == "on",
+                    f"{label}: read-only inspection precondition not met",
+                )
             for reader in ("cli", "sdk"):
                 for key in keys:
-                    result = command(label, inspect(reader, key, db), operator, env)
+                    result = materialization(
+                        label, reader, "inspect-materialization", key, db, operator
+                    )
                     reopened = json.loads(result)
                     require(
                         type(reopened["version"]) is int
@@ -237,14 +313,20 @@ def journey(root, flow, python, env):
                         f"{key}: changed passive evidence",
                     )
                 require(
-                    not command(
-                        label, inspect(reader, "ns:extra", db), operator, env, code=2
+                    not materialization(
+                        label,
+                        reader,
+                        "inspect-materialization",
+                        "ns:extra",
+                        db,
+                        operator,
+                        code=2,
                     ),
                     "inspection reported an undeclared output",
                 )
             require(
-                db_snapshot(db, ignore_empty_wal=True) == before,
-                "inspection mutated SQLite",
+                snapshot(db) == before,
+                f"{label}: inspection mutated durable state",
             )
             require(not cas.exists(), "inspection recreated the CAS")
             require(
@@ -273,75 +355,46 @@ def journey(root, flow, python, env):
         ),
         "second-follower": text
         + third.replace("@task\n", '@task(after=["follower"])\n'),
-        "postgres": text,
+        "second-producer": text.replace(
+            FOLLOWER, '@task(after=["producer"], assets=["ns:e"])'
+        ),
+        "root-retry": short.replace(
+            "@task\ndef a_left", '@task(retry={"delay_ms": 1})\ndef a_left'
+        ),
+        "too-many-assets": short.replace(DECLARATION, DECLARATION[:-1] + ', "ns:e"]'),
+        "unrelated-root": short + third,
     }
     for label, variant in refusals.items():
         cwd, source, db, cas = case(label, variant)
-        command(f"plan {label}", [flow, "plan", source], cwd, env)
+        before = snapshot(db) if pg else None
+        invoke(f"plan {label}", [flow, "plan", source], db, cwd)
         for route in ("cli", "sdk"):
-            args = materialize(route, source, db, cas, postgres=label == "postgres")
-            if label == "postgres":
-                # No server or DSN is required: a backend connection/config error
-                # is not evidence of the SQLite-only shape's preflight restriction.
-                result = subprocess.run(
-                    args,
-                    cwd=cwd,
-                    env=env,
-                    capture_output=True,
-                    timeout=120,
-                    check=False,
-                )
-                require(
-                    result.returncode == 2
-                    and not result.stdout
-                    and b"sqlite" in result.stderr.lower(),
-                    f"{route}: PostgreSQL did not refuse the SQLite-only shape at preflight",
-                )
-            else:
-                require(
-                    not command(label, args, cwd, env, code=2),
-                    f"{route}/{label}: returned evidence",
-                )
+            require(
+                not materialization(
+                    f"{route}/{label}",
+                    route,
+                    "materialize",
+                    source,
+                    db,
+                    cwd,
+                    cas=cas,
+                    code=2,
+                ),
+                f"{route}/{label}: returned evidence",
+            )
             require(
                 set(cwd.iterdir()) == {source, cas} and not list(cas.iterdir()),
                 f"{route}/{label}: preflight created state or imported source",
             )
+            if pg:
+                require(
+                    snapshot(db) == before,
+                    f"{route}/{label}: preflight initialized PostgreSQL",
+                )
     require(set(operator.iterdir()) == {driver}, "inspection wrote operator files")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
-    if sys.platform != "linux" or sys.implementation.name != "cpython":
-        parser.error("use a Linux CPython interpreter compatible with the wheel")
-    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
-        parser.error("provide an existing .whl file outside this checkout")
-    try:
-        with tempfile.TemporaryDirectory(prefix="rf-two-scalar-") as temp:
-            root = Path(temp).resolve()
-            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            env = {
-                "PATH": os.defpath,
-                "HOME": str(root),
-                "TMPDIR": str(root),
-                "LANG": "C.UTF-8",
-            }
-            flow, python = install(root, wheel, env)
-            journey(root, flow, python, env)
-    except (
-        AssertionError,
-        KeyError,
-        OSError,
-        sqlite3.Error,
-        subprocess.TimeoutExpired,
-        ValueError,
-    ) as exc:
-        print(f"FAIL installed two-scalar materialization: {exc}", file=sys.stderr)
-        return 1
-    print(f"PASS installed two-scalar materialization (SQLite): {wheel}")
-    return 0
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(
+        run_installed(journey, __doc__, "two-scalar materialization", "rf-two-scalar-")
+    )
