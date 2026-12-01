@@ -11,8 +11,10 @@ from .local import (
     _decode,
     _encode,
     _identifier,
+    _materialization_graph,
     _plan,
     _scalar,
+    _task_entries,
     _version_one,
 )
 
@@ -60,7 +62,9 @@ def _request(raw):
     inputs = message["inputs"]
     if not _identifier(name) or type(inputs) is not dict:
         raise ValueError("invalid worker task or inputs")
-    if materialization_assets is not None and len(inputs) > 1:
+    if materialization_assets is not None and (
+        len(inputs) > 2 or (len(inputs) == 2 and not all(map(_scalar, inputs.values())))
+    ):
         raise ValueError("invalid worker materialization request")
     # Inline input bytes have their own limit, independent of the output batch.
     inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
@@ -79,6 +83,10 @@ def _request(raw):
         )
     ):
         raise ValueError("worker materialization request does not match local plan")
+    if materialization_assets is not None and len(inputs) == 2:
+        # A two-input batch requires the exact static materialization graph.
+        # A scalar-compatible frame alone does not prove distinct ordinary roots.
+        _materialization_graph(_task_entries(tasks))
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
 
 

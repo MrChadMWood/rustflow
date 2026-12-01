@@ -93,15 +93,21 @@ def main(argv=None):
             "reference, via one named input instead of after. "
             "Followers must depend directly or transitively "
             "on the producer via after and may also name the prerequisite. "
+            "SQLite only: two named producer inputs may bind committed scalar results "
+            "from two distinct ordinary roots, with no producer after and at most one "
+            "control-only follower. The follower must name the producer in after and "
+            "may also name either or both roots. "
             "Other tasks cannot declare assets or inputs. No retries. "
             "Return bytes for one asset or a dict of bytes for exactly the declared assets, "
             "up to 2 KiB total, independent of the input limit."
         ),
         epilog=(
             "Multi-task reports list all non-producer tasks in downstream, including the "
-            "prerequisite. A successful bytes prerequisite reports a local artifact reference, "
+            "prerequisites. A successful bytes prerequisite reports a local artifact reference, "
             "not the bytes. A failed prerequisite leaves the producer pending without evidence "
-            "and followers blocked (exit 1). If prerequisite bytes are missing or corrupt, "
+            "and followers blocked (exit 1); independent roots still run. "
+            "An uncertain prerequisite outcome produces no execution report. "
+            "If prerequisite bytes are missing or corrupt, "
             "the producer does not run and there is no execution report (exit 2); use "
             "inspect-materialization to read the held producer state."
         ),

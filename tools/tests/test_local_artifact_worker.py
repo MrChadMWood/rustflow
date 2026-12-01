@@ -1,4 +1,4 @@
-"""Boundary checks for opt-in inline bytes on the local worker pipe."""
+"""Boundary checks for inputs and artifact batches on the local worker pipe."""
 
 import json
 from pathlib import Path
@@ -55,6 +55,17 @@ def _multi_frame(body, assets=_ASSETS, *, parameters=(), **changes):
         "task": "produce", "inputs": {}, "artifacts": True,
         "materialization_assets": assets, **changes,
     })
+
+
+def _two_input_frame(body, first=False, second=None, *, assets=_ASSETS, after=None):
+    frame = json.loads(_multi_frame(
+        body, assets, parameters=("seed", "other"), inputs={"seed": first, "other": second},
+    ))
+    frame["source"] = frame["source"].replace("'other': 'gate'", "'other': 'second'")
+    frame["source"] += "\n@task\ndef second():\n    return None\n"
+    if after is not None:
+        frame["source"] += f"\n@task(after={after!r})\ndef follow():\n    return None\n"
+    return frame
 
 
 class ArtifactWorkerTests(unittest.TestCase):
@@ -162,6 +173,59 @@ class ArtifactWorkerTests(unittest.TestCase):
                         "outputs": {key: {"bytes_hex": data[i::count].hex()} for i, key in enumerate(assets)},
                     })
 
+    def test_multi_request_accepts_two_exact_scalar_bindings_in_a_two_root_graph(self):
+        for count, first, second, after in (
+            (2, False, None, None),
+            (3, True, 0, ["produce"]),
+            (4, -(2**63), 2**63 - 1, ["second", "produce", "gate"]),
+        ):
+            assets = _ASSETS[:count]
+            encoded = repr((first, second)).encode().hex()
+            with self.subTest(count=count, first=first, second=second):
+                frame = _two_input_frame(
+                    f"return dict.fromkeys({assets!r}, repr((seed, other)).encode())",
+                    first, second, assets=assets, after=after,
+                )
+                result = _run_subprocess(json.dumps(frame).encode())
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(json.loads(result.stdout), {
+                    "version": 1, "status": "succeeded",
+                    "outputs": {key: {"bytes_hex": encoded} for key in assets},
+                })
+
+    def test_multi_request_rejects_non_scalar_or_inexact_two_input_bindings(self):
+        frame = _two_input_frame("return None")
+        for inputs in (
+            {"seed": False}, {"other": None, "wrong": False},
+            {"seed": False, "other": None, "extra": 0},
+            *({"seed": invalid, "other": None} for invalid in (2**63, 0.0, [], {}, {"bytes_hex": ""})),
+            {"seed": False, "other": {"bytes_hex": "00"}},
+        ):
+            with self.subTest(inputs=inputs), self.assertRaises(ValueError):
+                _local_worker._request(json.dumps({**frame, "inputs": inputs}).encode())
+        duplicate = json.dumps(frame).replace('"seed": false', '"seed": true, "seed": false')
+        with self.assertRaises(ValueError):
+            _local_worker._request(duplicate.encode())
+
+    def test_multi_request_rejects_two_scalar_bindings_outside_the_exact_graph(self):
+        frame = _two_input_frame("import os; os._exit(39)", after=["produce"])
+        source = frame["source"]
+        for invalid in (
+            source.replace("'other': 'second'", "'other': 'gate'"),
+            source.replace("@task(inputs=", "@task(after=['gate'], inputs="),
+            source.replace("@task\ndef second", "@task(after=['gate'])\ndef second"),
+            source.replace("@task\ndef second():", "@task(inputs={'x': 'gate'})\ndef second(x):"),
+            source.replace("@task\ndef second", "@task(assets=['other:key'])\ndef second"),
+            source.replace("@task\ndef second", "@task(retry={'delay_ms': 1})\ndef second"),
+            source.replace("@task(after=['produce'])", "@task(after=['gate'])"),
+            source.replace("@task(after=['produce'])", "@task(after=['produce'], retry={'delay_ms': 1})"),
+            source + "\n@task(after=['produce'])\ndef extra():\n    return None\n",
+        ):
+            with self.subTest(source=invalid):
+                result = _run_subprocess(json.dumps({**frame, "source": invalid}).encode())
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b""))
+
     def test_multi_request_rejects_missing_extra_or_invalid_bindings(self):
         for inputs in (
             {}, {"other": None}, {"seed": False, "extra": None},
@@ -230,6 +294,15 @@ class ArtifactWorkerTests(unittest.TestCase):
             del frame["materialization_assets"]
             with self.subTest(expression=expression):
                 self.assertEqual(_run(json.dumps(frame).encode()), expected)
+
+    def test_two_input_batch_restrictions_do_not_change_ordinary_input_handling(self):
+        frame = _two_input_frame("return seed + other", {"bytes_hex": "00"}, {"bytes_hex": "ff"})
+        del frame["materialization_assets"]
+        # The ordinary artifact worker may still read two bytes inputs, even aliases.
+        frame["source"] = frame["source"].replace("'other': 'second'", "'other': 'gate'")
+        self.assertEqual(_run(json.dumps(frame).encode()), {
+            "version": 1, "status": "succeeded", "value": {"bytes_hex": "00ff"},
+        })
 
     def test_multi_subprocess_replies_once_and_task_exception_has_no_outputs(self):
         for body, expected in (

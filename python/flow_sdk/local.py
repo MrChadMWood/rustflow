@@ -1201,7 +1201,7 @@ def _check_materialization_report(report, asset, task, declared_assets, expected
 
 
 def _check_dag_materialization_report(
-    report, task, declared_assets, ordinary, prerequisite, returncode, *, artifact_prerequisite
+    report, task, declared_assets, ordinary, prerequisites, returncode, *, artifact_prerequisite
 ):
     if not _version_one(report) or report.keys() != {"version", "producer", "downstream"}:
         raise ValueError
@@ -1222,7 +1222,7 @@ def _check_dag_materialization_report(
             raise ValueError
         statuses[name] = status
     expected = ("succeeded", "failed")
-    if prerequisite is not None and statuses[prerequisite] == "failed":
+    if any(statuses[name] == "failed" for name in prerequisites):
         expected = ("pending",)
     producer = report["producer"]
     _check_materialization_report(producer, declared_assets[0], task, declared_assets, expected)
@@ -1242,7 +1242,7 @@ def _materialization_report(
     task=None,
     declared_assets=None,
     ordinary=None,
-    prerequisite=None,
+    prerequisites=(),
     artifact_prerequisite=None,
 ):
     expected = _MATERIALIZATION_STATUSES
@@ -1261,7 +1261,7 @@ def _materialization_report(
             _check_materialization_report(report, asset, task, declared_assets, expected)
         else:
             _check_dag_materialization_report(
-                report, task, declared_assets, ordinary, prerequisite, result.returncode,
+                report, task, declared_assets, ordinary, prerequisites, result.returncode,
                 artifact_prerequisite=artifact_prerequisite,
             )
     except (ValueError, RecursionError):
@@ -1285,7 +1285,7 @@ def _materialization_graph(tasks):
             raise ValueError(
                 "materialize requires one to four declared assets and no inputs, after, or retry"
             )
-        return entry, None, None
+        return entry, None, ()
     if len(tasks) > 4:
         raise ValueError("materialize supports at most four tasks")
     if any("retry" in entry for entry in tasks):
@@ -1302,23 +1302,33 @@ def _materialization_graph(tasks):
     if any(entry["inputs"] for entry in tasks if entry is not producer):
         raise ValueError("materialize supports data inputs only on the producer")
 
-    # _execution_plan already checked that all edges name existing tasks and are acyclic.
+    # The static plan already checked that all edges name existing tasks and are acyclic.
     predecessors = producer.get("after", ())
     inputs = producer["inputs"]
     if inputs:
-        if len(inputs) != 1 or predecessors:
+        if len(inputs) > 2 or predecessors:
             raise ValueError(
-                "materialize data inputs require exactly one named data input "
+                "materialize supports one or two named data inputs "
                 "and no producer after dependencies"
             )
         predecessors = tuple(inputs.values())
-    prerequisite = None
-    if predecessors:
-        if len(predecessors) != 1 or ordinary[predecessors[0]]:
+    if len(inputs) == 2:
+        roots = set(predecessors)
+        if len(roots) != 2 or any(ordinary[name] for name in roots):
             raise ValueError(
-                "materialize requires exactly one root prerequisite directly before the producer"
+                "materialize with two inputs requires two distinct root prerequisites"
             )
-        prerequisite = predecessors[0]
+        # With at most four tasks there is room for at most one follower.
+        if any(producer["name"] not in ordinary[name] for name in ordinary.keys() - roots):
+            raise ValueError(
+                "materialize with two inputs requires the follower to name the producer in after"
+            )
+        return producer, ordinary, predecessors
+
+    if len(predecessors) > 1 or any(ordinary[name] for name in predecessors):
+        raise ValueError(
+            "materialize requires exactly one root prerequisite directly before the producer"
+        )
 
     # A follower may also name the prerequisite, but needs a path from the producer.
     reached = {producer["name"]}
@@ -1326,11 +1336,11 @@ def _materialization_graph(tasks):
         reached |= {
             name for name, parents in ordinary.items() if reached.intersection(parents)
         }
-    if ordinary.keys() - reached - {prerequisite}:
+    if ordinary.keys() - reached - set(predecessors):
         raise ValueError(
             "multi-task materialize requires every follower to depend on the producer via after"
         )
-    return producer, ordinary, prerequisite
+    return producer, ordinary, predecessors
 
 
 def materialize(source, db=None, *, postgres=False, artifact_root):
@@ -1345,10 +1355,13 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     the root prerequisite via inputs={"parameter": "prerequisite"} instead of
     after. This passes the exact committed None, bool, signed 64-bit integer,
     or up to 2 KiB of committed bytes verified against the same-host artifact
-    store reference. No other data inputs are supported. Every follower
-    must depend on the producer directly or transitively through after and may
-    also name the prerequisite. No task may declare retry. One worker runs the
-    graph.
+    store reference. SQLite alone also supports two named producer inputs from
+    two distinct ordinary roots. Both roots must return scalars, the producer
+    cannot declare after, and an optional control-only follower must name the
+    producer in after and may also name either or both roots. In the other
+    shapes, followers must depend on the producer directly or transitively
+    through after and may also name the prerequisite. No task may declare
+    retry. One worker runs the graph.
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
@@ -1357,16 +1370,18 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     "asset". Producer success includes "materialization" for one key or a
     "materializations" map for multiple keys accepted together. A multi-task
     run wraps this report under "producer" and adds a "downstream" map of all
-    non-producer tasks, including the prerequisite despite the name. Entries
+    non-producer tasks, including all prerequisites despite the name. Entries
     contain statuses and scalar values (only on success, including False and None).
     A successful bytes prerequisite instead reports its local reference in
     "artifact", never the bytes themselves.
-    A definitive failure raises LocalRunIncomplete with the report. If the
-    prerequisite failed, the producer is pending without evidence and all
-    followers are blocked. If a follower failed after producer success, the
-    report retains the producer's evidence. If prerequisite artifact bytes are
-    missing or corrupt, the producer does not run and there is no execution
-    report; inspect_materialization() can passively report the producer as held.
+    A definitive failure raises LocalRunIncomplete with the report. If any
+    prerequisite definitively failed, other independent roots still run, the
+    producer is pending without evidence and all followers are blocked.
+    If a follower failed after producer success, the report retains the producer's
+    evidence. An uncertain prerequisite outcome yields no execution report. If
+    prerequisite artifact bytes are missing or corrupt, the producer does not run
+    and there is no execution report; inspect_materialization() can passively
+    report the producer as held.
     If a submitted command has no usable report, inspect before taking further
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
@@ -1376,9 +1391,11 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
     plan = _execution_plan(source)
-    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"])
+    entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
+    if postgres and len(prerequisites) == 2:
+        raise ValueError("materialize with two inputs is SQLite-only")
     assets = entry["assets"]
-    artifact_prerequisite = prerequisite if entry["inputs"] else None
+    artifact_prerequisite = prerequisites[0] if len(entry["inputs"]) == 1 else None
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)
     frame = _encode(plan)
@@ -1395,7 +1412,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         task=entry["name"],
         declared_assets=assets,
         ordinary=ordinary,
-        prerequisite=prerequisite,
+        prerequisites=prerequisites,
         artifact_prerequisite=artifact_prerequisite,
     )
 

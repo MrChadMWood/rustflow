@@ -115,6 +115,19 @@ _SCALAR_MULTI_PAIR = _GATED_PAIR.replace("after=['gate']", "inputs={'seed': 'gat
     "produce()", "produce(*, seed)"
 )
 _SCALAR_MULTI_SOURCE = _SCALAR_MULTI_PAIR + _GATED_FOLLOWERS
+_SECOND_ROOT = "\n@task\ndef second():\n    return None\n"
+_TWO_BINDINGS = "{'seed': 'gate', 'other': 'second'}"
+_TWO_SCALAR_PAIR = _SCALAR_PAIR.replace("{'seed': 'gate'}", _TWO_BINDINGS).replace(
+    "*, seed", "*, seed, other"
+) + _SECOND_ROOT
+_TWO_SCALAR_FOLLOWER = _GATED_FOLLOWER.replace("['gate', 'produce']", "['gate', 'second', 'produce']")
+_TWO_SCALAR_SOURCE = _TWO_SCALAR_PAIR + _TWO_SCALAR_FOLLOWER
+_TWO_SCALAR_ORDINARY = {
+    "gate": {"status": "succeeded", "value": False},
+    "second": {"status": "succeeded", "value": None},
+    "follow": {"status": "succeeded", "value": None},
+}
+_TWO_SCALAR_REPORT = {"version": 1, "producer": _SUCCESS, "downstream": _TWO_SCALAR_ORDINARY}
 _ARTIFACT_SOURCE = _SCALAR_SOURCE.replace("return False", 'return b"abc"').replace(
     'return b"data"', "return seed[::-1]"
 )
@@ -582,9 +595,7 @@ class LocalMaterialization(unittest.TestCase):
                 (_SCALAR_MULTI_PAIR.replace("@task(inputs=", "@task(after=['other'], inputs=")
                  + detached, "no producer after"),
                 (_SCALAR_PAIR.replace("{'seed': 'gate'}", "{'seed': 'gate', 'b': 'gate'}")
-                 .replace("*, seed", "*, seed, b"), "one named data input"),
-                (_SCALAR_MULTI_PAIR.replace("{'seed': 'gate'}", "{'seed': 'gate', 'b': 'other'}")
-                 .replace("*, seed", "*, seed, b") + detached, "one named data input"),
+                 .replace("*, seed", "*, seed, b"), "two distinct root prerequisites"),
                 (_SCALAR_MULTI_PAIR.replace("@task(inputs=", "@task(retry={'delay_ms': 1}, inputs="),
                  "does not support retry"),
                 (_SCALAR_PAIR.replace("@task\ndef gate", "@task(after=['other'])\ndef gate")
@@ -601,6 +612,136 @@ class LocalMaterialization(unittest.TestCase):
                     self.source.write_text(source, encoding="utf-8")
                     self._assert_graph_refused(error)
             run.assert_not_called()
+
+    def test_two_scalar_prerequisites_use_existing_sqlite_plan_for_every_asset_count(self):
+        self._select_backend(False)
+        keys = [_ASSET, _OTHER, "warehouse:quarterly", "warehouse:yearly"]
+        follower_edges = (None, [_TASK], ["gate", _TASK], [_TASK, "second"], ["gate", _TASK, "second"])
+        for count, after in product(range(1, 5), follower_edges):
+            assets = keys[:count]
+            evidence = {
+                key: {
+                    **_EVIDENCE, "id": f"materialization:sha256:{index:064x}",
+                    "artifact": {**_REF, "byte_count": "1"},
+                }
+                for index, key in enumerate(assets)
+            }
+            producer = _SUCCESS if count == 1 else {
+                **_FAILED, "status": "succeeded", "materializations": evidence,
+            }
+            source = _TWO_SCALAR_PAIR.replace(repr([_ASSET]), repr(assets[::-1]))
+            if count > 1:
+                source = source.replace('b"data"', f"dict.fromkeys({assets!r}, b'x')")
+            entries = [
+                {"name": _TASK, "inputs": {"seed": "gate", "other": "second"}, "assets": assets},
+                {"name": "gate", "inputs": {}}, {"name": "second", "inputs": {}},
+            ]
+            downstream = dict(_TWO_SCALAR_ORDINARY)
+            if after is None:
+                del downstream["follow"]
+            else:
+                source += _TWO_SCALAR_FOLLOWER.replace("['gate', 'second', 'produce']", repr(after))
+                entries.append({"name": "follow", "inputs": {}, "after": after})
+            report = {**_TWO_SCALAR_REPORT, "producer": producer, "downstream": downstream}
+            self.source.write_text(source, encoding="utf-8")
+            with self.subTest(count=count, after=after), patch.object(
+                local.subprocess, "run", return_value=_reply(report)
+            ) as run:
+                result = local.materialize(self.source, artifact_root=self.root, **self.selection)
+                self.assertEqual(result, report)
+                self.assertIs(result["downstream"]["gate"]["value"], False)
+                self.assertIsNone(result["downstream"]["second"]["value"])
+                sdk_call = run.call_args
+                self.assertEqual(sdk_call.args, ([
+                    local._NATIVE, "materialize", *self.native_backend,
+                    "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
+                    "--workers", "1",
+                ],))
+                self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
+                    "version": 1, "source": source, "artifacts": True, "tasks": entries,
+                })
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(self.cli), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
+
+    def test_two_scalar_prerequisites_refuse_postgres_before_launch(self):
+        self._select_backend(True)
+        self.source.write_text(_TWO_SCALAR_SOURCE, encoding="utf-8")
+        with patch.object(local.subprocess, "run") as run:
+            self._assert_graph_refused("SQLite-only")
+            run.assert_not_called()
+
+    def test_two_scalar_prerequisites_refuse_invalid_graphs_before_launch(self):
+        self._select_backend(False)
+        with patch.object(local.subprocess, "run") as run:
+            for source, error in (
+                (_TWO_SCALAR_PAIR.replace("'other': 'second'", "'other': 'gate'"), "distinct root"),
+                (_TWO_SCALAR_SOURCE.replace("@task(inputs=", "@task(after=['gate'], inputs="), "no producer after"),
+                (_TWO_SCALAR_PAIR.replace("'other': 'second'", "'other': 'second', 'extra': 'gate'")
+                 .replace("*, seed, other", "*, seed, other, extra"), "one or two named"),
+                (_TWO_SCALAR_PAIR.replace("@task\ndef second", "@task(after=['gate'])\ndef second"), "root prerequisites"),
+                (_TWO_SCALAR_PAIR.replace("@task\ndef second():", "@task(inputs={'x': 'gate'})\ndef second(x):"),
+                 "only on the producer"),
+                (_TWO_SCALAR_PAIR.replace("@task\ndef second", "@task(assets=['other:key'])\ndef second"),
+                 "requires one producer"),
+                (_TWO_SCALAR_PAIR.replace("@task\ndef second", "@task(retry={'delay_ms': 1})\ndef second"),
+                 "does not support retry"),
+                (_TWO_SCALAR_SOURCE.replace("['gate', 'second', 'produce']", "['gate', 'second']"),
+                 "follower to name the producer"),
+                (_TWO_SCALAR_SOURCE.replace("def follow():", "def follow(x):")
+                 .replace("@task(after=", "@task(inputs={'x': 'gate'}, after="), "only on the producer"),
+                (_TWO_SCALAR_SOURCE + "\n@task(after=['produce'])\ndef extra():\n    return None\n", "at most four tasks"),
+            ):
+                with self.subTest(source=source):
+                    self.source.write_text(source, encoding="utf-8")
+                    self._assert_graph_refused(error)
+            run.assert_not_called()
+
+    def test_two_scalar_prerequisites_report_all_definitive_failures(self):
+        self._select_backend(False)
+        self.source.write_text(_TWO_SCALAR_SOURCE, encoding="utf-8")
+        reports = [
+            {**_TWO_SCALAR_REPORT, "producer": _PENDING, "downstream": {
+                **_TWO_SCALAR_ORDINARY, **dict.fromkeys(failed, _FOLLOWER_FAILED), "follow": _BLOCKED,
+            }} for failed in (("gate",), ("second",), ("gate", "second"))
+        ] + [
+            {**_TWO_SCALAR_REPORT, "producer": _FAILED, "downstream": {**_TWO_SCALAR_ORDINARY, "follow": _BLOCKED}},
+            {**_TWO_SCALAR_REPORT, "downstream": {**_TWO_SCALAR_ORDINARY, "follow": _FOLLOWER_FAILED}},
+        ]
+        for report in reports:
+            with self.subTest(report=report), patch.object(local.subprocess, "run", return_value=_reply(report, 1)) as run:
+                with self.assertRaises(local.LocalRunIncomplete) as error:
+                    local.materialize(self.source, artifact_root=self.root, **self.selection)
+                self.assertEqual(error.exception.report, report)
+                with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                    self.assertEqual(_local_cli.main(self.cli), 1)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(run.call_count, 2)
+            self._assert_cli_rejected(self.cli, _reply(report, 0))
+
+    def test_two_scalar_prerequisites_reject_inconsistent_or_uncertain_reports(self):
+        self._select_backend(False)
+        self.source.write_text(_TWO_SCALAR_SOURCE, encoding="utf-8")
+        failed = {**_TWO_SCALAR_ORDINARY, "gate": _FOLLOWER_FAILED, "follow": _BLOCKED}
+        pending = {**_TWO_SCALAR_REPORT, "producer": _PENDING, "downstream": failed}
+        for result in (
+            subprocess.CompletedProcess([], 2, b"", _PRIVATE.encode()),
+            _reply(pending, 2),
+            _reply(pending, -9),
+            _reply({**pending, "producer": _FAILED}, 1),
+            _reply({**pending, "producer": _SUCCESS}, 1),
+            _reply({**pending, "producer": {**_PENDING, "materialization": _EVIDENCE}}, 1),
+            _reply({**pending, "downstream": _TWO_SCALAR_ORDINARY}, 1),
+            _reply({**pending, "downstream": {k: v for k, v in failed.items() if k != "second"}}, 1),
+            _reply({**pending, "downstream": {**failed, "second": _BLOCKED}}, 1),
+            _reply({**pending, "downstream": {**failed, "second": {"status": "held"}}}, 1),
+            _reply({**pending, "downstream": {**failed, "follow": _TWO_SCALAR_ORDINARY["follow"]}}, 1),
+            *(_reply({**_TWO_SCALAR_REPORT, "downstream": {**_TWO_SCALAR_ORDINARY, root: value}})
+              for root, value in product(("gate", "second"), (_ARTIFACT_GATE, {"status": "succeeded", "value": []}))),
+        ):
+            self._assert_cli_rejected(self.cli, result)
 
     @_both_backends
     def test_scalar_prerequisite_failure_keeps_producer_pending(self):
@@ -754,6 +895,8 @@ class LocalMaterialization(unittest.TestCase):
             "or up to 2 KiB of committed bytes verified against the same-host artifact store reference",
             "reports a local artifact reference, not the bytes",
             "there is no execution report (exit 2)", "inspect-materialization to read the held producer state",
+            "SQLite only: two named producer inputs", "two distinct ordinary roots",
+            "at most one control-only follower", "independent roots still run",
         ):
             self.assertIn(text, help_text)
 
