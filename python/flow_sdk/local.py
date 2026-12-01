@@ -34,6 +34,7 @@ __all__ = [
     "resume",
     "resume_linked",
     "restore_artifact",
+    "restore_materialization_artifact",
     "run",
     "task",
 ]
@@ -1849,6 +1850,56 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
     except (ValueError, RecursionError):
         raise LocalCommandError(
             "local engine returned an invalid artifact restoration report"
+        ) from None
+    return report
+
+
+def restore_materialization_artifact(asset, file, db, *, artifact_root):
+    """Restore exact bytes for a standalone single-output SQLite materialization.
+
+    Pass the exact asset key, a file containing a copy of the accepted bytes
+    (up to 2 KiB), the existing SQLite db, and the original private artifact
+    store. Only accepted all-required, single-output materializations are
+    supported; graphs, subset selection, mixed and completed-empty outcomes,
+    and PostgreSQL are not supported. No source, task execution, database
+    mutation, or overwrite is involved.
+
+    Return a version-1 report with the producer task, exact asset key,
+    retained commit, and local artifact reference. LocalCommandError means
+    no usable report was received, not that installation did not occur.
+    The SDK never automatically retries.
+    """
+    if not _asset_key(asset):
+        raise ValueError("asset must be a valid declared asset key")
+    args = [
+        "artifact-restore-materialization",
+        asset,
+        _absolute_path(file, "FILE requires a nonempty path"),
+        "--db",
+        _db_path(db),
+        "--artifact-root",
+        _absolute_path(artifact_root, "--artifact-root requires a nonempty path"),
+    ]
+    result = _native((args, None), capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; "
+            "no usable materialization artifact restoration report"
+        )
+    try:
+        report = _decode(result.stdout)
+        if (
+            not _version_one(report)
+            or report.keys() != {"version", "task", "asset", "commit", "artifact"}
+            or not _identifier(report["task"])
+            or report["asset"] != asset
+            or not _native_key(report["commit"])
+        ):
+            raise ValueError
+        _check_artifact(report["artifact"])
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            "local engine returned an invalid materialization artifact restoration report"
         ) from None
     return report
 

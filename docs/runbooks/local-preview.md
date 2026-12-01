@@ -337,6 +337,40 @@ exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
 evidence but does not report follower status.
 
+### Restore missing bytes for one materialization
+
+On SQLite, use this command for a standalone producer with exactly one declared
+output and accepted all-required materialization evidence. You need the original
+database and private artifact store, plus an independent regular file containing
+the exact accepted bytes (up to 2 KiB). Use `inspect-materialization` to find the
+retained commit and artifact reference even when the bytes are missing.
+
+```sh
+flow artifact-restore-materialization sales:daily/totals /private/backup/totals.bin \
+  --db totals.sqlite --artifact-root /absolute/private/cas
+```
+
+The SDK equivalent is `local.restore_materialization_artifact("sales:daily/totals",
+"/private/backup/totals.bin", "totals.sqlite", artifact_root="/absolute/private/cas")`.
+The CLI prints and the SDK returns a version-1 report with `version`, `task`,
+`asset`, `commit`, and the exact retained `artifact` reference. No producer
+source is needed. The command does not run tasks, make a new materialization,
+or change the database.
+
+RustFlow checks the backup's length and SHA-256 against the retained reference
+before installing it. Repeating the same restore succeeds if the existing
+object verifies; it does not overwrite an occupied slot. If the slot contains a
+corrupt or unsafe object, arrange offline storage repair rather than replacing
+it with this command. Wrong backup bytes and unknown or unaccepted keys are
+refused. No backup means no restoration. An unusable acknowledgement does not
+prove the object was not installed; the SDK does not retry automatically.
+
+This is not database recovery or activation. It does not support PostgreSQL,
+multi-task graphs, subset selection, multiple outputs, mixed outcomes,
+completed-empty outcomes (which have no bytes), or distributed storage. Use
+[`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
+instead for a task's own accepted artifact result, not a materialized asset.
+
 ### Select one declared key
 
 For a source with exactly one task and no inputs, `after`, retry, or placement,

@@ -293,6 +293,26 @@ def main(argv=None):
         required=True,
         help="original private artifact store",
     )
+    restore_materialization = commands.add_parser(
+        "artifact-restore-materialization",
+        help="restore exact bytes for one accepted standalone SQLite materialization",
+        allow_abbrev=False,
+    )
+    restore_materialization.add_argument(
+        "asset", metavar="ASSET", help="exact asset key"
+    )
+    restore_materialization.add_argument(
+        "file", metavar="FILE", help="file containing an exact copy"
+    )
+    restore_materialization.add_argument(
+        "--db", metavar="DB", required=True, help="existing SQLite database"
+    )
+    restore_materialization.add_argument(
+        "--artifact-root",
+        metavar="ROOT",
+        required=True,
+        help="original private artifact store",
+    )
     for verb, help_text in _RECOVERY_HELP.items():
         recovery = commands.add_parser(verb, help=help_text, allow_abbrev=False)
         if verb == "recovery-copy":
@@ -409,6 +429,15 @@ def main(argv=None):
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
+        if options.command == "artifact-restore-materialization":
+            report = local.restore_materialization_artifact(
+                options.asset,
+                options.file,
+                options.db,
+                artifact_root=options.artifact_root,
+            )
+            print(json.dumps(report, separators=(",", ":")))
+            return 0
         if options.command in ("run", "resume"):
             placement = None
             if options.placement is not None:
@@ -475,7 +504,10 @@ def main(argv=None):
             message = "cannot resolve database path"
         elif options.command in _RECOVERY_HELP:
             message = "cannot resolve recovery paths"
-        elif options.command == "artifact-restore":
+        elif options.command in (
+            "artifact-restore",
+            "artifact-restore-materialization",
+        ):
             message = "cannot resolve artifact restoration paths"
         else:
             message = "cannot read local source"
