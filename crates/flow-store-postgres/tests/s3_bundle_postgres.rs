@@ -596,7 +596,9 @@ fn verify_checked_outputs(
     admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_checked_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
         IF NOT NEW.bundled OR NOT NEW.succeeded
         OR NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id AND pending)
-        OR NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE attempt = NEW.attempt AND released)
+        OR NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
+            JOIN flow_native_v1.attempt t USING (run,revision,task,epoch)
+            WHERE t.id = NEW.attempt AND r.released)
         OR NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE id = NEW.attempt AND state = 'complete')
         THEN RAISE EXCEPTION 'checked commit writes missing'; END IF;
         RAISE EXCEPTION 'fixture checked rollback' USING ERRCODE = '23514'; END $$;
@@ -625,7 +627,8 @@ fn verify_checked_outputs(
     assert!(
         admin
             .query_one(
-                "SELECT NOT released FROM flow_native_v1.write_reservation WHERE attempt = $1",
+                "SELECT NOT r.released FROM flow_native_v1.write_reservation r
+                 JOIN flow_native_v1.attempt t USING (run,revision,task,epoch) WHERE t.id = $1",
                 &[&fence.attempt]
             )
             .unwrap()
@@ -640,7 +643,10 @@ fn verify_checked_outputs(
     let receipt = store
         .complete_s3_materializations(&requested, &exact, reader, 10, deadline())
         .unwrap();
-    assert_eq!(fresh.checks(&requested.commit).unwrap(), [check.clone()]);
+    assert_eq!(
+        fresh.checks(&requested.commit).unwrap(),
+        std::slice::from_ref(&check)
+    );
     let materials = fresh.materializations(&requested.commit).unwrap();
     assert_eq!(materials.len(), outputs.len());
     assert_eq!(

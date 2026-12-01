@@ -45,7 +45,7 @@ pub(super) fn checked_subjects_match(
     namespace: &str,
     contract: &CheckedOutputContract,
 ) -> Result<bool> {
-    let mut subject = conn.prepare_cached(
+    let mut subject = conn.prepare(
         "SELECT a.run,a.revision,a.task,a.bundle,coalesce(c.batch_digest,a.digest)
          FROM accepted a JOIN invocation i USING (run,revision,task)
          JOIN write_reservation r ON (r.run,r.revision,r.task,r.epoch) = (a.run,a.revision,a.task,a.epoch)

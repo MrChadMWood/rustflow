@@ -1915,7 +1915,10 @@ fn required_checked_materializations_publish_atomically_and_replay() {
         reader.lookup_bundle(&request.commit).unwrap(),
         Some(bundle.clone())
     );
-    assert_eq!(reader.checks(&request.commit).unwrap(), [check.clone()]);
+    assert_eq!(
+        reader.checks(&request.commit).unwrap(),
+        std::slice::from_ref(&check)
+    );
     let materializations = reader.materializations(&request.commit).unwrap();
     assert_eq!(materializations.len(), 1);
     assert_eq!(materializations[0].artifact, next_ref);
