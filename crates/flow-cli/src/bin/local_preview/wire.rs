@@ -173,6 +173,8 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub requested_assets: Option<[String; 2]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub completed_empty: bool,
 }
 
 fn present_asset_pair<'de, D: Deserializer<'de>>(
@@ -245,7 +247,8 @@ impl Plan {
             || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
             || (!materialization
-                && (plan.requested_asset.is_some()
+                && (plan.completed_empty
+                    || plan.requested_asset.is_some()
                     || plan.requested_assets.is_some()
                     || plan.tasks.iter().any(|task| task.subsettable)))
             || plan.tasks.iter().any(|task| {
@@ -480,6 +483,8 @@ pub struct Request<'a> {
     pub requested_asset: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_assets: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub completed_empty: bool,
 }
 
 #[derive(Deserialize)]
@@ -537,6 +542,7 @@ fn present_outputs<'de, D: Deserializer<'de>>(
 #[serde(rename_all = "snake_case")]
 enum Status {
     Succeeded,
+    CompletedEmpty,
     Failed,
     Retryable,
 }
@@ -550,6 +556,7 @@ fn present_value<'de, D: Deserializer<'de>>(
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttemptReply {
     Succeeded(WireValue),
+    CompletedEmpty,
     Materialized(OutputBytes),
     Failed,
     Retryable,
@@ -564,6 +571,7 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
     match (reply.version, reply.status, reply.value, reply.outputs) {
         (1, Status::Succeeded, Some(value), None) => Ok(AttemptReply::Succeeded(value)),
         (1, Status::Succeeded, None, Some(outputs)) => Ok(AttemptReply::Materialized(outputs)),
+        (1, Status::CompletedEmpty, None, None) => Ok(AttemptReply::CompletedEmpty),
         (1, Status::Failed, None, None) => Ok(AttemptReply::Failed),
         (1, Status::Retryable, None, None) => Ok(AttemptReply::Retryable),
         _ => Err(Error::Child),
@@ -576,6 +584,21 @@ mod tests {
 
     fn read_tasks(tasks: &str) -> Result<Plan> {
         Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())
+    }
+
+    #[test]
+    fn completed_empty_reply_cannot_carry_a_value_or_bytes() {
+        assert_eq!(
+            parse_reply(br#"{"version":1,"status":"completed_empty"}"#).unwrap(),
+            AttemptReply::CompletedEmpty,
+        );
+        for bad in [
+            br#"{"version":1,"status":"completed_empty","value":null}"#.as_slice(),
+            br#"{"version":1,"status":"completed_empty","value":{"bytes_hex":""}}"#,
+            br#"{"version":1,"status":"completed_empty","outputs":{"ns:a":{"bytes_hex":""},"ns:b":{"bytes_hex":""}}}"#,
+        ] {
+            assert!(parse_reply(bad).is_err());
+        }
     }
 
     #[test]
@@ -734,6 +757,7 @@ mod tests {
             materialization_assets: &[],
             requested_asset: None,
             requested_assets: None,
+            completed_empty: false,
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),

@@ -136,7 +136,7 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<Self, Error> {
-        validate(dag.is_none() || plan.selection().is_none())?;
+        validate(!plan.is_completed_empty() && (dag.is_none() || plan.selection().is_none()))?;
         let id = &plan.invocation.id;
         let expected = if let Some(selection) = plan.selection() {
             reconstruct_subset(id, selection).ok_or(Rejection::Invalid)?
@@ -785,6 +785,7 @@ fn inspect(
         materialization,
         materializations,
         selection: selection.cloned(),
+        completed_empty: None,
     })
 }
 

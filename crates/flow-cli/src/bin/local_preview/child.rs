@@ -84,6 +84,10 @@ pub fn run(
         &frame,
         deadline,
     )?)? {
+        AttemptReply::CompletedEmpty if request.completed_empty => Ok(AttemptReply::CompletedEmpty),
+        AttemptReply::CompletedEmpty => Err(Error::Child),
+        AttemptReply::Failed if request.completed_empty => Ok(AttemptReply::Failed),
+        _ if request.completed_empty => Err(Error::Child),
         AttemptReply::Materialized(outputs) if request.artifacts && outputs.keys().eq(batch) => {
             Ok(AttemptReply::Materialized(outputs))
         }
@@ -109,6 +113,9 @@ pub fn verify_asset_declarations(python: &Path, plan: &Plan) -> Result<()> {
     }
     if let Some(assets) = &plan.requested_assets {
         request["requested_assets"] = serde_json::json!(assets);
+    }
+    if plan.completed_empty {
+        request["completed_empty"] = serde_json::Value::Bool(true);
     }
     verify_static(python, request).map_err(|_| Error::Contract)
 }
@@ -263,6 +270,7 @@ mod tests {
                 materialization_assets: &[],
                 requested_asset: None,
                 requested_assets: None,
+                completed_empty: false,
             },
             now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
             wall + 5_150,
