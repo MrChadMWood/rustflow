@@ -176,9 +176,7 @@ class LocalMaterialization(unittest.TestCase):
                 (_SOURCE.replace(declaration, "assets=['a:a', 'a:b', 'a:c', 'a:d', 'a:e']"),
                  "one to four declared assets"),
                 (_SOURCE.replace(declaration, f"{declaration}, retry={{'delay_ms': 1}}"), "no inputs, after, or retry"),
-                (_SOURCE + "\n@task\ndef upstream():\n    return 1\n", (
-                    "requires SQLite" if self.postgres else "depend on the producer via after"
-                )),
+                (_SOURCE + "\n@task\ndef upstream():\n    return 1\n", "depend on the producer via after"),
                 (_SOURCE.replace(declaration, f"{declaration}, after=['produce']"), "contains a cycle"),
                 (_SOURCE.replace(declaration, f"{declaration}, inputs={{'x': 'produce'}}")
                         .replace("produce()", "produce(x)"), "contains a cycle"),
@@ -219,8 +217,8 @@ class LocalMaterialization(unittest.TestCase):
                     local.materialize(self.source, artifact_root=self.root, **self.selection, **option)
             run.assert_not_called()
 
+    @_both_backends
     def test_dag_accepts_control_edges_without_changing_the_command_or_frame(self):
-        self._select_backend(False)
         self.source.write_text(_DAG_SOURCE, encoding="utf-8")
         with patch.object(local.subprocess, "run", return_value=_reply(_DAG_SUCCESS)) as run:
             result = local.materialize(self.source, artifact_root=self.root, **self.selection)
@@ -251,8 +249,8 @@ class LocalMaterialization(unittest.TestCase):
             self.assertIsNone(printed["downstream"]["right"]["value"])
             self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_dag_refuses_unsupported_graphs_before_launch(self):
-        self._select_backend(False)
         follower = "\n@task(after=['produce'])\ndef follow():\n    return None\n"
         one_follower = _SOURCE + follower
         declaration = f"assets=[{_ASSET!r}]"
@@ -265,7 +263,10 @@ class LocalMaterialization(unittest.TestCase):
                 (one_follower.replace(declaration, "assets=['a:a', 'a:b', 'a:c', 'a:d', 'a:e']"),
                  "one to four declared assets"),
                 (one_follower.replace("@task(after=['produce'])", "@task")
-                 .replace(declaration, f"{declaration}, after=['follow']"), "depend on the producer"),
+                  .replace(declaration, f"{declaration}, after=['follow']"), "depend on the producer"),
+                (one_follower + "\n@task\ndef other():\n    return None\n"
+                  "\n@task(after=['other'])\ndef detached():\n    return None\n", "depend on the producer"),
+                (_DAG_SOURCE.replace("after=['produce']", "after=['join']", 1), "contains a cycle"),
                 (one_follower.replace("@task(after=['produce'])", "@task(inputs={'x': 'produce'})")
                  .replace("follow()", "follow(x)"), "does not support inputs or retry"),
                 (one_follower.replace("@task(after=['produce'])", "@task")
@@ -280,18 +281,14 @@ class LocalMaterialization(unittest.TestCase):
                     self.source.write_text(source, encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, error):
                         local.materialize(self.source, artifact_root=self.root, **self.selection)
-            self._select_backend(True)
-            self.source.write_text(one_follower, encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "requires SQLite"):
-                local.materialize(self.source, artifact_root=self.root, **self.selection)
-            with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
-                self.assertEqual(_local_cli.main(self.cli), 2)
-            self.assertEqual(stdout.getvalue(), "")
-            self.assertIn("requires SQLite", stderr.getvalue())
+                    with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                        self.assertEqual(_local_cli.main(self.cli), 2)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn(error, stderr.getvalue())
             run.assert_not_called()
 
+    @_both_backends
     def test_dag_definitive_failures_keep_producer_evidence_if_accepted(self):
-        self._select_backend(False)
         self.source.write_text(_DAG_SOURCE, encoding="utf-8")
         for report in (
             {**_DAG_SUCCESS, "producer": _FAILED, "downstream": dict.fromkeys(_DOWNSTREAM, _BLOCKED)},
@@ -309,8 +306,8 @@ class LocalMaterialization(unittest.TestCase):
                 self.assertEqual(stderr.getvalue(), "")
                 self.assertEqual(run.call_count, 2)
 
+    @_both_backends
     def test_dag_rejects_unusable_reports_without_disclosing_or_retrying(self):
-        self._select_backend(False)
         self.source.write_text(_DAG_SOURCE, encoding="utf-8")
 
         def downstream(**entries):
@@ -327,12 +324,15 @@ class LocalMaterialization(unittest.TestCase):
             _reply({**_DAG_SUCCESS, "producer": _FAILED}, 1),
             _reply({**_DAG_SUCCESS, "producer": {**_FAILED, "status": "held"},
                     "downstream": dict.fromkeys(_DOWNSTREAM, _BLOCKED)}, 1),
+            _reply({**_DAG_SUCCESS, "producer": _FAILED,
+                    "downstream": {**dict.fromkeys(_DOWNSTREAM, _BLOCKED), "left": _DOWNSTREAM["left"]}}, 1),
             _reply({**_DAG_SUCCESS, "downstream": []}),
             _reply({**_DAG_SUCCESS, "downstream": {"left": _DOWNSTREAM["left"]}}),
             _reply(downstream(produce=_DOWNSTREAM["left"])),
             _reply(downstream(left=_FOLLOWER_FAILED, join=_BLOCKED)),
             _reply(downstream(left=_FOLLOWER_FAILED), 1),
             _reply(downstream(left=_FOLLOWER_FAILED, join=_FOLLOWER_FAILED), 1),
+            _reply(downstream(left=_FOLLOWER_FAILED, join=_BLOCKED, right=_BLOCKED), 1),
             _reply(downstream(join=_BLOCKED), 1),
             _reply(downstream(left={"status": "failed", "value": None}, join=_BLOCKED), 1),
             _reply(downstream(left=_FOLLOWER_FAILED, join={"status": "blocked", "value": False}), 1),
@@ -348,13 +348,14 @@ class LocalMaterialization(unittest.TestCase):
         ):
             self._assert_cli_rejected(self.cli, result)
 
-    def test_materialize_help_distinguishes_sqlite_dag_and_postgres(self):
+    def test_materialize_help_describes_the_shared_graph_limits(self):
         with redirect_stdout(StringIO()) as stdout, self.assertRaises(SystemExit) as exc:
             _local_cli.main(["materialize", "--help"])
         self.assertEqual(exc.exception.code, 0)
         help_text = " ".join(stdout.getvalue().split())
-        for text in ("one worker", "SQLite also supports up to three ordinary tasks",
-                     "root via after", "PostgreSQL supports only a single producer task"):
+        for text in ("one worker", "SQLite and PostgreSQL support up to three ordinary tasks",
+                     "without assets", "directly or transitively on the root via after",
+                     "No inputs or retries"):
             self.assertIn(text, help_text)
 
     @_both_backends

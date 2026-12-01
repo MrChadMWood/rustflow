@@ -1257,7 +1257,7 @@ def _materialization_report(result, asset, *, task=None, declared_assets=None, f
     return report
 
 
-def _materialization_graph(tasks, postgres):
+def _materialization_graph(tasks):
     if len(tasks) == 1:
         entry = tasks[0]
         if (
@@ -1270,10 +1270,8 @@ def _materialization_graph(tasks, postgres):
                 "materialize requires one to four declared assets and no inputs, after, or retry"
             )
         return entry, None
-    if postgres:
-        raise ValueError("multi-task materialize requires SQLite")
     if len(tasks) > 4:
-        raise ValueError("SQLite materialize supports at most four tasks")
+        raise ValueError("materialize supports at most four tasks")
     if any(entry["inputs"] or "retry" in entry for entry in tasks):
         raise ValueError("multi-task materialize does not support inputs or retry")
     producers = [entry for entry in tasks if entry.get("assets")]
@@ -1298,7 +1296,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     """Materialize a root producer's declared assets in a fresh local database.
 
     Select a SQLite path or postgres=True (trusted local RUSTFLOW_POSTGRES_DSN).
-    The root must declare one to four asset keys. SQLite also allows up to three
+    The root must declare one to four asset keys. Either backend allows up to three
     ordinary tasks without assets, each depending on the producer directly or
     transitively through after. No task may declare inputs or retry. One worker
     runs the graph. The producer returns bytes for one key or a dict from every
@@ -1321,7 +1319,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
     plan = _execution_plan(source)
-    entry, followers = _materialization_graph(plan["tasks"], postgres)
+    entry, followers = _materialization_graph(plan["tasks"])
     assets = entry["assets"]
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)

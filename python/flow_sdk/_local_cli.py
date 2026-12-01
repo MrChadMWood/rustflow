@@ -85,8 +85,8 @@ def main(argv=None):
         help="materialize one to four assets from a root task",
         description=(
             "Materialize one to four assets from a root task with one worker. "
-            "SQLite also supports up to three ordinary tasks depending on the root via after. "
-            "No inputs or retries. PostgreSQL supports only a single producer task."
+            "SQLite and PostgreSQL support up to three ordinary tasks without assets "
+            "depending directly or transitively on the root via after. No inputs or retries."
         ),
         allow_abbrev=False,
     )
