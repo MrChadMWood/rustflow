@@ -11,7 +11,7 @@
 //! producer attempt or write reservation precedes prerequisite success.
 //! Native claim, coverage, receipt and outbox remain the sole admission and
 //! publication model. This module binds and reads the narrow preview contract.
-//! The dedicated graph does not support retries, continuation, or restore.
+//! The dedicated graph does not support retries, continuation, or database restore.
 //! An accepted failure publishes no artifact and keeps its write reservation.
 
 use super::{
@@ -194,7 +194,7 @@ impl PreviewMaterialization {
             return Err(CommandError::Format);
         }
         Ok(PreviewMixedOutputEvidence {
-            materialized: self.materialized_evidence(commit, bundle)?,
+            materialized: report_materializations(self.materializations_by_asset(commit, bundle)?),
             completed_empty: BTreeMap::from([(
                 pin.empty_asset.clone(),
                 PreviewCompletedEmptyEvidence {
@@ -452,6 +452,16 @@ impl PreviewMaterialization {
         commit: &str,
         bundle: &ResultBundle,
     ) -> Result<BTreeMap<String, PreviewMaterializationEvidence>> {
+        Ok(report_materializations(
+            self.materialized_records(commit, bundle)?,
+        ))
+    }
+
+    fn materialized_records(
+        &self,
+        commit: &str,
+        bundle: &ResultBundle,
+    ) -> Result<BTreeMap<String, NativeMaterialization>> {
         require(
             !self.is_completed_empty()
                 && self.mixed.is_none()
@@ -459,14 +469,14 @@ impl PreviewMaterialization {
                 && preview_outputs(bundle).is_some()
                 && self.contract.matches(bundle),
         )?;
-        self.materialized_evidence(commit, bundle)
+        self.materializations_by_asset(commit, bundle)
     }
 
-    fn materialized_evidence(
+    fn materializations_by_asset(
         &self,
         commit: &str,
         bundle: &ResultBundle,
-    ) -> Result<BTreeMap<String, PreviewMaterializationEvidence>> {
+    ) -> Result<BTreeMap<String, NativeMaterialization>> {
         NativeMaterialization::from_accepted_bundle(commit, bundle)
             .into_iter()
             .map(|record| {
@@ -475,14 +485,7 @@ impl PreviewMaterialization {
                     .iter()
                     .position(|slot| slot.coordinate == record.coordinate)
                     .ok_or(CommandError::Format)?;
-                Ok((
-                    self.assets[index].clone(),
-                    PreviewMaterializationEvidence {
-                        id: record.id,
-                        commit: record.commit,
-                        artifact: record.artifact.to_value(),
-                    },
-                ))
+                Ok((self.assets[index].clone(), record))
             })
             .collect()
     }
@@ -524,6 +527,24 @@ pub struct PreviewMaterializationEvidence {
     pub id: String,
     pub commit: String,
     pub artifact: Value,
+}
+
+fn report_materializations(
+    records: BTreeMap<String, NativeMaterialization>,
+) -> BTreeMap<String, PreviewMaterializationEvidence> {
+    records
+        .into_iter()
+        .map(|(asset, record)| {
+            (
+                asset,
+                PreviewMaterializationEvidence {
+                    id: record.id,
+                    commit: record.commit,
+                    artifact: record.artifact.to_value(),
+                },
+            )
+        })
+        .collect()
 }
 
 impl SqliteTaskStore {
@@ -716,6 +737,41 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(report)
     }
+
+    /// Read the exact accepted local artifact (task, commit, reference) for a
+    /// standalone, all-required producer of this one asset. This checks the same
+    /// native proof as inspection in one read snapshot. It never accesses the
+    /// CAS, changes metadata, or grants execution or publication authority.
+    pub fn preview_materialization_restore_target(
+        &self,
+        asset: &str,
+    ) -> Result<(String, String, ArtifactRef)> {
+        require(self.deployment.namespace == NAMESPACE && valid_preview_asset_key(asset))?;
+        let tx = self.conn.unchecked_transaction()?;
+        if tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(Rejection::Conflict.into());
+        }
+        let (plan, stored) = read_standalone_producer(&tx, asset)?;
+        if plan.assets() != [asset]
+            || plan.selection().is_some()
+            || plan.is_completed_empty()
+            || plan.mixed.is_some()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let ProducerInspection::Materialized(mut records) =
+            inspect_producer(&tx, &self.deployment, &plan, &stored, (0, 0))?
+        else {
+            return Err(Rejection::Conflict.into());
+        };
+        let record = records.remove(asset).ok_or(CommandError::Format)?;
+        tx.commit()?;
+        Ok((plan.invocation.id.task, record.commit, record.artifact))
+    }
 }
 
 fn valid_references<'a>(references: impl IntoIterator<Item = &'a ArtifactRef>) -> bool {
@@ -820,27 +876,32 @@ fn inspect(
         let counts = graph.ordinary_counts(tx, deployment)?;
         (graph.producer, graph.producer_row, counts)
     } else {
-        let plan = read_single_producer(tx, asset)?;
-        let stored = read_invocation(tx, &plan.invocation.id)?.ok_or(CommandError::Format)?;
-        if stored.predecessors != "[]" {
-            return Err(CommandError::Format);
-        }
+        let (plan, stored) = read_standalone_producer(tx, asset)?;
         (plan, stored, (0, 0))
     };
-    inspect_producer(tx, deployment, asset, &plan, &stored, counts)
+    let inspected = inspect_producer(tx, deployment, &plan, &stored, counts)?;
+    inspected.report(&plan, asset)
 }
 
-fn read_single_producer(tx: &Connection, asset: &str) -> Result<PreviewMaterialization> {
+fn read_standalone_producer(
+    tx: &Connection,
+    asset: &str,
+) -> Result<(PreviewMaterialization, StoredInvocation)> {
     let mut graph = tx.prepare("SELECT run, revision, task FROM invocation LIMIT 2")?;
     let mut rows = graph.query([])?;
     let id = read_id(rows.next()?.ok_or(Rejection::Conflict)?)?;
     if id.run != RUN || rows.next()?.is_some() {
         return Err(Rejection::Conflict.into());
     }
-    match read_retained_assets(tx, &id)? {
+    let plan = match read_retained_assets(tx, &id)? {
         Some(retained) => PreviewMaterialization::parse_retained_assets(&id, &retained),
         None => PreviewMaterialization::new(&id.task, &id.revision, asset),
+    }?;
+    let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
+    if stored.predecessors != "[]" {
+        return Err(CommandError::Format);
     }
+    Ok((plan, stored))
 }
 
 fn read_retained_assets(tx: &Connection, id: &InvocationId) -> Result<Option<String>> {
@@ -851,14 +912,66 @@ fn read_retained_assets(tx: &Connection, id: &InvocationId) -> Result<Option<Str
     )?)
 }
 
+enum ProducerInspection {
+    NoSuccess(&'static str),
+    Materialized(BTreeMap<String, NativeMaterialization>),
+    CompletedEmpty(PreviewCompletedEmptyEvidence),
+    Mixed(PreviewMixedOutputEvidence),
+}
+
+impl ProducerInspection {
+    fn report(
+        self,
+        plan: &PreviewMaterialization,
+        asset: &str,
+    ) -> Result<PreviewMaterializationReport> {
+        // A negative projection must not hide corrupt pins or accepted evidence.
+        let selection = plan.selection();
+        let declared = selection.map_or(plan.assets(), |s| s.declared_assets.as_slice());
+        if !declared.iter().any(|key| key == asset) {
+            return Err(Rejection::Conflict.into());
+        }
+        let mut report = PreviewMaterializationReport {
+            version: 1,
+            task: plan.invocation.id.task.clone(),
+            asset: asset.into(),
+            status: "succeeded",
+            selection: selection.cloned(),
+            materialization: None,
+            materializations: None,
+            completed_empty: None,
+            mixed_outputs: None,
+        };
+        if !plan.assets().iter().any(|key| key == asset) {
+            report.status = "unrequested";
+        } else {
+            match self {
+                Self::NoSuccess(status) => report.status = status,
+                Self::Materialized(records) => {
+                    let mut evidence = report_materializations(records);
+                    if plan.assets().len() == 1 {
+                        report.materialization =
+                            Some(evidence.remove(asset).ok_or(CommandError::Format)?);
+                    } else {
+                        report.materializations = Some(evidence);
+                    }
+                }
+                Self::CompletedEmpty(evidence) => report.completed_empty = Some(evidence),
+                Self::Mixed(evidence) => report.mixed_outputs = Some(evidence),
+            }
+        }
+        Ok(report)
+    }
+}
+
 fn inspect_producer(
     tx: &Connection,
     deployment: &Deployment,
-    asset: &str,
     plan: &PreviewMaterialization,
     stored: &StoredInvocation,
     (ordinary_attempts, ordinary_accepted): (i64, i64),
-) -> Result<PreviewMaterializationReport> {
+) -> Result<ProducerInspection> {
+    use ProducerInspection::*;
     let id = &plan.invocation.id;
     let writes = plan.writes()?;
     let (active, exact): (bool, bool) = tx.query_row(
@@ -919,32 +1032,29 @@ fn inspect_producer(
     }) {
         return Err(CommandError::Format);
     }
-    let mut evidence = None;
-    let mut completed_empty = None;
-    let mut mixed_outputs = None;
-    let mut status = match (
+    let inspected = match (
         stored.epoch,
         stored.state.as_str(),
         attempt.as_ref(),
         released,
     ) {
-        (0, "ready", None, None) => "pending",
+        (0, "ready", None, None) => NoSuccess("pending"),
         (1, "claimed", Some((state, deadline, _, _)), Some(false)) if state == "dispatch" => {
             if active && *deadline > now(tx)? {
-                "in_flight"
+                NoSuccess("in_flight")
             } else {
-                "held"
+                NoSuccess("held")
             }
         }
         (1, "held" | "cancel_held", Some((state, _, _, _)), Some(false)) if state == "held" => {
-            "held"
+            NoSuccess("held")
         }
         (1, "accepted", Some((state, _, attempt_id, worker)), Some(released))
             if state == "accepted" =>
         {
             let (completion, bytes) = accepted(tx, deployment, id, attempt_id, worker)?;
             match (completion.status, bytes, released) {
-                (OutcomeStatus::Failed, None, false) => "failed",
+                (OutcomeStatus::Failed, None, false) => NoSuccess("failed"),
                 (OutcomeStatus::Succeeded, Some(bytes), true) => {
                     let bundle = bundle::decode_retained_bundle(
                         &bytes,
@@ -956,51 +1066,24 @@ fn inspect_producer(
                         if !contract.matches(&bundle) {
                             return Err(CommandError::Format);
                         }
-                        completed_empty = Some(PreviewCompletedEmptyEvidence {
+                        CompletedEmpty(PreviewCompletedEmptyEvidence {
                             commit: completion.commit,
-                        });
+                        })
                     } else if plan.mixed.is_some() {
-                        mixed_outputs = Some(plan.mixed_evidence(&completion.commit, &bundle)?);
+                        Mixed(plan.mixed_evidence(&completion.commit, &bundle)?)
                     } else {
-                        evidence = Some(
-                            plan.evidence(&completion.commit, &bundle)
+                        Materialized(
+                            plan.materialized_records(&completion.commit, &bundle)
                                 .map_err(|_| CommandError::Format)?,
-                        );
+                        )
                     }
-                    "succeeded"
                 }
                 _ => return Err(CommandError::Format),
             }
         }
         _ => return Err(CommandError::Format),
     };
-    // A negative projection must not hide corrupt pins or accepted evidence.
-    let selection = plan.selection();
-    let declared = selection.map_or(plan.assets(), |s| s.declared_assets.as_slice());
-    if !declared.iter().any(|key| key == asset) {
-        return Err(Rejection::Conflict.into());
-    }
-    let (mut materialization, mut materializations) = (None, None);
-    if !plan.assets().iter().any(|key| key == asset) {
-        status = "unrequested";
-    } else if let Some(mut evidence) = evidence {
-        if plan.assets().len() == 1 {
-            materialization = Some(evidence.remove(asset).ok_or(CommandError::Format)?);
-        } else {
-            materializations = Some(evidence);
-        }
-    }
-    Ok(PreviewMaterializationReport {
-        version: 1,
-        task: id.task.clone(),
-        asset: asset.into(),
-        status,
-        selection: selection.cloned(),
-        materialization,
-        materializations,
-        completed_empty,
-        mixed_outputs,
-    })
+    Ok(inspected)
 }
 
 fn accepted(
