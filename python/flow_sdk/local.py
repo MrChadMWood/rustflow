@@ -20,6 +20,8 @@ __all__ = [
     "RetryTask",
     "cancel",
     "inspect",
+    "inspect_materialization",
+    "materialize",
     "plan",
     "recovery_activate",
     "recovery_copy",
@@ -48,10 +50,15 @@ _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _POSTGRES_DATABASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
 _NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+_MATERIALIZATION_ID = re.compile(r"materialization:sha256:[0-9a-f]{64}\Z")
 _WORKSPACE_ID = re.compile(r"workspace:r128:[0-9a-f]{32}\Z")
 _ARTIFACT_COUNT = re.compile(r"(?:0|[1-9][0-9]{0,3})\Z")
 _STATUSES = frozenset(
     {"succeeded", "failed", "blocked", "pending", "held", "retry_waiting", "cancelled"}
+)
+_MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
+_MATERIALIZATION_UNKNOWN = (
+    "; outcome unknown, inspect materialization before taking further action"
 )
 _CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
@@ -608,6 +615,26 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
+def _execution_plan(source):
+    source = _read_source(source)
+    _, tasks = _plan(source)
+    return {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+
+
+def _execution_args(command, arguments, workers):
+    if not sys.executable:
+        raise LocalCommandError("cannot locate the current Python interpreter")
+    # Keep the venv executable path, even when it is a symlink to the base interpreter.
+    return [
+        command,
+        *arguments,
+        "--python",
+        os.path.abspath(sys.executable),
+        "--workers",
+        str(workers),
+    ]
+
+
 def _execution_request(
     command,
     source,
@@ -624,9 +651,7 @@ def _execution_request(
     if artifact_root is not None:
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
-    source = _read_source(source)
-    _, tasks = _plan(source)
-    plan = {"version": 1, "source": source, "tasks": _task_entries(tasks)}
+    plan = _execution_plan(source)
     if placement is not None:
         plan["placement"] = placement
     if artifact_args:
@@ -635,18 +660,7 @@ def _execution_request(
         # Keep the original plan intact; native preflight checks the proposed edit.
         plan["repair_source"] = _read_source(repair_source)
     frame = _encode(plan)
-    if not sys.executable:
-        raise LocalCommandError("cannot locate the current Python interpreter")
-    # Keep the venv executable path, even when it is a symlink to the base interpreter.
-    return [
-        command,
-        *arguments,
-        *artifact_args,
-        "--python",
-        os.path.abspath(sys.executable),
-        "--workers",
-        str(workers),
-    ], frame
+    return _execution_args(command, [*arguments, *artifact_args], workers), frame
 
 
 def _run_request(
@@ -1128,6 +1142,105 @@ def inspect(db=None, *, postgres=False):
         allow_artifacts=True,
         allow_placement=True,
     )
+
+
+def _materialization_report(result, asset, *, task=None):
+    expected = _MATERIALIZATION_STATUSES
+    unknown = ""
+    if task is not None:
+        expected = {0: ("succeeded",), 1: ("failed",)}.get(result.returncode, ())
+        unknown = _MATERIALIZATION_UNKNOWN
+    if not expected or (task is None and result.returncode != 0):
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; "
+            f"no usable materialization report{unknown}"
+        )
+    try:
+        report = _decode(result.stdout)
+        if (
+            not _version_one(report)
+            or not _identifier(report.get("task"))
+            or (task is not None and report["task"] != task)
+            or report.get("asset") != asset
+            or report.get("status") not in expected
+        ):
+            raise ValueError
+        fields = {"version", "task", "asset", "status"}
+        if report["status"] == "succeeded":
+            fields.add("materialization")
+        if report.keys() != fields:
+            raise ValueError
+        if report["status"] == "succeeded":
+            evidence = report["materialization"]
+            if (
+                type(evidence) is not dict
+                or evidence.keys() != {"id", "commit", "artifact"}
+                or type(evidence["id"]) is not str
+                or _MATERIALIZATION_ID.fullmatch(evidence["id"]) is None
+                or not _native_key(evidence["commit"])
+            ):
+                raise ValueError
+            _check_artifact(evidence["artifact"])
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            f"local engine returned an invalid materialization report{unknown}"
+        ) from None
+    if task is not None and result.returncode == 1:
+        raise LocalRunIncomplete(report)
+    return report
+
+
+def materialize(source, db, *, artifact_root):
+    """Explicitly materialize one declared asset in a local SQLite database.
+
+    The source must contain one task with one asset key and no inputs, ordering
+    dependencies, or retry policy. Its return must be bytes (at most 2 KiB).
+    Pass an absolute path to an existing private local artifact store.
+
+    Return a version-1 report on success; a definitive task failure raises
+    LocalRunIncomplete with the same report format and no materialization.
+    If a submitted command has no usable report, inspect before taking further
+    action. The SDK never retries. Merely declaring assets on a task used by
+    run() does not select this completion contract.
+    """
+    db = _db_path(db)
+    root = _absolute_path(
+        artifact_root, "--artifact-root requires an absolute path", require_absolute=True
+    )
+    plan = _execution_plan(source)
+    if len(plan["tasks"]) != 1:
+        raise ValueError("materialize requires exactly one task")
+    entry = plan["tasks"][0]
+    if (
+        len(entry.get("assets", ())) != 1
+        or entry["inputs"]
+        or entry.get("after")
+        or "retry" in entry
+    ):
+        raise ValueError("materialize requires one declared asset and no inputs, after, or retry")
+    plan["artifacts"] = True
+    args = _execution_args("materialize", ["--db", db, "--artifact-root", root], 1)
+    frame = _encode(plan)
+    try:
+        result = _native((args, frame), capture=True)
+    except LocalCommandError:
+        # The subprocess boundary can fail while exchanging the plan or reply.
+        raise LocalCommandError(
+            f"cannot obtain a materialization report from the local engine{_MATERIALIZATION_UNKNOWN}"
+        ) from None
+    return _materialization_report(result, entry["assets"][0], task=entry["name"])
+
+
+def inspect_materialization(asset, db):
+    """Passively read a version-1 report for an exact asset key in SQLite.
+
+    No source, task execution, or artifact store access is needed. The report
+    describes retained native evidence, not current availability of the bytes.
+    """
+    if not _asset_key(asset):
+        raise ValueError("asset must be a valid declared asset key")
+    args = ["inspect-materialization", asset, "--db", _db_path(db)]
+    return _materialization_report(_native((args, None), capture=True), asset)
 
 
 def cancel(task, db=None, *, postgres=False):

@@ -70,7 +70,8 @@ def main(argv=None):
         prog="flow",
         description=(
             "Plan, run, resume, rerun, or inspect a local Python DAG, "
-            "cancel one task, restore a missing artifact, or recover a local deployment."
+            "materialize one asset, cancel one task, restore a missing artifact, "
+            "or recover a local deployment."
         ),
         allow_abbrev=False,
     )
@@ -79,6 +80,25 @@ def main(argv=None):
         "plan", help="show the static DAG without running it", allow_abbrev=False
     )
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+    materialize = commands.add_parser(
+        "materialize", help="materialize one declared asset in SQLite", allow_abbrev=False
+    )
+    materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+    materialize.add_argument(
+        "--db", metavar="PATH", required=True, help="new SQLite database"
+    )
+    materialize.add_argument(
+        "--artifact-root", metavar="ABS", required=True, help="existing private artifact store"
+    )
+    inspect_materialization = commands.add_parser(
+        "inspect-materialization", help="read one asset's stored report", allow_abbrev=False
+    )
+    inspect_materialization.add_argument(
+        "asset", metavar="ASSET", help="exact declared asset key"
+    )
+    inspect_materialization.add_argument(
+        "--db", metavar="PATH", required=True, help="existing SQLite database"
+    )
     for verb, help_text, source_help, db_help in (
         (
             "run",
@@ -249,6 +269,20 @@ def main(argv=None):
         if options.command == "plan":
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
             return 0
+        if options.command == "materialize":
+            try:
+                report = local.materialize(
+                    options.source, options.db, artifact_root=options.artifact_root
+                )
+                status = 0
+            except local.LocalRunIncomplete as exc:
+                report, status = exc.report, exc.returncode
+            print(json.dumps(report, separators=(",", ":")))
+            return status
+        if options.command == "inspect-materialization":
+            report = local.inspect_materialization(options.asset, options.db)
+            print(json.dumps(report, separators=(",", ":")))
+            return 0
         if options.command in _RECOVERY_HELP:
             print(json.dumps(_recover(options), separators=(",", ":")))
             return 0
@@ -324,7 +358,7 @@ def main(argv=None):
     except (ValueError, local.LocalCommandError) as exc:
         print(f"flow: {exc}", file=sys.stderr)
     except OSError:
-        if options.command == "cancel":
+        if options.command in ("cancel", "inspect-materialization"):
             message = "cannot resolve database path"
         elif options.command in _RECOVERY_HELP:
             message = "cannot resolve recovery paths"
