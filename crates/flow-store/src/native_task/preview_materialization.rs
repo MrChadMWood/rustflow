@@ -405,6 +405,30 @@ pub struct PreviewMaterializationEvidence {
 }
 
 impl SqliteTaskStore {
+    /// Fence a completed-empty worker whose reply was lost. The exact live
+    /// claim is required; this does not release its reservation or accept an
+    /// outcome, and does not authorize generic cancellation or redispatch.
+    pub fn hold_preview_completed_empty(&mut self, fence: &Fence) -> Result<()> {
+        require(valid_fence(fence) && self.deployment.namespace == NAMESPACE)?;
+        let id = &fence.invocation;
+        self.write(|tx, deployment| {
+            require(id.run == RUN && dag::role(tx, id)? == dag::Role::CompletedEmptyProducer)?;
+            active_deadline(tx, deployment, fence, now(tx)?)?;
+            let attempt = tx.execute(
+                "UPDATE attempt SET state = 'held' WHERE id = ?1 AND state = 'dispatch'",
+                [&fence.attempt],
+            )?;
+            let invocation = tx.execute(
+                "UPDATE invocation SET state = 'held' WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'claimed'",
+                params![id.run, id.revision, id.task, fence.epoch],
+            )?;
+            if attempt != 1 || invocation != 1 {
+                return Err(CommandError::Format);
+            }
+            Ok(())
+        })
+    }
+
     /// Create-only publication of the preview graph, contract and write
     /// declaration. Use ordinary native claim and verified local completion.
     pub fn submit_preview_materialization(&mut self, plan: &PreviewMaterialization) -> Result<()> {

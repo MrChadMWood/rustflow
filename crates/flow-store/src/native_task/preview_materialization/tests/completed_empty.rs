@@ -247,7 +247,7 @@ fn preview_completed_empty_excludes_other_routes_and_requires_canonical_pin() {
 
 #[test]
 fn preview_completed_empty_failure_and_loss_hold_without_coverage() {
-    for lost in [false, true] {
+    for loss in [None, Some(false), Some(true)] {
         let scratch = Scratch::new("preview-completed-empty-hold");
         let path = scratch.path().join("native");
         let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
@@ -266,7 +266,7 @@ fn preview_completed_empty_failure_and_loss_hold_without_coverage() {
             outcome: bundle.outcome_digest(),
         };
         let reader = SqliteTaskStore::open_read_only(&path).unwrap();
-        if lost {
+        if loss == Some(true) {
             store
                 .conn
                 .execute("UPDATE attempt SET deadline = 1", [])
@@ -281,6 +281,18 @@ fn preview_completed_empty_failure_and_loss_hold_without_coverage() {
                 Recovery::Held
             );
             assert_status(&reader, "held");
+            assert!(reader.pending_outcomes(1).unwrap().is_empty());
+        } else if loss == Some(false) {
+            let mut wrong = request.fence.clone();
+            wrong.worker_incarnation = "wrong-worker".into();
+            assert!(matches!(
+                store.hold_preview_completed_empty(&wrong),
+                Err(CommandError::Rejected(Rejection::Stale))
+            ));
+            assert_status(&reader, "in_flight");
+            store.hold_preview_completed_empty(&request.fence).unwrap();
+            assert_status(&reader, "held");
+            assert!(reader.lookup(&request.commit).unwrap().is_none());
             assert!(reader.pending_outcomes(1).unwrap().is_empty());
         } else {
             store

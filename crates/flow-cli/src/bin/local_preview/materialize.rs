@@ -273,7 +273,7 @@ fn execute_completed_empty(
         Ok(AttemptReply::CompletedEmpty) => Some(publication.completed_empty_bundle()?),
         Ok(AttemptReply::Failed) => None,
         _ => {
-            store.cancel(id)?;
+            store.hold_preview_completed_empty(&claim.fence)?;
             return Err(Error::Materialization);
         }
     };
