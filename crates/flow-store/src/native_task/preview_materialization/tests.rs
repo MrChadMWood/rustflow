@@ -126,7 +126,7 @@ fn artifact_return(reference: ArtifactRef) -> ResultBundle {
 }
 
 #[test]
-fn artifact_input_dag_has_a_canonical_sqlite_only_role_and_accepts_inline_scalar() {
+fn artifact_input_dag_has_a_canonical_role_and_accepts_inline_scalar() {
     let scratch = Scratch::new("preview-materialization-artifact-input-scalar");
     let path = scratch.path().join("native");
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
@@ -175,6 +175,13 @@ fn artifact_input_dag_has_a_canonical_sqlite_only_role_and_accepts_inline_scalar
         })
         .unwrap();
     assert!(RetainedMaterializationDag::parse(&plan, &raw).is_err());
+    let decoded = MaterializationGraphPlan::parse(&plan, &raw).unwrap();
+    assert!(decoded.has_artifact_input());
+    assert_eq!(decoded.producer_after(), [PREREQUISITE]);
+    assert!(decoded.followers().is_empty());
+    assert_eq!(decoded.canonical().unwrap(), raw);
+    assert!(MaterializationGraphPlan::parse(&batch_plan(&[SIBLING]), &raw).is_err());
+    assert!(MaterializationGraphPlan::parse(&plan, &format!("{raw}\n")).is_err());
     let worker = store.register_worker("worker").unwrap();
     assert_producer_unstarted(&mut store, &plan, &worker);
     let admission = store
