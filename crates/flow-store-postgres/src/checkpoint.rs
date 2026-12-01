@@ -390,6 +390,13 @@ impl PostgresTasks {
                     else { pinned.is_some() || invocation.invocation.output_contract != *contract } {
                     return Err(Rejection::Conflict.into());
                 }
+                // A dynamic empty capture binds only an opaque digest at
+                // submission. It cannot share a route with a worker checkpoint.
+                if invocation.invocation.loss_policy == LossPolicy::RetrySafe
+                    && worker_checkpoint::has_pin(tx, id)?
+                {
+                    return Err(Rejection::Conflict.into());
+                }
                 lock_source(tx, &capture.source)?;
             }
             // Sample the database clock *after* the source lock wait, not before it.

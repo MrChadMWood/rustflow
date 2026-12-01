@@ -127,6 +127,7 @@ pub(super) fn validate_task_history(
     {
         return Err(Error::Invariant);
     }
+    worker_checkpoint::validate_history(tx, copied)?;
     Ok(())
 }
 

@@ -37,6 +37,7 @@ mod repeat;
 mod restore;
 mod trigger;
 mod trigger_delivery;
+mod worker_checkpoint;
 mod write_scope;
 pub use flow_model::native_trigger::{CatalogTaskCut, TriggerRun};
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
@@ -122,6 +123,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("write_scope.sql"))?;
         tx.batch_execute(include_str!("reconciliation.sql"))?;
         tx.batch_execute(include_str!("protected.sql"))?;
+        tx.batch_execute(include_str!("worker_checkpoint.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
             &[&deployment.incarnation],
@@ -279,6 +281,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.deliberate_repeat') IS NOT NULL
                AND to_regclass('flow_native_v1.deliberate_repeat_use') IS NOT NULL
                AND to_regclass('flow_native_v1.held_resolution') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.worker_checkpoint')
+                   AND conname = 'worker_checkpoint_ref_v1' AND contype = 'c' AND convalidated)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.dispatch_gate_seal')
                    AND attname = 'original_hold_reason' AND NOT attisdropped)

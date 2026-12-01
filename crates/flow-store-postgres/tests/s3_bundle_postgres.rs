@@ -26,6 +26,9 @@ use flow_store::artifact_verification::{
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
 
+#[path = "support/replacement_worker.rs"]
+mod replacement_worker;
+
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const BUCKET: &str = "native-fixture";
 const CONTENT: &[u8] = b"exact prior version";
@@ -1607,6 +1610,7 @@ fn exact_s3_version_is_accepted_with_the_fenced_result() {
     );
     assert!(fresh.pending_outcomes(10).unwrap().is_empty());
     minio.endpoint = std::env::var("RUSTFLOW_TEST_MINIO").unwrap();
+    replacement_worker::seed_and_take_over(&mut admin, &mut store, &minio, &worker, &receipt);
     verify_materialization_batch(&mut admin, &mut store, &minio, &worker);
     verify_scoped_and_late_outputs(&mut admin, &mut store, &minio, &worker);
 }
@@ -1625,6 +1629,7 @@ fn s3_materializations_survive_inactive_restore() {
     let mut admin = client();
     PostgresTasks::stage_restore(&mut admin, &copied).unwrap();
     PostgresTasks::validate_restore(&mut admin, &copied).unwrap();
+    let checkpoint_pin = replacement_worker::validate_restore(&mut admin, &copied);
     let capture = capture_window();
     admin.execute("UPDATE flow_native_v1.source_capture SET schema_digest = $1 WHERE commit_id = 's3-batch'", &[&blob_digest(b"altered schema")]).unwrap();
     assert!(matches!(
@@ -1782,6 +1787,7 @@ fn s3_materializations_survive_inactive_restore() {
         latest_instead: false,
         deny: false,
     };
+    replacement_worker::verify_activation(&mut fresh, &checkpoint_pin, &unreachable);
     assert_eq!(
         fresh
             .lookup_late_reported_materializations("scoped-report")
