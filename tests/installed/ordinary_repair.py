@@ -289,7 +289,7 @@ before = Path('source-imports').read_bytes()
 frame['repair_source'] = edit.read_text(encoding='utf-8')
 refused = native(['rerun', '--from-db', db, '--db', target, '--task', 'B', '--repair-task', 'B'])
 assert refused.returncode == 2 and not refused.stdout
-assert b'change confined to its body' in refused.stderr
+assert b'changes confined to exactly those bodies' in refused.stderr
 assert Path('source-imports').read_bytes() == before
 """
     target = case.cwd / "mismatch.sqlite"
