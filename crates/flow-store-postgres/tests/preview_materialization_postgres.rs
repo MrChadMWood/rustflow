@@ -341,6 +341,17 @@ fn standalone_subset(admin: &mut Client) {
     let new_plan =
         || PreviewMaterialization::new_subset("snapshot", &revision, &assets, ASSET).unwrap();
     let plan = new_plan();
+    let pair = PreviewMaterialization::new_subset_batch(
+        "snapshot",
+        &revision,
+        &[SIBLING.into(), ASSET.into(), "warehouse:third".into()],
+        &assets,
+    )
+    .unwrap();
+    assert!(matches!(
+        PostgresTasks::initialize_preview_materialization(connect(PUBLICATION), &pair),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
     let mut altered = new_plan();
     altered.invocation.inputs = blob_digest(b"not the exact selection");
     assert!(matches!(
