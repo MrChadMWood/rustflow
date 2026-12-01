@@ -254,7 +254,7 @@ fn completed_empty_uses_exact_pin_and_atomic_acceptance_without_cas() {
 
     arm_rollback(&mut admin);
     assert!(
-        matches!(store.complete_empty_outputs(&completion, &bundle), Err(Error::Postgres(ref err)) if err.code() == Some(&SqlState::CHECK_VIOLATION))
+        matches!(store.complete_empty_outputs(&completion, &bundle), Err(Error::Database(ref err)) if err.code() == Some(&SqlState::CHECK_VIOLATION))
     );
     assert_unpublished(&store, &completion);
     assert_no_empty_coverage(&mut admin, "in_flight");
