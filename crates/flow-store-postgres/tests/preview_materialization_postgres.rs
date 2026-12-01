@@ -1,10 +1,14 @@
 #![cfg(target_os = "linux")]
 
+//! Each ignored live test requires a separate precreated, empty PostgreSQL
+//! 16+ fixture database. The DSN variables are `PUBLICATION`, `LOST` and
+//! `BATCH` below; do not point them at an existing application database.
+
 use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
-    native_task::{Completion, Deployment, Rejection, TaskCommands},
-    result_bundle::ResultBundle,
+    native_task::{Completion, Deployment, Fence, Rejection, TaskCommands},
+    result_bundle::{Coverage, ProposedOutcome, ResultBundle},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -16,6 +20,7 @@ use flow_store::{
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls, error::SqlState};
 use std::{
+    collections::BTreeMap,
     fs::{self, DirBuilder, Permissions},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
@@ -26,6 +31,7 @@ const ASSET: &str = "warehouse:daily/snapshot";
 const BYTES: &[u8] = b"exact materialized bytes";
 const PUBLICATION: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION";
 const LOST: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_LOST";
+const BATCH: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_BATCH";
 
 struct Scratch(PathBuf);
 
@@ -74,6 +80,19 @@ fn proposal(
     store: &mut PostgresTasks,
     plan: &PreviewMaterialization,
 ) -> (Completion, ResultBundle, ArtifactRef) {
+    let fence = claim(store, plan);
+    let reference = ArtifactRef::local(NAMESPACE, &blob_digest(BYTES), BYTES.len() as u64).unwrap();
+    let bundle = plan.bundle(reference.clone()).unwrap();
+    let completion = Completion {
+        fence,
+        commit: "fixture-materialization".into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    (completion, bundle, reference)
+}
+
+fn claim(store: &mut PostgresTasks, plan: &PreviewMaterialization) -> Fence {
     let worker = store.register_worker("fixture-worker").unwrap();
     assert!(store.ready(None, 10).unwrap().ready.is_empty());
     assert!(
@@ -87,15 +106,7 @@ fn proposal(
         .unwrap()
         .unwrap();
     assert_eq!(admission.invocation, plan.invocation);
-    let reference = ArtifactRef::local(NAMESPACE, &blob_digest(BYTES), BYTES.len() as u64).unwrap();
-    let bundle = plan.bundle(reference.clone()).unwrap();
-    let completion = Completion {
-        fence: admission.fence,
-        commit: "fixture-materialization".into(),
-        status: bundle.status(),
-        outcome: bundle.outcome_digest(),
-    };
-    (completion, bundle, reference)
+    admission.fence
 }
 
 fn assert_unpublished(store: &PostgresTasks, completion: &Completion) {
@@ -107,6 +118,25 @@ fn assert_unpublished(store: &PostgresTasks, completion: &Completion) {
             .is_empty()
     );
     assert!(store.pending_outcomes(10).unwrap().is_empty());
+}
+
+fn arm_rollback(admin: &mut Client) {
+    // Fail at COMMIT only after the receipt, scope release and event exist in
+    // the accepting transaction. The test distinguishes setup from the fault.
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_abort() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id AND pending)
+           OR NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE id = NEW.attempt AND state = 'complete')
+           OR NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE released)
+        THEN RAISE EXCEPTION 'fixture expected acceptance writes'; END IF;
+        RAISE EXCEPTION 'fixture rollback' USING ERRCODE = '23514';
+      END; $$;
+      CREATE CONSTRAINT TRIGGER fixture_abort AFTER INSERT ON flow_native_v1.acceptance
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_abort();").unwrap();
+}
+
+fn disarm_rollback(admin: &mut Client) {
+    admin.batch_execute("DROP TRIGGER fixture_abort ON flow_native_v1.acceptance; DROP FUNCTION flow_native_v1.fixture_abort();").unwrap();
 }
 
 #[test]
@@ -233,18 +263,7 @@ fn verified_publication_and_outbox_roll_back_together() {
     ));
     assert_unpublished(&store, &completion);
 
-    // Fail at COMMIT only after the receipt, scope release and event exist in
-    // the accepting transaction. The test distinguishes setup from the fault.
-    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_abort() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN
-        IF NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id AND pending)
-           OR NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE id = NEW.attempt AND state = 'complete')
-           OR NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE released)
-        THEN RAISE EXCEPTION 'fixture expected acceptance writes'; END IF;
-        RAISE EXCEPTION 'fixture rollback' USING ERRCODE = '23514';
-      END; $$;
-      CREATE CONSTRAINT TRIGGER fixture_abort AFTER INSERT ON flow_native_v1.acceptance
-      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_abort();").unwrap();
+    arm_rollback(&mut admin);
     let Err(Error::Database(error)) = publish(&mut store) else {
         panic!("expected commit failure");
     };
@@ -257,7 +276,7 @@ fn verified_publication_and_outbox_roll_back_together() {
         "in_flight"
     );
 
-    admin.batch_execute("DROP TRIGGER fixture_abort ON flow_native_v1.acceptance; DROP FUNCTION flow_native_v1.fixture_abort();").unwrap();
+    disarm_rollback(&mut admin);
     let receipt = publish(&mut store).unwrap();
     assert_eq!(receipt.completion, completion);
     assert_eq!(
@@ -270,6 +289,7 @@ fn verified_publication_and_outbox_roll_back_together() {
     fs::remove_file(&object).unwrap();
     let report = PostgresTasks::inspect_preview_materialization(&mut admin, ASSET).unwrap();
     assert_eq!(report.status, "succeeded");
+    assert!(report.materializations.is_none());
     let evidence = report.materialization.unwrap();
     assert_eq!(
         (evidence.id, evidence.commit, evidence.artifact),
@@ -338,4 +358,220 @@ fn expired_fence_is_passively_held_without_publication_or_recovery() {
         (state.get::<_, &str>(0), state.get::<_, bool>(1)),
         ("active", false)
     );
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn exact_batch_is_verified_and_published_as_one_native_outcome() {
+    let mut admin = connect(BATCH);
+    let keys = [
+        ASSET,
+        "warehouse:index",
+        "warehouse:stats",
+        "warehouse:schema",
+    ]
+    .map(str::to_owned);
+    let revision = blob_digest(b"preview four outputs");
+    let plan = PreviewMaterialization::new_batch("snapshot", &revision, &keys).unwrap();
+    let mut store =
+        PostgresTasks::initialize_preview_materialization(connect(BATCH), &plan).unwrap();
+    let fence = claim(&mut store, &plan);
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let values = [[1_u8; 512], [2; 512], [3; 512], [4; 512]];
+    let refs: BTreeMap<_, _> = keys
+        .iter()
+        .cloned()
+        .zip(values.iter().map(|bytes| {
+            ArtifactRef::local(NAMESPACE, &blob_digest(bytes), bytes.len() as u64).unwrap()
+        }))
+        .collect();
+    let bundle = plan.bundle_batch(refs.clone()).unwrap();
+    let complete = |bundle: &ResultBundle| Completion {
+        fence: fence.clone(),
+        commit: "fixture-materializations".into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    let completion = complete(&bundle);
+    let publish = |store: &mut PostgresTasks, proposal: &ResultBundle, limit| {
+        store.complete_local_materializations(
+            &complete(proposal),
+            proposal,
+            &cas,
+            limit,
+            deadline(),
+        )
+    };
+    let assert_no_batch = |admin: &mut Client, store: &PostgresTasks| {
+        assert_unpublished(store, &completion);
+        for key in &keys {
+            let report = PostgresTasks::inspect_preview_materialization(admin, key).unwrap();
+            assert_eq!(report.status, "in_flight");
+            assert!(report.materialization.is_none() && report.materializations.is_none());
+        }
+        assert!(
+            admin
+                .query_one(
+                    "SELECT (SELECT count(*) FROM flow_native_v1.declared_write) = 4
+               AND (SELECT count(*) FROM flow_native_v1.write_anchor) = 4
+               AND (SELECT count(*) FROM flow_native_v1.write_reservation WHERE NOT released) = 1",
+                    &[],
+                )
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+    };
+
+    // All earlier canonical outputs exist, so failure at the final artifact
+    // rules out using just a verified prefix as native acceptance authority.
+    let outputs = bundle.materialized_outputs().unwrap();
+    let Coverage::Materialized(last) = &outputs.last().unwrap().coverage else {
+        panic!("exact output");
+    };
+    let path = |reference: &ArtifactRef| {
+        scratch
+            .0
+            .join(NAMESPACE)
+            .join(reference.local_blob_name().unwrap())
+    };
+    for (key, bytes) in keys.iter().zip(&values) {
+        if &refs[key] != last {
+            assert_eq!(
+                cas.install(bytes, MAX_ARTIFACT_BYTES, deadline()).unwrap(),
+                refs[key]
+            );
+        }
+    }
+    assert!(matches!(
+        publish(&mut store, &bundle, MAX_ARTIFACT_BYTES),
+        Err(Error::Artifact(flow_model::Error("ARTIFACT_UNAVAILABLE")))
+    ));
+    assert_no_batch(&mut admin, &store);
+    fs::write(path(last), [0; 512]).unwrap();
+    fs::set_permissions(path(last), Permissions::from_mode(0o400)).unwrap();
+    assert!(matches!(
+        publish(&mut store, &bundle, MAX_ARTIFACT_BYTES),
+        Err(Error::Artifact(flow_model::Error(
+            "ARTIFACT_DIGEST_MISMATCH"
+        )))
+    ));
+    assert_no_batch(&mut admin, &store);
+    fs::remove_file(path(last)).unwrap();
+    for bytes in &values {
+        cas.install(bytes, MAX_ARTIFACT_BYTES, deadline()).unwrap();
+    }
+    assert!(matches!(
+        publish(&mut store, &bundle, MAX_ARTIFACT_BYTES - 1),
+        Err(Error::Artifact(flow_model::Error("RESOURCE_LIMIT")))
+    ));
+
+    let proposal = |outputs| {
+        ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs,
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let partial = proposal(outputs[..3].to_vec());
+    assert!(matches!(
+        publish(&mut store, &partial, MAX_ARTIFACT_BYTES),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let wrong = PreviewMaterialization::new("snapshot", &revision, "warehouse:other")
+        .unwrap()
+        .bundle(last.clone())
+        .unwrap();
+    let mut replaced = outputs[..3].to_vec();
+    replaced.extend_from_slice(wrong.materialized_outputs().unwrap());
+    assert!(matches!(
+        publish(&mut store, &proposal(replaced), MAX_ARTIFACT_BYTES),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let mut extra = outputs.to_vec();
+    extra.extend_from_slice(wrong.materialized_outputs().unwrap());
+    assert!(matches!(
+        publish(&mut store, &proposal(extra), MAX_ARTIFACT_BYTES),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let mut oversized = outputs.to_vec();
+    oversized.last_mut().unwrap().coverage = Coverage::Materialized(
+        ArtifactRef::local(NAMESPACE, &blob_digest(&[5; 513]), 513).unwrap(),
+    );
+    assert!(matches!(
+        publish(&mut store, &proposal(oversized), MAX_ARTIFACT_BYTES),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert!(matches!(
+        store.complete(&completion),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_no_batch(&mut admin, &store);
+
+    arm_rollback(&mut admin);
+    let Err(Error::Database(error)) = publish(&mut store, &bundle, MAX_ARTIFACT_BYTES) else {
+        panic!("expected commit failure");
+    };
+    assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+    assert_no_batch(&mut admin, &store);
+    disarm_rollback(&mut admin);
+
+    let receipt = publish(&mut store, &bundle, MAX_ARTIFACT_BYTES).unwrap();
+    assert_eq!(receipt.completion, completion);
+    assert_eq!(
+        store.pending_outcomes(10).unwrap(),
+        [completion.commit.as_str()]
+    );
+    assert_eq!(
+        store
+            .lookup_bundle(&completion.commit)
+            .unwrap()
+            .unwrap()
+            .canonical_bytes(),
+        bundle.canonical_bytes()
+    );
+    let records = store.materializations(&completion.commit).unwrap();
+    assert_eq!(records.len(), 4);
+    drop(cas);
+    for reference in refs.values() {
+        fs::remove_file(path(reference)).unwrap();
+    }
+    drop(store);
+    drop(admin);
+
+    let mut reader = connect(BATCH);
+    for key in &keys {
+        let report = PostgresTasks::inspect_preview_materialization(&mut reader, key).unwrap();
+        assert_eq!((&report.asset, report.status), (key, "succeeded"));
+        assert!(report.materialization.is_none());
+        let evidence = report.materializations.unwrap();
+        assert_eq!(evidence.len(), keys.len());
+        for (key, reference) in &refs {
+            assert_eq!(evidence[key].commit, completion.commit);
+            assert_eq!(evidence[key].artifact, reference.to_value());
+            let record = records
+                .iter()
+                .find(|record| &record.artifact == reference)
+                .unwrap();
+            assert_eq!(evidence[key].id, record.id);
+        }
+    }
+    assert!(
+        PostgresTasks::inspect_preview_materialization(&mut reader, "warehouse:other").is_err()
+    );
+    // Matching cardinality is not sufficient: tampering with only one bound
+    // key must prevent even an unchanged sibling from reporting evidence.
+    reader
+        .batch_execute(
+            "UPDATE flow_native_v1.preview_materialization_v1 SET assets[1] = 'warehouse:other'",
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::inspect_preview_materialization(&mut reader, &keys[1]),
+        Err(Error::Invariant)
+    ));
 }

@@ -1,16 +1,15 @@
-//! One installed Linux materialization over native claim and acceptance.
+//! One installed Linux producer over native claim and atomic materialization acceptance.
 //! The database is create-only; no worker can resume it. A failed or lost
 //! attempt retains its reservation. SQL and CAS are not one transaction:
 //! durable bytes left by a failed acceptance are not materializations.
 use super::*;
-use flow_model::result_bundle::ResultBundle;
+use flow_model::result_bundle::{Coverage, ResultBundle};
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         local_preview::{NAMESPACE, failed_outcome, valid_preview_asset_key},
         preview_materialization::{
-            PreviewMaterialization, PreviewMaterializationEvidence, PreviewMaterializationReport,
-            preview_output,
+            PreviewMaterialization, PreviewMaterializationReport, preview_outputs,
         },
     },
 };
@@ -26,7 +25,7 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
     ) -> Result<Self, Error> {
         let id = &plan.invocation.id;
-        let expected = PreviewMaterialization::new(&id.task, &id.revision, plan.asset())
+        let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
             .map_err(|_| Rejection::Invalid)?;
         validate(plan.invocation == expected.invocation)?;
         let contract = expected.contract();
@@ -66,8 +65,8 @@ impl PostgresTasks {
             return Err(Error::Invariant);
         }
         tx.execute(
-            "INSERT INTO flow_native_v1.preview_materialization_v1 (incarnation, asset) VALUES ($1, $2)",
-            &[&deployment.incarnation, &plan.asset()],
+            "INSERT INTO flow_native_v1.preview_materialization_v1 (incarnation, assets) VALUES ($1, $2)",
+            &[&deployment.incarnation, &expected.assets()],
         )?;
         tx.commit()?;
         Ok(Self {
@@ -92,8 +91,9 @@ impl PostgresTasks {
         )
     }
 
-    /// Accept the exact local output under the live native fence. Verify the
-    /// trusted immutable CAS outside SQL; replay only reads retained evidence.
+    /// Accept all exact local outputs under one live native fence. Verify the
+    /// entire batch in the trusted immutable CAS before opening the acceptance
+    /// transaction; replay only checks retained evidence.
     pub fn complete_local_materializations(
         &mut self,
         completion: &Completion,
@@ -110,12 +110,21 @@ impl PostgresTasks {
                 && bundle.status() == completion.status
                 && bundle.outcome_digest() == completion.outcome,
         )?;
-        let reference = preview_output(bundle).ok_or(Rejection::Invalid)?;
+        let outputs = preview_outputs(bundle).ok_or(Rejection::Invalid)?;
         if self.lookup(&completion.commit)?.is_some() {
             return self.replay_local_bundle(completion, bundle);
         }
-        cas.verify_durable(reference, byte_limit, deadline)
-            .map_err(Error::Artifact)?;
+        let mut remaining = byte_limit;
+        for output in outputs {
+            let Coverage::Materialized(reference) = &output.coverage else {
+                return Err(Error::Invariant);
+            };
+            cas.verify_durable(reference, remaining, deadline)
+                .map_err(Error::Artifact)?;
+            remaining = remaining
+                .checked_sub(reference.byte_count())
+                .ok_or(Error::Invariant)?;
+        }
         self.complete_verified_local_materialization(completion, bundle)
     }
 
@@ -136,8 +145,8 @@ impl PostgresTasks {
             .query_opt(
                 "SELECT d.incarnation, d.active FROM flow_native_v1.deployment d
              JOIN flow_native_v1.preview_materialization_v1 m USING (singleton, incarnation)
-             WHERE d.singleton AND d.namespace = $1 AND m.asset = $2",
-                &[&NAMESPACE, &asset],
+             WHERE d.singleton AND d.namespace = $1",
+                &[&NAMESPACE],
             )?
             .ok_or(Rejection::Conflict)?;
         let deployment = Deployment {
@@ -156,7 +165,10 @@ impl PostgresTasks {
         let invocation = read_invocation(&mut tx, &id, false)?.ok_or(Error::Invariant)?;
         let head = placement::read_head_state(&mut tx)?;
         let plan = verify_route(&mut tx, &deployment, &invocation, &head)?;
-        let report = inspect(&mut tx, &deployment, &invocation, &plan, active)?;
+        if !plan.assets().iter().any(|key| key == asset) {
+            return Err(Rejection::Conflict.into());
+        }
+        let report = inspect(&mut tx, &deployment, &invocation, &plan, asset, active)?;
         tx.commit()?;
         Ok(report)
     }
@@ -201,20 +213,23 @@ pub(super) fn verify_route(
     }
     let row = tx
         .query_opt(
-            "SELECT m.asset, i.required_outputs, i.scope_count = 1 AND i.capture_contract IS NULL
+            "SELECT m.assets, i.required_outputs,
+                    i.scope_count = cardinality(m.assets) AND i.capture_contract IS NULL
                   AND i.consumption_contract IS NULL AND i.protected_consumption IS NULL
          FROM flow_native_v1.invocation i CROSS JOIN flow_native_v1.preview_materialization_v1 m
          WHERE (i.run, i.revision, i.task) = ($1, $2, $3) AND m.singleton AND m.incarnation = $4",
             &[&id.run, &id.revision, &id.task, &deployment.incarnation],
         )?
         .ok_or(Error::Invariant)?;
-    let plan = PreviewMaterialization::new(&id.task, &id.revision, row.try_get(0)?)
+    let assets: Vec<String> = row.try_get(0)?;
+    let plan = PreviewMaterialization::new_batch(&id.task, &id.revision, &assets)
         .map_err(|_| Error::Invariant)?;
     let writes = plan
         .contract()
         .writes(NAMESPACE)
         .map_err(|_| Error::Invariant)?;
-    if invocation.invocation != plan.invocation
+    if assets != plan.assets()
+        || invocation.invocation != plan.invocation
         || invocation.placement.is_some()
         || !invocation.predecessors.is_empty()
         || invocation.retry.is_some()
@@ -235,6 +250,7 @@ fn inspect(
     deployment: &Deployment,
     invocation: &LockedInvocation,
     plan: &PreviewMaterialization,
+    asset: &str,
     active: bool,
 ) -> Result<PreviewMaterializationReport, Error> {
     let id = &invocation.invocation.id;
@@ -272,6 +288,7 @@ fn inspect(
         return Err(Error::Invariant);
     }
     let mut materialization = None;
+    let mut materializations = None;
     let status = match (
         invocation.epoch,
         invocation.state.as_str(),
@@ -307,16 +324,14 @@ fn inspect(
                 }
                 (OutcomeStatus::Succeeded, Some(bytes), true) => {
                     let bundle = bundle::decode_bytes(bytes, &completed.outcome, NAMESPACE)?;
-                    if preview_output(&bundle).is_none() || !plan.contract().matches(&bundle) {
-                        return Err(Error::Invariant);
+                    let mut evidence = plan
+                        .evidence(commit, &bundle)
+                        .map_err(|_| Error::Invariant)?;
+                    if plan.assets().len() == 1 {
+                        materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
+                    } else {
+                        materializations = Some(evidence);
                     }
-                    let mut records = NativeMaterialization::from_accepted_bundle(commit, &bundle);
-                    let record = records.pop().ok_or(Error::Invariant)?;
-                    materialization = Some(PreviewMaterializationEvidence {
-                        id: record.id,
-                        commit: record.commit,
-                        artifact: record.artifact.to_value(),
-                    });
                     "succeeded"
                 }
                 _ => return Err(Error::Invariant),
@@ -327,8 +342,9 @@ fn inspect(
     Ok(PreviewMaterializationReport {
         version: 1,
         task: id.task.clone(),
-        asset: plan.asset().into(),
+        asset: asset.into(),
         status,
         materialization,
+        materializations,
     })
 }

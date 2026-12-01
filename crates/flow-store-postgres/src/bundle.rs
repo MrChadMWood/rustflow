@@ -9,7 +9,7 @@ use flow_store::artifact_verification::{S3VersionReader, verify_configured_s3_ve
 use flow_store::native_task::local_preview::{
     NAMESPACE, RUN, artifact_output_contract, preview_artifact,
 };
-use flow_store::native_task::preview_materialization::preview_output;
+use flow_store::native_task::preview_materialization::preview_outputs;
 use std::time::Instant;
 
 fn s3_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
@@ -114,7 +114,7 @@ impl PostgresTasks {
                 return Ok(None);
             };
             let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &self.deployment.namespace)?;
-            let local_materialization = preview_output(&bundle).is_some();
+            let local_materialization = preview_outputs(&bundle).is_some();
             if local_materialization || preview_artifact(&bundle).is_some() {
                 let id = InvocationId {
                     run: row.try_get(2)?,
@@ -175,7 +175,7 @@ pub(super) fn decode_bytes(
     if !(bundle.is_inline_ordinary()
         || s3_return(&bundle).is_some()
         || preview_artifact(&bundle).is_some()
-        || preview_output(&bundle).is_some()
+        || preview_outputs(&bundle).is_some()
         || bundle.empty_outputs().is_some()
         || materialization::s3_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
@@ -209,7 +209,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             // Generic restore has no authority to recover a local CAS.
             if bundle
                 .as_ref()
-                .is_some_and(|b| preview_artifact(b).is_some() || preview_output(b).is_some())
+                .is_some_and(|b| preview_artifact(b).is_some() || preview_outputs(b).is_some())
             {
                 return Err(Error::Invariant);
             }

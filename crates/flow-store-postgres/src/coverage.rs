@@ -14,7 +14,7 @@ impl RequiredOutputs {
             Self::Materialized(contract) => {
                 contract.matches(bundle)
                     && if local_materialization {
-                        flow_store::native_task::preview_materialization::preview_output(bundle)
+                        flow_store::native_task::preview_materialization::preview_outputs(bundle)
                             .is_some()
                     } else {
                         super::materialization::s3_outputs(bundle).is_some()

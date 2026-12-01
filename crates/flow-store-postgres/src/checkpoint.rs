@@ -5,7 +5,7 @@ use flow_model::result_bundle::{NativeMaterialization, ResultBundle};
 use flow_store::native_task::local_preview::{
     NAMESPACE, RUN, artifact_output_contract, failed_outcome, preview_artifact,
 };
-use flow_store::native_task::preview_materialization::preview_output;
+use flow_store::native_task::preview_materialization::preview_outputs;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
@@ -189,7 +189,7 @@ impl PostgresTasks {
                 && valid_digest(&completion.outcome)
                 && bundle.and_then(preview_artifact).is_some()
                     == (route == Evidence::VerifiedLocalReturn)
-                && bundle.and_then(preview_output).is_some()
+                && bundle.and_then(preview_outputs).is_some()
                     == (route == Evidence::VerifiedLocalMaterialization),
         )?;
         let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
