@@ -974,7 +974,7 @@ fn prerequisite_gates_producer_attempt_reservation_and_publication() {
             .map(|(i, key)| {
                 (
                     key.clone(),
-                    cas.install(&[i as u8; 512], MAX_ARTIFACT_BYTES, deadline())
+                    cas.install([i as u8; 512].as_slice(), MAX_ARTIFACT_BYTES, deadline())
                         .unwrap(),
                 )
             })
