@@ -518,11 +518,14 @@ on this route. Process groups and isolated Python imports are not a sandbox;
 use trusted code. External isolation or reproducibility controls are optional
 and are not prerequisites for ordinary execution.
 
-From the matching checkout, run the focused acceptance journey against the
+### Verify the installed wheel
+
+From the matching checkout, run the focused acceptance journeys against the
 exact wheel under test:
 
 ```sh
 python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_environment.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres
