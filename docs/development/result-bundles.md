@@ -114,8 +114,31 @@ not current object availability.
 one stable native materialization ID per workspace, commit and coordinate.
 The ID is distinct from the artifact digest and does not assert logical data
 change. Restore validates metadata without copying or verifying object bytes.
-This slice has no cross-commit catalog index, optional coverage, checks,
-or destination consumption. Ordinary materialization does not advance a checkpoint.
+This check-free contract has no cross-commit catalog index, optional coverage, or
+destination consumption. Ordinary materialization does not advance a checkpoint.
+
+### Required materializations with native checks
+
+`CheckedOutputContract` pairs the same required materialized output slots with
+exact check slots. Each slot pins a check contract and a prior accepted,
+check-free materialization's commit and exact materialization/result pair in
+the same workspace. Build the pair from accepted `materializations(commit)`
+using `NativeMaterialization::check_subject`; a fabricated or mismatched pair
+does not establish a subject. Use `submit_checked_outputs` to bind the pin before
+claim and the native materialization completion command to propose the outputs
+and verdicts together (Linux SQLite local CAS or PostgreSQL's trusted exact S3
+version reader).
+
+The accepted canonical bundle contains both the output evidence and verdicts.
+`checks(commit)` reads the accepted checks as metadata. The task receipt,
+reservation release, and one outgoing outcome event commit with the bundle;
+there is no separately published check to undo on rollback. Exact replay
+does not reread objects or enqueue the event again. A different verdict is
+different evidence, even if the task status and outputs are unchanged.
+
+This native contract does not expose check authoring in the installed CLI/SDK,
+evaluate a check, establish freshness or a gate, support same-bundle subjects,
+or enable checks on capture, mixed, or protected completion routes.
 
 ### Nonempty source capture
 
