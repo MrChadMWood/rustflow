@@ -40,8 +40,16 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Usage);
     };
     let plan = Plan::read(io::stdin().lock())?;
-    let (prerequisite, task, followers) = materialization_order(&plan)?;
-    let artifact_input = !task.inputs.is_empty();
+    let (prerequisites, task, followers) = materialization_order(&plan)?;
+    if prerequisites.len() == 2 && matches!(&backend, Backend::Postgres) {
+        return Err(Error::Contract);
+    }
+    let artifact_input = task.inputs.len() == 1;
+    let prerequisite = prerequisites.first().copied();
+    let inputs = Prerequisites {
+        tasks: &prerequisites,
+        artifact_input,
+    };
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers
@@ -53,7 +61,17 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             store::require_fresh_sqlite(db)?;
             let cas = initialize_cas(&root)?;
             let mut store = store::initialize_sqlite(db)?;
-            if artifact_input {
+            if prerequisites.len() == 2 {
+                let roots = prerequisites
+                    .iter()
+                    .map(|root| root.name.clone())
+                    .collect::<Vec<_>>();
+                store.submit_preview_two_scalar_materialization_dag(
+                    &publication,
+                    &roots,
+                    &bindings,
+                )?;
+            } else if artifact_input {
                 let prerequisite = prerequisite.ok_or(Error::Contract)?;
                 store.submit_preview_artifact_input_materialization_dag(
                     &publication,
@@ -74,7 +92,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             execute(
                 store,
                 &publication,
-                prerequisite.map(|task| (task, artifact_input)),
+                inputs,
                 &followers,
                 &cas,
                 &plan,
@@ -113,7 +131,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             execute(
                 store,
                 &publication,
-                prerequisite.map(|task| (task, artifact_input)),
+                inputs,
                 &followers,
                 &cas,
                 &plan,
@@ -169,7 +187,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     Ok(u8::from(!complete))
 }
 
-type MaterializationOrder<'a> = (Option<&'a Task>, &'a Task, Vec<&'a Task>);
+type MaterializationOrder<'a> = (Vec<&'a Task>, &'a Task, Vec<&'a Task>);
 
 fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
     if !plan.artifacts
@@ -186,8 +204,9 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
         .position(|task| !task.assets.is_empty())
         .ok_or(Error::Contract)?;
     let producer = order[index];
-    let prerequisite = match &order[..index] {
-        [] if producer.after.is_empty() && producer.inputs.is_empty() => None,
+    let prerequisites = &order[..index];
+    match prerequisites {
+        [] if producer.after.is_empty() && producer.inputs.is_empty() => (),
         [task]
             if task.after.is_empty()
                 && task.inputs.is_empty()
@@ -197,9 +216,17 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
                             .inputs
                             .values()
                             .map(String::as_str)
-                            .eq([task.name.as_str()])) =>
+                            .eq([task.name.as_str()])) => {}
+        [first, second]
+            if [first, second]
+                .iter()
+                .all(|root| root.after.is_empty() && root.inputs.is_empty())
+                && producer.after.is_empty()
+                && producer.inputs.len() == 2
+                && producer.inputs.values().collect::<BTreeSet<_>>()
+                    == BTreeSet::from([&first.name, &second.name]) =>
         {
-            Some(*task)
+            ()
         }
         _ => return Err(Error::Contract),
     };
@@ -220,7 +247,7 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
         }
         downstream.insert(&task.name);
     }
-    Ok((prerequisite, producer, followers.to_vec()))
+    Ok((prerequisites.to_vec(), producer, followers.to_vec()))
 }
 
 #[derive(Serialize)]
@@ -252,10 +279,15 @@ impl FollowerOutcome {
 
 type MaterializationOutcome = (Option<Completion>, BTreeMap<String, FollowerOutcome>);
 
+struct Prerequisites<'a> {
+    tasks: &'a [&'a Task],
+    artifact_input: bool,
+}
+
 fn execute<S: MaterializationStore>(
     mut store: S,
     publication: &PreviewMaterialization,
-    prerequisite: Option<(&Task, bool)>,
+    prerequisites: Prerequisites<'_>,
     followers: &[&Task],
     cas: &LocalArtifacts,
     plan: &Plan,
@@ -267,8 +299,8 @@ where
     let worker = store.register_worker("local-materializer")?;
     let mut successes = BTreeSet::new();
     let mut outcomes = BTreeMap::new();
-    let artifact_input = prerequisite.is_some_and(|(_, allows_artifact)| allows_artifact);
-    if let Some((task, _)) = prerequisite {
+    let artifact_input = prerequisites.artifact_input;
+    for task in prerequisites.tasks {
         let outcome = run_ordinary(
             &mut store,
             &worker,
@@ -283,7 +315,10 @@ where
         }
         outcomes.insert(task.name.clone(), outcome);
     }
-    let completion = if prerequisite.is_none_or(|(task, _)| successes.contains(task.name.as_str()))
+    let completion = if prerequisites
+        .tasks
+        .iter()
+        .all(|task| successes.contains(task.name.as_str()))
     {
         Some(publish(
             &mut store,
@@ -470,15 +505,14 @@ where
         return Err(Error::Materialization);
     }
     let mut inputs = BTreeMap::new();
-    if let Some((parameter, upstream)) = task.inputs.first_key_value() {
-        let [evidence] = claim.predecessors.as_slice() else {
-            return Err(Error::Materialization);
-        };
-        if &evidence.task != upstream {
-            return Err(Error::Materialization);
-        }
+    for (parameter, upstream) in &task.inputs {
         // Resolve the admitted receipt, not the prerequisite's in-memory return.
         let input = (|| {
+            let evidence = claim
+                .predecessors
+                .iter()
+                .find(|row| &row.task == upstream)
+                .ok_or(Error::Materialization)?;
             super::verify_predecessor(store, &claim, evidence)?;
             let bundle = super::predecessor_bundle(store, evidence)?;
             if artifact_input && let Some(reference) = super::preview_artifact(&bundle) {
@@ -640,7 +674,7 @@ mod tests {
         let next = r#"{"name":"a","inputs":{},"after":["b"]}"#;
         let plan = parse(&format!("{next},{producer},{first}"));
         let (prerequisite, root, followers) = materialization_order(&plan).unwrap();
-        assert!(prerequisite.is_none());
+        assert!(prerequisite.is_empty());
         assert_eq!(root.name, "z_root");
         assert!(
             followers
@@ -660,7 +694,7 @@ mod tests {
         let gated = r#"{"name":"z_root","inputs":{},"assets":["ns:key"],"after":["p"]}"#;
         let plan = parse(&format!("{first},{gated},{prerequisite}"));
         let (gate, root, followers) = materialization_order(&plan).unwrap();
-        assert_eq!(gate.unwrap().name, "p");
+        assert_eq!(gate[0].name, "p");
         assert_eq!(root.name, "z_root");
         assert_eq!(followers[0].name, "b");
         let bypass = r#"{"name":"a","inputs":{},"after":["p"]}"#;
@@ -670,15 +704,22 @@ mod tests {
         let scalar = r#"{"name":"z_root","inputs":{"value":"p"},"assets":["ns:key"]}"#;
         let plan = parse(&format!("{first},{scalar},{prerequisite}"));
         let (gate, producer, followers) = materialization_order(&plan).unwrap();
-        assert_eq!(gate.unwrap().name, "p");
+        assert_eq!(gate[0].name, "p");
         assert_eq!(producer.inputs["value"], "p");
         assert_eq!(followers[0].name, "b");
         let batch = r#"{"name":"z_root","inputs":{"value":"p"},"assets":["ns:key","ns:extra"]}"#;
         let plan = parse(&format!("{first},{batch},{prerequisite}"));
         let (gate, producer, followers) = materialization_order(&plan).unwrap();
-        assert_eq!(gate.unwrap().name, "p");
+        assert_eq!(gate[0].name, "p");
         assert_eq!(producer.inputs["value"], "p");
         assert_eq!(producer.assets, ["ns:extra", "ns:key"]);
+        assert_eq!(followers[0].name, "b");
+        let second_root = r#"{"name":"q","inputs":{}}"#;
+        let two = r#"{"name":"z_root","inputs":{"a":"q","b":"p"},"assets":["ns:key","ns:extra"]}"#;
+        let plan = parse(&format!("{first},{two},{second_root},{prerequisite}"));
+        let (gate, producer, followers) = materialization_order(&plan).unwrap();
+        assert!(gate.iter().map(|task| task.name.as_str()).eq(["p", "q"]));
+        assert_eq!(producer.inputs["a"], "q");
         assert_eq!(followers[0].name, "b");
         for excluded in [
             r#"{"name":"z_root","inputs":{"value":"p"},"after":["p"],"assets":["ns:key"]}"#,
