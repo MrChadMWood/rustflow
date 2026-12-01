@@ -132,6 +132,7 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<Self, Error> {
+        validate(plan.selection().is_none())?;
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
             .map_err(|_| Rejection::Invalid)?;
