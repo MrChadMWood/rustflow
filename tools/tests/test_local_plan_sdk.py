@@ -113,7 +113,7 @@ class LocalPlanSDK(unittest.TestCase):
             "self": ('after=["a"]', "contains a cycle"),
             "trigger": (
                 'after=["root"], trigger="all_done"',
-                "only inputs, retry, after and assets",
+            "only inputs, retry, after, assets and subsettable",
             ),
         }
         cases = {

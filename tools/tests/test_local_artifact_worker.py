@@ -69,6 +69,53 @@ def _two_input_frame(body, first=False, second=None, *, assets=_ASSETS, after=No
 
 
 class ArtifactWorkerTests(unittest.TestCase):
+    def test_subset_injects_selected_key_and_accepts_only_bounded_exact_bytes(self):
+        for expression, value in (
+            ("requested_asset.encode()", b"ns:b"), ("b''", b""), ("b'x' * 2048", b"x" * 2048),
+            ("False", None), ("None", None), ("{'ns:b': b'x'}", None),
+            ("b'x' * 2049", None), ("bytearray(b'x')", None),
+            ("type('Payload', (bytes,), {})(b'x')", None),
+        ):
+            frame = _frame(
+                source="from flow_sdk.local import task\n"
+                "@task(assets=['ns:b', 'ns:a'], subsettable=True)\n"
+                f"def produce(requested_asset):\n    return {expression}\n",
+                task="produce", inputs={}, artifacts=True, requested_asset="ns:b",
+            )
+            with self.subTest(expression=expression):
+                response = _run_subprocess(frame)
+                self.assertEqual((response.returncode, response.stderr), (0, b""))
+                expected = _FAILED if value is None else {
+                    "version": 1, "status": "succeeded", "value": {"bytes_hex": value.hex()},
+                }
+                self.assertEqual(json.loads(response.stdout), expected)
+
+    def test_subset_worker_refuses_forged_or_ordinary_frames_before_task_execution(self):
+        source = (
+            "from flow_sdk.local import task\n"
+            "@task(assets=['ns:a', 'ns:b'], subsettable=True)\n"
+            "def produce(requested_asset):\n    import os; os._exit(39)\n"
+        )
+        frame = dict(version=1, source=source, task="produce", inputs={}, artifacts=True)
+        selected = {**frame, "requested_asset": "ns:b"}
+        follower = "\n@task(after=['produce'])\ndef follow():\n    import os; os._exit(39)\n"
+        for invalid in (
+            frame,
+            {**frame, "materialization_assets": ["ns:a", "ns:b"]},
+            {**frame, "source": source + follower, "task": "follow"},
+            {**selected, "source": source + follower},
+            {**selected, "source": source.replace(", subsettable=True", "").replace("requested_asset)", ")")},
+            {**selected, "source": source.replace("subsettable=True", "subsettable=True, retry={'delay_ms': 1}")},
+            {**selected, "inputs": {"requested_asset": None}},
+            {**selected, "task": "other"},
+            {**selected, "artifacts": False},
+            {**selected, "materialization_assets": ["ns:a", "ns:b"]},
+            *({**selected, "requested_asset": value} for value in (None, ["ns:b"], "ns:c", True)),
+        ):
+            with self.subTest(invalid=invalid):
+                response = _run_subprocess(json.dumps(invalid).encode())
+                self.assertEqual((response.returncode, response.stdout, response.stderr), (2, b"", b""))
+
     def test_exact_bytes_in_and_out_including_empty_and_limit(self):
         for text in ("", "000aff", "00ff" * 1024):
             wire = {"bytes_hex": text}

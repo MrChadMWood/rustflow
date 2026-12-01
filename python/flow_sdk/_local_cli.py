@@ -21,8 +21,8 @@ class _ArgumentParser(argparse.ArgumentParser):
         super().error("invalid command arguments; see --help")
 
 
-def _add_backend(parser, *, db_help):
-    backend = parser.add_mutually_exclusive_group(required=True)
+def _add_backend(parser, *, db_help, required=True):
+    backend = parser.add_mutually_exclusive_group(required=required)
     backend.add_argument("--db", metavar="PATH", help=db_help)
     backend.add_argument(
         "--postgres",
@@ -66,6 +66,9 @@ def _recover(options):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:2] == ["local", "materialize"]:
+        argv = argv[1:]
     parser = _ArgumentParser(
         prog="flow",
         description=(
@@ -100,7 +103,11 @@ def main(argv=None):
             "may also name either or both roots. "
             "Other tasks cannot declare assets or inputs. No retries. "
             "Return bytes for one asset or a dict of bytes for exactly the declared assets, "
-            "up to 2 KiB total, independent of the input limit."
+            "up to 2 KiB total, independent of the input limit. "
+            "On SQLite only, --asset KEY selects one output from a sole producer with "
+            "subsettable=True and two to four declared keys. It takes only requested_asset "
+            "and returns up to 2 KiB of bytes. With --asset KEY --dry-run, show the "
+            "static impact (all siblings for an ordinary producer) without a backend or artifact store."
         ),
         epilog=(
             "Multi-task reports list all non-producer tasks in downstream, including the "
@@ -115,9 +122,15 @@ def main(argv=None):
         allow_abbrev=False,
     )
     materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
-    _add_backend(materialize, db_help="new SQLite database")
+    _add_backend(materialize, db_help="new SQLite database", required=False)
     materialize.add_argument(
-        "--artifact-root", metavar="ABS", required=True, help="existing private artifact store"
+        "--artifact-root", metavar="ABS", help="existing private artifact store"
+    )
+    materialize.add_argument(
+        "--asset", metavar="KEY", action="append", help="one exact declared key"
+    )
+    materialize.add_argument(
+        "--dry-run", action="store_true", help="preview impact without execution"
     )
     inspect_materialization = commands.add_parser(
         "inspect-materialization", help="read one asset's stored report", allow_abbrev=False
@@ -287,6 +300,19 @@ def main(argv=None):
                 help="absolute path to the retained artifact store",
             )
     options = parser.parse_args(argv)
+    if options.command == "materialize":
+        if options.asset is not None and len(options.asset) != 1:
+            materialize.error("expected one key")
+        if options.dry_run:
+            if (
+                options.asset is None
+                or options.db is not None
+                or options.postgres
+                or options.artifact_root is not None
+            ):
+                materialize.error("dry-run requires an asset and no backend or store")
+        elif (options.db is None and not options.postgres) or options.artifact_root is None:
+            materialize.error("execution requires a backend and artifact store")
     if options.command == "rerun" and not (options.task or options.asset):
         rerun.print_usage(sys.stderr)
         rerun.exit(
@@ -297,12 +323,18 @@ def main(argv=None):
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
             return 0
         if options.command == "materialize":
+            asset = options.asset[0] if options.asset is not None else None
+            if options.dry_run:
+                report = local.preview_materialization(options.source, asset=asset)
+                print(json.dumps(report, separators=(",", ":")))
+                return 0
             try:
                 report = local.materialize(
                     options.source,
                     options.db,
                     postgres=options.postgres,
                     artifact_root=options.artifact_root,
+                    asset=asset,
                 )
                 status = 0
             except local.LocalRunIncomplete as exc:

@@ -53,6 +53,16 @@ _MULTI_EVIDENCE = {
     },
 }
 _MULTI_SUCCESS = {**_FAILED, "status": "succeeded", "materializations": _MULTI_EVIDENCE}
+_SUBSET_SOURCE = f'''from flow_sdk.local import task
+
+@task(assets={[_OTHER, _ASSET]!r}, subsettable=True)
+def produce(requested_asset):
+    return requested_asset.encode()
+'''
+_SELECTION = {"declared_assets": [_ASSET, _OTHER], "requested_assets": [_OTHER]}
+_SELECTED_FAILED = {**_FAILED, "asset": _OTHER, "selection": _SELECTION}
+_SELECTED_SUCCESS = {**_SELECTED_FAILED, "status": "succeeded", "materialization": _EVIDENCE}
+_UNREQUESTED = {**_SELECTED_FAILED, "asset": _ASSET, "status": "unrequested"}
 _FOLLOWERS = '''
 @task(after=['produce'])
 def left():
@@ -191,6 +201,110 @@ class LocalMaterialization(unittest.TestCase):
         self.native_backend = ["--postgres"] if postgres else ["--db", os.path.abspath(_DB)]
         self.cli = ["materialize", str(self.source), *backend, "--artifact-root", str(self.root)]
         self.inspect_cli = ["inspect-materialization", _ASSET, *backend]
+
+    def test_subset_sdk_and_cli_send_one_key_and_read_exact_reports(self):
+        self._select_backend(False)
+        self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
+        cli = ["local", *self.cli, "--asset", _OTHER]
+        with patch.object(local.subprocess, "run", return_value=_reply(_SELECTED_SUCCESS)) as run:
+            self.assertEqual(
+                local.materialize(self.source, _DB, artifact_root=self.root, asset=_OTHER),
+                _SELECTED_SUCCESS,
+            )
+            sdk_call = run.call_args
+            self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
+                "version": 1, "source": _SUBSET_SOURCE, "artifacts": True,
+                "requested_asset": _OTHER,
+                "tasks": [{"name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER], "subsettable": True}],
+            })
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(cli), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), _SELECTED_SUCCESS)
+            self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
+
+        with patch.object(local.subprocess, "run", return_value=_reply(_SELECTED_FAILED, 1)):
+            with self.assertRaises(local.LocalRunIncomplete) as exc:
+                local.materialize(self.source, _DB, artifact_root=self.root, asset=_OTHER)
+            self.assertEqual(exc.exception.report, _SELECTED_FAILED)
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(cli), 1)
+            self.assertEqual(json.loads(stdout.getvalue()), _SELECTED_FAILED)
+
+        self.source.unlink()
+        for report in (_SELECTED_SUCCESS, _UNREQUESTED):
+            with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
+                self.assertEqual(local.inspect_materialization(report["asset"], _DB), report)
+                self.assertIsNone(run.call_args.kwargs["input"])
+
+    def test_subset_preview_is_static_and_expands_ordinary_required_siblings(self):
+        self._select_backend(False)
+        cli = ["materialize", str(self.source), "--asset", _OTHER, "--dry-run"]
+        with patch.object(local, "_native", side_effect=AssertionError):
+            for source, impacted in ((_SUBSET_SOURCE, [_OTHER]), (_MULTI_SOURCE, [_ASSET, _OTHER])):
+                self.source.write_text("from math import missing_name\n" + source, encoding="utf-8")
+                expected = {"version": 1, "task": _TASK, **_SELECTION, "impacted_assets": impacted}
+                self.assertEqual(local.preview_materialization(self.source, asset=_OTHER), expected)
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(cli), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), expected)
+            with self.assertRaises(ValueError):
+                local.preview_materialization(self.source, asset="warehouse:unknown")
+            for flags in (("--asset", _ASSET), ("--db", _DB), ("--postgres",), ("--artifact-root", str(self.root))):
+                self._assert_invalid_cli_args([*cli, *flags])
+            self._assert_invalid_cli_args([*cli[:2], "--dry-run"])
+
+    def test_subset_refuses_unsupported_plans_and_routes_before_launch(self):
+        self._select_backend(False)
+        with patch.object(local, "_native", side_effect=AssertionError):
+            for source, asset, error in (
+                (_MULTI_SOURCE, _OTHER, "exactly one subsettable"),
+                (_SUBSET_SOURCE, None, "require selected"),
+                (_SUBSET_SOURCE, "warehouse:unknown", "not declared"),
+                (_SUBSET_SOURCE.replace("subsettable=True", "subsettable=1"), _OTHER, "literal True"),
+                (_SUBSET_SOURCE.replace("requested_asset):", "requested_asset, other):"), _OTHER, "only requested_asset"),
+                (_SUBSET_SOURCE + _SECOND_ROOT, _OTHER, "exactly one subsettable"),
+                *(
+                    (_SUBSET_SOURCE.replace("@task(", f"@task({option}, "), _OTHER, "no inputs, after, or retry")
+                    for option in ("inputs={}", "after=[]", "retry={'delay_ms': 1}")
+                ),
+            ):
+                with self.subTest(source=source, asset=asset):
+                    self.source.write_text(source, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, error):
+                        local.materialize(self.source, _DB, artifact_root=self.root, asset=asset)
+            self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "SQLite only"):
+                local.materialize(self.source, postgres=True, artifact_root=self.root, asset=_OTHER)
+            for args in (
+                ["plan", str(self.source)],
+                ["run", str(self.source), "--db", _DB],
+                ["resume", str(self.source), "--db", _DB],
+                ["resume-linked", str(self.source), "--db", _DB],
+                ["rerun", str(self.source), "--from-db", _DB, "--asset", _OTHER, "--dry-run"],
+            ):
+                with self.subTest(args=args), redirect_stderr(StringIO()) as stderr:
+                    self.assertEqual(_local_cli.main(args), 2)
+                    self.assertIn("require selected", stderr.getvalue())
+
+    def test_subset_report_validation_rejects_wrong_selection_and_sibling_evidence(self):
+        self._select_backend(False)
+        self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
+        for report in (
+            {**_SUCCESS, "asset": _OTHER},
+            {**_SELECTED_SUCCESS, "selection": None},
+            {**_SELECTED_SUCCESS, "selection": {**_SELECTION, "declared_assets": [_OTHER, _ASSET]}},
+            {**_SELECTED_SUCCESS, "selection": {**_SELECTION, "declared_assets": [_ASSET, _OTHER, "zz:extra"]}},
+            {**_SELECTED_SUCCESS, "selection": {**_SELECTION, "requested_assets": [_ASSET]}},
+            {**_SELECTED_SUCCESS, "materializations": _MULTI_EVIDENCE},
+            {**_UNREQUESTED, "materialization": _EVIDENCE},
+        ):
+            self._assert_cli_rejected([*self.cli, "--asset", _OTHER], _reply(report))
+        for report in (
+            {**_UNREQUESTED, "materialization": _EVIDENCE},
+            {**_UNREQUESTED, "status": "failed"},
+            {**_UNREQUESTED, "selection": {**_SELECTION, "requested_assets": [_ASSET]}},
+        ):
+            self._assert_cli_rejected(self.inspect_cli, _reply(report))
 
     @_both_backends
     def test_materialize_sdk_and_cli_send_the_existing_artifact_plan(self):

@@ -23,6 +23,7 @@ __all__ = [
     "inspect_materialization",
     "materialize",
     "plan",
+    "preview_materialization",
     "recovery_activate",
     "recovery_copy",
     "recovery_deactivate",
@@ -82,14 +83,18 @@ class RetryTask(Exception):
     """Explicitly classify a task failure as safe to retry if it opted in."""
 
 
-def task(function=None, *, inputs=None, retry=None, after=None, assets=None):
+def task(
+    function=None, *, inputs=None, retry=None, after=None, assets=None, subsettable=False
+):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
     Use a literal list of keys of the form namespace:path[/part...]. Each
     segment is an ASCII identifier of at most 64 characters and a key is at
     most 128 characters. Declare at most 16 keys per task and 64 per plan,
     each with exactly one producer. A declaration is not materialization
-    evidence; the whole task runs even when selected by only one of its keys.
+    evidence. An ordinary producer must materialize all declared keys. To
+    materialize one key on SQLite, declare two to four keys and
+    ``subsettable=True`` on the sole task, which takes only ``requested_asset``.
     """
     if function is None:
         return lambda function: function
@@ -128,10 +133,13 @@ def _task_options(node):
     for keyword in node.keywords:
         option = keyword.arg
         value = keyword.value
-        if option not in ("inputs", "retry", "after", "assets") or option in seen:
+        if (
+            option not in ("inputs", "retry", "after", "assets", "subsettable")
+            or option in seen
+        ):
             raise _declaration_error(
                 node,
-                "@task accepts only inputs, retry, after and assets, each at most once",
+                "@task accepts only inputs, retry, after, assets and subsettable, each at most once",
             )
         seen.add(option)
         if option == "after":
@@ -144,10 +152,22 @@ def _task_options(node):
             if assets:
                 options["assets"] = assets
             continue
+        if option == "subsettable":
+            if not isinstance(value, ast.Constant) or value.value is not True:
+                raise _declaration_error(value, "subsettable must be literal True")
+            options["subsettable"] = True
+            continue
         if not isinstance(value, ast.Dict):
             raise _declaration_error(value, f"{option} must be a literal dictionary")
         options[option] = (
             _task_inputs(value) if option == "inputs" else _task_retry(value)
+        )
+    if "subsettable" in options and (
+        not 2 <= len(options.get("assets", ())) <= _MATERIALIZATION_ASSET_LIMIT
+        or not seen.isdisjoint(("inputs", "after", "retry"))
+    ):
+        raise _declaration_error(
+            node, "subsettable requires two to four assets and no inputs, after, or retry"
         )
     return options
 
@@ -341,7 +361,12 @@ def _plan(source):
                     raise _declaration_error(
                         node, "task parameters must accept explicit keyword bindings"
                     )
-                if parameters != options["inputs"].keys():
+                if "subsettable" in options:
+                    if parameters != {"requested_asset"}:
+                        raise _declaration_error(
+                            node, "subsettable task must take only requested_asset"
+                        )
+                elif parameters != options["inputs"].keys():
                     raise _declaration_error(
                         node, "every task parameter needs exactly one input binding"
                     )
@@ -573,16 +598,36 @@ def _task_entries(tasks):
     return [{"name": name, **options} for name, options in tasks.items()]
 
 
+def _reject_subsettable(tasks):
+    if any("subsettable" in entry for entry in tasks):
+        raise ValueError("subsettable tasks require selected SQLite materialization")
+
+
+def _subset_producer(tasks, asset):
+    # The entries must come from the static parser, not an untrusted frame.
+    if not _asset_key(asset):
+        raise ValueError("asset must be a valid declared asset key")
+    if len(tasks) != 1 or tasks[0].get("subsettable") is not True:
+        raise ValueError("asset selection requires exactly one subsettable task")
+    producer = tasks[0]
+    if asset not in producer["assets"]:
+        raise ValueError("requested asset is not declared by the subsettable task")
+    return producer
+
+
 def plan(source):
     """Return the static plan for a UTF-8 source file without running it.
 
     The version 1 result contains only task declarations, sorted by name.
     No source imports run and no engine or database is needed.
+    Use preview_materialization() to inspect a subsettable declaration.
     """
     _, tasks = _plan(_read_source(source))
+    entries = _task_entries(tasks)
+    _reject_subsettable(entries)
     return {
         "version": 1,
-        "tasks": sorted(_task_entries(tasks), key=lambda entry: entry["name"]),
+        "tasks": sorted(entries, key=lambda entry: entry["name"]),
     }
 
 
@@ -653,6 +698,7 @@ def _execution_request(
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source)
+    _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
     if artifact_args:
@@ -1177,7 +1223,9 @@ def _check_materializations(evidence, asset, declared_assets):
         raise ValueError
 
 
-def _check_materialization_report(report, asset, task, declared_assets, expected):
+def _check_materialization_report(
+    report, asset, task, declared_assets, expected, *, selected=False, inspect_subset=False
+):
     if (
         not _version_one(report)
         or not _identifier(report.get("task"))
@@ -1187,6 +1235,40 @@ def _check_materialization_report(report, asset, task, declared_assets, expected
     ):
         raise ValueError
     fields = {"version", "task", "asset", "status"}
+    if "selection" in report:
+        if not (selected or inspect_subset):
+            raise ValueError
+        selection = report["selection"]
+        if type(selection) is not dict or selection.keys() != {
+            "declared_assets",
+            "requested_assets",
+        }:
+            raise ValueError
+        declared = selection["declared_assets"]
+        requested = selection["requested_assets"]
+        if (
+            type(declared) is not list
+            or not 2 <= len(declared) <= _MATERIALIZATION_ASSET_LIMIT
+            or not _asset_selection(declared)
+            or declared != sorted(declared)
+            or (declared_assets is not None and declared != declared_assets)
+            or type(requested) is not list
+            or len(requested) != 1
+            or requested[0] not in declared
+            or asset not in declared
+            or (report["status"] == "unrequested") != (asset != requested[0])
+        ):
+            raise ValueError
+        fields.add("selection")
+        if report["status"] == "succeeded":
+            if report.keys() != fields | {"materialization"}:
+                raise ValueError
+            _check_materialization_evidence(report["materialization"])
+        elif report.keys() != fields:
+            raise ValueError
+        return
+    if selected or report["status"] == "unrequested":
+        raise ValueError
     if report["status"] == "succeeded":
         if report.keys() == fields | {"materializations"}:
             _check_materializations(report["materializations"], asset, declared_assets)
@@ -1244,8 +1326,12 @@ def _materialization_report(
     ordinary=None,
     prerequisites=(),
     artifact_prerequisite=None,
+    selected=False,
+    inspect_subset=False,
 ):
     expected = _MATERIALIZATION_STATUSES
+    if inspect_subset:
+        expected += ("unrequested",)
     unknown = ""
     if task is not None:
         expected = {0: ("succeeded",), 1: ("failed",)}.get(result.returncode, ())
@@ -1258,7 +1344,15 @@ def _materialization_report(
     try:
         report = _decode(result.stdout)
         if ordinary is None:
-            _check_materialization_report(report, asset, task, declared_assets, expected)
+            _check_materialization_report(
+                report,
+                asset,
+                task,
+                declared_assets,
+                expected,
+                selected=selected,
+                inspect_subset=inspect_subset,
+            )
         else:
             _check_dag_materialization_report(
                 report, task, declared_assets, ordinary, prerequisites, result.returncode,
@@ -1274,6 +1368,7 @@ def _materialization_report(
 
 
 def _materialization_graph(tasks):
+    _reject_subsettable(tasks)
     if len(tasks) == 1:
         entry = tasks[0]
         if (
@@ -1343,7 +1438,32 @@ def _materialization_graph(tasks):
     return producer, ordinary, predecessors
 
 
-def materialize(source, db=None, *, postgres=False, artifact_root):
+def preview_materialization(source, *, asset):
+    """Explain declaration-level impact without running source or using a backend."""
+    if not _asset_key(asset):
+        raise ValueError("asset must be a valid declared asset key")
+    _, tasks = _plan(_read_source(source))
+    entries = _task_entries(tasks)
+    if any("subsettable" in entry for entry in entries):
+        entry = _subset_producer(entries, asset)
+        impacted = [asset]
+    else:
+        entry = next(
+            (entry for entry in entries if asset in entry.get("assets", ())), None
+        )
+        if entry is None:
+            raise ValueError("requested asset has no declared producer")
+        impacted = list(entry["assets"])
+    return {
+        "version": 1,
+        "task": entry["name"],
+        "declared_assets": entry["assets"],
+        "requested_assets": [asset],
+        "impacted_assets": impacted,
+    }
+
+
+def materialize(source, db=None, *, postgres=False, artifact_root, asset=None):
     """Materialize a producer's declared assets in a fresh local database.
 
     Select a SQLite path or postgres=True (trusted local RUSTFLOW_POSTGRES_DSN).
@@ -1367,8 +1487,17 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
 
+    With ``asset=key``, only SQLite is supported. The source must contain one
+    task declaring two to four assets with subsettable=True and taking only
+    requested_asset, not a bound input. It returns up to 2 KiB of bytes for
+    the requested key. No other task, input, after, or retry is supported.
+    A subsettable producer requires an explicit selection; an ordinary
+    producer does not accept one. Use preview_materialization() to see impact.
+
     The version-1 producer report names the first key in lexical order as
-    "asset". Producer success includes "materialization" for one key or a
+    "asset", or the requested key in selected execution. Selected execution
+    also reports "selection" with declared_assets and requested_assets.
+    Producer success includes "materialization" for one key or a
     "materializations" map for multiple keys accepted together. A multi-task
     run wraps this report under "producer" and adds a "downstream" map of all
     non-producer tasks, including all prerequisites despite the name. Entries
@@ -1388,11 +1517,18 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     run() does not select this completion contract.
     """
     backend = _backend_args(db, postgres)
+    if asset is not None and postgres:
+        raise ValueError("selected materialization is SQLite only")
     root = _absolute_path(
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
     plan = _execution_plan(source)
-    entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
+    if asset is not None:
+        entry = _subset_producer(plan["tasks"], asset)
+        ordinary, prerequisites = None, ()
+        plan["requested_asset"] = asset
+    else:
+        entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
     assets = entry["assets"]
     artifact_prerequisite = prerequisites[0] if len(entry["inputs"]) == 1 else None
     plan["artifacts"] = True
@@ -1407,12 +1543,13 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         ) from None
     return _materialization_report(
         result,
-        assets[0],
+        assets[0] if asset is None else asset,
         task=entry["name"],
         declared_assets=assets,
         ordinary=ordinary,
         prerequisites=prerequisites,
         artifact_prerequisite=artifact_prerequisite,
+        selected=asset is not None,
     )
 
 
@@ -1422,13 +1559,17 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     Select the existing SQLite db or postgres=True for the configured local
     PostgreSQL database. The report names the requested key as "asset" and,
     for a successful multi-asset task, includes the full "materializations" map.
+    For a subsettable task it reports the retained selection and an
+    unrequested sibling has status "unrequested" with no evidence.
     No source, task execution, or artifact store access is needed. The report
     describes retained native evidence, not current availability of the bytes.
     """
     if not _asset_key(asset):
         raise ValueError("asset must be a valid declared asset key")
     args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
-    return _materialization_report(_native((args, None), capture=True), asset)
+    return _materialization_report(
+        _native((args, None), capture=True), asset, inspect_subset=not postgres
+    )
 
 
 def cancel(task, db=None, *, postgres=False):

@@ -13,7 +13,9 @@ from .local import (
     _identifier,
     _materialization_graph,
     _plan,
+    _reject_subsettable,
     _scalar,
+    _subset_producer,
     _task_entries,
     _version_one,
 )
@@ -42,11 +44,14 @@ def _request(raw):
     if not _version_one(message):
         raise ValueError("invalid worker request")
     artifacts = message.pop("artifacts", False)
+    selected = "requested_asset" in message
+    requested_asset = message.pop("requested_asset", None)
     materialization_assets = None
     if "materialization_assets" in message:
         materialization_assets = message.pop("materialization_assets")
         if (
-            artifacts is not True
+            selected
+            or artifacts is not True
             or type(materialization_assets) is not list
             or not 2 <= len(materialization_assets) <= _MATERIALIZATION_ASSET_LIMIT
         ):
@@ -69,6 +74,12 @@ def _request(raw):
     # Inline input bytes have their own limit, independent of the output batch.
     inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
     code, tasks = _plan(message["source"])
+    if selected:
+        producer = _subset_producer(_task_entries(tasks), requested_asset)
+        if not artifacts or inputs or name != producer["name"]:
+            raise ValueError("invalid selected worker request")
+        return code, name, inputs, False, artifacts, None, requested_asset
+    _reject_subsettable(tasks.values())
     options = tasks.get(name)
     # Control edges are validated in the plan, not passed as function arguments.
     if options is None or inputs.keys() != options["inputs"].keys():
@@ -90,11 +101,28 @@ def _request(raw):
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
 
 
-def _execute(code, name, inputs, retry_enabled, artifacts, materialization_assets=None):
+def _execute(
+    code,
+    name,
+    inputs,
+    retry_enabled,
+    artifacts,
+    materialization_assets=None,
+    requested_asset=None,
+):
     namespace = {"__name__": "_flow_local_source"}
     # Module initialization and import errors are not task classifications.
     exec(code, namespace)
     function = namespace[name]
+    if requested_asset is not None:
+        value = function(requested_asset=requested_asset)
+        if type(value) is bytes and len(value) <= _ARTIFACT_LIMIT:
+            return {
+                "version": 1,
+                "status": "succeeded",
+                "value": {"bytes_hex": value.hex()},
+            }
+        return {"version": 1, "status": "failed"}
     try:
         value = function(**inputs)
     except RetryTask as exc:

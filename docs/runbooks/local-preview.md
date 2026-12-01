@@ -170,9 +170,9 @@ The SDK equivalents are `local.materialize(source, db, artifact_root=...)`
 and `local.inspect_materialization(asset, db)`. For PostgreSQL, omit `db`
 and pass `postgres=True` to either call. `materialize` needs a fresh database
 and the same trusted, persistent storage on the runner host as bounded local bytes.
-One declared key requires a `bytes` return, including empty bytes. For two to
-four declared keys, return a dictionary with every exact key and a `bytes`
-value for each. The total payload must not exceed 2 KiB. For example:
+Without `--asset`, one declared key requires a `bytes` return, including empty
+bytes. For two to four declared keys, return a dictionary with every exact key
+and a `bytes` value for each. The total payload must not exceed 2 KiB. For example:
 
 ```python
 @task(assets=["sales:daily/totals", "sales:daily/audit"])
@@ -180,8 +180,8 @@ def totals():
     return {"sales:daily/totals": b"total=12\n", "sales:daily/audit": b"rows=4\n"}
 ```
 
-The native claim reserves all declared assets in that database, then accepts
-all verified references with one receipt and one outbox record. A missing,
+The all-required native claim reserves all declared assets in that database,
+then accepts all verified references with one receipt and one outbox record. A missing,
 extra, invalid, or oversized output publishes no sibling. The same declaration
 under `flow run` still describes producer intent and does not publish an asset.
 
@@ -252,8 +252,47 @@ exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
 evidence but does not report follower status.
 
-This route does not support subset execution, general mixed DAGs, retry, resume,
-rerun, restore, configured placement, partitions, checks, logical versions, shared
+### Select one key on SQLite
+
+For a source with exactly one task and no inputs, `after`, retry, or placement,
+declare two to four keys and opt in with `subsettable=True`:
+
+```python
+from flow_sdk.local import task
+
+@task(assets=["warehouse:daily", "warehouse:monthly"], subsettable=True)
+def produce(requested_asset):
+    return requested_asset.encode("ascii")
+```
+
+RustFlow supplies `requested_asset`; do not declare it in `inputs`. Return
+`bytes` of at most 2 KiB for that key, not a map. With an existing private CAS
+directory and a fresh SQLite database, request exactly one declared key:
+
+```sh
+flow local materialize producer.py --asset warehouse:monthly --dry-run
+flow local materialize producer.py --db subset.sqlite --artifact-root "$PWD/cas" --asset warehouse:monthly
+flow inspect-materialization warehouse:monthly --db subset.sqlite
+flow inspect-materialization warehouse:daily --db subset.sqlite
+```
+
+The `local` prefix is optional for `materialize`. The SDK equivalents are
+`local.preview_materialization(source, asset=key)` and
+`local.materialize(source, db, artifact_root=..., asset=key)`.
+The static preview returns `version`, `task`, `declared_assets` (sorted),
+`requested_assets` (one key), and `impacted_assets`. It does not execute or import
+the source or touch a database or artifact store. For an ordinary producer it
+shows all declared siblings as impacted, not permission to execute a subset:
+omit `--asset` in that case to materialize all required keys. A subsettable
+producer without an explicit key is refused; selected execution is SQLite-only.
+
+The selected report adds `selection` with `declared_assets` and `requested_assets`.
+On success the requested key has one `materialization` receipt. The unrequested
+sibling has status `unrequested` with no evidence. Both can be inspected after
+the source and artifact store are offline.
+
+Materialization does not support general mixed DAGs, retry, resume, rerun,
+artifact restore, configured placement, partitions, checks, logical versions, shared
 or remote storage, protected execution, or historical asset satisfaction. An
 accepted materialization is not proof of logical data change.
 

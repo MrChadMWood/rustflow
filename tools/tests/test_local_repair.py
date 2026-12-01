@@ -63,6 +63,32 @@ def request(original=ORIGINAL, repaired=REPAIRED, repair_tasks=("B",), tasks=Non
 
 
 class LocalRepair(unittest.TestCase):
+    def test_static_subset_requires_matching_explicit_selection_and_source(self):
+        source = dedent("""\
+            from flow_sdk.local import task
+
+            @task(assets=['ns:b', 'ns:a'], subsettable=True)
+            def produce(requested_asset):
+                raise RuntimeError('must not run')
+        """)
+        task = {"name": "produce", "inputs": {}, "assets": ["ns:a", "ns:b"], "subsettable": True}
+        frame = {"version": 1, "original": source, "tasks": [task]}
+        selected = {**frame, "requested_asset": "ns:b"}
+        self.accept(json.dumps(selected).encode())
+        for invalid in (
+            frame,
+            {**selected, "requested_asset": None},
+            {**selected, "requested_asset": "ns:unknown"},
+            {**selected, "tasks": [{**task, "subsettable": 1}]},
+            {**selected, "tasks": [{k: v for k, v in task.items() if k != "subsettable"}]},
+            {**selected, "original": source + "\n@task\ndef extra():\n    return None\n"},
+            {**selected, "original": source.replace("subsettable=True", "subsettable=True, after=[]")},
+            {**frame, "repaired": source.replace("raise RuntimeError('must not run')", "return b'x'"),
+             "repair_tasks": ["produce"]},
+        ):
+            with self.subTest(invalid=invalid):
+                self.refuse(json.dumps(invalid).encode())
+
     @classmethod
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()

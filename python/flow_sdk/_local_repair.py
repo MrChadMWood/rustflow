@@ -15,6 +15,8 @@ from .local import (
     _decode,
     _identifier,
     _plan,
+    _reject_subsettable,
+    _subset_producer,
     _task_entries,
     _version_one,
 )
@@ -107,8 +109,13 @@ def _verify(raw):
     message = _decode(raw)
     if not _version_one(message):
         raise ValueError("invalid static request")
-    if message.keys() == {"version", "original", "tasks"}:
+    static_fields = {"version", "original", "tasks"}
+    if message.keys() in (static_fields, static_fields | {"requested_asset"}):
         _, tasks = _plan(message["original"])
+        if "requested_asset" in message:
+            _subset_producer(_task_entries(tasks), message["requested_asset"])
+        else:
+            _reject_subsettable(tasks.values())
         _check_declarations(message["tasks"], tasks)
         return
     if message.keys() != {
@@ -131,6 +138,8 @@ def _verify(raw):
     original, repaired = message["original"], message["repaired"]
     original_code, original_tasks = _plan(original)
     repaired_code, repaired_tasks = _plan(repaired)
+    _reject_subsettable(original_tasks.values())
+    _reject_subsettable(repaired_tasks.values())
     if not names <= original_tasks.keys() or original_tasks != repaired_tasks:
         raise ValueError("repair must preserve task declarations")
     _check_declarations(message["tasks"], original_tasks)
