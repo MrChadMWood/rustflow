@@ -70,7 +70,7 @@ def main(argv=None):
         prog="flow",
         description=(
             "Plan, run, resume, rerun, or inspect a local Python DAG, "
-            "materialize one task's assets, cancel one task, restore a missing artifact, "
+            "materialize a root task's assets, cancel one task, restore a missing artifact, "
             "or recover a local deployment."
         ),
         allow_abbrev=False,
@@ -81,7 +81,14 @@ def main(argv=None):
     )
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     materialize = commands.add_parser(
-        "materialize", help="materialize one to four assets from one task", allow_abbrev=False
+        "materialize",
+        help="materialize one to four assets from a root task",
+        description=(
+            "Materialize one to four assets from a root task with one worker. "
+            "SQLite also supports up to three ordinary tasks depending on the root via after. "
+            "No inputs or retries. PostgreSQL supports only a single producer task."
+        ),
+        allow_abbrev=False,
     )
     materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     _add_backend(materialize, db_help="new SQLite database")
