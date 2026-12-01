@@ -1263,7 +1263,7 @@ def _materialization_report(
     return report
 
 
-def _materialization_graph(tasks, *, postgres):
+def _materialization_graph(tasks):
     if len(tasks) == 1:
         entry = tasks[0]
         if (
@@ -1293,8 +1293,6 @@ def _materialization_graph(tasks, *, postgres):
     predecessors = producer.get("after", ())
     prerequisite = None
     if predecessors:
-        if postgres:
-            raise ValueError("a materialization prerequisite is supported only on SQLite")
         if len(predecessors) != 1 or ordinary[predecessors[0]]:
             raise ValueError(
                 "materialize requires exactly one root prerequisite directly before the producer"
@@ -1319,10 +1317,10 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
 
     Select a SQLite path or postgres=True (trusted local RUSTFLOW_POSTGRES_DSN).
     A root producer may have up to three ordinary followers on either backend.
-    SQLite also allows one ordinary root prerequisite directly before the producer
-    and up to two ordinary followers. The producer runs only after committed
-    prerequisite success. The producer declares one to four asset keys; other
-    tasks declare none. Every follower must depend on the producer directly or
+    Either backend also allows one ordinary root prerequisite directly before
+    the producer and up to two ordinary followers. Only committed prerequisite
+    success lets the producer run. The producer declares one to four asset keys;
+    other tasks declare none. Every follower must depend on the producer directly or
     transitively through after and may also name the prerequisite. No task may
     declare inputs or retry. One worker runs the graph. The producer returns
     bytes for one key or a dict from every declared key to bytes for multiple
@@ -1348,7 +1346,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
     plan = _execution_plan(source)
-    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"], postgres=postgres)
+    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"])
     assets = entry["assets"]
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)

@@ -86,7 +86,7 @@ def main(argv=None):
         description=(
             "Materialize one to four assets from one producer with one worker. "
             "SQLite and PostgreSQL support a root producer with up to three ordinary followers. "
-            "SQLite also supports one ordinary root prerequisite directly before the producer "
+            "Both also support one ordinary root prerequisite directly before the producer "
             "and up to two ordinary followers. Followers must depend directly or transitively "
             "on the producer via after and may also name the prerequisite. "
             "Other tasks cannot declare assets. No inputs or retries."

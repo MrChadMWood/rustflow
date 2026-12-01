@@ -311,8 +311,8 @@ class LocalMaterialization(unittest.TestCase):
                     self.assertIn(error, stderr.getvalue())
             run.assert_not_called()
 
-    def test_sqlite_gated_graph_uses_same_frame_and_report_shape(self):
-        self._select_backend(False)
+    @_both_backends
+    def test_gated_graph_uses_same_frame_and_report_shape(self):
         self.source.write_text(_GATED_SOURCE, encoding="utf-8")
         report = {"version": 1, "producer": _MULTI_SUCCESS, "downstream": _GATED_ORDINARY}
         with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
@@ -341,8 +341,8 @@ class LocalMaterialization(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue()), report)
             self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_gated_graph_boundary_refuses_before_launch(self):
-        self._select_backend(False)
         detached = "\n@task\ndef other():\n    return None\n"
         with patch.object(local.subprocess, "run") as run:
             for source, error in (
@@ -362,10 +362,6 @@ class LocalMaterialization(unittest.TestCase):
                     self.source.write_text(source, encoding="utf-8")
                     self._assert_graph_refused(error)
 
-            self._select_backend(True)
-            for source in (_GATED_PAIR, _GATED_SOURCE):
-                self.source.write_text(source, encoding="utf-8")
-                self._assert_graph_refused("only on SQLite")
             run.assert_not_called()
 
     def _assert_graph_refused(self, error):
@@ -376,8 +372,8 @@ class LocalMaterialization(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "")
         self.assertIn(error, stderr.getvalue())
 
+    @_both_backends
     def test_gated_graph_definitive_failures(self):
-        self._select_backend(False)
         for source, report in (
             (_GATED_PAIR, {**_GATED_FAILURE, "downstream": {"gate": _FOLLOWER_FAILED}}),
             (_GATED_SOURCE, _GATED_FAILURE),
@@ -405,8 +401,8 @@ class LocalMaterialization(unittest.TestCase):
                 self.assertEqual(stderr.getvalue(), "")
                 self.assertEqual(run.call_count, 2)
 
+    @_both_backends
     def test_gated_graph_rejects_inconsistent_or_uncertain_reports(self):
-        self._select_backend(False)
         self.source.write_text(_GATED_SOURCE, encoding="utf-8")
         blocked = {"follow": _BLOCKED, "last": _BLOCKED}
         for result in (
@@ -493,7 +489,7 @@ class LocalMaterialization(unittest.TestCase):
         self.assertEqual(exc.exception.code, 0)
         help_text = " ".join(stdout.getvalue().split())
         for text in ("one worker", "SQLite and PostgreSQL support a root producer with up to three",
-                     "SQLite also supports one ordinary root prerequisite", "up to two ordinary followers",
+                     "Both also support one ordinary root prerequisite", "up to two ordinary followers",
                      "directly or transitively on the producer via after",
                      "No inputs or retries", "all non-producer tasks in downstream",
                      "producer pending without evidence"):
