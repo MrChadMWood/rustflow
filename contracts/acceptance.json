@@ -946,7 +946,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --locked -p flow-store --lib native_task::materialization::tests::scope && bash tools/test-native-postgres.sh --with-minio",
+        "covers": "Native whole-asset and slice producers in different runs arbitrate the same asset scope. Independent slices progress. An overlapping late report retains its original receipt and exact artifact without changing the held reservation or granting managed output authority.",
+        "limitations": "Native operational scope keys only; no public partition planning, dynamic reservation, current-pointer promotion, or external write arbitration.",
+        "inputs": "Linux and locked Cargo dependencies; PostgreSQL coverage uses disposable PostgreSQL 16.4 and versioned MinIO fixtures."
+      }
     },
     {
       "acceptance_id": "R32-W14",
