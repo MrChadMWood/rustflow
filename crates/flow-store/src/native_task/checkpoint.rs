@@ -170,6 +170,11 @@ pub(super) fn validate_advance(
         }
         return Ok(());
     };
+    // Legacy empty capture uses an opaque digest rather than a declared
+    // capture contract. Do not turn a pinned ordinary worker into a capture.
+    if super::worker_checkpoint::has_pin(tx, id)? {
+        return Err(Rejection::Conflict.into());
+    }
     let current = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     let expected = capture.contract_digest().ok_or(Rejection::Invalid)?;
     if if batch.is_some() {

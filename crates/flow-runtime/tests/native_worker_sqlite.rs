@@ -66,6 +66,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(name: &str) -> (Self, SqliteTaskStore) {
+        Self::with_namespace(name, "native-worker")
+    }
+
+    fn with_namespace(name: &str, namespace: &str) -> (Self, SqliteTaskStore) {
         let parent = if Path::new("/tmp/opencode").is_dir() {
             PathBuf::from("/tmp/opencode")
         } else {
@@ -84,7 +88,7 @@ impl Fixture {
             }
         };
         let fixture = Self(root);
-        let store = SqliteTaskStore::initialize(&fixture.db(), "native-worker").unwrap();
+        let store = SqliteTaskStore::initialize(&fixture.db(), namespace).unwrap();
         (fixture, store)
     }
 
@@ -546,6 +550,244 @@ fn recover(store: &mut SqliteTaskStore, expected: &str, recovery: Recovery) {
         assert_eq!(store.recover_expired(&key).unwrap(), recovery);
         Some(())
     });
+}
+
+#[cfg(target_os = "linux")]
+mod replacement {
+    use super::*;
+    use flow_model::{
+        Error,
+        artifact_ref::ArtifactRef,
+        native_task::PredecessorEvidence,
+        result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+    };
+    use flow_runtime::replacement_worker::{
+        HandoffError, ReplacementArtifacts, ReplacementWorker, VerifiedReturn,
+    };
+    use flow_store::{native_artifacts::LocalArtifacts, worker_checkpoint::WorkerCheckpointReads};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+    const INPUT: &[u8] = b"exact predecessor result";
+    const STATE: &[u8] = b"exact first worker state";
+
+    #[derive(Clone, Copy, Debug)]
+    enum Damage {
+        None,
+        NoPin,
+        MissingInput,
+        CorruptInput,
+        MissingState,
+        CorruptState,
+    }
+
+    #[test]
+    fn replacement_reads_exact_retained_input_and_checkpoint_after_authoritative_expiry() {
+        handoff(Damage::None);
+    }
+
+    #[test]
+    fn replacement_never_cold_starts_when_retained_state_or_input_is_unusable() {
+        std::thread::scope(|scope| {
+            for damage in [
+                Damage::NoPin,
+                Damage::MissingInput,
+                Damage::CorruptInput,
+                Damage::MissingState,
+                Damage::CorruptState,
+            ] {
+                scope.spawn(move || handoff(damage));
+            }
+        });
+    }
+
+    fn handoff(damage: Damage) {
+        let (fixture, mut planner) = Fixture::with_namespace(&format!("handoff-{damage:?}"), WS);
+        let root = fixture.0.canonicalize().unwrap().join("cas");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let provisioning_cas = LocalArtifacts::initialize(&root, WS).unwrap();
+        let deadline = || Instant::now() + DEADLINE;
+        let input = provisioning_cas.install(INPUT, 1024, deadline()).unwrap();
+
+        let invocation = Invocation {
+            id: id("consumer"),
+            definition: blob_digest(b"resume exact state"),
+            inputs: blob_digest(b"required predecessor"),
+            output_contract: blob_digest(b"ordinary return"),
+            loss_policy: LossPolicy::RetrySafe,
+        };
+        let predecessors = vec!["producer".to_string()];
+        submit(&mut planner, "producer", LossPolicy::Hold);
+        planner
+            .submit_after(&invocation, None, &predecessors)
+            .unwrap();
+        let producer_worker = planner.register_worker("producer").unwrap();
+        let production = planner
+            .claim(&id("producer"), &producer_worker, LONG_LEASE)
+            .unwrap()
+            .unwrap();
+        let bundle = return_bundle(ReturnValue::Artifact(input.clone()));
+        let predecessor = planner
+            .complete_local_bundle(
+                &Completion {
+                    fence: production.fence,
+                    commit: "exact-producer-commit".into(),
+                    status: OutcomeStatus::Succeeded,
+                    outcome: bundle.outcome_digest(),
+                },
+                &bundle,
+                &provisioning_cas,
+                1024,
+                deadline(),
+            )
+            .unwrap();
+
+        let mut first = SqliteTaskStore::open(&fixture.db()).unwrap();
+        let first_worker = first.register_worker("consumer").unwrap();
+        let writer_cas = LocalArtifacts::open(&root, WS).unwrap();
+        let checkpoint = writer_cas.install(STATE, 1024, deadline()).unwrap();
+        let original = first
+            .claim(&invocation.id, &first_worker, 1500)
+            .unwrap()
+            .unwrap();
+        let pin = (!matches!(damage, Damage::NoPin)).then(|| {
+            first
+                .commit_worker_checkpoint(&original.fence, &checkpoint, &writer_cas, deadline())
+                .unwrap()
+        });
+        assert_eq!(
+            planner.pending_outcomes(10).unwrap(),
+            [predecessor.completion.commit.clone()]
+        );
+        recover(&mut planner, "consumer", Recovery::Ready);
+
+        let object =
+            |reference: &ArtifactRef| root.join(WS).join(reference.local_blob_name().unwrap());
+        let corrupt = |reference: &ArtifactRef, length| {
+            let path = object(reference);
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, vec![b'x'; length]).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o400)).unwrap();
+        };
+        let expected_error = match damage {
+            Damage::None => None,
+            Damage::NoPin => Some("REPLACEMENT_CHECKPOINT_MISSING"),
+            Damage::MissingInput => {
+                fs::remove_file(object(&input)).unwrap();
+                Some("ARTIFACT_UNAVAILABLE")
+            }
+            Damage::CorruptInput => {
+                corrupt(&input, INPUT.len());
+                Some("ARTIFACT_DIGEST_MISMATCH")
+            }
+            Damage::MissingState => {
+                fs::remove_file(object(&checkpoint)).unwrap();
+                Some("ARTIFACT_UNAVAILABLE")
+            }
+            Damage::CorruptState => {
+                corrupt(&checkpoint, STATE.len());
+                Some("ARTIFACT_DIGEST_MISMATCH")
+            }
+        };
+
+        let mut replacement = SqliteTaskStore::open(&fixture.db()).unwrap();
+        let replacement_worker = replacement.register_worker("consumer").unwrap();
+        assert_ne!(replacement_worker, first_worker);
+        let reader_cas = LocalArtifacts::open(&root, WS).unwrap();
+        let runner = ReplacementWorker::new(
+            replacement.deployment(),
+            &invocation,
+            &predecessors,
+            ReplacementArtifacts::local(&reader_cas),
+        )
+        .unwrap();
+        let returned = runner.dispatch(
+            &mut replacement,
+            &invocation.id,
+            &replacement_worker,
+            LONG_LEASE,
+            deadline(),
+            |inputs| {
+                assert!(expected_error.is_none(), "no cold start for {damage:?}");
+                assert_eq!(inputs.admission.fence.epoch, 2);
+                assert_eq!(
+                    inputs.admission.fence.worker_incarnation,
+                    replacement_worker
+                );
+                assert_eq!(
+                    inputs.admission.predecessors,
+                    [PredecessorEvidence {
+                        task: "producer".into(),
+                        commit: predecessor.completion.commit.clone(),
+                        outcome: predecessor.completion.outcome.clone(),
+                    }]
+                );
+                let [retained] = inputs.predecessors.as_slice() else {
+                    panic!("expected one exact predecessor")
+                };
+                assert_eq!(retained.receipt, predecessor);
+                let VerifiedReturn::Artifact { reference, bytes } = &retained.value else {
+                    panic!("missing exact predecessor bytes")
+                };
+                assert_eq!(reference, &input);
+                assert_eq!(bytes.as_slice(), INPUT);
+                let verified = inputs.checkpoint.expect("no cold start on replacement");
+                assert_eq!(Some(verified.pin), pin);
+                assert_eq!(verified.bytes.as_slice(), STATE);
+                // No control transaction spans dispatch: an independent writer can
+                // renew the replacement's exact live fence here.
+                planner.renew(&inputs.admission.fence, LONG_LEASE).unwrap();
+                inputs.admission.fence
+            },
+        );
+
+        assert_rejection(
+            first.checkpoint_for_fence(&original.fence).unwrap_err(),
+            Rejection::Stale,
+        );
+        let result_bundle = return_bundle(ReturnValue::Bool(false));
+        let mut completed = Completion {
+            fence: original.fence,
+            commit: "consumer-result".into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: result_bundle.outcome_digest(),
+        };
+        assert_rejection(
+            first
+                .complete_bundle(&completed, &result_bundle)
+                .unwrap_err(),
+            Rejection::Stale,
+        );
+        assert!(planner.lookup(&completed.commit).unwrap().is_none());
+        if let Some(expected) = expected_error {
+            assert!(
+                matches!(returned, Err(HandoffError::Inputs(Error(actual))) if actual == expected),
+                "{damage:?}: {returned:?}"
+            );
+            assert_eq!(
+                planner.pending_outcomes(10).unwrap(),
+                [predecessor.completion.commit]
+            );
+        } else {
+            completed.fence = returned.unwrap().expect("replacement dispatched");
+            let receipt = replacement
+                .complete_bundle(&completed, &result_bundle)
+                .unwrap();
+            assert_eq!(planner.lookup(&completed.commit).unwrap(), Some(receipt));
+        }
+    }
+
+    fn return_bundle(value: ReturnValue) -> ResultBundle {
+        ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: Some(value),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    }
 }
 
 #[test]

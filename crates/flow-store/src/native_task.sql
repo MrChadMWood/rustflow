@@ -145,6 +145,18 @@ CREATE TABLE attempt (
 
 CREATE INDEX attempt_expired ON attempt (deadline, run, revision, task) WHERE state = 'dispatch';
 
+-- One immutable worker-state pin. The epoch-1 attempt retains the original
+-- writer identity even after expiry, completion and restore activation.
+CREATE TABLE worker_checkpoint (
+    run TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch = 1),
+    artifact BLOB NOT NULL CHECK (length(artifact) BETWEEN 1 AND 2048),
+    PRIMARY KEY (run, revision, task),
+    FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
+) STRICT, WITHOUT ROWID;
+
 -- The row itself is both retained classified-failure evidence and the retry
 -- schedule. Its attempt FK retains the original authority and worker.
 CREATE TABLE preview_retry_failure (

@@ -58,6 +58,7 @@ pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 #[cfg(target_os = "linux")]
 mod restore;
 mod trigger;
+mod worker_checkpoint;
 mod write_scope;
 pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
 pub use trigger::{
@@ -66,7 +67,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 52;
+const FORMAT_VERSION: i32 = 53;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
