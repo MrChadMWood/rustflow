@@ -21,7 +21,7 @@ use flow_store::{
         preview_materialization::PreviewMaterialization,
     },
 };
-use flow_store_postgres::{Error, PostgresTasks};
+use flow_store_postgres::{CatalogTaskCut, Error, PostgresTasks, TriggerEvaluation};
 use postgres::{Client, Config, NoTls, error::SqlState};
 use std::{
     collections::BTreeMap,
@@ -130,6 +130,13 @@ fn assert_unpublished(store: &PostgresTasks, completion: &Completion) {
             .is_empty()
     );
     assert!(store.pending_outcomes(10).unwrap().is_empty());
+}
+
+fn assert_no_restore_target(client: &mut Client, asset: &str) {
+    assert!(matches!(
+        PostgresTasks::preview_materialization_restore_target(client, asset),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
 }
 
 fn empty_plan() -> PreviewMaterialization {
@@ -303,13 +310,14 @@ fn completed_empty_uses_exact_pin_and_atomic_acceptance_without_cas() {
     );
 
     drop(store);
-    let report =
-        PostgresTasks::inspect_preview_materialization(&mut connect(EMPTY), ASSET).unwrap();
+    let mut reader = connect(EMPTY);
+    let report = PostgresTasks::inspect_preview_materialization(&mut reader, ASSET).unwrap();
     assert_eq!(report.status, "succeeded");
     assert_eq!(report.completed_empty.unwrap().commit, completion.commit);
     assert!(report.materialization.is_none());
     assert!(report.materializations.is_none());
     assert!(report.selection.is_none());
+    assert_no_restore_target(&mut reader, ASSET);
 }
 
 #[test]
@@ -522,8 +530,10 @@ fn verified_publication_and_outbox_roll_back_together() {
         "pending"
     );
     assert!(PostgresTasks::inspect_preview_materialization(&mut admin, "warehouse:other").is_err());
+    assert_no_restore_target(&mut admin, ASSET);
 
     let (completion, bundle, reference) = proposal(&mut store, &plan);
+    assert_no_restore_target(&mut admin, ASSET);
     assert!(matches!(
         store.hold_preview_completed_empty(&completion.fence),
         Err(Error::Rejected(Rejection::Conflict))
@@ -642,6 +652,57 @@ fn verified_publication_and_outbox_roll_back_together() {
         receipt
     );
 
+    let mut reader = connect(PUBLICATION);
+    reader
+        .batch_execute("SET default_transaction_read_only = on")
+        .unwrap();
+    assert_eq!(
+        PostgresTasks::preview_materialization_restore_target(&mut reader, ASSET).unwrap(),
+        (
+            plan.invocation.id.task.clone(),
+            completion.commit.clone(),
+            reference,
+        )
+    );
+    assert_no_restore_target(&mut reader, "warehouse:other");
+    assert!(matches!(
+        PostgresTasks::preview_materialization_restore_target(&mut reader, "not an asset"),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(store.lookup(&completion.commit).unwrap(), Some(receipt));
+    assert_eq!(
+        store.pending_outcomes(10).unwrap(),
+        [completion.commit.as_str()]
+    );
+
+    assert_restore_requires_closed_ledger(&mut admin, &mut reader, &store, &plan);
+
+    // Valid SQL rows still need the exact retained bundle and outbox proof.
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET outcome = $1",
+            &[&blob_digest(b"other accepted outcome")],
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::preview_materialization_restore_target(&mut reader, ASSET),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET outcome = $1",
+            &[&completion.outcome],
+        )
+        .unwrap();
+    assert!(PostgresTasks::preview_materialization_restore_target(&mut reader, ASSET).is_ok());
+    admin
+        .execute("DELETE FROM flow_native_v1.outcome_outbox", &[])
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::preview_materialization_restore_target(&mut reader, ASSET),
+        Err(Error::Invariant)
+    ));
+
     // Reuse this test's dedicated disposable database for the standalone
     // selected producer, keeping the existing all-required controls above.
     drop(store);
@@ -649,6 +710,74 @@ fn verified_publication_and_outbox_roll_back_together() {
         .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
         .unwrap();
     standalone_subset(&mut admin);
+}
+
+fn assert_restore_requires_closed_ledger(
+    admin: &mut Client,
+    reader: &mut Client,
+    store: &PostgresTasks,
+    plan: &PreviewMaterialization,
+) {
+    let reject = |reader: &mut Client| {
+        let report = PostgresTasks::inspect_preview_materialization(reader, ASSET).unwrap();
+        assert_eq!(report.status, "succeeded");
+        assert!(matches!(
+            PostgresTasks::preview_materialization_restore_target(reader, ASSET),
+            Err(Error::Invariant)
+        ));
+    };
+    for (dirty, clean) in [
+        (
+            "UPDATE flow_native_v1.write_anchor SET kind = 'resource'",
+            "UPDATE flow_native_v1.write_anchor SET kind = 'asset'",
+        ),
+        (
+            "INSERT INTO flow_native_v1.write_anchor VALUES ('resource', 'unrelated')",
+            "DELETE FROM flow_native_v1.write_anchor WHERE kind = 'resource'",
+        ),
+        (
+            "CREATE TABLE flow_native_v1.preview_rerun_link (plan bytea)",
+            "DROP TABLE flow_native_v1.preview_rerun_link",
+        ),
+        (
+            "INSERT INTO flow_native_v1.capture_source VALUES ('unrelated')",
+            "DELETE FROM flow_native_v1.capture_source",
+        ),
+    ] {
+        admin.batch_execute(dirty).unwrap();
+        reject(reader);
+        admin.batch_execute(clean).unwrap();
+    }
+    store
+        .accept_trigger_evaluation(&TriggerEvaluation {
+            trigger: "unrelated-trigger".into(),
+            id: "evaluation".into(),
+            expected_revision: 0,
+            next_cursor: b"cursor".to_vec(),
+            requests: vec![],
+        })
+        .unwrap();
+    reject(reader);
+    admin
+        .batch_execute(
+            "DELETE FROM flow_native_v1.trigger_evaluation;
+             DELETE FROM flow_native_v1.trigger_head",
+        )
+        .unwrap();
+
+    store
+        .publish_catalog_task_cut(&CatalogTaskCut {
+            task: "unrelated-task".into(),
+            definition: plan.invocation.definition.clone(),
+            inputs: plan.invocation.inputs.clone(),
+            output_contract: plan.invocation.output_contract.clone(),
+        })
+        .unwrap();
+    reject(reader);
+    admin
+        .batch_execute("DELETE FROM flow_native_v1.catalog_task_cut")
+        .unwrap();
+    assert!(PostgresTasks::preview_materialization_restore_target(reader, ASSET).is_ok());
 }
 
 fn standalone_subset(admin: &mut Client) {
@@ -992,6 +1121,7 @@ fn subset_controls(admin: &mut Client, plan: &PreviewMaterialization, unrequeste
     let mut reader = connect(PUBLICATION);
     for key in selected {
         let report = expect(&mut reader, key, "succeeded");
+        assert_no_restore_target(&mut reader, key);
         let evidence = report
             .materializations
             .unwrap_or_else(|| BTreeMap::from([(key.clone(), report.materialization.unwrap())]));
@@ -1052,6 +1182,7 @@ fn expired_fence_is_passively_held_without_publication_or_recovery() {
     let report = PostgresTasks::inspect_preview_materialization(&mut connect(LOST), ASSET).unwrap();
     assert_eq!(report.status, "held");
     assert!(report.materialization.is_none());
+    assert_no_restore_target(&mut connect(LOST), ASSET);
     lock.rollback().unwrap();
     assert!(matches!(
         store.complete_local_materializations(
@@ -1269,6 +1400,7 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
     for key in &keys {
         let report = PostgresTasks::inspect_preview_materialization(&mut reader, key).unwrap();
         assert_eq!((&report.asset, report.status), (key, "succeeded"));
+        assert_no_restore_target(&mut reader, key);
         assert!(report.materialization.is_none());
         let evidence = report.materializations.unwrap();
         assert_eq!(evidence.len(), keys.len());
@@ -1493,6 +1625,7 @@ fn required_materialization_dag_gates_followers_and_inspects_only_the_root() {
         assert_eq!(evidence.artifact, reference.to_value());
     };
     inspect(&mut reader);
+    assert_no_restore_target(&mut reader, ASSET);
     assert_eq!(
         reader
             .query_one(

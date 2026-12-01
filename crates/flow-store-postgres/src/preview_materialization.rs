@@ -368,32 +368,78 @@ impl PostgresTasks {
         client: &mut Client,
         asset: &str,
     ) -> Result<PreviewMaterializationReport, Error> {
-        validate(valid_preview_asset_key(asset))?;
-        let mut tx = read_transaction(client)?;
-        local_preview::require_preview_server(&mut tx)?;
-        if !has_marker(&mut tx)? {
-            return Err(Error::UnsupportedFormat);
-        }
-        check_format(&mut tx)?;
-        let row = tx
-            .query_opt(
-                "SELECT d.incarnation, d.active FROM flow_native_v1.deployment d
+        inspect_snapshot(client, asset, |tx, deployment, graph, active| {
+            inspect(tx, deployment, graph, asset, active)
+        })
+    }
+
+    /// Read the exact accepted local artifact (task, commit, reference) for a
+    /// standalone, all-required producer of this one asset. Uses the same
+    /// read-only snapshot and retained proof as inspection, without opening the
+    /// CAS or granting execution or publication authority.
+    pub fn preview_materialization_restore_target(
+        client: &mut Client,
+        asset: &str,
+    ) -> Result<(String, String, ArtifactRef), Error> {
+        inspect_snapshot(client, asset, |tx, deployment, graph, active| {
+            let plan = &graph.plan;
+            if !graph.full_standalone || plan.assets() != [asset] {
+                return Err(Rejection::Conflict.into());
+            }
+            let Some(materialized) = read_producer(tx, deployment, graph, active)?.materialized
+            else {
+                return Err(Rejection::Conflict.into());
+            };
+            if !tx
+                .query_one(include_str!("preview_materialization_restore.sql"), &[])?
+                .try_get::<_, bool>(0)?
+            {
+                return Err(Error::Invariant);
+            }
+            let mut artifacts = materialized.bundle.artifacts();
+            let (Some(reference), None) = (artifacts.next(), artifacts.next()) else {
+                return Err(Error::Invariant);
+            };
+            let record = materialized.evidence.get(asset).ok_or(Error::Invariant)?;
+            Ok((
+                plan.invocation.id.task.clone(),
+                record.commit.clone(),
+                reference.clone(),
+            ))
+        })
+    }
+}
+
+fn inspect_snapshot<T>(
+    client: &mut Client,
+    asset: &str,
+    read: impl FnOnce(&mut Transaction<'_>, &Deployment, &Graph, bool) -> Result<T, Error>,
+) -> Result<T, Error> {
+    validate(valid_preview_asset_key(asset))?;
+    let mut tx = read_transaction(client)?;
+    local_preview::require_preview_server(&mut tx)?;
+    if !has_marker(&mut tx)? {
+        return Err(Error::UnsupportedFormat);
+    }
+    check_format(&mut tx)?;
+    let row = tx
+        .query_opt(
+            "SELECT d.incarnation, d.active FROM flow_native_v1.deployment d
              JOIN flow_native_v1.preview_materialization_v1 m USING (singleton, incarnation)
              WHERE d.singleton AND d.namespace = $1",
-                &[&NAMESPACE],
-            )?
-            .ok_or(Rejection::Conflict)?;
-        let deployment = Deployment {
-            namespace: NAMESPACE.into(),
-            incarnation: row.try_get(0)?,
-        };
-        let active = row.try_get(1)?;
-        let head = placement::read_head_state(&mut tx)?;
-        let graph = read_graph(&mut tx, &deployment, &head)?;
-        let report = inspect(&mut tx, &deployment, &graph, asset, active)?;
-        tx.commit()?;
-        Ok(report)
-    }
+            &[&NAMESPACE],
+        )?
+        .ok_or(Rejection::Conflict)?;
+    let deployment = Deployment {
+        namespace: NAMESPACE.into(),
+        incarnation: row.try_get(0)?,
+    };
+    let active = row.try_get(1)?;
+    let head = placement::read_head_state(&mut tx)?;
+    let graph = read_graph(&mut tx, &deployment, &head)?;
+    let result = read(&mut tx, &deployment, &graph, active)?;
+    tx.commit()?;
+    Ok(result)
 }
 
 fn canonical_selection(selection: &PreviewMaterializationSelection) -> Result<String, Error> {
@@ -504,6 +550,8 @@ struct Graph {
     plan: PreviewMaterialization,
     producer: LockedInvocation,
     ordinary: Vec<(LockedInvocation, Role)>,
+    // Only this shape has a SQL NULL plan pin, not even a degenerate DAG.
+    full_standalone: bool,
     two_scalar_gate: bool,
 }
 
@@ -725,7 +773,8 @@ fn read_graph(
         .ok_or(Error::Invariant)?;
     let id = invocation_id(&row);
     let assets: Vec<String> = row.try_get(3)?;
-    let (plan, dag) = read_plan(&id, &assets, row.try_get(4)?)?;
+    let retained: Option<&str> = row.try_get(4)?;
+    let (plan, dag) = read_plan(&id, &assets, retained)?;
     if id != plan.invocation.id || assets != plan.assets() {
         return Err(Error::Invariant);
     }
@@ -770,6 +819,7 @@ fn read_graph(
         plan,
         producer,
         ordinary,
+        full_standalone: retained.is_none(),
         two_scalar_gate: dag
             .as_ref()
             .is_some_and(InstalledMaterializationGraphPlan::has_two_scalar_inputs),
@@ -983,7 +1033,7 @@ fn inspect(
     // A negative projection must not hide corrupt pins or accepted evidence.
     let ProducerState {
         mut status,
-        evidence,
+        materialized,
         completed_empty,
         mixed_outputs,
     } = read_producer(tx, deployment, graph, active)?;
@@ -995,7 +1045,7 @@ fn inspect(
     let (mut materialization, mut materializations) = (None, None);
     if !plan.assets().iter().any(|key| key == asset) {
         status = "unrequested";
-    } else if let Some(mut evidence) = evidence {
+    } else if let Some(MaterializedProducer { mut evidence, .. }) = materialized {
         if plan.assets().len() == 1 {
             materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
         } else {
@@ -1017,9 +1067,15 @@ fn inspect(
 
 struct ProducerState {
     status: &'static str,
-    evidence: Option<BTreeMap<String, PreviewMaterializationEvidence>>,
+    materialized: Option<MaterializedProducer>,
     completed_empty: Option<PreviewCompletedEmptyEvidence>,
     mixed_outputs: Option<PreviewMixedOutputEvidence>,
+}
+
+struct MaterializedProducer {
+    evidence: BTreeMap<String, PreviewMaterializationEvidence>,
+    // The typed bundle is retained for restore; the report is only a projection.
+    bundle: ResultBundle,
 }
 
 fn read_producer(
@@ -1073,7 +1129,7 @@ fn read_producer(
         return Err(Error::Invariant);
     }
     let row = read_attempt(tx, deployment, id)?;
-    let mut evidence = None;
+    let mut materialized = None;
     let mut completed_empty = None;
     let mut mixed_outputs = None;
     let status = match (invocation.epoch, invocation.state.as_str(), row) {
@@ -1120,10 +1176,10 @@ fn read_producer(
                             );
                             "succeeded"
                         } else {
-                            evidence = Some(
-                                plan.evidence(commit, &bundle)
-                                    .map_err(|_| Error::Invariant)?,
-                            );
+                            let evidence = plan
+                                .evidence(commit, &bundle)
+                                .map_err(|_| Error::Invariant)?;
+                            materialized = Some(MaterializedProducer { evidence, bundle });
                             "succeeded"
                         }
                     }
@@ -1136,7 +1192,7 @@ fn read_producer(
     };
     Ok(ProducerState {
         status,
-        evidence,
+        materialized,
         completed_empty,
         mixed_outputs,
     })

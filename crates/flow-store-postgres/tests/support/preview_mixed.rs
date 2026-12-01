@@ -324,10 +324,11 @@ fn preview_mixed_uses_exact_pin_and_atomic_acceptance() {
     set_pin(&mut admin, &raw);
     drop(store);
 
+    let mut reader = connect(MIXED);
     for asset in [ASSET, SIBLING] {
-        let report =
-            PostgresTasks::inspect_preview_materialization(&mut connect(MIXED), asset).unwrap();
+        let report = PostgresTasks::inspect_preview_materialization(&mut reader, asset).unwrap();
         assert_eq!(report.status, "succeeded");
+        assert_no_restore_target(&mut reader, asset);
         assert!(report.materialization.is_none() && report.materializations.is_none());
         assert!(report.completed_empty.is_none() && report.selection.is_none());
         assert_eq!(
