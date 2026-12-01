@@ -6,16 +6,26 @@ import sys
 from flow_sdk import local
 
 verb, *args = sys.argv[1:]
+
+
+def selection(assets):
+    if not assets:
+        return {}
+    if len(assets) == 1:
+        return {"asset": assets[0]}
+    return {"assets": assets}
+
+
 try:
     if verb == "preview":
-        source, asset = args
-        report = local.preview_materialization(source, asset=asset)
+        source, *assets = args
+        report = local.preview_materialization(source, **selection(assets))
     elif verb == "materialize":
         source, backend, root, *assets = args
-        assert len(assets) <= 1
         db = {"postgres": True} if backend == "--postgres" else {"db": backend}
-        selection = {"asset": assets[0]} if assets else {}
-        report = local.materialize(source, artifact_root=root, **db, **selection)
+        report = local.materialize(
+            source, artifact_root=root, **db, **selection(assets)
+        )
     else:
         assert verb == "inspect-materialization"
         asset, backend = args

@@ -1,4 +1,4 @@
-"""Exercise installed single-key subset materialization on SQLite or PG16 (R32-S05)."""
+"""Exercise installed single-key subsets on SQLite/PG16 and SQLite pairs (R32-S05)."""
 
 import argparse
 import hashlib
@@ -29,13 +29,31 @@ from ordinary_rerun import check_effects, install
 from postgres_preview import DSN, Journey
 
 DECLARATION = '@task(assets=["ns:b", "ns:a"], subsettable=True)'
+PAIR_DECLARATION = '@task(assets=["ns:c", "ns:b", "ns:a"], subsettable=True)'
 TWO = ["ns:a", "ns:b"]
+THREE = ["ns:a", "ns:b", "ns:c"]
 FOUR = ["ns:a", "ns:b", "ns:c", "ns:d"]
+PAIR = ["ns:c", "ns:a"]  # Unsorted on input, with an unrequested sibling in between.
 UNKNOWN = "ns:unknown"
 
 
+def selected(requested):
+    return sorted(original_order(requested))
+
+
+def original_order(requested):
+    return [requested] if isinstance(requested, str) else requested or []
+
+
+def call_log(requested):
+    line = requested if isinstance(requested, str) else json.dumps(selected(requested))
+    return (line + "\n").encode("ascii")
+
+
 def check_report(report, asset, declared, requested, status):
-    fields = {key: value for key, value in report.items() if key != "materialization"}
+    keys = selected(requested)
+    evidence = "materializations" if len(keys) == 2 else "materialization"
+    fields = {key: value for key, value in report.items() if key != evidence}
     require(
         type(report["version"]) is int
         and fields
@@ -44,19 +62,20 @@ def check_report(report, asset, declared, requested, status):
             "task": "producer",
             "asset": asset,
             "status": status,
-            "selection": {"declared_assets": declared, "requested_assets": [requested]},
+            "selection": {"declared_assets": declared, "requested_assets": keys},
         },
         f"{status}/{asset}: incorrect subset report envelope or selection",
     )
     require(
-        ("materialization" in report) == (status == "succeeded"),
+        (evidence in report) == (status == "succeeded"),
         f"{status}/{asset}: incorrect publication evidence",
     )
 
 
 def check_native(db, cas, requested, report, pg=None):
     # Inspect only; the installed engine must create the invocation and all evidence.
-    asset, coordinate = slots([requested])[requested]
+    keys = selected(requested)
+    expected_slots = slots(keys)
     status = report["status"]
     succeeded = status == "succeeded"
 
@@ -74,13 +93,15 @@ def check_native(db, cas, requested, report, pg=None):
     [(task, revision, count, required, epoch)] = rows(
         "task, revision, scope_count, required_outputs, epoch", "invocation"
     )
-    require((task, count, epoch) == ("producer", 1, 1), "wrong subset invocation")
+    require(
+        (task, count, epoch) == ("producer", len(keys), 1), "wrong subset invocation"
+    )
     if pg:
         [(stored_task, stored_revision, selection, outputs)] = rows(
             "task, revision, plan, assets", "preview_materialization_v1"
         )
         require(
-            (stored_task, stored_revision, outputs) == (task, revision, [requested])
+            (stored_task, stored_revision, outputs) == (task, revision, keys)
             and json.loads(selection) == report["selection"],
             "PostgreSQL did not pin the standalone selection and exact output",
         )
@@ -91,23 +112,30 @@ def check_native(db, cas, requested, report, pg=None):
             and not rows("singleton", "preview_materialization_dag"),
             "native invocation did not pin the standalone subset selection",
         )
-    binding = content_id(
-        "asset_binding",
-        {
-            "preview": "local-materialization-v1",
+    requirements = {
+        key: {
+            "asset": asset,
             "coordinate": coordinate,
-            "revision": revision,
-            "task": task,
-        },
-    )
+            "binding": content_id(
+                "asset_binding",
+                {
+                    "preview": "local-materialization-v1",
+                    "coordinate": coordinate,
+                    "revision": revision,
+                    "task": task,
+                },
+            ),
+        }
+        for key, (asset, coordinate) in expected_slots.items()
+    }
     require(
         json.loads(required)
-        == [{"asset": asset, "coordinate": coordinate, "binding": binding}],
-        "native invocation did not require exactly the selected output",
+        == sorted(requirements.values(), key=lambda row: row["coordinate"]),
+        "native invocation did not require exactly the selected outputs",
     )
     require(
-        rows("task, kind, name, slice", "declared_write")
-        == [(task, "asset", asset, "")],
+        sorted(rows("task, kind, name, slice", "declared_write"))
+        == sorted((task, "asset", asset, "") for asset, _ in expected_slots.values()),
         "write authority included an unrequested asset",
     )
     [(attempt, attempt_task, attempt_epoch)] = rows("id, task, epoch", "attempt")
@@ -119,10 +147,21 @@ def check_native(db, cas, requested, report, pg=None):
     )
     if pg:
         require(
-            rows("kind, name", "write_anchor") == [("asset", asset)],
+            rows("kind, name", "write_anchor")
+            == [("asset", expected_slots[keys[0]][0])],
             "write exclusion anchored an unrequested asset",
         )
     else:
+        require(
+            sorted(
+                rows(
+                    "kind, name, slice",
+                    "write_reservation JOIN declared_write USING (run, revision, task)",
+                )
+            )
+            == sorted(("asset", asset, "") for asset, _ in expected_slots.values()),
+            "SQLite reservation did not bind exactly the selected write scopes",
+        )
         require(
             rows("highwater", "write_generation") == [(1,)],
             "an unexpected write generation was allocated",
@@ -148,50 +187,60 @@ def check_native(db, cas, requested, report, pg=None):
         )
         return
 
-    key = requested.encode("ascii")
-    payload = key + (bytes(range(256)) * 8)[: 2048 - len(key)]
-    digest = hashlib.sha256(payload).hexdigest()
     workspace = bundle["workspace"]
     require(
         re.fullmatch(r"workspace:r128:[0-9a-f]{32}", workspace), "invalid workspace"
     )
-    artifact = {
-        "format": "artifact-ref-v1",
-        "backend": "local",
-        "workspace_id": workspace,
-        "blob_digest": f"sha256:{digest}",
-        "byte_count": str(len(payload)),
-    }
-    identity = hashlib.sha256(
-        f"rustflow/native-materialization/v1\0{workspace}\0{commit}\0{coordinate}".encode()
-    ).hexdigest()
-    require(
-        report["materialization"]
-        == {
+    evidence, outputs, blobs = {}, [], set()
+    for key, slot in requirements.items():
+        size = 2048 // len(keys)
+        payload = (key.encode("ascii") + bytes(range(256)) * 8)[:size]
+        digest = hashlib.sha256(payload).hexdigest()
+        artifact = {
+            "format": "artifact-ref-v1",
+            "backend": "local",
+            "workspace_id": workspace,
+            "blob_digest": f"sha256:{digest}",
+            "byte_count": str(len(payload)),
+        }
+        coordinate = slot["coordinate"]
+        identity = hashlib.sha256(
+            f"rustflow/native-materialization/v1\0{workspace}\0{commit}\0{coordinate}".encode()
+        ).hexdigest()
+        evidence[key] = {
             "id": f"materialization:sha256:{identity}",
             "commit": commit,
             "artifact": artifact,
-        },
-        "subset evidence did not bind the selected coordinate and exact receipt",
+        }
+        outputs.append(
+            {
+                "binding": slot["binding"],
+                "coordinate": coordinate,
+                "kind": "materialized",
+                "artifact": artifact,
+            }
+        )
+        blob = cas / workspace / f"blob-{digest}"
+        require(blob.read_bytes() == payload, f"{key}: incorrect persisted bytes")
+        blobs.add(blob)
+    require(
+        (
+            report["materializations"]
+            if len(keys) == 2
+            else {keys[0]: report["materialization"]}
+        )
+        == evidence,
+        "subset evidence did not bind exactly the selected coordinates and receipt",
     )
     require(
         bundle["status"] == "SUCCEEDED"
         and bundle["returned"] is None
         and bundle["checks"] == []
-        and bundle["outputs"]
-        == [
-            {
-                "binding": binding,
-                "coordinate": coordinate,
-                "kind": "materialized",
-                "artifact": artifact,
-            }
-        ],
-        "native bundle did not publish exactly the selected output",
+        and bundle["outputs"] == sorted(outputs, key=lambda row: row["coordinate"]),
+        "native bundle did not publish exactly the selected outputs",
     )
-    blob = cas / workspace / f"blob-{digest}"
     require(
-        list(cas.glob("*/blob-*")) == [blob] and blob.read_bytes() == payload,
+        set(cas.glob("*/blob-*")) == blobs,
         "CAS did not contain solely the selected output's exact bytes",
     )
 
@@ -203,6 +252,7 @@ def journey(root, flow, python, env, pg=None):
     shutil.copyfile(FIXTURES / "subset_materialization_sdk.py", driver)
     sdk = [python, "-I", driver]
     subset = (FIXTURES / "subset_materialization.py").read_text(encoding="utf-8")
+    pair = (FIXTURES / "subset_pair_materialization.py").read_text(encoding="utf-8")
     all_required = (FIXTURES / "multi_materialization.py").read_text(encoding="utf-8")
     fresh = {}
 
@@ -230,7 +280,10 @@ def journey(root, flow, python, env, pg=None):
     def backend_args(db):
         return ["--postgres"] if pg else ["--db", db]
 
-    def materialize(route, source, backend, cas, asset):
+    def asset_flags(assets):
+        return [part for key in original_order(assets) for part in ("--asset", key)]
+
+    def materialize(route, source, backend, cas, assets):
         if route == "sdk":
             return [
                 *sdk,
@@ -238,10 +291,9 @@ def journey(root, flow, python, env, pg=None):
                 source,
                 backend,
                 cas,
-                *([] if asset is None else [asset]),
+                *original_order(assets),
             ]
         backend = [backend] if backend == "--postgres" else ["--db", backend]
-        selection = [] if asset is None else ["--asset", asset]
         return [
             flow,
             "materialize",
@@ -249,13 +301,13 @@ def journey(root, flow, python, env, pg=None):
             *backend,
             "--artifact-root",
             cas,
-            *selection,
+            *asset_flags(assets),
         ]
 
-    def preview(route, source, asset):
+    def preview(route, source, assets):
         if route == "sdk":
-            return [*sdk, "preview", source, asset]
-        return [flow, "materialize", source, "--asset", asset, "--dry-run"]
+            return [*sdk, "preview", source, *original_order(assets)]
+        return [flow, "materialize", source, *asset_flags(assets), "--dry-run"]
 
     def inspect(route, db, asset):
         if route == "sdk":
@@ -283,9 +335,31 @@ def journey(root, flow, python, env, pg=None):
     ]
     if pg:
         cases.append(("sdk", FOUR, "ns:d", "loss"))
+    else:
+        cases.extend(
+            [("cli", THREE, PAIR, "exact"), ("sdk", FOUR, ["ns:d", "ns:a"], "exact")]
+        )
+        cases.extend(
+            (route, FOUR, PAIR, mode)
+            for route, mode in (
+                ("cli", "partial"),
+                ("sdk", "extra"),
+                ("cli", "wrong-key"),
+                ("sdk", "wrong-value"),
+                ("cli", "wrong-container"),
+                ("sdk", "oversize"),
+                ("cli", "exception"),
+            )
+        )
     for route, keys, requested, mode in cases:
-        name = f"{route}-{mode}"
-        definition = subset.replace('["ns:b", "ns:a"]', json.dumps(keys[::-1]))
+        requested_keys = selected(requested)
+        first = requested_keys[0]
+        paired = len(requested_keys) == 2
+        name = f"{'pair-' if paired else ''}{route}-{mode}"
+        fixture, declaration = (pair, THREE) if paired else (subset, TWO)
+        definition = fixture.replace(
+            json.dumps(declaration[::-1]), json.dumps(keys[::-1])
+        )
         cwd, source, db, cas = case(name, definition)
         if mode == "exact":
             plan = json.loads(invoke(name, preview(route, source, requested), cwd, db))
@@ -296,13 +370,19 @@ def journey(root, flow, python, env, pg=None):
                     "version": 1,
                     "task": "producer",
                     "declared_assets": keys,
-                    "requested_assets": [requested],
-                    "impacted_assets": [requested],
+                    "requested_assets": requested_keys,
+                    "impacted_assets": requested_keys,
                 },
                 f"{name}: wrong subset preview",
             )
             require(
-                not invoke(name, preview(route, source, UNKNOWN), cwd, db, code=2),
+                not invoke(
+                    name,
+                    preview(route, source, [first, UNKNOWN] if paired else UNKNOWN),
+                    cwd,
+                    db,
+                    code=2,
+                ),
                 f"{name}: preview reported an unknown key",
             )
             untouched(cwd, source, db)
@@ -324,16 +404,19 @@ def journey(root, flow, python, env, pg=None):
             report = {
                 "version": 1,
                 "task": "producer",
-                "asset": requested,
+                "asset": first,
                 "status": "held",
-                "selection": {"declared_assets": keys, "requested_assets": [requested]},
+                "selection": {
+                    "declared_assets": keys,
+                    "requested_assets": requested_keys,
+                },
             }
         else:
             report = json.loads(stdout)
-            check_report(report, requested, keys, requested, status)
+            check_report(report, first, keys, requested, status)
         calls = cwd / "requested-assets"
         require(
-            calls.read_bytes() == f"{requested}\n".encode(),
+            calls.read_bytes() == call_log(requested),
             "wrong body argument or call count",
         )
         imports = (cwd / "source-imports").read_bytes()
@@ -361,7 +444,7 @@ def journey(root, flow, python, env, pg=None):
                         source,
                         *rerun_backend,
                         "--asset",
-                        requested,
+                        first,
                         "--artifact-root",
                         cas,
                     ],
@@ -381,10 +464,20 @@ def journey(root, flow, python, env, pg=None):
                 snapshot(db) == before,
                 "continuation or rerun changed the subset database",
             )
+            require(
+                (cwd / "source-imports").read_bytes() == imports
+                and calls.read_bytes() == call_log(requested),
+                "continuation or rerun imported source or reran the worker",
+            )
         source.unlink()
         cas.rename(cwd / "offline-cas")
         if route == "cli" and success:
-            artifact = report["materialization"]["artifact"]
+            record = (
+                report["materializations"][first]
+                if paired
+                else report["materialization"]
+            )
+            artifact = record["artifact"]
             copy = (
                 cwd
                 / "offline-cas"
@@ -419,7 +512,9 @@ def journey(root, flow, python, env, pg=None):
                 check_postgres_restart(before, after)
                 before = after
                 check_native(db, cwd / "offline-cas", requested, report, pg)
+        if pg or paired:
             shutil.rmtree(cwd / "offline-cas")
+        if pg:
             pg.sql(
                 "postgres",
                 f"ALTER DATABASE {db} SET default_transaction_read_only = on",
@@ -433,10 +528,10 @@ def journey(root, flow, python, env, pg=None):
                 retained = json.loads(
                     invoke(name, inspect(reader, db, asset), operator, db)
                 )
-                if asset == requested:
+                if asset in requested_keys:
                     check_report(retained, asset, keys, requested, status)
                     require(
-                        retained == report,
+                        retained == {**report, "asset": asset},
                         f"{name}: incorrect retained selected report",
                     )
                 else:
@@ -455,7 +550,7 @@ def journey(root, flow, python, env, pg=None):
         )
         require(
             (cwd / "source-imports").read_bytes() == imports
-            and calls.read_bytes() == f"{requested}\n".encode(),
+            and calls.read_bytes() == call_log(requested),
             "inspection imported source or reran the worker",
         )
 
@@ -500,13 +595,33 @@ def journey(root, flow, python, env, pg=None):
         check_effects(cwd, {"producer": 1})
 
     check_preflight(
-        python, env, case, materialize, untouched, subset, all_required, invoke, pg
+        python,
+        env,
+        case,
+        materialize,
+        preview,
+        untouched,
+        subset,
+        pair,
+        all_required,
+        invoke,
+        pg,
     )
     require(set(operator.iterdir()) == {driver}, "inspection wrote operator files")
 
 
 def check_preflight(
-    python, env, case, materialize, untouched, subset, all_required, invoke, pg
+    python,
+    env,
+    case,
+    materialize,
+    preview,
+    untouched,
+    subset,
+    pair,
+    all_required,
+    invoke,
+    pg,
 ):
     extra = '\n\n@task\ndef extra():\n    Path("extra.effect").touch()\n    return 1\n'
     follower = extra.replace("@task\n", '@task(after=["producer"])\n')
@@ -518,6 +633,120 @@ def check_preflight(
         "def producer(requested_asset):", "def producer(requested_asset, value):"
     )
     with_after = option('after=["extra"]') + extra
+
+    def pair_option(text):
+        return pair.replace(PAIR_DECLARATION, PAIR_DECLARATION[:-1] + f", {text})")
+
+    pair_input = (pair_option('inputs={"value": "extra"}') + extra).replace(
+        "def producer(requested_assets):", "def producer(requested_assets, value):"
+    )
+    pair_after = pair_option('after=["extra"]') + extra
+    pair_no_capability = pair.replace(", subsettable=True", "").replace(
+        "def producer(requested_assets):", "def producer():"
+    )
+    pair_all_selected = pair.replace(json.dumps(THREE[::-1]), json.dumps(PAIR))
+
+    if not pg:
+        selection_refusals = {
+            "duplicate": (pair, ["ns:a", "ns:a"]),
+            "unknown": (pair, ["ns:a", UNKNOWN]),
+            "three-requested": (pair, THREE),
+            "all-selected": (pair_all_selected, PAIR),
+            "no-capability": (pair_no_capability, PAIR),
+            "singular-param": (
+                pair.replace(
+                    "def producer(requested_assets):", "def producer(requested_asset):"
+                ),
+                PAIR,
+            ),
+            "extra-param": (
+                pair.replace(
+                    "def producer(requested_assets):",
+                    "def producer(requested_assets, other):",
+                ),
+                PAIR,
+            ),
+        }
+        pair_refusals = {
+            **selection_refusals,
+            "missing-selection": (pair, None),
+            "singular-selection": (pair, "ns:a"),
+            "inputs": (pair_input, PAIR),
+            "after": (pair_after, PAIR),
+            "follower": (pair + follower, PAIR),
+            "extra-task": (pair + extra, PAIR),
+            "retry": (pair_option('retry={"delay_ms": 1}'), PAIR),
+            "too-many-declared": (
+                pair.replace(json.dumps(THREE[::-1]), json.dumps(FOUR + ["ns:e"])),
+                PAIR,
+            ),
+            "partition": (pair_option('partitions=["day"]'), PAIR),
+            "checks": (pair_option('checks=["healthy"]'), PAIR),
+            "logical-version": (pair_option('logical_version="v1"'), PAIR),
+            "protected-operation": (pair_option("once_only=True"), PAIR),
+        }
+        for label, (definition, requested) in pair_refusals.items():
+            name = f"pair-{label}"
+            cwd, source, db, cas = case(name, definition)
+            cas.mkdir(mode=0o700)
+            for route in ("cli", "sdk"):
+                if label in selection_refusals:
+                    require(
+                        not invoke(
+                            name, preview(route, source, requested), cwd, db, code=2
+                        ),
+                        f"{route}/{name}: returned a preview",
+                    )
+                    untouched(cwd, source, db, cas)
+                require(
+                    not invoke(
+                        name,
+                        materialize(route, source, db, cas, requested),
+                        cwd,
+                        db,
+                        code=2,
+                    ),
+                    f"{route}/{name}: returned an execution report",
+                )
+                untouched(cwd, source, db, cas)
+
+        cwd, source, db, _ = case("pair-distributed-artifacts", pair)
+        for route in ("cli", "sdk"):
+            require(
+                not invoke(
+                    route,
+                    materialize(route, source, db, "s3://unused.example/subset", PAIR),
+                    cwd,
+                    db,
+                    code=2,
+                ),
+                "pair accepted a distributed artifact root",
+            )
+            untouched(cwd, source, db)
+
+    cwd, source, db, cas = case("postgres-pair", pair)
+    cas.mkdir(mode=0o700)
+    # Valid SQLite definition/selection, not a malformed source or an invalid root.
+    # In SQLite mode no endpoint is available; in PG mode require no DB changes.
+    for route in ("cli", "sdk"):
+        argv = materialize(route, source, "--postgres", cas, PAIR)
+        endpoint = pg.flow_env(db) if pg else env
+        result = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=endpoint,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        require(
+            result.returncode == 2
+            and not result.stdout
+            and "sqlite" in result.stderr.lower(),
+            f"{route}: did not refuse PostgreSQL pair execution at the backend boundary",
+        )
+        untouched(cwd, source, db, cas)
 
     refusals = {
         "missing-selection": (subset, None),
@@ -757,6 +986,107 @@ def check_preflight(
             result.returncode == 2 and not result.stdout, f"native accepted {label}"
         )
         untouched(cwd, source, db, cas)
+
+    pair_producer = {**producer, "assets": THREE}
+    pair_frame = {
+        "version": 1,
+        "source": pair,
+        "tasks": [pair_producer],
+        "artifacts": True,
+        "requested_assets": selected(PAIR),
+    }
+    cwd, source, db, cas = case("native-pair-control", pair)
+    cas.mkdir(mode=0o700)
+    result = (
+        connected_native(pair_frame, cwd, db, cas)
+        if pg
+        else invoke_native(pair_frame, cwd, ["--postgres"], cas)
+    )
+    require(
+        result.returncode == 2 and not result.stdout and result.stderr,
+        "native accepted the pair on PostgreSQL",
+    )
+    untouched(cwd, source, db, cas)
+    if not pg:
+        single_pg = invoke_native(frame, cwd, ["--postgres"], cas)
+        require(
+            single_pg.returncode == 2
+            and not single_pg.stdout
+            and single_pg.stderr
+            and result.stderr != single_pg.stderr,
+            "native PostgreSQL pair refusal was indistinguishable from missing endpoint",
+        )
+        untouched(cwd, source, db, cas)
+        (cwd / "mode").write_text("exact", encoding="ascii")
+        result = connected_native(pair_frame, cwd, db, cas)
+        require(result.returncode == 0, f"native pair control failed: {result.stderr}")
+        report = json.loads(result.stdout)
+        check_report(report, min(PAIR), THREE, PAIR, "succeeded")
+        check_native(db, cas, PAIR, report)
+        require(
+            (cwd / "requested-assets").read_bytes() == call_log(PAIR),
+            "native pair control did not deliver the sorted pair once",
+        )
+
+        bad_pairs = {
+            "missing": {
+                key: value
+                for key, value in pair_frame.items()
+                if key != "requested_assets"
+            },
+            "one-key": {**pair_frame, "requested_assets": ["ns:a"]},
+            "three-keys": {**pair_frame, "requested_assets": THREE},
+            "duplicate": {**pair_frame, "requested_assets": ["ns:a", "ns:a"]},
+            "unknown": {**pair_frame, "requested_assets": ["ns:a", UNKNOWN]},
+            "unsorted": {**pair_frame, "requested_assets": PAIR},
+            "both-fields": {**pair_frame, "requested_asset": "ns:a"},
+            "all-selected": {
+                **pair_frame,
+                "source": pair_all_selected,
+                "tasks": [{**pair_producer, "assets": selected(PAIR)}],
+            },
+            "no-capability": {
+                **pair_frame,
+                "source": pair_no_capability,
+                "tasks": [{"name": "producer", "assets": THREE, "inputs": {}}],
+            },
+            "undeclared-in-source": {**pair_frame, "source": pair_no_capability},
+            "inputs": {
+                **pair_frame,
+                "source": pair_input,
+                "tasks": [{**pair_producer, "inputs": {"value": "extra"}}, extra_task],
+            },
+            "after": {
+                **pair_frame,
+                "source": pair_after,
+                "tasks": [{**pair_producer, "after": ["extra"]}, extra_task],
+            },
+            "follower": {
+                **pair_frame,
+                "source": pair + follower,
+                "tasks": [pair_producer, {**extra_task, "after": ["producer"]}],
+            },
+            "retry": {
+                **pair_frame,
+                "source": pair_option('retry={"delay_ms": 1}'),
+                "tasks": [{**pair_producer, "retry": {"delay_ms": 1}}],
+            },
+            "placement": {
+                **pair_frame,
+                "placement": wire_refusals["placement"]["placement"],
+            },
+            "repair-source": {**pair_frame, "repair_source": pair},
+            "no-artifacts": {**pair_frame, "artifacts": False},
+        }
+        for label, wire in bad_pairs.items():
+            cwd, source, db, cas = case(f"native-pair-{label}", wire["source"])
+            cas.mkdir(mode=0o700)
+            result = connected_native(wire, cwd, db, cas)
+            require(
+                result.returncode == 2 and not result.stdout,
+                f"native pair accepted {label}",
+            )
+            untouched(cwd, source, db, cas)
 
     graph = wire_refusals["follower"]
     cwd, source, db, cas = case("native-postgres-no-endpoint", graph["source"])
