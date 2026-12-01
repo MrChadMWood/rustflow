@@ -79,6 +79,9 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "environment", help="show local environment diagnostics as JSON", allow_abbrev=False
+    )
     plan = commands.add_parser(
         "plan", help="show the static DAG without running it", allow_abbrev=False
     )
@@ -378,6 +381,9 @@ def main(argv=None):
             2, "flow rerun: requires at least one task or asset seed (--task or --asset)\n"
         )
     try:
+        if options.command == "environment":
+            print(json.dumps(local.environment(), separators=(",", ":")))
+            return 0
         if options.command == "plan":
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
             return 0

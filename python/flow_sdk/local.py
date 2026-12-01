@@ -2,11 +2,13 @@
 
 import ast
 from collections import Counter
+from importlib import metadata
 import io
 from itertools import islice
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import stat
 import subprocess
@@ -20,6 +22,7 @@ __all__ = [
     "LocalRunIncomplete",
     "RetryTask",
     "cancel",
+    "environment",
     "inspect",
     "inspect_materialization",
     "materialize",
@@ -66,6 +69,13 @@ _MATERIALIZATION_UNKNOWN = (
 )
 _CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
+_DISTRIBUTION = "rustflow-local-preview"
+# Installed wheels carry normalized PEP 440 versions. Bound and validate the
+# header before exporting it: metadata can be missing or contain arbitrary text.
+_DISTRIBUTION_VERSION = re.compile(
+    r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?"
+    r"(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[a-z0-9]+(?:\.[a-z0-9]+)*)?"
+)
 
 
 class LocalCommandError(RuntimeError):
@@ -87,6 +97,46 @@ class RetryTask(Exception):
 
 # The worker compares by identity, never by equality or truthiness.
 COMPLETED_EMPTY = object()
+
+
+def _distribution_version():
+    try:
+        versions = metadata.metadata(_DISTRIBUTION).get_all("Version")
+    except (metadata.PackageNotFoundError, OSError, ValueError):
+        return "unknown"
+    if versions is not None and len(versions) == 1:
+        version = versions[0]
+        if (
+            type(version) is str
+            and len(version) <= 128
+            and _DISTRIBUTION_VERSION.fullmatch(version)
+        ):
+            return version
+    return "unknown"
+
+
+def environment():
+    """Return v1 diagnostics as a JSON-ready dict, without running or admitting work.
+
+    The distribution version is ``"unknown"`` when installed version metadata
+    is missing or invalid. The report is not persisted or used for admission.
+    """
+    try:
+        # Use just the OS and machine fields. Avoid platform.uname() fallbacks
+        # that may probe hostnames, environment variables or system commands.
+        system_info = os.uname()
+        system, machine = system_info.sysname, system_info.machine
+    except (AttributeError, OSError):
+        system = machine = "unknown"
+    return {
+        "version": 1,
+        "python": {
+            "implementation": platform.python_implementation(),
+            "version": platform.python_version(),
+        },
+        "platform": {"system": system or "unknown", "machine": machine or "unknown"},
+        "distribution": {"name": _DISTRIBUTION, "version": _distribution_version()},
+    }
 
 
 def task(
