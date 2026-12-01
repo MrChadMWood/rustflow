@@ -122,6 +122,11 @@ impl PreviewMaterialization {
         self.completed_empty.is_some()
     }
 
+    /// The pinned coverage contract, present only for explicit completed-empty plans.
+    pub fn completed_empty_contract(&self) -> Option<&EmptyOutputContract> {
+        self.completed_empty.as_ref()
+    }
+
     /// Build the exact no-artifact proposal; acceptance still requires a live
     /// native fence and the pinned write reservation.
     pub fn completed_empty_bundle(&self) -> Result<ResultBundle> {

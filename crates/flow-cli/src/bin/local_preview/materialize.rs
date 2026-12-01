@@ -42,9 +42,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
     if plan.completed_empty {
-        let Backend::Sqlite(db) = &backend else {
-            return Err(Error::Contract);
-        };
         if artifact_root.is_some() {
             return Err(Error::Contract);
         }
@@ -54,7 +51,23 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             &plan.digest()?,
             &task.assets[0],
         )?;
-        let completion = execute_completed_empty(db, &publication, &plan, &python)?;
+        let completion = match &backend {
+            Backend::Sqlite(db) => {
+                store::require_fresh_sqlite(db)?;
+                let mut store = store::initialize_sqlite(db)?;
+                store.submit_preview_materialization(&publication)?;
+                execute_completed_empty(store, &publication, &plan, &python)?
+            }
+            Backend::Postgres => {
+                let endpoint = SocketEndpoint::from_env()?;
+                PostgresTasks::require_fresh_preview_materialization(&mut endpoint.connect(true)?)?;
+                let store = PostgresTasks::initialize_preview_materialization(
+                    endpoint.connect(false)?,
+                    &publication,
+                )?;
+                execute_completed_empty(store, &publication, &plan, &python)?
+            }
+        };
         let report =
             inspect_backend(&backend, publication.asset()).map_err(|_| Error::Materialization)?;
         let succeeded = completion.status == OutcomeStatus::Succeeded;
@@ -237,15 +250,15 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
 
 type MaterializationOrder<'a> = (Vec<&'a Task>, &'a Task, Vec<&'a Task>);
 
-fn execute_completed_empty(
-    db: &Path,
+fn execute_completed_empty<S: MaterializationStore>(
+    mut store: S,
     publication: &PreviewMaterialization,
     plan: &Plan,
     python: &Path,
-) -> Result<Completion> {
-    store::require_fresh_sqlite(db)?;
-    let mut store = store::initialize_sqlite(db)?;
-    store.submit_preview_materialization(publication)?;
+) -> Result<Completion>
+where
+    Error: From<S::Error>,
+{
     let worker = store.register_worker("local-materializer")?;
     let id = &publication.invocation.id;
     let started = Instant::now();
@@ -273,7 +286,7 @@ fn execute_completed_empty(
         Ok(AttemptReply::CompletedEmpty) => Some(publication.completed_empty_bundle()?),
         Ok(AttemptReply::Failed) => None,
         _ => {
-            store.hold_preview_completed_empty(&claim.fence)?;
+            store.hold_completed_empty(&claim.fence)?;
             return Err(Error::Materialization);
         }
     };
@@ -290,7 +303,7 @@ fn execute_completed_empty(
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
     let receipt = if let Some(bundle) = &bundle {
-        store.complete_empty_outputs(&completion, bundle)?
+        store.accept_completed_empty(&completion, bundle)?
     } else {
         store.complete(&completion)?
     };
@@ -578,6 +591,12 @@ fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
 }
 
 trait MaterializationStore: store::PreviewStore {
+    fn hold_completed_empty(&mut self, fence: &flow_model::native_task::Fence) -> Result<()>;
+    fn accept_completed_empty(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt>;
     fn claim_materialization(
         &mut self,
         id: &InvocationId,
@@ -595,6 +614,19 @@ trait MaterializationStore: store::PreviewStore {
 macro_rules! materialization_store {
     ($store:ty, $claim:ident) => {
         impl MaterializationStore for $store {
+            fn hold_completed_empty(
+                &mut self,
+                fence: &flow_model::native_task::Fence,
+            ) -> Result<()> {
+                Ok(self.hold_preview_completed_empty(fence)?)
+            }
+            fn accept_completed_empty(
+                &mut self,
+                completion: &Completion,
+                bundle: &ResultBundle,
+            ) -> Result<Receipt> {
+                Ok(self.complete_empty_outputs(completion, bundle)?)
+            }
             fn claim_materialization(
                 &mut self,
                 id: &InvocationId,
