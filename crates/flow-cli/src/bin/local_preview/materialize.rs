@@ -41,9 +41,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
-    if plan.requested_assets.is_some() && matches!(&backend, Backend::Postgres) {
-        return Err(Error::Contract);
-    }
     let two_roots = (prerequisites.len() == 2).then(|| {
         prerequisites
             .iter()
