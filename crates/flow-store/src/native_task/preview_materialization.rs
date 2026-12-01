@@ -338,7 +338,8 @@ fn inspect(
             serde_json::from_str(&retained).map_err(|_| CommandError::Format)?;
         let plan = PreviewMaterialization::new_batch(&id.task, &id.revision, &keys)
             .map_err(|_| CommandError::Format)?;
-        if plan.assets().len() < 2 || json!(plan.assets()).to_string() != retained {
+        let canonical = serde_json::to_string(plan.assets()).map_err(|_| CommandError::Format)?;
+        if plan.assets().len() < 2 || canonical != retained {
             return Err(CommandError::Format);
         }
         if !plan.assets().iter().any(|key| key == asset) {

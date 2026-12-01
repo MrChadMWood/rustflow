@@ -438,7 +438,8 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
     for (key, bytes) in keys.iter().zip(&values) {
         if &refs[key] != last {
             assert_eq!(
-                cas.install(bytes, MAX_ARTIFACT_BYTES, deadline()).unwrap(),
+                cas.install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline())
+                    .unwrap(),
                 refs[key]
             );
         }
@@ -459,7 +460,8 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
     assert_no_batch(&mut admin, &store);
     fs::remove_file(path(last)).unwrap();
     for bytes in &values {
-        cas.install(bytes, MAX_ARTIFACT_BYTES, deadline()).unwrap();
+        cas.install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline())
+            .unwrap();
     }
     assert!(matches!(
         publish(&mut store, &bundle, MAX_ARTIFACT_BYTES - 1),
