@@ -144,8 +144,11 @@ def check_native(db, live, status, batch, empty):
             }
         require(
             json.loads(required)
-            == sorted(pinned.values(), key=lambda row: row["coordinate"]),
-            "wrong required output slots",
+            == {
+                "slots": sorted(pinned.values(), key=lambda row: row["coordinate"]),
+                "empty_coordinate": pinned[empty]["coordinate"],
+            },
+            "wrong required output slots or completed-empty role pin",
         )
         writes = con.execute(
             "SELECT run, revision, task, kind, name, slice FROM declared_write ORDER BY name"
