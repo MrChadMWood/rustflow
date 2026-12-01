@@ -1263,7 +1263,7 @@ def _materialization_report(
     return report
 
 
-def _materialization_graph(tasks, *, postgres):
+def _materialization_graph(tasks):
     if len(tasks) == 1:
         entry = tasks[0]
         if (
@@ -1280,8 +1280,6 @@ def _materialization_graph(tasks, *, postgres):
         raise ValueError("materialize supports at most four tasks")
     if any("retry" in entry for entry in tasks):
         raise ValueError("multi-task materialize does not support retry")
-    if postgres and any(entry["inputs"] for entry in tasks):
-        raise ValueError("materialize data inputs are supported only on SQLite")
     producers = [entry for entry in tasks if entry.get("assets")]
     if len(producers) != 1 or len(producers[0]["assets"]) > _MATERIALIZATION_ASSET_LIMIT:
         raise ValueError(
@@ -1333,7 +1331,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     Either backend also allows one ordinary root prerequisite directly before
     the producer and up to two ordinary followers. Only committed prerequisite
     success lets the producer run. The producer declares one to four asset keys;
-    other tasks declare none. On SQLite only, a single-asset producer may bind
+    other tasks declare none. On either backend, a single-asset producer may bind
     the root prerequisite via inputs={"parameter": "prerequisite"} instead of
     after. This passes the exact committed None, bool, or signed 64-bit integer
     to that parameter. No other data inputs are supported. Every follower must
@@ -1362,7 +1360,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
     plan = _execution_plan(source)
-    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"], postgres=postgres)
+    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"])
     assets = entry["assets"]
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)

@@ -302,7 +302,7 @@ class LocalMaterialization(unittest.TestCase):
                 (_DAG_SOURCE.replace("after=['produce']", "after=['join']", 1), "contains a cycle"),
                 (one_follower.replace("@task(after=['produce'])", "@task(inputs={'x': 'produce'})")
                  .replace("follow()", "follow(x)"),
-                 "only on SQLite" if self.postgres else "only on the producer"),
+                  "only on the producer"),
                 (one_follower.replace("after=['produce']", "after=['produce'], retry={'delay_ms': 1}"),
                  "does not support retry"),
                 (one_follower.replace(declaration, f"{declaration}, retry={{'delay_ms': 1}}"),
@@ -364,7 +364,7 @@ class LocalMaterialization(unittest.TestCase):
                  "does not support retry"),
                 (_GATED_PAIR.replace("after=['gate']", "inputs={'x': 'gate'}")
                  .replace("produce()", "produce(x)"),
-                 "only on SQLite" if self.postgres else "exactly one asset"),
+                  "exactly one asset"),
             ):
                 with self.subTest(source=source):
                     self.source.write_text(source, encoding="utf-8")
@@ -372,16 +372,19 @@ class LocalMaterialization(unittest.TestCase):
 
             run.assert_not_called()
 
-    def test_scalar_prerequisite_uses_existing_frame_and_report_on_sqlite(self):
-        self._select_backend(False)
+    @_both_backends
+    def test_scalar_prerequisite_uses_existing_frame_and_report(self):
         graph = [
             {"name": _TASK, "inputs": {"seed": "gate"}, "assets": [_ASSET]},
             {"name": "gate", "inputs": {}},
             {"name": "follow", "inputs": {}, "after": ["gate", _TASK]},
             {"name": "last", "inputs": {}, "after": ["follow", "gate"]},
         ]
-        for count, (followers, value) in enumerate(
-            (("", False), (_GATED_FOLLOWER, None), (_GATED_FOLLOWERS, -(2**63)))
+        for count, followers, value in (
+            (0, "", False),
+            (1, _GATED_FOLLOWER, None),
+            (2, _GATED_FOLLOWERS, -(2**63)),
+            (2, _GATED_FOLLOWERS, 2**63 - 1),
         ):
             entries = graph[:2 + count]
             source = _SCALAR_PAIR.replace("return False", f"return {value!r}") + followers
@@ -396,16 +399,23 @@ class LocalMaterialization(unittest.TestCase):
                 self.assertEqual(result, report)
                 self.assertIs(type(result["downstream"]["gate"]["value"]), type(value))
                 sdk_call = run.call_args
+                self.assertEqual(sdk_call.args, ([
+                    local._NATIVE, "materialize", *self.native_backend,
+                    "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
+                    "--workers", "1",
+                ],))
                 self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
                     "version": 1, "source": source, "artifacts": True, "tasks": entries,
                 })
                 with redirect_stdout(StringIO()) as stdout:
                     self.assertEqual(_local_cli.main(self.cli), 0)
-                self.assertEqual(json.loads(stdout.getvalue()), report)
+                cli_report = json.loads(stdout.getvalue())
+                self.assertEqual(cli_report, report)
+                self.assertIs(type(cli_report["downstream"]["gate"]["value"]), type(value))
                 self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_scalar_prerequisite_refuses_unsupported_graphs_before_launch(self):
-        self._select_backend(False)
         detached = "\n@task\ndef other():\n    return None\n"
         with patch.object(local.subprocess, "run") as run:
             for source, error in (
@@ -425,13 +435,10 @@ class LocalMaterialization(unittest.TestCase):
                 with self.subTest(source=source):
                     self.source.write_text(source, encoding="utf-8")
                     self._assert_graph_refused(error)
-            self._select_backend(True)
-            self.source.write_text(_SCALAR_SOURCE, encoding="utf-8")
-            self._assert_graph_refused("only on SQLite")
             run.assert_not_called()
 
+    @_both_backends
     def test_scalar_prerequisite_failure_keeps_producer_pending(self):
-        self._select_backend(False)
         self.source.write_text(_SCALAR_SOURCE, encoding="utf-8")
         with patch.object(local.subprocess, "run", return_value=_reply(_GATED_FAILURE, 1)) as run:
             with self.assertRaises(local.LocalRunIncomplete) as error:
@@ -569,12 +576,14 @@ class LocalMaterialization(unittest.TestCase):
             _local_cli.main(["materialize", "--help"])
         self.assertEqual(exc.exception.code, 0)
         help_text = " ".join(stdout.getvalue().split())
-        for text in ("one worker", "SQLite and PostgreSQL support a root producer with up to three",
-                     "Both also support one ordinary root prerequisite", "up to two ordinary followers",
-                     "directly or transitively on the producer via after",
-                      "On SQLite only, a single-asset producer may bind that prerequisite's scalar",
-                      "one named input instead of after", "No retries", "all non-producer tasks in downstream",
-                     "producer pending without evidence"):
+        for text in (
+            "one worker", "SQLite and PostgreSQL support a root producer with up to three",
+            "Both also support one ordinary root prerequisite", "up to two ordinary followers",
+            "directly or transitively on the producer via after",
+            "On either backend, a single-asset producer may bind that prerequisite's committed scalar",
+            "one named input instead of after", "No retries", "all non-producer tasks in downstream",
+            "producer pending without evidence",
+        ):
             self.assertIn(text, help_text)
 
     @_both_backends
