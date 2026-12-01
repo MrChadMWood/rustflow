@@ -120,6 +120,11 @@ Configured placement with artifacts, distributed or S3 storage on this path,
 and linked chaining are not supported. Restoring a blob is not restoring the
 database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 
+For an already accepted standalone single-output materialization, use
+[`artifact-restore-materialization`](local-preview.md#restore-missing-bytes-for-one-materialization)
+with `--postgres` on the same trusted local socket. This is a separate command
+from the ordinary task artifact restore above.
+
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)
