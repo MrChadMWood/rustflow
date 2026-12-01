@@ -53,7 +53,8 @@ def check_producer(report, cas, assets, status, receipt):
         workspace = bundle["workspace"]
         ref = record["artifact"]
         require(
-            ref == {
+            ref
+            == {
                 "format": "artifact-ref-v1",
                 "backend": "local",
                 "workspace_id": workspace,
@@ -66,7 +67,9 @@ def check_producer(report, cas, assets, status, receipt):
         require(output["kind"] == "materialized", f"{key}: wrong native output kind")
         reported_outputs.append(output)
         material = f"{workspace}\0{commit}\0{output['coordinate']}"
-        identity = hashlib.sha256(f"rustflow/native-materialization/v1\0{material}".encode())
+        identity = hashlib.sha256(
+            f"rustflow/native-materialization/v1\0{material}".encode()
+        )
         require(
             record["id"] == f"materialization:sha256:{identity.hexdigest()}",
             f"{key}: wrong publication ID",
@@ -92,7 +95,9 @@ def check_downstream(report, statuses):
     for task, status in statuses.items():
         row = downstream[task]
         fields = {"status", "value"} if status == "succeeded" else {"status"}
-        require(row.keys() == fields and row["status"] == status, f"{task}: wrong outcome")
+        require(
+            row.keys() == fields and row["status"] == status, f"{task}: wrong outcome"
+        )
         if status == "succeeded":
             value = VALUES[task]
             require(
@@ -104,7 +109,8 @@ def check_downstream(report, statuses):
 def check_receipts(db, expected, lost):
     rows = receipts(db)
     require(
-        {task: "succeeded" if ok else "failed" for task, _, ok, _, _ in rows} == expected
+        {task: "succeeded" if ok else "failed" for task, _, ok, _, _ in rows}
+        == expected
         and len(rows) == len(expected),
         "native receipts disagree with expected terminal tasks",
     )
@@ -168,7 +174,9 @@ def journey(root, flow, python, env):
     cwd, source, db, cas = case("ordinary", text, "ordinary")
     check_report(
         invoke(
-            "ordinary run", [flow, "run", source, "--db", db, "--artifact-root", cas], cwd
+            "ordinary run",
+            [flow, "run", source, "--db", db, "--artifact-root", cas],
+            cwd,
         ),
         {
             task: ("succeeded", value)
@@ -212,7 +220,9 @@ def journey(root, flow, python, env):
             if status != "blocked" and task != lost
         )
 
-        stdout = invoke(mode, materialize(source, db, cas, via_sdk=via_sdk), cwd, code=code)
+        stdout = invoke(
+            mode, materialize(source, db, cas, via_sdk=via_sdk), cwd, code=code
+        )
         if lost:
             require(not stdout, f"{mode}: uncertain execution returned a report")
         else:
@@ -226,13 +236,31 @@ def journey(root, flow, python, env):
         # Reconstruct the producer view from public inspection when there was
         # no authoritative DAG report (even if the producer itself succeeded).
         producer = (
-            json.loads(invoke(mode, inspect(db, "ns:a"))) if lost else report["producer"]
+            json.loads(invoke(mode, inspect(db, "ns:a")))
+            if lost
+            else report["producer"]
         )
         check_producer(producer, cas, assets, producer_status, receipt)
 
         before = db_snapshot(db, ignore_empty_wal=True)
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "import probe did not observe execution")
+        if mode in {"exact", "producer-loss", "single-branch-loss"}:
+            for label, argv in (
+                (
+                    "ordinary resume",
+                    [flow, "resume", source, "--db", db, "--artifact-root", cas],
+                ),
+                ("ordinary recovery", [flow, "recovery-status", "--db", db]),
+            ):
+                require(
+                    not invoke(f"{mode}: {label}", argv, cwd, code=2),
+                    f"{mode}: {label} accepted a materialization DAG",
+                )
+            require(
+                db_snapshot(db, ignore_empty_wal=True) == before,
+                f"{mode}: excluded lifecycle changed the database",
+            )
         if mode == "single-branch-loss":
             retry_root = cwd / "unused-cas"
             retry_root.mkdir(mode=0o700)
@@ -264,10 +292,15 @@ def journey(root, flow, python, env):
             f"{mode}: inspection changed DB",
         )
         require(not cas.exists(), "inspection recreated CAS")
-        require((cwd / "source-imports").read_bytes() == imports, "inspection imported source")
+        require(
+            (cwd / "source-imports").read_bytes() == imports,
+            "inspection imported source",
+        )
         check_effects(cwd, effects)
 
-    independently_runnable = '\n\n@task\ndef other():\n    mark("other")\n    return 1\n'
+    independently_runnable = (
+        '\n\n@task\ndef other():\n    mark("other")\n    return 1\n'
+    )
     unsupported = {
         "independent": short + independently_runnable,
         "upstream": short.replace(
