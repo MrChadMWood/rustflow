@@ -6,6 +6,7 @@ use flow_model::result_bundle::{
     ProposedOutcome, ResultBundle,
 };
 use flow_store::artifact_verification::{S3VersionReader, verify_configured_s3_version};
+use flow_store::native_task::local_preview::RUN;
 use std::time::Instant;
 
 pub(super) fn s3_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
@@ -32,10 +33,17 @@ pub(super) fn subjects_exist(
     for slot in contract.check_slots() {
         let Some(row) = tx.query_opt(
             "SELECT a.run, a.revision, a.task, a.bundle, coalesce(c.batch_digest, a.outcome)
-             FROM flow_native_v1.acceptance a LEFT JOIN flow_native_v1.source_capture c USING (commit_id)
+             FROM flow_native_v1.acceptance a
+             JOIN flow_native_v1.attempt t
+                 ON (t.run,t.revision,t.task,t.id) = (a.run,a.revision,a.task,a.attempt)
+             JOIN flow_native_v1.write_reservation r
+                 ON (r.run,r.revision,r.task,r.epoch) = (t.run,t.revision,t.task,t.epoch)
+             LEFT JOIN flow_native_v1.source_capture c USING (commit_id)
              WHERE a.commit_id = $1 AND a.succeeded AND a.bundled
-                 AND NOT a.reconciled AND a.consumption IS NULL",
-            &[&slot.subject_commit],
+                 AND NOT a.reconciled AND a.consumption IS NULL AND r.released
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation w
+                     WHERE (w.run,w.revision,w.task) = ($2,$3,$4) AND w.generation <= r.generation)",
+            &[&slot.subject_commit, &id.run, &id.revision, &id.task],
         )? else {
             return Ok(false);
         };
@@ -62,7 +70,7 @@ impl PostgresTasks {
         invocation: &Invocation,
         contract: &CheckedOutputContract,
     ) -> Result<(), Error> {
-        validate(invocation.output_contract == contract.digest())?;
+        validate(invocation.id.run != RUN && invocation.output_contract == contract.digest())?;
         let writes = contract
             .writes(&self.deployment.namespace)
             .map_err(|_| Rejection::Invalid)?;

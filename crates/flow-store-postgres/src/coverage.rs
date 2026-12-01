@@ -4,6 +4,7 @@ use flow_model::result_bundle::{
     CheckedOutputContract, EmptyOutputContract, MaterializedOutputContract, MixedOutputContract,
     ResultBundle,
 };
+use flow_store::native_task::local_preview::RUN;
 
 pub(super) enum RequiredOutputs {
     Empty(EmptyOutputContract),
@@ -108,12 +109,23 @@ pub(super) fn check_pin(
     raw: &str,
 ) -> Result<RequiredOutputs, Error> {
     if let Ok(contract) = CheckedOutputContract::parse(raw) {
+        let standalone: bool = tx
+            .query_one(
+                "SELECT NOT retry_safe AND ordinary_retry_delay_ms IS NULL
+                    AND cardinality(predecessors) = 0 AND placement IS NULL
+                    AND capture_contract IS NULL AND protected_binding IS NULL
+                    AND consumption_contract IS NULL AND protected_consumption IS NULL
+                    AND NOT once_only AND NOT gated_dispatch
+                 FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)",
+                &params(id),
+            )?
+            .try_get(0)?;
         let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
-        if id.run == preview_materialization::RUN
+        if !standalone
+            || id.run == RUN
+            || id.run == preview_materialization::RUN
             || contract.digest() != digest
             || !write_scope::matches_declaration(tx, id, Some(&writes))?
-            || checkpoint::read_contract(tx, id)?.is_some()
-            || protected::read_binding(tx, id)?.is_some()
             || !materialization::subjects_exist(tx, id, namespace, &contract)?
         {
             return Err(Error::Invariant);
