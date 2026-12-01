@@ -345,10 +345,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl --postgres",
-        "covers": "Selecting one declared key previews all sibling keys on the indivisible ordinary producer and preserves exact retained task inputs.",
-        "limitations": "Producer selection only; no subset execution, materialization credit, partitions or historical asset satisfaction.",
-        "inputs": "Exact Linux x86_64 CPython preview wheel and a disposable PostgreSQL 16 Unix-socket fixture."
+        "command": "python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl --postgres",
+        "covers": "An explicitly subsettable SQLite producer publishes one selected declared asset and leaves its siblings unfilled; passive inspection distinguishes the request from accepted evidence. Selecting one key of an indivisible producer previews impact on every sibling without executing the producer.",
+        "limitations": "Subset execution is SQLite only, for one unpartitioned key of one local producer without task dependencies. No partitioned selection, history satisfaction, combined graphs, or protected operations.",
+        "inputs": "Exact Linux x86_64 CPython preview wheel and private local SQLite/CAS paths. The separate PostgreSQL producer-selection regression uses a disposable PostgreSQL 16 Unix socket."
       }
     },
     {
