@@ -83,21 +83,21 @@ fn local_preview_rerun_target_is_atomic_validated_and_not_restorable() {
         PostgresTasks::initialize_local_preview_rerun(connect(url), &invalid_history),
         Err(Error::Rejected(Rejection::Invalid))
     ));
-    let repair = PreviewRepair {
-        task: "consumer".into(),
-        source_digest: blob_digest(b"def consumer(): return None"),
-    };
+    let source = blob_digest(b"def consumer(): return None\ndef downstream(): return 2\n");
     let mut omitted = plan.clone();
-    omitted.repair = Some(PreviewRepair {
-        task: "producer".into(),
-        ..repair.clone()
-    });
+    omitted.repair = Some(PreviewRepair::new(
+        vec!["consumer".into(), "producer".into()],
+        source.clone(),
+    ));
     assert!(matches!(
         PostgresTasks::initialize_local_preview_rerun(connect(url), &omitted),
         Err(Error::Rejected(Rejection::Invalid))
     ));
     let original_revision = plan.revision().unwrap();
-    plan.repair = Some(repair);
+    plan.repair = Some(PreviewRepair::new(
+        vec!["downstream".into(), "consumer".into()],
+        source,
+    ));
     assert_ne!(plan.revision().unwrap(), original_revision);
     assert!(matches!(
         PostgresTasks::open_local_preview(connect(url)),

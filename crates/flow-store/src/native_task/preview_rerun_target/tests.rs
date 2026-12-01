@@ -53,33 +53,62 @@ fn linked_plan() -> PreviewRerun {
 }
 
 #[test]
-fn target_rejects_repair_of_omitted_task_and_persists_selected_repair() {
+fn target_rejects_repair_of_omitted_task_and_persists_multiple_repairs() {
     let scratch = Scratch::new("preview-rerun-repair-target");
     let path = scratch.path().join("target.db");
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
     let mut plan = linked_plan();
-    plan.repair = Some(PreviewRepair {
-        // A is a retained predecessor, not a selected invocation.
-        task: "a".into(),
-        source_digest: blob_digest(b"def b():\n    return 1\n"),
-    });
-    assert!(matches!(
-        store.submit_local_preview_rerun(&plan),
-        Err(CommandError::Rejected(Rejection::Invalid)),
-    ));
+    let source = blob_digest(b"def b():\n    return 1\ndef c():\n    return 2\n");
     let reader = SqliteTaskStore::open_read_only(&path).unwrap();
-    assert_eq!(reader.ready(None, 2).unwrap().scanned, 0);
-    assert!(reader.local_preview_rerun_link().unwrap().is_none());
+    // A is a retained predecessor, not a selected invocation.
+    for tasks in [vec!["a".into()], vec!["a".into(), "b".into()]] {
+        plan.repair = Some(PreviewRepair::new(tasks, source.clone()));
+        assert!(matches!(
+            store.submit_local_preview_rerun(&plan),
+            Err(CommandError::Rejected(Rejection::Invalid)),
+        ));
+        assert_eq!(reader.ready(None, 2).unwrap().scanned, 0);
+        assert!(reader.local_preview_rerun_link().unwrap().is_none());
+    }
 
-    plan.repair.as_mut().unwrap().task = "b".into();
+    plan.repair = Some(PreviewRepair::new(vec!["c".into(), "b".into()], source));
     store.submit_local_preview_rerun(&plan).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
     assert_eq!(
         reader
             .verify_local_preview_linked_resume(&plan.parent_revision)
             .unwrap(),
         plan,
     );
-    assert_eq!(reader.local_preview_rerun_link().unwrap(), Some(plan));
+    assert_eq!(
+        reader.local_preview_rerun_link().unwrap(),
+        Some(plan.clone())
+    );
+
+    // Even a valid replacement link with a matching marker cannot change the
+    // repair identity once the target invocations are pinned to its revision.
+    let mut changed = plan.clone();
+    changed.repair = Some(PreviewRepair::new(
+        vec!["b".into(), "c".into()],
+        blob_digest(b"different source"),
+    ));
+    let bytes = serde_json::to_vec(&changed).unwrap();
+    store
+        .conn
+        .execute("UPDATE preview_rerun_link SET plan = ?1", [&bytes])
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE deployment SET preview_rerun_digest = ?1",
+            [blob_digest(&bytes)],
+        )
+        .unwrap();
+    assert_eq!(read_link(&store.conn).unwrap(), Some(changed));
+    assert!(matches!(
+        reader.verify_local_preview_linked_resume(&plan.parent_revision),
+        Err(CommandError::Format)
+    ));
 }
 
 #[test]

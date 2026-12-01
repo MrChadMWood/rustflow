@@ -32,13 +32,54 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-/// Source identity for one selected task whose body was verified by the caller.
+/// Source identity for selected tasks whose bodies were verified by the caller.
+/// The digest is `flow_model::identity::blob_digest` of the raw repaired source UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PreviewRepair {
-    pub task: String,
-    /// `flow_model::identity::blob_digest` of the raw repaired source UTF-8 bytes.
-    pub source_digest: String,
+#[serde(untagged, deny_unknown_fields)]
+pub enum PreviewRepair {
+    Single {
+        task: String,
+        source_digest: String,
+    },
+    Multiple {
+        tasks: Vec<String>,
+        source_digest: String,
+    },
+}
+
+impl PreviewRepair {
+    /// Canonicalize task order and keep the single-task wire form when possible.
+    /// Empty and duplicate selections are preserved for `PreviewRerun::validate` to reject.
+    pub fn new(mut tasks: Vec<String>, source_digest: String) -> Self {
+        if tasks.len() == 1 {
+            let task = tasks.pop().unwrap();
+            Self::Single {
+                task,
+                source_digest,
+            }
+        } else {
+            tasks.sort_unstable();
+            Self::Multiple {
+                tasks,
+                source_digest,
+            }
+        }
+    }
+
+    pub fn tasks(&self) -> &[String] {
+        match self {
+            Self::Single { task, .. } => std::slice::from_ref(task),
+            Self::Multiple { tasks, .. } => tasks,
+        }
+    }
+
+    pub fn source_digest(&self) -> &str {
+        match self {
+            Self::Single { source_digest, .. } | Self::Multiple { source_digest, .. } => {
+                source_digest
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,8 +138,16 @@ impl PreviewRerun {
         let selected: BTreeSet<_> = self.tasks.iter().map(|task| task.name.as_str()).collect();
         require(selected.len() == self.tasks.len())?;
         if let Some(repair) = &self.repair {
+            let tasks = repair.tasks();
+            if let PreviewRepair::Multiple { .. } = repair {
+                require(
+                    (2..=MAX_TASKS as usize).contains(&tasks.len())
+                        && tasks.windows(2).all(|pair| pair[0] < pair[1]),
+                )?;
+            }
             require(
-                selected.contains(repair.task.as_str()) && valid_digest(&repair.source_digest),
+                tasks.iter().all(|task| selected.contains(task.as_str()))
+                    && valid_digest(repair.source_digest()),
             )?;
         }
         let mut seen = BTreeSet::new();
@@ -242,24 +291,148 @@ mod tests {
     fn repair_pin_changes_the_invocation_revision() {
         let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
         let original = plan.invocations().unwrap().remove(0);
-        plan.repair = Some(PreviewRepair {
-            task: "consumer".into(),
-            source_digest: blob_digest(b"def consumer():\n    return 1\n"),
-        });
+        let source_digest = blob_digest(b"def consumer():\n    return 1\n");
+        let repair = PreviewRepair::new(vec!["consumer".into()], source_digest.clone());
+        let json = format!(r#"{{"task":"consumer","source_digest":"{source_digest}"}}"#);
+        assert_eq!(serde_json::to_string(&repair).unwrap(), json);
+        assert_eq!(
+            serde_json::from_str::<PreviewRepair>(&json).unwrap(),
+            repair
+        );
+        plan.repair = Some(repair);
         let repaired = plan.invocations().unwrap().remove(0);
         assert_ne!(repaired.id.revision, original.id.revision);
+        assert_eq!(
+            repaired.id.revision,
+            "sha256:ad92e958cf3aba97a16e0ba8a4e3e16cf343d0e4f1cc73b0fe6ac8808331cc68",
+        );
         assert_eq!(repaired.definition, repaired.id.revision);
         assert_eq!(repaired.inputs, original.inputs);
 
-        plan.repair.as_mut().unwrap().source_digest =
-            blob_digest(b"def consumer():\n    return 2\n");
+        plan.repair = Some(PreviewRepair::new(
+            vec!["consumer".into()],
+            blob_digest(b"def consumer():\n    return 2\n"),
+        ));
         assert_ne!(plan.revision().unwrap(), repaired.id.revision);
 
-        plan.repair.as_mut().unwrap().source_digest = "not-a-digest".into();
+        plan.repair = Some(PreviewRepair::new(
+            vec!["consumer".into()],
+            "not-a-digest".into(),
+        ));
         assert!(matches!(
             plan.revision(),
             Err(CommandError::Rejected(Rejection::Invalid)),
         ));
+    }
+
+    #[test]
+    fn multiple_repair_binds_sorted_tasks_and_source_to_the_linked_revision() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        for name in ["sibling", "downstream"] {
+            let mut task = plan.tasks[0].clone();
+            task.name = name.into();
+            plan.tasks.push(task);
+        }
+        let original = plan.invocations().unwrap();
+        let digest = blob_digest(b"repaired source");
+        let repair = PreviewRepair::new(vec!["sibling".into(), "consumer".into()], digest.clone());
+        assert_eq!(repair.tasks(), ["consumer", "sibling"]);
+        assert_eq!(repair.source_digest(), digest);
+        let json = format!(r#"{{"tasks":["consumer","sibling"],"source_digest":"{digest}"}}"#);
+        assert_eq!(serde_json::to_string(&repair).unwrap(), json);
+        plan.repair = Some(repair);
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PreviewRerun>(&bytes).unwrap(),
+            plan
+        );
+
+        let revision = plan.revision().unwrap();
+        for (new, old) in plan.invocations().unwrap().iter().zip(original) {
+            assert_eq!(new.id.revision, revision);
+            assert_eq!(new.definition, revision);
+            assert_ne!(new.id.revision, old.id.revision);
+            assert_eq!(new.inputs, old.inputs);
+        }
+        plan.repair = Some(PreviewRepair::new(
+            vec!["consumer".into(), "sibling".into()],
+            digest.clone(),
+        ));
+        assert_eq!(plan.revision().unwrap(), revision);
+        plan.repair = Some(PreviewRepair::new(
+            vec!["consumer".into(), "downstream".into()],
+            digest,
+        ));
+        assert_ne!(plan.revision().unwrap(), revision);
+        plan.repair = Some(PreviewRepair::new(
+            vec!["consumer".into(), "sibling".into()],
+            blob_digest(b"other bytes"),
+        ));
+        assert_ne!(plan.revision().unwrap(), revision);
+    }
+
+    #[test]
+    fn repair_wire_rejects_ambiguous_unknown_or_malformed_fields() {
+        for json in [
+            r#"{"task":"consumer","tasks":["consumer","sibling"],"source_digest":"digest"}"#,
+            r#"{"task":"consumer","tasks":null,"source_digest":"digest"}"#,
+            r#"{"task":"consumer","task":"sibling","source_digest":"digest"}"#,
+            r#"{"task":"consumer","extra":null,"source_digest":"digest"}"#,
+            r#"{"tasks":["consumer","sibling"],"extra":null,"source_digest":"digest"}"#,
+            r#"{"tasks":["consumer",42],"source_digest":"digest"}"#,
+            r#"{"tasks":["consumer","sibling"]}"#,
+            r#"{"task":"consumer","source_digest":null}"#,
+            r#"["consumer","digest"]"#,
+        ] {
+            assert!(
+                serde_json::from_str::<PreviewRepair>(json).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_repair_requires_two_to_max_distinct_sorted_selected_members() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        let task = plan.tasks[0].clone();
+        let names: Vec<_> = (0..MAX_TASKS).map(|i| format!("task_{i:02}")).collect();
+        plan.tasks = names
+            .iter()
+            .map(|name| PreviewRerunTask {
+                name: name.clone(),
+                ..task.clone()
+            })
+            .collect();
+        let digest = blob_digest(b"repaired source");
+        let mut too_many = names.clone();
+        too_many.push("task_z".into());
+        for tasks in [
+            vec![],
+            names[..1].to_vec(),
+            vec![names[0].clone(), names[0].clone()],
+            vec![names[1].clone(), names[0].clone()],
+            vec![names[0].clone(), "unselected".into()],
+            too_many,
+        ] {
+            let json = serde_json::json!({ "tasks": tasks, "source_digest": digest });
+            plan.repair = Some(serde_json::from_value(json).unwrap());
+            assert!(matches!(
+                plan.revision(),
+                Err(CommandError::Rejected(Rejection::Invalid))
+            ));
+        }
+        let duplicates = vec![names[0].clone(), names[0].clone()];
+        let repair = PreviewRepair::new(duplicates.clone(), digest.clone());
+        assert_eq!(repair.tasks(), duplicates);
+        plan.repair = Some(repair);
+        assert!(plan.validate().is_err());
+        plan.repair = Some(PreviewRepair::new(
+            names[..2].to_vec(),
+            "not-a-digest".into(),
+        ));
+        assert!(plan.validate().is_err());
+        plan.repair = Some(PreviewRepair::new(names, digest));
+        assert!(plan.validate().is_ok());
     }
 
     #[test]
