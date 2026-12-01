@@ -1,4 +1,4 @@
-"""Verify installed artifact-input materialization on SQLite and optional PG16."""
+"""Verify installed single and batch artifact-input publication on SQLite and PG16."""
 
 import argparse
 import hashlib
@@ -18,12 +18,15 @@ from pathlib import Path
 from local_preview import FIXTURES, ROOT, command, db_snapshot, require
 from ordinary_materialization import check_postgres_restart, receipts
 from ordinary_materialization_dag import check_receipts
+from ordinary_multi_materialization import slots
 from ordinary_rerun import check_effects, install
+from ordinary_scalar_batch_materialization import check_native as check_batch_contract
 from ordinary_scalar_materialization import write_postgres_reader
 from postgres_preview import Journey
 
 ASSET = "ns:a"
 PAYLOAD = bytes(range(256)) * 8
+KEYS = ("ns:c", "ns:b", "ns:a", "ns:d")
 PENDING = {"version": 1, "task": "producer", "asset": ASSET, "status": "pending"}
 FOLLOWERS = {"middle": False, "leaf": None}
 
@@ -63,11 +66,16 @@ def prerequisite(db, pg):
     return commit, returned["artifact"]
 
 
-def graph(stdout, outcome, followers):
+def graph(stdout, outcome, followers, *, blocked=False):
     report = json.loads(stdout)
     downstream = {"z_prepare": outcome}
     downstream.update(
-        {name: {"status": "succeeded", "value": value} for name, value in followers.items()}
+        {
+            name: {"status": "blocked"}
+            if blocked
+            else {"status": "succeeded", "value": value}
+            for name, value in followers.items()
+        }
     )
     require(
         type(report["version"]) is int
@@ -79,12 +87,81 @@ def graph(stdout, outcome, followers):
         },
         "wrong DAG report or prerequisite evidence",
     )
-    for name, value in followers.items():
-        require(
-            type(report["downstream"][name]["value"]) is type(value),
-            f"{name}: lost scalar type",
-        )
+    if not blocked:
+        for name, value in followers.items():
+            require(
+                type(report["downstream"][name]["value"]) is type(value),
+                f"{name}: lost scalar type",
+            )
     return report["producer"]
+
+
+def check_publication(
+    cas, producer, receipt, keys, prerequisite_commit, input_blob, data
+):
+    producer_commit, bundle = receipt
+    require(producer_commit != prerequisite_commit, "reused prerequisite receipt")
+    field = "materializations" if len(keys) > 1 else "materialization"
+    records = producer[field] if len(keys) > 1 else {ASSET: producer[field]}
+    require(
+        type(producer["version"]) is int
+        and producer == {**PENDING, "status": "succeeded", field: producer[field]}
+        and records.keys() == set(keys),
+        "wrong producer publication report",
+    )
+    by_coordinate = {row["coordinate"]: row for row in bundle["outputs"]}
+    require(
+        bundle["status"] == "SUCCEEDED"
+        and bundle["checks"] == []
+        and bundle["returned"] is None
+        and bundle["workspace"] == input_blob.parent.name
+        and len(bundle["outputs"]) == len(by_coordinate) == len(keys),
+        "expected exactly one required output per key on the producer receipt",
+    )
+    if len(keys) > 1:
+        require(
+            len(data) == 2048
+            and sum(
+                int(row["artifact"]["byte_count"]) for row in by_coordinate.values()
+            )
+            == 2048,
+            "input and aggregate output must independently reach their 2 KiB bounds",
+        )
+    digest = hashlib.sha256(data).hexdigest()
+    blobs = {input_blob}
+    for index, (key, (_, coordinate)) in enumerate(slots(keys).items()):
+        header = json.dumps(
+            [prerequisite_commit, digest] + ([key] if len(keys) > 1 else [])
+        )
+        payload = header.encode("ascii")
+        if len(keys) > 1:
+            length = 512 if index else 2048 - 512 * (len(keys) - 1)
+            payload += data[: length - len(payload)]
+        record = records[key]
+        output = by_coordinate[coordinate]
+        ref = record["artifact"]
+        identity = hashlib.sha256(
+            f"rustflow/native-materialization/v1\0{bundle['workspace']}\0{producer_commit}\0{coordinate}".encode()
+        ).hexdigest()
+        require(
+            record
+            == {
+                "id": f"materialization:sha256:{identity}",
+                "commit": producer_commit,
+                "artifact": ref,
+            }
+            and output["kind"] == "materialized"
+            and output["artifact"] == ref
+            and ref["workspace_id"] == bundle["workspace"],
+            f"{key}: evidence did not match the required slot on the one producer commit",
+        )
+        blob = check_reference(cas, ref, payload)
+        require(
+            blob not in blobs and blob.read_bytes() == payload,
+            f"{key}: wrong output bytes",
+        )
+        blobs.add(blob)
+    require(set(cas.glob("*/blob-*")) == blobs, "unexpected CAS blobs")
 
 
 @contextmanager
@@ -144,15 +221,15 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
     text = (FIXTURES / "artifact_input_materialization.py").read_text(encoding="utf-8")
     short = text[: text.index('\n\n@task(after=["producer"])')]
 
-    def case(label, data, *, batch=False, followers=False):
+    def case(label, data, keys, *, mode=None, followers=False):
         cwd = cases / label
         cwd.mkdir()
         source, db, cas = (cwd / name for name in ("dag.py", "run.sqlite", "cas"))
         variant = text if followers else short
-        if batch:
-            variant = variant.replace('["ns:a"]', '["ns:a", "ns:b"]').replace(
-                'return json.dumps([commit, digest]).encode("ascii")',
-                'return {"ns:a": b"first", "ns:b": b"second"}',
+        if len(keys) > 1:
+            variant = variant.replace('assets=["ns:a"]', f"assets={json.dumps(keys)}")
+            (cwd / "batch-case.json").write_text(
+                json.dumps([mode, keys]), encoding="ascii"
             )
         if pg:
             db = "artifact_input_" + label.replace("-", "_")
@@ -185,7 +262,9 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
     def snapshot(db):
         return pg.snapshot(db) if pg else db_snapshot(db, ignore_empty_wal=True)
 
-    def inspect_offline(cwd, source, db, cas, producer, effects, *, restart=False):
+    def inspect_offline(
+        cwd, source, db, cas, keys, producer, effects, *, restart=False
+    ):
         before = snapshot(db)
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "the import probe missed execution")
@@ -198,24 +277,27 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                 check_postgres_restart(before, after)
                 before = after
             pg.sql(
-                "postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on"
+                "postgres",
+                f"ALTER DATABASE {db} SET default_transaction_read_only = on",
             )
             require(
                 pg.sql(db, "SHOW transaction_read_only").strip() == "on",
                 "read-only inspection precondition not met",
             )
-        for asset in (ASSET, "ns:missing"):
+        for asset in (*keys, "ns:extra"):
             for route in ("cli", "sdk"):
                 result = invoke(
                     "offline inspection",
                     inspect(route, asset, db),
                     db,
-                    code=0 if asset == ASSET else 2,
+                    code=0 if asset in keys else 2,
                 )
-                if asset == ASSET:
+                if asset in keys:
+                    persisted = json.loads(result)
                     require(
-                        json.loads(result) == producer,
-                        "offline inspection changed evidence",
+                        persisted == {**producer, "asset": asset}
+                        and type(persisted["version"]) is int,
+                        f"{cwd.name}/{asset}: offline inspection changed evidence",
                     )
                 else:
                     require(
@@ -233,40 +315,52 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
         )
         check_effects(cwd, effects)
 
+    matrix = (
+        # name, keys, input, followers, producer status, lost task
+        ("prerequisite-failure", (ASSET,), PAYLOAD, False, "pending", None),
+        ("prerequisite-loss", (ASSET,), PAYLOAD, False, "pending", "z_prepare"),
+        ("oversize", (ASSET,), PAYLOAD + b"!", False, "pending", None),
+        ("empty", (ASSET,), b"", False, "succeeded", None),
+        ("limit", (ASSET,), PAYLOAD, False, "succeeded", None),
+        ("followers", (ASSET,), PAYLOAD, True, "succeeded", None),
+        ("batch-two", ("ns:a", "ns:b"), PAYLOAD, False, "succeeded", None),
+        ("batch-three", KEYS[:3], PAYLOAD, False, "succeeded", None),
+        ("batch-four", KEYS, PAYLOAD, True, "succeeded", None),
+        ("batch-input-oversize", KEYS, PAYLOAD + b"!", True, "pending", None),
+        ("output-missing", KEYS, PAYLOAD, True, "failed", None),
+        ("output-extra", KEYS, PAYLOAD, True, "failed", None),
+        ("output-type", KEYS, PAYLOAD, True, "failed", None),
+        ("output-oversize", KEYS, PAYLOAD, True, "failed", None),
+        ("producer-loss", KEYS, PAYLOAD, True, "held", "producer"),
+    )
     for route in ("cli", "sdk"):
-        for label, mode, data, code in (
-            ("raise", "prerequisite-failure", PAYLOAD, 1),
-            ("lose", "prerequisite-loss", PAYLOAD, 2),
-            ("oversize", None, PAYLOAD + b"!", 1),
-            ("batch", None, PAYLOAD, 1),
-            ("empty", None, b"", 0),
-            ("limit", None, PAYLOAD, 0),
-            ("followers", None, PAYLOAD, 0),
-        ):
+        for label, keys, data, has_followers, status, lost in matrix:
             name = f"{route}-{label}"
-            followers = FOLLOWERS if label == "followers" else {}
+            followers = FOLLOWERS if has_followers else {}
             cwd, source, db, cas = case(
-                name, data, batch=label == "batch", followers=bool(followers)
+                name, data, keys, mode=label, followers=has_followers
             )
-            if mode:
-                (cwd / mode).touch()
+            if label.startswith("prerequisite-"):
+                (cwd / label).touch()
+            code = 2 if lost else int(status != "succeeded")
             stdout = invoke(
                 name, materialize(route, source, db, cas), db, cwd, code=code
             )
             effects = {"z_prepare": 1}
-            if code != 0:
-                if code == 2:
-                    require(
-                        not stdout, "prerequisite loss returned an authoritative report"
-                    )
-                    check_receipts(db, {}, "z_prepare", pg)
-                else:
-                    require(
-                        graph(stdout, {"status": "failed"}, {}) == PENDING,
-                        "prerequisite failure exposed a publication",
-                    )
-                    check_receipts(db, {"z_prepare": "failed"}, None, pg)
-                producer = PENDING
+            envelope = {**PENDING, "status": status}
+            terminal = (
+                {}
+                if lost == "z_prepare"
+                else {"z_prepare": "failed" if status == "pending" else "succeeded"}
+            )
+            if status in ("succeeded", "failed"):
+                terminal["producer"] = status
+            if status == "succeeded":
+                terminal.update(dict.fromkeys(followers, "succeeded"))
+                effects.update(dict.fromkeys(followers, 1))
+
+            if status == "pending":
+                outcome = {"status": "failed"}
                 require(
                     not list(cas.glob("*/blob-*")),
                     "unsuccessful prerequisite installed a CAS object",
@@ -276,74 +370,68 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                 )
             else:
                 commit, input_ref = prerequisite(db, pg)
+                outcome = {"status": "succeeded", "artifact": input_ref}
                 input_blob = check_reference(cas, input_ref, data)
-                producer = graph(
-                    stdout,
-                    {"status": "succeeded", "artifact": input_ref},
-                    followers,
-                )
-                producer_commit, bundle = check_receipts(
-                    db,
-                    dict.fromkeys(("z_prepare", "producer", *followers), "succeeded"),
-                    None,
-                    pg,
-                )
-                record = producer["materialization"]
                 require(
-                    producer
-                    == {**PENDING, "status": "succeeded", "materialization": record},
-                    "wrong producer report",
-                )
-                require(
-                    record.keys() == {"id", "commit", "artifact"}
-                    and record["commit"] == producer_commit != commit,
-                    "wrong publication receipt",
-                )
-                ref = record["artifact"]
-                payload = json.dumps([commit, hashlib.sha256(data).hexdigest()]).encode(
-                    "ascii"
-                )
-                output_blob = check_reference(cas, ref, payload)
-                [output] = bundle["outputs"]
-                material = (
-                    f"{bundle['workspace']}\0{producer_commit}\0{output['coordinate']}"
-                )
-                identity = hashlib.sha256(
-                    f"rustflow/native-materialization/v1\0{material}".encode()
-                )
-                require(
-                    output["kind"] == "materialized"
-                    and output["artifact"] == ref
-                    and record["id"]
-                    == "materialization:sha256:" + identity.hexdigest(),
-                    "only the producer output may materialize",
-                )
-                require(
-                    input_blob != output_blob
-                    and set(cas.glob("*/blob-*")) == {input_blob, output_blob}
-                    and input_blob.read_bytes()
-                    == (cwd / "consumed").read_bytes()
-                    == data
-                    and output_blob.read_bytes() == payload,
+                    input_blob.read_bytes() == (cwd / "consumed").read_bytes() == data,
                     "bytes differ between the committed prerequisite, producer binding and output evidence",
                 )
+                if status != "succeeded":
+                    require(
+                        set(cas.glob("*/blob-*")) == {input_blob},
+                        "invalid or lost producer installed a sibling blob",
+                    )
                 effects["producer"] = 1
-                effects.update(dict.fromkeys(followers, 1))
+                if len(keys) > 1:
+                    effects["batch-ready"] = 1
+
+            if len(keys) > 1:
+                receipt = check_batch_contract(db, pg, keys, followers, terminal, lost)
+            else:
+                receipt = check_receipts(db, terminal, lost, pg)
+            if lost:
+                require(
+                    not stdout, f"{lost}: returned a completion report on worker loss"
+                )
+                producer = envelope
+            else:
+                producer = graph(
+                    stdout, outcome, followers, blocked=status != "succeeded"
+                )
+            if status == "succeeded":
+                check_publication(
+                    cas, producer, receipt, keys, commit, input_blob, data
+                )
+            else:
+                require(
+                    producer == envelope and type(producer["version"]) is int,
+                    "non-success exposed a publication",
+                )
             check_effects(cwd, effects)
             inspect_offline(
                 cwd,
                 source,
                 db,
                 cas,
+                keys,
                 producer,
                 effects,
-                restart=route == "cli" and label == "limit",
+                restart=route == "cli"
+                and label in ("limit", "batch-four", "producer-loss"),
             )
 
     if gdb:
         with instrument_native(root, python, env, gdb):
-            for kind, route in (("missing", "cli"), ("corrupt", "sdk")):
-                cwd, source, db, cas = case(kind, PAYLOAD)
+            for kind, route, keys in (
+                ("missing", "cli", (ASSET,)),
+                ("corrupt", "sdk", (ASSET,)),
+                ("missing", "sdk", KEYS),
+                ("corrupt", "cli", KEYS[:3]),
+            ):
+                batch = len(keys) > 1
+                cwd, source, db, cas = case(
+                    f"{kind}-{len(keys)}", PAYLOAD, keys, followers=batch
+                )
                 (cwd / "fault-kind").write_text(kind, encoding="ascii")
                 # Inspect the fault marker even if GDB or native execution failed.
                 result = subprocess.run(
@@ -386,21 +474,19 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                         blob.read_bytes() == b"\x01" + PAYLOAD[1:],
                         "fault changed corrupt data",
                     )
-                check_receipts(db, {"z_prepare": "succeeded"}, "producer", pg)
+                terminal = {"z_prepare": "succeeded"}
+                if batch:
+                    check_batch_contract(db, pg, keys, FOLLOWERS, terminal, "producer")
+                else:
+                    check_receipts(db, terminal, "producer", pg)
                 effects = {"z_prepare": 1}
                 check_effects(cwd, effects)
-                producer = json.loads(
-                    invoke(
-                        "inspect after input loss",
-                        inspect("cli", ASSET, db),
-                        db,
-                    )
-                )
                 require(
-                    producer == {**PENDING, "status": "held"},
-                    "fault did not leave the producer held without publication",
+                    not (cwd / "consumed").exists(), "producer consumed damaged input"
                 )
-                inspect_offline(cwd, source, db, cas, producer, effects)
+                inspect_offline(
+                    cwd, source, db, cas, keys, {**PENDING, "status": "held"}, effects
+                )
 
     require(set(operator.iterdir()) == {driver}, "inspection wrote operator files")
 

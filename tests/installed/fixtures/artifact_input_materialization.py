@@ -30,8 +30,9 @@ def z_prepare():
     return data
 
 
-def prerequisite_receipt():
+def accepted_receipt(task_name):
     # The worker can only see committed receipts through this independent connection.
+    # Only literal fixture task names are passed here.
     reader = Path("postgres-reader.json")
     if reader.exists():
         assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
@@ -42,7 +43,7 @@ def prerequisite_receipt():
                 "SELECT json_build_array(a.commit_id, convert_from(a.bundle, 'UTF8')) "
                 "FROM flow_native_v1.acceptance a "
                 "JOIN flow_native_v1.outcome_outbox o USING (commit_id) "
-                "WHERE a.task = 'z_prepare' AND a.succeeded AND o.pending",
+                f"WHERE a.task = '{task_name}' AND a.succeeded AND o.pending",
             ],
             check=True,
             capture_output=True,
@@ -54,7 +55,8 @@ def prerequisite_receipt():
         [row] = con.execute(
             "SELECT a.commit_id, a.bundle FROM accepted a "
             "JOIN outcome_outbox o USING (commit_id) "
-            "WHERE a.task = 'z_prepare' AND a.succeeded = 1 AND o.pending = 1"
+            "WHERE a.task = ? AND a.succeeded = 1 AND o.pending = 1",
+            (task_name,),
         ).fetchall()
     return row
 
@@ -64,7 +66,7 @@ def producer(sample):
     mark("producer")  # First statement: even a failed precondition counts as dispatch.
     assert type(sample) is bytes and not Path("seed").exists()
     digest = hashlib.sha256(sample).hexdigest()
-    commit, encoded = prerequisite_receipt()
+    commit, encoded = accepted_receipt("z_prepare")
     bundle = json.loads(encoded)
     assert bundle["outputs"] == [] and bundle["checks"] == []
     assert bundle["returned"] == {
@@ -78,12 +80,43 @@ def producer(sample):
         },
     }
     Path("consumed").write_bytes(sample)
-    return json.dumps([commit, digest]).encode("ascii")
+    case = Path("batch-case.json")
+    if not case.exists():
+        return json.dumps([commit, digest]).encode("ascii")
+
+    mode, keys = json.loads(case.read_bytes())
+    outputs = {}
+    for index, key in enumerate(keys):
+        length = 2048 - 512 * (len(keys) - 1) if index == 0 else 512
+        header = json.dumps([commit, digest, key]).encode("ascii")
+        outputs[key] = (header + sample)[:length]
+    assert len(sample) == sum(map(len, outputs.values())) == 2048
+    # Keep a valid sibling before the malformed one (also in canonical key order).
+    last = max(keys)
+    if mode == "output-missing":
+        del outputs[last]
+    elif mode == "output-extra":
+        outputs["ns:extra"] = b""
+    elif mode == "output-type":
+        outputs[last] = bytearray(outputs[last])
+    elif mode == "output-oversize":
+        outputs[last] += b"!"
+    mark("batch-ready")
+    if mode == "producer-loss":
+        os.kill(os.getpid(), signal.SIGKILL)
+    return outputs
 
 
 @task(after=["producer"])
 def middle():
     mark("middle")
+    case = Path("batch-case.json")
+    if case.exists():
+        _, keys = json.loads(case.read_bytes())
+        _, encoded = accepted_receipt("producer")
+        bundle = json.loads(encoded)
+        assert bundle["status"] == "SUCCEEDED" and len(bundle["outputs"]) == len(keys)
+        assert all(row["kind"] == "materialized" for row in bundle["outputs"])
     return False
 
 
