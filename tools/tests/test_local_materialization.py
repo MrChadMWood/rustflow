@@ -350,14 +350,19 @@ class LocalMaterialization(unittest.TestCase):
             **_SUCCESS, "selection": {**_SELECTION, "requested_assets": [_ASSET]},
         }))
 
+    @_both_backends
     def test_pair_sdk_and_cli_canonicalize_request_and_inspect_exact_batch(self):
-        self._select_backend(False)
         self.source.write_text(_PAIR_SOURCE, encoding="utf-8")
         with patch.object(local.subprocess, "run", return_value=_reply(_PAIR_SUCCESS)) as run:
             self.assertEqual(local.materialize(
-                self.source, _DB, artifact_root=self.root, assets=_PAIR_KEYS[::-1],
+                self.source, artifact_root=self.root, assets=_PAIR_KEYS[::-1], **self.selection,
             ), _PAIR_SUCCESS)
             call = run.call_args
+            self.assertEqual(call.args, ([
+                local._NATIVE, "materialize", *self.native_backend,
+                "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
+                "--workers", "1",
+            ],))
             self.assertEqual(json.loads(call.kwargs["input"]), {
                 "version": 1, "source": _PAIR_SOURCE, "artifacts": True,
                 "requested_assets": _PAIR_KEYS,
@@ -370,7 +375,7 @@ class LocalMaterialization(unittest.TestCase):
 
         with patch.object(local.subprocess, "run", return_value=_reply(_PAIR_FAILED, 1)):
             with self.assertRaises(local.LocalRunIncomplete) as exc:
-                local.materialize(self.source, _DB, artifact_root=self.root, assets=_PAIR_KEYS)
+                local.materialize(self.source, artifact_root=self.root, assets=_PAIR_KEYS, **self.selection)
             self.assertEqual(exc.exception.report, _PAIR_FAILED)
 
         self.source.unlink()
@@ -378,14 +383,18 @@ class LocalMaterialization(unittest.TestCase):
                        {**_PAIR_FAILED, "asset": _OTHER, "status": "held"}):
             with self.subTest(report=report), patch.object(
                 local.subprocess, "run", return_value=_reply(report),
-            ), redirect_stdout(StringIO()) as stdout:
+            ) as run, redirect_stdout(StringIO()) as stdout:
                 key = report["asset"]
-                self.assertEqual(local.inspect_materialization(key, _DB), report)
-                self.assertEqual(_local_cli.main(["inspect-materialization", key, "--db", _DB]), 0)
+                self.assertEqual(local.inspect_materialization(key, **self.selection), report)
+                sdk_call = run.call_args
+                self.assertEqual(sdk_call.args, ([local._NATIVE, "inspect-materialization", key, *self.native_backend],))
+                self.assertIsNone(sdk_call.kwargs["input"])
+                self.assertEqual(_local_cli.main(["inspect-materialization", key, *self.inspect_cli[2:]]), 0)
                 self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_pair_preview_and_refusals_do_not_launch_native(self):
-        self._select_backend(False)
         self.source.write_text("from math import missing_name\n" + _PAIR_SOURCE, encoding="utf-8")
         with patch.object(local, "_native", side_effect=AssertionError):
             preview = {"version": 1, "task": _TASK, **_PAIR_SELECTION, "impacted_assets": _PAIR_KEYS}
@@ -404,15 +413,9 @@ class LocalMaterialization(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         local.preview_materialization(self.source, **selection)
                     with self.assertRaises(ValueError):
-                        local.materialize(self.source, _DB, artifact_root=self.root, **selection)
-            with self.assertRaisesRegex(ValueError, "only on SQLite"):
-                local.materialize(self.source, postgres=True, artifact_root=self.root, assets=_PAIR_KEYS)
-            with redirect_stderr(StringIO()) as stderr:
-                self.assertEqual(_local_cli.main([
-                    *self.cli[:2], "--postgres", "--artifact-root", str(self.root), *_PAIR_FLAGS,
-                ]), 2)
-            self.assertIn("only on SQLite", stderr.getvalue())
-            self._assert_invalid_cli_args([*self.cli, *_PAIR_FLAGS, "--asset", _THIRD])
+                        local.materialize(self.source, artifact_root=self.root, **selection, **self.selection)
+            for flags in (("--asset", _THIRD), ("--workers", "2"), ("--placement", "config.json")):
+                self._assert_invalid_cli_args([*self.cli, *_PAIR_FLAGS, *flags])
 
             for source in (
                 _SUBSET_SOURCE, _MULTI_SOURCE, _PAIR_SOURCE + _SECOND_ROOT,
@@ -420,18 +423,22 @@ class LocalMaterialization(unittest.TestCase):
                 _PAIR_SOURCE.replace("requested_assets):", "requested_assets, other):"),
                 *(_PAIR_SOURCE.replace("@task(", f"@task({option}, ") for option in (
                     "inputs={}", "after=[]", "retry={'delay_ms': 1}",
+                    "partitions=[]", "checks=[]", "logical_version='v'", "protected=True",
                 )),
             ):
                 with self.subTest(source=source):
                     self.source.write_text(source, encoding="utf-8")
                     with self.assertRaises(ValueError):
-                        local.materialize(self.source, _DB, artifact_root=self.root, assets=_PAIR_KEYS)
+                        local.materialize(self.source, artifact_root=self.root, assets=_PAIR_KEYS, **self.selection)
                     with self.assertRaises(ValueError):
                         local.preview_materialization(self.source, assets=_PAIR_KEYS)
 
+    @_both_backends
     def test_pair_reports_reject_noncanonical_selection_and_inexact_evidence(self):
-        self._select_backend(False)
         self.source.write_text(_PAIR_SOURCE, encoding="utf-8")
+        other = _MULTI_EVIDENCE[_OTHER]
+        split_commit = {**other, "commit": "commit:sha256:" + "a" * 64}
+        over_budget = {**other, "artifact": {**other["artifact"], "byte_count": "1"}}
         for report in (
             _MULTI_SUCCESS,
             {**_PAIR_SUCCESS, "asset": _OTHER},
@@ -444,6 +451,8 @@ class LocalMaterialization(unittest.TestCase):
             {**_PAIR_SUCCESS, "materializations": {_ASSET: _EVIDENCE, _THIRD: _MULTI_EVIDENCE[_OTHER]}},
             {**_PAIR_SUCCESS, "materializations": {**_MULTI_EVIDENCE, _THIRD: _EVIDENCE}},
             {**_PAIR_SUCCESS, "materializations": {**_MULTI_EVIDENCE, _OTHER: _EVIDENCE}},
+            {**_PAIR_SUCCESS, "materializations": {**_MULTI_EVIDENCE, _OTHER: split_commit}},
+            {**_PAIR_SUCCESS, "materializations": {**_MULTI_EVIDENCE, _OTHER: over_budget}},
         ):
             self._assert_cli_rejected([*self.cli, *_PAIR_FLAGS], _reply(report))
         for report in (
@@ -451,7 +460,7 @@ class LocalMaterialization(unittest.TestCase):
             {**_PAIR_UNREQUESTED, "materializations": _MULTI_EVIDENCE},
             {**_PAIR_UNREQUESTED, "status": "pending"},
         ):
-            self._assert_cli_rejected(["inspect-materialization", _THIRD, "--db", _DB], _reply(report))
+            self._assert_cli_rejected(["inspect-materialization", _THIRD, *self.inspect_cli[2:]], _reply(report))
 
     @_both_backends
     def test_materialize_sdk_and_cli_send_the_existing_artifact_plan(self):
@@ -1150,6 +1159,7 @@ class LocalMaterialization(unittest.TestCase):
             "reports a local artifact reference, not the bytes",
             "there is no execution report (exit 2)", "inspect-materialization to read the held producer state",
             "Both backends also support two named producer inputs from two distinct ordinary roots",
+            "On either backend, repeat --asset to select two distinct keys",
             "Both roots must commit scalar results, not bytes, before the producer can run",
             "at most one control-only follower", "independent roots still run",
             "On either backend, --asset KEY selects one output from a sole producer",

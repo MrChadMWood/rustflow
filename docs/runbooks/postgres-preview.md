@@ -160,9 +160,41 @@ reports `unrequested` without evidence for each sibling. It needs neither the
 source nor artifact access. If execution returns no usable report, inspect rather
 than retrying; the read is not permission to repeat the task.
 
-Multiple selected keys, dependencies, retries, placement, continuation or
-restore, partitions, checks, logical versions, historical asset satisfaction,
-distributed storage, and protected operations are not supported on this path.
+## Materialize two selected assets
+
+Use the [same pair producer as on SQLite](local-preview.md#select-two-declared-keys)
+with a fresh dedicated database on the trusted local Unix socket and an existing
+private CAS directory on the runner host:
+
+```sh
+flow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
+flow materialize pair.py --postgres --artifact-root /absolute/private/cas \
+  --asset warehouse:monthly --asset warehouse:daily
+flow inspect-materialization warehouse:daily --postgres
+flow inspect-materialization warehouse:monthly --postgres
+flow inspect-materialization warehouse:annual --postgres
+```
+
+In the SDK, use `local.materialize(source, postgres=True, artifact_root=..., assets=[key_a, key_b])`
+instead of `asset=key`. The producer is one standalone `subsettable=True` task
+declaring three or four unpartitioned keys. It takes only `requested_assets`, a
+sorted list of the two distinct selected keys, and returns a dict with exactly
+those keys and `bytes` values, up to 2 KiB total.
+
+RustFlow reserves only the selected scopes and accepts both outputs in one
+native commit or neither. The version-1 execution report names the first
+selected key in `asset`; passive inspection by either selected key returns
+the same complete `materializations` map with the inspected key in `asset`.
+The unrequested sibling report retains the selection, but has status
+`unrequested` and no materialization evidence. After PostgreSQL restarts,
+these reads need neither the source nor CAS. If no usable execution report
+arrives, inspect rather than retrying. The read does not authorize repeat,
+and atomic acceptance cannot roll back effects of user code.
+
+Selected execution does not support more than two keys, dependencies,
+retries, placement, continuation or restore, partitions, checks, logical
+versions, historical asset satisfaction, distributed storage, or protected
+operations.
 
 ## Verify a composed wheel
 
@@ -181,6 +213,7 @@ python3 -B tests/installed/postgres_preview.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
+python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
 ```
 
 The PostgreSQL runner installs the wheel using offline `pip` in a fresh venv.

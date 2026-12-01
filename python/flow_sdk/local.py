@@ -1544,7 +1544,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None, a
     bytes for the requested key. No other task, input, after, or retry is supported.
     A subsettable producer requires an explicit selection; an ordinary
     producer does not accept one. Use preview_materialization() to see impact.
-    SQLite also supports ``assets=[key_a, key_b]`` instead of ``asset`` for a
+    Either backend also supports ``assets=[key_a, key_b]`` instead of ``asset`` for a
     standalone subsettable producer declaring three or four unpartitioned keys.
     It takes only ``requested_assets`` (a sorted list) and must return a dict
     of bytes for exactly those two keys (at most 2 KiB total).
@@ -1572,8 +1572,6 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None, a
     run() does not select this completion contract.
     """
     parameter, selected = _materialization_selection(asset, assets)
-    if parameter == "requested_assets" and postgres is True:
-        raise ValueError("selecting two assets is supported only on SQLite")
     backend = _backend_args(db, postgres)
     root = _absolute_path(
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True

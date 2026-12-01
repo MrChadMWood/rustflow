@@ -300,7 +300,7 @@ the database, even with the source and artifact store offline. If an execution
 report is missing or unusable, inspect the retained status rather than retrying;
 passive inspection does not authorize continuation or repeat.
 
-### Select two declared keys on SQLite
+### Select two declared keys
 
 To publish an exact pair together, declare three or four unpartitioned keys in
 one standalone `subsettable=True` task. Take only `requested_assets`, not
@@ -328,16 +328,21 @@ flow inspect-materialization warehouse:annual --db pair.sqlite
 In the SDK, use `local.preview_materialization(source, assets=[key_a, key_b])`
 or `local.materialize(source, db, artifact_root=..., assets=[key_a, key_b])`.
 Do not combine `asset=` with `assets=`. The static preview lists only the two
-selected keys as impacted. PostgreSQL pair execution is refused; single-key
-selection still works on either backend with a `requested_asset` producer.
+selected keys as impacted and needs neither database nor CAS. The same pair
+works on [trusted local PostgreSQL](postgres-preview.md#materialize-two-selected-assets)
+with `--postgres` instead of `--db pair.sqlite` (or omit `db` and pass
+`postgres=True` in the SDK). Single-key selection still uses a `requested_asset`
+producer on either backend.
 
 Only the selected keys are reserved. On success the execution report names the
 first selected key in `asset` and records both receipts together under
 `materializations` with one commit. Inspecting either selected key returns the
 same complete map, with the inspected key in `asset`. Inspecting an unrequested
 sibling returns `unrequested` and the selection, with no materialization
-evidence. Failure to publish either output leaves both uncredited. This atomic
-publication does not roll back side effects of user code.
+evidence. Inspection after reopening needs neither the source nor CAS. Failure
+to publish either output leaves both uncredited. If the execution report is
+missing or unusable, inspect rather than retrying; this is not authorization to
+repeat or continue. Atomic publication does not roll back side effects of user code.
 
 This build uses SQLite native database format 50. It does not open or migrate
 format 49 databases; use a fresh database for the new preview.
@@ -367,6 +372,8 @@ python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl

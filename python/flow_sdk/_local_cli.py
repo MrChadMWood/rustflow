@@ -106,7 +106,7 @@ def main(argv=None):
             "up to 2 KiB total, independent of the input limit. "
             "On either backend, --asset KEY selects one output from a sole producer with "
             "subsettable=True and two to four declared keys. It takes only requested_asset "
-            "and returns up to 2 KiB of bytes. On SQLite, repeat --asset to select two "
+            "and returns up to 2 KiB of bytes. On either backend, repeat --asset to select two "
             "distinct keys from a sole subsettable producer declaring three or four keys. "
             "It takes only requested_assets (a sorted list) and returns a dict of bytes "
             "for exactly those two keys, up to 2 KiB total. With --dry-run, show the "
@@ -131,7 +131,7 @@ def main(argv=None):
     )
     materialize.add_argument(
         "--asset", metavar="KEY", action="append",
-        help="exact declared key (repeat once for a SQLite pair)",
+        help="exact declared key (repeat once to select a pair)",
     )
     materialize.add_argument(
         "--dry-run", action="store_true", help="preview impact without execution"
