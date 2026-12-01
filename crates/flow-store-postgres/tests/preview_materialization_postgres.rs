@@ -802,6 +802,7 @@ fn required_materialization_dag_gates_followers_and_inspects_only_the_root() {
 #[ignore = "requires RUSTFLOW_TEST_POSTGRES_PREVIEW_GATED_MATERIALIZATION, a fresh disposable PostgreSQL 16+ database"]
 fn prerequisite_gates_producer_attempt_reservation_and_publication() {
     let mut admin = connect(GATED);
+    artifact_input_controls(&mut admin);
     let keys = [
         ASSET,
         "warehouse:index",
@@ -904,6 +905,22 @@ fn prerequisite_gates_producer_attempt_reservation_and_publication() {
         assert_pending(&mut admin, "active", 0);
         let scratch = Scratch::new();
         let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+        let reference =
+            ArtifactRef::local(NAMESPACE, &blob_digest(BYTES), BYTES.len() as u64).unwrap();
+        let wrong_bundle = artifact_return(reference);
+        assert!(matches!(
+            store.complete_local_bundle(
+                &Completion {
+                    outcome: wrong_bundle.outcome_digest(),
+                    ..success.clone()
+                },
+                &wrong_bundle,
+                &cas,
+                0,
+                Instant::now(),
+            ),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
         if case != "succeeded" {
             let (state, acceptances) = if case == "failed" {
                 let failure = Completion {
@@ -1059,5 +1076,306 @@ fn prerequisite_gates_producer_attempt_reservation_and_publication() {
             assert_eq!(evidence[key].commit, completion.commit);
         }
         assert!(matches!(install(), Err(Error::UnsupportedFormat)));
+    }
+}
+
+fn artifact_return(reference: ArtifactRef) -> ResultBundle {
+    ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap()
+}
+
+// Run on the original gated fixture/DSN, before the scalar/batch controls.
+fn artifact_input_controls(admin: &mut Client) {
+    PostgresTasks::require_fresh_preview_materialization(admin).unwrap();
+    let plan = plan();
+    let prerequisite = plan.artifact_prerequisite("validate");
+    let follower = plan.follower("report");
+    let edges = [("report".into(), vec!["snapshot".into()])];
+    let multi = PreviewMaterialization::new_batch(
+        "snapshot",
+        &plan.invocation.id.revision,
+        &[ASSET.into(), "warehouse:other".into()],
+    )
+    .unwrap();
+    let install = |plan: &PreviewMaterialization| {
+        PostgresTasks::initialize_preview_artifact_input_materialization_dag(
+            connect(GATED),
+            plan,
+            "validate",
+            &edges,
+        )
+    };
+    assert!(matches!(
+        install(&multi),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+
+    for case in ["failed", "lost", "scalar", "artifact"] {
+        let mut store = install(&plan).unwrap();
+        let worker = store.register_worker("fixture-worker").unwrap();
+        let claim = |store: &mut PostgresTasks, id| {
+            store
+                .claim_preview_materialization(id, &worker, 60_000)
+                .unwrap()
+        };
+        assert!(store.ready(None, 10).unwrap().ready.is_empty());
+        assert!(
+            store
+                .claim(&prerequisite.id, &worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(claim(&mut store, &plan.invocation.id).is_none());
+        assert!(claim(&mut store, &follower.id).is_none());
+        let seed = claim(&mut store, &prerequisite.id).unwrap();
+        assert_eq!(seed.invocation, prerequisite);
+        assert!(seed.predecessors.is_empty());
+        let scratch = Scratch::new();
+        let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+        let reference =
+            ArtifactRef::local(NAMESPACE, &blob_digest(BYTES), BYTES.len() as u64).unwrap();
+        let artifact = artifact_return(reference.clone());
+        let scalar = ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Bool(false)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        let selected = if case == "scalar" { &scalar } else { &artifact };
+        let input = Completion {
+            fence: seed.fence,
+            commit: "seed".into(),
+            status: selected.status(),
+            outcome: selected.outcome_digest(),
+        };
+        let accept = |store: &mut PostgresTasks| {
+            store.complete_local_bundle(&input, &artifact, &cas, MAX_ARTIFACT_BYTES, deadline())
+        };
+        let pending = |reader: &mut Client| {
+            let report = PostgresTasks::inspect_preview_materialization(reader, ASSET).unwrap();
+            assert_eq!(report.status, "pending");
+            assert!(report.materialization.is_none() && report.materializations.is_none());
+            assert!(
+                reader
+                    .query_one(
+                        "SELECT (SELECT count(*) FROM flow_native_v1.attempt) = 1
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation)
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_anchor)",
+                        &[],
+                    )
+                    .unwrap()
+                    .get::<_, bool>(0)
+            );
+        };
+
+        if matches!(case, "failed" | "lost") {
+            if case == "failed" {
+                store
+                    .complete(&Completion {
+                        status: OutcomeStatus::Failed,
+                        outcome: failed_outcome(),
+                        ..input.clone()
+                    })
+                    .unwrap();
+            } else {
+                assert_eq!(
+                    cas.install(BYTES, MAX_ARTIFACT_BYTES, deadline()).unwrap(),
+                    reference
+                );
+                admin
+                    .execute("UPDATE flow_native_v1.attempt SET deadline_ms = 1", &[])
+                    .unwrap();
+                assert!(matches!(
+                    accept(&mut store),
+                    Err(Error::Rejected(Rejection::Stale))
+                ));
+                assert!(store.expired(10).unwrap().is_empty());
+                assert!(store.recover_expired(&prerequisite.id).is_err());
+            }
+            assert!(claim(&mut store, &plan.invocation.id).is_none());
+            assert!(claim(&mut store, &prerequisite.id).is_none());
+            drop(store);
+            pending(&mut connect(GATED));
+            admin
+                .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
+                .unwrap();
+            continue;
+        }
+
+        let object = scratch
+            .0
+            .join(NAMESPACE)
+            .join(reference.local_blob_name().unwrap());
+        if case == "artifact" {
+            assert!(matches!(
+                store.complete(&input),
+                Err(Error::Rejected(Rejection::Conflict))
+            ));
+            assert!(matches!(
+                accept(&mut store),
+                Err(Error::Artifact(flow_model::Error("ARTIFACT_UNAVAILABLE")))
+            ));
+            fs::write(&object, vec![0; BYTES.len()]).unwrap();
+            fs::set_permissions(&object, Permissions::from_mode(0o400)).unwrap();
+            assert!(matches!(
+                accept(&mut store),
+                Err(Error::Artifact(flow_model::Error(
+                    "ARTIFACT_DIGEST_MISMATCH"
+                )))
+            ));
+            assert_unpublished(&store, &input);
+            assert!(claim(&mut store, &plan.invocation.id).is_none());
+            pending(admin);
+            fs::remove_file(&object).unwrap();
+            assert_eq!(
+                cas.install(BYTES, MAX_ARTIFACT_BYTES, deadline()).unwrap(),
+                reference
+            );
+            assert_eq!(accept(&mut store).unwrap().completion, input);
+        } else {
+            assert_eq!(
+                store.complete_bundle(&input, &scalar).unwrap().completion,
+                input
+            );
+        }
+        let producer = claim(&mut store, &plan.invocation.id).unwrap();
+        let [evidence] = &producer.predecessors[..] else {
+            panic!("one exact prerequisite")
+        };
+        assert_eq!(evidence.task, prerequisite.id.task);
+        assert_eq!(
+            store.lookup(&evidence.commit).unwrap().unwrap().completion,
+            input
+        );
+        let retained = store.lookup_bundle(&evidence.commit).unwrap().unwrap();
+        assert_eq!(retained.outcome_digest(), evidence.outcome);
+        assert_eq!(retained.canonical_bytes(), selected.canonical_bytes());
+        assert!(store.materializations(&input.commit).unwrap().is_empty());
+        if case == "artifact" {
+            assert_eq!(
+                cas.read_verified(&reference, MAX_ARTIFACT_BYTES, deadline())
+                    .unwrap(),
+                BYTES
+            );
+        }
+
+        let reject_artifact = |store: &mut PostgresTasks, fence| {
+            let wrong = Completion {
+                fence,
+                commit: "wrong-role".into(),
+                status: artifact.status(),
+                outcome: artifact.outcome_digest(),
+            };
+            assert!(matches!(
+                store.complete_local_bundle(&wrong, &artifact, &cas, 0, Instant::now()),
+                Err(Error::Rejected(Rejection::Conflict))
+            ));
+        };
+        reject_artifact(&mut store, producer.fence.clone());
+        assert!(claim(&mut store, &follower.id).is_none());
+        let output = plan
+            .bundle(
+                cas.install(b"asset output".as_slice(), MAX_ARTIFACT_BYTES, deadline())
+                    .unwrap(),
+            )
+            .unwrap();
+        let publication = Completion {
+            fence: producer.fence,
+            commit: "published".into(),
+            status: output.status(),
+            outcome: output.outcome_digest(),
+        };
+        store
+            .complete_local_materializations(
+                &publication,
+                &output,
+                &cas,
+                MAX_ARTIFACT_BYTES,
+                deadline(),
+            )
+            .unwrap();
+        let control = claim(&mut store, &follower.id).unwrap();
+        assert_eq!(control.predecessors[0].commit, publication.commit);
+        reject_artifact(&mut store, control.fence.clone());
+        store
+            .complete_bundle(
+                &Completion {
+                    fence: control.fence,
+                    commit: "follower".into(),
+                    status: scalar.status(),
+                    outcome: scalar.outcome_digest(),
+                },
+                &scalar,
+            )
+            .unwrap();
+        if case == "artifact" {
+            admin
+                .execute(
+                    "UPDATE flow_native_v1.acceptance SET bundle = $1 WHERE commit_id = $2",
+                    &[&scalar.canonical_bytes(), &input.commit],
+                )
+                .unwrap();
+            assert!(matches!(
+                store.lookup_bundle(&input.commit),
+                Err(Error::Invariant)
+            ));
+            assert!(matches!(
+                PostgresTasks::inspect_preview_materialization(admin, ASSET),
+                Err(Error::Invariant)
+            ));
+            admin
+                .execute(
+                    "UPDATE flow_native_v1.acceptance SET bundle = $1 WHERE commit_id = $2",
+                    &[&artifact.canonical_bytes(), &input.commit],
+                )
+                .unwrap();
+            fs::remove_file(&object).unwrap();
+            assert_eq!(
+                store
+                    .complete_local_bundle(&input, &artifact, &cas, 0, Instant::now())
+                    .unwrap()
+                    .completion,
+                input
+            );
+            assert_eq!(
+                store
+                    .lookup_bundle(&input.commit)
+                    .unwrap()
+                    .unwrap()
+                    .canonical_bytes(),
+                artifact.canonical_bytes()
+            );
+        }
+        assert!(matches!(
+            PostgresTasks::attach(connect(GATED), store.deployment().clone()),
+            Err(Error::UnsupportedFormat)
+        ));
+        assert!(matches!(
+            PostgresTasks::stage_restore(admin, store.deployment()),
+            Err(Error::UnsupportedFormat)
+        ));
+        drop(store);
+        drop(cas);
+        drop(scratch);
+        let inspected =
+            PostgresTasks::inspect_preview_materialization(&mut connect(GATED), ASSET).unwrap();
+        assert_eq!(inspected.status, "succeeded");
+        assert_eq!(
+            inspected.materialization.unwrap().commit,
+            publication.commit
+        );
+        admin
+            .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
+            .unwrap();
     }
 }

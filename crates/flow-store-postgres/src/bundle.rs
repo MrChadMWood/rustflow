@@ -41,7 +41,8 @@ impl PostgresTasks {
         self.complete_inner(completion, None, Some(bundle))
     }
 
-    /// Accept one bounded local byte return for an unplaced ordinary preview.
+    /// Accept one bounded local byte return for an unplaced ordinary preview
+    /// or the exact artifact-capable prerequisite of a materialization preview.
     /// The trusted preview runner supplies its CAS; no artifact I/O runs in SQL.
     #[cfg(target_os = "linux")]
     pub fn complete_local_bundle(
@@ -52,15 +53,27 @@ impl PostgresTasks {
         byte_limit: u64,
         deadline: Instant,
     ) -> Result<Receipt, Error> {
+        let id = &completion.fence.invocation;
         validate(
             self.deployment.namespace == NAMESPACE
                 && valid_fence(&completion.fence)
-                && completion.fence.invocation.run == RUN
+                && (id.run == RUN || id.run == preview_materialization::RUN)
                 && valid_key(&completion.commit)
                 && bundle.status() == completion.status
                 && bundle.outcome_digest() == completion.outcome,
         )?;
         let reference = preview_artifact(bundle).ok_or(Rejection::Invalid)?;
+        if id.run == preview_materialization::RUN {
+            self.inspect(|tx| {
+                let head = placement::read_head_state(tx)?;
+                if preview_materialization::verify_route(tx, &self.deployment, id, &head)?
+                    != preview_materialization::Role::ArtifactPrerequisite
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                Ok(())
+            })?;
+        }
         // Retained history needs no blob. The replay-only path cannot append
         // a new acceptance even if the observed receipt is no longer present.
         if self.lookup(&completion.commit)?.is_some() {
@@ -114,24 +127,23 @@ impl PostgresTasks {
                 return Ok(None);
             };
             let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &self.deployment.namespace)?;
-            let local_materialization = preview_outputs(&bundle).is_some();
-            if local_materialization || preview_artifact(&bundle).is_some() {
+            let run: &str = row.try_get(2)?;
+            if run == preview_materialization::RUN || preview_outputs(&bundle).is_some() || preview_artifact(&bundle).is_some() {
                 let id = InvocationId {
-                    run: row.try_get(2)?,
+                    run: run.into(),
                     revision: row.try_get(3)?,
                     task: row.try_get(4)?,
                 };
-                let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
                 let head = placement::read_head_state(tx)?;
                 if !row.try_get::<_, bool>(5)? {
                     return Err(Error::Invariant);
                 }
-                let shape = if local_materialization {
-                    preview_materialization::verify_route(tx, &self.deployment, &id, &head)
-                        .and_then(|plan| if plan.is_some_and(|plan| plan.contract().matches(&bundle)) { Ok(()) } else { Err(Error::Invariant) })
+                let shape = if run == preview_materialization::RUN || preview_outputs(&bundle).is_some() {
+                    preview_materialization::verify_bundle(tx, &self.deployment, &id, &head, commit, &bundle)
                 } else if !local_preview::has_marker(tx)? || head.revision.is_some() || head.installed_preview {
                     Err(Error::Invariant)
                 } else {
+                    let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
                     validate_artifact_invocation(tx, &invocation)
                 };
                 shape.map_err(|err| match err {

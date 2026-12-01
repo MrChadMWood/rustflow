@@ -230,7 +230,7 @@ impl PostgresTasks {
                 }
                 None
             };
-            if route == Evidence::VerifiedLocalReturn {
+            if route == Evidence::VerifiedLocalReturn && materialization_head.is_none() {
                 local_preview::require_preview(tx, &self.deployment)?;
                 // The unplaced route checks the head in claim lock order.
                 let head = placement::lock_head_state(tx, false)?;
@@ -259,11 +259,15 @@ impl PostgresTasks {
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
             let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
             if let Some(head) = materialization_head {
-                let root = preview_materialization::verify_route(tx, &self.deployment, id, &head)?.is_some();
+                use preview_materialization::Role;
+                let role = preview_materialization::verify_route(tx, &self.deployment, id, &head)?;
                 if !match completion.status {
-                    OutcomeStatus::Succeeded if root => route == Evidence::VerifiedLocalMaterialization,
-                    OutcomeStatus::Succeeded => bundle.is_some_and(ResultBundle::is_inline_ordinary),
-                    OutcomeStatus::Failed => bundle.is_none() && (!root || completion.outcome == failed_outcome()),
+                    OutcomeStatus::Succeeded => match role {
+                        Role::Producer => route == Evidence::VerifiedLocalMaterialization,
+                        Role::ArtifactPrerequisite if route == Evidence::VerifiedLocalReturn => true,
+                        Role::ArtifactPrerequisite | Role::Scalar => bundle.is_some_and(ResultBundle::is_inline_ordinary),
+                    },
+                    OutcomeStatus::Failed => bundle.is_none() && (role != Role::Producer || completion.outcome == failed_outcome()),
                 } {
                     return Err(Rejection::Conflict.into());
                 }
