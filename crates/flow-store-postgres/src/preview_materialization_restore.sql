@@ -30,6 +30,7 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.declared_write LIMIT 
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.deliberate_repeat)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.deliberate_repeat_use)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.held_resolution)
+   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.worker_checkpoint)
    AND NOT EXISTS (
        SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid = c.connamespace
        WHERE n.nspname = 'flow_native_v1' AND NOT c.convalidated)
