@@ -793,12 +793,10 @@ def main():
                     "set TMPDIR to a shorter path for Unix sockets",
                 )
                 pg = Journey(root, Path(docker).resolve())
-                pg.install(wheel)
+                flow, python = install(root, wheel, pg.env)
                 with pg.server(args.image, persistent=True) as version:
                     require(version == "160004", "expected PostgreSQL 16.4")
-                    check_journey(
-                        root, pg.flow, pg.flow.with_name("python"), pg.env, pg
-                    )
+                    check_journey(root, flow, python, pg.env, pg)
             else:
                 flow, python = install(root, wheel, env)
                 check_journey(root, flow, python, env)
