@@ -41,9 +41,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read(io::stdin().lock())?;
     let (prerequisite, task, followers) = materialization_order(&plan)?;
-    if !task.inputs.is_empty() && matches!(backend, Backend::Postgres) {
-        return Err(Error::Contract);
-    }
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers

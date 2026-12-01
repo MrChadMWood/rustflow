@@ -963,6 +963,15 @@ fn prerequisite_gates_producer_attempt_reservation_and_publication() {
         assert_eq!(producer.predecessors[0].task, prerequisite.id.task);
         assert_eq!(producer.predecessors[0].commit, success.commit);
         assert_eq!(producer.predecessors[0].outcome, success.outcome);
+        let selected = &producer.predecessors[0];
+        assert_eq!(
+            store.lookup(&selected.commit).unwrap().unwrap().completion,
+            success
+        );
+        let retained = store.lookup_bundle(&selected.commit).unwrap().unwrap();
+        assert!(retained.is_inline_ordinary());
+        assert_eq!(retained.outcome_digest(), selected.outcome);
+        assert_eq!(retained.canonical_bytes(), scalar.canonical_bytes());
         assert!(claim(&mut store, &report.id).is_none());
         assert!(claim(&mut store, &leaf.id).is_none());
         assert!(admin.query_one(

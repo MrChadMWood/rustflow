@@ -219,7 +219,7 @@ producer fails or is lost before acceptance, no follower runs. A follower's
 failure does not undo the accepted publication or block independent siblings
 whose own predecessors succeeded.
 
-On SQLite only, a producer with exactly one asset can receive its sole
+On either backend, a producer with exactly one asset can receive its sole
 prerequisite’s scalar result using `inputs={"value": "prepare"}` instead of
 `after=["prepare"]`. Declare the matching `value` parameter on the producer.
 RustFlow reads the exact committed `None`, boolean, or signed 64-bit integer
@@ -265,6 +265,7 @@ python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/pre
 python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl --postgres
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the
