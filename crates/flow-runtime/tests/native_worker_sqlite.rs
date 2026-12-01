@@ -657,7 +657,7 @@ mod replacement {
         });
         assert_eq!(
             planner.pending_outcomes(10).unwrap(),
-            [predecessor.completion.commit.clone()]
+            std::slice::from_ref(&predecessor.completion.commit)
         );
         recover(&mut planner, "consumer", Recovery::Ready);
 
