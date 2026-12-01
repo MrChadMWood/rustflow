@@ -1343,16 +1343,15 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     success lets the producer run. The producer declares one to four asset keys;
     other tasks declare none. On either backend, the producer may bind
     the root prerequisite via inputs={"parameter": "prerequisite"} instead of
-    after. This passes the exact committed None, bool, or signed 64-bit integer
-    to that parameter. On either backend, a producer with one asset may also
-    receive up to 2 KiB of committed bytes from the same-host artifact store
-    through that binding. No other data inputs are supported. Every follower
+    after. This passes the exact committed None, bool, signed 64-bit integer,
+    or up to 2 KiB of committed bytes verified against the same-host artifact
+    store reference. No other data inputs are supported. Every follower
     must depend on the producer directly or transitively through after and may
     also name the prerequisite. No task may declare retry. One worker runs the
     graph.
     The producer returns bytes for one key or a dict from every declared key to
-    bytes for multiple keys (at most 2 KiB total). Pass an absolute path to an
-    existing private local artifact store.
+    bytes for multiple keys (at most 2 KiB total, independent of the input
+    limit). Pass an absolute path to an existing private local artifact store.
 
     The version-1 producer report names the first key in lexical order as
     "asset". Producer success includes "materialization" for one key or a
@@ -1379,7 +1378,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     plan = _execution_plan(source)
     entry, ordinary, prerequisite = _materialization_graph(plan["tasks"])
     assets = entry["assets"]
-    artifact_prerequisite = prerequisite if len(assets) == 1 and entry["inputs"] else None
+    artifact_prerequisite = prerequisite if entry["inputs"] else None
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)
     frame = _encode(plan)

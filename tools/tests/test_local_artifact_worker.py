@@ -35,6 +35,14 @@ def _run(raw):
     return _local_worker._execute(*_local_worker._request(raw))
 
 
+def _run_subprocess(raw):
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "flow_sdk._local_worker"],
+        cwd=Path(_local_worker.__file__).resolve().parent.parent,
+        input=raw, capture_output=True, timeout=10,
+    )
+
+
 def _multi_frame(body, assets=_ASSETS, *, parameters=(), **changes):
     source = "from flow_sdk.local import task\n\n"
     binding = ""
@@ -140,18 +148,34 @@ class ArtifactWorkerTests(unittest.TestCase):
                         "outputs": {key: {"bytes_hex": repr(seed).encode().hex()} for key in assets},
                     })
 
-    def test_multi_request_rejects_missing_extra_or_non_scalar_bindings(self):
+    def test_multi_request_accepts_empty_and_binary_bytes_for_each_batch_size(self):
+        for count in (2, 3, 4):
+            assets = _ASSETS[:count]
+            for data in (b"", b"\x00\xff\x80\n"):
+                body = f"return {{key: seed[i::len({assets!r})] for i, key in enumerate({assets!r})}}"
+                with self.subTest(count=count, data=data):
+                    reply = _run(_multi_frame(
+                        body, assets, parameters=("seed",), inputs={"seed": {"bytes_hex": data.hex()}},
+                    ))
+                    self.assertEqual(reply, {
+                        "version": 1, "status": "succeeded",
+                        "outputs": {key: {"bytes_hex": data[i::count].hex()} for i, key in enumerate(assets)},
+                    })
+
+    def test_multi_request_rejects_missing_extra_or_invalid_bindings(self):
         for inputs in (
             {}, {"other": None}, {"seed": False, "extra": None},
             *({"seed": value} for value in (
-                {"bytes_hex": ""}, {"bytes_hex": "ff"}, [], "0", 0.0, -(2**63) - 1, 2**63,
+                {"bytes_hex": "Ff"}, {"bytes_hex": "a"}, {"bytes_hex": "00", "extra": None},
+                {"bytes_hex": "00" * 2049}, [], "0", 0.0, -(2**63) - 1, 2**63,
             )),
         ):
             with self.subTest(inputs=inputs), self.assertRaises(ValueError):
                 _local_worker._request(_multi_frame("return None", parameters=("seed",), inputs=inputs))
         with self.assertRaises(ValueError):
             _local_worker._request(_multi_frame(
-                "return None", parameters=("seed", "extra"), inputs={"seed": False, "extra": None},
+                "return None", parameters=("seed", "extra"),
+                inputs={"seed": {"bytes_hex": "00"}, "extra": {"bytes_hex": "ff"}},
             ))
 
     def test_multi_request_rejects_producer_retry_and_mixed_edges(self):
@@ -189,7 +213,9 @@ class ArtifactWorkerTests(unittest.TestCase):
             "{'ns:a': b'x' * 1024, 'ns:b': b'y' * 1025}",
         ):
             with self.subTest(expression=expression):
-                for parameters, inputs in (((), {}), (("seed",), {"seed": False})):
+                for parameters, inputs in (
+                    ((), {}), (("seed",), {"seed": False}), (("seed",), {"seed": {"bytes_hex": "00"}}),
+                ):
                     self.assertEqual(_run(_multi_frame(
                         f"return {expression}", assets=_ASSETS[:2], parameters=parameters, inputs=inputs,
                     )), _FAILED)
@@ -214,14 +240,37 @@ class ArtifactWorkerTests(unittest.TestCase):
             ("raise RuntimeError('private task detail')", _FAILED),
         ):
             with self.subTest(body=body):
-                result = subprocess.run(
-                    [sys.executable, "-B", "-m", "flow_sdk._local_worker"],
-                    cwd=Path(_local_worker.__file__).resolve().parent.parent,
-                    input=_multi_frame(body, assets=_ASSETS[:2], parameters=("seed",), inputs={"seed": False}),
-                    capture_output=True, check=True, timeout=10,
-                )
+                result = _run_subprocess(_multi_frame(
+                    body, assets=_ASSETS[:2], parameters=("seed",), inputs={"seed": False},
+                ))
+                self.assertEqual(result.returncode, 0)
                 self.assertEqual(result.stderr, b"")
                 self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_bytes_subprocess_enforces_independent_input_and_aggregate_output_limits(self):
+        first = b"\x00\xff" * 512
+        second = b"\x80\n" * 512
+        exact = "return {'ns:a': seed[:1024], 'ns:b': seed[1024:], 'ns:c': b'', 'ns:d': b''}"
+        oversized_output = exact.replace("'ns:d': b''", "'ns:d': b'x'")
+        for body, data, status, reply in (
+            (exact, first + second, 0, {"version": 1, "status": "succeeded", "outputs": {
+                "ns:a": {"bytes_hex": first.hex()}, "ns:b": {"bytes_hex": second.hex()},
+                "ns:c": {"bytes_hex": ""}, "ns:d": {"bytes_hex": ""},
+            }}),
+            (oversized_output, first + second, 0, _FAILED),
+            ("import os; os._exit(39)", first + second + b"x", 2, None),
+            ("from flow_sdk.local import RetryTask; raise RetryTask()", first + second, 0, _FAILED),
+        ):
+            with self.subTest(body=body, input_size=len(data)):
+                result = _run_subprocess(_multi_frame(
+                    body, parameters=("seed",), inputs={"seed": {"bytes_hex": data.hex()}},
+                ))
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stderr, b"")
+                if reply is None:
+                    self.assertEqual(result.stdout, b"")
+                else:
+                    self.assertEqual(json.loads(result.stdout), reply)
 
 
 if __name__ == "__main__":

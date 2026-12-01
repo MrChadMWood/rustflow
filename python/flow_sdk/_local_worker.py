@@ -62,9 +62,8 @@ def _request(raw):
         raise ValueError("invalid worker task or inputs")
     if materialization_assets is not None and len(inputs) > 1:
         raise ValueError("invalid worker materialization request")
-    # Artifact mode carries the outputs, not artifact inputs, for a multi request.
-    allow_bytes = artifacts and materialization_assets is None
-    inputs = {key: _input_value(value, allow_bytes) for key, value in inputs.items()}
+    # Inline input bytes have their own limit, independent of the output batch.
+    inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
     code, tasks = _plan(message["source"])
     options = tasks.get(name)
     # Control edges are validated in the plan, not passed as function arguments.

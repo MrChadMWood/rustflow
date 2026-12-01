@@ -129,6 +129,26 @@ _ARTIFACT_REPORT = {
 }
 
 
+def _artifact_batch_case(assets):
+    source = (
+        _ARTIFACT_SOURCE.replace("return seed[::-1]", f"return {{**dict.fromkeys({assets!r}, b''), {_ASSET!r}: seed}}")
+        .replace(repr([_ASSET]), repr(assets[::-1]))
+        .replace('return b"abc"', 'return b"x" * 2048')
+    )
+    evidence = {**_MULTI_EVIDENCE}
+    for index, key in enumerate(assets[2:], 1):
+        evidence[key] = {
+            **_MULTI_EVIDENCE[_OTHER], "id": "materialization:sha256:" + str(index) * 64,
+        }
+    return source, {
+        **_ARTIFACT_REPORT,
+        "producer": {**_MULTI_SUCCESS, "materializations": evidence},
+        "downstream": {**_GATED_ORDINARY, "gate": {
+            **_ARTIFACT_GATE, "artifact": {**_ARTIFACT_GATE["artifact"], "byte_count": "2048"},
+        }},
+    }
+
+
 def _reply(report, status=0):
     return subprocess.CompletedProcess([], status, json.dumps(report).encode(), _PRIVATE.encode())
 
@@ -437,42 +457,46 @@ class LocalMaterialization(unittest.TestCase):
 
     @_both_backends
     def test_artifact_prerequisite_uses_the_existing_plan_and_reports_metadata(self):
-        self.source.write_text(_ARTIFACT_SOURCE, encoding="utf-8")
-        with patch.object(local.subprocess, "run", return_value=_reply(_ARTIFACT_REPORT)) as run:
-            self.assertEqual(
-                local.materialize(self.source, artifact_root=self.root, **self.selection),
-                _ARTIFACT_REPORT,
-            )
-            sdk_call = run.call_args
-            self.assertEqual(sdk_call.args, ([
-                local._NATIVE, "materialize", *self.native_backend,
-                "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
-                "--workers", "1",
-            ],))
-            self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
-                "version": 1, "source": _ARTIFACT_SOURCE, "artifacts": True,
-                "tasks": [
-                    {"name": _TASK, "inputs": {"seed": "gate"}, "assets": [_ASSET]},
-                    {"name": "gate", "inputs": {}},
-                    {"name": "follow", "inputs": {}, "after": ["gate", _TASK]},
-                    {"name": "last", "inputs": {}, "after": ["follow", "gate"]},
-                ],
-            })
-            with redirect_stdout(StringIO()) as stdout:
-                self.assertEqual(_local_cli.main(self.cli), 0)
-            self.assertEqual(json.loads(stdout.getvalue()), _ARTIFACT_REPORT)
-            self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
+        keys = [_ASSET, _OTHER, "warehouse:quarterly", "warehouse:yearly"]
+        for count in range(1, len(keys) + 1):
+            assets = keys[:count]
+            source, report = (_ARTIFACT_SOURCE, _ARTIFACT_REPORT) if count == 1 else _artifact_batch_case(assets)
+            self.source.write_text(source, encoding="utf-8")
+            with (
+                self.subTest(assets=assets),
+                patch.object(local.subprocess, "run", return_value=_reply(report)) as run,
+            ):
+                self.assertEqual(local.materialize(self.source, artifact_root=self.root, **self.selection), report)
+                sdk_call = run.call_args
+                self.assertEqual(sdk_call.args, ([
+                    local._NATIVE, "materialize", *self.native_backend,
+                    "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
+                    "--workers", "1",
+                ],))
+                self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
+                    "version": 1, "source": source, "artifacts": True,
+                    "tasks": [
+                        {"name": _TASK, "inputs": {"seed": "gate"}, "assets": assets},
+                        {"name": "gate", "inputs": {}},
+                        {"name": "follow", "inputs": {}, "after": ["gate", _TASK]},
+                        {"name": "last", "inputs": {}, "after": ["follow", "gate"]},
+                    ],
+                })
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(self.cli), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
     @_both_backends
-    def test_artifact_report_is_rejected_outside_the_single_asset_data_role(self):
-        control_source = _ARTIFACT_SOURCE.replace("inputs={'seed': 'gate'}", "after=['gate']").replace(
-            "produce(*, seed)", "produce()"
-        ).replace("return seed[::-1]", 'return b"data"')
+    def test_artifact_report_is_rejected_outside_the_named_prerequisite_role(self):
+        batch_source, batch_report = _artifact_batch_case([_ASSET, _OTHER])
         cases = (
-            (control_source, _ARTIFACT_REPORT),
-            (_SCALAR_MULTI_SOURCE, {**_ARTIFACT_REPORT, "producer": _MULTI_SUCCESS}),
-            (_ARTIFACT_SOURCE, {**_ARTIFACT_REPORT, "downstream": {
-                **_ARTIFACT_REPORT["downstream"], "follow": _ARTIFACT_GATE,
+            (_SCALAR_SOURCE.replace("inputs={'seed': 'gate'}", "after=['gate']").replace(
+                "produce(*, seed)", "produce()"
+            ), _ARTIFACT_REPORT),
+            (_GATED_SOURCE, batch_report),
+            (batch_source, {**batch_report, "downstream": {
+                **batch_report["downstream"], "follow": _ARTIFACT_GATE,
             }}),
         )
         for source, report in cases:
@@ -482,7 +506,8 @@ class LocalMaterialization(unittest.TestCase):
 
     @_both_backends
     def test_artifact_prerequisite_requires_an_exact_bounded_reference_on_success(self):
-        self.source.write_text(_ARTIFACT_SOURCE, encoding="utf-8")
+        source, report = _artifact_batch_case([_ASSET, _OTHER])
+        self.source.write_text(source, encoding="utf-8")
         for gate in (
             {**_ARTIFACT_GATE, "value": None},
             {**_ARTIFACT_GATE, "worker": _PRIVATE},
@@ -495,8 +520,8 @@ class LocalMaterialization(unittest.TestCase):
             )),
         ):
             with self.subTest(gate=gate):
-                self._assert_cli_rejected(self.cli, _reply({**_ARTIFACT_REPORT, "downstream": {
-                    **_ARTIFACT_REPORT["downstream"], "gate": gate,
+                self._assert_cli_rejected(self.cli, _reply({**report, "downstream": {
+                    **report["downstream"], "gate": gate,
                 }}))
         self._assert_cli_rejected(self.cli, _reply({**_GATED_FAILURE, "downstream": {
             **_GATED_FAILURE["downstream"], "gate": {**_ARTIFACT_GATE, "status": "failed"},
@@ -504,11 +529,16 @@ class LocalMaterialization(unittest.TestCase):
 
     @_both_backends
     def test_artifact_prerequisite_does_not_change_definitive_failure_status(self):
-        self.source.write_text(_ARTIFACT_SOURCE, encoding="utf-8")
-        follower_failed = {**_ARTIFACT_REPORT, "downstream": {
-            "gate": _ARTIFACT_GATE, "follow": _FOLLOWER_FAILED, "last": _BLOCKED,
+        source, success = _artifact_batch_case([_ASSET, _OTHER])
+        self.source.write_text(source, encoding="utf-8")
+        gate = success["downstream"]["gate"]
+        producer_failed = {**success, "producer": _FAILED, "downstream": {
+            "gate": gate, "follow": _BLOCKED, "last": _BLOCKED,
         }}
-        for report in (_GATED_FAILURE, follower_failed):
+        follower_failed = {**success, "downstream": {
+            "gate": gate, "follow": _FOLLOWER_FAILED, "last": _BLOCKED,
+        }}
+        for report in (_GATED_FAILURE, producer_failed, follower_failed):
             with self.subTest(report=report), patch.object(
                 local.subprocess, "run", return_value=_reply(report, 1)
             ):
@@ -519,7 +549,7 @@ class LocalMaterialization(unittest.TestCase):
                     self.assertEqual(_local_cli.main(self.cli), 1)
                 self.assertEqual(json.loads(stdout.getvalue()), report)
             self._assert_cli_rejected(self.cli, _reply(report, 0))
-        self._assert_cli_rejected(self.cli, _reply(_ARTIFACT_REPORT, 1))
+        self._assert_cli_rejected(self.cli, _reply(success, 1))
 
     @_both_backends
     def test_artifact_input_hold_is_not_an_execution_report(self):
@@ -718,10 +748,10 @@ class LocalMaterialization(unittest.TestCase):
             "directly or transitively on the producer via after",
             "On either backend, the producer may bind that prerequisite's committed scalar",
             "None, bool, or signed 64-bit integer",
-            "one named input instead of after", "No retries", "all non-producer tasks in downstream",
-            "producer pending without evidence", "exactly the declared assets, up to 2 KiB total",
-            "On either backend, a single-asset producer can also receive up to 2 KiB of committed bytes",
-            "from the same-host artifact store through that input",
+            "one to four assets", "one named input instead of after", "No retries",
+            "all non-producer tasks in downstream", "producer pending without evidence",
+            "exactly the declared assets, up to 2 KiB total, independent of the input limit",
+            "or up to 2 KiB of committed bytes verified against the same-host artifact store reference",
             "reports a local artifact reference, not the bytes",
             "there is no execution report (exit 2)", "inspect-materialization to read the held producer state",
         ):

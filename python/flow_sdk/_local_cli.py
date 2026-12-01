@@ -89,14 +89,13 @@ def main(argv=None):
             "Both also support one ordinary root prerequisite directly before the producer "
             "and up to two ordinary followers. On either backend, the producer may bind that "
             "prerequisite's committed scalar result (None, bool, or signed 64-bit integer) "
-            "via one named input instead of after. "
-            "On either backend, a single-asset producer can also receive up to 2 KiB of "
-            "committed bytes from the same-host artifact store through that input. "
+            "or up to 2 KiB of committed bytes verified against the same-host artifact store "
+            "reference, via one named input instead of after. "
             "Followers must depend directly or transitively "
             "on the producer via after and may also name the prerequisite. "
             "Other tasks cannot declare assets or inputs. No retries. "
             "Return bytes for one asset or a dict of bytes for exactly the declared assets, "
-            "up to 2 KiB total."
+            "up to 2 KiB total, independent of the input limit."
         ),
         epilog=(
             "Multi-task reports list all non-producer tasks in downstream, including the "
