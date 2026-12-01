@@ -285,6 +285,7 @@ def check_journey(case):
     case.dag.unlink()  # Metadata recovery never requires or imports author code.
     if case.pg:
         case.copy_postgres()
+        case.pg.crash_and_reopen()
     else:
         require(
             case.recovery("copy", source, old, "--target-db", target) == inactive,
@@ -490,7 +491,7 @@ def main():
                 )
                 pg = Journey(root, Path(docker).resolve())
                 flow, _ = install(root, wheel, pg.env)
-                with pg.server(args.image) as version:
+                with pg.server(args.image, persistent=True) as version:
                     for linked in (False, True):
                         check_journey(Case(root, flow, pg.env, pg, linked=linked))
                 backend = f"PostgreSQL {version}"

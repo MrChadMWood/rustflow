@@ -99,7 +99,7 @@ class Journey:
             )
 
     @contextmanager
-    def server(self, image):
+    def server(self, image, *, persistent=False):
         # The server user can create the socket; the host's 0700 parent keeps it
         # private. Trust authentication is confined to this throwaway cluster.
         self.socket.mkdir()
@@ -118,32 +118,21 @@ class Journey:
                     self.name,
                     "--cidfile",
                     cid,
-                    "--tmpfs",
-                    "/var/lib/postgresql/data",
+                    *([] if persistent else ["--tmpfs", "/var/lib/postgresql/data"]),
                     "--mount",
                     f"type=bind,src={self.socket},dst=/run/rustflow",
                     "--entrypoint=sh",
                     image,
                     "-ec",
                     'chown postgres "$PGDATA"; '
-                    'gosu postgres initdb --auth-local=trust --auth-host=reject -D "$PGDATA"; '
+                    'if [ ! -s "$PGDATA/PG_VERSION" ]; then '
+                    'gosu postgres initdb --auth-local=trust --auth-host=reject -D "$PGDATA"; fi; '
                     'exec gosu postgres postgres -D "$PGDATA" '
                     "-c listen_addresses= -c unix_socket_directories=/run/rustflow",
                 ],
                 timeout=45,
             )
-            self.command(
-                "wait for socket server",
-                [
-                    *self.docker,
-                    "exec",
-                    self.name,
-                    "sh",
-                    "-ec",
-                    "until pg_isready -q -h /run/rustflow -U postgres; do sleep .1; done",
-                ],
-                timeout=45,
-            )
+            self.wait_for_server()
             version = self.sql("postgres", "SHOW server_version_num").strip()
             require(
                 version.isascii()
@@ -171,9 +160,28 @@ class Journey:
             if cid.is_file():
                 self.command(
                     "remove disposable cluster",
-                    [*self.docker, "rm", "-f", cid.read_text().strip()],
+                    [*self.docker, "rm", "-fv", cid.read_text().strip()],
                     timeout=30,
                 )
+
+    def wait_for_server(self):
+        self.command(
+            "wait for socket server",
+            [
+                *self.docker,
+                "exec",
+                self.name,
+                "sh",
+                "-ec",
+                "until pg_isready -q -h /run/rustflow -U postgres; do sleep .1; done",
+            ],
+            timeout=45,
+        )
+
+    def crash_and_reopen(self):
+        self.command("abruptly stop disposable PG16", [*self.docker, "kill", self.name])
+        self.command("reopen persistent PG16", [*self.docker, "start", self.name])
+        self.wait_for_server()
 
     def admin(self, db, executable, *args):
         return self.command(
