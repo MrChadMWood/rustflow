@@ -63,6 +63,31 @@ def request(original=ORIGINAL, repaired=REPAIRED, repair_tasks=("B",), tasks=Non
 
 
 class LocalRepair(unittest.TestCase):
+    def test_static_mixed_request_requires_exact_standalone_producer_and_pin(self):
+        source = dedent("""\
+            from math import missing_name
+            from flow_sdk.local import task
+
+            @task(assets=['ns:b', 'ns:a'])
+            def produce():
+                raise RuntimeError('must not run')
+        """)
+        task = {"name": "produce", "inputs": {}, "assets": ["ns:a", "ns:b"]}
+        frame = {"version": 1, "original": source, "tasks": [task], "empty_asset": "ns:b"}
+        self.accept(json.dumps(frame).encode())
+        self.accept(json.dumps({**frame, "empty_asset": "ns:a"}).encode())
+        for invalid in (
+            {**frame, "artifacts": True}, {**frame, "completed_empty": True},
+            {**frame, "requested_asset": "ns:b"}, {**frame, "requested_assets": ["ns:a", "ns:b"]},
+            {**frame, "original": source + "\n@task\ndef extra():\n    return None\n"},
+            {**frame, "original": source.replace("@task(assets", "@task(retry={'delay_ms': 1}, assets")},
+            {**frame, "original": source.replace(", 'ns:a'", "")},
+            {**frame, "tasks": [{**task, "assets": ["ns:b", "ns:a"]}]},
+            *({**frame, "empty_asset": key} for key in (None, True, "ns:c", ["ns:b"])),
+        ):
+            with self.subTest(invalid=invalid):
+                self.refuse(json.dumps(invalid).encode())
+
     def test_static_pair_requires_exact_sorted_selection_and_plural_parameter(self):
         source = dedent("""\
             from math import missing_name

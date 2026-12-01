@@ -59,6 +59,14 @@ _MULTI_EVIDENCE = {
     },
 }
 _MULTI_SUCCESS = {**_FAILED, "status": "succeeded", "materializations": _MULTI_EVIDENCE}
+_MIXED_SOURCE = _MULTI_SOURCE.replace("import task", "import task, COMPLETED_EMPTY").replace(
+    'b""', "COMPLETED_EMPTY"
+)
+_MIXED_OUTPUTS = {
+    "materialized": {_ASSET: _EVIDENCE},
+    "completed_empty": {_OTHER: {"commit": _EVIDENCE["commit"]}},
+}
+_MIXED_SUCCESS = {**_FAILED, "status": "succeeded", "mixed_outputs": _MIXED_OUTPUTS}
 _SUBSET_SOURCE = f'''from flow_sdk.local import task
 
 @task(assets={[_OTHER, _ASSET]!r}, subsettable=True)
@@ -220,6 +228,123 @@ class LocalMaterialization(unittest.TestCase):
         self.native_backend = ["--postgres"] if postgres else ["--db", os.path.abspath(_DB)]
         self.cli = ["materialize", str(self.source), *self.cli_backend, "--artifact-root", str(self.root)]
         self.inspect_cli = ["inspect-materialization", _ASSET, *self.cli_backend]
+
+    def test_mixed_sdk_and_cli_pin_marker_and_inspect_exact_batch_by_either_key(self):
+        self._select_backend(False)
+        self.source.write_text(_MIXED_SOURCE, encoding="utf-8")
+        cli = ["local", *self.cli, "--empty-asset", _OTHER]
+        options = {"artifact_root": self.root, "db": _DB, "empty_asset": _OTHER}
+        with patch.object(local.subprocess, "run", return_value=_reply(_MIXED_SUCCESS)) as run:
+            self.assertEqual(local.materialize(self.source, **options), _MIXED_SUCCESS)
+            sdk_call = run.call_args
+            self.assertEqual(sdk_call.args, ([
+                local._NATIVE, "materialize", *self.native_backend, "--artifact-root", str(self.root),
+                "--python", os.path.abspath(sys.executable), "--workers", "1",
+            ],))
+            self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
+                "version": 1, "source": _MIXED_SOURCE, "artifacts": True, "empty_asset": _OTHER,
+                "tasks": [{"name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER]}],
+            })
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(cli), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), _MIXED_SUCCESS)
+            self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
+
+        with patch.object(local.subprocess, "run", return_value=_reply(_FAILED, 1)):
+            with self.assertRaises(local.LocalRunIncomplete) as exc:
+                local.materialize(self.source, **options)
+            self.assertEqual(exc.exception.report, _FAILED)
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(cli), 1)
+            self.assertEqual(json.loads(stdout.getvalue()), _FAILED)
+
+        self.source.unlink()
+        for key in (_ASSET, _OTHER):
+            report = {**_MIXED_SUCCESS, "asset": key}
+            with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
+                self.assertEqual(local.inspect_materialization(key, _DB), report)
+                run.assert_called_once_with(
+                    [local._NATIVE, "inspect-materialization", key, *self.native_backend],
+                    input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, check=False,
+                )
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(["inspect-materialization", key, *self.cli_backend]), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+
+    def test_mixed_report_rejects_missing_foreign_or_inconsistent_evidence(self):
+        self._select_backend(False)
+        self.source.write_text(_MIXED_SOURCE, encoding="utf-8")
+        options = {"artifact_root": self.root, "db": _DB, "empty_asset": _OTHER}
+        marker = _MIXED_OUTPUTS["completed_empty"][_OTHER]
+        for invalid in (
+            {**_MIXED_SUCCESS, "materialization": _EVIDENCE},
+            {**_MIXED_SUCCESS, "completed_empty": marker},
+            {**_MIXED_SUCCESS, "selection": _SELECTION},
+            {**_MIXED_SUCCESS, "status": "held"},
+            *({**_MIXED_SUCCESS, "mixed_outputs": output} for output in (
+                {**_MIXED_OUTPUTS, "other": {}},
+                {**_MIXED_OUTPUTS, "completed_empty": {}},
+                {**_MIXED_OUTPUTS, "completed_empty": {_ASSET: marker}},
+                {**_MIXED_OUTPUTS, "completed_empty": {"invalid": marker}},
+                {**_MIXED_OUTPUTS, "completed_empty": {_OTHER: {"commit": "other"}}},
+                {**_MIXED_OUTPUTS, "completed_empty": {_OTHER: {**marker, "artifact": _REF}}},
+                {**_MIXED_OUTPUTS, "materialized": _MULTI_EVIDENCE},
+                {**_MIXED_OUTPUTS, "materialized": {_ASSET: {**_EVIDENCE, "id": None}}},
+            )),
+        ):
+            with self.subTest(invalid=invalid), patch.object(local.subprocess, "run", return_value=_reply(invalid)):
+                with self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
+                    local.materialize(self.source, **options)
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid materialization report"):
+                    local.inspect_materialization(_ASSET, _DB)
+        for invalid, status in (
+            (_MULTI_SUCCESS, 0), (_EMPTY_SUCCESS, 0), (_MIXED_SUCCESS, 1),
+            ({**_MIXED_SUCCESS, "mixed_outputs": {
+                "materialized": {_OTHER: _EVIDENCE}, "completed_empty": {_ASSET: marker},
+            }}, 0),
+            ({**_MIXED_SUCCESS, "mixed_outputs": {**_MIXED_OUTPUTS, "completed_empty": {_THIRD: marker}}}, 0),
+        ):
+            with self.subTest(invalid=invalid), patch.object(local.subprocess, "run", return_value=_reply(invalid, status)):
+                with self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
+                    local.materialize(self.source, **options)
+        with patch.object(local.subprocess, "run", return_value=_reply(_MIXED_SUCCESS)):
+            with self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
+                local.materialize(self.source, _DB, artifact_root=self.root)
+            with self.assertRaisesRegex(local.LocalCommandError, "invalid materialization report"):
+                local.inspect_materialization(_ASSET, postgres=True)
+
+    def test_mixed_refuses_unsupported_options_and_sources_before_dispatch(self):
+        self._select_backend(False)
+        options = {"artifact_root": self.root, "db": _DB, "empty_asset": _OTHER}
+        with patch.object(local.subprocess, "run") as run:
+            with patch.object(local, "_read_source") as read_source:
+                for changes in (
+                    {"db": None}, {"db": None, "postgres": True}, {"artifact_root": None},
+                    {"artifact_root": "relative"}, {"asset": _ASSET}, {"assets": _PAIR_KEYS},
+                    {"completed_empty": True}, {"empty_asset": True}, {"empty_asset": "invalid"},
+                ):
+                    with self.subTest(changes=changes), self.assertRaises(ValueError):
+                        local.materialize(self.source, **{**options, **changes})
+                for flags in (
+                    [], ["--postgres", "--artifact-root", str(self.root)], self.cli_backend,
+                    [*self.cli[2:], "--dry-run"], [*self.cli[2:], "--completed-empty"],
+                    [*self.cli[2:], "--asset", _ASSET], [*self.cli[2:], "--empty-asset", _ASSET],
+                ):
+                    with self.subTest(flags=flags), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
+                        _local_cli.main(["local", "materialize", str(self.source), "--empty-asset", _OTHER, *flags])
+                    self.assertEqual(exc.exception.code, 2)
+                read_source.assert_not_called()
+            for source in (
+                _SOURCE, _DAG_SOURCE, _GATED_PAIR, _SCALAR_MULTI_PAIR, _SUBSET_SOURCE,
+                _MIXED_SOURCE.replace(_OTHER, _THIRD),
+                _MIXED_SOURCE.replace(repr([_OTHER, _ASSET]), repr(_PAIR_DECLARED)),
+                _MIXED_SOURCE.replace("@task(assets", '@task(retry={"delay_ms": 10}, assets'),
+            ):
+                self.source.write_text(source, encoding="utf-8")
+                with self.subTest(source=source), self.assertRaises(ValueError):
+                    local.materialize(self.source, **options)
+            run.assert_not_called()
 
     @_both_backends
     def test_completed_empty_sdk_and_cli_send_only_the_empty_plan_and_inspect_passively(self):

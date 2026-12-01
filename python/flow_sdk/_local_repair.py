@@ -15,6 +15,7 @@ from .local import (
     _completed_empty_producer,
     _decode,
     _identifier,
+    _mixed_producer,
     _plan,
     _reject_subsettable,
     _subset_pair_producer,
@@ -117,9 +118,10 @@ def _verify(raw):
         static_fields | {"requested_asset"},
         static_fields | {"requested_assets"},
         static_fields | {"completed_empty"},
+        static_fields | {"empty_asset"},
     ):
         parameter = next(iter(message.keys() - static_fields), None)
-        subset_parameter = None if parameter == "completed_empty" else parameter
+        subset_parameter = parameter if parameter in ("requested_asset", "requested_assets") else None
         _, tasks = _plan(message["original"], subset_parameter=subset_parameter)
         if parameter == "requested_assets":
             _subset_pair_producer(_task_entries(tasks), message[parameter])
@@ -129,6 +131,8 @@ def _verify(raw):
             if message["completed_empty"] is not True:
                 raise ValueError("invalid completed-empty static request")
             _completed_empty_producer(_task_entries(tasks))
+        elif parameter == "empty_asset":
+            _mixed_producer(_task_entries(tasks), message[parameter])
         else:
             _reject_subsettable(tasks.values())
         _check_declarations(message["tasks"], tasks)

@@ -1267,9 +1267,37 @@ def _check_materializations(evidence, asset, expected_assets):
         raise ValueError
 
 
+def _check_mixed_outputs(evidence, asset, declared_assets, empty_asset):
+    if type(evidence) is not dict or evidence.keys() != {"materialized", "completed_empty"}:
+        raise ValueError
+    materialized, completed = evidence["materialized"], evidence["completed_empty"]
+    if any(type(group) is not dict or len(group) != 1 for group in (materialized, completed)):
+        raise ValueError
+    byte_key, marker_key = next(iter(materialized)), next(iter(completed))
+    keys = {byte_key, marker_key}
+    if (
+        not _asset_key(byte_key)
+        or not _asset_key(marker_key)
+        or byte_key == marker_key
+        or asset not in keys
+        or (declared_assets is not None and keys != set(declared_assets))
+        or (empty_asset is not None and marker_key != empty_asset)
+    ):
+        raise ValueError
+    _check_materialization_evidence(materialized[byte_key])
+    marker = completed[marker_key]
+    if (
+        type(marker) is not dict
+        or marker.keys() != {"commit"}
+        or marker["commit"] != materialized[byte_key]["commit"]
+    ):
+        raise ValueError
+
+
 def _check_materialization_report(
     report, asset, task, declared_assets, expected, *, selected=None, inspect_subset=False,
     completed_empty=False, inspect_completed_empty=False,
+    empty_asset=None, inspect_mixed=False,
 ):
     if (
         not _version_one(report)
@@ -1280,6 +1308,19 @@ def _check_materialization_report(
     ):
         raise ValueError
     fields = {"version", "task", "asset", "status"}
+    if "mixed_outputs" in report:
+        if (
+            not (empty_asset is not None or inspect_mixed)
+            or report["status"] != "succeeded"
+            or report.keys() != fields | {"mixed_outputs"}
+        ):
+            raise ValueError
+        _check_mixed_outputs(report["mixed_outputs"], asset, declared_assets, empty_asset)
+        return
+    if empty_asset is not None:
+        if report["status"] == "succeeded" or report.keys() != fields:
+            raise ValueError
+        return
     if "completed_empty" in report:
         if (
             not (completed_empty or inspect_completed_empty)
@@ -1402,6 +1443,8 @@ def _materialization_report(
     inspect_subset=False,
     completed_empty=False,
     inspect_completed_empty=False,
+    empty_asset=None,
+    inspect_mixed=False,
 ):
     expected = _MATERIALIZATION_STATUSES
     if inspect_subset:
@@ -1428,6 +1471,8 @@ def _materialization_report(
                 inspect_subset=inspect_subset,
                 completed_empty=completed_empty,
                 inspect_completed_empty=inspect_completed_empty,
+                empty_asset=empty_asset,
+                inspect_mixed=inspect_mixed,
             )
         else:
             _check_dag_materialization_report(
@@ -1455,6 +1500,25 @@ def _completed_empty_producer(tasks):
     raise ValueError(
         "completed-empty requires one standalone task declaring exactly one asset, "
         "without inputs, after, retry, or subsettable"
+    )
+
+
+def _mixed_producer(tasks, empty_asset):
+    # Entries come from the static parser, not an untrusted frame.
+    if not _asset_key(empty_asset):
+        raise ValueError("empty_asset must be a valid declared asset key")
+    if len(tasks) == 1:
+        entry = tasks[0]
+        if (
+            entry.keys() == {"name", "inputs", "assets"}
+            and not entry["inputs"]
+            and len(entry["assets"]) == 2
+            and empty_asset in entry["assets"]
+        ):
+            return entry
+    raise ValueError(
+        "mixed materialization requires one standalone task declaring exactly two assets "
+        "including empty_asset, without inputs, after, retry, or subsettable"
     )
 
 
@@ -1560,7 +1624,7 @@ def preview_materialization(source, *, asset=None, assets=None):
 
 def materialize(
     source, db=None, *, postgres=False, artifact_root=None, asset=None, assets=None,
-    completed_empty=False,
+    completed_empty=False, empty_asset=None,
 ):
     """Materialize a producer's declared assets in a fresh local database.
 
@@ -1593,6 +1657,15 @@ def materialize(
     option. Return the exact ``COMPLETED_EMPTY`` marker. Success records coverage
     with a ``completed_empty`` commit and no materialization or artifact.
     ``None`` and all byte returns, including empty bytes, fail this contract.
+
+    With ``empty_asset=key``, use SQLite and a private local artifact store,
+    without any selection or ``completed_empty=True``. One standalone task
+    declares exactly two unpartitioned keys, with no inputs, after, retry, or
+    subsettable option. Return an exact dict from both keys to the
+    ``COMPLETED_EMPTY`` marker for the pinned key and up to 2 KiB of bytes for
+    the other. Either both outputs commit or neither does. Success includes
+    ``mixed_outputs`` with one key each in ``materialized`` (the usual evidence)
+    and ``completed_empty`` (only the same commit).
 
     With ``asset=key``, either backend supports one selected key. The source must
     contain one task declaring two to four unpartitioned assets with subsettable=True
@@ -1629,6 +1702,11 @@ def materialize(
     """
     if type(completed_empty) is not bool:
         raise ValueError("completed_empty must be True or False")
+    if empty_asset is not None:
+        if not _asset_key(empty_asset):
+            raise ValueError("empty_asset must be a valid declared asset key")
+        if postgres or completed_empty or asset is not None or assets is not None:
+            raise ValueError("empty_asset requires SQLite without selection or completed-empty mode")
     if completed_empty and (artifact_root is not None or asset is not None or assets is not None):
         raise ValueError("completed-empty does not support selection or an artifact store")
     parameter, selected = _materialization_selection(asset, assets)
@@ -1640,7 +1718,10 @@ def materialize(
         backend.extend(["--artifact-root", root])
     plan = _execution_plan(source, subset_parameter=parameter)
     ordinary, prerequisites = None, ()
-    if completed_empty:
+    if empty_asset is not None:
+        entry = _mixed_producer(plan["tasks"], empty_asset)
+        plan["empty_asset"] = empty_asset
+    elif completed_empty:
         entry = _completed_empty_producer(plan["tasks"])
         plan["completed_empty"] = True
     elif parameter == "requested_assets":
@@ -1674,6 +1755,7 @@ def materialize(
         artifact_prerequisite=artifact_prerequisite,
         selected=selected,
         completed_empty=completed_empty,
+        empty_asset=empty_asset,
     )
 
 
@@ -1688,6 +1770,8 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     unrequested sibling has status "unrequested" with no evidence.
     On either backend, completed-empty success reports the retained commit in
     "completed_empty", with no materialization evidence.
+    On SQLite either key of a successful mixed batch reports the same complete
+    "mixed_outputs" map.
     No source, task execution, or artifact store access is needed. The report
     describes retained native evidence, not current availability of the bytes.
     """
@@ -1696,7 +1780,7 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
     return _materialization_report(
         _native((args, None), capture=True), asset, inspect_subset=True,
-        inspect_completed_empty=True,
+        inspect_completed_empty=True, inspect_mixed=not postgres,
     )
 
 

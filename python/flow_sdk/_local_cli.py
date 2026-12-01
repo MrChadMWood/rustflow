@@ -137,6 +137,10 @@ def main(argv=None):
         ),
     )
     materialize.add_argument(
+        "--empty-asset", metavar="KEY", action="append",
+        help="SQLite only: pin COMPLETED_EMPTY for one key of a standalone two-asset producer",
+    )
+    materialize.add_argument(
         "--asset", metavar="KEY", action="append",
         help="exact declared key (repeat once to select a pair)",
     )
@@ -314,7 +318,21 @@ def main(argv=None):
     if options.command == "materialize":
         if options.asset is not None and len(options.asset) > 2:
             materialize.error("expected one key or two distinct keys")
-        if options.completed_empty:
+        if options.empty_asset is not None:
+            if (
+                len(options.empty_asset) != 1
+                or options.db is None
+                or options.postgres
+                or options.artifact_root is None
+                or options.asset is not None
+                or options.completed_empty
+                or options.dry_run
+            ):
+                materialize.error(
+                    "--empty-asset requires one key, SQLite, and an artifact store, "
+                    "without selection, dry run, or --completed-empty"
+                )
+        elif options.completed_empty:
             if (
                 (options.db is None and not options.postgres)
                 or options.artifact_root is not None
@@ -362,6 +380,7 @@ def main(argv=None):
                     postgres=options.postgres,
                     artifact_root=options.artifact_root,
                     completed_empty=options.completed_empty,
+                    empty_asset=None if options.empty_asset is None else options.empty_asset[0],
                     **selection,
                 )
                 status = 0

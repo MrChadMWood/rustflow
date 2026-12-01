@@ -79,6 +79,76 @@ def _two_input_frame(body, first=False, second=None, *, assets=_ASSETS, after=No
 
 
 class ArtifactWorkerTests(unittest.TestCase):
+    def test_mixed_worker_requires_exact_marker_and_bounded_bytes(self):
+        assets = _ASSETS[:2]
+        for empty, byte in (assets, assets[::-1]):
+            for data in (b"", b"\x00\xff", b"x" * 2048):
+                body = f"return {{{byte!r}: {data!r}, {empty!r}: COMPLETED_EMPTY}}"
+                frame = _multi_frame(body, assets, empty_asset=empty).replace(
+                    b"import task", b"import task, COMPLETED_EMPTY"
+                )
+                with self.subTest(empty=empty, length=len(data)):
+                    reply = _run_subprocess(frame)
+                    self.assertEqual((reply.returncode, reply.stderr), (0, b""))
+                    self.assertEqual(json.loads(reply.stdout), {
+                        "version": 1, "status": "mixed", "asset": byte, "empty_asset": empty,
+                        "value": {"bytes_hex": data.hex()},
+                    })
+
+        for body in (
+            "return None",
+            "return COMPLETED_EMPTY",
+            "return {'ns:a': b'', 'ns:b': b''}",
+            "return {'ns:a': None, 'ns:b': b''}",
+            "return {'ns:a': type('Marker', (), {'__eq__': lambda self, other: True})(), 'ns:b': b''}",
+            "return {'ns:a': b'', 'ns:b': COMPLETED_EMPTY}",
+            "return dict.fromkeys(('ns:a', 'ns:b'), COMPLETED_EMPTY)",
+            "return {'ns:a': COMPLETED_EMPTY}",
+            "return {'ns:a': COMPLETED_EMPTY, 'ns:c': b''}",
+            "return {'ns:a': COMPLETED_EMPTY, 'ns:b': b'', 'ns:c': b''}",
+            "return {'ns:a': COMPLETED_EMPTY, 'ns:b': b'x' * 2049}",
+            "return {'ns:a': COMPLETED_EMPTY, 'ns:b': bytearray()}",
+            "return {'ns:a': COMPLETED_EMPTY, 'ns:b': type('Data', (bytes,), {})(b'')}",
+            "return {'ns:a': COMPLETED_EMPTY, type('Key', (str,), {})('ns:b'): b''}",
+            "return type('Outputs', (dict,), {})({'ns:a': COMPLETED_EMPTY, 'ns:b': b''})",
+            "raise ValueError('discard private details')",
+            "from flow_sdk.local import RetryTask; raise RetryTask()",
+        ):
+            frame = _multi_frame(body, assets, empty_asset="ns:a").replace(
+                b"import task", b"import task, COMPLETED_EMPTY"
+            )
+            with self.subTest(body=body):
+                response = _run_subprocess(frame)
+                self.assertEqual((response.returncode, response.stderr), (0, b""))
+                self.assertEqual(json.loads(response.stdout), _FAILED)
+
+    def test_mixed_worker_loss_does_not_reply_with_a_known_failure(self):
+        for body in ("raise SystemExit(3)", "import os; os._exit(39)"):
+            with self.subTest(body=body):
+                response = _run_subprocess(_multi_frame(body, _ASSETS[:2], empty_asset="ns:a"))
+                self.assertNotEqual(response.returncode, 0)
+                self.assertEqual((response.stdout, response.stderr), (b"", b""))
+
+    def test_mixed_worker_refuses_invalid_frames_before_execution(self):
+        frame = json.loads(_multi_frame("import os; os._exit(39)", _ASSETS[:2], empty_asset="ns:a"))
+        source = frame["source"]
+        for invalid in (
+            {**frame, "artifacts": False}, {**frame, "artifacts": 1},
+            {**frame, "inputs": {"value": None}}, {**frame, "task": "other"},
+            {**frame, "completed_empty": True}, {**frame, "requested_asset": "ns:a"},
+            {**frame, "requested_assets": _ASSETS[:2]},
+            {**frame, "source": source + "\n@task\ndef extra():\n    return None\n"},
+            {**frame, "source": source.replace("@task(assets", "@task(retry={'delay_ms': 1}, assets")},
+            {key: value for key, value in frame.items() if key != "materialization_assets"},
+            *({**frame, "empty_asset": value} for value in (None, True, ["ns:a"], "ns:c")),
+            *({**frame, "materialization_assets": value} for value in (
+                None, ["ns:a"], ["ns:b", "ns:a"], ["ns:a", "ns:a"], _ASSETS[:3], ["ns:a", "ns:c"],
+            )),
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    _local_worker._request(json.dumps(invalid).encode())
+
     def test_subset_injects_selected_key_and_accepts_only_bounded_exact_bytes(self):
         for expression, value in (
             ("requested_asset.encode()", b"ns:b"), ("b''", b""), ("b'x' * 2048", b"x" * 2048),

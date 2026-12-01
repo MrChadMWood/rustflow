@@ -14,6 +14,7 @@ from .local import (
     _encode,
     _identifier,
     _materialization_graph,
+    _mixed_producer,
     _plan,
     _reject_subsettable,
     _scalar,
@@ -46,6 +47,28 @@ def _request(raw):
     message = _decode(raw)
     if not _version_one(message):
         raise ValueError("invalid worker request")
+    if "empty_asset" in message:
+        if (
+            message.keys() != {
+                "version", "source", "task", "inputs", "artifacts",
+                "materialization_assets", "empty_asset",
+            }
+            or message["artifacts"] is not True
+            or type(message["inputs"]) is not dict
+            or message["inputs"]
+        ):
+            raise ValueError("invalid mixed worker request")
+        code, tasks = _plan(message["source"])
+        empty_asset = message["empty_asset"]
+        producer = _mixed_producer(_task_entries(tasks), empty_asset)
+        if (
+            message["task"] != producer["name"]
+            or message["materialization_assets"] != producer["assets"]
+        ):
+            raise ValueError("mixed worker request does not match local plan")
+        return (
+            code, producer["name"], {}, False, True, producer["assets"], None, False, empty_asset
+        )
     if "completed_empty" in message:
         if (
             message.keys() != {"version", "source", "task", "inputs", "completed_empty"}
@@ -142,6 +165,7 @@ def _execute(
     materialization_assets=None,
     requested_asset=None,
     completed_empty=False,
+    empty_asset=None,
 ):
     namespace = {"__name__": "_flow_local_source"}
     # Module initialization and import errors are not task classifications.
@@ -165,6 +189,29 @@ def _execute(
     if completed_empty:
         status = "completed_empty" if value is COMPLETED_EMPTY else "failed"
         return {"version": 1, "status": status}
+    if empty_asset is not None:
+        if type(value) is not dict or len(value) != 2:
+            return {"version": 1, "status": "failed"}
+        # Validate and serialize the same entries even if task code retains the dict.
+        value = value.copy()
+        if (
+            len(value) != 2
+            or any(type(key) is not str for key in value)
+            or value.keys() != set(materialization_assets)
+            or value[empty_asset] is not COMPLETED_EMPTY
+        ):
+            return {"version": 1, "status": "failed"}
+        byte_key = next(key for key in materialization_assets if key != empty_asset)
+        data = value[byte_key]
+        if type(data) is not bytes or len(data) > _ARTIFACT_LIMIT:
+            return {"version": 1, "status": "failed"}
+        return {
+            "version": 1,
+            "status": "mixed",
+            "asset": byte_key,
+            "empty_asset": empty_asset,
+            "value": {"bytes_hex": data.hex()},
+        }
     if materialization_assets is not None:
         if type(value) is not dict or len(value) != len(materialization_assets):
             return {"version": 1, "status": "failed"}

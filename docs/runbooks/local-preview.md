@@ -171,14 +171,54 @@ declared key without creating an artifact. Inspection can read it after reopenin
 the database, without the source, a worker, or an artifact store.
 
 `None`, bytes (even `b""`), and task exceptions are failures in this mode and
-record no coverage. Only this mode accepts the marker; `flow run` still accepts
-ordinary `None`, and byte materialization can still publish `b""` as a zero-byte
-artifact. Completed-empty mode does not support an artifact store, multiple
+record no coverage. `flow run` still accepts ordinary `None`, and byte
+materialization can still publish `b""` as a zero-byte artifact.
+Completed-empty mode does not support an artifact store, multiple
 outputs or tasks, selection, placement, retries, continuation or restore,
 dependencies, partitions, checks, logical versions, historical asset
 satisfaction, distributed storage, or protected operations.
 If a worker is lost or an acknowledgement is missing, inspect the same database.
 A hold does not prove that the task stopped or authorize another attempt.
+
+### Materialize one asset and record completed-empty coverage for its sibling
+
+On SQLite, one standalone task can declare exactly two unpartitioned keys and
+commit both outputs together. Explicitly pin which key must return the
+`COMPLETED_EMPTY` marker. Return an exact dict containing both keys, with up to
+2 KiB of bytes for the other key. `b""` is a zero-byte artifact, not a marker.
+
+```python
+from flow_sdk.local import task, COMPLETED_EMPTY
+
+@task(assets=["sales:daily/totals", "sales:daily/adjustments"])
+def daily():
+    return {"sales:daily/totals": b"42\n", "sales:daily/adjustments": COMPLETED_EMPTY}
+```
+
+Save this as `daily.py`. Use a fresh SQLite path and an existing private local
+artifact store at an absolute path:
+
+```sh
+flow local materialize daily.py --db mixed.sqlite \
+  --artifact-root /absolute/path/to/private-store --empty-asset sales:daily/adjustments
+flow inspect-materialization sales:daily/totals --db mixed.sqlite
+flow inspect-materialization sales:daily/adjustments --db mixed.sqlite
+```
+
+In the SDK, use `local.materialize(source, db, artifact_root=root,
+empty_asset="sales:daily/adjustments")`. Success reports `mixed_outputs` with
+one entry in `materialized` (materialization ID, commit and artifact reference)
+and one in `completed_empty` (only the same commit). Both inspections return
+the same batch with the requested key as `asset`. Inspection does not need the
+source, a worker, or the store and does not verify current byte availability.
+
+Wrong keys or values, oversize bytes, and ordinary task exceptions publish
+neither output. If the worker is lost or a report is missing, inspect the same
+database; a hold on both keys does not authorize another attempt. This mode
+does not support PostgreSQL, `--asset`, `--completed-empty`, `--dry-run`,
+subsettable producers, other tasks, dependencies, retries, placement,
+continuation or restore, partitions, checks, logical versions, historical
+asset satisfaction, distributed storage, or protected operations.
 
 ### Materialize declared assets from one task
 
