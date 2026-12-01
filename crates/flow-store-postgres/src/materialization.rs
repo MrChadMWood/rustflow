@@ -1,18 +1,81 @@
-//! Required materializations backed by exact S3 versions.
+//! Required materializations backed by exact S3 versions, with optional pinned checks.
 use super::*;
 use flow_model::native_task::EmptyCapture;
 use flow_model::result_bundle::{
-    Coverage, MaterializedOutputContract, OutputEvidence, ResultBundle,
+    CheckedOutputContract, Coverage, MaterializedOutputContract, OutputEvidence, ProposedCheck,
+    ProposedOutcome, ResultBundle,
 };
 use flow_store::artifact_verification::{S3VersionReader, verify_configured_s3_version};
 use std::time::Instant;
 
 pub(super) fn s3_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
-    bundle.materialized_outputs().filter(|outputs| outputs.iter().all(|output|
+    s3_only(bundle.materialized_outputs())
+}
+
+pub(super) fn checked_s3_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
+    s3_only(bundle.checked_materialized_outputs())
+}
+
+fn s3_only(outputs: Option<&[OutputEvidence]>) -> Option<&[OutputEvidence]> {
+    outputs.filter(|outputs| outputs.iter().all(|output|
         matches!(&output.coverage, Coverage::Materialized(reference) if reference.s3_object().is_some())))
 }
 
+/// Resolve each pin by acceptance primary key, without reading any artifact.
+/// Only earlier check-free materializations can be subjects of this route.
+pub(super) fn subjects_exist(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+    namespace: &str,
+    contract: &CheckedOutputContract,
+) -> Result<bool, Error> {
+    for slot in contract.check_slots() {
+        let Some(row) = tx.query_opt(
+            "SELECT a.run, a.revision, a.task, a.bundle, coalesce(c.batch_digest, a.outcome)
+             FROM flow_native_v1.acceptance a LEFT JOIN flow_native_v1.source_capture c USING (commit_id)
+             WHERE a.commit_id = $1 AND a.succeeded AND a.bundled
+                 AND NOT a.reconciled AND a.consumption IS NULL",
+            &[&slot.subject_commit],
+        )? else {
+            return Ok(false);
+        };
+        if invocation_id(&row) == *id {
+            return Ok(false);
+        }
+        let subject_bundle = bundle::decode_bytes(row.try_get(3)?, row.try_get(4)?, namespace)?;
+        if (subject_bundle.materialized_outputs().is_none()
+            && subject_bundle.mixed_outputs().is_none())
+            || !NativeMaterialization::from_accepted_bundle(&slot.subject_commit, &subject_bundle)
+                .iter()
+                .any(|record| record.check_subject() == slot.subject)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl PostgresTasks {
+    /// Pin exact materialized outputs and check slots for prior accepted subjects.
+    pub fn submit_checked_outputs(
+        &mut self,
+        invocation: &Invocation,
+        contract: &CheckedOutputContract,
+    ) -> Result<(), Error> {
+        validate(invocation.output_contract == contract.digest())?;
+        let writes = contract
+            .writes(&self.deployment.namespace)
+            .map_err(|_| Rejection::Invalid)?;
+        self.submit_bound(
+            invocation,
+            None,
+            &[],
+            Some(&writes),
+            Some(&contract.canonical_json()),
+            Some(placement::CompletionPin::Checked(contract)),
+        )
+    }
+
     /// Pin required materialization coordinates and their whole-asset scopes.
     pub fn submit_materialized_outputs(
         &mut self,
@@ -98,6 +161,7 @@ impl PostgresTasks {
         capture: Option<&EmptyCapture>,
     ) -> Result<Receipt, Error> {
         let digest = bundle.outcome_digest();
+        let checked = capture.is_none() && checked_s3_outputs(bundle).is_some();
         let outcome = match capture {
             Some(capture) => capture
                 .batch_outcome_digest(&digest)
@@ -110,7 +174,7 @@ impl PostgresTasks {
                 && bundle.workspace() == self.deployment.namespace
                 && bundle.status() == completion.status
                 && outcome == completion.outcome
-                && s3_outputs(bundle).is_some(),
+                && (checked || s3_outputs(bundle).is_some()),
         )?;
         if self.lookup(&completion.commit)?.is_none() {
             let mut remaining = byte_limit;
@@ -124,7 +188,20 @@ impl PostgresTasks {
                     .map_err(Error::Artifact)?;
             }
         }
-        self.complete_inner(completion, capture, Some(bundle))
+        if checked {
+            self.complete_verified_checked_s3(completion, bundle)
+        } else {
+            self.complete_inner(completion, capture, Some(bundle))
+        }
+    }
+
+    /// Read the accepted verdicts from the canonical bundle, without object I/O.
+    pub fn checks(&self, commit: &str) -> Result<Vec<ProposedCheck>, Error> {
+        let bundle = self.lookup_bundle(commit)?;
+        match bundle.as_ref().map(ResultBundle::proposal) {
+            Some(ProposedOutcome::Succeeded { checks, .. }) => Ok(checks.clone()),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Read accepted per-coordinate materializations without object I/O.

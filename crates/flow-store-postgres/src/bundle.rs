@@ -128,6 +128,19 @@ impl PostgresTasks {
             };
             let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &self.deployment.namespace)?;
             let run: &str = row.try_get(2)?;
+            if bundle.checked_materialized_outputs().is_some() {
+                let id = InvocationId { run: run.into(), revision: row.try_get(3)?, task: row.try_get(4)? };
+                if !row.try_get::<_, bool>(5)? {
+                    return Err(Error::Invariant);
+                }
+                let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
+                let raw = coverage::read_contract(tx, &id)?.ok_or(Error::Invariant)?;
+                let contract = coverage::check_pin(tx, &id, &invocation.invocation.output_contract,
+                    &self.deployment.namespace, &raw)?;
+                if !contract.matches(&bundle, false) {
+                    return Err(Error::Invariant);
+                }
+            }
             let materialization = run == preview_materialization::RUN
                 || preview_outputs(&bundle).is_some() || bundle.mixed_outputs().is_some();
             if materialization || preview_artifact(&bundle).is_some() {
@@ -192,7 +205,8 @@ pub(super) fn decode_bytes(
         || preview_outputs(&bundle).is_some()
         || preview_materialization::mixed_reference(&bundle).is_some()
         || bundle.empty_outputs().is_some()
-        || materialization::s3_outputs(&bundle).is_some())
+        || materialization::s3_outputs(&bundle).is_some()
+        || materialization::checked_s3_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest
@@ -206,7 +220,8 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
     tx.batch_execute(
         "DECLARE restored_bundles NO SCROLL CURSOR FOR
          SELECT a.bundle, coalesce(c.batch_digest, a.outcome), i.run, i.revision, i.task, i.output_contract,
-                i.required_outputs, a.succeeded, c.batch_digest IS NOT NULL, i.ordinary_retry_delay_ms IS NOT NULL
+                i.required_outputs, a.succeeded, c.batch_digest IS NOT NULL, i.ordinary_retry_delay_ms IS NOT NULL,
+                a.captured OR a.reconciled OR a.consumption IS NOT NULL
          FROM flow_native_v1.invocation i LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
          LEFT JOIN flow_native_v1.source_capture c ON c.commit_id = a.commit_id
          WHERE i.required_outputs IS NOT NULL OR a.bundled",
@@ -254,6 +269,8 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
                 if (succeeded == Some(true)
                     && !bundle.as_ref().is_some_and(|b| contract.matches(b, false)))
                     || (succeeded != Some(true) && bundle.is_some())
+                    || (matches!(contract, coverage::RequiredOutputs::Checked(_))
+                        && row.try_get::<_, Option<bool>>(10)? == Some(true))
                 {
                     return Err(Error::Invariant);
                 }

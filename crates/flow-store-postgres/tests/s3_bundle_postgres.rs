@@ -7,11 +7,15 @@ use std::{
 use flow_model::{
     Error as ArtifactError,
     artifact_ref::ArtifactRef,
+    check::Verdict,
     identity::blob_digest,
     native_task::{
         Completion, Deployment, Invocation, InvocationId, LossPolicy, Rejection, TaskCommands,
     },
-    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+    result_bundle::{
+        CheckSlot, CheckedOutputContract, MaterializedOutputContract, OutputEvidence,
+        ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
+    },
 };
 use flow_store::artifact_verification::{
     InputAvailability, S3VersionRead, S3VersionReadError, S3VersionReader,
@@ -458,15 +462,241 @@ fn capture_window() -> flow_model::native_task::EmptyCapture {
     }
 }
 
+fn verify_checked_outputs(
+    admin: &mut Client,
+    store: &mut PostgresTasks,
+    reader: &Minio,
+    worker: &str,
+    outputs: &[OutputEvidence],
+    contract: &MaterializedOutputContract,
+) {
+    let subjects = store.materializations("s3-batch").unwrap();
+    let check = ProposedCheck {
+        contract: format!("contract:{}", blob_digest(b"check")),
+        subject: subjects[0].check_subject(),
+        verdict: Verdict::Fail,
+    };
+    let slot = CheckSlot {
+        contract: check.contract.clone(),
+        subject_commit: "s3-batch".into(),
+        subject: check.subject.clone(),
+    };
+    let pin = CheckedOutputContract::new(contract.clone(), vec![slot.clone()]).unwrap();
+    let mut invocation = Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: "s3-checked".into(),
+        },
+        definition: blob_digest(b"checked definition"),
+        inputs: blob_digest(b"checked inputs"),
+        output_contract: pin.digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    for bad_slot in [
+        CheckSlot {
+            subject_commit: "s3-checked".into(),
+            ..slot.clone()
+        },
+        CheckSlot {
+            subject_commit: "s3-later-batch".into(),
+            ..slot.clone()
+        },
+        CheckSlot {
+            subject: flow_model::check::CheckSubject {
+                result_id: subjects[1].check_subject().result_id,
+                ..slot.subject.clone()
+            },
+            ..slot.clone()
+        },
+    ] {
+        let bad = CheckedOutputContract::new(contract.clone(), vec![bad_slot]).unwrap();
+        invocation.output_contract = bad.digest();
+        assert!(matches!(
+            store.submit_checked_outputs(&invocation, &bad),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            store
+                .claim(&invocation.id, worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+    }
+    invocation.output_contract = pin.digest();
+    store.submit_checked_outputs(&invocation, &pin).unwrap();
+    store.submit_checked_outputs(&invocation, &pin).unwrap();
+    let fence = store
+        .claim(&invocation.id, worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let proposal = |checks| {
+        ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs: outputs.to_vec(),
+                checks,
+            },
+        )
+        .unwrap()
+    };
+    let completion = |bundle: &ResultBundle| Completion {
+        fence: fence.clone(),
+        commit: "s3-checked".into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    let exact = proposal(vec![check.clone()]);
+    let requested = completion(&exact);
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    assert!(matches!(
+        store.complete(&requested),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let partial = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            outputs: outputs[..1].to_vec(),
+            checks: vec![check.clone()],
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        store.complete_s3_materializations(&completion(&partial), &partial, reader, 10, deadline()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let other = ProposedCheck {
+        contract: format!("contract:{}", blob_digest(b"other check")),
+        ..check.clone()
+    };
+    for checks in [
+        vec![],
+        vec![other.clone()],
+        vec![check.clone(), other],
+        vec![ProposedCheck {
+            subject: subjects[1].check_subject(),
+            ..check.clone()
+        }],
+    ] {
+        let bundle = proposal(checks);
+        assert!(matches!(
+            store.complete_s3_materializations(
+                &completion(&bundle),
+                &bundle,
+                reader,
+                10,
+                deadline()
+            ),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_checked_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NOT NEW.bundled OR NOT NEW.succeeded
+        OR NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id AND pending)
+        OR NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation WHERE attempt = NEW.attempt AND released)
+        OR NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE id = NEW.attempt AND state = 'complete')
+        THEN RAISE EXCEPTION 'checked commit writes missing'; END IF;
+        RAISE EXCEPTION 'fixture checked rollback' USING ERRCODE = '23514'; END $$;
+        CREATE CONSTRAINT TRIGGER fixture_checked_failure AFTER INSERT ON flow_native_v1.acceptance
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.commit_id = 's3-checked')
+        EXECUTE FUNCTION flow_native_v1.fixture_checked_failure();").unwrap();
+    let Err(Error::Database(error)) =
+        store.complete_s3_materializations(&requested, &exact, reader, 10, deadline())
+    else {
+        panic!("expected checked completion to roll back after staging");
+    };
+    assert_eq!(
+        error.code(),
+        Some(&postgres::error::SqlState::CHECK_VIOLATION)
+    );
+    let fresh = PostgresTasks::attach(client(), store.deployment().clone()).unwrap();
+    assert!(fresh.lookup(&requested.commit).unwrap().is_none());
+    assert!(fresh.checks(&requested.commit).unwrap().is_empty());
+    assert!(
+        fresh
+            .materializations(&requested.commit)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(fresh.pending_outcomes(10).unwrap().is_empty());
+    assert!(
+        admin
+            .query_one(
+                "SELECT NOT released FROM flow_native_v1.write_reservation WHERE attempt = $1",
+                &[&fence.attempt]
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_checked_failure ON flow_native_v1.acceptance;
+        DROP FUNCTION flow_native_v1.fixture_checked_failure();",
+        )
+        .unwrap();
+    let receipt = store
+        .complete_s3_materializations(&requested, &exact, reader, 10, deadline())
+        .unwrap();
+    assert_eq!(fresh.checks(&requested.commit).unwrap(), [check.clone()]);
+    let materials = fresh.materializations(&requested.commit).unwrap();
+    assert_eq!(materials.len(), outputs.len());
+    assert_eq!(
+        fresh.pending_outcomes(10).unwrap(),
+        [requested.commit.as_str()]
+    );
+    let no_io = Minio {
+        endpoint: String::new(),
+        ..reader.clone()
+    };
+    assert_eq!(
+        store
+            .complete_s3_materializations(&requested, &exact, &no_io, 0, Instant::now())
+            .unwrap(),
+        receipt
+    );
+    let changed = proposal(vec![ProposedCheck {
+        verdict: Verdict::Pass,
+        ..check
+    }]);
+    assert!(matches!(
+        store.complete_s3_materializations(
+            &completion(&changed),
+            &changed,
+            &no_io,
+            0,
+            Instant::now()
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    // A checked acceptance cannot become the subject of another checked output.
+    let nested = CheckedOutputContract::new(
+        contract.clone(),
+        vec![CheckSlot {
+            subject_commit: requested.commit.clone(),
+            subject: materials[0].check_subject(),
+            ..slot
+        }],
+    )
+    .unwrap();
+    invocation.id.task = "s3-nested".into();
+    invocation.output_contract = nested.digest();
+    assert!(matches!(
+        store.submit_checked_outputs(&invocation, &nested),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(store.acknowledge_outcome(&requested.commit).unwrap());
+}
+
 fn verify_materialization_batch(
     admin: &mut Client,
     store: &mut PostgresTasks,
     reader: &Minio,
     worker: &str,
 ) {
-    use flow_model::result_bundle::{
-        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence,
-    };
+    use flow_model::result_bundle::{Coverage, EmptyOutputSlot};
 
     let slots: Vec<_> = ['a', 'b']
         .into_iter()
@@ -702,7 +932,7 @@ fn verify_materialization_batch(
     let records = fresh.materializations(&request.commit).unwrap();
     assert_eq!(records.len(), outputs.len());
     assert_ne!(records[0].id, records[1].id);
-    for (record, output) in records.iter().zip(outputs) {
+    for (record, output) in records.iter().zip(&outputs) {
         assert_eq!(record.coordinate, output.coordinate);
         assert_eq!(
             Coverage::Materialized(record.artifact.clone()),
@@ -816,6 +1046,7 @@ fn verify_materialization_batch(
         plan
     );
     verify_consumption(admin, &mut fresh, worker, &request_for(&readers));
+    verify_checked_outputs(admin, &mut fresh, reader, worker, &outputs, &contract);
     let pending = request_for(&readers);
     let verified = fresh
         .inspect_pending_s3_inputs(&pending, reader, 32, deadline())
@@ -1052,6 +1283,33 @@ fn s3_materializations_survive_inactive_restore() {
     let passive = PostgresTasks::attach(client(), copied.clone()).unwrap();
     let records = passive.materializations("s3-batch").unwrap();
     assert_eq!(records.len(), 2);
+    let checked = passive.lookup("s3-checked").unwrap().unwrap();
+    let checked_bundle = passive.lookup_bundle("s3-checked").unwrap().unwrap();
+    let checks = passive.checks("s3-checked").unwrap();
+    let checked_outputs = passive.materializations("s3-checked").unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].subject, records[0].check_subject());
+    assert_eq!(checks[0].verdict, Verdict::Fail);
+    assert_eq!(checked_outputs.len(), 2);
+    let pin: String = admin
+        .query_one(
+            "SELECT required_outputs FROM flow_native_v1.invocation WHERE task = 's3-checked'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let digest = CheckedOutputContract::parse(&pin).unwrap().digest();
+    // This other accepted commit has the same artifacts but not the same subjects.
+    let wrong = pin.replace("\"s3-batch\"", "\"s3-later-batch\"");
+    let wrong_digest = CheckedOutputContract::parse(&wrong).unwrap().digest();
+    assert_ne!(wrong_digest, digest);
+    let replace = "UPDATE flow_native_v1.invocation SET required_outputs = $1, output_contract = $2 WHERE task = 's3-checked'";
+    admin.execute(replace, &[&wrong, &wrong_digest]).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin.execute(replace, &[&pin, &digest]).unwrap();
     assert_eq!(
         admin
             .execute(
@@ -1138,6 +1396,23 @@ fn s3_materializations_survive_inactive_restore() {
         latest_instead: false,
         deny: false,
     };
+    assert_eq!(fresh.checks("s3-checked").unwrap(), checks);
+    assert_eq!(
+        fresh.materializations("s3-checked").unwrap(),
+        checked_outputs
+    );
+    assert_eq!(
+        fresh
+            .complete_s3_materializations(
+                &checked.completion,
+                &checked_bundle,
+                &unreachable,
+                0,
+                Instant::now()
+            )
+            .unwrap(),
+        checked
+    );
     assert_eq!(
         fresh
             .complete_s3_capture_batch(

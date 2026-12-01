@@ -13,6 +13,7 @@ enum Evidence {
     VerifiedLocalReturn,
     VerifiedLocalMaterialization,
     VerifiedLocalMixed,
+    VerifiedCheckedS3,
 }
 
 pub(super) fn read_contract(
@@ -110,6 +111,20 @@ impl PostgresTasks {
         bundle: Option<&ResultBundle>,
     ) -> Result<Receipt, Error> {
         self.complete_evidence(completion, capture, bundle, None)
+    }
+
+    pub(super) fn complete_verified_checked_s3(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt, Error> {
+        self.accept_evidence(
+            completion,
+            None,
+            Some(bundle),
+            None,
+            Evidence::VerifiedCheckedS3,
+        )
     }
 
     pub(super) fn complete_evidence(
@@ -242,7 +257,15 @@ impl PostgresTasks {
                 && bundle.and_then(preview_outputs).is_some()
                     == (route == Evidence::VerifiedLocalMaterialization)
                 && bundle.is_some_and(|b| b.mixed_outputs().is_some())
-                    == (route == Evidence::VerifiedLocalMixed),
+                    == (route == Evidence::VerifiedLocalMixed)
+                && bundle.is_some_and(|b| b.checked_materialized_outputs().is_some())
+                    == (route == Evidence::VerifiedCheckedS3)
+                && (route != Evidence::VerifiedCheckedS3
+                    || (capture.is_none()
+                        && confirmation.is_none()
+                        && bundle
+                            .and_then(materialization::checked_s3_outputs)
+                            .is_some())),
         )?;
         let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
         let prepared = capture
@@ -360,6 +383,8 @@ impl PostgresTasks {
                 return Err(Rejection::Conflict.into());
             }
             let protected_consumption = consumption::validate_completion(tx, &invocation.invocation, completion, confirmation)?;
+            // A checked S3 bundle does not advance a source. It cannot satisfy
+            // a capture pin, and coverage below still requires its checked pin.
             if prepared.is_none() && completion.status == OutcomeStatus::Succeeded && read_contract(tx, id)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }

@@ -8,6 +8,7 @@ pub(super) enum CompletionPin<'a> {
         gated: bool,
     },
     Capture(&'a str),
+    Checked(&'a flow_model::result_bundle::CheckedOutputContract),
     Consumption(&'a str),
     Protected(&'a str),
     ProtectedConsumption {
@@ -86,6 +87,16 @@ impl PostgresTasks {
                 if lock_head(tx, false)?.is_some() {
                     return Err(Rejection::Conflict.into());
                 }
+            }
+            if let Some(CompletionPin::Checked(contract)) = &pin
+                && !materialization::subjects_exist(
+                    tx,
+                    &invocation.id,
+                    &self.deployment.namespace,
+                    contract,
+                )?
+            {
+                return Err(Rejection::Conflict.into());
             }
             submit_bound_in(
                 tx,
@@ -167,7 +178,9 @@ pub(super) fn submit_bound_in(
             gated_dispatch,
         ),
         Some(CompletionPin::Once { gated }) => (None, None, None, None, gated),
-        Some(CompletionPin::PreviewRetry(_)) | None => (None, None, None, None, false),
+        Some(CompletionPin::PreviewRetry(_) | CompletionPin::Checked(_)) | None => {
+            (None, None, None, None, false)
+        }
     };
     let [run, rev, task] = params(&invocation.id);
     let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);

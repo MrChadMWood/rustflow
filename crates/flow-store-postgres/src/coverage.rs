@@ -1,13 +1,15 @@
-//! Required completed-empty output coverage, not materialization.
+//! Required output pins and exact completion coverage.
 use super::*;
 use flow_model::result_bundle::{
-    EmptyOutputContract, MaterializedOutputContract, MixedOutputContract, ResultBundle,
+    CheckedOutputContract, EmptyOutputContract, MaterializedOutputContract, MixedOutputContract,
+    ResultBundle,
 };
 
 pub(super) enum RequiredOutputs {
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),
     Mixed(MixedOutputContract),
+    Checked(CheckedOutputContract),
 }
 
 impl RequiredOutputs {
@@ -17,6 +19,11 @@ impl RequiredOutputs {
             // contract is exact for empty coverage regardless of storage;
             // only materialized outputs need backend-specific artifact checks.
             Self::Empty(contract) => contract.matches(bundle),
+            Self::Checked(contract) => {
+                !local_materialization
+                    && materialization::checked_s3_outputs(bundle).is_some()
+                    && contract.matches(bundle)
+            }
             Self::Mixed(contract) => {
                 local_materialization
                     && preview_materialization::mixed_reference(bundle).is_some()
@@ -38,6 +45,7 @@ impl RequiredOutputs {
 pub(super) fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
     bundle.empty_outputs().is_some()
         || bundle.materialized_outputs().is_some()
+        || bundle.checked_materialized_outputs().is_some()
         || bundle.mixed_outputs().is_some()
 }
 
@@ -99,6 +107,19 @@ pub(super) fn check_pin(
     namespace: &str,
     raw: &str,
 ) -> Result<RequiredOutputs, Error> {
+    if let Ok(contract) = CheckedOutputContract::parse(raw) {
+        let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
+        if id.run == preview_materialization::RUN
+            || contract.digest() != digest
+            || !write_scope::matches_declaration(tx, id, Some(&writes))?
+            || checkpoint::read_contract(tx, id)?.is_some()
+            || protected::read_binding(tx, id)?.is_some()
+            || !materialization::subjects_exist(tx, id, namespace, &contract)?
+        {
+            return Err(Error::Invariant);
+        }
+        return Ok(RequiredOutputs::Checked(contract));
+    }
     // The mixed pin is not a generic or restored output contract. The actual
     // preview role and exact plan are also checked by the admission/completion paths.
     if id.run == preview_materialization::RUN
