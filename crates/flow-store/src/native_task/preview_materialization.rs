@@ -2,8 +2,8 @@
 //! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
 //! A standalone SQLite producer can instead request exactly one declared asset.
 //! Gated graphs support one ordinary prerequisite and up to two scalar followers;
-//! the prerequisite can opt into a bounded local artifact return. SQLite alone
-//! also supports two scalar prerequisites and up to one scalar follower. No
+//! the prerequisite can opt into a bounded local artifact return. Both stores
+//! also support two scalar prerequisites and up to one scalar follower. No
 //! producer attempt or write reservation precedes prerequisite success.
 //! Native claim, coverage, receipt and outbox remain the sole admission and
 //! publication model. This module binds and reads the narrow preview contract.
@@ -105,7 +105,7 @@ impl PreviewMaterialization {
         requested: &str,
     ) -> Result<Self> {
         let declared_assets = Self::canonical_keys(declared)?;
-        require(declared_assets.iter().any(|key| key == requested))?;
+        require(declared_assets.len() >= 2 && declared_assets.iter().any(|key| key == requested))?;
         let mut plan = Self::new(task, revision, requested)?;
         let selection = PreviewMaterializationSelection {
             declared_assets,

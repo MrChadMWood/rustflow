@@ -1747,6 +1747,7 @@ fn subset_pins_the_sorted_declaration_and_exact_single_contract() {
     );
     for keys in [
         vec![],
+        vec![ASSET],
         vec![SIBLING],
         vec![ASSET, ASSET],
         vec![ASSET, "invalid"],

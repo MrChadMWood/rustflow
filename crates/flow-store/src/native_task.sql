@@ -56,7 +56,7 @@ CREATE TABLE invocation (
                 AND json_array_length(preview_materialization_assets) = scope_count
             WHEN 'object' THEN scope_count = 1 AND predecessors = '[]'
                 AND json_type(preview_materialization_assets, '$.declared_assets') IS 'array'
-                AND json_array_length(preview_materialization_assets, '$.declared_assets') BETWEEN 1 AND 4
+                AND json_array_length(preview_materialization_assets, '$.declared_assets') BETWEEN 2 AND 4
                 AND json_type(preview_materialization_assets, '$.requested_assets') IS 'array'
                 AND json_array_length(preview_materialization_assets, '$.requested_assets') = 1
             ELSE 0
