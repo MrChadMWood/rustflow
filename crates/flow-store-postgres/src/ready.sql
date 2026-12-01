@@ -3,6 +3,7 @@ WITH candidates AS MATERIALIZED (
     SELECT i.run, i.revision, i.task, i.predecessors, i.state, i.epoch, i.ordinary_retry_delay_ms
     FROM flow_native_v1.invocation i
     WHERE i.state IN ('ready', 'retry_waiting') AND i.protected_binding IS NULL AND NOT i.once_only
+      AND i.run <> 'local-materialization-v1'
       AND (i.run, i.revision, i.task) > ($1, $2, $3)
     ORDER BY i.run, i.revision, i.task LIMIT $4
 )

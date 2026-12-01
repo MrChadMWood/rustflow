@@ -8,6 +8,7 @@ use flow_model::{
 
 pub(super) enum ClaimRoute<'a> {
     Ordinary,
+    PreviewMaterialization,
     Protected(ProtectedClaim<'a>),
     Once { gated: bool },
 }
@@ -152,8 +153,12 @@ impl PostgresTasks {
                 && valid_key(worker_incarnation)
                 && (1..=MAX_LEASE_MS).contains(&lease_ms),
         )?;
+        let materialization = matches!(&route, ClaimRoute::PreviewMaterialization);
+        if (id.run == preview_materialization::RUN) != materialization {
+            return Ok(None);
+        }
         let (protected, once_only, gated) = match route {
-            ClaimRoute::Ordinary => (None, false, false),
+            ClaimRoute::Ordinary | ClaimRoute::PreviewMaterialization => (None, false, false),
             ClaimRoute::Protected(claim) => {
                 let gated = claim.gated;
                 (Some(claim), false, gated)
@@ -170,6 +175,12 @@ impl PostgresTasks {
             };
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
+            }
+            if materialization {
+                preview_materialization::verify_route(tx, &self.deployment, &invocation, &policy)?;
+                if invocation.epoch != 0 {
+                    return Err(Error::Invariant);
+                }
             }
             if invocation.once_only != once_only || invocation.gated_dispatch != gated {
                 return Ok(None);

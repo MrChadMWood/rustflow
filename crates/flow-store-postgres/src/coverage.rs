@@ -8,11 +8,17 @@ pub(super) enum RequiredOutputs {
 }
 
 impl RequiredOutputs {
-    pub(super) fn matches(&self, bundle: &ResultBundle) -> bool {
+    pub(super) fn matches(&self, bundle: &ResultBundle, local_materialization: bool) -> bool {
         match self {
-            Self::Empty(contract) => contract.matches(bundle),
+            Self::Empty(contract) => !local_materialization && contract.matches(bundle),
             Self::Materialized(contract) => {
-                contract.matches(bundle) && super::materialization::s3_outputs(bundle).is_some()
+                contract.matches(bundle)
+                    && if local_materialization {
+                        flow_store::native_task::preview_materialization::preview_output(bundle)
+                            .is_some()
+                    } else {
+                        super::materialization::s3_outputs(bundle).is_some()
+                    }
             }
         }
     }
@@ -136,7 +142,9 @@ pub(super) fn validate_completion(
     if completion.status == OutcomeStatus::Failed && bundle.is_none() {
         return Ok(());
     }
-    if !bundle.is_some_and(|b| contract.matches(b)) {
+    if !bundle
+        .is_some_and(|b| contract.matches(b, invocation.id.run == preview_materialization::RUN))
+    {
         return Err(Rejection::Conflict.into());
     }
     Ok(())

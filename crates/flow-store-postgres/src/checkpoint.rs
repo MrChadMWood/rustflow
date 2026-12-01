@@ -5,6 +5,14 @@ use flow_model::result_bundle::{NativeMaterialization, ResultBundle};
 use flow_store::native_task::local_preview::{
     NAMESPACE, RUN, artifact_output_contract, failed_outcome, preview_artifact,
 };
+use flow_store::native_task::preview_materialization::preview_output;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    Standard,
+    VerifiedLocalReturn,
+    VerifiedLocalMaterialization,
+}
 
 pub(super) fn read_contract(
     tx: &mut Transaction<'_>,
@@ -110,7 +118,13 @@ impl PostgresTasks {
         bundle: Option<&ResultBundle>,
         confirmation: Option<&ConsumptionConfirmation>,
     ) -> Result<Receipt, Error> {
-        self.accept_evidence(completion, capture, bundle, confirmation, false)
+        self.accept_evidence(
+            completion,
+            capture,
+            bundle,
+            confirmation,
+            Evidence::Standard,
+        )
     }
 
     #[cfg(target_os = "linux")]
@@ -119,7 +133,27 @@ impl PostgresTasks {
         completion: &Completion,
         bundle: &ResultBundle,
     ) -> Result<Receipt, Error> {
-        self.accept_evidence(completion, None, Some(bundle), None, true)
+        self.accept_evidence(
+            completion,
+            None,
+            Some(bundle),
+            None,
+            Evidence::VerifiedLocalReturn,
+        )
+    }
+
+    pub(super) fn complete_verified_local_materialization(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt, Error> {
+        self.accept_evidence(
+            completion,
+            None,
+            Some(bundle),
+            None,
+            Evidence::VerifiedLocalMaterialization,
+        )
     }
 
     #[cfg(target_os = "linux")]
@@ -147,13 +181,16 @@ impl PostgresTasks {
         capture: Option<&EmptyCapture>,
         bundle: Option<&ResultBundle>,
         confirmation: Option<&ConsumptionConfirmation>,
-        verified_local: bool,
+        route: Evidence,
     ) -> Result<Receipt, Error> {
         validate(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
                 && valid_digest(&completion.outcome)
-                && bundle.and_then(preview_artifact).is_some() == verified_local,
+                && bundle.and_then(preview_artifact).is_some()
+                    == (route == Evidence::VerifiedLocalReturn)
+                && bundle.and_then(preview_output).is_some()
+                    == (route == Evidence::VerifiedLocalMaterialization),
         )?;
         let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
         let prepared = capture
@@ -181,7 +218,22 @@ impl PostgresTasks {
             if let Some(accepted) = replay(tx)? {
                 return Ok(accepted);
             }
-            if verified_local {
+            let id = &completion.fence.invocation;
+            let materialization_head = if id.run == preview_materialization::RUN {
+                if !(capture.is_none() && confirmation.is_none() && match completion.status {
+                    OutcomeStatus::Succeeded => route == Evidence::VerifiedLocalMaterialization,
+                    OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
+                }) {
+                    return Err(Rejection::Conflict.into());
+                }
+                Some(placement::lock_head_state(tx, false)?)
+            } else {
+                if route == Evidence::VerifiedLocalMaterialization {
+                    return Err(Rejection::Conflict.into());
+                }
+                None
+            };
+            if route == Evidence::VerifiedLocalReturn {
                 local_preview::require_preview(tx, &self.deployment)?;
                 // The unplaced route checks the head in claim lock order.
                 let head = placement::lock_head_state(tx, false)?;
@@ -189,7 +241,6 @@ impl PostgresTasks {
                     return Err(Rejection::Conflict.into());
                 }
             }
-            let id = &completion.fence.invocation;
             let invocation = lock_invocation(tx, id)?;
             // A same-task completion may have committed while we waited on its lock.
             if let Some(accepted) = replay(tx)? {
@@ -210,7 +261,9 @@ impl PostgresTasks {
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
             let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
-            if verified_local {
+            if let Some(head) = materialization_head {
+                preview_materialization::verify_route(tx, &self.deployment, invocation, &head)?;
+            } else if route == Evidence::VerifiedLocalReturn {
                 bundle::validate_artifact_invocation(tx, invocation)?;
             } else if self.deployment.namespace == NAMESPACE
                 && id.run == RUN

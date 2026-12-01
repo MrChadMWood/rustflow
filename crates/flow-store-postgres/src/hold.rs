@@ -78,6 +78,9 @@ impl PostgresTasks {
         authorize: impl FnOnce(&StoppedAndAssessed) -> bool,
     ) -> Result<HoldReleaseReceipt, Error> {
         validate(request.is_valid())?;
+        if request.hold.summary.invocation.run == preview_materialization::RUN {
+            return Err(Rejection::Conflict.into());
+        }
         if request.deployment != self.deployment {
             return Err(Rejection::Stale.into());
         }

@@ -98,6 +98,9 @@ fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), E
 }
 
 fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
+    if preview_materialization::has_route(tx)? {
+        return Err(Error::UnsupportedFormat);
+    }
     PostgresTasks::require_unlinked_preview_restore(tx)?;
     // Generic SQL restore has no coordinated recovery protocol for the local
     // CAS. The pinned route, not the presence of accepted bytes, is decisive.

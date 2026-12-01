@@ -9,6 +9,7 @@ use flow_store::artifact_verification::{S3VersionReader, verify_configured_s3_ve
 use flow_store::native_task::local_preview::{
     NAMESPACE, RUN, artifact_output_contract, preview_artifact,
 };
+use flow_store::native_task::preview_materialization::preview_output;
 use std::time::Instant;
 
 fn s3_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
@@ -113,7 +114,8 @@ impl PostgresTasks {
                 return Ok(None);
             };
             let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &self.deployment.namespace)?;
-            if preview_artifact(&bundle).is_some() {
+            let local_materialization = preview_output(&bundle).is_some();
+            if local_materialization || preview_artifact(&bundle).is_some() {
                 let id = InvocationId {
                     run: row.try_get(2)?,
                     revision: row.try_get(3)?,
@@ -121,14 +123,18 @@ impl PostgresTasks {
                 };
                 let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
                 let head = placement::read_head_state(tx)?;
-                if !row.try_get::<_, bool>(5)?
-                    || !local_preview::has_marker(tx)?
-                    || head.revision.is_some()
-                    || head.installed_preview
-                {
+                if !row.try_get::<_, bool>(5)? {
                     return Err(Error::Invariant);
                 }
-                validate_artifact_invocation(tx, &invocation).map_err(|err| match err {
+                let shape = if local_materialization {
+                    preview_materialization::verify_route(tx, &self.deployment, &invocation, &head)
+                        .and_then(|plan| if plan.contract().matches(&bundle) { Ok(()) } else { Err(Error::Invariant) })
+                } else if !local_preview::has_marker(tx)? || head.revision.is_some() || head.installed_preview {
+                    Err(Error::Invariant)
+                } else {
+                    validate_artifact_invocation(tx, &invocation)
+                };
+                shape.map_err(|err| match err {
                     Error::Rejected(_) => Error::Invariant,
                     other => other,
                 })?;
@@ -169,6 +175,7 @@ pub(super) fn decode_bytes(
     if !(bundle.is_inline_ordinary()
         || s3_return(&bundle).is_some()
         || preview_artifact(&bundle).is_some()
+        || preview_output(&bundle).is_some()
         || bundle.empty_outputs().is_some()
         || materialization::s3_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
@@ -200,7 +207,10 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
                 .map(|bytes| decode_bytes(bytes, row.try_get(1)?, namespace))
                 .transpose()?;
             // Generic restore has no authority to recover a local CAS.
-            if bundle.as_ref().and_then(preview_artifact).is_some() {
+            if bundle
+                .as_ref()
+                .is_some_and(|b| preview_artifact(b).is_some() || preview_output(b).is_some())
+            {
                 return Err(Error::Invariant);
             }
             if row.try_get::<_, bool>(9)?
@@ -226,7 +236,7 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
                 let contract = coverage::check_pin(tx, &id, row.try_get(5)?, namespace, raw)?;
                 let succeeded: Option<bool> = row.try_get(7)?;
                 if (succeeded == Some(true)
-                    && !bundle.as_ref().is_some_and(|b| contract.matches(b)))
+                    && !bundle.as_ref().is_some_and(|b| contract.matches(b, false)))
                     || (succeeded != Some(true) && bundle.is_some())
                 {
                     return Err(Error::Invariant);

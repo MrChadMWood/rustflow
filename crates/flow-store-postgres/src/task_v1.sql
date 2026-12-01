@@ -57,6 +57,7 @@ CREATE TABLE flow_native_v1.invocation (
     state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     PRIMARY KEY (run, revision, task),
+    CONSTRAINT invocation_no_preview_materialization CHECK (run <> 'local-materialization-v1'),
     CONSTRAINT invocation_dispatch_route_v2 CHECK (NOT gated_dispatch OR protected_consumption IS NOT NULL OR once_only),
     CONSTRAINT invocation_protected_consumption CHECK (
         (protected_consumption IS NOT NULL) = (protected_binding IS NOT NULL AND consumption_contract IS NOT NULL)
@@ -77,7 +78,8 @@ CREATE TABLE flow_native_v1.invocation (
 );
 
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
-    WHERE state IN ('ready', 'retry_waiting') AND protected_binding IS NULL AND NOT once_only;
+    WHERE state IN ('ready', 'retry_waiting') AND protected_binding IS NULL AND NOT once_only
+      AND run <> 'local-materialization-v1';
 CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state = 'ready' AND once_only AND gated_dispatch;
 

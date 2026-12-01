@@ -248,7 +248,7 @@ pub(super) fn require_preview(
     Ok(())
 }
 
-fn require_preview_server(tx: &mut Transaction<'_>) -> Result<(), Error> {
+pub(super) fn require_preview_server(tx: &mut Transaction<'_>) -> Result<(), Error> {
     let supported: bool = tx
         .query_one(
             "SELECT current_setting('server_version_num')::int >= 160000",
@@ -282,7 +282,8 @@ fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Erro
     if !tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL
-                AND to_regclass('flow_native_v1.deployment') IS NOT NULL",
+                AND to_regclass('flow_native_v1.deployment') IS NOT NULL
+                AND to_regclass('flow_native_v1.preview_materialization_v1') IS NULL",
             &[],
         )?
         .try_get::<_, bool>(0)?

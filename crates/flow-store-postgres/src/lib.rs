@@ -30,6 +30,7 @@ mod ordinary_retry;
 mod outbox;
 mod placement;
 mod predecessors;
+mod preview_materialization;
 mod protected;
 mod reconciliation;
 mod repeat;
@@ -139,7 +140,13 @@ impl PostgresTasks {
             client: RefCell::new(client),
             deployment,
         };
-        store.inspect(check_format)?;
+        store.inspect(|tx| {
+            check_format(tx)?;
+            if preview_materialization::has_route(tx)? {
+                return Err(Error::UnsupportedFormat);
+            }
+            Ok(())
+        })?;
         Ok(store)
     }
 
@@ -620,6 +627,9 @@ impl TaskCommands for PostgresTasks {
 
     fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery, Error> {
         validate(id.is_valid())?;
+        if id.run == preview_materialization::RUN {
+            return Err(Rejection::Conflict.into());
+        }
         self.command(|tx| {
             let Some(invocation) = lock_invocation(tx, id)? else {
                 return Ok(Recovery::NotExpired);

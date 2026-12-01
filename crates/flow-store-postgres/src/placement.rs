@@ -34,6 +34,7 @@ impl PostgresTasks {
             // Preview publication must go through the closed-graph transaction.
             if head.installed_preview
                 || local_preview::has_marker(tx)?
+                || preview_materialization::has_marker(tx)?
                 || head.revision != expected_revision
             {
                 return Err(Rejection::Conflict.into());
@@ -63,6 +64,7 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         validate(
             invocation.is_valid()
+                && invocation.id.run != preview_materialization::RUN
                 && !invocation
                     .id
                     .run
