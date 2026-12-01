@@ -47,7 +47,7 @@ impl SqliteTaskStore {
                     r.get(0)
                 })?;
             #[cfg(target_os = "linux")]
-            let installed = installed || super::preview_materialization::dag::installed(tx)?;
+            let installed = installed || super::preview_materialization::closed(tx)?;
             if installed {
                 return Err(Rejection::Conflict.into());
             }
@@ -168,7 +168,7 @@ impl SqliteTaskStore {
         Ok(move |tx: &Connection, deployment: &Deployment| {
             #[cfg(target_os = "linux")]
             if deployment.namespace == super::local_preview::NAMESPACE
-                && super::preview_materialization::dag::installed(tx)?
+                && super::preview_materialization::closed(tx)?
             {
                 return Err(Rejection::Conflict.into());
             }

@@ -82,7 +82,13 @@ impl SqliteTaskStore {
         )?;
         let reference = artifact_return(bundle).ok_or(Rejection::Invalid)?;
         if completion.fence.invocation.run == super::preview_materialization::RUN {
-            require(super::local_preview::preview_artifact(bundle).is_some())?;
+            require(
+                super::local_preview::preview_artifact(bundle).is_some()
+                    && !super::preview_materialization::completed_empty_route(
+                        &self.conn,
+                        &completion.fence.invocation,
+                    )?,
+            )?;
         }
         // Historical acceptance is independent of present object availability.
         // The transaction still rechecks deployment authority and compares the

@@ -46,12 +46,15 @@ CREATE TABLE invocation (
     scope_count INTEGER NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR retry_safe = 0)),
     required_outputs TEXT CHECK (required_outputs IS NULL OR (scope_count > 0 AND length(required_outputs) BETWEEN 1 AND 24576)),
     -- Retain human-readable keys absent from hashed output coordinates: an
-    -- all-required array, or the standalone subset's declaration and request.
+    -- all-required array, the standalone subset's declaration and request, or
+    -- a completed-empty standalone asset key (canonical JSON string).
     -- A subset object can hold up to six 128-byte keys (828 bytes of JSON).
     preview_materialization_assets TEXT CHECK (preview_materialization_assets IS NULL OR (
         run = 'local-materialization-v1' AND required_outputs IS NOT NULL
         AND length(CAST(preview_materialization_assets AS BLOB)) BETWEEN 1 AND 828
         AND CASE json_type(preview_materialization_assets)
+            WHEN 'text' THEN scope_count = 1 AND predecessors = '[]'
+                AND length(CAST(preview_materialization_assets AS BLOB)) <= 130
             WHEN 'array' THEN scope_count BETWEEN 2 AND 4
                 AND length(CAST(preview_materialization_assets AS BLOB)) <= 525
                 AND json_array_length(preview_materialization_assets) = scope_count

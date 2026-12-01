@@ -27,6 +27,10 @@ impl SqliteTaskStore {
                 return Err(Rejection::Stale.into());
             }
             let id = &request.hold.summary.invocation;
+            #[cfg(target_os = "linux")]
+            if preview_materialization::completed_empty_route(tx, id)? {
+                return Err(Rejection::Conflict.into());
+            }
             let audits = read_audits(tx, &authority.namespace, id)?;
             let find = |action| audits.iter().find(|(r, _)| r.action == action);
             let live = hold::read_details(tx, id, &authority.namespace, false)?;

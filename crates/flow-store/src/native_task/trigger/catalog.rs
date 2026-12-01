@@ -11,7 +11,7 @@ impl SqliteTaskStore {
         let digest = cut.digest().ok_or(Rejection::Invalid)?;
         self.write(|tx, _| {
             #[cfg(target_os = "linux")]
-            if super::super::preview_materialization::dag::installed(tx)? {
+            if super::super::preview_materialization::closed(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             tx.execute(

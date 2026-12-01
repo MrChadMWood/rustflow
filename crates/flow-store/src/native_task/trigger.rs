@@ -49,7 +49,7 @@ impl SqliteTaskStore {
         let id = &evaluation.id;
         self.write(|tx, _| {
             #[cfg(target_os = "linux")]
-            if super::preview_materialization::dag::installed(tx)? {
+            if super::preview_materialization::closed(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             // BEGIN IMMEDIATE serializes the read/compare/write across connections.

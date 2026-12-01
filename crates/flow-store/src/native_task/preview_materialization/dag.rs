@@ -67,7 +67,11 @@ pub struct Plan {
 impl Plan {
     /// Validate the followers and pin them to the single root.
     pub fn new(root: &PreviewMaterialization, followers: &[(String, Vec<String>)]) -> Result<Self> {
-        require(root.selection().is_none() && (1..=MAX_FOLLOWERS).contains(&followers.len()))?;
+        require(
+            !root.is_completed_empty()
+                && root.selection().is_none()
+                && (1..=MAX_FOLLOWERS).contains(&followers.len()),
+        )?;
         Ok(Self {
             assets: root.assets().to_vec(),
             followers: order_followers(root, None, followers)?,
@@ -138,7 +142,8 @@ impl GatedPlan {
         followers: &[(String, Vec<String>)],
     ) -> Result<Self> {
         require(
-            producer.selection().is_none()
+            !producer.is_completed_empty()
+                && producer.selection().is_none()
                 && valid_key(prerequisite)
                 && prerequisite != producer.invocation.id.task
                 && followers.len() <= MAX_GATED_FOLLOWERS,
@@ -333,7 +338,10 @@ impl InstalledMaterializationGraphPlan {
         followers: &[(String, Vec<String>)],
     ) -> Result<Self> {
         require(
-            producer.selection().is_none() && prerequisites.len() == 2 && followers.len() <= 1,
+            !producer.is_completed_empty()
+                && producer.selection().is_none()
+                && prerequisites.len() == 2
+                && followers.len() <= 1,
         )?;
         let id = &producer.invocation.id;
         let roots = canonical_predecessors(id, prerequisites).ok_or(Rejection::Invalid)?;
@@ -497,7 +505,8 @@ fn submit_ordinary(
     )?(tx, deployment)
 }
 
-pub(in crate::native_task) fn installed(tx: &Connection) -> Result<bool> {
+#[cfg(test)]
+pub(super) fn installed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)",
         [],
@@ -671,6 +680,7 @@ fn check_binding(
 #[derive(Clone, Copy)]
 pub(in crate::native_task) enum Role {
     Producer,
+    CompletedEmptyProducer,
     Scalar,
     ArtifactPrerequisite,
 }
@@ -684,6 +694,9 @@ impl Role {
     ) -> bool {
         match self {
             Self::Producer => preview_outputs(bundle).is_some(),
+            Self::CompletedEmptyProducer => {
+                bundle.workspace() == NAMESPACE && bundle.empty_outputs().is_some()
+            }
             Self::Scalar => bundle.is_inline_ordinary(),
             Self::ArtifactPrerequisite => {
                 bundle.is_inline_ordinary()
@@ -704,38 +717,41 @@ pub(in crate::native_task) fn role(tx: &Connection, id: &InvocationId) -> Result
 
 fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
     // Missing DAG metadata must not downgrade a gated graph to a bare producer.
-    if coverage::read_contract(tx, id)?.is_none()
-        || !tx.query_row(
-            "SELECT count(*) = 1 AND min(predecessors) = '[]'
+    let contract = coverage::read_contract(tx, id)?.ok_or(CommandError::Format)?;
+    if !tx.query_row(
+        "SELECT count(*) = 1 AND min(predecessors) = '[]'
              FROM (SELECT predecessors FROM invocation LIMIT 2)",
-            [],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
         return Err(CommandError::Format);
     }
     let retained = read_retained_assets(tx, id)?;
     if let Some(raw) = &retained {
         let plan = PreviewMaterialization::parse_retained_assets(id, raw)?;
-        let writes = plan
-            .contract
-            .writes(NAMESPACE)
-            .map_err(|_| CommandError::Format)?;
+        let writes = plan.writes()?;
         check_binding(
             tx,
             &plan.invocation,
             &[],
             Some(&writes),
-            Some(&plan.contract.canonical_json()),
+            Some(&plan.canonical_contract()),
             Some(raw),
         )?;
+        if plan.is_completed_empty() {
+            return Ok(Role::CompletedEmptyProducer);
+        }
     } else {
         // Only the original all-required single-output route omits key metadata.
-        // Do not downgrade a missing subset object or all-required batch.
+        // Do not downgrade a missing subset object, completed-empty key or
+        // all-required batch.
+        let digest = MaterializedOutputContract::parse(&contract)
+            .map_err(|_| CommandError::Format)?
+            .digest();
         if !tx.query_row(
-            "SELECT scope_count = 1 AND inputs = ?4 FROM invocation
+            "SELECT scope_count = 1 AND inputs = ?4 AND output_contract = ?5 FROM invocation
              WHERE (run, revision, task) = (?1, ?2, ?3)",
-            params![id.run, id.revision, id.task, no_inputs()],
+            params![id.run, id.revision, id.task, no_inputs(), digest],
             |r| r.get::<_, bool>(0),
         )? {
             return Err(CommandError::Format);

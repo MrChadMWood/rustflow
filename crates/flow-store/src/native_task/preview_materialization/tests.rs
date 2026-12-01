@@ -3,6 +3,8 @@ use crate::native_artifacts::LocalArtifacts;
 use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
 
+mod completed_empty;
+
 const ASSET: &str = "warehouse:preview/rows";
 const SIBLING: &str = "warehouse:preview/summary";
 const UNSELECTED: &str = "warehouse:preview/unselected";

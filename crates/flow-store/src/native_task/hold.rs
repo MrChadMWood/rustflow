@@ -217,7 +217,7 @@ fn match_release(
     let wanted = &request.hold;
     #[cfg(target_os = "linux")]
     if wanted.summary.invocation.run == super::preview_materialization::RUN
-        && super::preview_materialization::dag::installed(conn)?
+        && super::preview_materialization::closed(conn)?
     {
         return Err(Rejection::Conflict.into());
     }
