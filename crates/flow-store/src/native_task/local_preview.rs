@@ -2,7 +2,8 @@
 
 pub use super::preview_rerun_source::plan_preview_rerun;
 pub use super::preview_revision::{
-    PreviewRepair, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained,
+    PreviewAssetSelection, PreviewRepair, PreviewRerun, PreviewRerunError, PreviewRerunTask,
+    PreviewRetained, valid_preview_asset_key,
 };
 use super::*;
 use flow_model::{

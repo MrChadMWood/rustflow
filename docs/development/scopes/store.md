@@ -18,6 +18,14 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Linked local preview asset selection
+
+The shared SQLite/PostgreSQL rerun manifest can pin explicitly requested asset
+keys and affected keys mapped to selected producer tasks in the linked revision.
+It accepts unpartitioned `namespace:path[/part...]` keys and at most 64 affected
+keys, 16 per producer. These declarations describe producer intent, not
+materialization, historical asset satisfaction, or a retained input binding.
+
 ### Installed SQLite preview recovery (Linux)
 
 The preview-specific native commands require an existing unconfigured preview

@@ -49,6 +49,7 @@ fn linked_plan() -> PreviewRerun {
         repair: None,
         artifacts: false,
         recomputed: Default::default(),
+        asset_selection: None,
     }
 }
 

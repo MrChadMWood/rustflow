@@ -235,6 +235,7 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
         repair: None,
         artifacts,
         recomputed,
+        asset_selection: None,
     })
 }
 

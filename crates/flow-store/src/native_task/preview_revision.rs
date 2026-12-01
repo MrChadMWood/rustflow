@@ -1,4 +1,4 @@
-//! Content-addressed SQLite preview selection, result provenance, and repair pins.
+//! Content-addressed local preview selection, result provenance, and repair pins.
 
 use super::{
     local_preview::{
@@ -26,6 +26,18 @@ pub struct PreviewRerun {
     /// Historical artifact receipts of selected tasks, never used as target inputs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recomputed: BTreeMap<String, PreviewRetained>,
+    /// Declared producer intent, not evidence of materialization or an input binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_selection: Option<PreviewAssetSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewAssetSelection {
+    /// Explicitly requested keys in strictly increasing order.
+    pub requested: Vec<String>,
+    /// Affected asset key to selected producer task name.
+    pub affected: BTreeMap<String, String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -126,6 +138,15 @@ fn identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Validate an unpartitioned `namespace:path[/part...]` preview key: at most
+/// 128 bytes overall, with ASCII identifier segments of at most 64 bytes.
+pub fn valid_preview_asset_key(key: &str) -> bool {
+    key.len() <= 128
+        && key.split_once(':').is_some_and(|(namespace, path)| {
+            identifier(namespace) && path.split('/').all(identifier)
+        })
+}
+
 impl PreviewRerun {
     pub fn validate(&self) -> Result<()> {
         require(
@@ -137,6 +158,24 @@ impl PreviewRerun {
         )?;
         let selected: BTreeSet<_> = self.tasks.iter().map(|task| task.name.as_str()).collect();
         require(selected.len() == self.tasks.len())?;
+        if let Some(assets) = &self.asset_selection {
+            require(
+                (1..=64).contains(&assets.affected.len())
+                    && assets.requested.len() <= assets.affected.len()
+                    && assets.requested.windows(2).all(|pair| pair[0] < pair[1])
+                    && assets
+                        .requested
+                        .iter()
+                        .all(|key| assets.affected.contains_key(key)),
+            )?;
+            let mut counts = BTreeMap::new();
+            for (key, producer) in &assets.affected {
+                require(valid_preview_asset_key(key) && selected.contains(producer.as_str()))?;
+                let count = counts.entry(producer).or_insert(0);
+                *count += 1;
+                require(*count <= 16)?;
+            }
+        }
         if let Some(repair) = &self.repair {
             let tasks = repair.tasks();
             if let PreviewRepair::Multiple { .. } = repair {
@@ -280,11 +319,154 @@ mod tests {
         assert_eq!(plan.repair, None);
         assert!(!plan.artifacts);
         assert!(plan.recomputed.is_empty());
+        assert_eq!(plan.asset_selection, None);
         assert_eq!(serde_json::to_string(&plan).unwrap(), UNREPAIRED_MANIFEST);
         assert_eq!(
             plan.revision().unwrap(),
             "sha256:9a2d8d3dfcce0d00922a93e88d33fcbe7ec842cc830e4255605b03d0fc8d22b0",
         );
+    }
+
+    #[test]
+    fn preview_asset_keys_require_bounded_ascii_identifier_segments() {
+        let namespace = "n".repeat(64);
+        let segment = "p".repeat(64);
+        let max_key = format!("{namespace}:{}", "p".repeat(63));
+        for key in ["n:p", "_N1:_P2/part_3", &max_key, &format!("n:{segment}/p")] {
+            assert!(valid_preview_asset_key(key), "{key:?}");
+        }
+        for key in [
+            "",
+            "n",
+            ":p",
+            "n:",
+            "n:p:q",
+            "n/p:q",
+            "n:/p",
+            "n:p/",
+            "n:p//q",
+            "1n:p",
+            "n:p/1q",
+            "n:p/é",
+            "n:p/..",
+            "n:p[day]",
+            "n:p-q",
+            "n:p ",
+            &format!("{namespace}:{segment}"),
+            &format!("{namespace}n:p"),
+            &format!("n:{segment}p"),
+        ] {
+            assert!(!valid_preview_asset_key(key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn asset_selection_binds_requested_keys_and_affected_producers_to_revision() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        let mut sibling = plan.tasks[0].clone();
+        sibling.name = "sibling".into();
+        plan.tasks.push(sibling);
+        let original = plan.invocations().unwrap();
+        let selection = PreviewAssetSelection {
+            requested: vec!["warehouse:daily".into()],
+            affected: BTreeMap::from([
+                ("warehouse:daily".into(), "consumer".into()),
+                ("warehouse:summary".into(), "consumer".into()),
+            ]),
+        };
+        plan.asset_selection = Some(selection.clone());
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        let decoded: PreviewRerun = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, plan);
+        let revision = decoded.revision().unwrap();
+        for (new, old) in plan.invocations().unwrap().iter().zip(original) {
+            assert_eq!(new.id.revision, revision);
+            assert_eq!(new.definition, revision);
+            assert_ne!(new.id.revision, old.id.revision);
+            assert_eq!(new.inputs, old.inputs);
+        }
+
+        plan.asset_selection.as_mut().unwrap().requested = vec!["warehouse:summary".into()];
+        assert_ne!(plan.revision().unwrap(), revision);
+        plan.asset_selection = Some(selection.clone());
+        plan.asset_selection
+            .as_mut()
+            .unwrap()
+            .affected
+            .remove("warehouse:summary");
+        assert_ne!(plan.revision().unwrap(), revision);
+        plan.asset_selection = Some(selection);
+        plan.asset_selection
+            .as_mut()
+            .unwrap()
+            .affected
+            .insert("warehouse:summary".into(), "sibling".into());
+        assert_ne!(plan.revision().unwrap(), revision);
+    }
+
+    #[test]
+    fn asset_selection_rejects_malformed_keys_requests_and_producers() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        for json in [
+            r#"{"requested":[],"affected":{}}"#,
+            r#"{"requested":["n:b","n:a"],"affected":{"n:a":"consumer","n:b":"consumer"}}"#,
+            r#"{"requested":["n:a","n:a"],"affected":{"n:a":"consumer","n:b":"consumer"}}"#,
+            r#"{"requested":["n:b"],"affected":{"n:a":"consumer"}}"#,
+            r#"{"requested":["n:a"],"affected":{"n:a":"consumer","n:b[day]":"consumer"}}"#,
+            r#"{"requested":["n:a"],"affected":{"n:a":"consumer","n:b":"unselected"}}"#,
+        ] {
+            plan.asset_selection = Some(serde_json::from_str(json).unwrap());
+            assert!(
+                matches!(
+                    plan.revision(),
+                    Err(CommandError::Rejected(Rejection::Invalid))
+                ),
+                "{json}"
+            );
+        }
+        for json in [
+            r#"{"requested":[],"affected":{"n:a":"consumer"},"extra":null}"#,
+            r#"{"requested":[42],"affected":{"n:a":"consumer"}}"#,
+            r#"{"requested":[],"affected":{"n:a":42}}"#,
+            r#"{"requested":[]}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<PreviewAssetSelection>(json).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_selection_limits_affected_keys_overall_and_per_producer() {
+        let mut plan: PreviewRerun = serde_json::from_str(UNREPAIRED_MANIFEST).unwrap();
+        plan.tasks = (0..5)
+            .map(|i| PreviewRerunTask {
+                name: format!("task_{i}"),
+                ..plan.tasks[0].clone()
+            })
+            .collect();
+        let selection = PreviewAssetSelection {
+            requested: vec![],
+            affected: (0..64)
+                .map(|i| (format!("n:a{i:02}"), format!("task_{}", i / 16)))
+                .collect(),
+        };
+        plan.asset_selection = Some(selection.clone());
+        assert!(plan.validate().is_ok());
+        plan.asset_selection
+            .as_mut()
+            .unwrap()
+            .affected
+            .insert("n:extra".into(), "task_4".into());
+        assert!(plan.validate().is_err());
+        plan.asset_selection = Some(selection);
+        plan.asset_selection
+            .as_mut()
+            .unwrap()
+            .affected
+            .insert("n:a16".into(), "task_0".into());
+        assert!(plan.validate().is_err());
     }
 
     #[test]
@@ -621,6 +803,7 @@ mod tests {
             repair: None,
             artifacts: false,
             recomputed: BTreeMap::new(),
+            asset_selection: None,
         };
         let before = plan.invocations().unwrap().remove(0);
         plan.tasks[0].retained.get_mut("producer").unwrap().commit = "commit2".into();
