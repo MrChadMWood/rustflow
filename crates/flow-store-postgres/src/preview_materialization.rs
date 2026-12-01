@@ -1,5 +1,6 @@
-//! One installed Linux producer: standalone selected output, or all required
-//! outputs with optional prerequisites and scalar control-only followers.
+//! One installed Linux producer: one or two selected outputs in standalone
+//! mode, or all required outputs with optional prerequisites and scalar
+//! control-only followers.
 //! Only the artifact-input graph allows its exact prerequisite to return a
 //! bounded local artifact.
 //! The database is create-only; no worker can resume it. A failed or lost
@@ -48,9 +49,9 @@ impl PostgresTasks {
         require_fresh(client)
     }
 
-    /// Atomically initialize a standalone all-required or single-selected
-    /// producer in a fresh, precreated dedicated PostgreSQL 16+ database.
-    /// No CAS I/O.
+    /// Atomically initialize a standalone producer with all required outputs
+    /// or one or two selected outputs, in a fresh, precreated dedicated
+    /// PostgreSQL 16+ database. No CAS I/O.
     pub fn initialize_preview_materialization(
         client: Client,
         plan: &PreviewMaterialization,
@@ -307,14 +308,11 @@ fn reconstruct_subset(
     id: &InvocationId,
     selection: &PreviewMaterializationSelection,
 ) -> Option<PreviewMaterialization> {
-    let [requested] = selection.requested_assets.as_slice() else {
-        return None;
-    };
-    let expected = PreviewMaterialization::new_subset(
+    let expected = PreviewMaterialization::new_subset_batch(
         &id.task,
         &id.revision,
         &selection.declared_assets,
-        requested,
+        &selection.requested_assets,
     )
     .ok()?;
     (expected.selection() == Some(selection)).then_some(expected)
@@ -825,6 +823,10 @@ fn read_producer(
     {
         return Err(Error::Invariant);
     }
+    // A claim reserves the whole declaration once, but locks one anchor per
+    // selected whole-asset scope. The checked declaration and unique anchor
+    // keys make exact cardinality plus membership an exact set comparison.
+    let anchors = invocation.epoch * plan.assets().len() as i64;
     if plan.selection().is_some()
         && !tx
             .query_one(
@@ -835,7 +837,7 @@ fn read_producer(
                  AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_exclusion_release)
                  AND NOT EXISTS (SELECT 1 FROM flow_native_v1.held_resolution)
                  AND NOT EXISTS (SELECT 1 FROM flow_native_v1.source_capture)",
-                &[&invocation.epoch],
+                &[&anchors],
             )?
             .try_get::<_, bool>(0)?
     {
