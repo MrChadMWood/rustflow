@@ -175,6 +175,12 @@ pub struct Plan {
     pub requested_assets: Option<[String; 2]>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub completed_empty: bool,
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub empty_asset: Option<String>,
 }
 
 fn present_asset_pair<'de, D: Deserializer<'de>>(
@@ -248,6 +254,7 @@ impl Plan {
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
             || (!materialization
                 && (plan.completed_empty
+                    || plan.empty_asset.is_some()
                     || plan.requested_asset.is_some()
                     || plan.requested_assets.is_some()
                     || plan.tasks.iter().any(|task| task.subsettable)))
@@ -485,6 +492,8 @@ pub struct Request<'a> {
     pub requested_assets: Option<&'a [String]>,
     #[serde(skip_serializing_if = "is_false")]
     pub completed_empty: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_asset: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -496,6 +505,10 @@ struct Reply {
     value: Option<WireValue>,
     #[serde(default, deserialize_with = "present_outputs")]
     outputs: Option<OutputBytes>,
+    #[serde(default, deserialize_with = "present_string")]
+    asset: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    empty_asset: Option<String>,
 }
 
 type OutputBytes = BTreeMap<String, Vec<u8>>;
@@ -543,6 +556,7 @@ fn present_outputs<'de, D: Deserializer<'de>>(
 enum Status {
     Succeeded,
     CompletedEmpty,
+    Mixed,
     Failed,
     Retryable,
 }
@@ -557,6 +571,11 @@ fn present_value<'de, D: Deserializer<'de>>(
 pub enum AttemptReply {
     Succeeded(WireValue),
     CompletedEmpty,
+    Mixed {
+        asset: String,
+        empty_asset: String,
+        bytes: BytesValue,
+    },
     Materialized(OutputBytes),
     Failed,
     Retryable,
@@ -568,6 +587,31 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| Error::Child)?;
+    if matches!(reply.status, Status::Mixed) {
+        return match (
+            reply.version,
+            reply.asset,
+            reply.empty_asset,
+            reply.value,
+            reply.outputs,
+        ) {
+            (1, Some(asset), Some(empty_asset), Some(WireValue::Bytes(bytes)), None)
+                if asset != empty_asset
+                    && valid_preview_asset_key(&asset)
+                    && valid_preview_asset_key(&empty_asset) =>
+            {
+                Ok(AttemptReply::Mixed {
+                    asset,
+                    empty_asset,
+                    bytes,
+                })
+            }
+            _ => Err(Error::Child),
+        };
+    }
+    if reply.asset.is_some() || reply.empty_asset.is_some() {
+        return Err(Error::Child);
+    }
     match (reply.version, reply.status, reply.value, reply.outputs) {
         (1, Status::Succeeded, Some(value), None) => Ok(AttemptReply::Succeeded(value)),
         (1, Status::Succeeded, None, Some(outputs)) => Ok(AttemptReply::Materialized(outputs)),
@@ -584,6 +628,23 @@ mod tests {
 
     fn read_tasks(tasks: &str) -> Result<Plan> {
         Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())
+    }
+
+    #[test]
+    fn mixed_reply_requires_two_distinct_keys_and_only_bytes() {
+        let reply = |asset: &str, value: &str| {
+            format!(
+                r#"{{"version":1,"status":"mixed","asset":"{asset}","empty_asset":"ns:b","value":{value}}}"#
+            )
+        };
+        assert!(matches!(
+            parse_reply(reply("ns:a", r#"{"bytes_hex":""}"#).as_bytes()),
+            Ok(AttemptReply::Mixed { asset, empty_asset, bytes })
+                if asset == "ns:a" && empty_asset == "ns:b" && bytes.bytes.is_empty()
+        ));
+        assert!(parse_reply(reply("ns:b", r#"{"bytes_hex":""}"#).as_bytes()).is_err());
+        assert!(parse_reply(reply("ns:a", "null").as_bytes()).is_err());
+        assert!(parse_reply(br#"{"version":1,"status":"failed","empty_asset":"ns:b"}"#).is_err());
     }
 
     #[test]
@@ -758,6 +819,7 @@ mod tests {
             requested_asset: None,
             requested_assets: None,
             completed_empty: false,
+            empty_asset: None,
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),

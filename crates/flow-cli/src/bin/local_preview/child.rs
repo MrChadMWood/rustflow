@@ -84,6 +84,25 @@ pub fn run(
         &frame,
         deadline,
     )?)? {
+        AttemptReply::Mixed {
+            asset,
+            empty_asset,
+            bytes,
+        } if request.artifacts
+            && request.empty_asset == Some(empty_asset.as_str())
+            && batch.len() == 2
+            && batch.contains(&asset)
+            && batch.contains(&empty_asset) =>
+        {
+            Ok(AttemptReply::Mixed {
+                asset,
+                empty_asset,
+                bytes,
+            })
+        }
+        AttemptReply::Mixed { .. } => Err(Error::Child),
+        AttemptReply::Failed if request.empty_asset.is_some() => Ok(AttemptReply::Failed),
+        _ if request.empty_asset.is_some() => Err(Error::Child),
         AttemptReply::CompletedEmpty if request.completed_empty => Ok(AttemptReply::CompletedEmpty),
         AttemptReply::CompletedEmpty => Err(Error::Child),
         AttemptReply::Failed if request.completed_empty => Ok(AttemptReply::Failed),
@@ -116,6 +135,9 @@ pub fn verify_asset_declarations(python: &Path, plan: &Plan) -> Result<()> {
     }
     if plan.completed_empty {
         request["completed_empty"] = serde_json::Value::Bool(true);
+    }
+    if let Some(asset) = &plan.empty_asset {
+        request["empty_asset"] = serde_json::Value::String(asset.clone());
     }
     verify_static(python, request).map_err(|_| Error::Contract)
 }
@@ -271,6 +293,7 @@ mod tests {
                 requested_asset: None,
                 requested_assets: None,
                 completed_empty: false,
+                empty_asset: None,
             },
             now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
             wall + 5_150,

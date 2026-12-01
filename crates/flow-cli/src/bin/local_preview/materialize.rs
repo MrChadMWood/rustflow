@@ -41,6 +41,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
+    if plan.empty_asset.is_some() && matches!(&backend, Backend::Postgres) {
+        return Err(Error::Contract);
+    }
     if plan.completed_empty {
         if artifact_root.is_some() {
             return Err(Error::Contract);
@@ -77,6 +80,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             || report.selection.is_some()
             || report.materialization.is_some()
             || report.materializations.is_some()
+            || report.mixed_outputs.is_some()
             || report
                 .completed_empty
                 .as_ref()
@@ -103,7 +107,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     child::verify_asset_declarations(&python, &plan)?;
     let revision = plan.digest()?;
-    let publication = if let Some(requested) = selected_assets(&plan) {
+    let publication = if let Some(empty_asset) = &plan.empty_asset {
+        PreviewMaterialization::new_mixed(&task.name, &revision, &task.assets, empty_asset)?
+    } else if let Some(requested) = selected_assets(&plan) {
         PreviewMaterialization::new_subset_batch(&task.name, &revision, &task.assets, requested)?
     } else {
         PreviewMaterialization::new_batch(&task.name, &revision, &task.assets)?
@@ -217,13 +223,38 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         || report.status != expected_status
         || report.selection.as_ref() != publication.selection()
         || report.completed_empty.is_some()
-        || !match (&report.materialization, &report.materializations) {
-            (None, None) => !succeeded,
-            (Some(row), None) => {
-                publication.assets().len() == 1 && Some(row.commit.as_str()) == accepted_commit
-            }
-            (None, Some(rows)) => {
+        || !match (
+            &report.materialization,
+            &report.materializations,
+            &report.mixed_outputs,
+        ) {
+            (None, None, Some(rows)) => publication.mixed_empty_asset().is_some_and(|empty| {
+                let materialized = publication
+                    .assets()
+                    .iter()
+                    .find(|key| key.as_str() != empty);
                 succeeded
+                    && rows.materialized.len() == 1
+                    && rows.completed_empty.len() == 1
+                    && materialized
+                        .and_then(|key| rows.materialized.get(key))
+                        .map(|row| row.commit.as_str())
+                        == accepted_commit
+                    && rows
+                        .completed_empty
+                        .get(empty)
+                        .map(|row| row.commit.as_str())
+                        == accepted_commit
+            }),
+            (None, None, None) => !succeeded,
+            (Some(row), None, None) => {
+                publication.mixed_empty_asset().is_none()
+                    && publication.assets().len() == 1
+                    && Some(row.commit.as_str()) == accepted_commit
+            }
+            (None, Some(rows), None) => {
+                publication.mixed_empty_asset().is_none()
+                    && succeeded
                     && publication.assets().len() > 1
                     && rows.keys().eq(publication.assets())
                     && rows
@@ -281,6 +312,7 @@ where
         requested_asset: None,
         requested_assets: None,
         completed_empty: true,
+        empty_asset: None,
     };
     let bundle = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::CompletedEmpty) => Some(publication.completed_empty_bundle()?),
@@ -333,6 +365,7 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
             return Err(Error::Contract);
         };
         if plan.artifacts
+            || plan.empty_asset.is_some()
             || selected_assets(plan).is_some()
             || producer.subsettable
             || producer.assets.len() != 1
@@ -345,6 +378,21 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
     }
     if !plan.artifacts {
         return Err(Error::Contract);
+    }
+    if let Some(empty) = &plan.empty_asset {
+        let [producer] = plan.tasks.as_slice() else {
+            return Err(Error::Contract);
+        };
+        if selected_assets(plan).is_some()
+            || producer.subsettable
+            || producer.assets.len() != 2
+            || !producer.assets.contains(empty)
+            || !producer.inputs.is_empty()
+            || !producer.after.is_empty()
+        {
+            return Err(Error::Contract);
+        }
+        return Ok((vec![], producer, vec![]));
     }
     if let Some(requested) = selected_assets(plan) {
         let [producer] = plan.tasks.as_slice() else {
@@ -562,6 +610,7 @@ where
         requested_asset: None,
         requested_assets: None,
         completed_empty: false,
+        empty_asset: None,
     };
     let value = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::Succeeded(value)) => Some(value),
@@ -591,6 +640,18 @@ fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
 }
 
 trait MaterializationStore: store::PreviewStore {
+    fn hold_mixed(&mut self, _fence: &flow_model::native_task::Fence) -> Result<()> {
+        Err(Error::Contract)
+    }
+    fn accept_mixed(
+        &mut self,
+        _completion: &Completion,
+        _bundle: &ResultBundle,
+        _cas: &LocalArtifacts,
+        _deadline: Instant,
+    ) -> Result<Receipt> {
+        Err(Error::Contract)
+    }
     fn hold_completed_empty(&mut self, fence: &flow_model::native_task::Fence) -> Result<()>;
     fn accept_completed_empty(
         &mut self,
@@ -612,8 +673,9 @@ trait MaterializationStore: store::PreviewStore {
 }
 
 macro_rules! materialization_store {
-    ($store:ty, $claim:ident) => {
+    ($store:ty, $claim:ident $(, $extra:item)*) => {
         impl MaterializationStore for $store {
+            $($extra)*
             fn hold_completed_empty(
                 &mut self,
                 fence: &flow_model::native_task::Fence,
@@ -654,7 +716,22 @@ macro_rules! materialization_store {
         }
     };
 }
-materialization_store!(SqliteTaskStore, claim);
+materialization_store!(
+    SqliteTaskStore,
+    claim,
+    fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()> {
+        Ok(self.hold_preview_mixed(fence)?)
+    },
+    fn accept_mixed(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt> {
+        Ok(self.complete_preview_mixed(completion, bundle, cas, MAX_ARTIFACT_BYTES, deadline)?)
+    }
+);
 materialization_store!(PostgresTasks, claim_preview_materialization);
 
 fn publish<S: MaterializationStore>(
@@ -737,6 +814,7 @@ where
             .filter(|_| publication.assets().len() == 2)
             .map(|_| publication.assets()),
         completed_empty: false,
+        empty_asset: publication.mixed_empty_asset(),
     };
     let bytes = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(BTreeMap::from([(
@@ -744,13 +822,20 @@ where
             bytes.into_bytes(),
         )])),
         Ok(AttemptReply::Materialized(outputs)) => Some(outputs),
+        Ok(AttemptReply::Mixed { asset, bytes, .. }) => {
+            Some(BTreeMap::from([(asset, bytes.into_bytes())]))
+        }
         Ok(AttemptReply::Succeeded(WireValue::Scalar(_)) | AttemptReply::Failed) => None,
         _ => {
             // No retry route: cancellation fences acceptance and retains the
             // scope without claiming that the task stopped.
-            store
-                .cancel(&publication.invocation.id)
-                .map_err(|_| Error::Materialization)?;
+            if publication.mixed_empty_asset().is_some() {
+                store.hold_mixed(&claim.fence)?;
+            } else {
+                store
+                    .cancel(&publication.invocation.id)
+                    .map_err(|_| Error::Materialization)?;
+            }
             return Err(Error::Materialization);
         }
     };
@@ -761,7 +846,7 @@ where
             // The worker wire validates every key and the aggregate before
             // installing anything. A failed install can leave an orphan, but
             // no reference reaches acceptance until every install succeeds.
-            let references = outputs
+            let references: BTreeMap<_, _> = outputs
                 .into_iter()
                 .map(|(asset, bytes)| {
                     cas.install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
@@ -769,9 +854,20 @@ where
                         .map_err(|_| Error::Materialization)
                 })
                 .collect::<Result<_>>()?;
-            publication
-                .bundle_batch(references)
-                .map_err(|_| Error::Materialization)
+            if publication.mixed_empty_asset().is_some() {
+                if references.len() != 1 {
+                    return Err(Error::Materialization);
+                }
+                publication.mixed_bundle(
+                    references
+                        .into_values()
+                        .next()
+                        .ok_or(Error::Materialization)?,
+                )
+            } else {
+                publication.bundle_batch(references)
+            }
+            .map_err(|_| Error::Materialization)
         })
         .transpose()?;
     let completion = Completion {
@@ -787,6 +883,9 @@ where
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
     let receipt = match &bundle {
+        Some(bundle) if publication.mixed_empty_asset().is_some() => {
+            store.accept_mixed(&completion, bundle, cas, deadline)
+        }
         Some(bundle) => store.accept_local(&completion, bundle, cas, deadline),
         None => store
             .complete(&completion)

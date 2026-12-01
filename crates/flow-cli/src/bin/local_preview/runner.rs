@@ -1513,9 +1513,11 @@ where
                         finish(&mut store, &claim, None, cas, started)
                     }
                 }
-                Ok(AttemptReply::Materialized(_) | AttemptReply::CompletedEmpty) => {
-                    Err(Error::Child)
-                }
+                Ok(
+                    AttemptReply::Materialized(_)
+                    | AttemptReply::CompletedEmpty
+                    | AttemptReply::Mixed { .. },
+                ) => Err(Error::Child),
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
@@ -1600,6 +1602,7 @@ where
         requested_asset: None,
         requested_assets: None,
         completed_empty: false,
+        empty_asset: None,
     };
     child::run(python, &request, started, claim.lease_until_ms)
 }

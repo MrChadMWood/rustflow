@@ -139,7 +139,10 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<Self, Error> {
-        validate(dag.is_none() || (!plan.is_completed_empty() && plan.selection().is_none()))?;
+        validate(
+            plan.mixed_empty_asset().is_none()
+                && (dag.is_none() || (!plan.is_completed_empty() && plan.selection().is_none())),
+        )?;
         let id = &plan.invocation.id;
         let expected = if plan.is_completed_empty() {
             PreviewMaterialization::new_completed_empty(&id.task, &id.revision, plan.asset())
@@ -865,6 +868,7 @@ fn inspect(
         materialization,
         materializations,
         selection: selection.cloned(),
+        mixed_outputs: None,
         completed_empty,
     })
 }
