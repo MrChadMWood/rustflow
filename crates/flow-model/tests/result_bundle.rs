@@ -4,10 +4,12 @@ use flow_model::{
     check::{CheckSubject, Verdict},
     identity::blob_digest,
     native_task::OutcomeStatus,
+    protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
-        CheckSlot, CheckedOutputContract, Coverage, EmptyOutputContract, EmptyOutputSlot,
-        MaterializedOutputContract, MixedOutputContract, NativeMaterialization, OutputEvidence,
-        ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
+        AssetWriteScope, CheckSlot, CheckedOutputContract, Coverage, EmptyOutputContract,
+        EmptyOutputSlot, MaterializedOutputContract, MixedOutputContract, NativeMaterialization,
+        OutputEvidence, ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
+        ScopedOutputSlot, late_reported_output_contract,
     },
 };
 use serde_json::{Value, json};
@@ -31,6 +33,21 @@ fn slot(n: usize) -> EmptyOutputSlot {
         asset: format!("asset-{n}"),
         binding: id("asset_binding", 1),
         coordinate: id("asset_coordinate", n),
+    }
+}
+
+fn scope(asset: &str, partition: Option<&str>) -> AssetWriteScope {
+    AssetWriteScope {
+        asset: StableKey::new(asset).unwrap(),
+        partition: partition.map(|key| StableKey::new(key).unwrap()),
+    }
+}
+
+fn scoped_slot(n: usize, asset: &str, partition: Option<&str>) -> ScopedOutputSlot {
+    ScopedOutputSlot {
+        coordinate: id("asset_coordinate", n),
+        binding: id("asset_binding", 1),
+        scope: scope(asset, partition),
     }
 }
 
@@ -155,6 +172,271 @@ fn mixed_output_pin_binds_coverage_kind_and_projects_only_the_materialization() 
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].coordinate, two.coordinate);
     assert_eq!(records[0].commit, "commit");
+}
+
+#[test]
+fn scoped_materialized_pin_preserves_whole_encoding_and_derives_exact_writes() {
+    let old = MaterializedOutputContract::new(vec![slot(2), slot(1)]).unwrap();
+    let whole = MaterializedOutputContract::new_scoped(vec![
+        scoped_slot(1, "asset-1", None),
+        scoped_slot(2, "asset-2", None),
+    ])
+    .unwrap();
+    assert!(!whole.is_sliced());
+    assert_eq!(whole.canonical_json(), old.canonical_json());
+    assert_eq!(whole.digest(), old.digest());
+    assert_eq!(whole.writes(WS).unwrap(), old.writes(WS).unwrap());
+    assert!(CheckedOutputContract::new(whole, vec![check_slot("prior", &check(1))]).is_ok());
+
+    let first = scoped_slot(1, "asset-1", Some("day-1"));
+    let second = scoped_slot(2, "asset-1", Some("day-2"));
+    let third = scoped_slot(3, "asset-3", None);
+    let fourth = scoped_slot(4, "asset-1", Some("day-1"));
+    let scoped = MaterializedOutputContract::new_scoped(vec![
+        fourth.clone(),
+        third.clone(),
+        second.clone(),
+        first.clone(),
+    ])
+    .unwrap();
+    assert!(scoped.is_sliced());
+    let canonical = scoped.canonical_json();
+    assert_eq!(
+        canonical,
+        format!(
+            r#"{{"format":"sliced-materialized-output-contract-v1","slots":{}}}"#,
+            serde_json::to_string(&[&first, &second, &third, &fourth]).unwrap(),
+        ),
+    );
+    let parsed = MaterializedOutputContract::parse(&canonical).unwrap();
+    assert!(parsed.is_sliced());
+    assert_eq!(scoped.digest(), parsed.digest());
+    let write = |asset, partition| {
+        let AssetWriteScope { asset, partition } = scope(asset, partition);
+        WriteScope::Asset { asset, partition }
+    };
+    let writes =
+        |scopes: &[WriteScope]| WriteSet::new(StableKey::new(WS).unwrap(), scopes).unwrap();
+    let exact = parsed.writes(WS).unwrap();
+    assert_eq!(
+        exact,
+        writes(&[
+            write("asset-1", Some("day-1")),
+            write("asset-1", Some("day-2")),
+            write("asset-3", None)
+        ])
+    );
+    assert!(exact.overlaps(&writes(&[write("asset-1", None)])));
+    assert!(!exact.overlaps(&writes(&[write("asset-1", Some("day-3"))])));
+
+    let swapped = MaterializedOutputContract::new_scoped(vec![
+        scoped_slot(1, "asset-1", Some("day-2")),
+        scoped_slot(2, "asset-1", Some("day-1")),
+        third,
+        fourth,
+    ])
+    .unwrap();
+    assert_ne!(swapped.digest(), scoped.digest());
+    assert_eq!(swapped.writes(WS).unwrap(), exact);
+    assert!(
+        CheckedOutputContract::new(scoped.clone(), vec![check_slot("prior", &check(1))]).is_err()
+    );
+
+    let artifact = ArtifactRef::local(WS, &blob_digest(b""), 0).unwrap();
+    let outputs: Vec<_> = (1..=4)
+        .rev()
+        .map(|n| entry(n, Coverage::Materialized(artifact.clone())))
+        .collect();
+    assert!(parsed.matches(&success(None, outputs.clone(), vec![]).unwrap()));
+    let mut misbound = outputs.clone();
+    misbound[0].binding = id("asset_binding", 2);
+    for wrong in [misbound, outputs[1..].to_vec()] {
+        assert!(!parsed.matches(&success(None, wrong, vec![]).unwrap()));
+    }
+    assert!(!parsed.matches(&success(None, outputs, vec![check(1)]).unwrap()));
+}
+
+#[test]
+fn scoped_materialized_pin_rejects_malformed_or_noncanonical_encodings() {
+    let a = scoped_slot(1, "asset-1", Some("day-1"));
+    let b = scoped_slot(2, "asset-1", Some("day-2"));
+    let canonical = MaterializedOutputContract::new_scoped(vec![b.clone(), a.clone()])
+        .unwrap()
+        .canonical_json();
+    let pin =
+        |slots| format!(r#"{{"format":"sliced-materialized-output-contract-v1","slots":{slots}}}"#);
+    for raw in [
+        format!(" {canonical}"),
+        canonical.replace("contract-v1", "contract-v2"),
+        canonical.replace(r#""partition":"day-1""#, r#""partition":1"#),
+        canonical.replace(r#","partition":"day-1""#, ""),
+        canonical.replace(
+            r#""partition":"day-1""#,
+            r#""partition":null,"partition":"day-1""#,
+        ),
+        canonical.replace(r#""asset":"asset-1""#, r#""asset":"bad key""#),
+        canonical.replace(r#""partition":"day-1""#, r#""partition":"""#),
+        canonical.replace(r#""asset":"asset-1""#, r#""extra":null,"asset":"asset-1""#),
+        pin(serde_json::to_string(&[&b, &a]).unwrap()),
+        pin(serde_json::to_string(&[&a, &a]).unwrap()),
+        pin(serde_json::to_string(&[scoped_slot(1, "asset-1", None)]).unwrap()),
+    ] {
+        assert_ne!(raw, canonical);
+        assert!(MaterializedOutputContract::parse(&raw).is_err(), "{raw}");
+    }
+    assert!(MaterializedOutputContract::new_scoped(vec![]).is_err());
+    let long_key = "p".repeat(128);
+    assert_eq!(
+        MaterializedOutputContract::new_scoped(
+            (1..=64)
+                .map(|n| scoped_slot(n, &long_key, Some(&long_key)))
+                .collect()
+        )
+        .err(),
+        Some(Error("RESOURCE_LIMIT")),
+    );
+    assert!(EmptyOutputContract::parse(&canonical).is_err());
+    assert!(MixedOutputContract::parse(&canonical).is_err());
+    assert!(CheckedOutputContract::parse(&canonical).is_err());
+}
+
+#[test]
+fn late_report_binds_scope_and_exact_artifact_but_projects_no_managed_output() {
+    let make = |partition, version| {
+        let artifact =
+            ArtifactRef::s3(WS, &blob_digest(b"x"), 1, "managed-bucket", version).unwrap();
+        entry(
+            1,
+            Coverage::LateReportedMaterialization {
+                scope: scope("asset-1", partition),
+                artifact,
+            },
+        )
+    };
+    let one = make(Some("day-1"), "version-1");
+    let reference = match &one.coverage {
+        Coverage::LateReportedMaterialization { artifact, .. } => artifact,
+        _ => unreachable!(),
+    };
+    let late = success(None, vec![one.clone()], vec![]).unwrap();
+    assert_eq!(
+        late.late_reported_materializations(),
+        Some(std::slice::from_ref(&one))
+    );
+    assert_eq!(late.artifacts().collect::<Vec<_>>(), vec![reference]);
+    assert!(!late.is_inline_ordinary());
+    assert!(late.empty_outputs().is_none());
+    assert!(late.mixed_outputs().is_none());
+    assert!(late.materialized_outputs().is_none());
+    assert!(late.checked_materialized_outputs().is_none());
+    assert!(NativeMaterialization::from_accepted_bundle("late", &late).is_empty());
+    assert!(
+        !MaterializedOutputContract::new_scoped(vec![scoped_slot(1, "asset-1", Some("day-1"))])
+            .unwrap()
+            .matches(&late)
+    );
+    assert_eq!(ResultBundle::parse(late.canonical_bytes()).unwrap(), late);
+
+    let mut whole = make(None, "version-1");
+    for altered in [
+        whole.clone(),
+        make(Some("day-2"), "version-1"),
+        make(Some("day-1"), "version-2"),
+        entry(1, Coverage::Materialized(reference.clone())),
+    ] {
+        assert_ne!(
+            success(None, vec![altered], vec![])
+                .unwrap()
+                .outcome_digest(),
+            late.outcome_digest()
+        );
+    }
+    whole.coordinate = id("asset_coordinate", 2);
+    let batch = success(None, vec![whole.clone(), one.clone()], vec![]).unwrap();
+    assert_eq!(batch, success(None, vec![one, whole], vec![]).unwrap());
+    assert_eq!(ResultBundle::parse(batch.canonical_bytes()).unwrap(), batch);
+    assert_eq!(
+        late_reported_output_contract(),
+        blob_digest(b"rustflow/late-reported-output-contract/v1\0")
+    );
+}
+
+#[test]
+fn late_report_is_strict_and_cannot_mix_with_returns_checks_or_managed_coverage() {
+    let artifact = ArtifactRef::local(WS, &blob_digest(b""), 0).unwrap();
+    let late = entry(
+        1,
+        Coverage::LateReportedMaterialization {
+            scope: scope("asset-1", Some("day-1")),
+            artifact: artifact.clone(),
+        },
+    );
+    for (ret, outputs, checks) in [
+        (Some(ReturnValue::Null), vec![late.clone()], vec![]),
+        (None, vec![late.clone()], vec![check(1)]),
+        (
+            None,
+            vec![late.clone(), entry(2, Coverage::CompletedEmpty)],
+            vec![],
+        ),
+        (
+            None,
+            vec![late.clone(), entry(2, Coverage::Materialized(artifact))],
+            vec![],
+        ),
+        (None, vec![late.clone(), late.clone()], vec![]),
+    ] {
+        assert!(success(ret, outputs, checks).is_err());
+    }
+    let foreign = ArtifactRef::local(
+        "workspace:r128:00000000000000000000000000000000",
+        &blob_digest(b""),
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        success(
+            None,
+            vec![entry(
+                1,
+                Coverage::LateReportedMaterialization {
+                    scope: scope("asset-1", None),
+                    artifact: foreign
+                }
+            )],
+            vec![]
+        ),
+        Err(Error("ARTIFACT_WORKSPACE_MISMATCH"))
+    );
+
+    let bundle = success(None, vec![late], vec![]).unwrap();
+    let raw = std::str::from_utf8(bundle.canonical_bytes()).unwrap();
+    for malformed in [
+        raw.replace(
+            r#"{"asset":"asset-1","partition":"day-1"}"#,
+            r#"["asset-1","day-1"]"#,
+        ),
+        raw.replace(r#","partition":"day-1""#, ""),
+        raw.replace(r#""partition":"day-1""#, r#""partition":true"#),
+        raw.replace(r#""partition":"day-1""#, r#""partition":"bad key""#),
+        raw.replace(
+            r#""partition":"day-1""#,
+            r#""partition":null,"partition":"day-1""#,
+        ),
+        raw.replace(r#""asset":"asset-1""#, r#""asset":"asset-1","extra":null"#),
+        raw.replace(r#""scope":"#, r#""extra":"#),
+        raw.replace(r#""returned":null"#, r#""returned":{"kind":"null"}"#),
+        raw.replace(
+            r#""kind":"late_reported_materialization""#,
+            r#""kind":"materialized""#,
+        ),
+    ] {
+        assert_ne!(malformed, raw);
+        assert!(
+            ResultBundle::parse(malformed.as_bytes()).is_err(),
+            "{malformed}"
+        );
+    }
 }
 
 #[test]

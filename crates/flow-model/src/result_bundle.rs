@@ -6,10 +6,12 @@ use crate::{
     check::{CheckSubject, Verdict},
     identity, json,
     native_task::{OutcomeStatus, valid_key},
+    protected_admission::{StableKey, WriteScope, WriteSet},
     value::exact_fields,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const FORMAT: &str = "result-bundle-v1";
 const INVALID: Error = Error("INVALID_RESULT_BUNDLE");
@@ -25,6 +27,7 @@ const MAX_OUTPUT_SLOTS: usize = 64;
 const MAX_CHECK_SLOTS: usize = 64;
 const MAX_OUTPUT_PIN_BYTES: usize = 24 * 1024;
 const CHECKED_OUTPUT_FORMAT: &str = "checked-output-contract-v1";
+const SLICED_OUTPUT_FORMAT: &str = "sliced-materialized-output-contract-v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReturnValue {
@@ -40,6 +43,22 @@ pub enum ReturnValue {
 pub enum Coverage {
     CompletedEmpty,
     Materialized(ArtifactRef),
+    /// Attributed history only, not a managed output or proof of exclusion.
+    LateReportedMaterialization {
+        scope: AssetWriteScope,
+        artifact: ArtifactRef,
+    },
+}
+
+impl Coverage {
+    fn artifact(&self) -> Option<&ArtifactRef> {
+        match self {
+            Self::Materialized(artifact) | Self::LateReportedMaterialization { artifact, .. } => {
+                Some(artifact)
+            }
+            Self::CompletedEmpty => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,26 +144,103 @@ pub struct EmptyOutputSlot {
     pub asset: String,
 }
 
+/// A canonical asset or stable partition key, independent of the producer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "AssetWriteScopePin<String, Value>")]
+pub struct AssetWriteScope {
+    pub asset: StableKey,
+    /// None covers the whole asset; Some identifies one logical slice.
+    pub partition: Option<StableKey>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssetWriteScopePin<A, P> {
+    asset: A,
+    partition: P,
+}
+
+impl TryFrom<AssetWriteScopePin<String, Value>> for AssetWriteScope {
+    type Error = Error;
+
+    fn try_from(pin: AssetWriteScopePin<String, Value>) -> Result<Self, Error> {
+        Ok(Self {
+            asset: StableKey::new(&pin.asset)?,
+            partition: match pin.partition {
+                Value::Null => None,
+                Value::String(key) => Some(StableKey::new(&key)?),
+                _ => return Err(INVALID),
+            },
+        })
+    }
+}
+
+impl Serialize for AssetWriteScope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        AssetWriteScopePin {
+            asset: self.asset.as_str(),
+            partition: self.partition.as_ref().map(StableKey::as_str),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// One required output and its exact asset or partition reservation scope.
+/// Trusted planning must resolve the relationship between these identities.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopedOutputSlot {
+    pub coordinate: String,
+    pub binding: String,
+    pub scope: AssetWriteScope,
+}
+
+fn validate_slot_order<T: Ord>(
+    slots: &mut [T],
+    identity: impl Fn(&T) -> (&str, &str),
+) -> Result<(), Error> {
+    if !(1..=MAX_OUTPUT_SLOTS).contains(&slots.len()) {
+        return Err(INVALID);
+    }
+    for slot in slots.iter() {
+        let (coordinate, binding) = identity(slot);
+        asset::content_ref(coordinate, "asset_coordinate")?;
+        asset::content_ref(binding, "asset_binding")?;
+    }
+    slots.sort_unstable();
+    if slots
+        .windows(2)
+        .any(|pair| identity(&pair[0]).0 == identity(&pair[1]).0)
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+fn matches_slots<'a>(
+    slots: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+    outputs: Option<&[OutputEvidence]>,
+) -> bool {
+    outputs.is_some_and(|outputs| {
+        outputs.len() == slots.len()
+            && outputs
+                .iter()
+                .zip(slots)
+                .all(|(output, (coordinate, binding))| {
+                    output.coordinate == coordinate && output.binding == binding
+                })
+    })
+}
+
 /// Exact required coverage for a bounded prebound invocation.
 #[derive(Clone)]
 pub struct EmptyOutputContract(Vec<EmptyOutputSlot>);
 
 impl EmptyOutputContract {
     pub fn new(mut slots: Vec<EmptyOutputSlot>) -> Result<Self, Error> {
-        if !(1..=MAX_OUTPUT_SLOTS).contains(&slots.len()) {
-            return Err(INVALID);
-        }
+        validate_slot_order(&mut slots, |slot| (&slot.coordinate, &slot.binding))?;
         for slot in &slots {
-            asset::content_ref(&slot.coordinate, "asset_coordinate")?;
-            asset::content_ref(&slot.binding, "asset_binding")?;
-            crate::protected_admission::StableKey::new(&slot.asset)?;
-        }
-        slots.sort_unstable();
-        if slots
-            .windows(2)
-            .any(|pair| pair[0].coordinate == pair[1].coordinate)
-        {
-            return Err(INVALID);
+            StableKey::new(&slot.asset)?;
         }
         Ok(Self(slots))
     }
@@ -174,10 +270,8 @@ impl EmptyOutputContract {
         )
     }
 
-    pub fn writes(&self, namespace: &str) -> Result<crate::protected_admission::WriteSet, Error> {
-        use crate::protected_admission::{StableKey, WriteScope, WriteSet};
-        let keys: std::collections::BTreeSet<_> =
-            self.0.iter().map(|slot| slot.asset.as_str()).collect();
+    pub fn writes(&self, namespace: &str) -> Result<WriteSet, Error> {
+        let keys: BTreeSet<_> = self.0.iter().map(|slot| slot.asset.as_str()).collect();
         let scopes = keys
             .into_iter()
             .map(|key| {
@@ -195,30 +289,97 @@ impl EmptyOutputContract {
     }
 
     fn matches_slots(&self, outputs: Option<&[OutputEvidence]>) -> bool {
-        outputs.is_some_and(|outputs| {
-            outputs.len() == self.0.len()
-                && outputs.iter().zip(&self.0).all(|(output, slot)| {
-                    output.coordinate == slot.coordinate && output.binding == slot.binding
-                })
-        })
+        matches_slots(
+            self.0
+                .iter()
+                .map(|slot| (slot.coordinate.as_str(), slot.binding.as_str())),
+            outputs,
+        )
     }
 }
 
-/// Exact slots that must all publish verified managed artifacts, not empty coverage.
+/// Exact slots that must all publish verified managed artifacts, not empty or
+/// history-only coverage. The pin, not the bundle, determines the write scopes.
 #[derive(Clone)]
-pub struct MaterializedOutputContract(EmptyOutputContract);
+pub struct MaterializedOutputContract(MaterializedSlots);
+
+#[derive(Clone)]
+enum MaterializedSlots {
+    Whole(EmptyOutputContract),
+    Sliced(Vec<ScopedOutputSlot>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlicedOutputPin<F, S> {
+    format: F,
+    slots: S,
+}
 
 impl MaterializedOutputContract {
     pub fn new(slots: Vec<EmptyOutputSlot>) -> Result<Self, Error> {
-        EmptyOutputContract::new(slots).map(Self)
+        EmptyOutputContract::new(slots).map(|slots| Self(MaterializedSlots::Whole(slots)))
+    }
+
+    /// Pin an exact scope per slot. All-whole declarations use the existing
+    /// untagged pin; any slice requires the tagged scoped encoding.
+    pub fn new_scoped(mut slots: Vec<ScopedOutputSlot>) -> Result<Self, Error> {
+        if !(1..=MAX_OUTPUT_SLOTS).contains(&slots.len()) {
+            return Err(INVALID);
+        }
+        if slots.iter().all(|slot| slot.scope.partition.is_none()) {
+            return Self::new(
+                slots
+                    .into_iter()
+                    .map(|slot| EmptyOutputSlot {
+                        coordinate: slot.coordinate,
+                        binding: slot.binding,
+                        asset: slot.scope.asset.as_str().into(),
+                    })
+                    .collect(),
+            );
+        }
+        validate_slot_order(&mut slots, |slot| (&slot.coordinate, &slot.binding))?;
+        let contract = Self(MaterializedSlots::Sliced(slots));
+        if contract.canonical_json().len() > MAX_OUTPUT_PIN_BYTES {
+            return Err(RESOURCE_LIMIT);
+        }
+        Ok(contract)
+    }
+
+    pub fn is_sliced(&self) -> bool {
+        matches!(self.0, MaterializedSlots::Sliced(_))
     }
 
     pub fn parse(raw: &str) -> Result<Self, Error> {
-        EmptyOutputContract::parse(raw).map(Self)
+        if raw.len() > MAX_OUTPUT_PIN_BYTES {
+            return Err(RESOURCE_LIMIT);
+        }
+        if raw.starts_with('[') {
+            return EmptyOutputContract::parse(raw)
+                .map(|slots| Self(MaterializedSlots::Whole(slots)));
+        }
+        let pin: SlicedOutputPin<String, Vec<ScopedOutputSlot>> =
+            serde_json::from_str(raw).map_err(|_| INVALID)?;
+        if pin.format != SLICED_OUTPUT_FORMAT {
+            return Err(INVALID);
+        }
+        let contract = Self::new_scoped(pin.slots)?;
+        if contract.canonical_json() != raw {
+            return Err(INVALID);
+        }
+        Ok(contract)
     }
 
     pub fn canonical_json(&self) -> String {
-        self.0.canonical_json()
+        match &self.0 {
+            MaterializedSlots::Whole(slots) => slots.canonical_json(),
+            MaterializedSlots::Sliced(slots) => serde_json::to_string(&SlicedOutputPin {
+                format: SLICED_OUTPUT_FORMAT,
+                slots,
+            })
+            .expect("serialization of validated string fields"),
+        }
     }
 
     pub fn digest(&self) -> String {
@@ -231,12 +392,36 @@ impl MaterializedOutputContract {
         )
     }
 
-    pub fn writes(&self, namespace: &str) -> Result<crate::protected_admission::WriteSet, Error> {
-        self.0.writes(namespace)
+    pub fn writes(&self, namespace: &str) -> Result<WriteSet, Error> {
+        match &self.0 {
+            MaterializedSlots::Whole(slots) => slots.writes(namespace),
+            MaterializedSlots::Sliced(slots) => {
+                let scopes: BTreeSet<_> = slots
+                    .iter()
+                    .map(|slot| WriteScope::Asset {
+                        asset: slot.scope.asset.clone(),
+                        partition: slot.scope.partition.clone(),
+                    })
+                    .collect();
+                WriteSet::new(
+                    StableKey::new(namespace)?,
+                    &scopes.into_iter().collect::<Vec<_>>(),
+                )
+            }
+        }
     }
 
     pub fn matches(&self, bundle: &ResultBundle) -> bool {
-        self.0.matches_slots(bundle.materialized_outputs())
+        let outputs = bundle.materialized_outputs();
+        match &self.0 {
+            MaterializedSlots::Whole(slots) => slots.matches_slots(outputs),
+            MaterializedSlots::Sliced(slots) => matches_slots(
+                slots
+                    .iter()
+                    .map(|slot| (slot.coordinate.as_str(), slot.binding.as_str())),
+                outputs,
+            ),
+        }
     }
 }
 
@@ -263,7 +448,7 @@ impl CheckSlot {
 /// does not establish that provenance or require passing verdicts.
 #[derive(Clone)]
 pub struct CheckedOutputContract {
-    outputs: MaterializedOutputContract,
+    outputs: EmptyOutputContract,
     checks: Vec<CheckSlot>,
 }
 
@@ -280,6 +465,9 @@ impl CheckedOutputContract {
         outputs: MaterializedOutputContract,
         mut checks: Vec<CheckSlot>,
     ) -> Result<Self, Error> {
+        let MaterializedSlots::Whole(outputs) = outputs.0 else {
+            return Err(INVALID);
+        };
         if !(1..=MAX_CHECK_SLOTS).contains(&checks.len()) {
             return Err(INVALID);
         }
@@ -318,10 +506,9 @@ impl CheckedOutputContract {
     }
 
     pub fn canonical_json(&self) -> String {
-        let MaterializedOutputContract(EmptyOutputContract(slots)) = &self.outputs;
         serde_json::to_string(&CheckedOutputPin {
             format: CHECKED_OUTPUT_FORMAT,
-            slots,
+            slots: &self.outputs.0,
             checks: &self.checks,
         })
         .expect("serialization of validated string fields")
@@ -345,7 +532,7 @@ impl CheckedOutputContract {
         let Some((outputs, checks)) = bundle.checked_materialized_evidence() else {
             return false;
         };
-        self.outputs.0.matches_slots(Some(outputs))
+        self.outputs.matches_slots(Some(outputs))
             && checks.len() == self.checks.len()
             && checks.iter().zip(&self.checks).all(|(check, slot)| {
                 check.contract == slot.contract && check.subject == slot.subject
@@ -429,6 +616,12 @@ impl MixedOutputContract {
     }
 }
 
+/// Fixed pin for a history-only invocation. Reported scopes are not predeclared
+/// writes: the bundle binds them as evidence, not as reservation authority.
+pub fn late_reported_output_contract() -> String {
+    identity::blob_digest(b"rustflow/late-reported-output-contract/v1\0")
+}
+
 /// Proposed verdict against one exact existing native materialization/result
 /// pair. Not proof that the subject exists, was examined, or passed a gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,13 +671,18 @@ impl ResultBundle {
             if outputs.len().saturating_add(checks.len()) > MAX_EVIDENCE {
                 return Err(RESOURCE_LIMIT);
             }
+            if outputs.iter().any(is_late_report)
+                && !is_late_reported_bundle(returned, outputs, checks)
+            {
+                return Err(INVALID);
+            }
             if let Some(ReturnValue::Artifact(reference)) = returned {
                 in_workspace(workspace, reference)?;
             }
             for entry in outputs.iter() {
                 asset::content_ref(&entry.binding, "asset_binding")?;
                 asset::content_ref(&entry.coordinate, "asset_coordinate")?;
-                if let Coverage::Materialized(reference) = &entry.coverage {
+                if let Some(reference) = entry.coverage.artifact() {
                     in_workspace(workspace, reference)?;
                 }
             }
@@ -589,6 +787,19 @@ impl ResultBundle {
         checks.is_empty().then_some(outputs)
     }
 
+    /// History-only materializations; never projected as managed outputs or
+    /// eligible check subjects. The accepting store supplies attribution.
+    pub fn late_reported_materializations(&self) -> Option<&[OutputEvidence]> {
+        match &self.proposal {
+            ProposedOutcome::Succeeded {
+                returned,
+                outputs,
+                checks,
+            } if is_late_reported_bundle(returned, outputs, checks) => Some(outputs),
+            _ => None,
+        }
+    }
+
     /// Bounded materialized outputs accompanied by checks, without a returned
     /// value. Shape alone does not prove a pinned contract or subject binding.
     pub fn checked_materialized_outputs(&self) -> Option<&[OutputEvidence]> {
@@ -631,9 +842,10 @@ impl ResultBundle {
                 && checks.is_empty()
                 && outputs
                     .iter()
-                    .filter(|output| matches!(output.coverage, Coverage::CompletedEmpty))
-                    .count()
-                    == 1 =>
+                    .any(|output| matches!(output.coverage, Coverage::CompletedEmpty))
+                && outputs
+                    .iter()
+                    .any(|output| matches!(output.coverage, Coverage::Materialized(_))) =>
             {
                 Some(outputs)
             }
@@ -677,11 +889,26 @@ impl ResultBundle {
                 ReturnValue::Artifact(reference) => Some(reference),
                 _ => None,
             })
-            .chain(outputs.iter().filter_map(|entry| match &entry.coverage {
-                Coverage::Materialized(reference) => Some(reference),
-                Coverage::CompletedEmpty => None,
-            }))
+            .chain(outputs.iter().filter_map(|entry| entry.coverage.artifact()))
     }
+}
+
+fn is_late_report(output: &OutputEvidence) -> bool {
+    matches!(
+        output.coverage,
+        Coverage::LateReportedMaterialization { .. }
+    )
+}
+
+fn is_late_reported_bundle(
+    returned: &Option<ReturnValue>,
+    outputs: &[OutputEvidence],
+    checks: &[ProposedCheck],
+) -> bool {
+    returned.is_none()
+        && checks.is_empty()
+        && (1..=MAX_OUTPUT_SLOTS).contains(&outputs.len())
+        && outputs.iter().all(is_late_report)
 }
 
 fn in_workspace(workspace: &str, artifact: &ArtifactRef) -> Result<(), Error> {
@@ -738,6 +965,18 @@ fn parse_output(value: &Value) -> Result<OutputEvidence, Error> {
             fields(value, &["kind", "binding", "coordinate", "artifact"])?;
             Coverage::Materialized(ArtifactRef::parse_value(&value["artifact"])?)
         }
+        "late_reported_materialization" => {
+            fields(
+                value,
+                &["kind", "binding", "coordinate", "scope", "artifact"],
+            )?;
+            let scope = &value["scope"];
+            fields(scope, &["asset", "partition"])?;
+            Coverage::LateReportedMaterialization {
+                scope: AssetWriteScope::deserialize(scope).map_err(|_| INVALID)?,
+                artifact: ArtifactRef::parse_value(&value["artifact"])?,
+            }
+        }
         _ => return Err(INVALID),
     };
     Ok(OutputEvidence {
@@ -769,6 +1008,7 @@ fn wire(workspace: &str, proposal: &ProposedOutcome) -> Value {
             let outputs: Vec<_> = outputs.iter().map(|entry| match &entry.coverage {
                 Coverage::CompletedEmpty => json!({"kind":"completed_empty","binding":entry.binding,"coordinate":entry.coordinate}),
                 Coverage::Materialized(reference) => json!({"kind":"materialized","binding":entry.binding,"coordinate":entry.coordinate,"artifact":reference.to_value()}),
+                Coverage::LateReportedMaterialization { scope, artifact } => json!({"kind":"late_reported_materialization","binding":entry.binding,"coordinate":entry.coordinate,"scope":scope,"artifact":artifact.to_value()}),
             }).collect();
             json!({"format":FORMAT,"workspace":workspace,"status":"SUCCEEDED",
                 "returned":returned,"outputs":outputs,"checks":checks})
