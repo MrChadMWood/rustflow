@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import sqlite3
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -29,15 +30,41 @@ def store():
     )
 
 
+def postgres_rows(statement):
+    # The separate psql session can only observe committed engine state. The
+    # harness supplies a read-only command for its disposable test cluster.
+    reader = Path("postgres-reader.json")
+    if not reader.exists():
+        return None
+    assert "RUSTFLOW_POSTGRES_DSN" not in os.environ
+    result = subprocess.run(
+        [*json.loads(reader.read_text(encoding="utf-8")), "-c", statement],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    return [json.loads(row) for row in result.stdout.splitlines()]
+
+
 def accepted(task_name, output_count):
     if mode() == "ordinary":
         return
-    with store() as con:
-        [(raw,)] = con.execute(
-            "SELECT a.bundle FROM accepted a JOIN outcome_outbox o USING (commit_id) "
-            "WHERE a.task = ? AND a.succeeded = 1",
-            (task_name,),
-        ).fetchall()
+    # task_name is always a literal fixture predecessor, never user input.
+    rows = postgres_rows(
+        "SELECT json_build_array(convert_from(a.bundle, 'UTF8')) "
+        "FROM flow_native_v1.acceptance a "
+        "JOIN flow_native_v1.outcome_outbox o USING (commit_id) "
+        f"WHERE a.task = '{task_name}' AND a.succeeded AND o.pending"
+    )
+    if rows is None:
+        with store() as con:
+            rows = con.execute(
+                "SELECT a.bundle FROM accepted a JOIN outcome_outbox o USING (commit_id) "
+                "WHERE a.task = ? AND a.succeeded = 1",
+                (task_name,),
+            ).fetchall()
+    [(raw,)] = rows
     if output_count:
         assert len(json.loads(raw)["outputs"]) == output_count
 
@@ -48,12 +75,19 @@ def producer():
     current = mode()
     if current == "ordinary":
         return False
-    with store() as con:
-        expected = {"producer", "a_branch"}
-        if not current.startswith("single"):
-            expected |= {"z_sibling", "join"}
-        submitted = {name for (name,) in con.execute("SELECT task FROM invocation")}
-        assert submitted == expected
+    expected = {"producer": [], "a_branch": ["producer"]}
+    if not current.startswith("single"):
+        expected.update(z_sibling=["producer"], join=["a_branch", "z_sibling"])
+    rows = postgres_rows(
+        "SELECT json_build_array(task, predecessors) FROM flow_native_v1.invocation"
+    )
+    if rows is None:
+        with store() as con:
+            submitted = {name for (name,) in con.execute("SELECT task FROM invocation")}
+            assert submitted == expected.keys()
+    else:
+        assert len(rows) == len(expected)
+        assert {name: sorted(parents) for name, parents in rows} == expected
 
     if current == "producer-raises":
         mark("raised")
