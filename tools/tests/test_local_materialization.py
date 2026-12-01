@@ -613,8 +613,8 @@ class LocalMaterialization(unittest.TestCase):
                     self._assert_graph_refused(error)
             run.assert_not_called()
 
-    def test_two_scalar_prerequisites_use_existing_sqlite_plan_for_every_asset_count(self):
-        self._select_backend(False)
+    @_both_backends
+    def test_two_scalar_prerequisites_use_the_existing_plan_for_every_asset_count(self):
         keys = [_ASSET, _OTHER, "warehouse:quarterly", "warehouse:yearly"]
         follower_edges = (None, [_TASK], ["gate", _TASK], [_TASK, "second"], ["gate", _TASK, "second"])
         for count, after in product(range(1, 5), follower_edges):
@@ -665,15 +665,8 @@ class LocalMaterialization(unittest.TestCase):
                 self.assertEqual(json.loads(stdout.getvalue()), report)
                 self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
-    def test_two_scalar_prerequisites_refuse_postgres_before_launch(self):
-        self._select_backend(True)
-        self.source.write_text(_TWO_SCALAR_SOURCE, encoding="utf-8")
-        with patch.object(local.subprocess, "run") as run:
-            self._assert_graph_refused("SQLite-only")
-            run.assert_not_called()
-
+    @_both_backends
     def test_two_scalar_prerequisites_refuse_invalid_graphs_before_launch(self):
-        self._select_backend(False)
         with patch.object(local.subprocess, "run") as run:
             for source, error in (
                 (_TWO_SCALAR_PAIR.replace("'other': 'second'", "'other': 'gate'"), "distinct root"),
@@ -698,8 +691,8 @@ class LocalMaterialization(unittest.TestCase):
                     self._assert_graph_refused(error)
             run.assert_not_called()
 
+    @_both_backends
     def test_two_scalar_prerequisites_report_all_definitive_failures(self):
-        self._select_backend(False)
         self.source.write_text(_TWO_SCALAR_SOURCE, encoding="utf-8")
         reports = [
             {**_TWO_SCALAR_REPORT, "producer": _PENDING, "downstream": {
@@ -721,8 +714,8 @@ class LocalMaterialization(unittest.TestCase):
                 self.assertEqual(run.call_count, 2)
             self._assert_cli_rejected(self.cli, _reply(report, 0))
 
+    @_both_backends
     def test_two_scalar_prerequisites_reject_inconsistent_or_uncertain_reports(self):
-        self._select_backend(False)
         self.source.write_text(_TWO_SCALAR_SOURCE, encoding="utf-8")
         failed = {**_TWO_SCALAR_ORDINARY, "gate": _FOLLOWER_FAILED, "follow": _BLOCKED}
         pending = {**_TWO_SCALAR_REPORT, "producer": _PENDING, "downstream": failed}
@@ -895,7 +888,8 @@ class LocalMaterialization(unittest.TestCase):
             "or up to 2 KiB of committed bytes verified against the same-host artifact store reference",
             "reports a local artifact reference, not the bytes",
             "there is no execution report (exit 2)", "inspect-materialization to read the held producer state",
-            "SQLite only: two named producer inputs", "two distinct ordinary roots",
+            "Both backends also support two named producer inputs from two distinct ordinary roots",
+            "Both roots must commit scalar results, not bytes, before the producer can run",
             "at most one control-only follower", "independent roots still run",
         ):
             self.assertIn(text, help_text)

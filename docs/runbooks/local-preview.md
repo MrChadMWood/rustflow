@@ -234,13 +234,15 @@ local artifact against the reference in the admitted prerequisite receipt.
 If the input is missing or corrupt, the command stops without publishing and
 passive inspection reports the producer held. The prerequisite's `downstream`
 success entry contains an `artifact` reference instead of `value`; it does
-not contain the bytes. Both backends also support two named inputs from two distinct
-ordinary roots, for example `inputs={"left": "prepare_left", "right": "prepare_right"}`.
-In this shape both roots must return scalars, the producer cannot also declare
-`after`, and at most one control-only follower may depend on the producer.
-Both root receipts must succeed before the producer can be claimed. A known
-failure does not stop the other independent root, but leaves the producer
-pending. Other data edges and distributed artifact storage are not supported here.
+not contain the bytes. Both backends also support two named inputs from two
+distinct ordinary roots, for example
+`inputs={"left": "prepare_left", "right": "prepare_right"}`. Each root must
+return a scalar, not bytes. The producer cannot also declare `after`, and at
+most one control-only follower may name the producer in `after` (along with
+either or both roots). Both roots must have committed success receipts before the
+producer can be claimed or reserve assets. A known failure does not stop the
+other independent root, but leaves the producer pending without publication.
+Other data edges and distributed artifact storage are not supported here.
 
 For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map of all ordinary

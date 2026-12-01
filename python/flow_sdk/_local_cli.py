@@ -93,8 +93,9 @@ def main(argv=None):
             "reference, via one named input instead of after. "
             "Followers must depend directly or transitively "
             "on the producer via after and may also name the prerequisite. "
-            "SQLite only: two named producer inputs may bind committed scalar results "
-            "from two distinct ordinary roots, with no producer after and at most one "
+            "Both backends also support two named producer inputs from two distinct ordinary roots. "
+            "Both roots must commit scalar results, not bytes, before the producer can run. "
+            "This shape allows no producer after and at most one "
             "control-only follower. The follower must name the producer in after and "
             "may also name either or both roots. "
             "Other tasks cannot declare assets or inputs. No retries. "
@@ -103,7 +104,7 @@ def main(argv=None):
         ),
         epilog=(
             "Multi-task reports list all non-producer tasks in downstream, including the "
-            "prerequisites. A successful bytes prerequisite reports a local artifact reference, "
+            "prerequisites. A sole named prerequisite returning bytes reports a local artifact reference, "
             "not the bytes. A failed prerequisite leaves the producer pending without evidence "
             "and followers blocked (exit 1); independent roots still run. "
             "An uncertain prerequisite outcome produces no execution report. "

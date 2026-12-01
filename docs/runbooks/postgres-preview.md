@@ -120,6 +120,19 @@ Configured placement with artifacts, distributed or S3 storage on this path,
 and linked chaining are not supported. Restoring a blob is not restoring the
 database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 
+## Materialize assets from committed scalars
+
+Use `flow materialize SOURCE --postgres --artifact-root /absolute/private/cas`
+with a fresh dedicated database. The [bounded materialization graphs](local-preview.md#materialize-declared-assets-from-one-task)
+include a single producer that binds two named inputs to two distinct ordinary
+roots. Both roots must commit scalar results (`None`, booleans, or signed
+64-bit integers) before the producer can be claimed or reserve its assets.
+Only the one-input graph accepts bytes from a prerequisite. The two-input graph
+allows at most one control-only follower and publishes one to four exact assets,
+up to 2 KiB total, on producer success. Run
+`flow inspect-materialization ASSET --postgres` to read the retained batch by any
+of its keys without the source or artifact root.
+
 ## Verify a composed wheel
 
 From a clean checkout containing the full PostgreSQL preview change, build the

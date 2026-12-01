@@ -1355,13 +1355,14 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     the root prerequisite via inputs={"parameter": "prerequisite"} instead of
     after. This passes the exact committed None, bool, signed 64-bit integer,
     or up to 2 KiB of committed bytes verified against the same-host artifact
-    store reference. SQLite alone also supports two named producer inputs from
-    two distinct ordinary roots. Both roots must return scalars, the producer
-    cannot declare after, and an optional control-only follower must name the
-    producer in after and may also name either or both roots. In the other
-    shapes, followers must depend on the producer directly or transitively
-    through after and may also name the prerequisite. No task may declare
-    retry. One worker runs the graph.
+    store reference. Both backends also support two named producer inputs from
+    two distinct ordinary roots. Both roots must return scalars, not bytes,
+    and both receipts must commit before the producer can claim or reserve
+    assets. The producer cannot declare after. An optional control-only follower
+    must name the producer in after and may also name either or both roots.
+    In the other shapes, followers must depend on the producer directly or
+    transitively through after and may also name the prerequisite. No task may
+    declare retry. One worker runs the graph.
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
@@ -1372,8 +1373,8 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     run wraps this report under "producer" and adds a "downstream" map of all
     non-producer tasks, including all prerequisites despite the name. Entries
     contain statuses and scalar values (only on success, including False and None).
-    A successful bytes prerequisite instead reports its local reference in
-    "artifact", never the bytes themselves.
+    Only a sole named prerequisite can succeed with bytes; its report contains
+    the local reference in "artifact", never the bytes themselves.
     A definitive failure raises LocalRunIncomplete with the report. If any
     prerequisite definitively failed, other independent roots still run, the
     producer is pending without evidence and all followers are blocked.
@@ -1392,8 +1393,6 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     )
     plan = _execution_plan(source)
     entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
-    if postgres and len(prerequisites) == 2:
-        raise ValueError("materialize with two inputs is SQLite-only")
     assets = entry["assets"]
     artifact_prerequisite = prerequisites[0] if len(entry["inputs"]) == 1 else None
     plan["artifacts"] = True
