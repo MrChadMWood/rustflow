@@ -305,14 +305,105 @@ impl MaterializationGraphPlan {
             }
         }
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TwoScalarPlan {
+    assets: Vec<String>,
+    two_scalar_inputs: [String; 2],
+    followers: Vec<(String, Vec<String>)>,
+}
+
+/// SQLite accepts one extra shape. Keep it out of both exported parsers.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum SqlitePlan {
+    Shared(MaterializationGraphPlan),
+    TwoScalar(TwoScalarPlan),
+}
+
+impl SqlitePlan {
+    pub(super) fn two_scalar(
+        producer: &PreviewMaterialization,
+        prerequisites: &[String],
+        followers: &[(String, Vec<String>)],
+    ) -> Result<Self> {
+        require(prerequisites.len() == 2 && followers.len() <= 1)?;
+        let id = &producer.invocation.id;
+        let roots = canonical_predecessors(id, prerequisites).ok_or(Rejection::Invalid)?;
+        let followers = if let Some((task, after)) = followers.first() {
+            require(
+                valid_key(task)
+                    && task != &id.task
+                    && !roots.contains(task)
+                    && after.len() <= 3
+                    && after.contains(&id.task)
+                    && after
+                        .iter()
+                        .all(|key| key == &id.task || roots.contains(key)),
+            )?;
+            let after = canonical_predecessors(&producer.follower(task).id, after)
+                .ok_or(Rejection::Invalid)?;
+            vec![(task.clone(), after)]
+        } else {
+            Vec::new()
+        };
+        Ok(Self::TwoScalar(TwoScalarPlan {
+            assets: producer.assets().to_vec(),
+            two_scalar_inputs: roots.try_into().map_err(|_| CommandError::Format)?,
+            followers,
+        }))
+    }
+
+    fn assets(&self) -> &[String] {
+        match self {
+            Self::Shared(plan) => plan.assets(),
+            Self::TwoScalar(plan) => &plan.assets,
+        }
+    }
+
+    pub(super) fn producer_after(&self) -> &[String] {
+        match self {
+            Self::Shared(plan) => plan.producer_after(),
+            Self::TwoScalar(plan) => &plan.two_scalar_inputs,
+        }
+    }
+
+    fn followers(&self) -> &[(String, Vec<String>)] {
+        match self {
+            Self::Shared(plan) => plan.followers(),
+            Self::TwoScalar(plan) => &plan.followers,
+        }
+    }
+
+    fn canonical(&self) -> Result<String> {
+        match self {
+            Self::Shared(plan) => plan.canonical(),
+            Self::TwoScalar(plan) => serde_json::to_string(plan).map_err(|_| CommandError::Format),
+        }
+    }
+
+    fn validate(self, producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
+        match self {
+            Self::Shared(plan) => plan.validate(producer, raw).map(Self::Shared),
+            Self::TwoScalar(plan) => {
+                let expected = Self::two_scalar(producer, &plan.two_scalar_inputs, &plan.followers)
+                    .map_err(|_| CommandError::Format)?;
+                if raw != expected.canonical()? {
+                    return Err(CommandError::Format);
+                }
+                Ok(expected)
+            }
+        }
+    }
 
     fn ordinary<'a>(
         &'a self,
         producer: &'a PreviewMaterialization,
     ) -> impl Iterator<Item = (Invocation, &'a [String], Role)> + 'a {
-        self.prerequisite(producer)
+        self.prerequisites(producer)
             .map(|(invocation, role)| (invocation, &[][..], role))
-            .into_iter()
             .chain(
                 self.followers()
                     .iter()
@@ -320,15 +411,19 @@ impl MaterializationGraphPlan {
             )
     }
 
-    fn prerequisite(&self, producer: &PreviewMaterialization) -> Option<(Invocation, Role)> {
-        let task = self.producer_after().first()?;
-        Some(if self.has_artifact_input() {
-            (
-                producer.artifact_prerequisite(task),
-                Role::ArtifactPrerequisite,
-            )
-        } else {
-            (producer.follower(task), Role::Scalar)
+    fn prerequisites<'a>(
+        &'a self,
+        producer: &'a PreviewMaterialization,
+    ) -> impl Iterator<Item = (Invocation, Role)> + 'a {
+        self.producer_after().iter().map(|task| {
+            if matches!(self, Self::Shared(plan) if plan.has_artifact_input()) {
+                (
+                    producer.artifact_prerequisite(task),
+                    Role::ArtifactPrerequisite,
+                )
+            } else {
+                (producer.follower(task), Role::Scalar)
+            }
         })
     }
 
@@ -349,13 +444,13 @@ impl MaterializationGraphPlan {
         Ok(())
     }
 
-    pub(super) fn submit_prerequisite(
+    pub(super) fn submit_prerequisites(
         &self,
         tx: &Connection,
         deployment: &Deployment,
         producer: &PreviewMaterialization,
     ) -> Result<()> {
-        if let Some((invocation, _)) = self.prerequisite(producer) {
+        for (invocation, _) in self.prerequisites(producer) {
             submit_ordinary(tx, deployment, &invocation, &[])?;
         }
         Ok(())
@@ -390,6 +485,7 @@ pub(super) struct Graph {
     pub(super) producer: PreviewMaterialization,
     pub(super) producer_row: StoredInvocation,
     ordinary: Vec<(StoredInvocation, Role)>,
+    two_scalar_gate: bool,
 }
 
 impl Graph {
@@ -399,8 +495,7 @@ impl Graph {
             "SELECT run,revision,task,plan FROM preview_materialization_dag WHERE singleton = 1",
             [], |r| Ok((read_id(r)?, r.get::<_, String>(3)?)),
         ).optional()? else { return Ok(None) };
-        let retained: MaterializationGraphPlan =
-            serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+        let retained: SqlitePlan = serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
         let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
             .map_err(|_| CommandError::Format)?;
         let expected = retained.validate(&producer, &raw)?;
@@ -437,6 +532,7 @@ impl Graph {
             producer,
             producer_row,
             ordinary,
+            two_scalar_gate: matches!(expected, SqlitePlan::TwoScalar(_)),
         }))
     }
 
@@ -449,52 +545,72 @@ impl Graph {
     ) -> Result<(i64, i64)> {
         let (mut attempts, mut accepted) = (0, 0);
         for (stored, role) in &self.ordinary {
-            let id = &stored.invocation.id;
-            let attempt: Option<(String, String, String)> = tx.query_row(
-                "SELECT a.state,a.id,a.worker FROM attempt a JOIN worker w ON w.incarnation = a.worker
+            let (has_attempt, outcome) = ordinary_state(tx, deployment, stored, *role)?;
+            attempts += i64::from(has_attempt);
+            accepted += i64::from(outcome.is_some());
+        }
+        Ok((attempts, accepted))
+    }
+
+    fn role(&self, id: &InvocationId) -> Result<Role> {
+        if self.producer.invocation.id == *id {
+            return Ok(Role::Producer);
+        }
+        self.ordinary
+            .iter()
+            .find(|(stored, _)| stored.invocation.id == *id)
+            .map(|(_, role)| *role)
+            .ok_or(CommandError::Format)
+    }
+}
+
+fn ordinary_state(
+    tx: &Connection,
+    deployment: &Deployment,
+    stored: &StoredInvocation,
+    role: Role,
+) -> Result<(bool, Option<OutcomeStatus>)> {
+    let id = &stored.invocation.id;
+    let attempt: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT a.state,a.id,a.worker FROM attempt a JOIN worker w ON w.incarnation = a.worker
                  WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,1)
                  AND a.deadline > 0 AND a.deployment = ?4 AND w.deployment = a.deployment
                  AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL",
-                params![id.run, id.revision, id.task, deployment.incarnation],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            ).optional()?;
-            if attempt
-                .as_ref()
-                .is_some_and(|(_, key, worker)| !valid_key(key) || !valid_key(worker))
-                || (stored.epoch == 1
-                    && predecessors::successful(tx, id, &stored.predecessors)?.is_none())
-            {
-                return Err(CommandError::Format);
-            }
-            match (stored.epoch, stored.state.as_str(), attempt.as_ref()) {
-                (0, "ready" | "cancelled", None) => (),
-                (1, "claimed", Some((state, _, _))) if state == "dispatch" => attempts += 1,
-                (1, "held" | "cancel_held", Some((state, _, _))) if state == "held" => {
-                    attempts += 1
-                }
-                (1, "accepted", Some((state, key, worker))) if state == "accepted" => {
-                    let (completion, bytes) = super::accepted(tx, deployment, id, key, worker)?;
-                    match (completion.status, bytes) {
-                        (OutcomeStatus::Failed, None) => (),
-                        (OutcomeStatus::Succeeded, Some(bytes))
-                            if role.accepts(
-                                &bundle::decode_retained_bundle(
-                                    &bytes,
-                                    true,
-                                    &completion.outcome,
-                                    NAMESPACE,
-                                )?,
-                                true,
-                            ) => {}
-                        _ => return Err(CommandError::Format),
-                    }
-                    attempts += 1;
-                    accepted += 1;
-                }
+            params![id.run, id.revision, id.task, deployment.incarnation],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if attempt
+        .as_ref()
+        .is_some_and(|(_, key, worker)| !valid_key(key) || !valid_key(worker))
+        || (stored.epoch == 1 && predecessors::successful(tx, id, &stored.predecessors)?.is_none())
+    {
+        return Err(CommandError::Format);
+    }
+    match (stored.epoch, stored.state.as_str(), attempt.as_ref()) {
+        (0, "ready" | "cancelled", None) => Ok((false, None)),
+        (1, "claimed", Some((state, _, _))) if state == "dispatch" => Ok((true, None)),
+        (1, "held" | "cancel_held", Some((state, _, _))) if state == "held" => Ok((true, None)),
+        (1, "accepted", Some((state, key, worker))) if state == "accepted" => {
+            let (completion, bytes) = super::accepted(tx, deployment, id, key, worker)?;
+            match (completion.status, bytes) {
+                (OutcomeStatus::Failed, None) => (),
+                (OutcomeStatus::Succeeded, Some(bytes))
+                    if role.accepts(
+                        &bundle::decode_retained_bundle(
+                            &bytes,
+                            true,
+                            &completion.outcome,
+                            NAMESPACE,
+                        )?,
+                        true,
+                    ) => {}
                 _ => return Err(CommandError::Format),
             }
+            Ok((true, Some(completion.status)))
         }
-        Ok((attempts, accepted))
+        _ => Err(CommandError::Format),
     }
 }
 
@@ -556,20 +672,46 @@ impl Role {
 /// The one-producer route has no DAG plan and cannot contain any other task.
 pub(in crate::native_task) fn role(tx: &Connection, id: &InvocationId) -> Result<Role> {
     if let Some(graph) = Graph::read(tx)? {
-        if graph.producer.invocation.id == *id {
-            return Ok(Role::Producer);
-        }
-        if let Some((_, role)) = graph
-            .ordinary
-            .iter()
-            .find(|(stored, _)| stored.invocation.id == *id)
-        {
-            return Ok(*role);
-        }
-        return Err(CommandError::Format);
+        return graph.role(id);
     }
-    if coverage::read_contract(tx, id)?.is_none() {
+    single_producer_role(tx, id)
+}
+
+fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
+    // Missing DAG metadata must not downgrade a gated graph to a bare producer.
+    if coverage::read_contract(tx, id)?.is_none()
+        || !tx.query_row(
+            "SELECT count(*) = 1 AND min(predecessors) = '[]'
+             FROM (SELECT predecessors FROM invocation LIMIT 2)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
         return Err(CommandError::Format);
     }
     Ok(Role::Producer)
+}
+
+/// Require exact scalar acceptance before a two-input producer can claim.
+/// The same writer transaction subsequently captures predecessor evidence and
+/// reserves the producer's scopes; no observation here grants dispatch itself.
+pub(in crate::native_task) fn check_claim(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<bool> {
+    let Some(graph) = Graph::read(tx)? else {
+        single_producer_role(tx, id)?;
+        return Ok(true);
+    };
+    if !matches!(graph.role(id)?, Role::Producer) || !graph.two_scalar_gate {
+        return Ok(true);
+    }
+    // Graph::read binds prerequisites first, then the optional descendant.
+    let mut ready = true;
+    for (stored, role) in &graph.ordinary[..2] {
+        let (_, outcome) = ordinary_state(tx, deployment, stored, *role)?;
+        ready &= outcome == Some(OutcomeStatus::Succeeded);
+    }
+    Ok(ready)
 }

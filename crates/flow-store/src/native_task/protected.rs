@@ -140,8 +140,10 @@ impl SqliteTaskStore {
                 return Ok(None);
             }
             #[cfg(target_os = "linux")]
-            if id.run == super::preview_materialization::RUN {
-                super::preview_materialization::dag::role(tx, id)?;
+            if id.run == super::preview_materialization::RUN
+                && !super::preview_materialization::dag::check_claim(tx, deployment, id)?
+            {
+                return Ok(None);
             }
             let combined_keys = match (consumption::read_combined_plan(tx, id)?, &route) {
                 (Some(raw), ClaimRoute::Combined { recipe, contract }) => {

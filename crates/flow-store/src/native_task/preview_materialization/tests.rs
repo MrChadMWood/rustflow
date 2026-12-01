@@ -95,6 +95,318 @@ fn assert_producer_unstarted(
     assert!(report.materializations.is_none());
 }
 
+fn two_scalar_roots() -> [String; 2] {
+    ["right".into(), "left".into()]
+}
+
+fn complete_scalar(
+    store: &mut SqliteTaskStore,
+    admission: Admission,
+    commit: &str,
+    returned: flow_model::result_bundle::ReturnValue,
+) -> Completion {
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(returned),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = Completion {
+        fence: admission.fence,
+        commit: commit.into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    store.complete_bundle(&completion, &bundle).unwrap();
+    completion
+}
+
+#[test]
+fn two_scalar_dag_rejects_invalid_shapes_and_installs_atomically() {
+    let scratch = Scratch::new("preview-materialization-two-scalar-submit");
+    let path = scratch.path().join("native");
+    let plan = plan();
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let peer = SqliteTaskStore::open_read_only(&path).unwrap();
+    for roots in [
+        vec![],
+        vec!["left".into()],
+        vec!["left".into(), "right".into(), "extra".into()],
+        vec!["left".into(), "left".into()],
+        vec!["left".into(), "producer".into()],
+        vec!["left".into(), "".into()],
+    ] {
+        assert!(matches!(
+            store.submit_preview_two_scalar_materialization_dag(&plan, &roots, &[]),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    let roots = two_scalar_roots();
+    for followers in [
+        vec![("left".into(), vec!["producer".into()])],
+        vec![("last".into(), vec!["left".into(), "right".into()])],
+        vec![("last".into(), vec!["producer".into(), "unknown".into()])],
+        vec![("last".into(), vec!["producer".into(), "producer".into()])],
+        vec![
+            ("one".into(), vec!["producer".into()]),
+            ("two".into(), vec!["producer".into()]),
+        ],
+    ] {
+        assert!(matches!(
+            store.submit_preview_two_scalar_materialization_dag(&plan, &roots, &followers),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    assert!(!exists(&peer.conn).unwrap());
+    assert!(!dag::installed(&peer.conn).unwrap());
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_dag AFTER INSERT ON preview_materialization_dag
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.submit_preview_two_scalar_materialization_dag(&plan, &roots, &[]),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(!exists(&peer.conn).unwrap());
+    assert!(!dag::installed(&peer.conn).unwrap());
+    store.conn.execute_batch("DROP TRIGGER refuse_dag").unwrap();
+
+    store
+        .submit_preview_two_scalar_materialization_dag(&plan, &roots, &[])
+        .unwrap();
+    let raw: String = store
+        .conn
+        .query_row("SELECT plan FROM preview_materialization_dag", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(RetainedMaterializationDag::parse(&plan, &raw).is_err());
+    assert!(MaterializationGraphPlan::parse(&plan, &raw).is_err());
+    assert_eq!(
+        peer.inspect_preview_materialization(ASSET).unwrap().status,
+        "pending"
+    );
+    let reversed = raw.replace(r#"["left","right"]"#, r#"["right","left"]"#);
+    assert_ne!(raw, reversed);
+    store
+        .conn
+        .execute(
+            "UPDATE preview_materialization_dag SET plan = ?1",
+            [reversed],
+        )
+        .unwrap();
+    assert!(matches!(
+        peer.inspect_preview_materialization(ASSET),
+        Err(CommandError::Format)
+    ));
+    let worker = store.register_worker("worker").unwrap();
+    store
+        .conn
+        .execute_batch(
+            "DELETE FROM preview_materialization_dag;
+             UPDATE invocation SET predecessors = '[]' WHERE task = 'producer';",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.claim(&plan.invocation.id, &worker, 60_000),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
+fn two_scalar_dag_gates_reservation_and_retains_exact_batch_evidence() {
+    use flow_model::result_bundle::ReturnValue;
+
+    let scratch = Scratch::new("preview-materialization-two-scalar-success");
+    let path = scratch.path().join("native");
+    let cas = storage(&scratch);
+    let plan = batch_plan(&[ASSET, SIBLING]);
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let [right, left] = two_scalar_roots();
+    store
+        .submit_preview_two_scalar_materialization_dag(
+            &plan,
+            &[right.clone(), left.clone()],
+            &[(
+                "last".into(),
+                vec![right.clone(), "producer".into(), left.clone()],
+            )],
+        )
+        .unwrap();
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("first-worker").unwrap();
+    let peer_worker = peer.register_worker("second-worker").unwrap();
+    let first = store
+        .claim(&plan.follower(&right).id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let second = peer
+        .claim(&plan.follower(&left).id, &peer_worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.invocation, plan.follower(&right));
+    assert_eq!(second.invocation, plan.follower(&left));
+    assert!(first.predecessors.is_empty() && second.predecessors.is_empty());
+    assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+    let artifact = artifact_return(
+        cas.install(&b"bytes"[..], MAX_ARTIFACT_BYTES, deadline())
+            .unwrap(),
+    );
+    let wrong_shape = Completion {
+        fence: first.fence.clone(),
+        commit: "non-scalar".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: artifact.outcome_digest(),
+    };
+    assert!(
+        store
+            .complete_local_bundle(
+                &wrong_shape,
+                &artifact,
+                &cas,
+                MAX_ARTIFACT_BYTES,
+                deadline()
+            )
+            .is_err()
+    );
+    assert!(peer.lookup(&wrong_shape.commit).unwrap().is_none());
+    let right_receipt =
+        complete_scalar(&mut store, first, "right-receipt", ReturnValue::Bool(false));
+    assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+    let left_receipt = complete_scalar(&mut peer, second, "left-receipt", ReturnValue::Null);
+
+    // A success flag and digest without the exact accepted scalar bundle are
+    // not enough, even though the generic predecessor query finds both rows.
+    store.conn.execute("UPDATE accepted SET bundle = (SELECT bundle FROM accepted WHERE task = 'right') WHERE task = 'left'", []).unwrap();
+    assert!(matches!(
+        peer.claim(&plan.invocation.id, &peer_worker, 60_000),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        peer.inspect_preview_materialization(ASSET),
+        Err(CommandError::Format)
+    ));
+    let null = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET bundle = ?1 WHERE task = 'left'",
+            [null.canonical_bytes()],
+        )
+        .unwrap();
+    assert!(store.conn.query_row("SELECT (SELECT count(*) FROM write_reservation) = 0 AND (SELECT highwater FROM write_generation) = 0", [], |r| r.get::<_, bool>(0)).unwrap());
+
+    let producer = peer
+        .claim(&plan.invocation.id, &peer_worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        producer.predecessors,
+        [&left_receipt, &right_receipt].map(|receipt| PredecessorEvidence {
+            task: receipt.fence.invocation.task.clone(),
+            commit: receipt.commit.clone(),
+            outcome: receipt.outcome.clone(),
+        })
+    );
+    assert_eq!(
+        peer.inspect_preview_materialization(ASSET).unwrap().status,
+        "in_flight"
+    );
+    let last = plan.follower("last");
+    assert!(store.claim(&last.id, &worker, 60_000).unwrap().is_none());
+    let bundle = plan.bundle_batch(batch_refs(&cas)).unwrap();
+    let produced = Completion {
+        fence: producer.fence,
+        commit: "producer-receipt".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    peer.complete_local_materializations(&produced, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    let follower = store.claim(&last.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(
+        follower
+            .predecessors
+            .iter()
+            .map(|p| p.commit.as_str())
+            .collect::<Vec<_>>(),
+        ["left-receipt", "producer-receipt", "right-receipt"]
+    );
+    complete_scalar(&mut store, follower, "follower-receipt", ReturnValue::Null);
+    drop(peer);
+    drop(store);
+    let reopened = SqliteTaskStore::open_read_only(&path).unwrap();
+    let exact = serde_json::to_value(plan.evidence(&produced.commit, &bundle).unwrap()).unwrap();
+    for asset in [ASSET, SIBLING] {
+        let report = reopened.inspect_preview_materialization(asset).unwrap();
+        assert_eq!(report.status, "succeeded");
+        assert_eq!(
+            serde_json::to_value(report.materializations).unwrap(),
+            exact
+        );
+    }
+}
+
+#[test]
+fn two_scalar_dag_failed_or_lost_root_blocks_the_producer() {
+    for (succeeded, blocked, failed) in [("left", "right", true), ("right", "left", false)] {
+        let scratch = Scratch::new("preview-materialization-two-scalar-blocked");
+        let path = scratch.path().join("native");
+        let plan = plan();
+        let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+        store
+            .submit_preview_two_scalar_materialization_dag(&plan, &two_scalar_roots(), &[])
+            .unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let admission = store
+            .claim(&plan.follower(succeeded).id, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        complete_scalar(
+            &mut store,
+            admission,
+            "scalar-success",
+            flow_model::result_bundle::ReturnValue::Null,
+        );
+        let id = plan.follower(blocked).id;
+        let admission = store.claim(&id, &worker, 60_000).unwrap().unwrap();
+        if failed {
+            store
+                .complete(&Completion {
+                    fence: admission.fence,
+                    commit: "scalar-failure".into(),
+                    status: OutcomeStatus::Failed,
+                    outcome: local_preview::failed_outcome(),
+                })
+                .unwrap();
+        } else {
+            store
+                .conn
+                .execute("UPDATE attempt SET deadline = 1 WHERE task = ?1", [blocked])
+                .unwrap();
+            assert!(matches!(
+                store.recover_expired(&id).unwrap(),
+                Recovery::Held
+            ));
+        }
+        assert_producer_unstarted(&mut store, &plan, &worker);
+    }
+}
+
 #[test]
 fn shared_retained_dag_checks_canonical_shape_and_producer_assets() {
     let producer = batch_plan(&["ns:a", "ns:b"]);
