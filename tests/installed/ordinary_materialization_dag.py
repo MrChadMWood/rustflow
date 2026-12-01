@@ -362,10 +362,11 @@ def journey(root, flow, python, env, pg=None):
     )
     unsupported = {
         "independent": short + independently_runnable,
-        "upstream": short.replace(
+        "two-upstream": short.replace(
             SINGLE_DECLARATION, '@task(assets=["ns:a"], after=["other"])'
         )
-        + independently_runnable,
+        + independently_runnable.replace("@task", '@task(after=["seed"])')
+        + '\n\n@task\ndef seed():\n    mark("seed")\n    return None\n',
         "two-producers": text.replace(
             BRANCH, '@task(after=["producer"], assets=["ns:e"])\ndef a_branch():'
         ),

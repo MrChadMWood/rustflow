@@ -203,8 +203,16 @@ def notify():
     return False  # Still an ordinary success.
 ```
 
-The materializing task must be the only root and the only task that declares
-assets. The preview runs one worker, accepts no data inputs, and allows ordinary
+The materializing task must be the only task that declares assets. On either
+backend it can be the root. On SQLite it can instead depend directly on one
+ordinary prerequisite, with up to two ordinary tasks after the producer. The
+prerequisite is the sole root. The producer cannot claim or reserve assets until
+that prerequisite has a successful native receipt. A known prerequisite failure
+leaves the producer `pending` with no evidence and its descendants `blocked`.
+If the prerequisite is lost, there is no authoritative execution report;
+passive inspection still shows the unclaimed producer as `pending`.
+
+The preview runs one worker, accepts no data inputs, and allows ordinary
 followers to return `None`, booleans, or signed 64-bit integers. A follower is
 eligible only after every predecessor has a successful native receipt. If the
 producer fails or is lost before acceptance, no follower runs. A follower's
@@ -212,8 +220,9 @@ failure does not undo the accepted publication or block independent siblings
 whose own predecessors succeeded.
 
 For a multi-task run, the report contains `version`, `producer` (the
-same report as for a single task), and `downstream` (a map from task name to
-`succeeded` with a `value`, `failed`, or `blocked`). A known incomplete DAG
+same report as for a single task), and `downstream` (a map of all ordinary
+tasks, including the prerequisite if present, to `succeeded` with a `value`,
+`failed`, or `blocked`). A known incomplete DAG
 exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
 evidence but does not report follower status.

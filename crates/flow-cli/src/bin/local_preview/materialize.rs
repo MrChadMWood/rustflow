@@ -40,7 +40,10 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Usage);
     };
     let plan = Plan::read(io::stdin().lock())?;
-    let (task, followers) = materialization_order(&plan)?;
+    let (prerequisite, task, followers) = materialization_order(&plan)?;
+    if prerequisite.is_some() && matches!(backend, Backend::Postgres) {
+        return Err(Error::Contract);
+    }
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers
@@ -52,12 +55,26 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             store::require_fresh_sqlite(db)?;
             let cas = initialize_cas(&root)?;
             let mut store = store::initialize_sqlite(db)?;
-            if followers.is_empty() {
+            if let Some(prerequisite) = prerequisite {
+                store.submit_preview_gated_materialization_dag(
+                    &publication,
+                    &prerequisite.name,
+                    &bindings,
+                )?;
+            } else if followers.is_empty() {
                 store.submit_preview_materialization(&publication)?;
             } else {
                 store.submit_preview_materialization_dag(&publication, &bindings)?;
             }
-            execute(store, &publication, &followers, &cas, &plan, &python)?
+            execute(
+                store,
+                &publication,
+                prerequisite,
+                &followers,
+                &cas,
+                &plan,
+                &python,
+            )?
         }
         Backend::Postgres => {
             let endpoint = SocketEndpoint::from_env()?;
@@ -73,25 +90,38 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                     &bindings,
                 )?
             };
-            execute(store, &publication, &followers, &cas, &plan, &python)?
+            execute(store, &publication, None, &followers, &cas, &plan, &python)?
         }
     };
-    let succeeded = completion.status == OutcomeStatus::Succeeded;
+    let accepted_commit = completion
+        .as_ref()
+        .filter(|row| row.status == OutcomeStatus::Succeeded)
+        .map(|row| row.commit.as_str());
+    let succeeded = accepted_commit.is_some();
+    let expected_status = if succeeded {
+        "succeeded"
+    } else if completion.is_some() {
+        "failed"
+    } else {
+        "pending"
+    };
     let asset = publication.asset();
     let report = inspect_backend(&backend, asset).map_err(|_| Error::Materialization)?;
     if report.task != task.name
         || report.asset != asset
-        || report.status != if succeeded { "succeeded" } else { "failed" }
+        || report.status != expected_status
         || !match (&report.materialization, &report.materializations) {
             (None, None) => !succeeded,
             (Some(row), None) => {
-                succeeded && task.assets.len() == 1 && row.commit == completion.commit
+                task.assets.len() == 1 && Some(row.commit.as_str()) == accepted_commit
             }
             (None, Some(rows)) => {
                 succeeded
                     && task.assets.len() > 1
                     && rows.keys().eq(&task.assets)
-                    && rows.values().all(|row| row.commit == completion.commit)
+                    && rows
+                        .values()
+                        .all(|row| Some(row.commit.as_str()) == accepted_commit)
             }
             _ => false,
         }
@@ -102,7 +132,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         && downstream
             .values()
             .all(|outcome| matches!(outcome, FollowerOutcome::Succeeded { .. }));
-    if followers.is_empty() {
+    if downstream.is_empty() {
         write_response(&report)?;
     } else {
         write_response(&DagReport {
@@ -114,7 +144,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     Ok(u8::from(!complete))
 }
 
-fn materialization_order(plan: &Plan) -> Result<(&Task, Vec<&Task>)> {
+type MaterializationOrder<'a> = (Option<&'a Task>, &'a Task, Vec<&'a Task>);
+
+fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
     if !plan.artifacts
         || plan.placement.is_some()
         || plan.repair_source.is_some()
@@ -127,19 +159,33 @@ fn materialization_order(plan: &Plan) -> Result<(&Task, Vec<&Task>)> {
         return Err(Error::Contract);
     }
     let order = plan.topological()?;
-    let Some((&producer, followers)) = order.split_first() else {
-        return Err(Error::Contract);
+    let index = order
+        .iter()
+        .position(|task| !task.assets.is_empty())
+        .ok_or(Error::Contract)?;
+    let producer = order[index];
+    let prerequisite = match &order[..index] {
+        [] if producer.after.is_empty() => None,
+        [task] if task.after.is_empty() && producer.after == [task.name.as_str()] => Some(*task),
+        _ => return Err(Error::Contract),
     };
-    if !(1..=4).contains(&producer.assets.len())
-        || !producer.after.is_empty()
-        || followers
-            .iter()
-            .any(|task| !task.assets.is_empty() || task.after.is_empty())
-    {
+    if producer.assets.len() > 4 {
         return Err(Error::Contract);
     }
-    // Acyclicity and a single root imply every follower depends on the producer.
-    Ok((producer, followers.to_vec()))
+    let mut downstream = BTreeSet::from([producer.name.as_str()]);
+    let followers = &order[index + 1..];
+    for task in followers {
+        if !task.assets.is_empty()
+            || !task
+                .after
+                .iter()
+                .any(|name| downstream.contains(name.as_str()))
+        {
+            return Err(Error::Contract);
+        }
+        downstream.insert(&task.name);
+    }
+    Ok((prerequisite, producer, followers.to_vec()))
 }
 
 #[derive(Serialize)]
@@ -157,98 +203,116 @@ enum FollowerOutcome {
     Blocked,
 }
 
+type MaterializationOutcome = (Option<Completion>, BTreeMap<String, FollowerOutcome>);
+
 fn execute<S: MaterializationStore>(
     mut store: S,
     publication: &PreviewMaterialization,
+    prerequisite: Option<&Task>,
     followers: &[&Task],
     cas: &LocalArtifacts,
     plan: &Plan,
     python: &Path,
-) -> Result<(Completion, BTreeMap<String, FollowerOutcome>)>
+) -> Result<MaterializationOutcome>
 where
     Error: From<S::Error>,
 {
     let worker = store.register_worker("local-materializer")?;
-    let completion = publish(&mut store, &worker, publication, cas, plan, python)?;
-    let downstream = run_followers(
-        &mut store,
-        &worker,
-        publication,
-        &completion,
-        followers,
-        plan,
-        python,
-    )?;
-    Ok((completion, downstream))
-}
-
-fn run_followers<S: MaterializationStore>(
-    store: &mut S,
-    worker: &str,
-    publication: &PreviewMaterialization,
-    producer: &Completion,
-    followers: &[&Task],
-    plan: &Plan,
-    python: &Path,
-) -> Result<BTreeMap<String, FollowerOutcome>>
-where
-    Error: From<S::Error>,
-{
     let mut successes = BTreeSet::new();
-    if producer.status == OutcomeStatus::Succeeded {
-        successes.insert(producer.fence.invocation.task.as_str());
-    }
     let mut outcomes = BTreeMap::new();
+    if let Some(task) = prerequisite {
+        let outcome = run_scalar(&mut store, &worker, publication, task, plan, python)?;
+        if matches!(outcome, FollowerOutcome::Succeeded { .. }) {
+            successes.insert(task.name.as_str());
+        }
+        outcomes.insert(task.name.clone(), outcome);
+    }
+    let completion = if prerequisite.is_none_or(|task| successes.contains(task.name.as_str())) {
+        let predecessors = prerequisite.map(|task| task.name.as_str()).into_iter();
+        Some(publish(
+            &mut store,
+            &worker,
+            publication,
+            cas,
+            plan,
+            python,
+            predecessors,
+        )?)
+    } else {
+        None
+    };
+    if completion
+        .as_ref()
+        .is_some_and(|row| row.status == OutcomeStatus::Succeeded)
+    {
+        successes.insert(publication.invocation.id.task.as_str());
+    }
     for task in followers {
         let predecessors = task.predecessors();
         let outcome = if predecessors
             .iter()
             .all(|task| successes.contains(task.as_str()))
         {
-            let invocation = publication.follower(&task.name);
-            let started = Instant::now();
-            let claim = store
-                .claim_materialization(&invocation.id, worker)?
-                .ok_or(Error::Materialization)?;
-            if claim.invocation != invocation
-                || claim.fence.invocation != invocation.id
-                || !claim
-                    .predecessors
-                    .iter()
-                    .map(|evidence| &evidence.task)
-                    .eq(&predecessors)
-            {
-                return Err(Error::Materialization);
-            }
-            let request = Request {
-                version: 1,
-                source: &plan.source,
-                task: &task.name,
-                inputs: BTreeMap::new(),
-                artifacts: false,
-                materialization_assets: &[],
-            };
-            let value = match child::run(python, &request, started, claim.lease_until_ms) {
-                Ok(AttemptReply::Succeeded(WireValue::Scalar(value))) => Some(value),
-                Ok(AttemptReply::Failed) => None,
-                _ => {
-                    store.cancel(&invocation.id)?;
-                    return Err(Error::Materialization);
-                }
-            };
-            finish(store, &claim, value.map(WireValue::Scalar), None, started)?;
-            if let Some(value) = value {
+            let outcome = run_scalar(&mut store, &worker, publication, task, plan, python)?;
+            if matches!(outcome, FollowerOutcome::Succeeded { .. }) {
                 successes.insert(&task.name);
-                FollowerOutcome::Succeeded { value }
-            } else {
-                FollowerOutcome::Failed
             }
+            outcome
         } else {
             FollowerOutcome::Blocked
         };
         outcomes.insert(task.name.clone(), outcome);
     }
-    Ok(outcomes)
+    Ok((completion, outcomes))
+}
+
+fn run_scalar<S: MaterializationStore>(
+    store: &mut S,
+    worker: &str,
+    publication: &PreviewMaterialization,
+    task: &Task,
+    plan: &Plan,
+    python: &Path,
+) -> Result<FollowerOutcome>
+where
+    Error: From<S::Error>,
+{
+    let predecessors = task.predecessors();
+    let invocation = publication.follower(&task.name);
+    let started = Instant::now();
+    let claim = store
+        .claim_materialization(&invocation.id, worker)?
+        .ok_or(Error::Materialization)?;
+    if claim.invocation != invocation
+        || claim.fence.invocation != invocation.id
+        || !claim
+            .predecessors
+            .iter()
+            .map(|evidence| &evidence.task)
+            .eq(&predecessors)
+    {
+        return Err(Error::Materialization);
+    }
+    let request = Request {
+        version: 1,
+        source: &plan.source,
+        task: &task.name,
+        inputs: BTreeMap::new(),
+        artifacts: false,
+        materialization_assets: &[],
+    };
+    let value = match child::run(python, &request, started, claim.lease_until_ms) {
+        Ok(AttemptReply::Succeeded(WireValue::Scalar(value))) => Some(value),
+        Ok(AttemptReply::Failed) => None,
+        _ => {
+            store.cancel(&invocation.id)?;
+            return Err(Error::Materialization);
+        }
+    };
+    finish(store, &claim, value.map(WireValue::Scalar), None, started)?;
+    Ok(value.map_or(FollowerOutcome::Failed, |value| {
+        FollowerOutcome::Succeeded { value }
+    }))
 }
 
 fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
@@ -303,13 +367,14 @@ macro_rules! materialization_store {
 materialization_store!(SqliteTaskStore, claim);
 materialization_store!(PostgresTasks, claim_preview_materialization);
 
-fn publish<S: MaterializationStore>(
+fn publish<'a, S: MaterializationStore>(
     store: &mut S,
     worker: &str,
     publication: &PreviewMaterialization,
     cas: &LocalArtifacts,
     plan: &Plan,
     python: &Path,
+    predecessors: impl Iterator<Item = &'a str>,
 ) -> Result<Completion>
 where
     Error: From<S::Error>,
@@ -320,7 +385,11 @@ where
         .ok_or(Error::Materialization)?;
     if claim.invocation != publication.invocation
         || claim.fence.invocation != publication.invocation.id
-        || !claim.predecessors.is_empty()
+        || !claim
+            .predecessors
+            .iter()
+            .map(|row| row.task.as_str())
+            .eq(predecessors)
     {
         return Err(Error::Materialization);
     }
@@ -344,8 +413,8 @@ where
         Ok(AttemptReply::Materialized(outputs)) => Some(outputs),
         Ok(AttemptReply::Succeeded(WireValue::Scalar(_)) | AttemptReply::Failed) => None,
         _ => {
-            // This run has exactly one claim and no retry route. Cancellation
-            // fences acceptance and retains the scope; it does not attest stop.
+            // No retry route: cancellation fences acceptance and retains the
+            // scope without claiming that the task stopped.
             store
                 .cancel(&publication.invocation.id)
                 .map_err(|_| Error::Materialization)?;
@@ -454,7 +523,8 @@ mod tests {
         let first = r#"{"name":"b","inputs":{},"after":["z_root"]}"#;
         let next = r#"{"name":"a","inputs":{},"after":["b"]}"#;
         let plan = parse(&format!("{next},{producer},{first}"));
-        let (root, followers) = materialization_order(&plan).unwrap();
+        let (prerequisite, root, followers) = materialization_order(&plan).unwrap();
+        assert!(prerequisite.is_none());
         assert_eq!(root.name, "z_root");
         assert!(
             followers
@@ -470,6 +540,17 @@ mod tests {
         ] {
             assert!(materialization_order(&parse(&format!("{producer},{excluded}"))).is_err());
         }
+        let prerequisite = r#"{"name":"p","inputs":{}}"#;
+        let gated = r#"{"name":"z_root","inputs":{},"assets":["ns:key"],"after":["p"]}"#;
+        let plan = parse(&format!("{first},{gated},{prerequisite}"));
+        let (gate, root, followers) = materialization_order(&plan).unwrap();
+        assert_eq!(gate.unwrap().name, "p");
+        assert_eq!(root.name, "z_root");
+        assert_eq!(followers[0].name, "b");
+        let bypass = r#"{"name":"a","inputs":{},"after":["p"]}"#;
+        assert!(
+            materialization_order(&parse(&format!("{gated},{prerequisite},{bypass}"))).is_err()
+        );
     }
 
     #[test]
