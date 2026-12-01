@@ -295,7 +295,7 @@ def main(argv=None):
     )
     restore_materialization = commands.add_parser(
         "artifact-restore-materialization",
-        help="restore exact bytes for one accepted standalone SQLite materialization",
+        help="restore exact bytes for one accepted standalone materialization",
         allow_abbrev=False,
     )
     restore_materialization.add_argument(
@@ -304,9 +304,7 @@ def main(argv=None):
     restore_materialization.add_argument(
         "file", metavar="FILE", help="file containing an exact copy"
     )
-    restore_materialization.add_argument(
-        "--db", metavar="DB", required=True, help="existing SQLite database"
-    )
+    _add_backend(restore_materialization, db_help="existing SQLite database")
     restore_materialization.add_argument(
         "--artifact-root",
         metavar="ROOT",
@@ -435,6 +433,7 @@ def main(argv=None):
                 options.file,
                 options.db,
                 artifact_root=options.artifact_root,
+                postgres=options.postgres,
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0

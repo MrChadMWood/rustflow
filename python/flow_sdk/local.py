@@ -1854,15 +1854,18 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
     return report
 
 
-def restore_materialization_artifact(asset, file, db, *, artifact_root):
-    """Restore exact bytes for a standalone single-output SQLite materialization.
+def restore_materialization_artifact(
+    asset, file, db=None, *, artifact_root, postgres=False
+):
+    """Restore exact bytes for a standalone single-output materialization.
 
+    Select the existing SQLite db or postgres=True for the PostgreSQL database
+    configured in RUSTFLOW_POSTGRES_DSN over a trusted local Unix socket.
     Pass the exact asset key, a file containing a copy of the accepted bytes
-    (up to 2 KiB), the existing SQLite db, and the original private artifact
-    store. Only accepted all-required, single-output materializations are
-    supported; graphs, subset selection, mixed and completed-empty outcomes,
-    and PostgreSQL are not supported. No source, task execution, database
-    mutation, or overwrite is involved.
+    (up to 2 KiB), and the original private artifact store. Only accepted
+    all-required, single-output materializations are supported; graphs, subset
+    selection, mixed and completed-empty outcomes are not supported. No source,
+    task execution, database mutation, or overwrite is involved.
 
     Return a version-1 report with the producer task, exact asset key,
     retained commit, and local artifact reference. LocalCommandError means
@@ -1875,8 +1878,7 @@ def restore_materialization_artifact(asset, file, db, *, artifact_root):
         "artifact-restore-materialization",
         asset,
         _absolute_path(file, "FILE requires a nonempty path"),
-        "--db",
-        _db_path(db),
+        *_backend_args(db, postgres),
         "--artifact-root",
         _absolute_path(artifact_root, "--artifact-root requires a nonempty path"),
     ]

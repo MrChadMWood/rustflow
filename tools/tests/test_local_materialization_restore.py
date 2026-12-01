@@ -1,4 +1,4 @@
-"""SDK and CLI boundary for source-free SQLite materialization restoration."""
+"""SDK and CLI boundary for source-free materialization restoration."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -31,6 +31,7 @@ _FILE = "backup/../copy bytes"
 _DB = "preview db"
 _ROOT = "original cas"
 _ARGS = [_ASSET, _FILE, "--db", _DB, "--artifact-root", _ROOT]
+_POSTGRES_ARGS = [_ASSET, _FILE, "--postgres", "--artifact-root", _ROOT]
 _PRIVATE = "operator-private-detail"
 
 
@@ -41,15 +42,27 @@ def _result(message, status=0):
 
 
 class LocalMaterializationRestore(unittest.TestCase):
-    def test_sdk_and_cli_send_same_source_free_request(self):
+    def test_sdk_and_cli_send_same_source_free_sqlite_request(self):
+        self._check_source_free_request(
+            _ARGS,
+            ["--db", str(Path.cwd() / _DB)],
+            db=Path(_DB),
+        )
+
+    def test_sdk_and_cli_send_same_source_free_postgres_request(self):
+        with patch.dict("os.environ", RUSTFLOW_POSTGRES_DSN=_PRIVATE):
+            self._check_source_free_request(
+                _POSTGRES_ARGS, ["--postgres"], postgres=True
+            )
+
+    def _check_source_free_request(self, cli_args, backend_args, **selector):
         cwd = Path.cwd()
         native = [
             local._NATIVE,
             _COMMAND,
             _ASSET,
             str(cwd / _FILE),
-            "--db",
-            str(cwd / _DB),
+            *backend_args,
             "--artifact-root",
             str(cwd / _ROOT),
         ]
@@ -63,7 +76,7 @@ class LocalMaterializationRestore(unittest.TestCase):
         ):
             self.assertEqual(
                 local.restore_materialization_artifact(
-                    _ASSET, Path(_FILE), Path(_DB), artifact_root=Path(_ROOT)
+                    _ASSET, Path(_FILE), artifact_root=Path(_ROOT), **selector
                 ),
                 _REPORT,
             )
@@ -78,7 +91,7 @@ class LocalMaterializationRestore(unittest.TestCase):
             sdk_call = run.call_args
             run.reset_mock()
             with redirect_stdout(StringIO()) as stdout:
-                self.assertEqual(_local_cli.main([_COMMAND, *_ARGS]), 0)
+                self.assertEqual(_local_cli.main([_COMMAND, *cli_args]), 0)
             self.assertEqual(json.loads(stdout.getvalue()), _REPORT)
             self.assertEqual(run.call_args_list, [sdk_call])
 
@@ -106,23 +119,32 @@ class LocalMaterializationRestore(unittest.TestCase):
                         with self.assertRaises(ValueError) as error:
                             local.restore_materialization_artifact(_ASSET, **kwargs)
                         self.assertNotIn(_PRIVATE, str(error.exception))
-            with self.assertRaises(TypeError):
-                local.restore_materialization_artifact(
-                    _ASSET, _FILE, artifact_root=_ROOT
-                )
-            with self.assertRaises(TypeError):
-                local.restore_materialization_artifact(
-                    _ASSET, _FILE, _DB, postgres=True, artifact_root=_ROOT
-                )
             run.assert_not_called()
 
-    def test_cli_refuses_missing_or_unsupported_flags_before_launch(self):
+    def test_sdk_requires_exactly_one_backend_with_strict_boolean(self):
+        with patch.object(local.subprocess, "run") as run:
+            for selector, message in (
+                ({}, "select exactly one of db or postgres=True"),
+                ({"db": _DB, "postgres": True}, "select exactly one of db or postgres=True"),
+                ({"postgres": 1}, "postgres must be True or False"),
+                ({"postgres": _PRIVATE}, "postgres must be True or False"),
+            ):
+                with self.assertRaisesRegex(ValueError, message) as error:
+                    local.restore_materialization_artifact(
+                        _ASSET, _FILE, artifact_root=_ROOT, **selector
+                    )
+                self.assertNotIn(_PRIVATE, str(error.exception))
+            run.assert_not_called()
+
+    def test_cli_refuses_missing_conflicting_or_unsupported_flags_before_launch(self):
         with patch.object(local.subprocess, "run") as run:
             for args in (
                 _ARGS[:4],
                 [*_ARGS[:2], *_ARGS[4:]],
-                [*_ARGS[:2], "--postgres", *_ARGS[4:]],
+                _POSTGRES_ARGS[:3],
                 [*_ARGS, "--postgres"],
+                [*_POSTGRES_ARGS, "--db", _PRIVATE],
+                [*_POSTGRES_ARGS, "--dsn", _PRIVATE],
                 [*_ARGS, "--source", _PRIVATE],
                 [*_ARGS, "--asset", _PRIVATE],
                 [*_ARGS[:4], "--artifact", _PRIVATE],
@@ -195,17 +217,18 @@ class LocalMaterializationRestore(unittest.TestCase):
             run.assert_called_once()
 
     def test_cli_does_not_print_or_retry_unusable_report(self):
-        for result in (_result({**_REPORT, "asset": _PRIVATE}), _result(_REPORT, 2)):
-            with (
-                self.subTest(status=result.returncode),
-                patch.object(local.subprocess, "run", return_value=result) as run,
-                redirect_stdout(StringIO()) as stdout,
-                redirect_stderr(StringIO()) as stderr,
-            ):
-                self.assertEqual(_local_cli.main([_COMMAND, *_ARGS]), 2)
-            self.assertEqual(stdout.getvalue(), "")
-            self.assertIn(
-                "materialization artifact restoration report", stderr.getvalue()
-            )
-            self.assertNotIn(_PRIVATE, stderr.getvalue())
-            run.assert_called_once()
+        for args in (_ARGS, _POSTGRES_ARGS):
+            for result in (_result({**_REPORT, "asset": _PRIVATE}), _result(_REPORT, 2)):
+                with (
+                    self.subTest(args=args, status=result.returncode),
+                    patch.object(local.subprocess, "run", return_value=result) as run,
+                    redirect_stdout(StringIO()) as stdout,
+                    redirect_stderr(StringIO()) as stderr,
+                ):
+                    self.assertEqual(_local_cli.main([_COMMAND, *args]), 2)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn(
+                    "materialization artifact restoration report", stderr.getvalue()
+                )
+                self.assertNotIn(_PRIVATE, stderr.getvalue())
+                run.assert_called_once()

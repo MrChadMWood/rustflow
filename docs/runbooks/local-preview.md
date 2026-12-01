@@ -339,10 +339,11 @@ evidence but does not report follower status.
 
 ### Restore missing bytes for one materialization
 
-On SQLite, use this command for a standalone producer with exactly one declared
-output and accepted all-required materialization evidence. You need the original
-database and private artifact store, plus an independent regular file containing
-the exact accepted bytes (up to 2 KiB). Use `inspect-materialization` to find the
+On SQLite or local PostgreSQL 16, use this command for a standalone producer
+with exactly one declared output and accepted all-required materialization
+evidence. You need the original database and private artifact store, plus an
+independent regular file containing the exact accepted bytes (up to 2 KiB).
+Use `inspect-materialization` with the same backend selector to find the
 retained commit and artifact reference even when the bytes are missing.
 
 ```sh
@@ -352,6 +353,11 @@ flow artifact-restore-materialization sales:daily/totals /private/backup/totals.
 
 The SDK equivalent is `local.restore_materialization_artifact("sales:daily/totals",
 "/private/backup/totals.bin", "totals.sqlite", artifact_root="/absolute/private/cas")`.
+For PostgreSQL, configure `RUSTFLOW_POSTGRES_DSN` for the original database over a
+[trusted local Unix socket](postgres-preview.md#install-run-and-inspect). Replace
+`--db totals.sqlite` with `--postgres` in the CLI, or omit `db` and pass
+`postgres=True` in the SDK. Select exactly one backend.
+
 The CLI prints and the SDK returns a version-1 report with `version`, `task`,
 `asset`, `commit`, and the exact retained `artifact` reference. No producer
 source is needed. The command does not run tasks, make a new materialization,
@@ -365,7 +371,7 @@ it with this command. Wrong backup bytes and unknown or unaccepted keys are
 refused. No backup means no restoration. An unusable acknowledgement does not
 prove the object was not installed; the SDK does not retry automatically.
 
-This is not database recovery or activation. It does not support PostgreSQL,
+This is not database recovery or activation. It does not support
 multi-task graphs, subset selection, multiple outputs, mixed outcomes,
 completed-empty outcomes (which have no bytes), or distributed storage. Use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
@@ -467,9 +473,10 @@ This build uses SQLite native database format 52. It does not open or migrate
 older formats; use a fresh database for the new preview.
 
 Materialization does not support general mixed DAGs, retry, resume, rerun,
-artifact restore, configured placement, partitions, checks, logical versions, shared
-or remote storage, protected execution, or historical asset satisfaction. An
-accepted materialization is not proof of logical data change.
+configured placement, partitions, checks, logical versions, shared or remote
+storage, protected execution, or historical asset satisfaction. Artifact restore
+is limited to the [standalone single-output case](#restore-missing-bytes-for-one-materialization)
+described above. An accepted materialization is not proof of logical data change.
 
 ## Limits and verification
 
