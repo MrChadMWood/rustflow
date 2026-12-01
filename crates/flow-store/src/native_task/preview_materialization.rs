@@ -29,9 +29,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) mod dag;
-pub use dag::MaterializationGraphPlan;
 pub use dag::Plan as PreviewMaterializationDag;
 pub use dag::RetainedPlan as RetainedMaterializationDag;
+pub use dag::{InstalledMaterializationGraphPlan, MaterializationGraphPlan};
 
 pub const RUN: &str = "local-materialization-v1";
 const MAX_OUTPUTS: usize = 4;
@@ -237,9 +237,9 @@ impl SqliteTaskStore {
         let dag = dag::Plan::new(plan, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(dag::SqlitePlan::Shared(MaterializationGraphPlan::Shared(
-                dag::RetainedPlan::Root(dag),
-            ))),
+            Some(InstalledMaterializationGraphPlan::Shared(
+                MaterializationGraphPlan::Shared(dag::RetainedPlan::Root(dag)),
+            )),
         )
     }
 
@@ -255,9 +255,9 @@ impl SqliteTaskStore {
         let dag = dag::RetainedPlan::gated(plan, prerequisite, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(dag::SqlitePlan::Shared(MaterializationGraphPlan::Shared(
-                dag,
-            ))),
+            Some(InstalledMaterializationGraphPlan::Shared(
+                MaterializationGraphPlan::Shared(dag),
+            )),
         )
     }
 
@@ -272,7 +272,10 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = MaterializationGraphPlan::artifact_input(plan, prerequisite, followers)?;
-        self.submit_materialization_graph(plan, Some(dag::SqlitePlan::Shared(dag)))
+        self.submit_materialization_graph(
+            plan,
+            Some(InstalledMaterializationGraphPlan::Shared(dag)),
+        )
     }
 
     /// Atomically install two distinct ordinary scalar roots, a producer that
@@ -285,14 +288,14 @@ impl SqliteTaskStore {
         prerequisites: &[String],
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
-        let dag = dag::SqlitePlan::two_scalar(plan, prerequisites, followers)?;
+        let dag = InstalledMaterializationGraphPlan::two_scalar(plan, prerequisites, followers)?;
         self.submit_materialization_graph(plan, Some(dag))
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
-        dag: Option<dag::SqlitePlan>,
+        dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?;
@@ -304,7 +307,7 @@ impl SqliteTaskStore {
             .map_err(|_| Rejection::Invalid)?;
         let after = dag
             .as_ref()
-            .map_or(&[][..], dag::SqlitePlan::producer_after);
+            .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
         let submit = Self::prepare_bound_submission(
             &plan.invocation,
             None,

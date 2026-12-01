@@ -41,9 +41,12 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
-    if prerequisites.len() == 2 && matches!(&backend, Backend::Postgres) {
-        return Err(Error::Contract);
-    }
+    let two_roots = (prerequisites.len() == 2).then(|| {
+        prerequisites
+            .iter()
+            .map(|root| root.name.clone())
+            .collect::<Vec<_>>()
+    });
     let artifact_input = task.inputs.len() == 1;
     let prerequisite = prerequisites.first().copied();
     let inputs = Prerequisites {
@@ -61,14 +64,10 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             store::require_fresh_sqlite(db)?;
             let cas = initialize_cas(&root)?;
             let mut store = store::initialize_sqlite(db)?;
-            if prerequisites.len() == 2 {
-                let roots = prerequisites
-                    .iter()
-                    .map(|root| root.name.clone())
-                    .collect::<Vec<_>>();
+            if let Some(roots) = &two_roots {
                 store.submit_preview_two_scalar_materialization_dag(
                     &publication,
-                    &roots,
+                    roots,
                     &bindings,
                 )?;
             } else if artifact_input {
@@ -104,7 +103,14 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             PostgresTasks::require_fresh_preview_materialization(&mut endpoint.connect(true)?)?;
             let cas = initialize_cas(&root)?;
             let client = endpoint.connect(false)?;
-            let store = if artifact_input {
+            let store = if let Some(roots) = &two_roots {
+                PostgresTasks::initialize_preview_two_scalar_materialization_dag(
+                    client,
+                    &publication,
+                    roots,
+                    &bindings,
+                )?
+            } else if artifact_input {
                 let prerequisite = prerequisite.ok_or(Error::Contract)?;
                 PostgresTasks::initialize_preview_artifact_input_materialization_dag(
                     client,

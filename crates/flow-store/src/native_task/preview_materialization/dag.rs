@@ -309,22 +309,24 @@ impl MaterializationGraphPlan {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct TwoScalarPlan {
+/// Canonical retained graph with two scalar prerequisites.
+pub struct TwoScalarPlan {
     assets: Vec<String>,
     two_scalar_inputs: [String; 2],
     followers: Vec<(String, Vec<String>)>,
 }
 
-/// SQLite accepts one extra shape. Keep it out of both exported parsers.
+/// Complete retained graph for installed materialization on either local store.
 #[derive(Deserialize)]
 #[serde(untagged)]
-pub(super) enum SqlitePlan {
+pub enum InstalledMaterializationGraphPlan {
     Shared(MaterializationGraphPlan),
     TwoScalar(TwoScalarPlan),
 }
 
-impl SqlitePlan {
-    pub(super) fn two_scalar(
+impl InstalledMaterializationGraphPlan {
+    /// Bind two distinct scalar roots and an optional control-only follower.
+    pub fn two_scalar(
         producer: &PreviewMaterialization,
         prerequisites: &[String],
         followers: &[(String, Vec<String>)],
@@ -363,25 +365,44 @@ impl SqlitePlan {
         }
     }
 
-    pub(super) fn producer_after(&self) -> &[String] {
+    /// Canonically ordered prerequisite task names.
+    pub fn producer_after(&self) -> &[String] {
         match self {
             Self::Shared(plan) => plan.producer_after(),
             Self::TwoScalar(plan) => &plan.two_scalar_inputs,
         }
     }
 
-    fn followers(&self) -> &[(String, Vec<String>)] {
+    /// Ordinary descendants with their required-success predecessors.
+    pub fn followers(&self) -> &[(String, Vec<String>)] {
         match self {
             Self::Shared(plan) => plan.followers(),
             Self::TwoScalar(plan) => &plan.followers,
         }
     }
 
-    fn canonical(&self) -> Result<String> {
+    /// Serialize the pinned plan without changing its retained representation.
+    pub fn canonical(&self) -> Result<String> {
         match self {
             Self::Shared(plan) => plan.canonical(),
             Self::TwoScalar(plan) => serde_json::to_string(plan).map_err(|_| CommandError::Format),
         }
+    }
+
+    /// Parse and verify the exact retained graph against its producer.
+    pub fn parse(producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
+        let retained: Self = serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+        retained.validate(producer, raw)
+    }
+
+    /// Whether the prerequisite can return a bounded local artifact.
+    pub fn has_artifact_input(&self) -> bool {
+        matches!(self, Self::Shared(plan) if plan.has_artifact_input())
+    }
+
+    /// Whether both scalar receipts must gate the producer claim.
+    pub fn has_two_scalar_inputs(&self) -> bool {
+        matches!(self, Self::TwoScalar(_))
     }
 
     fn validate(self, producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
@@ -495,7 +516,8 @@ impl Graph {
             "SELECT run,revision,task,plan FROM preview_materialization_dag WHERE singleton = 1",
             [], |r| Ok((read_id(r)?, r.get::<_, String>(3)?)),
         ).optional()? else { return Ok(None) };
-        let retained: SqlitePlan = serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+        let retained: InstalledMaterializationGraphPlan =
+            serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
         let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
             .map_err(|_| CommandError::Format)?;
         let expected = retained.validate(&producer, &raw)?;
@@ -532,7 +554,7 @@ impl Graph {
             producer,
             producer_row,
             ordinary,
-            two_scalar_gate: matches!(expected, SqlitePlan::TwoScalar(_)),
+            two_scalar_gate: expected.has_two_scalar_inputs(),
         }))
     }
 
