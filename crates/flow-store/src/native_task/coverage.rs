@@ -1,12 +1,16 @@
-//! Required completed-empty output evidence, distinct from materialization.
+//! Required output pins and acceptance-time evidence validation.
 use super::*;
 #[cfg(target_os = "linux")]
 use flow_model::result_bundle::MixedOutputContract;
-use flow_model::result_bundle::{EmptyOutputContract, MaterializedOutputContract, ResultBundle};
+use flow_model::result_bundle::{
+    CheckedOutputContract, EmptyOutputContract, MaterializedOutputContract, NativeMaterialization,
+    ResultBundle,
+};
 
 enum RequiredOutputs {
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),
+    Checked(CheckedOutputContract),
     #[cfg(target_os = "linux")]
     Mixed(MixedOutputContract),
 }
@@ -18,6 +22,10 @@ impl RequiredOutputs {
             Self::Materialized(contract) => {
                 contract.matches(bundle) && super::materialization::local_outputs(bundle).is_some()
             }
+            Self::Checked(contract) => {
+                contract.matches(bundle)
+                    && super::materialization::checked_local_outputs(bundle).is_some()
+            }
             #[cfg(target_os = "linux")]
             Self::Mixed(contract) => {
                 contract.matches(bundle)
@@ -25,6 +33,52 @@ impl RequiredOutputs {
             }
         }
     }
+}
+
+/// Resolve only the named commits; neither a latest-materialization lookup nor
+/// an artifact read is authoritative for an exact retained subject.
+/// A retained subject's reservation must precede the checked claim: claim
+/// validates against accepted rows before allocating its own generation.
+pub(super) fn checked_subjects_match(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+    contract: &CheckedOutputContract,
+) -> Result<bool> {
+    let mut subject = conn.prepare_cached(
+        "SELECT a.run,a.revision,a.task,a.bundle,coalesce(c.batch_digest,a.digest)
+         FROM accepted a JOIN invocation i USING (run,revision,task)
+         JOIN write_reservation r ON (r.run,r.revision,r.task,r.epoch) = (a.run,a.revision,a.task,a.epoch)
+         LEFT JOIN source_capture c USING (commit_id)
+         WHERE a.commit_id = ?1 AND a.succeeded = 1 AND a.bundle IS NOT NULL
+            AND i.combined_plan IS NULL AND a.consumption IS NULL AND r.released = 1
+            AND NOT EXISTS (SELECT 1 FROM write_reservation w
+                WHERE (w.run,w.revision,w.task) = (?2,?3,?4) AND w.generation <= r.generation)",
+    )?;
+    for slot in contract.check_slots() {
+        let mut rows = subject.query(params![slot.subject_commit, id.run, id.revision, id.task])?;
+        let Some(row) = rows.next()? else {
+            return Ok(false);
+        };
+        if read_id(row)? == *id {
+            return Ok(false);
+        }
+        let bytes = row
+            .get_ref(3)?
+            .as_blob()
+            .map_err(|_| CommandError::Format)?;
+        let digest = row.get_ref(4)?.as_str().map_err(|_| CommandError::Format)?;
+        let bundle = super::bundle::decode_retained_bundle(bytes, true, digest, namespace)?;
+        if (super::materialization::local_outputs(&bundle).is_none()
+            && bundle.mixed_outputs().is_none())
+            || !NativeMaterialization::from_accepted_bundle(&slot.subject_commit, &bundle)
+                .iter()
+                .any(|materialization| materialization.check_subject() == slot.subject)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl SqliteTaskStore {
@@ -80,6 +134,36 @@ fn check_pin(
     namespace: &str,
     raw: &str,
 ) -> Result<RequiredOutputs> {
+    if raw.starts_with('{')
+        && let Ok(contract) = CheckedOutputContract::parse(raw)
+    {
+        #[cfg(target_os = "linux")]
+        if matches!(
+            id.run.as_str(),
+            super::local_preview::RUN | super::preview_materialization::RUN
+        ) {
+            return Err(CommandError::Format);
+        }
+        let standalone: bool = conn.query_row(
+            "SELECT retry_safe = 0 AND retry_delay_ms IS NULL AND predecessors = '[]'
+                AND placement IS NULL AND capture_contract IS NULL AND protected_binding IS NULL
+                AND consumption_contract IS NULL AND once_only = 0 AND gated_dispatch = 0
+             FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+            params![id.run, id.revision, id.task],
+            |r| r.get(0),
+        )?;
+        let writes = contract
+            .writes(namespace)
+            .map_err(|_| CommandError::Format)?;
+        if !standalone
+            || contract.digest() != digest
+            || !write_scope::matches_declaration(conn, id, Some(&writes))?
+            || !checked_subjects_match(conn, id, namespace, &contract)?
+        {
+            return Err(CommandError::Format);
+        }
+        return Ok(RequiredOutputs::Checked(contract));
+    }
     #[cfg(target_os = "linux")]
     if raw.starts_with('{') {
         use super::preview_materialization::{self as preview, dag};
@@ -157,6 +241,21 @@ pub(super) fn validate_completion(
     Ok(())
 }
 
+pub(super) fn validate_retained_checked(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+    bundle: &ResultBundle,
+) -> Result<()> {
+    let raw = read_contract(conn, id)?.ok_or(CommandError::Format)?;
+    let digest = read_digest(conn, id)?;
+    let pin = check_pin(conn, id, &digest, namespace, &raw)?;
+    if !matches!(pin, RequiredOutputs::Checked(_)) || !pin.matches(bundle) {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn matches_mixed(
     conn: &Connection,
@@ -185,6 +284,7 @@ fn read_digest(conn: &Connection, id: &InvocationId) -> Result<String> {
 fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
     bundle.empty_outputs().is_some()
         || bundle.materialized_outputs().is_some()
+        || bundle.checked_materialized_outputs().is_some()
         || bundle.mixed_outputs().is_some()
 }
 

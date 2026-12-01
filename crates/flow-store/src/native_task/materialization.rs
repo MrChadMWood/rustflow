@@ -4,14 +4,25 @@ use flow_model::native_task::EmptyCapture;
 use flow_model::protected_admission::ProtectedAdmission;
 pub use flow_model::result_bundle::NativeMaterialization;
 use flow_model::result_bundle::{
-    Coverage, MaterializedOutputContract, OutputEvidence, ResultBundle,
+    CheckedOutputContract, Coverage, MaterializedOutputContract, OutputEvidence, ProposedCheck,
+    ProposedOutcome, ResultBundle,
 };
 
 pub(super) fn local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
-    bundle.materialized_outputs().filter(|outputs| {
-        outputs.iter().all(|o| {
+    bundle
+        .materialized_outputs()
+        .filter(|outputs| all_local(outputs))
+}
+
+pub(super) fn checked_local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
+    bundle
+        .checked_materialized_outputs()
+        .filter(|outputs| all_local(outputs))
+}
+
+fn all_local(outputs: &[OutputEvidence]) -> bool {
+    outputs.iter().all(|o| {
         matches!(&o.coverage, Coverage::Materialized(reference) if reference.s3_object().is_none())
-    })
     })
 }
 
@@ -88,6 +99,42 @@ impl SqliteTaskStore {
         contract: &MaterializedOutputContract,
     ) -> Result<()> {
         self.submit_materialized(invocation, contract, None)
+    }
+
+    /// Pin required whole-asset materializations and checks of exact prior
+    /// accepted subjects. Verdicts are evidence, not gates. This is a native
+    /// standalone hold-only route, not a capture or installed-preview route.
+    pub fn submit_checked_outputs(
+        &mut self,
+        invocation: &Invocation,
+        contract: &CheckedOutputContract,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        require(!matches!(
+            invocation.id.run.as_str(),
+            super::local_preview::RUN | super::preview_materialization::RUN
+        ))?;
+        require(
+            invocation.loss_policy == LossPolicy::Hold
+                && invocation.output_contract == contract.digest(),
+        )?;
+        let writes = contract
+            .writes(&self.deployment.namespace)
+            .map_err(|_| Rejection::Invalid)?;
+        let raw = contract.canonical_json();
+        let submit =
+            Self::prepare_bound_submission(invocation, None, &[], Some(&writes), Some(&raw), None)?;
+        self.write(|tx, deployment| {
+            if !coverage::checked_subjects_match(
+                tx,
+                &invocation.id,
+                &deployment.namespace,
+                contract,
+            )? {
+                return Err(Rejection::Conflict.into());
+            }
+            submit(tx, deployment)
+        })
     }
 
     /// Pin one indivisible materialization contract and its protected admission.
@@ -207,7 +254,8 @@ impl SqliteTaskStore {
                 && bundle.workspace() == self.deployment.namespace
                 && bundle.status() == completion.status
                 && expected == completion.outcome
-                && local_outputs(bundle).is_some()
+                && (local_outputs(bundle).is_some()
+                    || (capture.is_none() && checked_local_outputs(bundle).is_some()))
                 && (completion.fence.invocation.run != super::preview_materialization::RUN
                     || (capture.is_none()
                         && super::preview_materialization::preview_outputs(bundle).is_some()
@@ -229,6 +277,18 @@ impl SqliteTaskStore {
             return Ok(Vec::new());
         };
         Ok(NativeMaterialization::from_accepted_bundle(commit, &bundle))
+    }
+
+    /// Read accepted check verdicts by commit without consulting artifact bytes
+    /// or any separately mutable projection. Works while the deployment is inactive.
+    pub fn checks(&self, commit: &str) -> Result<Vec<ProposedCheck>> {
+        let Some(bundle) = self.lookup_bundle(commit)? else {
+            return Ok(Vec::new());
+        };
+        match bundle.proposal() {
+            ProposedOutcome::Succeeded { checks, .. } => Ok(checks.clone()),
+            ProposedOutcome::Failed => Ok(Vec::new()),
+        }
     }
 }
 

@@ -37,6 +37,7 @@ pub(super) fn decode_retained_bundle(
             || artifact_return(&bundle).is_some()
             || bundle.empty_outputs().is_some()
             || super::materialization::local_outputs(&bundle).is_some()
+            || super::materialization::checked_local_outputs(&bundle).is_some()
             || mixed)
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
@@ -194,6 +195,9 @@ impl SqliteTaskStore {
                 return Err(CommandError::Format);
             }
             let bundle = decode_retained_bundle(&bytes, succeeded, &digest, namespace)?;
+            if bundle.checked_materialized_outputs().is_some() {
+                super::coverage::validate_retained_checked(&tx, &id, namespace, &bundle)?;
+            }
             #[cfg(target_os = "linux")]
             if (bundle.mixed_outputs().is_some()
                 || super::preview_materialization::mixed_route(&tx, &id)?)

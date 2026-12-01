@@ -1724,3 +1724,253 @@ fn required_local_materializations_publish_atomically_and_replay() {
     let copy = SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).unwrap();
     assert_eq!(copy.materializations(&request.commit).unwrap(), published);
 }
+
+#[test]
+fn required_checked_materializations_publish_atomically_and_replay() {
+    use flow_model::{check::Verdict, result_bundle::CheckSlot};
+
+    let scratch = Scratch::new("native-checked-materialization");
+    let root = scratch.path();
+    let cas = LocalArtifacts::initialize(root, WS).unwrap();
+    let path = root.join("tasks");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let mut reader = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    let slot = |key: char| EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:sha256:{}", key.to_string().repeat(64)),
+        binding: format!("asset_binding:sha256:{}", key.to_string().repeat(64)),
+        asset: key.to_string(),
+    };
+    let invocation = |task: &str, output_contract| Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"inputs"),
+        output_contract,
+        loss_policy: LossPolicy::Hold,
+    };
+    let evidence = |slot: &EmptyOutputSlot, reference| OutputEvidence {
+        coordinate: slot.coordinate.clone(),
+        binding: slot.binding.clone(),
+        coverage: Coverage::Materialized(reference),
+    };
+    let make_bundle = |outputs, checks| {
+        ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs,
+                checks,
+            },
+        )
+        .unwrap()
+    };
+    let command = |fence: &Fence, commit: &str, bundle: &ResultBundle| Completion {
+        fence: fence.clone(),
+        commit: commit.into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+
+    let prior = slot('a');
+    let prior_contract = MaterializedOutputContract::new(vec![prior.clone()]).unwrap();
+    let subject_inv = invocation("subject", prior_contract.digest());
+    store
+        .submit_materialized_outputs(&subject_inv, &prior_contract)
+        .unwrap();
+    let subject_fence = store
+        .claim(&subject_inv.id, &worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let subject_ref = cas.install(&b"prior"[..], 32, deadline()).unwrap();
+    let subject_bundle = make_bundle(vec![evidence(&prior, subject_ref.clone())], vec![]);
+    let subject_command = command(&subject_fence, "subject-commit", &subject_bundle);
+    store
+        .complete_local_materializations(&subject_command, &subject_bundle, &cas, 32, deadline())
+        .unwrap();
+    assert!(store.acknowledge_outcome(&subject_command.commit).unwrap());
+    let subject = store.materializations(&subject_command.commit).unwrap()[0].check_subject();
+    let check_slot = CheckSlot {
+        contract: format!("contract:sha256:{}", "a".repeat(64)),
+        subject_commit: subject_command.commit.clone(),
+        subject,
+    };
+    let check = ProposedCheck {
+        contract: check_slot.contract.clone(),
+        subject: check_slot.subject.clone(),
+        verdict: Verdict::Fail,
+    };
+    let new = slot('b');
+    let outputs = MaterializedOutputContract::new(vec![new.clone()]).unwrap();
+    let pin_for = |slot| CheckedOutputContract::new(outputs.clone(), vec![slot]).unwrap();
+    let pin = pin_for(check_slot.clone());
+    let mut retry = invocation("retry", pin.digest());
+    retry.loss_policy = LossPolicy::RetrySafe;
+    assert!(matches!(
+        store.submit_checked_outputs(&retry, &pin),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let mut wrong_pair = check_slot.clone();
+    wrong_pair.subject.result_id = format!("result:sha256:{}", "f".repeat(64));
+    let mut missing_subject = check_slot.clone();
+    missing_subject.subject_commit = "no-such-acceptance".into();
+    for invalid_pin in [pin_for(wrong_pair), pin_for(missing_subject)] {
+        let inv = invocation("checked", invalid_pin.digest());
+        assert!(matches!(
+            store.submit_checked_outputs(&inv, &invalid_pin),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(reader.claim(&inv.id, &worker, 60_000).unwrap().is_none());
+    }
+
+    // A subject is accepted metadata, not a new CAS input to this publication.
+    std::fs::remove_file(root.join(WS).join(subject_ref.local_blob_name().unwrap())).unwrap();
+    let inv = invocation("checked", pin.digest());
+    store.submit_checked_outputs(&inv, &pin).unwrap();
+    let fence = store
+        .claim(&inv.id, &worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let next_ref = cas.install(&b"new data"[..], 32, deadline()).unwrap();
+    let output = evidence(&new, next_ref.clone());
+    let bundle = make_bundle(vec![output.clone()], vec![check.clone()]);
+    let request = command(&fence, "checked-commit", &bundle);
+    let unpinned = invocation("ordinary", pin.digest());
+    store.submit(&unpinned).unwrap();
+    let ordinary = store.claim(&unpinned.id, &worker, 60_000).unwrap().unwrap();
+    assert!(matches!(
+        store.complete_local_materializations(
+            &command(&ordinary.fence, "ordinary-with-check", &bundle),
+            &bundle,
+            &cas,
+            32,
+            deadline(),
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let mut wrong_check = check.clone();
+    wrong_check.contract = format!("contract:sha256:{}", "b".repeat(64));
+    let mut wrong_subject = check.clone();
+    wrong_subject.subject.result_id = format!("result:sha256:{}", "f".repeat(64));
+    for wrong_bundle in [
+        make_bundle(vec![output.clone()], vec![]),
+        make_bundle(vec![output.clone()], vec![wrong_check.clone()]),
+        make_bundle(vec![output.clone()], vec![wrong_subject]),
+        make_bundle(vec![output.clone()], vec![check.clone(), wrong_check]),
+        make_bundle(
+            vec![evidence(&prior, next_ref.clone())],
+            vec![check.clone()],
+        ),
+        make_bundle(
+            vec![output, evidence(&prior, next_ref.clone())],
+            vec![check.clone()],
+        ),
+    ] {
+        assert!(matches!(
+            store.complete_local_materializations(
+                &command(&fence, &request.commit, &wrong_bundle),
+                &wrong_bundle,
+                &cas,
+                32,
+                deadline(),
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+
+    // Abort after the accepted/outbox writes and scope transition have staged.
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_checked_accept AFTER UPDATE OF state ON invocation
+        WHEN NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.complete_local_materializations(&request, &bundle, &cas, 32, deadline()),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(reader.lookup(&request.commit).unwrap().is_none());
+    assert!(reader.checks(&request.commit).unwrap().is_empty());
+    assert!(reader.materializations(&request.commit).unwrap().is_empty());
+    assert!(reader.pending_outcomes(10).unwrap().is_empty());
+    let peer = invocation("overlapping", outputs.digest());
+    reader.submit_materialized_outputs(&peer, &outputs).unwrap();
+    assert!(reader.claim(&peer.id, &worker, 60_000).unwrap().is_none());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fail_checked_accept")
+        .unwrap();
+
+    let receipt = store
+        .complete_local_materializations(&request, &bundle, &cas, 32, deadline())
+        .unwrap();
+    assert_eq!(
+        reader.lookup_bundle(&request.commit).unwrap(),
+        Some(bundle.clone())
+    );
+    assert_eq!(reader.checks(&request.commit).unwrap(), [check.clone()]);
+    let materializations = reader.materializations(&request.commit).unwrap();
+    assert_eq!(materializations.len(), 1);
+    assert_eq!(materializations[0].artifact, next_ref);
+    assert_eq!(
+        reader.pending_outcomes(10).unwrap(),
+        [request.commit.as_str()]
+    );
+    assert!(reader.acknowledge_outcome(&request.commit).unwrap());
+    std::fs::remove_file(root.join(WS).join(next_ref.local_blob_name().unwrap())).unwrap();
+    assert_eq!(
+        reader
+            .complete_local_materializations(&request, &bundle, &cas, 0, Instant::now())
+            .unwrap(),
+        receipt
+    );
+    let changed = make_bundle(
+        vec![evidence(&new, next_ref)],
+        vec![ProposedCheck {
+            verdict: Verdict::Pass,
+            ..check.clone()
+        }],
+    );
+    assert!(matches!(
+        reader.complete_local_materializations(
+            &command(&fence, &request.commit, &changed),
+            &changed,
+            &cas,
+            0,
+            Instant::now(),
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(reader.pending_outcomes(10).unwrap().is_empty());
+
+    store.deactivate().unwrap();
+    let copy = SqliteTaskStore::restore_inactive(&path, &root.join("copy")).unwrap();
+    assert_eq!(copy.lookup(&request.commit).unwrap(), Some(receipt));
+    assert_eq!(copy.checks(&request.commit).unwrap(), [check]);
+    assert_eq!(
+        copy.materializations(&request.commit).unwrap(),
+        materializations
+    );
+    assert!(copy.pending_outcomes(10).unwrap().is_empty());
+
+    // A canonical, digest-matched pin with a dangling subject cannot restore.
+    let damaged = pin_for(CheckSlot {
+        subject_commit: "unretained".into(),
+        ..check_slot
+    });
+    store.conn.execute("UPDATE invocation SET required_outputs = ?1, output_contract = ?2 WHERE task = 'checked'",
+        params![damaged.canonical_json(), damaged.digest()]).unwrap();
+    let invalid_copy = root.join("invalid-copy");
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &invalid_copy),
+        Err(CommandError::Format)
+    ));
+    assert!(!invalid_copy.exists());
+}
