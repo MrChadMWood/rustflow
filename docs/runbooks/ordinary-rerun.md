@@ -47,8 +47,8 @@ flow rerun dag.py --from-db original.sqlite --task B --include-downstream --dry-
 flow rerun dag.py --from-db original.sqlite --task C --include-upstream --dry-run
 ```
 
-When both flags are set, downstream expansion uses only the named tasks as
-starting points. Upstream completion follows afterward; it does not pull in
+When both flags are set, downstream expansion starts only from the explicit
+task seeds and producers of explicitly selected assets. Upstream completion follows afterward; it does not pull in
 other descendants of a newly added ancestor. Check `rerun.selected` for the
 effective task set and `rerun.reused` for the exact omitted prerequisites.
 Execute with the same flags and a fresh `--db` in place of `--dry-run`; execution

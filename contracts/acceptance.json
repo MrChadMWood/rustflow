@@ -339,7 +339,12 @@
         "R32-M4-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl --postgres",
+        "covers": "Selecting one declared key previews all sibling keys on the indivisible ordinary producer and preserves exact retained task inputs.",
+        "limitations": "Producer selection only; no subset execution, materialization credit, partitions or historical asset satisfaction.",
+        "inputs": "Exact Linux x86_64 CPython preview wheel and a disposable PostgreSQL 16 Unix-socket fixture."
+      }
     },
     {
       "acceptance_id": "R32-S06",
