@@ -161,6 +161,60 @@ fn local_preview_activation_preserves_retry_receipt_and_hold() {
             &[&commit],
         )
         .unwrap();
+    // Retained rows alone are insufficient: a resumed copy also needs the
+    // readiness, expiry and outcome paths for work that hasn't completed yet.
+    let outbox_trigger: String = admin
+        .query_one(
+            "SELECT pg_get_triggerdef(oid) FROM pg_trigger
+             WHERE tgrelid = 'flow_native_v1.acceptance'::regclass AND tgname = 'accepted_outbox'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    for (damage, repair) in [
+        (
+            "ALTER INDEX flow_native_v1.invocation_ready RENAME TO saved_ready;
+             CREATE INDEX invocation_ready ON flow_native_v1.invocation (task)",
+            "DROP INDEX flow_native_v1.invocation_ready;
+             ALTER INDEX flow_native_v1.saved_ready RENAME TO invocation_ready",
+        ),
+        (
+            "ALTER INDEX flow_native_v1.attempt_expiry RENAME TO saved_expiry",
+            "ALTER INDEX flow_native_v1.saved_expiry RENAME TO attempt_expiry",
+        ),
+        (
+            "ALTER INDEX flow_native_v1.outcome_pending RENAME TO saved_pending",
+            "ALTER INDEX flow_native_v1.saved_pending RENAME TO outcome_pending",
+        ),
+        (
+            "ALTER TABLE flow_native_v1.acceptance DISABLE TRIGGER accepted_outbox",
+            "ALTER TABLE flow_native_v1.acceptance ENABLE TRIGGER accepted_outbox",
+        ),
+        (
+            "DROP TRIGGER accepted_outbox ON flow_native_v1.acceptance",
+            &outbox_trigger,
+        ),
+    ] {
+        admin.batch_execute(damage).unwrap();
+        assert!(matches!(
+            PostgresTasks::inspect_local_preview(&mut admin),
+            Err(Error::UnsupportedFormat)
+        ));
+        for command in [
+            PostgresTasks::validate_local_preview_restore,
+            PostgresTasks::activate_local_preview_restore,
+        ] {
+            assert!(matches!(
+                command(&mut admin, expected, None),
+                Err(Error::UnsupportedFormat)
+            ));
+        }
+        admin.batch_execute(repair).unwrap();
+        assert_eq!(
+            call(PostgresTasks::local_preview_recovery_status(&mut admin)),
+            (prior.clone(), false)
+        );
+    }
     assert_eq!(
         call(PostgresTasks::validate_local_preview_restore(
             &mut admin, expected, None
@@ -214,7 +268,17 @@ fn local_preview_activation_preserves_retry_receipt_and_hold() {
     let next = call(resumed.claim(&retry.id, &worker, 60_000)).unwrap();
     assert_eq!(next.fence.deployment, fresh);
     assert_eq!(next.fence.epoch, 2);
+    let resumed_commit = format!("local:{}", next.fence.attempt);
     succeed(&mut resumed, next, ReturnValue::Null);
+    assert!(
+        admin
+            .query_one(
+                "SELECT pending FROM flow_native_v1.outcome_outbox WHERE commit_id = $1",
+                &[&resumed_commit],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
     assert!(matches!(
         state(&call(resumed.local_preview_snapshot()), "retry"),
         TaskState::Succeeded { .. }

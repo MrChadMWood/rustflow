@@ -1,4 +1,8 @@
 //! Installed local recovery for an unconfigured, dedicated preview database.
+//!
+//! Load a complete offline dump, including the preview's mode marker, linked
+//! manifest (if any), indexes and outbox trigger. Restore refuses missing
+//! objects; it does not repair a partial load or modify the local artifact root.
 
 use super::*;
 use flow_model::artifact_ref::ArtifactRef;

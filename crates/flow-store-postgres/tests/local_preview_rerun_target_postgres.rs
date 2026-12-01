@@ -324,4 +324,60 @@ fn local_preview_rerun_target_is_atomic_validated_and_not_restorable() {
         PostgresTasks::activate_restore(&mut admin, &identity, &fresh),
         Err(Error::UnsupportedFormat)
     ));
+
+    // Repair the intentionally modified pin; an intact inactive linked
+    // preview must validate through its dedicated restore path.
+    admin.execute(
+        "UPDATE flow_native_v1.invocation SET ordinary_retry_delay_ms = 100 WHERE task = 'consumer'",
+        &[],
+    ).unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        PostgresTasks::validate_local_preview_restore(&mut admin, &identity.incarnation, None)
+            .unwrap(),
+        identity
+    );
+
+    for damage in [
+        "DELETE FROM flow_native_v1.preview_rerun_link",
+        "DROP TABLE flow_native_v1.preview_rerun_link",
+    ] {
+        admin.batch_execute(damage).unwrap();
+        assert!(matches!(
+            PostgresTasks::inspect_local_preview(&mut admin),
+            Err(Error::Invariant)
+        ));
+        assert!(matches!(
+            PostgresTasks::validate_restore(&mut admin, &identity),
+            Err(Error::Invariant)
+        ));
+        assert!(matches!(
+            PostgresTasks::activate_restore(&mut admin, &identity, &fresh),
+            Err(Error::Invariant)
+        ));
+        #[cfg(target_os = "linux")]
+        for command in [
+            PostgresTasks::validate_local_preview_restore,
+            PostgresTasks::activate_local_preview_restore,
+        ] {
+            assert!(matches!(
+                command(&mut admin, &identity.incarnation, None),
+                Err(Error::Invariant)
+            ));
+        }
+        assert!(
+            !admin
+                .query_one("SELECT active FROM flow_native_v1.deployment", &[])
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        if damage.starts_with("DELETE") {
+            admin
+                .execute(
+                    "INSERT INTO flow_native_v1.preview_rerun_link (plan) VALUES ($1)",
+                    &[&bytes],
+                )
+                .unwrap();
+        }
+    }
 }

@@ -290,6 +290,7 @@ fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Erro
         return Err(Error::UnsupportedFormat);
     }
     check_format(tx)?;
+    check_preview_objects(tx)?;
     let row = tx
         .query_opt(
             "SELECT d.incarnation, d.active FROM flow_native_v1.deployment d
@@ -305,7 +306,18 @@ fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Erro
     if !valid_deployment(&deployment) {
         return Err(Error::UnsupportedFormat);
     }
+    rerun_target::check_link_presence(tx)?;
     Ok((deployment, row.try_get(1)?))
+}
+
+fn check_preview_objects(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    if !tx
+        .query_one(include_str!("local_preview/required_objects.sql"), &[])?
+        .try_get::<_, bool>(0)?
+    {
+        return Err(Error::UnsupportedFormat);
+    }
+    Ok(())
 }
 
 fn read_tasks(

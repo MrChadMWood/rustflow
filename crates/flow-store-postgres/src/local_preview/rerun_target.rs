@@ -86,9 +86,20 @@ impl PostgresTasks {
     pub(crate) fn require_unlinked_preview_restore(tx: &mut Transaction<'_>) -> Result<(), Error> {
         // The generic restore path is not the dedicated local-preview protocol.
         let head = placement::read_head_state(tx)?;
-        if head.installed_preview
-            || read_link(tx)?.is_some()
-            || (has_marker(tx)? && head.revision.is_some())
+        if head.installed_preview {
+            return Err(Error::UnsupportedFormat);
+        }
+        if has_marker(tx)? {
+            check_preview_objects(tx)?;
+            if check_link_presence(tx)? || head.revision.is_some() {
+                return Err(Error::UnsupportedFormat);
+            }
+        } else if tx
+            .query_one(
+                "SELECT to_regclass('flow_native_v1.preview_rerun_link') IS NOT NULL",
+                &[],
+            )?
+            .try_get::<_, bool>(0)?
         {
             return Err(Error::UnsupportedFormat);
         }
@@ -166,32 +177,56 @@ pub(super) fn initialize_preview(
     tx.batch_execute(
         "CREATE TABLE flow_native_v1.local_preview_v1 (
             singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-            incarnation text COLLATE \"C\" NOT NULL REFERENCES flow_native_v1.deployment_incarnation
+            incarnation text COLLATE \"C\" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
+            linked boolean NOT NULL
         )",
     )?;
     tx.execute(
-        "INSERT INTO flow_native_v1.local_preview_v1 (incarnation) VALUES ($1)",
-        &[&deployment.incarnation],
+        "INSERT INTO flow_native_v1.local_preview_v1 (incarnation, linked) VALUES ($1, $2)",
+        &[&deployment.incarnation, &parent.is_some()],
     )?;
     Ok(deployment)
 }
 
-/// Read and structurally validate the link in the caller's snapshot. Only the
-/// absence of the relation denotes an unlinked store; an empty or malformed
-/// relation is not permission to resume, chain, or restore.
-pub(super) fn read_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
-    let kind = tx.query_opt(
-        "SELECT relkind::text FROM pg_catalog.pg_class
-         WHERE oid = to_regclass('flow_native_v1.preview_rerun_link')",
-        &[],
-    )?;
-    let Some(kind) = kind else {
-        return Ok(None);
-    };
-    if kind.try_get::<_, &str>(0)? != "r" {
+// Keep the expected mode outside the manifest relation. Losing that relation
+// (or its singleton) must not make a linked store look like an ordinary one.
+fn expects_link(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    let row = tx
+        .query_opt(
+            "SELECT p.linked, c.relkind::text, c.relpersistence::text
+             FROM flow_native_v1.local_preview_v1 p
+             LEFT JOIN pg_catalog.pg_class c ON c.oid = to_regclass('flow_native_v1.preview_rerun_link')
+             WHERE p.singleton",
+            &[],
+        )?
+        .ok_or(Error::UnsupportedFormat)?;
+    match (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?) {
+        (false, None, None) => Ok(false),
+        (true, Some("r"), Some("p")) => Ok(true),
+        _ => Err(Error::Invariant),
+    }
+}
+
+pub(super) fn check_link_presence(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    let linked = expects_link(tx)?;
+    if linked
+        && !tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.preview_rerun_link WHERE singleton)",
+                &[],
+            )?
+            .try_get::<_, bool>(0)?
+    {
         return Err(Error::Invariant);
     }
+    Ok(linked)
+}
 
+/// Decode the exact retained link in the caller's snapshot.
+pub(super) fn read_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
+    if !expects_link(tx)? {
+        return Ok(None);
+    }
     // Bound transfer before decoding, even if the SQL CHECK was bypassed.
     let rows = tx.query(
         "SELECT singleton, CASE WHEN octet_length(plan) BETWEEN 1 AND $1 THEN plan END
