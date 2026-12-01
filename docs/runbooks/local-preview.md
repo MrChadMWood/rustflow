@@ -194,9 +194,34 @@ Loss or expiry does not prove that task code stopped. If acknowledgement is
 missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.
 
-This route does not support subset execution or mixed DAGs, retry, resume, rerun,
-restore, configured placement, partitions, checks, logical versions, shared or
-remote storage, protected execution, or historical asset satisfaction. An
+On SQLite, the same command can run one to three ordinary tasks after the
+producer. Connect them using control-only `after` edges:
+
+```python
+@task(after=["totals"])
+def notify():
+    return False  # Still an ordinary success.
+```
+
+The materializing task must be the only root and the only task that declares
+assets. The preview runs one worker, accepts no data inputs, and allows ordinary
+followers to return `None`, booleans, or signed 64-bit integers. A follower is
+eligible only after every predecessor has a successful native receipt. If the
+producer fails or is lost before acceptance, no follower runs. A follower's
+failure does not undo the accepted publication or block independent siblings
+whose own predecessors succeeded.
+
+For a multi-task SQLite run, the report contains `version`, `producer` (the
+same report as for a single task), and `downstream` (a map from task name to
+`succeeded` with a `value`, `failed`, or `blocked`). A known incomplete DAG
+exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
+After an uncertain outcome, `inspect-materialization` can read retained producer
+evidence but does not report follower status. PostgreSQL still supports only
+single-task materialization.
+
+This route does not support subset execution, general mixed DAGs, retry, resume,
+rerun, restore, configured placement, partitions, checks, logical versions, shared
+or remote storage, protected execution, or historical asset satisfaction. An
 accepted materialization is not proof of logical data change.
 
 ## Limits and verification
@@ -219,6 +244,7 @@ python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the
