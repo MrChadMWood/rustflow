@@ -102,13 +102,13 @@ pub fn verify_asset_declarations(python: &Path, plan: &Plan) -> Result<()> {
     if !plan.tasks.iter().any(|task| !task.assets.is_empty()) {
         return Ok(());
     }
-    verify_static(
-        python,
-        serde_json::json!({
-            "version": 1, "original": plan.source, "tasks": plan.tasks,
-        }),
-    )
-    .map_err(|_| Error::Contract)
+    let mut request = serde_json::json!({
+        "version": 1, "original": plan.source, "tasks": plan.tasks,
+    });
+    if let Some(asset) = &plan.requested_asset {
+        request["requested_asset"] = serde_json::Value::String(asset.clone());
+    }
+    verify_static(python, request).map_err(|_| Error::Contract)
 }
 
 pub fn verify_repair(

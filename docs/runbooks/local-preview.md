@@ -291,6 +291,9 @@ On success the requested key has one `materialization` receipt. The unrequested
 sibling has status `unrequested` with no evidence. Both can be inspected after
 the source and artifact store are offline.
 
+This build uses SQLite native database format 49. It does not open or migrate
+format 48 databases; use a fresh database for the new preview.
+
 Materialization does not support general mixed DAGs, retry, resume, rerun,
 artifact restore, configured placement, partitions, checks, logical versions, shared
 or remote storage, protected execution, or historical asset satisfaction. An
