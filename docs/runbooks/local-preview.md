@@ -157,13 +157,19 @@ flow materialize totals.py --db totals.sqlite --artifact-root /absolute/private/
 flow inspect-materialization sales:daily/totals --db totals.sqlite
 ```
 
-For a precreated, empty PostgreSQL 16 database on the trusted local Unix
-socket, select its DSN and replace `--db totals.sqlite` with `--postgres` in
-both commands. The artifact root remains on the runner host.
+For PostgreSQL 16, configure `RUSTFLOW_POSTGRES_DSN` for a precreated, empty, dedicated
+database over a [trusted Unix socket](postgres-preview.md#install-run-and-inspect).
+Use the same database for inspection:
+
+```sh
+flow materialize totals.py --postgres --artifact-root /absolute/private/cas
+flow inspect-materialization sales:daily/totals --postgres
+```
 
 The SDK equivalents are `local.materialize(source, db, artifact_root=...)`
-and `local.inspect_materialization(asset, db)`. `materialize` needs a fresh
-database and the same trusted persistent storage setup as bounded local bytes.
+and `local.inspect_materialization(asset, db)`. For PostgreSQL, omit `db`
+and pass `postgres=True` to either call. `materialize` needs a fresh database
+and the same trusted, persistent storage on the runner host as bounded local bytes.
 It requires an exact `bytes` return of at most 2 KiB, including empty bytes.
 The native claim reserves the whole asset in that database. It accepts the
 verified reference, receipt, and outbox record together. The same declaration
@@ -176,16 +182,17 @@ Loss or expiry does not prove that task code stopped. If acknowledgement is
 missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.
 
-This route does not support multi-output or mixed DAGs, retry,
-resume, rerun, recovery copies, partitions, checks, or historical asset
-satisfaction. An accepted materialization is not proof of logical data change.
+This route does not support multi-output or mixed DAGs, retry, resume, rerun,
+restore, configured placement, partitions, checks, logical versions, shared or
+remote storage, protected execution, or historical asset satisfaction. An
+accepted materialization is not proof of logical data change.
 
 ## Limits and verification
 
 This SQLite path supports [one opt-in ordinary retry](ordinary-retry.md) and
 [selected rerun of the same source into a linked revision](ordinary-rerun.md).
 It does not provide protected execution, general selection or reprocessing,
-general continuation, remote workers, asset publication, partitions,
+general continuation, remote workers, general asset publication, partitions,
 automation, or catalog support. For the same ordinary task subset on a local
 PostgreSQL database, see the [Unix-socket preview](postgres-preview.md).
 Unsupported declarations such as

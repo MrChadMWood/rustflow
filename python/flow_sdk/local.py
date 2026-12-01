@@ -1190,9 +1190,10 @@ def _materialization_report(result, asset, *, task=None):
     return report
 
 
-def materialize(source, db, *, artifact_root):
-    """Explicitly materialize one declared asset in a local SQLite database.
+def materialize(source, db=None, *, postgres=False, artifact_root):
+    """Explicitly materialize one declared asset in a fresh local database.
 
+    Select a SQLite path or postgres=True (trusted local RUSTFLOW_POSTGRES_DSN).
     The source must contain one task with one asset key and no inputs, ordering
     dependencies, or retry policy. Its return must be bytes (at most 2 KiB).
     Pass an absolute path to an existing private local artifact store.
@@ -1203,7 +1204,7 @@ def materialize(source, db, *, artifact_root):
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
     """
-    db = _db_path(db)
+    backend = _backend_args(db, postgres)
     root = _absolute_path(
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
@@ -1219,7 +1220,7 @@ def materialize(source, db, *, artifact_root):
     ):
         raise ValueError("materialize requires one declared asset and no inputs, after, or retry")
     plan["artifacts"] = True
-    args = _execution_args("materialize", ["--db", db, "--artifact-root", root], 1)
+    args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)
     frame = _encode(plan)
     try:
         result = _native((args, frame), capture=True)
@@ -1231,15 +1232,17 @@ def materialize(source, db, *, artifact_root):
     return _materialization_report(result, entry["assets"][0], task=entry["name"])
 
 
-def inspect_materialization(asset, db):
-    """Passively read a version-1 report for an exact asset key in SQLite.
+def inspect_materialization(asset, db=None, *, postgres=False):
+    """Passively read a version-1 report for an exact asset key.
 
+    Select the existing SQLite db or postgres=True for the configured local
+    PostgreSQL database.
     No source, task execution, or artifact store access is needed. The report
     describes retained native evidence, not current availability of the bytes.
     """
     if not _asset_key(asset):
         raise ValueError("asset must be a valid declared asset key")
-    args = ["inspect-materialization", asset, "--db", _db_path(db)]
+    args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
     return _materialization_report(_native((args, None), capture=True), asset)
 
 

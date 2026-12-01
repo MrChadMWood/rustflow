@@ -81,12 +81,10 @@ def main(argv=None):
     )
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     materialize = commands.add_parser(
-        "materialize", help="materialize one declared asset in SQLite", allow_abbrev=False
+        "materialize", help="materialize one declared asset", allow_abbrev=False
     )
     materialize.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
-    materialize.add_argument(
-        "--db", metavar="PATH", required=True, help="new SQLite database"
-    )
+    _add_backend(materialize, db_help="new SQLite database")
     materialize.add_argument(
         "--artifact-root", metavar="ABS", required=True, help="existing private artifact store"
     )
@@ -96,9 +94,7 @@ def main(argv=None):
     inspect_materialization.add_argument(
         "asset", metavar="ASSET", help="exact declared asset key"
     )
-    inspect_materialization.add_argument(
-        "--db", metavar="PATH", required=True, help="existing SQLite database"
-    )
+    _add_backend(inspect_materialization, db_help="existing SQLite database")
     for verb, help_text, source_help, db_help in (
         (
             "run",
@@ -272,7 +268,10 @@ def main(argv=None):
         if options.command == "materialize":
             try:
                 report = local.materialize(
-                    options.source, options.db, artifact_root=options.artifact_root
+                    options.source,
+                    options.db,
+                    postgres=options.postgres,
+                    artifact_root=options.artifact_root,
                 )
                 status = 0
             except local.LocalRunIncomplete as exc:
@@ -280,7 +279,9 @@ def main(argv=None):
             print(json.dumps(report, separators=(",", ":")))
             return status
         if options.command == "inspect-materialization":
-            report = local.inspect_materialization(options.asset, options.db)
+            report = local.inspect_materialization(
+                options.asset, options.db, postgres=options.postgres
+            )
             print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command in _RECOVERY_HELP:

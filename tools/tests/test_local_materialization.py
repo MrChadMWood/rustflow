@@ -1,6 +1,7 @@
 """Public local materialization SDK/CLI request and report boundaries."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from functools import wraps
 from io import StringIO
 import json
 import os
@@ -44,22 +45,42 @@ def _reply(report, status=0):
     return subprocess.CompletedProcess([], status, json.dumps(report).encode(), _PRIVATE.encode())
 
 
+def _both_backends(test):
+    @wraps(test)
+    def exercise(self):
+        for postgres in (False, True):
+            with self.subTest(postgres=postgres):
+                self._select_backend(postgres)
+                test(self)
+    return exercise
+
+
 class LocalMaterialization(unittest.TestCase):
     def setUp(self):
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = scratch / "trusted source.py"
-        self.source.write_text(_SOURCE, encoding="utf-8")
         self.root = scratch / "private cas"
-        self.cli = ["materialize", str(self.source), "--db", _DB, "--artifact-root", str(self.root)]
-        self.inspect_cli = ["inspect-materialization", _ASSET, "--db", _DB]
+        self.enterContext(patch.dict(os.environ, RUSTFLOW_POSTGRES_DSN=_PRIVATE))
 
+    def _select_backend(self, postgres):
+        self.source.write_text(_SOURCE, encoding="utf-8")
+        self.postgres = postgres
+        self.selection = {"postgres": True} if postgres else {"db": _DB}
+        backend = ["--postgres"] if postgres else ["--db", _DB]
+        self.native_backend = ["--postgres"] if postgres else ["--db", os.path.abspath(_DB)]
+        self.cli = ["materialize", str(self.source), *backend, "--artifact-root", str(self.root)]
+        self.inspect_cli = ["inspect-materialization", _ASSET, *backend]
+
+    @_both_backends
     def test_materialize_sdk_and_cli_send_the_existing_artifact_plan(self):
         with patch.object(local.subprocess, "run", return_value=_reply(_SUCCESS)) as run:
-            self.assertEqual(local.materialize(self.source, _DB, artifact_root=self.root), _SUCCESS)
+            self.assertEqual(
+                local.materialize(self.source, artifact_root=self.root, **self.selection), _SUCCESS
+            )
             run.assert_called_once()
             sdk_call = run.call_args
             self.assertEqual(sdk_call.args, ([
-                local._NATIVE, "materialize", "--db", os.path.abspath(_DB),
+                local._NATIVE, "materialize", *self.native_backend,
                 "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
                 "--workers", "1",
             ],))
@@ -72,17 +93,22 @@ class LocalMaterialization(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue()), _SUCCESS)
             self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_asset_declaration_still_uses_ordinary_run(self):
-        args, frame = local._run_request(self.source, _DB, 1, artifact_root=self.root)
+        db = None if self.postgres else _DB
+        args, frame = local._run_request(
+            self.source, db, 1, postgres=self.postgres, artifact_root=self.root
+        )
         self.assertEqual(args[0], "run")
         self.assertEqual(json.loads(frame)["tasks"], [
             {"name": _TASK, "inputs": {}, "assets": [_ASSET]},
         ])
         with patch.object(local.subprocess, "run", return_value=_reply({})) as run:
-            self.assertEqual(_local_cli.main(["run", str(self.source), "--db", _DB]), 0)
+            self.assertEqual(_local_cli.main(["run", str(self.source), *self.native_backend]), 0)
         self.assertEqual(run.call_args.args[0][1], "run")
         self.assertNotIn("artifacts", json.loads(run.call_args.kwargs["input"]))
 
+    @_both_backends
     def test_unsupported_sources_and_paths_refuse_before_launch(self):
         declaration = f"assets=[{_ASSET!r}]"
         with patch.object(local.subprocess, "run") as run:
@@ -94,31 +120,65 @@ class LocalMaterialization(unittest.TestCase):
                 (_SOURCE.replace(declaration, f"{declaration}, after=['produce']"), "contains a cycle"),
                 (_SOURCE.replace(declaration, f"{declaration}, inputs={{'x': 'produce'}}")
                         .replace("produce()", "produce(x)"), "contains a cycle"),
+                *(
+                    (_SOURCE.replace(declaration, f"{declaration}, {option}"), "accepts only")
+                    for option in ("protected=True", "partitions=[]", "checks=[]", "logical_version='v'")
+                ),
             ):
                 with self.subTest(source=source):
                     self.source.write_text(source, encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, error):
-                        local.materialize(self.source, _DB, artifact_root=self.root)
+                        local.materialize(self.source, artifact_root=self.root, **self.selection)
+                    with redirect_stderr(StringIO()) as stderr, redirect_stdout(StringIO()) as stdout:
+                        self.assertEqual(_local_cli.main(self.cli), 2)
+                    self.assertIn(error, stderr.getvalue())
+                    self.assertEqual(stdout.getvalue(), "")
             self.source.write_text(_SOURCE, encoding="utf-8")
             for root in (None, "", b"/bytes", "relative/root", "/nul\0"):
                 with self.subTest(root=root), self.assertRaisesRegex(ValueError, "absolute path"):
-                    local.materialize(self.source, _DB, artifact_root=root)
+                    local.materialize(self.source, artifact_root=root, **self.selection)
             for asset in (None, b"warehouse:daily", "warehouse:/daily", "warehouse:bad-key", "K:bad"):
                 with self.subTest(asset=asset), self.assertRaises(ValueError):
-                    local.inspect_materialization(asset, _DB)
-            for command in (self.cli, self.inspect_cli):
-                with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
-                    _local_cli.main(command[:2])
-                self.assertEqual(error.exception.code, 2)
-            for flag in ("--postgres", "--placement", "--workers", "--python", "--retry"):
-                with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
-                    _local_cli.main([*self.cli, flag])
-                self.assertEqual(error.exception.code, 2)
-            with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
-                _local_cli.main([*self.inspect_cli, "--artifact-root", str(self.root)])
-            self.assertEqual(error.exception.code, 2)
+                    local.inspect_materialization(asset, **self.selection)
+            for command in (
+                self.cli[:-2],  # Artifact root is required.
+                self.cli[:2] + self.cli[-2:], self.inspect_cli[:2],  # Backend is required.
+                *([*self.cli, *flags] for flags in (
+                    ("--placement", "placement.json"), ("--workers", "2"),
+                    ("--python", "python3"), ("--retry", "1"), ("--resume",),
+                    ("--from-db", "parent.db"), ("--target-database", "target"),
+                )),
+                [*self.inspect_cli, "--artifact-root", str(self.root)],
+                [*self.inspect_cli, "--placement", "placement.json"],
+            ):
+                self._assert_invalid_cli_args(command)
+            for option in ({"placement": {}}, {"workers": 2}):
+                with self.assertRaises(TypeError):
+                    local.materialize(self.source, artifact_root=self.root, **self.selection, **option)
             run.assert_not_called()
 
+    @_both_backends
+    def test_refuses_mixed_backends_before_reading_source_or_launching(self):
+        with (
+            patch.object(local, "_read_source", side_effect=AssertionError),
+            patch.object(local.subprocess, "run") as run,
+        ):
+            for selection, error in (
+                ({"db": _DB, "postgres": True}, "select exactly one"),
+                ({}, "select exactly one"),
+                ({"postgres": 1}, "must be True or False"),
+            ):
+                with self.subTest(selection=selection):
+                    with self.assertRaisesRegex(ValueError, error):
+                        local.materialize(self.source, artifact_root=self.root, **selection)
+                    with self.assertRaisesRegex(ValueError, error):
+                        local.inspect_materialization(_ASSET, **selection)
+            other_backend = ["--db", _DB] if self.postgres else ["--postgres"]
+            self._assert_invalid_cli_args([*self.cli, *other_backend])
+            self._assert_invalid_cli_args([*self.inspect_cli, *other_backend])
+            run.assert_not_called()
+
+    @_both_backends
     def test_inspect_is_passive_and_reports_all_native_states(self):
         with (
             patch.object(local, "_read_source", side_effect=AssertionError),
@@ -134,9 +194,9 @@ class LocalMaterialization(unittest.TestCase):
                 with self.subTest(report=report), patch.object(
                     local.subprocess, "run", return_value=_reply(report)
                 ) as run:
-                    self.assertEqual(local.inspect_materialization(_ASSET, _DB), report)
+                    self.assertEqual(local.inspect_materialization(_ASSET, **self.selection), report)
                     run.assert_called_once_with(
-                        [local._NATIVE, "inspect-materialization", _ASSET, "--db", os.path.abspath(_DB)],
+                        [local._NATIVE, "inspect-materialization", _ASSET, *self.native_backend],
                         input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL, check=False,
                     )
@@ -146,10 +206,11 @@ class LocalMaterialization(unittest.TestCase):
                     self.assertEqual(json.loads(stdout.getvalue()), report)
                     self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_definitive_failure_is_the_only_status_one(self):
         with patch.object(local.subprocess, "run", return_value=_reply(_FAILED, 1)) as run:
             with self.assertRaises(local.LocalRunIncomplete) as error:
-                local.materialize(self.source, _DB, artifact_root=self.root)
+                local.materialize(self.source, artifact_root=self.root, **self.selection)
             self.assertEqual(error.exception.report, _FAILED)
             run.assert_called_once()
             with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
@@ -158,6 +219,7 @@ class LocalMaterialization(unittest.TestCase):
             self.assertEqual(stderr.getvalue(), "")
             self.assertEqual(run.call_count, 2)
 
+    @_both_backends
     def test_bad_report_is_not_printed_or_retried(self):
         common = [
             _reply(_SUCCESS, 2),
@@ -197,6 +259,7 @@ class LocalMaterialization(unittest.TestCase):
             self._assert_cli_rejected(self.cli, result)
         self._assert_cli_rejected(self.inspect_cli, _reply(_FAILED, 1))
 
+    @_both_backends
     def test_subprocess_error_does_not_claim_non_commit(self):
         with (
             patch.object(local.subprocess, "run", side_effect=OSError(_PRIVATE)) as run,
@@ -208,6 +271,16 @@ class LocalMaterialization(unittest.TestCase):
             self.assertIn("outcome unknown", stderr.getvalue())
             self.assertNotIn(_PRIVATE, stderr.getvalue())
             run.assert_called_once()
+
+    def _assert_invalid_cli_args(self, command):
+        with (
+            self.subTest(command=command),
+            redirect_stderr(StringIO()) as stderr,
+            self.assertRaises(SystemExit) as error,
+        ):
+            _local_cli.main(command)
+        self.assertEqual(error.exception.code, 2)
+        self.assertNotIn(_PRIVATE, stderr.getvalue())
 
     def _assert_cli_rejected(self, command, result):
         with (
