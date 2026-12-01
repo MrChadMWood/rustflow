@@ -60,6 +60,7 @@ impl NativeMaterialization {
     pub fn from_accepted_bundle(commit: &str, bundle: &ResultBundle) -> Vec<Self> {
         bundle
             .materialized_outputs()
+            .or_else(|| bundle.mixed_outputs())
             .unwrap_or_default()
             .iter()
             .filter_map(|output| {
@@ -209,6 +210,78 @@ impl MaterializedOutputContract {
 
     pub fn matches(&self, bundle: &ResultBundle) -> bool {
         self.0.matches_slots(bundle.materialized_outputs())
+    }
+}
+
+/// Two exact slots, one explicitly completed empty and one materialized.
+#[derive(Clone)]
+pub struct MixedOutputContract {
+    slots: EmptyOutputContract,
+    empty_coordinate: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MixedOutputPin<S, C> {
+    slots: S,
+    empty_coordinate: C,
+}
+
+impl MixedOutputContract {
+    pub fn new(slots: Vec<EmptyOutputSlot>, empty_coordinate: &str) -> Result<Self, Error> {
+        if slots.len() != 2 || !slots.iter().any(|slot| slot.coordinate == empty_coordinate) {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            slots: EmptyOutputContract::new(slots)?,
+            empty_coordinate: empty_coordinate.into(),
+        })
+    }
+
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string(&MixedOutputPin {
+            slots: &self.slots.0,
+            empty_coordinate: &self.empty_coordinate,
+        })
+        .expect("serialization of validated string fields")
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        if raw.len() > 24 * 1024 {
+            return Err(RESOURCE_LIMIT);
+        }
+        let pin: MixedOutputPin<Vec<EmptyOutputSlot>, String> =
+            serde_json::from_str(raw).map_err(|_| INVALID)?;
+        let contract = Self::new(pin.slots, &pin.empty_coordinate)?;
+        if contract.canonical_json() != raw {
+            return Err(INVALID);
+        }
+        Ok(contract)
+    }
+
+    pub fn digest(&self) -> String {
+        identity::blob_digest(
+            format!(
+                "rustflow/mixed-output-contract/v1\0{}",
+                self.canonical_json()
+            )
+            .as_bytes(),
+        )
+    }
+
+    pub fn writes(&self, namespace: &str) -> Result<crate::protected_admission::WriteSet, Error> {
+        self.slots.writes(namespace)
+    }
+
+    pub fn matches(&self, bundle: &ResultBundle) -> bool {
+        let outputs = bundle.mixed_outputs();
+        self.slots.matches_slots(outputs)
+            && outputs.is_some_and(|outputs| {
+                outputs.iter().all(|output| {
+                    (output.coordinate == self.empty_coordinate)
+                        == matches!(output.coverage, Coverage::CompletedEmpty)
+                })
+            })
     }
 }
 
@@ -374,6 +447,27 @@ impl ResultBundle {
                 && outputs
                     .iter()
                     .all(|o| matches!(o.coverage, Coverage::Materialized(_))) =>
+            {
+                Some(outputs)
+            }
+            _ => None,
+        }
+    }
+
+    /// The bounded two-slot mixed-coverage shape, not proof of a pinned contract.
+    pub fn mixed_outputs(&self) -> Option<&[OutputEvidence]> {
+        match &self.proposal {
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs,
+                checks,
+            } if outputs.len() == 2
+                && checks.is_empty()
+                && outputs
+                    .iter()
+                    .filter(|output| matches!(output.coverage, Coverage::CompletedEmpty))
+                    .count()
+                    == 1 =>
             {
                 Some(outputs)
             }

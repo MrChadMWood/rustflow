@@ -4,6 +4,7 @@ use crate::test_scratch::Scratch;
 use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
 
 mod completed_empty;
+mod mixed;
 
 const ASSET: &str = "warehouse:preview/rows";
 const SIBLING: &str = "warehouse:preview/summary";

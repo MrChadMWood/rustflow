@@ -211,7 +211,7 @@ impl SqliteTaskStore {
                 && (completion.fence.invocation.run != super::preview_materialization::RUN
                     || (capture.is_none()
                         && super::preview_materialization::preview_outputs(bundle).is_some()
-                        && !super::preview_materialization::completed_empty_route(
+                        && !super::preview_materialization::standalone_coverage_route(
                             &self.conn,
                             &completion.fence.invocation,
                         )?)),

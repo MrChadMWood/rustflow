@@ -28,7 +28,7 @@ impl SqliteTaskStore {
             }
             let id = &request.hold.summary.invocation;
             #[cfg(target_os = "linux")]
-            if preview_materialization::completed_empty_route(tx, id)? {
+            if preview_materialization::standalone_coverage_route(tx, id)? {
                 return Err(Rejection::Conflict.into());
             }
             let audits = read_audits(tx, &authority.namespace, id)?;

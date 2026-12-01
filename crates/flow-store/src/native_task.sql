@@ -47,7 +47,7 @@ CREATE TABLE invocation (
     required_outputs TEXT CHECK (required_outputs IS NULL OR (scope_count > 0 AND length(required_outputs) BETWEEN 1 AND 24576)),
     -- Retain human-readable keys absent from hashed output coordinates: an
     -- all-required array, the standalone subset's declaration and request, or
-    -- a completed-empty standalone asset key (canonical JSON string).
+    -- a completed-empty standalone key (JSON string), or an exact mixed pair.
     -- A subset object can hold up to six 128-byte keys (828 bytes of JSON).
     preview_materialization_assets TEXT CHECK (preview_materialization_assets IS NULL OR (
         run = 'local-materialization-v1' AND required_outputs IS NOT NULL
@@ -58,12 +58,19 @@ CREATE TABLE invocation (
             WHEN 'array' THEN scope_count BETWEEN 2 AND 4
                 AND length(CAST(preview_materialization_assets AS BLOB)) <= 525
                 AND json_array_length(preview_materialization_assets) = scope_count
-            WHEN 'object' THEN scope_count BETWEEN 1 AND 2 AND predecessors = '[]'
+            WHEN 'object' THEN predecessors = '[]'
                 AND json_type(preview_materialization_assets, '$.declared_assets') IS 'array'
-                AND json_array_length(preview_materialization_assets, '$.declared_assets') BETWEEN 2 AND 4
-                AND json_array_length(preview_materialization_assets, '$.declared_assets') > scope_count
-                AND json_type(preview_materialization_assets, '$.requested_assets') IS 'array'
-                AND json_array_length(preview_materialization_assets, '$.requested_assets') = scope_count
+                AND CASE WHEN json_type(preview_materialization_assets, '$.empty_asset') IS 'text'
+                    THEN scope_count = 2
+                        AND json_array_length(preview_materialization_assets, '$.declared_assets') = 2
+                        AND json_type(preview_materialization_assets, '$.requested_assets') IS NULL
+                    ELSE json_type(preview_materialization_assets, '$.empty_asset') IS NULL
+                        AND scope_count BETWEEN 1 AND 2
+                        AND json_array_length(preview_materialization_assets, '$.declared_assets') BETWEEN 2 AND 4
+                        AND json_array_length(preview_materialization_assets, '$.declared_assets') > scope_count
+                        AND json_type(preview_materialization_assets, '$.requested_assets') IS 'array'
+                        AND json_array_length(preview_materialization_assets, '$.requested_assets') = scope_count
+                END
             ELSE 0
         END
     )),

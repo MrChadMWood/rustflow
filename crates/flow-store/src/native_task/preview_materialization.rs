@@ -3,7 +3,8 @@
 //! A standalone producer can instead request one or two declared assets as a
 //! proper subset. Only the selected scopes are reserved and credited.
 //! A standalone single-output producer may instead pin completed-empty coverage
-//! with no artifact, return value or checks.
+//! with no artifact, return value or checks. SQLite also pins a standalone
+//! pair with one materialization and one completed-empty slot.
 //! Gated graphs support one ordinary prerequisite and up to two scalar followers;
 //! the prerequisite can opt into a bounded local artifact return. Both stores
 //! also support two scalar prerequisites and up to one scalar follower. No
@@ -25,7 +26,7 @@ use flow_model::{
     release::AssetCoordinate,
     result_bundle::{
         Coverage, EmptyOutputContract, EmptyOutputSlot, MaterializedOutputContract,
-        NativeMaterialization, OutputEvidence, ProposedOutcome, ResultBundle,
+        MixedOutputContract, NativeMaterialization, OutputEvidence, ProposedOutcome, ResultBundle,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,7 @@ pub struct PreviewMaterialization {
     contract: MaterializedOutputContract,
     completed_empty: Option<EmptyOutputContract>,
     selection: Option<PreviewMaterializationSelection>,
+    mixed: Option<(PreviewMixedPin, MixedOutputContract)>,
 }
 
 /// Exact declarations and request on the standalone subset route.
@@ -63,11 +65,19 @@ pub struct PreviewMaterializationSelection {
     pub requested_assets: Vec<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewMixedPin {
+    declared_assets: Vec<String>,
+    empty_asset: String,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RetainedAssets {
     All(Vec<String>),
     Subset(PreviewMaterializationSelection),
+    Mixed(PreviewMixedPin),
     CompletedEmpty(String),
 }
 
@@ -79,9 +89,13 @@ fn completed_empty_inputs() -> String {
     blob_digest(b"rustflow/local-materialization/v1/completed-empty/no-inputs")
 }
 
+fn mixed_inputs() -> String {
+    blob_digest(b"rustflow/local-materialization/v1/mixed/no-inputs")
+}
+
 impl PreviewMaterialization {
-    /// The materialized output contract for these slots. On a completed-empty
-    /// plan this is the unpinned artifact alternative, not admission authority.
+    /// The all-materialized alternative for these slots. On a completed-empty
+    /// or mixed plan it is not the pinned contract or admission authority.
     pub fn contract(&self) -> &MaterializedOutputContract {
         &self.contract
     }
@@ -134,7 +148,53 @@ impl PreviewMaterialization {
         self.coverage_bundle([Coverage::CompletedEmpty])
     }
 
+    /// Bind exactly two standalone SQLite output keys and pin which one is empty.
+    pub fn new_mixed(
+        task: &str,
+        revision: &str,
+        declared: &[String],
+        empty_asset: &str,
+    ) -> Result<Self> {
+        require(declared.len() == 2)?;
+        let mut plan = Self::new_batch(task, revision, declared)?;
+        let index = plan
+            .assets
+            .iter()
+            .position(|key| key == empty_asset)
+            .ok_or(Rejection::Invalid)?;
+        let contract = MixedOutputContract::new(plan.slots.clone(), &plan.slots[index].coordinate)
+            .map_err(|_| Rejection::Invalid)?;
+        plan.invocation.inputs = mixed_inputs();
+        plan.invocation.output_contract = contract.digest();
+        let pin = PreviewMixedPin {
+            declared_assets: plan.assets.clone(),
+            empty_asset: empty_asset.into(),
+        };
+        plan.mixed = Some((pin, contract));
+        Ok(plan)
+    }
+
+    pub fn mixed_empty_asset(&self) -> Option<&str> {
+        self.mixed.as_ref().map(|(pin, _)| pin.empty_asset.as_str())
+    }
+
+    /// Make a two-slot proposal with one exact local artifact and one empty slot.
+    pub fn mixed_bundle(&self, reference: ArtifactRef) -> Result<ResultBundle> {
+        let empty_asset = self.mixed_empty_asset().ok_or(Rejection::Invalid)?;
+        require(valid_references([&reference]))?;
+        self.coverage_bundle(self.assets.iter().map(|asset| {
+            if asset == empty_asset {
+                Coverage::CompletedEmpty
+            } else {
+                Coverage::Materialized(reference.clone())
+            }
+        }))
+    }
+
     fn canonical_contract(&self) -> String {
+        if let Some((_, contract)) = &self.mixed {
+            return contract.canonical_json();
+        }
         self.completed_empty.as_ref().map_or_else(
             || self.contract.canonical_json(),
             EmptyOutputContract::canonical_json,
@@ -142,6 +202,9 @@ impl PreviewMaterialization {
     }
 
     fn writes(&self) -> Result<flow_model::protected_admission::WriteSet> {
+        if let Some((_, contract)) = &self.mixed {
+            return contract.writes(NAMESPACE).map_err(|_| CommandError::Format);
+        }
         self.completed_empty
             .as_ref()
             .map_or_else(
@@ -219,6 +282,7 @@ impl PreviewMaterialization {
             contract,
             completed_empty: None,
             selection: None,
+            mixed: None,
         })
     }
 
@@ -240,6 +304,8 @@ impl PreviewMaterialization {
             serde_json::to_string(self.asset())
         } else if let Some(selection) = self.selection() {
             serde_json::to_string(selection)
+        } else if let Some((pin, _)) = &self.mixed {
+            serde_json::to_string(pin)
         } else if self.assets().len() > 1 {
             serde_json::to_string(self.assets())
         } else {
@@ -263,6 +329,12 @@ impl PreviewMaterialization {
             RetainedAssets::CompletedEmpty(asset) => {
                 Self::new_completed_empty(&id.task, &id.revision, &asset)
             }
+            RetainedAssets::Mixed(pin) => Self::new_mixed(
+                &id.task,
+                &id.revision,
+                &pin.declared_assets,
+                &pin.empty_asset,
+            ),
         }
         .map_err(|_| CommandError::Format)?;
         if plan.retained_assets()?.as_deref() != Some(raw) {
@@ -315,6 +387,7 @@ impl PreviewMaterialization {
     pub fn bundle_batch(&self, references: BTreeMap<String, ArtifactRef>) -> Result<ResultBundle> {
         require(
             !self.is_completed_empty()
+                && self.mixed.is_none()
                 && references.keys().eq(self.assets.iter())
                 && valid_references(references.values()),
         )?;
@@ -355,10 +428,19 @@ impl PreviewMaterialization {
     ) -> Result<BTreeMap<String, PreviewMaterializationEvidence>> {
         require(
             !self.is_completed_empty()
+                && self.mixed.is_none()
                 && valid_key(commit)
                 && preview_outputs(bundle).is_some()
                 && self.contract.matches(bundle),
         )?;
+        self.materialized_evidence(commit, bundle)
+    }
+
+    fn materialized_evidence(
+        &self,
+        commit: &str,
+        bundle: &ResultBundle,
+    ) -> Result<BTreeMap<String, PreviewMaterializationEvidence>> {
         NativeMaterialization::from_accepted_bundle(commit, bundle)
             .into_iter()
             .map(|record| {
@@ -394,6 +476,15 @@ pub struct PreviewMaterializationReport {
     pub materializations: Option<BTreeMap<String, PreviewMaterializationEvidence>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed_empty: Option<PreviewCompletedEmptyEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mixed_outputs: Option<PreviewMixedOutputEvidence>,
+}
+
+/// Materialized and completed-empty coverage from one accepted native batch.
+#[derive(Debug, Serialize)]
+pub struct PreviewMixedOutputEvidence {
+    pub materialized: BTreeMap<String, PreviewMaterializationEvidence>,
+    pub completed_empty: BTreeMap<String, PreviewCompletedEmptyEvidence>,
 }
 
 /// Exact native acceptance of completed-empty coverage, not a materialization.
@@ -414,11 +505,20 @@ impl SqliteTaskStore {
     /// claim is required; this does not release its reservation or accept an
     /// outcome, and does not authorize generic cancellation or redispatch.
     pub fn hold_preview_completed_empty(&mut self, fence: &Fence) -> Result<()> {
+        self.hold_preview_coverage(fence, dag::Role::CompletedEmptyProducer)
+    }
+
+    /// Fence a mixed producer after a lost reply without accepting or releasing it.
+    pub fn hold_preview_mixed(&mut self, fence: &Fence) -> Result<()> {
+        self.hold_preview_coverage(fence, dag::Role::MixedProducer)
+    }
+
+    fn hold_preview_coverage(&mut self, fence: &Fence, role: dag::Role) -> Result<()> {
         require(valid_fence(fence) && self.deployment.namespace == NAMESPACE)?;
         let id = &fence.invocation;
         self.write(|tx, deployment| {
             require(
-                id.run == RUN && matches!(dag::role(tx, id)?, dag::Role::CompletedEmptyProducer),
+                id.run == RUN && dag::role(tx, id)? == role,
             )?;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             let attempt = tx.execute(
@@ -513,9 +613,16 @@ impl SqliteTaskStore {
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
-        require(dag.is_none() || (!plan.is_completed_empty() && plan.selection().is_none()))?;
+        require(
+            dag.is_none()
+                || (!plan.is_completed_empty()
+                    && plan.selection().is_none()
+                    && plan.mixed.is_none()),
+        )?;
         let expected = if plan.is_completed_empty() {
             PreviewMaterialization::new_completed_empty(&id.task, &id.revision, plan.asset())?
+        } else if let Some(empty_asset) = plan.mixed_empty_asset() {
+            PreviewMaterialization::new_mixed(&id.task, &id.revision, plan.assets(), empty_asset)?
         } else if let Some(selection) = plan.selection() {
             PreviewMaterialization::new_subset_batch(
                 &id.task,
@@ -599,6 +706,12 @@ fn valid_references<'a>(references: impl IntoIterator<Item = &'a ArtifactRef>) -
     })
 }
 
+pub(super) fn valid_mixed_bundle(bundle: &ResultBundle) -> bool {
+    bundle.workspace() == NAMESPACE
+        && bundle.mixed_outputs().is_some()
+        && valid_references(bundle.artifacts())
+}
+
 /// Recognize 1–4 materialized local outputs (at most 2 KiB in total), with no
 /// return value or checks. This does not validate the pinned binding or durability.
 pub fn preview_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
@@ -631,25 +744,43 @@ pub(super) fn exists(tx: &Connection) -> Result<bool> {
     )?)
 }
 
-/// The DAG and the completed-empty standalone route are closed to generic
+/// The DAG and the pinned standalone coverage routes are closed to generic
 /// submission, placement, and assessed release. Preserve legacy standalone paths.
 pub(super) fn closed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)
           OR EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND
-              (inputs = ?2 OR json_type(preview_materialization_assets) = 'text'))",
-        params![RUN, completed_empty_inputs()],
+              (inputs IN (?2, ?3) OR json_type(preview_materialization_assets) = 'text'
+               OR json_type(preview_materialization_assets, '$.empty_asset') IS NOT NULL))",
+        params![RUN, completed_empty_inputs(), mixed_inputs()],
         |r| r.get(0),
     )?)
 }
 
 /// Recognize the route before a wrong artifact completion can touch the CAS.
-pub(super) fn completed_empty_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
+pub(super) fn standalone_coverage_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(id.run == RUN
         && tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)
-          AND (inputs = ?4 OR json_type(preview_materialization_assets) = 'text'))",
-            params![id.run, id.revision, id.task, completed_empty_inputs()],
+           AND (inputs IN (?4, ?5) OR json_type(preview_materialization_assets) = 'text'
+                OR json_type(preview_materialization_assets, '$.empty_asset') IS NOT NULL))",
+            params![
+                id.run,
+                id.revision,
+                id.task,
+                completed_empty_inputs(),
+                mixed_inputs()
+            ],
+            |r| r.get(0),
+        )?)
+}
+
+pub(super) fn mixed_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
+    Ok(id.run == RUN
+        && tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)
+             AND (inputs = ?4 OR json_type(preview_materialization_assets, '$.empty_asset') IS NOT NULL))",
+            params![id.run, id.revision, id.task, mixed_inputs()],
             |r| r.get(0),
         )?)
 }
@@ -764,6 +895,7 @@ fn inspect_producer(
     }
     let mut evidence = None;
     let mut completed_empty = None;
+    let mut mixed_outputs = None;
     let mut status = match (
         stored.epoch,
         stored.state.as_str(),
@@ -800,6 +932,20 @@ fn inspect_producer(
                         }
                         completed_empty = Some(PreviewCompletedEmptyEvidence {
                             commit: completion.commit,
+                        });
+                    } else if let Some((pin, contract)) = &plan.mixed {
+                        if !valid_mixed_bundle(&bundle) || !contract.matches(&bundle) {
+                            return Err(CommandError::Format);
+                        }
+                        mixed_outputs = Some(PreviewMixedOutputEvidence {
+                            materialized: plan
+                                .materialized_evidence(&completion.commit, &bundle)?,
+                            completed_empty: BTreeMap::from([(
+                                pin.empty_asset.clone(),
+                                PreviewCompletedEmptyEvidence {
+                                    commit: completion.commit,
+                                },
+                            )]),
                         });
                     } else {
                         evidence = Some(
@@ -839,6 +985,7 @@ fn inspect_producer(
         materialization,
         materializations,
         completed_empty,
+        mixed_outputs,
     })
 }
 

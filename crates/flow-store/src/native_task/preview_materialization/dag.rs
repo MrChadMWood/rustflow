@@ -69,6 +69,7 @@ impl Plan {
     pub fn new(root: &PreviewMaterialization, followers: &[(String, Vec<String>)]) -> Result<Self> {
         require(
             !root.is_completed_empty()
+                && root.mixed_empty_asset().is_none()
                 && root.selection().is_none()
                 && (1..=MAX_FOLLOWERS).contains(&followers.len()),
         )?;
@@ -143,6 +144,7 @@ impl GatedPlan {
     ) -> Result<Self> {
         require(
             !producer.is_completed_empty()
+                && producer.mixed_empty_asset().is_none()
                 && producer.selection().is_none()
                 && valid_key(prerequisite)
                 && prerequisite != producer.invocation.id.task
@@ -339,6 +341,7 @@ impl InstalledMaterializationGraphPlan {
     ) -> Result<Self> {
         require(
             !producer.is_completed_empty()
+                && producer.mixed_empty_asset().is_none()
                 && producer.selection().is_none()
                 && prerequisites.len() == 2
                 && followers.len() <= 1,
@@ -677,10 +680,11 @@ fn check_binding(
     Ok(stored)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::native_task) enum Role {
     Producer,
     CompletedEmptyProducer,
+    MixedProducer,
     Scalar,
     ArtifactPrerequisite,
 }
@@ -697,6 +701,7 @@ impl Role {
             Self::CompletedEmptyProducer => {
                 bundle.workspace() == NAMESPACE && bundle.empty_outputs().is_some()
             }
+            Self::MixedProducer => allow_artifact && valid_mixed_bundle(bundle),
             Self::Scalar => bundle.is_inline_ordinary(),
             Self::ArtifactPrerequisite => {
                 bundle.is_inline_ordinary()
@@ -740,6 +745,9 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
         )?;
         if plan.is_completed_empty() {
             return Ok(Role::CompletedEmptyProducer);
+        }
+        if plan.mixed_empty_asset().is_some() {
+            return Ok(Role::MixedProducer);
         }
     } else {
         // Only the original all-required single-output route omits key metadata.

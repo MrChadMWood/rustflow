@@ -5,7 +5,8 @@ use flow_model::{
     identity::blob_digest,
     native_task::OutcomeStatus,
     result_bundle::{
-        Coverage, OutputEvidence, ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
+        Coverage, EmptyOutputSlot, MixedOutputContract, NativeMaterialization, OutputEvidence,
+        ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
     },
 };
 use serde_json::{Value, json};
@@ -105,6 +106,43 @@ fn outcome_and_evidence_are_distinct() {
     assert_eq!(cases[3].artifacts().count(), 0);
     assert_eq!(cases[4].artifacts().count(), 1);
     assert_eq!(cases[6].artifacts().count(), 0);
+}
+
+#[test]
+fn mixed_output_pin_binds_coverage_kind_and_projects_only_the_materialization() {
+    let slot = |n| EmptyOutputSlot {
+        asset: format!("asset-{n}"),
+        binding: id("asset_binding", 1),
+        coordinate: id("asset_coordinate", n),
+    };
+    let one = slot(1);
+    let two = slot(2);
+    let contract =
+        MixedOutputContract::new(vec![two.clone(), one.clone()], &one.coordinate).unwrap();
+    let swapped = MixedOutputContract::new(vec![one, two.clone()], &two.coordinate).unwrap();
+    let canonical = contract.canonical_json();
+    assert_ne!(contract.digest(), swapped.digest());
+    assert_eq!(
+        MixedOutputContract::parse(&canonical).unwrap().digest(),
+        contract.digest()
+    );
+    assert!(MixedOutputContract::parse(&format!(" {canonical}")).is_err());
+    let materialized =
+        Coverage::Materialized(ArtifactRef::local(WS, &blob_digest(b""), 0).unwrap());
+    let bundle = success(
+        None,
+        vec![entry(2, materialized), entry(1, Coverage::CompletedEmpty)],
+        vec![],
+    )
+    .unwrap();
+    assert!(contract.matches(&bundle));
+    assert!(!swapped.matches(&bundle));
+    assert!(bundle.empty_outputs().is_none());
+    assert!(bundle.materialized_outputs().is_none());
+    let records = NativeMaterialization::from_accepted_bundle("commit", &bundle);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].coordinate, two.coordinate);
+    assert_eq!(records[0].commit, "commit");
 }
 
 #[test]

@@ -65,7 +65,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 51;
+const FORMAT_VERSION: i32 = 52;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -573,7 +573,7 @@ fn register_worker_in_transaction(
 
 fn cancel_in_transaction(tx: &Connection, id: &InvocationId) -> Result<Cancellation> {
     #[cfg(target_os = "linux")]
-    if preview_materialization::completed_empty_route(tx, id)? {
+    if preview_materialization::standalone_coverage_route(tx, id)? {
         return Err(Rejection::Conflict.into());
     }
     let Some(StoredInvocation { epoch, state, .. }) = read_invocation(tx, id)? else {

@@ -28,11 +28,16 @@ pub(super) fn decode_retained_bundle(
     namespace: &str,
 ) -> Result<ResultBundle> {
     let bundle = ResultBundle::parse(bytes).map_err(|_| CommandError::Format)?;
+    #[cfg(target_os = "linux")]
+    let mixed = super::preview_materialization::valid_mixed_bundle(&bundle);
+    #[cfg(not(target_os = "linux"))]
+    let mixed = false;
     if !succeeded
         || !(bundle.is_inline_ordinary()
             || artifact_return(&bundle).is_some()
             || bundle.empty_outputs().is_some()
-            || super::materialization::local_outputs(&bundle).is_some())
+            || super::materialization::local_outputs(&bundle).is_some()
+            || mixed)
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest
@@ -84,7 +89,7 @@ impl SqliteTaskStore {
         if completion.fence.invocation.run == super::preview_materialization::RUN {
             require(
                 super::local_preview::preview_artifact(bundle).is_some()
-                    && !super::preview_materialization::completed_empty_route(
+                    && !super::preview_materialization::standalone_coverage_route(
                         &self.conn,
                         &completion.fence.invocation,
                     )?,
@@ -99,6 +104,51 @@ impl SqliteTaskStore {
         artifacts
             .verify_durable(reference, byte_limit, deadline)
             .map_err(CommandError::Artifact)?;
+        self.complete_with(completion, Some(bundle), None, None, true)
+    }
+
+    /// Accept one explicitly pinned standalone mixed batch. Reject wrong kinds
+    /// and bindings before reading CAS, and recheck the live fence and pin under
+    /// the same writer transaction that publishes the receipt and outbox event.
+    #[cfg(target_os = "linux")]
+    pub fn complete_preview_mixed(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &crate::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        deadline: std::time::Instant,
+    ) -> Result<Receipt> {
+        use super::preview_materialization::{self as preview, dag};
+
+        let fence = &completion.fence;
+        let namespace = &self.deployment.namespace;
+        require(
+            valid_fence(fence)
+                && valid_key(&completion.commit)
+                && namespace == super::local_preview::NAMESPACE
+                && fence.invocation.run == preview::RUN
+                && preview::valid_mixed_bundle(bundle)
+                && completion.status == bundle.status()
+                && completion.outcome == bundle.outcome_digest(),
+        )?;
+        let replay = {
+            let tx = self.conn.unchecked_transaction()?;
+            super::require_active(&tx, &self.deployment)?;
+            let replay = lookup(&tx, namespace, &completion.commit)?.is_some();
+            if !replay {
+                active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
+            }
+            require(dag::role(&tx, &fence.invocation)? == dag::Role::MixedProducer)?;
+            if !super::coverage::matches_mixed(&tx, &fence.invocation, namespace, bundle)? {
+                return Err(Rejection::Conflict.into());
+            }
+            tx.commit()?;
+            replay
+        };
+        if !replay {
+            super::materialization::verify_local_outputs(bundle, cas, byte_limit, deadline)?;
+        }
         self.complete_with(completion, Some(bundle), None, None, true)
     }
 
@@ -143,7 +193,16 @@ impl SqliteTaskStore {
             if consumption.is_some() {
                 return Err(CommandError::Format);
             }
-            decode_retained_bundle(&bytes, succeeded, &digest, namespace)?
+            let bundle = decode_retained_bundle(&bytes, succeeded, &digest, namespace)?;
+            #[cfg(target_os = "linux")]
+            if (bundle.mixed_outputs().is_some()
+                || super::preview_materialization::mixed_route(&tx, &id)?)
+                && (!super::coverage::matches_mixed(&tx, &id, namespace, &bundle)?
+                    || super::checkpoint::lookup_capture(&tx, commit)?.is_some())
+            {
+                return Err(CommandError::Format);
+            }
+            bundle
         };
         tx.commit()?;
         Ok(Some(bundle))

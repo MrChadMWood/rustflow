@@ -1,10 +1,14 @@
 //! Required completed-empty output evidence, distinct from materialization.
 use super::*;
+#[cfg(target_os = "linux")]
+use flow_model::result_bundle::MixedOutputContract;
 use flow_model::result_bundle::{EmptyOutputContract, MaterializedOutputContract, ResultBundle};
 
 enum RequiredOutputs {
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),
+    #[cfg(target_os = "linux")]
+    Mixed(MixedOutputContract),
 }
 
 impl RequiredOutputs {
@@ -13,6 +17,11 @@ impl RequiredOutputs {
             Self::Empty(contract) => contract.matches(bundle),
             Self::Materialized(contract) => {
                 contract.matches(bundle) && super::materialization::local_outputs(bundle).is_some()
+            }
+            #[cfg(target_os = "linux")]
+            Self::Mixed(contract) => {
+                contract.matches(bundle)
+                    && super::preview_materialization::valid_mixed_bundle(bundle)
             }
         }
     }
@@ -71,6 +80,23 @@ fn check_pin(
     namespace: &str,
     raw: &str,
 ) -> Result<RequiredOutputs> {
+    #[cfg(target_os = "linux")]
+    if raw.starts_with('{') {
+        use super::preview_materialization::{self as preview, dag};
+
+        // The mixed pin is not a new generic, protected or capture route.
+        if id.run != preview::RUN
+            || namespace != super::local_preview::NAMESPACE
+            || dag::role(conn, id)? != dag::Role::MixedProducer
+        {
+            return Err(CommandError::Format);
+        }
+        let contract = MixedOutputContract::parse(raw).map_err(|_| CommandError::Format)?;
+        if contract.digest() != digest {
+            return Err(CommandError::Format);
+        }
+        return Ok(RequiredOutputs::Mixed(contract));
+    }
     let contract = EmptyOutputContract::parse(raw).map_err(|_| CommandError::Format)?;
     let writes = contract
         .writes(namespace)
@@ -123,11 +149,7 @@ pub(super) fn validate_completion(
     if completion.status == OutcomeStatus::Failed && bundle.is_none() {
         return Ok(());
     }
-    let digest: String = conn.query_row(
-        "SELECT output_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-        params![id.run, id.revision, id.task],
-        |r| r.get(0),
-    )?;
+    let digest = read_digest(conn, id)?;
     let contract = check_pin(conn, id, &digest, namespace, &raw)?;
     if !bundle.is_some_and(|bundle| contract.matches(bundle)) {
         return Err(Rejection::Conflict.into());
@@ -135,8 +157,35 @@ pub(super) fn validate_completion(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn matches_mixed(
+    conn: &Connection,
+    id: &InvocationId,
+    namespace: &str,
+    bundle: &ResultBundle,
+) -> Result<bool> {
+    let Some(raw) = read_contract(conn, id)? else {
+        return Ok(false);
+    };
+    let digest = read_digest(conn, id)?;
+    match check_pin(conn, id, &digest, namespace, &raw)? {
+        pin @ RequiredOutputs::Mixed(_) => Ok(pin.matches(bundle)),
+        _ => Ok(false),
+    }
+}
+
+fn read_digest(conn: &Connection, id: &InvocationId) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT output_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?)
+}
+
 fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
-    bundle.empty_outputs().is_some() || bundle.materialized_outputs().is_some()
+    bundle.empty_outputs().is_some()
+        || bundle.materialized_outputs().is_some()
+        || bundle.mixed_outputs().is_some()
 }
 
 #[cfg(target_os = "linux")]
