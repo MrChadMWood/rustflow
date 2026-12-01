@@ -380,8 +380,8 @@ to publish either output leaves both uncredited. If the execution report is
 missing or unusable, inspect rather than retrying; this is not authorization to
 repeat or continue. Atomic publication does not roll back side effects of user code.
 
-This build uses SQLite native database format 50. It does not open or migrate
-format 49 databases; use a fresh database for the new preview.
+This build uses SQLite native database format 51. It does not open or migrate
+older formats; use a fresh database for the new preview.
 
 Materialization does not support general mixed DAGs, retry, resume, rerun,
 artifact restore, configured placement, partitions, checks, logical versions, shared
