@@ -120,6 +120,31 @@ This slice does not accept nonempty artifacts or imply destination consumption.
 Inactive restore validates contiguous revisions and rejects missing or altered
 capture evidence before activation.
 
+### Retained worker checkpoints
+
+An embedding can use `commit_worker_checkpoint` to pin one immutable
+artifact reference from the live first attempt of a plain native `RetrySafe`
+invocation. This is worker state, not a source cursor or a terminal outcome.
+The store verifies the durable object outside SQL, then rechecks the fence
+before inserting the pin. The pin creates no receipt, materialization, or
+outbox event. In the original active deployment, an exact replay returns the
+original pin without object I/O; a changed reference cannot replace it.
+
+Register the exact invocation and its predecessors with `ReplacementWorker`.
+After a fresh claim, it reads the accepted predecessor bundles and the retained
+checkpoint, verifies the exact artifact bytes, and checks the live fence again
+before handing them to the body. A replacement never falls back to a cold start
+if the checkpoint is missing or unverified. The checkpoint limit is 64 KiB;
+artifact inputs and checkpoint reads share a 1 MiB budget, including EOF probes,
+and one deadline.
+
+The embedding supplies the configured local CAS on SQLite or a trusted
+exact-version reader on PostgreSQL. Both workers must be able to reach the
+retained objects. Inactive restore validates metadata and preserves the
+original writer attribution without granting a new dispatch or write right.
+This does not add installed CLI/SDK checkpoint authoring, production S3 transport,
+retention enforcement, or permission to retry an uncertain external effect.
+
 ### Declared write reservations
 
 Trusted native callers can use `submit_scoped` to pin a nonempty `WriteSet`
