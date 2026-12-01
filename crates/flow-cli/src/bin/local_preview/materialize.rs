@@ -193,7 +193,7 @@ where
     Ok(bundle.is_some())
 }
 
-pub(super) fn inspect(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
+fn inspect_args(mut args: impl Iterator<Item = OsString>) -> Result<(String, Backend)> {
     let asset = args
         .next()
         .and_then(|value| value.into_string().ok())
@@ -212,9 +212,46 @@ pub(super) fn inspect(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     if args.next().is_some() {
         return Err(Error::Usage);
     }
+    Ok((asset, backend))
+}
+
+pub(super) fn inspect(args: impl Iterator<Item = OsString>) -> Result<u8> {
+    let (asset, backend) = inspect_args(args)?;
     let report = inspect_backend(&backend, &asset)?;
     write_response(&report)?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passive_inspection_requires_one_exact_asset_and_backend() {
+        let parse = |args: &[&str]| inspect_args(args.iter().copied().map(OsString::from));
+        assert!(matches!(
+            parse(&["sales:daily/totals", "--postgres"]),
+            Ok((_, Backend::Postgres))
+        ));
+        assert!(matches!(
+            parse(&["sales:daily/totals", "--db", "totals.sqlite"]),
+            Ok((_, Backend::Sqlite(_)))
+        ));
+        for args in [
+            &["sales:daily/totals"][..],
+            &["sales:daily/totals", "--postgres", "--db", "totals.sqlite"],
+            &["sales:daily/totals", "--db", "--postgres"],
+            &[
+                "sales:daily/totals",
+                "--postgres",
+                "--artifact-root",
+                "/cas",
+            ],
+            &["sales:daily/totals@today", "--postgres"],
+        ] {
+            assert!(matches!(parse(args), Err(Error::Usage)), "{args:?}");
+        }
+    }
 }
 
 fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializationReport> {
