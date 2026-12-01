@@ -194,7 +194,7 @@ impl SqliteTaskStore {
             if fence.invocation.run == super::preview_materialization::RUN
                 && completion.status == OutcomeStatus::Succeeded
             {
-                require(bundle.and_then(super::preview_materialization::preview_output).is_some())?;
+                require(bundle.and_then(super::preview_materialization::preview_outputs).is_some())?;
             }
             #[cfg(target_os = "linux")]
             if deployment.namespace == super::local_preview::NAMESPACE

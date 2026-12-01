@@ -45,6 +45,14 @@ CREATE TABLE invocation (
     epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     scope_count INTEGER NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR retry_safe = 0)),
     required_outputs TEXT CHECK (required_outputs IS NULL OR (scope_count > 0 AND length(required_outputs) BETWEEN 1 AND 24576)),
+    -- Multi-output preview retains human-readable keys, which cannot be
+    -- recovered from the output contract's hashed coordinates.
+    preview_materialization_assets TEXT CHECK (preview_materialization_assets IS NULL OR (
+        run = 'local-materialization-v1' AND required_outputs IS NOT NULL
+        AND scope_count BETWEEN 2 AND 4 AND length(CAST(preview_materialization_assets AS BLOB)) BETWEEN 1 AND 525
+        AND json_type(preview_materialization_assets) = 'array'
+        AND json_array_length(preview_materialization_assets) = scope_count
+    )),
     capture_contract TEXT CHECK (capture_contract IS NULL OR (required_outputs IS NOT NULL AND length(capture_contract) = 71)),
     protected_binding TEXT CHECK (protected_binding IS NULL OR (scope_count > 0 AND length(protected_binding) BETWEEN 1 AND 19209)),
     consumption_contract TEXT CHECK (consumption_contract IS NULL OR (length(consumption_contract) = 71 AND required_outputs IS NULL AND retry_safe = 0 AND scope_count > 0)),

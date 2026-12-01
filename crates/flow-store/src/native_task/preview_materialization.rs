@@ -1,4 +1,4 @@
-//! Installed Linux SQLite preview for one declared, unpartitioned asset.
+//! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets.
 //! Native claim, coverage, receipt and outbox remain the sole admission and
 //! publication model. This module binds and reads the narrow preview contract.
 //! The dedicated graph does not support retries, continuation, or restore.
@@ -21,8 +21,10 @@ use flow_model::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub const RUN: &str = "local-materialization-v1";
+const MAX_OUTPUTS: usize = 4;
 const ID_LIMITS: Limits = Limits {
     bytes: 4096,
     nodes: 256,
@@ -32,8 +34,8 @@ const ID_LIMITS: Limits = Limits {
 
 pub struct PreviewMaterialization {
     pub invocation: Invocation,
-    key: String,
-    slot: EmptyOutputSlot,
+    assets: Vec<String>,
+    slots: Vec<EmptyOutputSlot>,
     contract: MaterializedOutputContract,
 }
 
@@ -43,14 +45,58 @@ impl PreviewMaterialization {
         &self.contract
     }
 
-    /// The validated human-readable key used to derive the output contract.
+    /// The first declared key (the sole key on the single-output route).
     pub fn asset(&self) -> &str {
-        &self.key
+        &self.assets[0]
     }
-    /// Bind one exact no-input invocation. Asset and coordinate identities do
-    /// not depend on the producer revision; the output binding does.
+
+    /// All human-readable keys, sorted in lexical order.
+    pub fn assets(&self) -> &[String] {
+        &self.assets
+    }
+
+    /// Bind an exact single-output no-input invocation.
     pub fn new(task: &str, revision: &str, asset: &str) -> Result<Self> {
-        require(valid_key(task) && valid_digest(revision) && valid_preview_asset_key(asset))?;
+        Self::new_batch(task, revision, &[asset.into()])
+    }
+
+    /// Bind one indivisible no-input invocation. Asset and coordinate identities
+    /// do not depend on the producer revision; the output bindings do.
+    pub fn new_batch(task: &str, revision: &str, assets: &[String]) -> Result<Self> {
+        require(
+            valid_key(task)
+                && valid_digest(revision)
+                && (1..=MAX_OUTPUTS).contains(&assets.len())
+                && assets.iter().all(|asset| valid_preview_asset_key(asset)),
+        )?;
+        let mut assets = assets.to_vec();
+        assets.sort_unstable();
+        require(assets.windows(2).all(|pair| pair[0] != pair[1]))?;
+        let slots = assets
+            .iter()
+            .map(|asset| Self::slot(task, revision, asset))
+            .collect::<Result<Vec<_>>>()?;
+        let contract =
+            MaterializedOutputContract::new(slots.clone()).map_err(|_| Rejection::Invalid)?;
+        Ok(Self {
+            invocation: Invocation {
+                id: InvocationId {
+                    run: RUN.into(),
+                    revision: revision.into(),
+                    task: task.into(),
+                },
+                definition: revision.into(),
+                inputs: blob_digest(b"rustflow/local-materialization/v1/no-inputs"),
+                output_contract: contract.digest(),
+                loss_policy: LossPolicy::Hold,
+            },
+            assets,
+            slots,
+            contract,
+        })
+    }
+
+    fn slot(task: &str, revision: &str, asset: &str) -> Result<EmptyOutputSlot> {
         let (namespace, path) = asset.split_once(':').ok_or(Rejection::Invalid)?;
         let key = AssetKey::new(
             namespace,
@@ -77,48 +123,71 @@ impl PreviewMaterialization {
             ID_LIMITS,
         )
         .map_err(|_| Rejection::Invalid)?;
-        let slot = EmptyOutputSlot {
+        Ok(EmptyOutputSlot {
             asset: asset_id,
             coordinate,
             binding,
-        };
-        let contract =
-            MaterializedOutputContract::new(vec![slot.clone()]).map_err(|_| Rejection::Invalid)?;
-        Ok(Self {
-            invocation: Invocation {
-                id: InvocationId {
-                    run: RUN.into(),
-                    revision: revision.into(),
-                    task: task.into(),
-                },
-                definition: revision.into(),
-                inputs: blob_digest(b"rustflow/local-materialization/v1/no-inputs"),
-                output_contract: contract.digest(),
-                loss_policy: LossPolicy::Hold,
-            },
-            key: asset.into(),
-            slot,
-            contract,
         })
     }
 
     /// Make a proposal from exact local artifact metadata. Native completion
     /// must independently verify durability and commit under the live fence.
     pub fn bundle(&self, reference: ArtifactRef) -> Result<ResultBundle> {
-        require(valid_reference(&reference))?;
+        self.bundle_batch(BTreeMap::from([(self.asset().into(), reference)]))
+    }
+
+    /// Build the exact full proposal; no sibling may be omitted or added.
+    pub fn bundle_batch(&self, references: BTreeMap<String, ArtifactRef>) -> Result<ResultBundle> {
+        require(references.keys().eq(self.assets.iter()) && valid_references(references.values()))?;
+        let outputs = self
+            .slots
+            .iter()
+            .zip(references.into_values())
+            .map(|(slot, reference)| OutputEvidence {
+                binding: slot.binding.clone(),
+                coordinate: slot.coordinate.clone(),
+                coverage: Coverage::Materialized(reference),
+            })
+            .collect();
         ResultBundle::new(
             NAMESPACE,
             ProposedOutcome::Succeeded {
                 returned: None,
-                outputs: vec![OutputEvidence {
-                    binding: self.slot.binding.clone(),
-                    coordinate: self.slot.coordinate.clone(),
-                    coverage: Coverage::Materialized(reference),
-                }],
+                outputs,
                 checks: vec![],
             },
         )
         .map_err(|_| Rejection::Invalid.into())
+    }
+
+    /// Project the exact accepted contract into evidence keyed by declared asset.
+    /// The caller supplies the accepted commit and bundle from the native receipt.
+    pub fn evidence(
+        &self,
+        commit: &str,
+        bundle: &ResultBundle,
+    ) -> Result<BTreeMap<String, PreviewMaterializationEvidence>> {
+        require(
+            valid_key(commit) && preview_outputs(bundle).is_some() && self.contract.matches(bundle),
+        )?;
+        NativeMaterialization::from_accepted_bundle(commit, bundle)
+            .into_iter()
+            .map(|record| {
+                let index = self
+                    .slots
+                    .iter()
+                    .position(|slot| slot.coordinate == record.coordinate)
+                    .ok_or(CommandError::Format)?;
+                Ok((
+                    self.assets[index].clone(),
+                    PreviewMaterializationEvidence {
+                        id: record.id,
+                        commit: record.commit,
+                        artifact: record.artifact.to_value(),
+                    },
+                ))
+            })
+            .collect()
     }
 }
 
@@ -130,6 +199,8 @@ pub struct PreviewMaterializationReport {
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub materialization: Option<PreviewMaterializationEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub materializations: Option<BTreeMap<String, PreviewMaterializationEvidence>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,7 +215,7 @@ impl SqliteTaskStore {
     /// declaration. Use ordinary native claim and verified local completion.
     pub fn submit_preview_materialization(&mut self, plan: &PreviewMaterialization) -> Result<()> {
         let id = &plan.invocation.id;
-        let expected = PreviewMaterialization::new(&id.task, &id.revision, &plan.key)?;
+        let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?;
         require(self.deployment.namespace == NAMESPACE && plan.invocation == expected.invocation)?;
         let contract = expected.contract.canonical_json();
         let writes = expected
@@ -166,7 +237,23 @@ impl SqliteTaskStore {
             if highwater != 0 {
                 return Err(Rejection::Conflict.into());
             }
-            submit(tx, deployment)
+            submit(tx, deployment)?;
+            if expected.assets().len() > 1 {
+                let updated = tx.execute(
+                    "UPDATE invocation SET preview_materialization_assets = ?4
+                     WHERE (run, revision, task) = (?1, ?2, ?3)",
+                    params![
+                        id.run,
+                        id.revision,
+                        id.task,
+                        json!(expected.assets()).to_string()
+                    ],
+                )?;
+                if updated != 1 {
+                    return Err(CommandError::Format);
+                }
+            }
+            Ok(())
         })
     }
 
@@ -184,25 +271,41 @@ impl SqliteTaskStore {
     }
 }
 
-fn valid_reference(reference: &ArtifactRef) -> bool {
-    reference.workspace_id() == NAMESPACE
-        && reference.s3_object().is_none()
-        && reference.byte_count() <= MAX_ARTIFACT_BYTES
+fn valid_references<'a>(references: impl IntoIterator<Item = &'a ArtifactRef>) -> bool {
+    let mut remaining = MAX_ARTIFACT_BYTES;
+    references.into_iter().all(|reference| {
+        if reference.workspace_id() != NAMESPACE || reference.s3_object().is_some() {
+            return false;
+        }
+        let Some(rest) = remaining.checked_sub(reference.byte_count()) else {
+            return false;
+        };
+        remaining = rest;
+        true
+    })
 }
 
-/// Recognize the bounded preview shape; this does not validate ownership,
-/// output binding, or object durability.
+/// Recognize 1–4 materialized local outputs (at most 2 KiB in total), with no
+/// return value or checks. This does not validate the pinned binding or durability.
+pub fn preview_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
+    let outputs = bundle.materialized_outputs()?;
+    (bundle.workspace() == NAMESPACE
+        && outputs.len() <= MAX_OUTPUTS
+        && valid_references(outputs.iter().filter_map(|output| match &output.coverage {
+            Coverage::Materialized(reference) => Some(reference),
+            Coverage::CompletedEmpty => None,
+        })))
+    .then_some(outputs)
+}
+
+/// Recognize the original single-output preview shape.
 pub fn preview_output(bundle: &ResultBundle) -> Option<&ArtifactRef> {
-    let [output] = bundle.materialized_outputs()? else {
+    let [output] = preview_outputs(bundle)? else {
         return None;
     };
     match &output.coverage {
-        Coverage::Materialized(reference)
-            if bundle.workspace() == NAMESPACE && valid_reference(reference) =>
-        {
-            Some(reference)
-        }
-        _ => None,
+        Coverage::Materialized(reference) => Some(reference),
+        Coverage::CompletedEmpty => None,
     }
 }
 
@@ -225,7 +328,26 @@ fn inspect(
     if id.run != RUN || rows.next()?.is_some() {
         return Err(Rejection::Conflict.into());
     }
-    let plan = PreviewMaterialization::new(&id.task, &id.revision, asset)?;
+    let retained: Option<String> = tx.query_row(
+        "SELECT preview_materialization_assets FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |r| r.get(0),
+    )?;
+    let plan = if let Some(retained) = retained {
+        let keys: Vec<String> =
+            serde_json::from_str(&retained).map_err(|_| CommandError::Format)?;
+        let plan = PreviewMaterialization::new_batch(&id.task, &id.revision, &keys)
+            .map_err(|_| CommandError::Format)?;
+        if plan.assets().len() < 2 || json!(plan.assets()).to_string() != retained {
+            return Err(CommandError::Format);
+        }
+        if !plan.assets().iter().any(|key| key == asset) {
+            return Err(Rejection::Conflict.into());
+        }
+        plan
+    } else {
+        PreviewMaterialization::new(&id.task, &id.revision, asset)?
+    };
     let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
     let writes = plan
         .contract
@@ -236,7 +358,8 @@ fn inspect(
         params![
             deployment.namespace,
             deployment.incarnation,
-            plan.contract.canonical_json()
+            plan.contract.canonical_json(),
+            plan.assets().len() as i64
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -284,6 +407,7 @@ fn inspect(
         return Err(CommandError::Format);
     }
     let mut materialization = None;
+    let mut materializations = None;
     let status = match (
         stored.epoch,
         stored.state.as_str(),
@@ -335,16 +459,14 @@ fn inspect(
                         &completion.outcome,
                         NAMESPACE,
                     )?;
-                    if preview_output(&bundle).is_none() || !plan.contract.matches(&bundle) {
-                        return Err(CommandError::Format);
+                    let mut evidence = plan
+                        .evidence(&commit, &bundle)
+                        .map_err(|_| CommandError::Format)?;
+                    if plan.assets().len() == 1 {
+                        materialization = Some(evidence.remove(asset).ok_or(CommandError::Format)?);
+                    } else {
+                        materializations = Some(evidence);
                     }
-                    let mut records = NativeMaterialization::from_accepted_bundle(&commit, &bundle);
-                    let record = records.pop().ok_or(CommandError::Format)?;
-                    materialization = Some(PreviewMaterializationEvidence {
-                        id: record.id,
-                        commit: record.commit,
-                        artifact: record.artifact.to_value(),
-                    });
                     "succeeded"
                 }
                 _ => return Err(CommandError::Format),
@@ -358,6 +480,7 @@ fn inspect(
         asset: asset.into(),
         status,
         materialization,
+        materializations,
     })
 }
 

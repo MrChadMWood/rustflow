@@ -2,7 +2,7 @@
 -- rest of the dedicated graph and evidence cardinality in the same snapshot.
 SELECT d.active, coalesce((
     d.namespace = ?1 AND d.incarnation = ?2 AND d.preview_rerun_digest IS NULL
-    AND i.scope_count = 1 AND i.required_outputs = ?3
+    AND i.scope_count = ?4 AND i.required_outputs = ?3
     AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
     AND i.protected_binding IS NULL AND i.protected_consumption IS NULL
     AND i.gated_dispatch = 0 AND i.gated_recipe IS NULL
@@ -11,7 +11,7 @@ SELECT d.active, coalesce((
     AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1
         AND incarnation = d.incarnation AND generation_floor = 0)
     AND (SELECT count(*) FROM attempt) = i.epoch
-    AND (SELECT count(*) FROM declared_write) = 1
+    AND (SELECT count(*) FROM declared_write) = ?4
     AND (SELECT count(*) FROM write_reservation) = i.epoch
     AND (SELECT highwater FROM write_generation WHERE singleton = 1) = i.epoch
     AND (SELECT count(*) FROM accepted) = (i.state = 'accepted')
