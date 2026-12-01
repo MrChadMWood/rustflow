@@ -139,7 +139,7 @@ or attest current availability. The [local PostgreSQL preview](postgres-preview.
 supports the same opt-in with the bytes stored on the runner host. Without
 opt-in, bytes are not an accepted result. Do not put secrets in returned values.
 
-### Materialize one declared asset on SQLite
+### Materialize one declared asset
 
 For one unpartitioned asset, use a source file with one no-input task and one
 declared key. For example:
@@ -157,6 +157,10 @@ flow materialize totals.py --db totals.sqlite --artifact-root /absolute/private/
 flow inspect-materialization sales:daily/totals --db totals.sqlite
 ```
 
+For a precreated, empty PostgreSQL 16 database on the trusted local Unix
+socket, select its DSN and replace `--db totals.sqlite` with `--postgres` in
+both commands. The artifact root remains on the runner host.
+
 The SDK equivalents are `local.materialize(source, db, artifact_root=...)`
 and `local.inspect_materialization(asset, db)`. `materialize` needs a fresh
 database and the same trusted persistent storage setup as bounded local bytes.
@@ -172,7 +176,7 @@ Loss or expiry does not prove that task code stopped. If acknowledgement is
 missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.
 
-This route does not support PostgreSQL, multi-output or mixed DAGs, retry,
+This route does not support multi-output or mixed DAGs, retry,
 resume, rerun, recovery copies, partitions, checks, or historical asset
 satisfaction. An accepted materialization is not proof of logical data change.
 
@@ -195,6 +199,7 @@ exact wheel under test:
 python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the

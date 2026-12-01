@@ -1,33 +1,35 @@
 //! Explicit one-output preview over the native scoped publication commands.
 
 use super::{
-    Args, Backend, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result, child, store,
+    Args, Backend, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result, SocketEndpoint, child, store,
     wire::{AttemptReply, Request, WireValue},
     write_response,
 };
 use flow_model::{
-    native_task::{Completion, OutcomeStatus, TaskCommands},
+    native_task::{Completion, OutcomeStatus, Receipt, TaskCommands},
     result_bundle::ResultBundle,
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
+        SqliteTaskStore,
         local_preview::{NAMESPACE, failed_outcome, valid_preview_asset_key},
-        preview_materialization::PreviewMaterialization,
+        preview_materialization::{PreviewMaterialization, PreviewMaterializationReport},
     },
 };
+use flow_store_postgres::PostgresTasks;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let Args::Execute {
         mode: Mode::Run,
-        backend: Backend::Sqlite(db),
+        backend,
         artifact_root: Some(root),
         python,
         workers: 1,
@@ -53,10 +55,82 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     }
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new(&task.name, &plan.digest()?, asset)?;
-    store::require_fresh_sqlite(&db)?;
-    let cas = LocalArtifacts::initialize(&root, NAMESPACE).map_err(|_| Error::Artifact)?;
-    let mut store = store::initialize_sqlite(&db)?;
-    store.submit_preview_materialization(&publication)?;
+    let succeeded = match &backend {
+        Backend::Sqlite(db) => {
+            store::require_fresh_sqlite(db)?;
+            let cas = initialize_cas(&root)?;
+            let mut store = store::initialize_sqlite(db)?;
+            store.submit_preview_materialization(&publication)?;
+            publish(store, &publication, &cas, &plan, &python)?
+        }
+        Backend::Postgres => {
+            let endpoint = SocketEndpoint::from_env()?;
+            endpoint.require_fresh()?;
+            let cas = initialize_cas(&root)?;
+            let store = PostgresTasks::initialize_preview_materialization(
+                endpoint.connect(false)?,
+                &publication,
+            )?;
+            publish(store, &publication, &cas, &plan, &python)?
+        }
+    };
+    let report = inspect_backend(&backend, asset).map_err(|_| Error::Materialization)?;
+    if report.status != if succeeded { "succeeded" } else { "failed" } {
+        return Err(Error::Materialization);
+    }
+    write_response(&report)?;
+    Ok(u8::from(!succeeded))
+}
+
+fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
+    LocalArtifacts::initialize(root, NAMESPACE).map_err(|_| Error::Artifact)
+}
+
+trait MaterializationStore: TaskCommands {
+    fn accept_local(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt>;
+}
+
+macro_rules! materialization_store {
+    ($store:ty) => {
+        impl MaterializationStore for $store {
+            fn accept_local(
+                &mut self,
+                completion: &Completion,
+                bundle: &ResultBundle,
+                cas: &LocalArtifacts,
+                deadline: Instant,
+            ) -> Result<Receipt> {
+                self.complete_local_materializations(
+                    completion,
+                    bundle,
+                    cas,
+                    MAX_ARTIFACT_BYTES,
+                    deadline,
+                )
+                .map_err(|_| Error::Materialization)
+            }
+        }
+    };
+}
+materialization_store!(SqliteTaskStore);
+materialization_store!(PostgresTasks);
+
+fn publish<S: MaterializationStore>(
+    mut store: S,
+    publication: &PreviewMaterialization,
+    cas: &LocalArtifacts,
+    plan: &Plan,
+    python: &Path,
+) -> Result<bool>
+where
+    Error: From<S::Error>,
+{
     let worker = store.register_worker("local-materializer")?;
     let started = Instant::now();
     let claim = store
@@ -65,11 +139,11 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let request = Request {
         version: 1,
         source: &plan.source,
-        task: &task.name,
+        task: &publication.invocation.id.task,
         inputs: BTreeMap::new(),
         artifacts: true,
     };
-    let bytes = match child::run(&python, &request, started, claim.lease_until_ms) {
+    let bytes = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => {
             WireValue::Bytes(bytes).into_bytes()
         }
@@ -108,24 +182,15 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
     let receipt = match &bundle {
-        Some(bundle) => store.complete_local_materializations(
-            &completion,
-            bundle,
-            &cas,
-            MAX_ARTIFACT_BYTES,
-            deadline,
-        ),
-        None => store.complete(&completion),
-    }
-    .map_err(|_| Error::Materialization)?;
+        Some(bundle) => store.accept_local(&completion, bundle, cas, deadline),
+        None => store
+            .complete(&completion)
+            .map_err(|_| Error::Materialization),
+    }?;
     if receipt.completion != completion {
         return Err(Error::Materialization);
     }
-    let report = store
-        .inspect_preview_materialization(asset)
-        .map_err(|_| Error::Materialization)?;
-    write_response(&report)?;
-    Ok(u8::from(bundle.is_none()))
+    Ok(bundle.is_some())
 }
 
 pub(super) fn inspect(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
@@ -134,18 +199,32 @@ pub(super) fn inspect(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
         .and_then(|value| value.into_string().ok())
         .filter(|asset| valid_preview_asset_key(asset))
         .ok_or(Error::Usage)?;
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--db")) {
-        return Err(Error::Usage);
-    }
-    let db = args
-        .next()
-        .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--"))
-        .map(PathBuf::from)
-        .ok_or(Error::Usage)?;
+    let backend = match args.next().as_deref().and_then(|value| value.to_str()) {
+        Some("--db") => Backend::Sqlite(
+            args.next()
+                .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--"))
+                .map(PathBuf::from)
+                .ok_or(Error::Usage)?,
+        ),
+        Some("--postgres") => Backend::Postgres,
+        _ => return Err(Error::Usage),
+    };
     if args.next().is_some() {
         return Err(Error::Usage);
     }
-    let report = store::open_sqlite_read_only(&db)?.inspect_preview_materialization(&asset)?;
+    let report = inspect_backend(&backend, &asset)?;
     write_response(&report)?;
     Ok(0)
+}
+
+fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializationReport> {
+    match backend {
+        Backend::Sqlite(db) => {
+            Ok(store::open_sqlite_read_only(db)?.inspect_preview_materialization(asset)?)
+        }
+        Backend::Postgres => Ok(PostgresTasks::inspect_preview_materialization(
+            &mut SocketEndpoint::from_env()?.connect(true)?,
+            asset,
+        )?),
+    }
 }

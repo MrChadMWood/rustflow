@@ -38,6 +38,15 @@ pub struct PreviewMaterialization {
 }
 
 impl PreviewMaterialization {
+    /// The exact output contract and whole-asset write declaration authority.
+    pub fn contract(&self) -> &MaterializedOutputContract {
+        &self.contract
+    }
+
+    /// The validated human-readable key used to derive the output contract.
+    pub fn asset(&self) -> &str {
+        &self.key
+    }
     /// Bind one exact no-input invocation. Asset and coordinate identities do
     /// not depend on the producer revision; the output binding does.
     pub fn new(task: &str, revision: &str, asset: &str) -> Result<Self> {
@@ -181,7 +190,9 @@ fn valid_reference(reference: &ArtifactRef) -> bool {
         && reference.byte_count() <= MAX_ARTIFACT_BYTES
 }
 
-pub(super) fn preview_output(bundle: &ResultBundle) -> Option<&ArtifactRef> {
+/// Recognize the bounded preview shape; this does not validate ownership,
+/// output binding, or object durability.
+pub fn preview_output(bundle: &ResultBundle) -> Option<&ArtifactRef> {
     let [output] = bundle.materialized_outputs()? else {
         return None;
     };
