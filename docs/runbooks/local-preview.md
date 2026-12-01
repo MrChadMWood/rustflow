@@ -212,12 +212,20 @@ leaves the producer `pending` with no evidence and its descendants `blocked`.
 If the prerequisite is lost, there is no authoritative execution report;
 passive inspection still shows the unclaimed producer as `pending`.
 
-The preview runs one worker, accepts no data inputs, and allows ordinary
+The preview runs one worker and allows ordinary
 followers to return `None`, booleans, or signed 64-bit integers. A follower is
 eligible only after every predecessor has a successful native receipt. If the
 producer fails or is lost before acceptance, no follower runs. A follower's
 failure does not undo the accepted publication or block independent siblings
 whose own predecessors succeeded.
+
+On SQLite only, a producer with exactly one asset can receive its sole
+prerequisite’s scalar result using `inputs={"value": "prepare"}` instead of
+`after=["prepare"]`. Declare the matching `value` parameter on the producer.
+RustFlow reads the exact committed `None`, boolean, or signed 64-bit integer
+from the receipt selected by native admission. It does not dispatch the producer
+if that evidence is unavailable or inconsistent. Other data edges, artifact
+inputs, and data inputs to a multi-asset producer are not supported on this route.
 
 For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map of all ordinary
@@ -256,6 +264,7 @@ python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/pre
 python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the

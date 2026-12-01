@@ -3,7 +3,7 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, TaskCommands,
+        OutcomeStatus, PredecessorEvidence, TaskCommands,
     },
     preview_submission::PreviewSubmission,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
@@ -1568,31 +1568,12 @@ where
         .map(|(name, value)| (name.as_str(), value.clone()))
         .collect();
     for evidence in &claim.predecessors {
-        let receipt = store
-            .lookup(&evidence.commit)?
-            .ok_or(Error::Native)?
-            .completion;
-        let id = &receipt.fence.invocation;
-        // Accepted history retains its original fence, even after restore;
-        // match the predecessor invocation, not the new claim's incarnation.
-        if receipt.commit != evidence.commit
-            || receipt.status != OutcomeStatus::Succeeded
-            || receipt.outcome != evidence.outcome
-            || receipt.fence.deployment.namespace != claim.fence.deployment.namespace
-            || id.run != claim.invocation.id.run
-            || id.revision != claim.invocation.id.revision
-            || id.task != evidence.task
-        {
-            return Err(Error::Native);
-        }
+        verify_predecessor(store, claim, evidence)?;
         // A control-only edge requires accepted success, not result data.
         if !data_producers.contains(&evidence.task) {
             continue;
         }
-        let bundle = store.lookup_bundle(&receipt.commit)?.ok_or(Error::Native)?;
-        if bundle.outcome_digest() != evidence.outcome {
-            return Err(Error::Native);
-        }
+        let bundle = predecessor_bundle(store, evidence)?;
         let value = if let Some(reference) = preview_artifact(&bundle) {
             read_artifact(cas, reference, started + Duration::from_secs(30))?
         } else {
@@ -1616,6 +1597,46 @@ where
         materialization_assets: &[],
     };
     child::run(python, &request, started, claim.lease_until_ms)
+}
+
+fn verify_predecessor<S: PreviewStore>(
+    store: &S,
+    claim: &Admission,
+    evidence: &PredecessorEvidence,
+) -> Result<()>
+where
+    Error: From<S::Error>,
+{
+    let receipt = store
+        .lookup(&evidence.commit)?
+        .ok_or(Error::Native)?
+        .completion;
+    let id = &receipt.fence.invocation;
+    // Accepted history retains its original fence, even after restore.
+    if receipt.commit != evidence.commit
+        || receipt.status != OutcomeStatus::Succeeded
+        || receipt.outcome != evidence.outcome
+        || receipt.fence.deployment.namespace != claim.fence.deployment.namespace
+        || id.run != claim.invocation.id.run
+        || id.revision != claim.invocation.id.revision
+        || id.task != evidence.task
+    {
+        return Err(Error::Native);
+    }
+    Ok(())
+}
+
+fn predecessor_bundle<S: PreviewStore>(
+    store: &S,
+    evidence: &PredecessorEvidence,
+) -> Result<ResultBundle> {
+    let bundle = store
+        .lookup_bundle(&evidence.commit)?
+        .ok_or(Error::Native)?;
+    if bundle.outcome_digest() != evidence.outcome {
+        return Err(Error::Native);
+    }
+    Ok(bundle)
 }
 
 fn finish<S: PreviewStore>(

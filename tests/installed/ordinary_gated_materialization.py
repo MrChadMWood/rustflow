@@ -369,9 +369,9 @@ def journey(root, flow, python, env, pg=None):
         "two-producers": source_text.replace(
             middle, '@task(after=["producer"], assets=["ns:e"])\ndef middle():'
         ),
-        "gate-data-edge": short.replace(GATE, 'inputs={"value": "z_prepare"}').replace(
-            "def producer():", "def producer(value):"
-        ),
+        "mixed-gate-edge": short.replace(
+            GATE, f'{GATE}, inputs={{"value": "z_prepare"}}'
+        ).replace("def producer():", "def producer(value):"),
         "descendant-data-edge": source_text.replace(
             middle, '@task(inputs={"value": "producer"})\ndef middle(value):'
         ),

@@ -41,6 +41,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read(io::stdin().lock())?;
     let (prerequisite, task, followers) = materialization_order(&plan)?;
+    if !task.inputs.is_empty() && matches!(backend, Backend::Postgres) {
+        return Err(Error::Contract);
+    }
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers
@@ -163,10 +166,7 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
         || plan.placement.is_some()
         || plan.repair_source.is_some()
         || plan.tasks.len() > 4
-        || plan
-            .tasks
-            .iter()
-            .any(|task| !task.inputs.is_empty() || task.retry.is_some())
+        || plan.tasks.iter().any(|task| task.retry.is_some())
     {
         return Err(Error::Contract);
     }
@@ -177,8 +177,21 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
         .ok_or(Error::Contract)?;
     let producer = order[index];
     let prerequisite = match &order[..index] {
-        [] if producer.after.is_empty() => None,
-        [task] if task.after.is_empty() && producer.after == [task.name.as_str()] => Some(*task),
+        [] if producer.after.is_empty() && producer.inputs.is_empty() => None,
+        [task]
+            if task.after.is_empty()
+                && task.inputs.is_empty()
+                && (producer.inputs.is_empty() && producer.after == [task.name.as_str()]
+                    || producer.assets.len() == 1
+                        && producer.after.is_empty()
+                        && producer
+                            .inputs
+                            .values()
+                            .map(String::as_str)
+                            .eq([task.name.as_str()])) =>
+        {
+            Some(*task)
+        }
         _ => return Err(Error::Contract),
     };
     if producer.assets.len() > 4 {
@@ -188,6 +201,7 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
     let followers = &order[index + 1..];
     for task in followers {
         if !task.assets.is_empty()
+            || !task.inputs.is_empty()
             || !task
                 .after
                 .iter()
@@ -240,7 +254,6 @@ where
         outcomes.insert(task.name.clone(), outcome);
     }
     let completion = if prerequisite.is_none_or(|task| successes.contains(task.name.as_str())) {
-        let predecessors = prerequisite.map(|task| task.name.as_str()).into_iter();
         Some(publish(
             &mut store,
             &worker,
@@ -248,7 +261,6 @@ where
             cas,
             plan,
             python,
-            predecessors,
         )?)
     } else {
         None
@@ -379,18 +391,23 @@ macro_rules! materialization_store {
 materialization_store!(SqliteTaskStore, claim);
 materialization_store!(PostgresTasks, claim_preview_materialization);
 
-fn publish<'a, S: MaterializationStore>(
+fn publish<S: MaterializationStore>(
     store: &mut S,
     worker: &str,
     publication: &PreviewMaterialization,
     cas: &LocalArtifacts,
     plan: &Plan,
     python: &Path,
-    predecessors: impl Iterator<Item = &'a str>,
 ) -> Result<Completion>
 where
     Error: From<S::Error>,
 {
+    let task = plan
+        .tasks
+        .iter()
+        .find(|task| task.name == publication.invocation.id.task)
+        .ok_or(Error::Contract)?;
+    let predecessors = task.predecessors();
     let started = Instant::now();
     let claim = store
         .claim_materialization(&publication.invocation.id, worker)?
@@ -400,16 +417,33 @@ where
         || !claim
             .predecessors
             .iter()
-            .map(|row| row.task.as_str())
-            .eq(predecessors)
+            .map(|row| &row.task)
+            .eq(&predecessors)
     {
         return Err(Error::Materialization);
+    }
+    let mut inputs = BTreeMap::new();
+    if let Some((parameter, upstream)) = task.inputs.first_key_value() {
+        let [evidence] = claim.predecessors.as_slice() else {
+            return Err(Error::Materialization);
+        };
+        if &evidence.task != upstream {
+            return Err(Error::Materialization);
+        }
+        // Never pass the in-memory worker return. Resolve the exact committed
+        // outcome named by native admission and reject non-scalar evidence.
+        super::verify_predecessor(store, &claim, evidence)?;
+        let bundle = super::predecessor_bundle(store, evidence)?;
+        inputs.insert(
+            parameter.as_str(),
+            WireValue::Scalar(Scalar::from_bundle(&bundle)?),
+        );
     }
     let request = Request {
         version: 1,
         source: &plan.source,
         task: &publication.invocation.id.task,
-        inputs: BTreeMap::new(),
+        inputs,
         artifacts: true,
         materialization_assets: if publication.assets().len() > 1 {
             publication.assets()
