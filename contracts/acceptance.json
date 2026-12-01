@@ -1590,7 +1590,12 @@
         "R32-M5-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --locked -p flow-store --lib native_task::preview_materialization::tests::acceptance_is_atomic_and_read_only_after_reopen_without_cas && python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl",
+        "covers": "SQLite: verified local bytes precede native acceptance; forced rollback leaves no receipt, materialization or outbox event. The installed preview projects exact accepted publication evidence and reports no publication on task failure or worker loss.",
+        "limitations": "One local unpartitioned asset only. No remote upload, multi-output contract, or collection of orphan bytes.",
+        "inputs": "Matching Linux x86_64 CPython preview wheel and fresh private local storage."
+      }
     },
     {
       "acceptance_id": "R32-P05",
