@@ -1,5 +1,6 @@
 //! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets,
 //! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
+//! A standalone SQLite producer can instead request exactly one declared asset.
 //! Gated graphs support one ordinary prerequisite and up to two scalar followers;
 //! the prerequisite can opt into a bounded local artifact return. SQLite alone
 //! also supports two scalar prerequisites and up to one scalar follower. No
@@ -24,7 +25,7 @@ use flow_model::{
         OutputEvidence, ProposedOutcome, ResultBundle,
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -47,6 +48,26 @@ pub struct PreviewMaterialization {
     assets: Vec<String>,
     slots: Vec<EmptyOutputSlot>,
     contract: MaterializedOutputContract,
+    selection: Option<PreviewMaterializationSelection>,
+}
+
+/// Exact declarations and request on the standalone SQLite subset route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewMaterializationSelection {
+    pub declared_assets: Vec<String>,
+    pub requested_assets: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RetainedAssets {
+    All(Vec<String>),
+    Subset(PreviewMaterializationSelection),
+}
+
+fn no_inputs() -> String {
+    blob_digest(b"rustflow/local-materialization/v1/no-inputs")
 }
 
 impl PreviewMaterialization {
@@ -55,14 +76,19 @@ impl PreviewMaterialization {
         &self.contract
     }
 
-    /// The first declared key (the sole key on the single-output route).
+    /// The first required output key (the requested key on the subset route).
     pub fn asset(&self) -> &str {
         &self.assets[0]
     }
 
-    /// All human-readable keys, sorted in lexical order.
+    /// The exact required output keys, sorted in lexical order.
     pub fn assets(&self) -> &[String] {
         &self.assets
+    }
+
+    /// The declarations and request for a subset plan, if any.
+    pub fn selection(&self) -> Option<&PreviewMaterializationSelection> {
+        self.selection.as_ref()
     }
 
     /// Bind an exact single-output no-input invocation.
@@ -70,18 +96,34 @@ impl PreviewMaterialization {
         Self::new_batch(task, revision, &[asset.into()])
     }
 
+    /// Bind exactly one requested output, independently pinning the full
+    /// declaration. Only standalone SQLite submission accepts this plan.
+    pub fn new_subset(
+        task: &str,
+        revision: &str,
+        declared: &[String],
+        requested: &str,
+    ) -> Result<Self> {
+        let declared_assets = Self::canonical_keys(declared)?;
+        require(declared_assets.iter().any(|key| key == requested))?;
+        let mut plan = Self::new(task, revision, requested)?;
+        let selection = PreviewMaterializationSelection {
+            declared_assets,
+            requested_assets: vec![requested.into()],
+        };
+        let canonical = serde_json::to_string(&selection).map_err(|_| CommandError::Format)?;
+        plan.invocation.inputs = blob_digest(
+            format!("rustflow/local-materialization/v1/subset\0{canonical}").as_bytes(),
+        );
+        plan.selection = Some(selection);
+        Ok(plan)
+    }
+
     /// Bind one indivisible no-input invocation. Asset and coordinate identities
     /// do not depend on the producer revision; the output bindings do.
     pub fn new_batch(task: &str, revision: &str, assets: &[String]) -> Result<Self> {
-        require(
-            valid_key(task)
-                && valid_digest(revision)
-                && (1..=MAX_OUTPUTS).contains(&assets.len())
-                && assets.iter().all(|asset| valid_preview_asset_key(asset)),
-        )?;
-        let mut assets = assets.to_vec();
-        assets.sort_unstable();
-        require(assets.windows(2).all(|pair| pair[0] != pair[1]))?;
+        require(valid_key(task) && valid_digest(revision))?;
+        let assets = Self::canonical_keys(assets)?;
         let slots = assets
             .iter()
             .map(|asset| Self::slot(task, revision, asset))
@@ -96,14 +138,62 @@ impl PreviewMaterialization {
                     task: task.into(),
                 },
                 definition: revision.into(),
-                inputs: blob_digest(b"rustflow/local-materialization/v1/no-inputs"),
+                inputs: no_inputs(),
                 output_contract: contract.digest(),
                 loss_policy: LossPolicy::Hold,
             },
             assets,
             slots,
             contract,
+            selection: None,
         })
+    }
+
+    fn canonical_keys(assets: &[String]) -> Result<Vec<String>> {
+        require(
+            (1..=MAX_OUTPUTS).contains(&assets.len())
+                && assets.iter().all(|asset| valid_preview_asset_key(asset)),
+        )?;
+        let mut assets = assets.to_vec();
+        assets.sort_unstable();
+        require(assets.windows(2).all(|pair| pair[0] != pair[1]))?;
+        Ok(assets)
+    }
+
+    fn retained_assets(&self) -> Result<Option<String>> {
+        if let Some(selection) = self.selection() {
+            serde_json::to_string(selection)
+        } else if self.assets().len() > 1 {
+            serde_json::to_string(self.assets())
+        } else {
+            return Ok(None);
+        }
+        .map(Some)
+        .map_err(|_| CommandError::Format)
+    }
+
+    fn parse_retained_assets(id: &InvocationId, raw: &str) -> Result<Self> {
+        let retained: RetainedAssets =
+            serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+        let plan = match retained {
+            RetainedAssets::All(keys) => Self::new_batch(&id.task, &id.revision, &keys),
+            RetainedAssets::Subset(selection) => {
+                let [requested] = selection.requested_assets.as_slice() else {
+                    return Err(CommandError::Format);
+                };
+                Self::new_subset(
+                    &id.task,
+                    &id.revision,
+                    &selection.declared_assets,
+                    requested,
+                )
+            }
+        }
+        .map_err(|_| CommandError::Format)?;
+        if plan.retained_assets()?.as_deref() != Some(raw) {
+            return Err(CommandError::Format);
+        }
+        Ok(plan)
     }
 
     fn slot(task: &str, revision: &str, asset: &str) -> Result<EmptyOutputSlot> {
@@ -170,7 +260,7 @@ impl PreviewMaterialization {
         .map_err(|_| Rejection::Invalid.into())
     }
 
-    /// Project the exact accepted contract into evidence keyed by declared asset.
+    /// Project the exact accepted contract into evidence keyed by required output.
     /// The caller supplies the accepted commit and bundle from the native receipt.
     pub fn evidence(
         &self,
@@ -207,6 +297,8 @@ pub struct PreviewMaterializationReport {
     pub task: String,
     pub asset: String,
     pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<PreviewMaterializationSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub materialization: Option<PreviewMaterializationEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -298,8 +390,19 @@ impl SqliteTaskStore {
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
-        let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?;
+        require(dag.is_none() || plan.selection().is_none())?;
+        let expected = if let Some(selection) = plan.selection() {
+            PreviewMaterialization::new_subset(
+                &id.task,
+                &id.revision,
+                &selection.declared_assets,
+                plan.asset(),
+            )?
+        } else {
+            PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?
+        };
         require(self.deployment.namespace == NAMESPACE && plan.invocation == expected.invocation)?;
+        let retained_assets = expected.retained_assets()?;
         let contract = expected.contract.canonical_json();
         let writes = expected
             .contract
@@ -327,16 +430,11 @@ impl SqliteTaskStore {
                 dag.submit_prerequisites(tx, deployment, &expected)?;
             }
             submit(tx, deployment)?;
-            if expected.assets().len() > 1 {
+            if let Some(retained_assets) = &retained_assets {
                 let updated = tx.execute(
                     "UPDATE invocation SET preview_materialization_assets = ?4
                      WHERE (run, revision, task) = (?1, ?2, ?3)",
-                    params![
-                        id.run,
-                        id.revision,
-                        id.task,
-                        json!(expected.assets()).to_string()
-                    ],
+                    params![id.run, id.revision, id.task, retained_assets],
                 )?;
                 if updated != 1 {
                     return Err(CommandError::Format);
@@ -415,9 +513,6 @@ fn inspect(
     asset: &str,
 ) -> Result<PreviewMaterializationReport> {
     let (plan, stored, counts) = if let Some(graph) = dag::Graph::read(tx)? {
-        if !graph.producer.assets().iter().any(|key| key == asset) {
-            return Err(Rejection::Conflict.into());
-        }
         let counts = graph.ordinary_counts(tx, deployment)?;
         (graph.producer, graph.producer_row, counts)
     } else {
@@ -438,28 +533,18 @@ fn read_single_producer(tx: &Connection, asset: &str) -> Result<PreviewMateriali
     if id.run != RUN || rows.next()?.is_some() {
         return Err(Rejection::Conflict.into());
     }
-    let retained: Option<String> = tx.query_row(
+    match read_retained_assets(tx, &id)? {
+        Some(retained) => PreviewMaterialization::parse_retained_assets(&id, &retained),
+        None => PreviewMaterialization::new(&id.task, &id.revision, asset),
+    }
+}
+
+fn read_retained_assets(tx: &Connection, id: &InvocationId) -> Result<Option<String>> {
+    Ok(tx.query_row(
         "SELECT preview_materialization_assets FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
         params![id.run, id.revision, id.task],
         |r| r.get(0),
-    )?;
-    let plan = if let Some(retained) = retained {
-        let keys: Vec<String> =
-            serde_json::from_str(&retained).map_err(|_| CommandError::Format)?;
-        let plan = PreviewMaterialization::new_batch(&id.task, &id.revision, &keys)
-            .map_err(|_| CommandError::Format)?;
-        let canonical = serde_json::to_string(plan.assets()).map_err(|_| CommandError::Format)?;
-        if plan.assets().len() < 2 || canonical != retained {
-            return Err(CommandError::Format);
-        }
-        if !plan.assets().iter().any(|key| key == asset) {
-            return Err(Rejection::Conflict.into());
-        }
-        plan
-    } else {
-        PreviewMaterialization::new(&id.task, &id.revision, asset)?
-    };
-    Ok(plan)
+    )?)
 }
 
 fn inspect_producer(
@@ -533,9 +618,8 @@ fn inspect_producer(
     }) {
         return Err(CommandError::Format);
     }
-    let mut materialization = None;
-    let mut materializations = None;
-    let status = match (
+    let mut evidence = None;
+    let mut status = match (
         stored.epoch,
         stored.state.as_str(),
         attempt.as_ref(),
@@ -565,14 +649,10 @@ fn inspect_producer(
                         &completion.outcome,
                         NAMESPACE,
                     )?;
-                    let mut evidence = plan
-                        .evidence(&completion.commit, &bundle)
-                        .map_err(|_| CommandError::Format)?;
-                    if plan.assets().len() == 1 {
-                        materialization = Some(evidence.remove(asset).ok_or(CommandError::Format)?);
-                    } else {
-                        materializations = Some(evidence);
-                    }
+                    evidence = Some(
+                        plan.evidence(&completion.commit, &bundle)
+                            .map_err(|_| CommandError::Format)?,
+                    );
                     "succeeded"
                 }
                 _ => return Err(CommandError::Format),
@@ -580,11 +660,28 @@ fn inspect_producer(
         }
         _ => return Err(CommandError::Format),
     };
+    // A negative projection must not hide corrupt pins or accepted evidence.
+    let selection = plan.selection();
+    let declared = selection.map_or(plan.assets(), |s| s.declared_assets.as_slice());
+    if !declared.iter().any(|key| key == asset) {
+        return Err(Rejection::Conflict.into());
+    }
+    let (mut materialization, mut materializations) = (None, None);
+    if !plan.assets().iter().any(|key| key == asset) {
+        status = "unrequested";
+    } else if let Some(mut evidence) = evidence {
+        if plan.assets().len() == 1 {
+            materialization = Some(evidence.remove(asset).ok_or(CommandError::Format)?);
+        } else {
+            materializations = Some(evidence);
+        }
+    }
     Ok(PreviewMaterializationReport {
         version: 1,
         task: id.task.clone(),
         asset: asset.into(),
         status,
+        selection: selection.cloned(),
         materialization,
         materializations,
     })

@@ -67,7 +67,7 @@ pub struct Plan {
 impl Plan {
     /// Validate the followers and pin them to the single root.
     pub fn new(root: &PreviewMaterialization, followers: &[(String, Vec<String>)]) -> Result<Self> {
-        require((1..=MAX_FOLLOWERS).contains(&followers.len()))?;
+        require(root.selection().is_none() && (1..=MAX_FOLLOWERS).contains(&followers.len()))?;
         Ok(Self {
             assets: root.assets().to_vec(),
             followers: order_followers(root, None, followers)?,
@@ -138,7 +138,8 @@ impl GatedPlan {
         followers: &[(String, Vec<String>)],
     ) -> Result<Self> {
         require(
-            valid_key(prerequisite)
+            producer.selection().is_none()
+                && valid_key(prerequisite)
                 && prerequisite != producer.invocation.id.task
                 && followers.len() <= MAX_GATED_FOLLOWERS,
         )?;
@@ -331,7 +332,9 @@ impl InstalledMaterializationGraphPlan {
         prerequisites: &[String],
         followers: &[(String, Vec<String>)],
     ) -> Result<Self> {
-        require(prerequisites.len() == 2 && followers.len() <= 1)?;
+        require(
+            producer.selection().is_none() && prerequisites.len() == 2 && followers.len() <= 1,
+        )?;
         let id = &producer.invocation.id;
         let roots = canonical_predecessors(id, prerequisites).ok_or(Rejection::Invalid)?;
         let followers = if let Some((task, after)) = followers.first() {
@@ -535,7 +538,7 @@ impl Graph {
             .contract
             .writes(NAMESPACE)
             .map_err(|_| CommandError::Format)?;
-        let assets = (producer.assets().len() > 1).then(|| json!(producer.assets()).to_string());
+        let assets = producer.retained_assets()?;
         let producer_row = check_binding(
             tx,
             &producer.invocation,
@@ -709,6 +712,30 @@ fn single_producer_role(tx: &Connection, id: &InvocationId) -> Result<Role> {
             |r| r.get::<_, bool>(0),
         )?
     {
+        return Err(CommandError::Format);
+    }
+    let retained = read_retained_assets(tx, id)?;
+    if let Some(raw) = &retained {
+        let plan = PreviewMaterialization::parse_retained_assets(id, raw)?;
+        let writes = plan
+            .contract
+            .writes(NAMESPACE)
+            .map_err(|_| CommandError::Format)?;
+        check_binding(
+            tx,
+            &plan.invocation,
+            &[],
+            Some(&writes),
+            Some(&plan.contract.canonical_json()),
+            Some(raw),
+        )?;
+    } else if read_invocation(tx, id)?
+        .ok_or(CommandError::Format)?
+        .invocation
+        .inputs
+        != no_inputs()
+    {
+        // A removed subset object must not downgrade to a single-output plan.
         return Err(CommandError::Format);
     }
     Ok(Role::Producer)
