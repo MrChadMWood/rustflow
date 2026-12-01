@@ -130,6 +130,10 @@ def main(argv=None):
         "--artifact-root", metavar="ABS", help="existing private artifact store"
     )
     materialize.add_argument(
+        "--completed-empty", action="store_true",
+        help="record coverage for one standalone SQLite asset returning COMPLETED_EMPTY; no artifact store",
+    )
+    materialize.add_argument(
         "--asset", metavar="KEY", action="append",
         help="exact declared key (repeat once to select a pair)",
     )
@@ -307,7 +311,16 @@ def main(argv=None):
     if options.command == "materialize":
         if options.asset is not None and len(options.asset) > 2:
             materialize.error("expected one key or two distinct keys")
-        if options.dry_run:
+        if options.completed_empty:
+            if (
+                options.db is None
+                or options.postgres
+                or options.artifact_root is not None
+                or options.asset is not None
+                or options.dry_run
+            ):
+                materialize.error("completed-empty requires SQLite and no selection or artifact store")
+        elif options.dry_run:
             if (
                 options.asset is None
                 or options.db is not None
@@ -344,6 +357,7 @@ def main(argv=None):
                     options.db,
                     postgres=options.postgres,
                     artifact_root=options.artifact_root,
+                    completed_empty=options.completed_empty,
                     **selection,
                 )
                 status = 0

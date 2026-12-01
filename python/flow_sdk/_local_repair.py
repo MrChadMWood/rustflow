@@ -12,6 +12,7 @@ import warnings
 from .local import (
     _TASK_LIMIT,
     _WIRE_LIMIT,
+    _completed_empty_producer,
     _decode,
     _identifier,
     _plan,
@@ -115,13 +116,19 @@ def _verify(raw):
         static_fields,
         static_fields | {"requested_asset"},
         static_fields | {"requested_assets"},
+        static_fields | {"completed_empty"},
     ):
         parameter = next(iter(message.keys() - static_fields), None)
-        _, tasks = _plan(message["original"], subset_parameter=parameter)
+        subset_parameter = None if parameter == "completed_empty" else parameter
+        _, tasks = _plan(message["original"], subset_parameter=subset_parameter)
         if parameter == "requested_assets":
             _subset_pair_producer(_task_entries(tasks), message[parameter])
         elif parameter == "requested_asset":
             _subset_producer(_task_entries(tasks), message["requested_asset"])
+        elif parameter == "completed_empty":
+            if message["completed_empty"] is not True:
+                raise ValueError("invalid completed-empty static request")
+            _completed_empty_producer(_task_entries(tasks))
         else:
             _reject_subsettable(tasks.values())
         _check_declarations(message["tasks"], tasks)

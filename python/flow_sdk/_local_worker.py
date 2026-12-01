@@ -4,10 +4,12 @@ import os
 import sys
 
 from .local import (
+    COMPLETED_EMPTY,
     RetryTask,
     _ARTIFACT_LIMIT,
     _MATERIALIZATION_ASSET_LIMIT,
     _WIRE_LIMIT,
+    _completed_empty_producer,
     _decode,
     _encode,
     _identifier,
@@ -44,6 +46,19 @@ def _request(raw):
     message = _decode(raw)
     if not _version_one(message):
         raise ValueError("invalid worker request")
+    if "completed_empty" in message:
+        if (
+            message.keys() != {"version", "source", "task", "inputs", "completed_empty"}
+            or message["completed_empty"] is not True
+            or type(message["inputs"]) is not dict
+            or message["inputs"]
+        ):
+            raise ValueError("invalid completed-empty worker request")
+        code, tasks = _plan(message["source"])
+        producer = _completed_empty_producer(_task_entries(tasks))
+        if message["task"] != producer["name"]:
+            raise ValueError("completed-empty worker request does not match local plan")
+        return code, producer["name"], {}, False, False, None, None, True
     artifacts = message.pop("artifacts", False)
     singular = "requested_asset" in message
     pair = "requested_assets" in message
@@ -126,6 +141,7 @@ def _execute(
     artifacts,
     materialization_assets=None,
     requested_asset=None,
+    completed_empty=False,
 ):
     namespace = {"__name__": "_flow_local_source"}
     # Module initialization and import errors are not task classifications.
@@ -146,6 +162,9 @@ def _execute(
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}
         raise
+    if completed_empty:
+        status = "completed_empty" if value is COMPLETED_EMPTY else "failed"
+        return {"version": 1, "status": status}
     if materialization_assets is not None:
         if type(value) is not dict or len(value) != len(materialization_assets):
             return {"version": 1, "status": "failed"}

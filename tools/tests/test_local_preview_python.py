@@ -2074,6 +2074,58 @@ class LocalWorker(unittest.TestCase):
             timeout=10,
         )
 
+    def test_completed_empty_requires_the_marker_by_identity_and_an_explicit_request(self):
+        prefix = (
+            "from flow_sdk.local import task, COMPLETED_EMPTY, RetryTask\n"
+            "@task(assets=['warehouse:daily'])\ndef source():\n"
+        )
+        frame = {"version": 1, "task": "source", "inputs": {}}
+        for body, expected in (
+            ("return COMPLETED_EMPTY", "completed_empty"),
+            ("return None", "failed"),
+            ("return b''", "failed"),
+            ("return b'data'", "failed"),
+            ("return object()", "failed"),
+            ("return type('Equal', (), {'__eq__': lambda *args: True})()", "failed"),
+            ("raise RetryTask()", "failed"),
+            ("raise RuntimeError()", "failed"),
+        ):
+            with self.subTest(body=body):
+                source = prefix + "    " + body
+                result = self.worker(raw=json.dumps({
+                    **frame, "source": source, "completed_empty": True,
+                }).encode())
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertEqual(json.loads(result.stdout), {"version": 1, "status": expected})
+        for mode in ({}, {"artifacts": True}):
+            result = self.worker(raw=json.dumps({
+                **frame, "source": prefix + "    return COMPLETED_EMPTY", **mode,
+            }).encode())
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(json.loads(result.stdout), {"version": 1, "status": "failed"})
+
+    def test_invalid_completed_empty_worker_frames_run_no_task_body(self):
+        source = (
+            "from flow_sdk.local import task, COMPLETED_EMPTY\n"
+            "import os\n@task(assets=['warehouse:daily'])\ndef source():\n"
+            "    os._exit(37)\n"
+        )
+        frame = {
+            "version": 1, "task": "source", "inputs": {}, "source": source,
+            "completed_empty": True,
+        }
+        for changes in (
+            {"completed_empty": False}, {"completed_empty": 1}, {"inputs": {"seed": None}},
+            {"inputs": []}, {"artifacts": False}, {"requested_asset": "warehouse:daily"},
+            {"materialization_assets": []}, {"task": "other"},
+            {"source": source.replace("@task(assets", '@task(retry={"delay_ms": 10}, assets')},
+            {"source": source.replace("'warehouse:daily'", "'warehouse:daily', 'warehouse:weekly'")},
+            {"source": source + "\n@task\ndef other(): return None\n"},
+        ):
+            with self.subTest(changes=changes):
+                result = self.worker(raw=json.dumps({**frame, **changes}).encode())
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b""))
+
     def test_scalars_and_declared_inputs(self):
         for expression, expected in [
             ("False", False),

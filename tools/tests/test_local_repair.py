@@ -198,6 +198,36 @@ class LocalRepair(unittest.TestCase):
         self.refuse(frame(["ns:first", "ns:forged"]))
         self.refuse(frame(["ns:first"]))
 
+    def test_static_completed_empty_matches_the_exact_standalone_declaration(self):
+        source = (
+            "import math.no_such_local_asset_module\n"
+            "from flow_sdk.local import task, COMPLETED_EMPTY\n"
+            '@task(assets=["ns:first"])\n'
+            "def B():\n    return COMPLETED_EMPTY\n"
+        )
+        tasks = [{"name": "B", "inputs": {}, "assets": ["ns:first"]}]
+        frame = {"version": 1, "original": source, "tasks": tasks, "completed_empty": True}
+        self.accept(json.dumps(frame).encode())
+        for changes in (
+            {"completed_empty": False}, {"completed_empty": 1}, {"artifacts": False},
+            {"requested_asset": "ns:first"}, {"repaired": source, "repair_tasks": ["B"]},
+            {"tasks": [{**tasks[0], "assets": ["ns:forged"]}]},
+            {
+                "original": source.replace('"ns:first"', '"ns:first", "ns:second"'),
+                "tasks": [{**tasks[0], "assets": ["ns:first", "ns:second"]}],
+            },
+            {
+                "original": source + "\n@task\ndef Z():\n    return None\n",
+                "tasks": [*tasks, {"name": "Z", "inputs": {}}],
+            },
+            {
+                "original": source.replace("@task(assets", '@task(retry={"delay_ms": 10}, assets'),
+                "tasks": [{**tasks[0], "retry": {"delay_ms": 10}}],
+            },
+        ):
+            with self.subTest(changes=changes):
+                self.refuse(json.dumps({**frame, **changes}).encode())
+
     def test_body_repair_preserves_explicit_asset_declarations(self):
         original = (
             "from flow_sdk.local import task\n"

@@ -15,6 +15,7 @@ import tokenize
 import warnings
 
 __all__ = [
+    "COMPLETED_EMPTY",
     "LocalCommandError",
     "LocalRunIncomplete",
     "RetryTask",
@@ -81,6 +82,10 @@ class LocalRunIncomplete(LocalCommandError):
 
 class RetryTask(Exception):
     """Explicitly classify a task failure as safe to retry if it opted in."""
+
+
+# The worker compares by identity, never by equality or truthiness.
+COMPLETED_EMPTY = object()
 
 
 def task(
@@ -272,7 +277,7 @@ def _imports(node):
                 node, "relative and wildcard imports are unsupported"
             )
         if node.module == "flow_sdk.local" and all(
-            alias.name in ("task", "RetryTask") and alias.asname is None
+            alias.name in ("task", "RetryTask", "COMPLETED_EMPTY") and alias.asname is None
             for alias in node.names
         ):
             return [alias.name for alias in node.names]
@@ -285,7 +290,7 @@ def _imports(node):
     ):
         raise _declaration_error(
             node,
-            "only standard library imports and local task and RetryTask imports are supported",
+            "only standard library imports and local task, RetryTask and COMPLETED_EMPTY imports are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -1263,7 +1268,8 @@ def _check_materializations(evidence, asset, expected_assets):
 
 
 def _check_materialization_report(
-    report, asset, task, declared_assets, expected, *, selected=None, inspect_subset=False
+    report, asset, task, declared_assets, expected, *, selected=None, inspect_subset=False,
+    completed_empty=False, inspect_completed_empty=False,
 ):
     if (
         not _version_one(report)
@@ -1274,6 +1280,26 @@ def _check_materialization_report(
     ):
         raise ValueError
     fields = {"version", "task", "asset", "status"}
+    if "completed_empty" in report:
+        if (
+            not (completed_empty or inspect_completed_empty)
+            or selected is not None
+            or report["status"] != "succeeded"
+            or report.keys() != fields | {"completed_empty"}
+        ):
+            raise ValueError
+        evidence = report["completed_empty"]
+        if (
+            type(evidence) is not dict
+            or evidence.keys() != {"commit"}
+            or not _native_key(evidence["commit"])
+        ):
+            raise ValueError
+        return
+    if completed_empty:
+        if report["status"] == "succeeded" or report.keys() != fields:
+            raise ValueError
+        return
     if "selection" in report:
         if selected is None and not inspect_subset:
             raise ValueError
@@ -1374,6 +1400,8 @@ def _materialization_report(
     artifact_prerequisite=None,
     selected=None,
     inspect_subset=False,
+    completed_empty=False,
+    inspect_completed_empty=False,
 ):
     expected = _MATERIALIZATION_STATUSES
     if inspect_subset:
@@ -1398,6 +1426,8 @@ def _materialization_report(
                 expected,
                 selected=selected,
                 inspect_subset=inspect_subset,
+                completed_empty=completed_empty,
+                inspect_completed_empty=inspect_completed_empty,
             )
         else:
             _check_dag_materialization_report(
@@ -1411,6 +1441,21 @@ def _materialization_report(
     if task is not None and result.returncode == 1:
         raise LocalRunIncomplete(report)
     return report
+
+
+def _completed_empty_producer(tasks):
+    if len(tasks) == 1:
+        entry = tasks[0]
+        if (
+            entry.keys() == {"name", "inputs", "assets"}
+            and not entry["inputs"]
+            and len(entry["assets"]) == 1
+        ):
+            return entry
+    raise ValueError(
+        "completed-empty requires one standalone task declaring exactly one asset, "
+        "without inputs, after, retry, or subsettable"
+    )
 
 
 def _materialization_graph(tasks):
@@ -1513,7 +1558,10 @@ def preview_materialization(source, *, asset=None, assets=None):
     }
 
 
-def materialize(source, db=None, *, postgres=False, artifact_root, asset=None, assets=None):
+def materialize(
+    source, db=None, *, postgres=False, artifact_root=None, asset=None, assets=None,
+    completed_empty=False,
+):
     """Materialize a producer's declared assets in a fresh local database.
 
     Select a SQLite path or postgres=True (trusted Unix socket via
@@ -1537,6 +1585,13 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None, a
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
+
+    With ``completed_empty=True``, use a fresh SQLite path and omit the artifact
+    root and any selection. The source must have one standalone task declaring
+    exactly one key, with no inputs, after, retry, or subsettable option. Return
+    the exact ``COMPLETED_EMPTY`` marker. Success records coverage with a
+    ``completed_empty`` commit and no materialization or artifact. ``None`` and
+    all byte returns, including empty bytes, fail this contract.
 
     With ``asset=key``, either backend supports one selected key. The source must
     contain one task declaring two to four unpartitioned assets with subsettable=True
@@ -1571,14 +1626,26 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None, a
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
     """
+    if type(completed_empty) is not bool:
+        raise ValueError("completed_empty must be True or False")
+    if completed_empty and (
+        db is None or postgres is not False or artifact_root is not None
+        or asset is not None or assets is not None
+    ):
+        raise ValueError("completed-empty requires SQLite and no selection or artifact store")
     parameter, selected = _materialization_selection(asset, assets)
     backend = _backend_args(db, postgres)
-    root = _absolute_path(
-        artifact_root, "--artifact-root requires an absolute path", require_absolute=True
-    )
+    if not completed_empty:
+        root = _absolute_path(
+            artifact_root, "--artifact-root requires an absolute path", require_absolute=True
+        )
+        backend.extend(["--artifact-root", root])
     plan = _execution_plan(source, subset_parameter=parameter)
     ordinary, prerequisites = None, ()
-    if parameter == "requested_assets":
+    if completed_empty:
+        entry = _completed_empty_producer(plan["tasks"])
+        plan["completed_empty"] = True
+    elif parameter == "requested_assets":
         entry = _subset_pair_producer(plan["tasks"], selected)
         plan["requested_assets"] = selected
     elif parameter == "requested_asset":
@@ -1588,8 +1655,9 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None, a
         entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
     declared = entry["assets"]
     artifact_prerequisite = prerequisites[0] if len(entry["inputs"]) == 1 else None
-    plan["artifacts"] = True
-    args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)
+    if not completed_empty:
+        plan["artifacts"] = True
+    args = _execution_args("materialize", backend, 1)
     frame = _encode(plan)
     try:
         result = _native((args, frame), capture=True)
@@ -1607,6 +1675,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None, a
         prerequisites=prerequisites,
         artifact_prerequisite=artifact_prerequisite,
         selected=selected,
+        completed_empty=completed_empty,
     )
 
 
@@ -1619,6 +1688,8 @@ def inspect_materialization(asset, db=None, *, postgres=False):
     accepted "materializations" map.
     For a subsettable task it reports the retained selection and an
     unrequested sibling has status "unrequested" with no evidence.
+    For SQLite completed-empty success it reports the retained commit in
+    "completed_empty", with no materialization evidence.
     No source, task execution, or artifact store access is needed. The report
     describes retained native evidence, not current availability of the bytes.
     """
@@ -1626,7 +1697,8 @@ def inspect_materialization(asset, db=None, *, postgres=False):
         raise ValueError("asset must be a valid declared asset key")
     args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
     return _materialization_report(
-        _native((args, None), capture=True), asset, inspect_subset=True
+        _native((args, None), capture=True), asset, inspect_subset=True,
+        inspect_completed_empty=not postgres,
     )
 
 

@@ -139,6 +139,42 @@ or attest current availability. The [local PostgreSQL preview](postgres-preview.
 supports the same opt-in with the bytes stored on the runner host. Without
 opt-in, bytes are not an accepted result. Do not put secrets in returned values.
 
+### Record completed-empty coverage on SQLite
+
+If a task intentionally produces no data for one unpartitioned asset, return
+the explicit `COMPLETED_EMPTY` marker from a standalone no-input task with one
+declared key:
+
+```python
+from flow_sdk.local import task, COMPLETED_EMPTY
+
+@task(assets=["sales:daily/totals"])
+def totals():
+    return COMPLETED_EMPTY
+```
+
+Run against a fresh SQLite database. Omit `--artifact-root` and asset selections:
+
+```sh
+flow local materialize totals.py --db empty.sqlite --completed-empty
+flow inspect-materialization sales:daily/totals --db empty.sqlite
+```
+
+The SDK equivalents are `local.materialize(source, db, completed_empty=True)`
+and `local.inspect_materialization("sales:daily/totals", db)`. Success reports
+`status: "succeeded"` with `completed_empty: {"commit": ...}` instead of
+materialization evidence. The native commit records coverage for the exact
+declared key without creating an artifact. Inspection can read it after reopening
+the database, without the source, a worker, or an artifact store.
+
+`None`, bytes (even `b""`), and task exceptions are failures in this mode and
+record no coverage. Only this mode accepts the marker; `flow run` and byte
+materialization keep their own return contracts. There is no PostgreSQL, CAS,
+selection, placement, retry, continuation, dependency, or multi-task support
+in this mode.
+If a worker is lost or an acknowledgement is missing, inspect the same database.
+A hold does not prove that the task stopped or authorize another attempt.
+
 ### Materialize declared assets from one task
 
 For one unpartitioned asset, use a source file with one no-input task and one
