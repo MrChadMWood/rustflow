@@ -103,11 +103,10 @@ fn order_followers(
     Ok(ordered)
 }
 
-/// SQLite-only extension to the retained format. Keep `Plan` and its canonical
-/// root-producer representation shared and unchanged.
+/// Retained extension for a producer with one ordinary prerequisite.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct GatedPlan {
+pub struct GatedPlan {
     assets: Vec<String>,
     prerequisite: String,
     followers: Vec<(String, Vec<String>)>,
@@ -115,13 +114,17 @@ pub(super) struct GatedPlan {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-pub(super) enum RetainedPlan {
+/// Exact retained materialization graph, with or without a prerequisite.
+pub enum RetainedPlan {
+    /// The producer is the root.
     Root(Plan),
+    /// One ordinary task gates the producer.
     Gated(GatedPlan),
 }
 
 impl RetainedPlan {
-    pub(super) fn gated(
+    /// Validate a bounded graph with one ordinary prerequisite.
+    pub fn gated(
         producer: &PreviewMaterialization,
         prerequisite: &str,
         followers: &[(String, Vec<String>)],
@@ -138,7 +141,8 @@ impl RetainedPlan {
         }))
     }
 
-    pub(super) fn producer_after(&self) -> &[String] {
+    /// Required-success predecessors of the producer.
+    pub fn producer_after(&self) -> &[String] {
         match self {
             Self::Root(_) => &[],
             Self::Gated(plan) => std::slice::from_ref(&plan.prerequisite),
@@ -152,18 +156,34 @@ impl RetainedPlan {
         }
     }
 
-    fn followers(&self) -> &[(String, Vec<String>)] {
+    /// Ordinary descendants and their required-success predecessors.
+    pub fn followers(&self) -> &[(String, Vec<String>)] {
         match self {
             Self::Root(plan) => plan.followers(),
             Self::Gated(plan) => &plan.followers,
         }
     }
 
-    fn canonical(&self) -> Result<String> {
+    /// Serialize the exact graph in its canonical representation.
+    pub fn canonical(&self) -> Result<String> {
         match self {
             Self::Root(plan) => plan.canonical(),
             Self::Gated(plan) => serde_json::to_string(plan).map_err(|_| CommandError::Format),
         }
+    }
+
+    /// Revalidate retained bytes against the exact producer and canonical form.
+    pub fn parse(producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
+        let retained: Self = serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+        let expected = match retained {
+            Self::Root(plan) => Plan::new(producer, plan.followers()).map(Self::Root),
+            Self::Gated(plan) => Self::gated(producer, &plan.prerequisite, &plan.followers),
+        }
+        .map_err(|_| CommandError::Format)?;
+        if raw != expected.canonical()? {
+            return Err(CommandError::Format);
+        }
+        Ok(expected)
     }
 
     pub(super) fn submit(
@@ -226,18 +246,9 @@ impl Graph {
             serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
         let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
             .map_err(|_| CommandError::Format)?;
-        let expected = match retained {
-            RetainedPlan::Root(plan) => {
-                Plan::new(&producer, plan.followers()).map(RetainedPlan::Root)
-            }
-            RetainedPlan::Gated(plan) => {
-                RetainedPlan::gated(&producer, &plan.prerequisite, &plan.followers)
-            }
-        }
-        .map_err(|_| CommandError::Format)?;
+        let expected = RetainedPlan::parse(&producer, &raw)?;
         let after = expected.producer_after();
         if id != producer.invocation.id
-            || raw != expected.canonical()?
             || !tx.query_row(
                 "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT 5)",
                 [1 + after.len() as i64 + expected.followers().len() as i64],

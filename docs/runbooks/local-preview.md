@@ -204,7 +204,7 @@ def notify():
 ```
 
 The materializing task must be the only task that declares assets. On either
-backend it can be the root. On SQLite it can instead depend directly on one
+backend it can be the root or depend directly on one
 ordinary prerequisite, with up to two ordinary tasks after the producer. The
 prerequisite is the sole root. The producer cannot claim or reserve assets until
 that prerequisite has a successful native receipt. A known prerequisite failure
@@ -254,6 +254,8 @@ python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_gated_materialization.py /absolute/path/to/preview.whl --postgres
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the

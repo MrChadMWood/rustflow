@@ -41,9 +41,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read(io::stdin().lock())?;
     let (prerequisite, task, followers) = materialization_order(&plan)?;
-    if prerequisite.is_some() && matches!(backend, Backend::Postgres) {
-        return Err(Error::Contract);
-    }
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers
@@ -81,7 +78,14 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             PostgresTasks::require_fresh_preview_materialization(&mut endpoint.connect(true)?)?;
             let cas = initialize_cas(&root)?;
             let client = endpoint.connect(false)?;
-            let store = if followers.is_empty() {
+            let store = if let Some(prerequisite) = prerequisite {
+                PostgresTasks::initialize_preview_gated_materialization_dag(
+                    client,
+                    &publication,
+                    &prerequisite.name,
+                    &bindings,
+                )?
+            } else if followers.is_empty() {
                 PostgresTasks::initialize_preview_materialization(client, &publication)?
             } else {
                 PostgresTasks::initialize_preview_materialization_dag(
@@ -90,7 +94,15 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                     &bindings,
                 )?
             };
-            execute(store, &publication, None, &followers, &cas, &plan, &python)?
+            execute(
+                store,
+                &publication,
+                prerequisite,
+                &followers,
+                &cas,
+                &plan,
+                &python,
+            )?
         }
     };
     let accepted_commit = completion
