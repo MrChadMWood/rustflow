@@ -300,7 +300,7 @@ fn completed_empty_uses_exact_pin_and_atomic_acceptance_without_cas() {
     drop(store);
     let report =
         PostgresTasks::inspect_preview_materialization(&mut connect(EMPTY), ASSET).unwrap();
-    assert_eq!(report.status, "completed_empty");
+    assert_eq!(report.status, "succeeded");
     assert_eq!(report.completed_empty.unwrap().commit, completion.commit);
     assert!(report.materialization.is_none());
     assert!(report.materializations.is_none());

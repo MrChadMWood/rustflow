@@ -964,7 +964,7 @@ fn read_producer(
                             completed_empty = Some(PreviewCompletedEmptyEvidence {
                                 commit: commit.into(),
                             });
-                            "completed_empty"
+                            "succeeded"
                         } else {
                             evidence = Some(
                                 plan.evidence(commit, &bundle)
