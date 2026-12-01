@@ -12,6 +12,7 @@ enum Evidence {
     Standard,
     VerifiedLocalReturn,
     VerifiedLocalMaterialization,
+    VerifiedLocalMixed,
 }
 
 pub(super) fn read_contract(
@@ -156,6 +157,49 @@ impl PostgresTasks {
         )
     }
 
+    pub(super) fn preflight_preview_mixed(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Option<Receipt>, Error> {
+        self.command(|tx| {
+            let fence = &completion.fence;
+            if fence.deployment != self.deployment {
+                return Err(Rejection::Stale.into());
+            }
+            let id = &fence.invocation;
+            let head = placement::lock_head_state(tx, false)?;
+            let invocation = lock_invocation(tx, id)?;
+            preview_materialization::verify_mixed_request(tx, &self.deployment, id, &head, bundle)?;
+            let replay = replay_completion(
+                tx,
+                &self.deployment.namespace,
+                completion,
+                None,
+                Some(bundle.canonical_bytes()),
+                None,
+            )?;
+            if replay.is_none() {
+                active_fence(tx, invocation.as_ref(), fence)?;
+            }
+            Ok(replay)
+        })
+    }
+
+    pub(super) fn complete_verified_preview_mixed(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt, Error> {
+        self.accept_evidence(
+            completion,
+            None,
+            Some(bundle),
+            None,
+            Evidence::VerifiedLocalMixed,
+        )
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn replay_local_bundle(
         &self,
@@ -196,7 +240,9 @@ impl PostgresTasks {
                 && bundle.and_then(preview_artifact).is_some()
                     == (route == Evidence::VerifiedLocalReturn)
                 && bundle.and_then(preview_outputs).is_some()
-                    == (route == Evidence::VerifiedLocalMaterialization),
+                    == (route == Evidence::VerifiedLocalMaterialization)
+                && bundle.is_some_and(|b| b.mixed_outputs().is_some())
+                    == (route == Evidence::VerifiedLocalMixed),
         )?;
         let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
         let prepared = capture
@@ -222,6 +268,9 @@ impl PostgresTasks {
                 replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref())
             };
             let id = &completion.fence.invocation;
+            if route == Evidence::VerifiedLocalMixed && id.run != preview_materialization::RUN {
+                return Err(Rejection::Conflict.into());
+            }
             if id.run != preview_materialization::RUN && let Some(accepted) = replay(tx)? {
                 return Ok(accepted);
             }
@@ -245,9 +294,16 @@ impl PostgresTasks {
                 }
             }
             let invocation = lock_invocation(tx, id)?;
+            if route == Evidence::VerifiedLocalMixed {
+                preview_materialization::verify_mixed_request(
+                    tx, &self.deployment, id,
+                    materialization_head.as_ref().ok_or(Error::Invariant)?,
+                    bundle.ok_or(Error::Invariant)?,
+                )?;
+            }
             // A same-task completion may have committed while we waited on its lock.
             if let Some(accepted) = replay(tx)? {
-                if let Some(head) = &materialization_head {
+                if route != Evidence::VerifiedLocalMixed && let Some(head) = &materialization_head {
                     preview_materialization::verify_route(tx, &self.deployment, id, head)?;
                 }
                 return Ok(accepted);
@@ -269,11 +325,16 @@ impl PostgresTasks {
             let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
             if let Some(head) = materialization_head {
                 use preview_materialization::Role;
-                let role = preview_materialization::verify_route(tx, &self.deployment, id, &head)?;
+                let role = if route == Evidence::VerifiedLocalMixed {
+                    Role::MixedProducer // checked above under the same lock
+                } else {
+                    preview_materialization::verify_route(tx, &self.deployment, id, &head)?
+                };
                 if !match completion.status {
                     OutcomeStatus::Succeeded => match role {
                         Role::Producer => route == Evidence::VerifiedLocalMaterialization,
                         Role::CompletedEmptyProducer => route == Evidence::Standard && bundle.is_some_and(|b| b.empty_outputs().is_some()),
+                        Role::MixedProducer => route == Evidence::VerifiedLocalMixed,
                         Role::ArtifactPrerequisite if route == Evidence::VerifiedLocalReturn => true,
                         Role::ArtifactPrerequisite | Role::Scalar => bundle.is_some_and(ResultBundle::is_inline_ordinary),
                     },

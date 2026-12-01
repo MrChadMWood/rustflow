@@ -661,9 +661,20 @@ impl TaskCommands for PostgresTasks {
     fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation, Error> {
         validate(id.is_valid())?;
         self.command(|tx| {
+            let preview_head = if id.run == preview_materialization::RUN {
+                Some(placement::lock_head_state(tx, false)?)
+            } else {
+                None
+            };
             let Some(invocation) = lock_invocation(tx, id)? else {
                 return Ok(Cancellation::NotFound);
             };
+            if let Some(head) = preview_head
+                && preview_materialization::verify_route(tx, &self.deployment, id, &head)?
+                    == preview_materialization::Role::MixedProducer
+            {
+                return Err(Rejection::Conflict.into());
+            }
             cancel_locked(tx, &invocation)
         })
     }

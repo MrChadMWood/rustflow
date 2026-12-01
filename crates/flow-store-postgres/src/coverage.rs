@@ -1,10 +1,13 @@
 //! Required completed-empty output coverage, not materialization.
 use super::*;
-use flow_model::result_bundle::{EmptyOutputContract, MaterializedOutputContract, ResultBundle};
+use flow_model::result_bundle::{
+    EmptyOutputContract, MaterializedOutputContract, MixedOutputContract, ResultBundle,
+};
 
 pub(super) enum RequiredOutputs {
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),
+    Mixed(MixedOutputContract),
 }
 
 impl RequiredOutputs {
@@ -14,6 +17,11 @@ impl RequiredOutputs {
             // contract is exact for empty coverage regardless of storage;
             // only materialized outputs need backend-specific artifact checks.
             Self::Empty(contract) => contract.matches(bundle),
+            Self::Mixed(contract) => {
+                local_materialization
+                    && preview_materialization::mixed_reference(bundle).is_some()
+                    && contract.matches(bundle)
+            }
             Self::Materialized(contract) => {
                 contract.matches(bundle)
                     && if local_materialization {
@@ -28,7 +36,9 @@ impl RequiredOutputs {
 }
 
 pub(super) fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
-    bundle.empty_outputs().is_some() || bundle.materialized_outputs().is_some()
+    bundle.empty_outputs().is_some()
+        || bundle.materialized_outputs().is_some()
+        || bundle.mixed_outputs().is_some()
 }
 
 impl PostgresTasks {
@@ -89,6 +99,18 @@ pub(super) fn check_pin(
     namespace: &str,
     raw: &str,
 ) -> Result<RequiredOutputs, Error> {
+    // The mixed pin is not a generic or restored output contract. The actual
+    // preview role and exact plan are also checked by the admission/completion paths.
+    if id.run == preview_materialization::RUN
+        && let Ok(contract) = MixedOutputContract::parse(raw)
+    {
+        let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
+        if contract.digest() != digest || !write_scope::matches_declaration(tx, id, Some(&writes))?
+        {
+            return Err(Error::Invariant);
+        }
+        return Ok(RequiredOutputs::Mixed(contract));
+    }
     let contract = EmptyOutputContract::parse(raw).map_err(|_| Error::Invariant)?;
     let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
     if !write_scope::matches_declaration(tx, id, Some(&writes))? {

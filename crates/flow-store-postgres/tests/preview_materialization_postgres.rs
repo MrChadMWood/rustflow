@@ -42,6 +42,9 @@ const EMPTY: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_COMPLETED_EMPTY";
 const EMPTY_LOST: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_COMPLETED_EMPTY_LOST";
 const EMPTY_FAILED: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_COMPLETED_EMPTY_FAILED";
 
+#[path = "support/preview_mixed.rs"]
+mod mixed;
+
 struct Scratch(PathBuf);
 
 impl Scratch {

@@ -5,21 +5,28 @@
 //! bounded local artifact.
 //! A standalone single-output producer can instead pin completed-empty
 //! coverage with no CAS, return value or checks.
+//! A standalone two-output producer can pin one empty slot and one local
+//! artifact slot, with one atomic acceptance for both.
 //! The database is create-only; no worker can resume it. A failed or lost
 //! producer attempt retains its reservation. SQL and CAS are not one transaction:
 //! durable bytes left by a failed acceptance are not materializations.
 use super::*;
+use flow_model::artifact_ref::ArtifactRef;
 use flow_model::protected_admission::WriteSet;
 use flow_model::result_bundle::{Coverage, ResultBundle};
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        local_preview::{NAMESPACE, failed_outcome, preview_artifact, valid_preview_asset_key},
+        local_preview::{
+            MAX_ARTIFACT_BYTES, NAMESPACE, failed_outcome, preview_artifact,
+            valid_preview_asset_key,
+        },
         preview_materialization::{
             InstalledMaterializationGraphPlan, MaterializationGraphPlan,
             PreviewCompletedEmptyEvidence, PreviewMaterialization, PreviewMaterializationDag,
             PreviewMaterializationEvidence, PreviewMaterializationReport,
-            PreviewMaterializationSelection, RetainedMaterializationDag, preview_outputs,
+            PreviewMaterializationSelection, PreviewMixedOutputEvidence,
+            RetainedMaterializationDag, preview_outputs,
         },
     },
 };
@@ -53,8 +60,9 @@ impl PostgresTasks {
     }
 
     /// Atomically initialize a standalone producer with all required outputs
-    /// or one or two selected outputs, or exact single-output completed-empty
-    /// coverage, in a fresh, precreated dedicated PostgreSQL 16+ database. No CAS I/O.
+    /// or one or two selected outputs, exact single-output completed-empty
+    /// coverage, or a two-output mixed batch. Uses a fresh, precreated
+    /// dedicated PostgreSQL 16+ database. No CAS I/O.
     pub fn initialize_preview_materialization(
         client: Client,
         plan: &PreviewMaterialization,
@@ -140,12 +148,17 @@ impl PostgresTasks {
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<Self, Error> {
         validate(
-            plan.mixed_empty_asset().is_none()
-                && (dag.is_none() || (!plan.is_completed_empty() && plan.selection().is_none())),
+            dag.is_none()
+                || (!plan.is_completed_empty()
+                    && plan.selection().is_none()
+                    && plan.mixed_empty_asset().is_none()),
         )?;
         let id = &plan.invocation.id;
         let expected = if plan.is_completed_empty() {
             PreviewMaterialization::new_completed_empty(&id.task, &id.revision, plan.asset())
+                .map_err(|_| Rejection::Invalid)?
+        } else if let Some(empty_asset) = plan.mixed_empty_asset() {
+            PreviewMaterialization::new_mixed(&id.task, &id.revision, plan.assets(), empty_asset)
                 .map_err(|_| Rejection::Invalid)?
         } else if let Some(selection) = plan.selection() {
             reconstruct_subset(id, selection).ok_or(Rejection::Invalid)?
@@ -160,6 +173,9 @@ impl PostgresTasks {
             (None, Some(dag)) => Some(dag.canonical().map_err(|_| Error::Invariant)?),
             (None, None) if expected.is_completed_empty() => {
                 Some(canonical_completed_empty(expected.asset())?)
+            }
+            (None, None) if let Some(empty_asset) = expected.mixed_empty_asset() => {
+                Some(canonical_mixed(expected.assets(), empty_asset)?)
             }
             (None, None) => None,
             (Some(_), Some(_)) => return Err(Error::Invariant),
@@ -229,6 +245,16 @@ impl PostgresTasks {
     /// Fence a completed-empty worker whose reply was lost. The exact live
     /// claim is required; this neither accepts an outcome nor releases scope.
     pub fn hold_preview_completed_empty(&mut self, fence: &Fence) -> Result<(), Error> {
+        self.hold_preview_coverage(fence, Role::CompletedEmptyProducer)
+    }
+
+    /// Fence a mixed producer after a lost reply without accepting an outcome
+    /// or releasing either reserved scope.
+    pub fn hold_preview_mixed(&mut self, fence: &Fence) -> Result<(), Error> {
+        self.hold_preview_coverage(fence, Role::MixedProducer)
+    }
+
+    fn hold_preview_coverage(&mut self, fence: &Fence, role: Role) -> Result<(), Error> {
         let id = &fence.invocation;
         validate(valid_fence(fence) && self.deployment.namespace == NAMESPACE && id.run == RUN)?;
         self.command(|tx| {
@@ -237,7 +263,7 @@ impl PostgresTasks {
             }
             let head = placement::lock_head_state(tx, false)?;
             let invocation = lock_invocation(tx, id)?;
-            if verify_route(tx, &self.deployment, id, &head)? != Role::CompletedEmptyProducer {
+            if verify_route(tx, &self.deployment, id, &head)? != role {
                 return Err(Rejection::Conflict.into());
             }
             let (attempt, _) = active_fence(tx, invocation.as_ref(), fence)?;
@@ -256,6 +282,33 @@ impl PostgresTasks {
             }
             Ok(())
         })
+    }
+
+    /// Accept the exact mixed batch. Only fresh acceptance verifies durable
+    /// local bytes, outside SQL. Replays verify retained evidence instead.
+    pub fn complete_preview_mixed(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<Receipt, Error> {
+        validate(
+            self.deployment.namespace == NAMESPACE
+                && completion.fence.invocation.run == RUN
+                && valid_fence(&completion.fence)
+                && valid_key(&completion.commit)
+                && bundle.status() == completion.status
+                && bundle.outcome_digest() == completion.outcome,
+        )?;
+        let reference = mixed_reference(bundle).ok_or(Rejection::Invalid)?;
+        if let Some(receipt) = self.preflight_preview_mixed(completion, bundle)? {
+            return Ok(receipt);
+        }
+        cas.verify_durable(reference, byte_limit, deadline)
+            .map_err(Error::Artifact)?;
+        self.complete_verified_preview_mixed(completion, bundle)
     }
 
     /// Accept all exact local outputs under one live native fence. Verify the
@@ -352,8 +405,45 @@ fn canonical_completed_empty(asset: &str) -> Result<String, Error> {
     serde_json::to_string(asset).map_err(|_| Error::Invariant)
 }
 
+// Same retained plan shape as SQLite; distinct from the DAG and subset objects.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MixedPin<A, E> {
+    declared_assets: A,
+    empty_asset: E,
+}
+
+fn canonical_mixed(assets: &[String], empty_asset: &str) -> Result<String, Error> {
+    serde_json::to_string(&MixedPin {
+        declared_assets: assets,
+        empty_asset,
+    })
+    .map_err(|_| Error::Invariant)
+}
+
+pub(super) fn mixed_reference(bundle: &ResultBundle) -> Option<&ArtifactRef> {
+    if bundle.workspace() != NAMESPACE {
+        return None;
+    }
+    bundle
+        .mixed_outputs()?
+        .iter()
+        .find_map(|output| match &output.coverage {
+            Coverage::Materialized(reference)
+                if reference.workspace_id() == NAMESPACE
+                    && reference.s3_object().is_none()
+                    && reference.byte_count() <= MAX_ARTIFACT_BYTES =>
+            {
+                Some(reference)
+            }
+            _ => None,
+        })
+}
+
 fn output_pin(plan: &PreviewMaterialization) -> Result<(WriteSet, String), Error> {
-    let (writes, contract) = if let Some(empty) = plan.completed_empty_contract() {
+    let (writes, contract) = if let Some(mixed) = plan.mixed_contract() {
+        (mixed.writes(NAMESPACE), mixed.canonical_json())
+    } else if let Some(empty) = plan.completed_empty_contract() {
         (empty.writes(NAMESPACE), empty.canonical_json())
     } else {
         let materialized = plan.contract();
@@ -421,13 +511,17 @@ struct Graph {
 pub(super) enum Role {
     Producer,
     CompletedEmptyProducer,
+    MixedProducer,
     Scalar,
     ArtifactPrerequisite,
 }
 
 impl Role {
     pub(super) fn is_producer(self) -> bool {
-        matches!(self, Self::Producer | Self::CompletedEmptyProducer)
+        matches!(
+            self,
+            Self::Producer | Self::CompletedEmptyProducer | Self::MixedProducer
+        )
     }
 
     fn accepts_ordinary(self, bundle: &ResultBundle) -> bool {
@@ -454,6 +548,8 @@ impl Graph {
         if self.producer.invocation.id == *id {
             let role = if self.plan.is_completed_empty() {
                 Role::CompletedEmptyProducer
+            } else if self.plan.mixed_contract().is_some() {
+                Role::MixedProducer
             } else {
                 Role::Producer
             };
@@ -471,7 +567,10 @@ impl Graph {
         tx: &mut Transaction<'_>,
         deployment: &Deployment,
     ) -> Result<(), Error> {
-        if self.plan.selection().is_some() || self.plan.is_completed_empty() {
+        if self.plan.selection().is_some()
+            || self.plan.is_completed_empty()
+            || self.plan.mixed_contract().is_some()
+        {
             read_producer(tx, deployment, self, true)?;
         }
         Ok(())
@@ -488,6 +587,26 @@ pub(super) fn verify_route(
     let role = graph.binding(id)?.1;
     graph.validate_standalone_authority(tx, deployment)?;
     Ok(role)
+}
+
+pub(super) fn verify_mixed_request(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    id: &InvocationId,
+    head: &placement::Head,
+    bundle: &ResultBundle,
+) -> Result<(), Error> {
+    let graph = read_graph(tx, deployment, head)?;
+    if graph.binding(id)?.1 != Role::MixedProducer
+        || mixed_reference(bundle).is_none()
+        || !graph
+            .plan
+            .mixed_contract()
+            .is_some_and(|contract| contract.matches(bundle))
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    graph.validate_standalone_authority(tx, deployment)
 }
 
 /// Under the invocation lock, capture the committed predecessor evidence and
@@ -551,6 +670,13 @@ pub(super) fn verify_bundle(
             .plan
             .completed_empty_contract()
             .is_some_and(|contract| contract.matches(bundle)),
+        Role::MixedProducer => {
+            mixed_reference(bundle).is_some()
+                && graph
+                    .plan
+                    .mixed_contract()
+                    .is_some_and(|contract| contract.matches(bundle))
+        }
         Role::Scalar | Role::ArtifactPrerequisite => role.accepts_ordinary(bundle),
     };
     if !valid {
@@ -661,6 +787,21 @@ fn read_plan(
     ),
     Error,
 > {
+    if let Some(raw) = retained
+        && let Ok(pin) = serde_json::from_str::<MixedPin<Vec<String>, String>>(raw)
+    {
+        let plan = PreviewMaterialization::new_mixed(
+            &id.task,
+            &id.revision,
+            &pin.declared_assets,
+            &pin.empty_asset,
+        )
+        .map_err(|_| Error::Invariant)?;
+        if raw != canonical_mixed(plan.assets(), &pin.empty_asset)? {
+            return Err(Error::Invariant);
+        }
+        return Ok((plan, None));
+    }
     if let Some(raw) = retained
         && let Ok(asset) = serde_json::from_str::<String>(raw)
     {
@@ -844,6 +985,7 @@ fn inspect(
         mut status,
         evidence,
         completed_empty,
+        mixed_outputs,
     } = read_producer(tx, deployment, graph, active)?;
     let selection = plan.selection();
     let declared = selection.map_or(plan.assets(), |s| s.declared_assets.as_slice());
@@ -868,7 +1010,7 @@ fn inspect(
         materialization,
         materializations,
         selection: selection.cloned(),
-        mixed_outputs: None,
+        mixed_outputs,
         completed_empty,
     })
 }
@@ -877,6 +1019,7 @@ struct ProducerState {
     status: &'static str,
     evidence: Option<BTreeMap<String, PreviewMaterializationEvidence>>,
     completed_empty: Option<PreviewCompletedEmptyEvidence>,
+    mixed_outputs: Option<PreviewMixedOutputEvidence>,
 }
 
 fn read_producer(
@@ -913,7 +1056,7 @@ fn read_producer(
     // selected whole-asset scope. The checked declaration and unique anchor
     // keys make exact cardinality plus membership an exact set comparison.
     let anchors = invocation.epoch * plan.assets().len() as i64;
-    if (plan.selection().is_some() || plan.is_completed_empty())
+    if (plan.selection().is_some() || plan.is_completed_empty() || plan.mixed_contract().is_some())
         && !tx
             .query_one(
                 "SELECT (SELECT count(*) FROM flow_native_v1.write_anchor) = $1
@@ -932,6 +1075,7 @@ fn read_producer(
     let row = read_attempt(tx, deployment, id)?;
     let mut evidence = None;
     let mut completed_empty = None;
+    let mut mixed_outputs = None;
     let status = match (invocation.epoch, invocation.state.as_str(), row) {
         (0, "ready", None) => "pending",
         (1, state, Some(row)) => match (
@@ -969,6 +1113,12 @@ fn read_producer(
                                 commit: commit.into(),
                             });
                             "succeeded"
+                        } else if plan.mixed_contract().is_some() {
+                            mixed_outputs = Some(
+                                plan.mixed_evidence(commit, &bundle)
+                                    .map_err(|_| Error::Invariant)?,
+                            );
+                            "succeeded"
                         } else {
                             evidence = Some(
                                 plan.evidence(commit, &bundle)
@@ -988,5 +1138,6 @@ fn read_producer(
         status,
         evidence,
         completed_empty,
+        mixed_outputs,
     })
 }

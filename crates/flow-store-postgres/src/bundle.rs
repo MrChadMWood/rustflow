@@ -128,7 +128,9 @@ impl PostgresTasks {
             };
             let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &self.deployment.namespace)?;
             let run: &str = row.try_get(2)?;
-            if run == preview_materialization::RUN || preview_outputs(&bundle).is_some() || preview_artifact(&bundle).is_some() {
+            let materialization = run == preview_materialization::RUN
+                || preview_outputs(&bundle).is_some() || bundle.mixed_outputs().is_some();
+            if materialization || preview_artifact(&bundle).is_some() {
                 let id = InvocationId {
                     run: run.into(),
                     revision: row.try_get(3)?,
@@ -138,7 +140,7 @@ impl PostgresTasks {
                 if !row.try_get::<_, bool>(5)? {
                     return Err(Error::Invariant);
                 }
-                let shape = if run == preview_materialization::RUN || preview_outputs(&bundle).is_some() {
+                let shape = if materialization {
                     preview_materialization::verify_bundle(tx, &self.deployment, &id, &head, commit, &bundle)
                 } else if !local_preview::has_marker(tx)? || head.revision.is_some() || head.installed_preview {
                     Err(Error::Invariant)
@@ -188,6 +190,7 @@ pub(super) fn decode_bytes(
         || s3_return(&bundle).is_some()
         || preview_artifact(&bundle).is_some()
         || preview_outputs(&bundle).is_some()
+        || preview_materialization::mixed_reference(&bundle).is_some()
         || bundle.empty_outputs().is_some()
         || materialization::s3_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
@@ -219,10 +222,11 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
                 .map(|bytes| decode_bytes(bytes, row.try_get(1)?, namespace))
                 .transpose()?;
             // Generic restore has no authority to recover a local CAS.
-            if bundle
-                .as_ref()
-                .is_some_and(|b| preview_artifact(b).is_some() || preview_outputs(b).is_some())
-            {
+            if bundle.as_ref().is_some_and(|b| {
+                preview_artifact(b).is_some()
+                    || preview_outputs(b).is_some()
+                    || b.mixed_outputs().is_some()
+            }) {
                 return Err(Error::Invariant);
             }
             if row.try_get::<_, bool>(9)?
