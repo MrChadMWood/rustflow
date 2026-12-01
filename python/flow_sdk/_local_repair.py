@@ -96,9 +96,22 @@ def _module_parts(source, names):
     return chunks, bodies, ast.dump(tree)
 
 
+def _check_declarations(entries, tasks):
+    expected = sorted(_task_entries(tasks), key=lambda task: task["name"])
+    # Unlike Python equality, JSON comparison distinguishes bool from int.
+    if json.dumps(entries, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise ValueError("exact source declarations required")
+
+
 def _verify(raw):
     message = _decode(raw)
-    if not _version_one(message) or message.keys() != {
+    if not _version_one(message):
+        raise ValueError("invalid static request")
+    if message.keys() == {"version", "original", "tasks"}:
+        _, tasks = _plan(message["original"])
+        _check_declarations(message["tasks"], tasks)
+        return
+    if message.keys() != {
         "version",
         "original",
         "repaired",
@@ -120,13 +133,7 @@ def _verify(raw):
     repaired_code, repaired_tasks = _plan(repaired)
     if not names <= original_tasks.keys() or original_tasks != repaired_tasks:
         raise ValueError("repair must preserve task declarations")
-    expected = sorted(_task_entries(original_tasks), key=lambda task: task["name"])
-    # JSON comparison distinguishes a boolean from an integer even though
-    # Python equality does not. Rust supplies canonical task ordering.
-    if json.dumps(message["tasks"], sort_keys=True) != json.dumps(
-        expected, sort_keys=True
-    ):
-        raise ValueError("repair requires the exact original task declarations")
+    _check_declarations(message["tasks"], original_tasks)
     for module in (original_code, repaired_code):
         for body in module.co_consts:
             if (

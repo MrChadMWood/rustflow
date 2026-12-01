@@ -6,7 +6,7 @@ use flow_model::{
     release::decode_hex,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store::native_task::local_preview::MAX_TASKS;
+use flow_store::native_task::local_preview::{MAX_TASKS, valid_preview_asset_key};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,6 +67,8 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub retry: Option<RetryPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<String>,
 }
 
 impl Task {
@@ -220,8 +222,30 @@ impl Plan {
         {
             return Err(Error::Contract);
         }
+        for task in &mut plan.tasks {
+            if task.assets.len() > 16 || task.assets.iter().any(|key| !valid_preview_asset_key(key))
+            {
+                return Err(Error::Contract);
+            }
+            task.assets.sort_unstable();
+        }
+        plan.asset_producers()?;
         plan.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(plan)
+    }
+
+    pub fn asset_producers(&self) -> Result<BTreeMap<&str, &str>> {
+        let mut producers = BTreeMap::new();
+        for task in &self.tasks {
+            for key in &task.assets {
+                if producers.len() >= 64
+                    || producers.insert(key.as_str(), task.name.as_str()).is_some()
+                {
+                    return Err(Error::Contract);
+                }
+            }
+        }
+        Ok(producers)
     }
 
     pub fn topological(&self) -> Result<Vec<&Task>> {
@@ -459,6 +483,22 @@ mod tests {
 
     fn read_tasks(tasks: &str) -> Result<Plan> {
         Plan::read(format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes())
+    }
+
+    #[test]
+    fn asset_producer_bindings_are_unique_and_pin_the_plan() {
+        let plain = read_tasks(r#"{"name":"a","inputs":{}}"#).unwrap();
+        let left = read_tasks(r#"{"name":"a","inputs":{},"assets":["ns:z","ns:a/x"]}"#).unwrap();
+        let right = read_tasks(r#"{"name":"a","inputs":{},"assets":["ns:a/x","ns:z"]}"#).unwrap();
+        assert_ne!(left.digest().unwrap(), plain.digest().unwrap());
+        assert_eq!(left.digest().unwrap(), right.digest().unwrap());
+        for tasks in [
+            r#"{"name":"a","inputs":{},"assets":["ns:z","ns:z"]}"#,
+            r#"{"name":"a","inputs":{},"assets":["ns:z"]},{"name":"b","inputs":{},"assets":["ns:z"]}"#,
+            r#"{"name":"a","inputs":{},"assets":["ns:z@2026"]}"#,
+        ] {
+            assert!(read_tasks(tasks).is_err());
+        }
     }
 
     #[test]

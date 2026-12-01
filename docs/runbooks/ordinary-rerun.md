@@ -100,6 +100,39 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
+## Select declared asset producers
+
+Declare the exact asset keys associated with an ordinary task:
+
+```python
+@task(assets=["sales:daily/totals", "sales:daily/audit"])
+def aggregate():
+    return 12
+```
+
+On a run made from those exact declarations, select a producer by key:
+
+```sh
+flow rerun dag.py --from-db original.sqlite --asset sales:daily/totals --dry-run
+```
+
+Use `--postgres` instead of `--from-db` for a local PostgreSQL source. Repeat
+`--asset` or combine it with explicit `--task` seeds; dependency expansion
+uses the same task graph. The SDK takes `assets=["sales:daily/totals"]` on
+`local.rerun`. Each key is `namespace:path[/part...]`, with ASCII identifier
+segments and at most 128 bytes total. A DAG can declare up to 64 keys, at most
+16 on one task. Each key must have a single producer.
+
+The dry-run and linked report distinguish `asset_selection.requested` from
+`asset_selection.affected`, which maps every declared key on a selected task to
+its producer. Selecting only `sales:daily/totals` still runs `aggregate` once
+and includes `sales:daily/audit` in the affected scope. That scope describes
+what the selected tasks may affect, **not** proof that any asset materialized.
+Ordinary returns and exact retained task inputs keep their existing meaning.
+Unknown keys and source drift refuse the rerun. Partition selection, mappings,
+multiple candidate producers and executing only part of one producer are not
+supported here.
+
 ## Repair explicitly selected task bodies
 
 Keep the exact original file and make a separate copy. In the copy, edit only

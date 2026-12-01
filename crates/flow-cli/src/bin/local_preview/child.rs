@@ -86,24 +86,44 @@ pub fn run(
     }
 }
 
+pub fn verify_asset_declarations(python: &Path, plan: &Plan) -> Result<()> {
+    if !plan.tasks.iter().any(|task| !task.assets.is_empty()) {
+        return Ok(());
+    }
+    verify_static(
+        python,
+        serde_json::json!({
+            "version": 1, "original": plan.source, "tasks": plan.tasks,
+        }),
+    )
+    .map_err(|_| Error::Contract)
+}
+
 pub fn verify_repair(
     python: &Path,
     original: &Plan,
     repaired: &str,
     tasks: &[String],
 ) -> Result<()> {
-    let frame = serde_json::to_vec(&serde_json::json!({
-        "version": 1, "original": original.source, "tasks": original.tasks,
-        "repaired": repaired, "repair_tasks": tasks,
-    }))
-    .map_err(|_| Error::RepairMismatch)?;
+    verify_static(
+        python,
+        serde_json::json!({
+            "version": 1, "original": original.source, "tasks": original.tasks,
+            "repaired": repaired, "repair_tasks": tasks,
+        }),
+    )
+    .map_err(|_| Error::RepairMismatch)
+}
+
+fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
+    let frame = serde_json::to_vec(&request).map_err(|_| Error::Contract)?;
     let deadline = Deadline {
         local: Instant::now() + Duration::from_secs(5),
         unix_ms: i64::MAX,
     };
     match exchange(python, "flow_sdk._local_repair", &frame, deadline) {
         Ok(reply) if reply == b"OK" => Ok(()),
-        _ => Err(Error::RepairMismatch),
+        _ => Err(Error::Contract),
     }
 }
 

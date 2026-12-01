@@ -10,9 +10,9 @@ use flow_model::{
 };
 use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
-    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
-    TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
-    preview_artifact, preview_value_artifact,
+    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewAssetSelection, PreviewRepair, PreviewRerun,
+    PreviewRerunError, RUN, TaskSnapshot, TaskState, artifact_output_contract, failed_outcome,
+    output_contract, preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
 use serde::Serialize;
 use std::{
@@ -48,6 +48,7 @@ enum Error {
     LinkedResumeMismatch,
     RerunMismatch,
     RerunSelection,
+    AssetSelection(String),
     RerunUncertain(String),
     RerunMissingSuccess(String),
     RerunLinkedSource,
@@ -81,6 +82,7 @@ impl Error {
             Self::LinkedResumeMismatch => "linked resume requires the retained target and exact original and pinned repair source",
             Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
             Self::RerunSelection => "rerun requires distinct named tasks in the original DAG",
+            Self::AssetSelection(key) => return format!("no declared producer for asset {key}").into(),
             Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
             Self::RerunMissingSuccess(task) => return format!("omitted prerequisite {task} lacks exact retained success").into(),
             Self::RerunLinkedSource => "a linked rerun cannot be the source of another rerun",
@@ -140,6 +142,7 @@ enum Args {
         from_db: PathBuf,
         db: Option<PathBuf>,
         selected: Vec<String>,
+        assets: Vec<String>,
         include_downstream: bool,
         include_upstream: bool,
         repair_tasks: Vec<String>,
@@ -150,6 +153,7 @@ enum Args {
     PostgresRerun {
         target_database: Option<String>,
         selected: Vec<String>,
+        assets: Vec<String>,
         include_downstream: bool,
         include_upstream: bool,
         repair_tasks: Vec<String>,
@@ -298,6 +302,7 @@ impl Args {
         let mut dry = false;
         let (mut include_downstream, mut include_upstream) = (false, false);
         let mut names = BTreeSet::new();
+        let mut assets = BTreeSet::new();
         let mut selected = Vec::new();
         let mut repair_tasks = BTreeSet::new();
         let mut artifact_root = None;
@@ -350,20 +355,30 @@ impl Args {
                     }
                     selected.push(name);
                 }
+                Some("--asset") if assets.len() < 64 => {
+                    let key = value()?.into_string().map_err(|_| Error::Usage)?;
+                    if !valid_preview_asset_key(&key) || !assets.insert(key) {
+                        return Err(Error::Usage);
+                    }
+                }
                 _ => return Err(Error::Usage),
             }
         }
-        if (db.is_none() && target_database.is_none() && !dry) || selected.is_empty() {
+        if (db.is_none() && target_database.is_none() && !dry)
+            || (selected.is_empty() && assets.is_empty())
+        {
             return Err(Error::Usage);
         }
         if !repair_tasks.is_subset(&names) {
             return Err(Error::RepairMismatch);
         }
         let repair_tasks = repair_tasks.into_iter().collect();
+        let assets = assets.into_iter().collect();
         if postgres {
             return Ok(Self::PostgresRerun {
                 target_database,
                 selected,
+                assets,
                 include_downstream,
                 include_upstream,
                 repair_tasks,
@@ -376,6 +391,7 @@ impl Args {
             from_db: from_db.ok_or(Error::Usage)?,
             db,
             selected,
+            assets,
             include_downstream,
             include_upstream,
             repair_tasks,
@@ -606,6 +622,7 @@ fn command() -> Result<u8> {
         Args::PostgresRerun {
             target_database,
             selected,
+            assets,
             include_downstream,
             include_upstream,
             repair_tasks,
@@ -620,6 +637,8 @@ fn command() -> Result<u8> {
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
             let repair = rerun_repair(&repair_tasks, repaired.as_deref())?;
+            let selected = asset_seeds(&plan, selected, &assets)?;
+            child::verify_asset_declarations(&python, &plan)?;
             let original = Graph::new(&plan)?;
             let source_endpoint = SocketEndpoint::from_env()?;
             let target_endpoint = target_database
@@ -636,6 +655,7 @@ fn command() -> Result<u8> {
                 include_downstream,
                 include_upstream,
             )?;
+            link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
             let graph = original.selected(&link, repair, cas.as_ref())?;
             let Some(endpoint) = target_endpoint else {
@@ -660,6 +680,7 @@ fn command() -> Result<u8> {
             from_db,
             db,
             selected,
+            assets,
             include_downstream,
             include_upstream,
             repair_tasks,
@@ -674,6 +695,8 @@ fn command() -> Result<u8> {
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
             let repair = rerun_repair(&repair_tasks, repaired.as_deref())?;
+            let selected = asset_seeds(&plan, selected, &assets)?;
+            child::verify_asset_declarations(&python, &plan)?;
             let original = Graph::new(&plan)?;
             let from_db = from_db.canonicalize().map_err(|_| Error::Native)?;
             let db = db
@@ -690,6 +713,7 @@ fn command() -> Result<u8> {
                 include_downstream,
                 include_upstream,
             )?;
+            link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
             let graph = original.selected(&link, repair, cas.as_ref())?;
             let Some(db) = db else {
@@ -745,6 +769,7 @@ fn command() -> Result<u8> {
             if plan.repair_source.is_some() {
                 return Err(Error::RepairMismatch);
             }
+            child::verify_asset_declarations(&python, &plan)?;
             let graph = Graph::new(&plan)?;
             let prepared = plan
                 .placement
@@ -914,6 +939,37 @@ fn rerun_repair<'a, 'b>(
     }
 }
 
+fn asset_seeds(plan: &Plan, mut tasks: Vec<String>, assets: &[String]) -> Result<Vec<String>> {
+    let producers = plan.asset_producers()?;
+    for key in assets {
+        let producer = producers
+            .get(key.as_str())
+            .ok_or_else(|| Error::AssetSelection(key.clone()))?;
+        if !tasks.iter().any(|task| task == *producer) {
+            tasks.push((*producer).to_owned());
+        }
+    }
+    Ok(tasks)
+}
+
+fn asset_scope(
+    plan: &Plan,
+    link: &PreviewRerun,
+    requested: Vec<String>,
+) -> Result<Option<PreviewAssetSelection>> {
+    let selected: BTreeSet<_> = link.tasks.iter().map(|task| task.name.as_str()).collect();
+    let affected: BTreeMap<_, _> = plan
+        .asset_producers()?
+        .into_iter()
+        .filter(|(_, producer)| selected.contains(producer))
+        .map(|(key, producer)| (key.to_owned(), producer.to_owned()))
+        .collect();
+    Ok((!affected.is_empty()).then_some(PreviewAssetSelection {
+        requested,
+        affected,
+    }))
+}
+
 fn pin_repair(
     link: &mut PreviewRerun,
     python: &Path,
@@ -980,10 +1036,18 @@ where
     Error: From<S::Error>,
 {
     let parent_revision = plan.digest()?;
+    child::verify_asset_declarations(python, plan)?;
     let original = Graph::new(plan)?;
     let link = target
         .verify_local_preview_linked_resume(&parent_revision)
         .map_err(|_| Error::LinkedResumeMismatch)?;
+    let requested = link
+        .asset_selection
+        .as_ref()
+        .map_or_else(Vec::new, |scope| scope.requested.clone());
+    if asset_scope(plan, &link, requested)? != link.asset_selection {
+        return Err(Error::LinkedResumeMismatch);
+    }
     let repair = match (&link.repair, edited) {
         (None, None) => None,
         (Some(pin), Some(source)) if pin.source_digest() == blob_digest(source.as_bytes()) => {
@@ -1635,6 +1699,8 @@ struct RerunReport {
     recomputed: BTreeMap<String, PriorArtifactReceipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repair: Option<PreviewRepair>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asset_selection: Option<PreviewAssetSelection>,
 }
 
 #[derive(Serialize)]
@@ -1654,6 +1720,7 @@ impl RerunReport {
     fn new(link: &PreviewRerun) -> Result<Self> {
         Ok(Self {
             repair: link.repair.clone(),
+            asset_selection: link.asset_selection.clone(),
             parent: link.parent.clone(),
             parent_revision: link.parent_revision.clone(),
             revision: link.revision()?,
