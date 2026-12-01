@@ -63,7 +63,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 45;
+const FORMAT_VERSION: i32 = 46;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -140,7 +140,8 @@ impl SqliteTaskStore {
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
         tx.execute(
-            "INSERT INTO deployment VALUES (1, ?1, lower(hex(randomblob(16))), 1)",
+            "INSERT INTO deployment (singleton, namespace, incarnation, active)
+             VALUES (1, ?1, lower(hex(randomblob(16))), 1)",
             [namespace],
         )?;
         tx.execute(

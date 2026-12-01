@@ -1,4 +1,8 @@
 //! Recovery for the installed, unconfigured Linux preview only.
+//!
+//! Recovery requires the current SQLite schema. Linked targets must retain
+//! both the deployment's link digest and the matching link row so that recovery
+//! cannot silently skip inherited references.
 
 use super::{
     local_preview::{
@@ -148,6 +152,7 @@ fn validate_preview(conn: &Connection) -> Result<Vec<ArtifactRef>> {
     if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
         return Err(CommandError::Format);
     }
+    restore::validate_schema(conn)?;
     let invalid: bool =
         conn.query_row(include_str!("preview_recovery.sql"), [], |row| row.get(0))?;
     if invalid {

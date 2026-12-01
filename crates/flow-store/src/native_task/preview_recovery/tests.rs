@@ -245,6 +245,49 @@ fn linked_copy_verifies_accepted_and_inherited_bytes_and_rechecks_activation() {
         ));
         assert!(!target.exists());
     }
+    // The accepted return is still available. Deleting just the link must not
+    // hide the missing inherited bytes by turning this into an ordinary graph.
+    store
+        .conn
+        .execute("DELETE FROM preview_rerun_link", [])
+        .unwrap();
+    assert!(matches!(
+        store.local_preview_rerun_link(),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        store.local_preview_recovery_status(),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        SqliteTaskStore::copy_local_preview(&source, &target, &old, Some(&cas)),
+        Err(CommandError::Format)
+    ));
+    assert!(!target.exists());
+    assert!(matches!(
+        store.validate_local_preview_restore(&old, Some(&cas)),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        store.activate_local_preview_restore(&old, Some(&cas)),
+        Err(CommandError::Format)
+    ));
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT incarnation, active FROM deployment", [], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })
+            .unwrap(),
+        (old.clone(), false)
+    );
+    store
+        .conn
+        .execute(
+            "INSERT INTO preview_rerun_link (singleton, plan) VALUES (1, ?1)",
+            [serde_json::to_vec(&link).unwrap()],
+        )
+        .unwrap();
     fs::rename(&hidden, path(&inherited)).unwrap();
     SqliteTaskStore::copy_local_preview(&source, &target, &old, Some(&cas)).unwrap();
     let mut copy = SqliteTaskStore::open(&target).unwrap();
@@ -266,6 +309,68 @@ fn linked_copy_verifies_accepted_and_inherited_bytes_and_rechecks_activation() {
         link
     );
     assert_eq!(copy.lookup_bundle(&result.commit).unwrap(), Some(value));
+}
+
+#[test]
+fn recovery_rejects_missing_or_changed_owned_schema() {
+    let scratch = Scratch::new("preview-recovery-schema");
+    let a = task("a");
+    let plan = [PreviewSubmission {
+        invocation: &a,
+        predecessors: &[],
+        retry: None,
+    }];
+    for (name, ddl) in [
+        ("missing-index", "DROP INDEX invocation_ready"),
+        ("missing-trigger", "DROP TRIGGER accepted_outbox"),
+        (
+            "changed-trigger",
+            "DROP TRIGGER accepted_outbox;
+             CREATE TRIGGER accepted_outbox AFTER INSERT ON accepted BEGIN SELECT 1; END;",
+        ),
+    ] {
+        let source = scratch.path().join(name);
+        let target = scratch.path().join(format!("{name}-copy"));
+        let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+        let old = store.deployment().incarnation.clone();
+        store.submit_local_preview_plan(&plan).unwrap();
+        store.deactivate_local_preview(&old).unwrap();
+        store.validate_local_preview_restore(&old, None).unwrap();
+        store.conn.execute_batch(ddl).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        assert!(
+            matches!(
+                SqliteTaskStore::copy_local_preview(&source, &target, &old, None),
+                Err(CommandError::Format)
+            ),
+            "{name}"
+        );
+        assert!(!target.exists());
+        assert!(
+            matches!(
+                store.validate_local_preview_restore(&old, None),
+                Err(CommandError::Format)
+            ),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                store.activate_local_preview_restore(&old, None),
+                Err(CommandError::Format)
+            ),
+            "{name}"
+        );
+        assert!(matches!(
+            store.register_worker("must-not-activate"),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+    }
 }
 
 #[test]

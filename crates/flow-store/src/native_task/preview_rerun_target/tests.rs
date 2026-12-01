@@ -94,6 +94,7 @@ fn graph_rolls_back_on_link_insert_failure_then_restores_passively() {
         .execute_batch(
             "CREATE TEMP TRIGGER abort_link BEFORE INSERT ON main.preview_rerun_link
              WHEN (SELECT count(*) FROM invocation) = 2
+              AND (SELECT preview_rerun_digest IS NOT NULL FROM deployment)
              BEGIN SELECT RAISE(ABORT, 'link deliberately aborted'); END;",
         )
         .unwrap();
@@ -226,10 +227,6 @@ fn passive_lookup_distinguishes_missing_history_from_bad_payload() {
     original.id.revision = blob_digest(b"original unlinked preview");
     original.definition.clone_from(&original.id.revision);
     unlinked.submit_preview_retry(&original, &[], None).unwrap();
-    unlinked
-        .conn
-        .execute_batch("DROP TABLE preview_rerun_link")
-        .unwrap();
     let reader = SqliteTaskStore::open_read_only(&path).unwrap();
     assert!(reader.local_preview_rerun_link().unwrap().is_none());
     assert!(matches!(
@@ -241,11 +238,35 @@ fn passive_lookup_distinguishes_missing_history_from_bad_payload() {
     let restored = SqliteTaskStore::restore_inactive(&path, &copy).unwrap();
     assert!(restored.local_preview_rerun_link().unwrap().is_none());
     assert_eq!(restored.local_preview_snapshot().unwrap().len(), 1);
+    unlinked
+        .conn
+        .execute_batch("DROP TABLE preview_rerun_link")
+        .unwrap();
+    assert!(matches!(
+        reader.local_preview_rerun_link(),
+        Err(CommandError::Format)
+    ));
 
     let mut linked =
         SqliteTaskStore::initialize(&scratch.path().join("linked.db"), NAMESPACE).unwrap();
     let plan = linked_plan();
     linked.submit_local_preview_rerun(&plan).unwrap();
+    // The link row alone also cannot represent a valid linked deployment.
+    linked
+        .conn
+        .execute("UPDATE deployment SET preview_rerun_digest = NULL", [])
+        .unwrap();
+    assert!(matches!(
+        linked.local_preview_rerun_link(),
+        Err(CommandError::Format)
+    ));
+    linked
+        .conn
+        .execute(
+            "UPDATE deployment SET preview_rerun_digest = ?1",
+            [blob_digest(&serde_json::to_vec(&plan).unwrap())],
+        )
+        .unwrap();
     linked
         .conn
         .execute_batch("UPDATE preview_rerun_link SET plan = X'7B7D'")

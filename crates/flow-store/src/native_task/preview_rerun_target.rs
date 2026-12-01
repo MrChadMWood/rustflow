@@ -5,13 +5,16 @@ use super::{
     preview_retry::{validate_request, verify_pins},
     *,
 };
-use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
+use flow_model::{
+    identity::blob_digest,
+    preview_submission::{PreviewSubmission, validate_preview_plan},
+};
 
 // Match native_task.sql. This also bounds decoding when SQL checks were bypassed.
 const MAX_LINK_BYTES: usize = 1_048_576;
 
 impl SqliteTaskStore {
-    /// Atomically create the selected graph and its immutable retained-input link.
+    /// Atomically create the selected graph, retained-input link and deployment marker.
     /// The caller must have planned from an exact, read-only parent snapshot.
     /// This operation does not read the parent, dispatch tasks, or allow replay.
     pub fn submit_local_preview_rerun(&mut self, plan: &PreviewRerun) -> Result<()> {
@@ -21,6 +24,7 @@ impl SqliteTaskStore {
         let tasks = submissions(plan, &invocations, &self.deployment)?;
         let bytes = serde_json::to_vec(plan).map_err(|_| Rejection::Invalid)?;
         require(bytes.len() <= MAX_LINK_BYTES)?;
+        let digest = blob_digest(&bytes);
 
         self.write(|tx, deployment| {
             super::local_preview::require_fresh(tx)?;
@@ -34,7 +38,13 @@ impl SqliteTaskStore {
                     task.retry.map(placement::CompletionPin::PreviewRetry),
                 )?(tx, deployment)?;
             }
-            if tx.execute("INSERT INTO preview_rerun_link VALUES (1, ?1)", [&bytes])? != 1 {
+            if tx.execute(
+                "UPDATE deployment SET preview_rerun_digest = ?1
+                 WHERE singleton = 1 AND preview_rerun_digest IS NULL",
+                [&digest],
+            )? != 1
+                || tx.execute("INSERT INTO preview_rerun_link VALUES (1, ?1)", [&bytes])? != 1
+            {
                 return Err(CommandError::Format);
             }
             Ok(())
@@ -72,7 +82,7 @@ impl SqliteTaskStore {
 }
 
 /// Read the bounded, structurally validated link in the caller's snapshot.
-/// A database without the optional table predates linked reruns.
+/// A missing row means ordinary history only when the independent marker is NULL.
 pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
     let kind: Option<String> = tx
         .query_row(
@@ -81,11 +91,21 @@ pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
             |row| row.get(0),
         )
         .optional()?;
-    match kind.as_deref() {
-        None => return Ok(None),
-        Some("table") => (),
-        _ => return Err(CommandError::Format),
+    if kind.as_deref() != Some("table") {
+        return Err(CommandError::Format);
     }
+
+    // Bound the marker even if SQL checks were bypassed. An invalid non-NULL
+    // value must not be mistaken for the ordinary (unlinked) route.
+    let marker: Option<String> = tx.query_row(
+        "SELECT CASE WHEN preview_rerun_digest IS NULL THEN NULL
+                     WHEN typeof(preview_rerun_digest) = 'text'
+                          AND length(CAST(preview_rerun_digest AS BLOB)) = 71
+                     THEN preview_rerun_digest ELSE '' END
+         FROM main.deployment WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )?;
 
     // Filter oversized or non-BLOB values in SQL, before exposing payload bytes.
     let mut stmt = tx.prepare(
@@ -94,7 +114,11 @@ pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
     )?;
     let mut rows = stmt.query([MAX_LINK_BYTES as i64])?;
     let Some(row) = rows.next()? else {
-        return Ok(None);
+        return if marker.is_none() {
+            Ok(None)
+        } else {
+            Err(CommandError::Format)
+        };
     };
     if row.get::<_, i64>(0)? != 1 {
         return Err(CommandError::Format);
@@ -103,6 +127,9 @@ pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
         .get_ref(1)?
         .as_blob()
         .map_err(|_| CommandError::Format)?;
+    if marker.as_deref() != Some(blob_digest(bytes).as_str()) {
+        return Err(CommandError::Format);
+    }
     let link: PreviewRerun = serde_json::from_slice(bytes).map_err(|_| CommandError::Format)?;
     link.validate().map_err(|_| CommandError::Format)?;
     // Reject duplicate map keys, ignored fields, and noncanonical encodings.

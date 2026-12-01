@@ -311,6 +311,7 @@ pub(super) fn require_fresh(tx: &Connection) -> Result<()> {
     let occupied: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM invocation)
              OR EXISTS (SELECT 1 FROM preview_rerun_link)
+             OR EXISTS (SELECT 1 FROM deployment WHERE preview_rerun_digest IS NOT NULL)
              OR EXISTS (SELECT 1 FROM preview_placement)
              OR EXISTS (SELECT 1 FROM placement_policy)
              OR EXISTS (SELECT 1 FROM worker)

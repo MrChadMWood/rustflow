@@ -2,7 +2,8 @@ CREATE TABLE deployment (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     namespace TEXT NOT NULL,
     incarnation TEXT NOT NULL,
-    active INTEGER NOT NULL CHECK (active IN (0, 1))
+    active INTEGER NOT NULL CHECK (active IN (0, 1)),
+    preview_rerun_digest TEXT CHECK (length(CAST(preview_rerun_digest AS BLOB)) = 71)
 ) STRICT;
 
 CREATE TABLE deployment_history (
@@ -73,7 +74,8 @@ CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE st
 CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHERE state = 'ready' AND once_only = 1 AND gated_dispatch = 1;
 
 -- Optional immutable parent/retained-input history for a fresh local preview
--- rerun. The bounded canonical payload and selected graph commit together.
+-- rerun. The bounded canonical payload, its digest on deployment, and the
+-- selected graph commit together. The digest survives incarnation changes.
 CREATE TABLE preview_rerun_link (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 1048576)

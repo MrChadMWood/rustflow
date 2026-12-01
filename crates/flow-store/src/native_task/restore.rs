@@ -40,6 +40,7 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         copy_snapshot(snapshot, destination, |copy| {
+            validate_schema(copy)?;
             if copy.query_row(
                 "SELECT active FROM deployment WHERE singleton = 1",
                 [],
@@ -69,6 +70,7 @@ impl SqliteTaskStore {
         if active != Some(false) || super::preview_placement::installed(&tx)?.is_some() {
             return Err(Rejection::Conflict.into());
         }
+        validate_schema(&tx)?;
         validate_history(&tx)?;
         let deployment = activate(&tx, &self.deployment.namespace)?;
         tx.commit()?;
@@ -165,6 +167,33 @@ pub(super) fn activate(tx: &Connection, namespace: &str) -> Result<Deployment> {
         namespace: namespace.to_owned(),
         incarnation,
     })
+}
+
+/// Integrity and foreign key checks describe the schema that is present; they
+/// do not notice missing indexes, triggers or constraints. Compare the owned
+/// catalog to the one SQLite creates from the same DDL used at initialization.
+pub(super) fn validate_schema(conn: &Connection) -> Result<()> {
+    const CATALOG: &str = "SELECT type, name, tbl_name, sql FROM main.sqlite_schema
+         ORDER BY type COLLATE BINARY, name COLLATE BINARY";
+    let fresh = Connection::open_in_memory()?;
+    fresh.execute_batch(SCHEMA)?;
+    let mut reference = fresh.prepare(CATALOG)?;
+    let mut stored = conn.prepare(CATALOG)?;
+    let mut expected = reference.query([])?;
+    let mut actual = stored.query([])?;
+    loop {
+        match (expected.next()?, actual.next()?) {
+            (None, None) => return Ok(()),
+            (Some(want), Some(have)) => {
+                for col in 0..4 {
+                    if want.get_ref(col)? != have.get_ref(col)? {
+                        return Err(CommandError::Format);
+                    }
+                }
+            }
+            _ => return Err(CommandError::Format),
+        }
+    }
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
