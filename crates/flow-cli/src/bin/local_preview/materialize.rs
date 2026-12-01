@@ -1,7 +1,7 @@
 //! Explicit required outputs over the native scoped publication commands.
 
 use super::{
-    Args, Backend, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result, SocketEndpoint, child, runner,
+    Args, Backend, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result, SocketEndpoint, child, finish,
     store,
     wire::{AttemptReply, Request, Scalar, Task, WireValue},
     write_response,
@@ -215,7 +215,7 @@ fn run_followers(
                     return Err(Error::Materialization);
                 }
             };
-            runner::finish(store, &claim, value.map(WireValue::Scalar), None, started)?;
+            finish(store, &claim, value.map(WireValue::Scalar), None, started)?;
             if let Some(value) = value {
                 successes.insert(&task.name);
                 FollowerOutcome::Succeeded { value }

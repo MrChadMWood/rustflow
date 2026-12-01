@@ -204,10 +204,7 @@ impl Graph {
                                 &completion.outcome,
                                 NAMESPACE,
                             )?
-                            .is_inline_ordinary() =>
-                        {
-                            ()
-                        }
+                            .is_inline_ordinary() => {}
                         _ => return Err(CommandError::Format),
                     }
                     attempts += 1;
@@ -230,8 +227,9 @@ fn check_binding(
 ) -> Result<StoredInvocation> {
     let id = &expected.id;
     let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
+    let canonical_after = serde_json::to_string(after).map_err(|_| CommandError::Format)?;
     if &stored.invocation != expected || stored.placement.is_some() || stored.retry.is_some()
-        || stored.predecessors != json!(after).to_string()
+         || stored.predecessors != canonical_after
         || !write_scope::matches_declaration(tx, id, writes)?
         || !tx.query_row(
             "SELECT scope_count = ?4 AND required_outputs IS ?5 AND preview_materialization_assets IS ?6

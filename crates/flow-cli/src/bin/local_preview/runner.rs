@@ -1618,7 +1618,7 @@ where
     child::run(python, &request, started, claim.lease_until_ms)
 }
 
-pub(super) fn finish<S: PreviewStore>(
+fn finish<S: PreviewStore>(
     store: &mut S,
     claim: &Admission,
     value: Option<WireValue>,
