@@ -1,4 +1,4 @@
-"""Exercise installed single-key subsets on SQLite/PG16 and SQLite pairs (R32-S05)."""
+"""Exercise installed single-key and selected-pair subsets on SQLite/PG16 (R32-S05)."""
 
 import argparse
 import hashlib
@@ -76,6 +76,9 @@ def check_native(db, cas, requested, report, pg=None):
     # Inspect only; the installed engine must create the invocation and all evidence.
     keys = selected(requested)
     expected_slots = slots(keys)
+    expected_scopes = sorted(
+        ("asset", asset, "") for asset, _ in expected_slots.values()
+    )
     status = report["status"]
     succeeded = status == "succeeded"
 
@@ -147,9 +150,21 @@ def check_native(db, cas, requested, report, pg=None):
     )
     if pg:
         require(
-            rows("kind, name", "write_anchor")
-            == [("asset", expected_slots[keys[0]][0])],
-            "write exclusion anchored an unrequested asset",
+            sorted(rows("kind, name", "write_anchor"))
+            == [(kind, name) for kind, name, _ in expected_scopes],
+            "PostgreSQL did not anchor exactly the selected write scopes",
+        )
+        require(
+            sorted(
+                rows(
+                    "kind, name, slice",
+                    "write_reservation JOIN flow_native_v1.declared_write "
+                    "USING (run, revision, task) "
+                    "JOIN flow_native_v1.write_anchor USING (kind, name)",
+                )
+            )
+            == expected_scopes,
+            "PostgreSQL reservation did not bind exactly the selected write scopes",
         )
     else:
         require(
@@ -159,7 +174,7 @@ def check_native(db, cas, requested, report, pg=None):
                     "write_reservation JOIN declared_write USING (run, revision, task)",
                 )
             )
-            == sorted(("asset", asset, "") for asset, _ in expected_slots.values()),
+            == expected_scopes,
             "SQLite reservation did not bind exactly the selected write scopes",
         )
         require(
@@ -170,7 +185,9 @@ def check_native(db, cas, requested, report, pg=None):
     retained = receipts(db, pg)
     if status == "held":
         require(
-            not retained and not outbox and not list(cas.glob("*/blob-*")),
+            not retained
+            and not outbox
+            and (cas is None or not list(cas.glob("*/blob-*"))),
             "lost worker published a receipt, event or blob",
         )
         return
@@ -181,9 +198,22 @@ def check_native(db, cas, requested, report, pg=None):
         and outbox == [(commit, True)],
         "wrong native subset receipt",
     )
+    if pg and len(keys) == 2:
+        # xmin is the transaction creating each current row version. In these
+        # disposable databases nothing drains the outbox or edits the receipt.
+        require(
+            rows(
+                "a.xmin = o.xmin, a.xmin = r.xmin",
+                "acceptance a JOIN flow_native_v1.outcome_outbox o USING (commit_id) "
+                "JOIN flow_native_v1.write_reservation r USING (run, revision, task)",
+            )
+            == [(True, succeeded)],
+            "pair receipt, outbox, or reservation release used a separate transaction",
+        )
     if not succeeded:
         require(
-            not bundle and not list(cas.glob("*/blob-*")), "failure published output"
+            not bundle and (cas is None or not list(cas.glob("*/blob-*"))),
+            "failure published output",
         )
         return
 
@@ -220,9 +250,10 @@ def check_native(db, cas, requested, report, pg=None):
                 "artifact": artifact,
             }
         )
-        blob = cas / workspace / f"blob-{digest}"
-        require(blob.read_bytes() == payload, f"{key}: incorrect persisted bytes")
-        blobs.add(blob)
+        if cas is not None:
+            blob = cas / workspace / f"blob-{digest}"
+            require(blob.read_bytes() == payload, f"{key}: incorrect persisted bytes")
+            blobs.add(blob)
     require(
         (
             report["materializations"]
@@ -240,7 +271,7 @@ def check_native(db, cas, requested, report, pg=None):
         "native bundle did not publish exactly the selected outputs",
     )
     require(
-        set(cas.glob("*/blob-*")) == blobs,
+        cas is None or set(cas.glob("*/blob-*")) == blobs,
         "CAS did not contain solely the selected output's exact bytes",
     )
 
@@ -334,23 +365,22 @@ def journey(root, flow, python, env, pg=None):
         ("sdk", TWO, "ns:b", "exception"),
     ]
     if pg:
-        cases.append(("sdk", FOUR, "ns:d", "loss"))
-    else:
-        cases.extend(
-            [("cli", THREE, PAIR, "exact"), ("sdk", FOUR, ["ns:d", "ns:a"], "exact")]
+        cases.extend([("sdk", FOUR, "ns:d", "loss"), ("cli", THREE, PAIR, "loss")])
+    cases.extend(
+        [("cli", THREE, PAIR, "exact"), ("sdk", FOUR, ["ns:d", "ns:a"], "exact")]
+    )
+    cases.extend(
+        (route, FOUR, PAIR, mode)
+        for route, mode in (
+            ("cli", "partial"),
+            ("sdk", "extra"),
+            ("cli", "wrong-key"),
+            ("sdk", "wrong-value"),
+            ("cli", "wrong-container"),
+            ("sdk", "oversize"),
+            ("cli", "exception"),
         )
-        cases.extend(
-            (route, FOUR, PAIR, mode)
-            for route, mode in (
-                ("cli", "partial"),
-                ("sdk", "extra"),
-                ("cli", "wrong-key"),
-                ("sdk", "wrong-value"),
-                ("cli", "wrong-container"),
-                ("sdk", "oversize"),
-                ("cli", "exception"),
-            )
-        )
+    )
     for route, keys, requested, mode in cases:
         requested_keys = selected(requested)
         first = requested_keys[0]
@@ -416,8 +446,8 @@ def journey(root, flow, python, env, pg=None):
             check_report(report, first, keys, requested, status)
         calls = cwd / "requested-assets"
         require(
-            calls.read_bytes() == call_log(requested),
-            "wrong body argument or call count",
+            calls.is_file() and calls.read_bytes() == call_log(requested),
+            f"{name}: expected the body to record the exact selection once",
         )
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "import probe did not observe execution")
@@ -425,7 +455,7 @@ def journey(root, flow, python, env, pg=None):
 
         before = snapshot(db)
         if route == "cli" and success:
-            target = create_db("rerun-target") if pg else cwd / "rerun.sqlite"
+            target = create_db(f"{name}-rerun-target") if pg else cwd / "rerun.sqlite"
             rerun_backend = (
                 ["--postgres", "--target-database", target]
                 if pg
@@ -505,15 +535,15 @@ def journey(root, flow, python, env, pg=None):
                 "artifact restore wrote subset publication state",
             )
             cas.rmdir()
-        if pg:
-            if success or status == "held":
-                pg.crash_and_reopen()
-                after = snapshot(db)
-                check_postgres_restart(before, after)
-                before = after
-                check_native(db, cwd / "offline-cas", requested, report, pg)
         if pg or paired:
+            # Even crash recovery and its checks must work with no source or bytes.
             shutil.rmtree(cwd / "offline-cas")
+        if pg and (paired or success or status == "held"):
+            pg.crash_and_reopen()
+            after = snapshot(db)
+            check_postgres_restart(before, after)
+            before = after
+            check_native(db, None, requested, report, pg)
         if pg:
             pg.sql(
                 "postgres",
@@ -545,7 +575,9 @@ def journey(root, flow, python, env, pg=None):
             "inspection changed durable state",
         )
         require(
-            not source.exists() and not cas.exists(),
+            not source.exists()
+            and not cas.exists()
+            and (not (pg or paired) or not (cwd / "offline-cas").exists()),
             "inspection recreated source or CAS",
         )
         require(
@@ -646,7 +678,7 @@ def check_preflight(
     )
     pair_all_selected = pair.replace(json.dumps(THREE[::-1]), json.dumps(PAIR))
 
-    if not pg:
+    def check_pair_preflight():
         selection_refusals = {
             "duplicate": (pair, ["ns:a", "ns:a"]),
             "unknown": (pair, ["ns:a", UNKNOWN]),
@@ -701,7 +733,9 @@ def check_preflight(
                 require(
                     not invoke(
                         name,
-                        materialize(route, source, db, cas, requested),
+                        materialize(
+                            route, source, "--postgres" if pg else db, cas, requested
+                        ),
                         cwd,
                         db,
                         code=2,
@@ -715,7 +749,13 @@ def check_preflight(
             require(
                 not invoke(
                     route,
-                    materialize(route, source, db, "s3://unused.example/subset", PAIR),
+                    materialize(
+                        route,
+                        source,
+                        "--postgres" if pg else db,
+                        "s3://unused.example/subset",
+                        PAIR,
+                    ),
                     cwd,
                     db,
                     code=2,
@@ -724,29 +764,7 @@ def check_preflight(
             )
             untouched(cwd, source, db)
 
-    cwd, source, db, cas = case("postgres-pair", pair)
-    cas.mkdir(mode=0o700)
-    # Valid SQLite definition/selection, not a malformed source or an invalid root.
-    # In SQLite mode no endpoint is available; in PG mode require no DB changes.
-    for route in ("cli", "sdk"):
-        argv = materialize(route, source, "--postgres", cas, PAIR)
-        endpoint = pg.flow_env(db) if pg else env
-        result = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=endpoint,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        require(
-            result.returncode == 2
-            and not result.stdout
-            and "sqlite" in result.stderr.lower(),
-            f"{route}: did not refuse PostgreSQL pair execution at the backend boundary",
-        )
-        untouched(cwd, source, db, cas)
+    check_pair_preflight()
 
     refusals = {
         "missing-selection": (subset, None),
@@ -809,27 +827,31 @@ def check_preflight(
         )
         untouched(cwd, source, db)
 
-    cwd, source, db, cas = case("postgres-no-endpoint", subset + follower)
-    cas.mkdir(mode=0o700)
     require(DSN not in env, "PostgreSQL DSN must not be configured")
-    for route in ("cli", "sdk"):
-        result = subprocess.run(
-            materialize(route, source, "--postgres", cas, "ns:b"),
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        require(
-            result.returncode == 2
-            and not result.stdout
-            and "subsettable" in result.stderr.lower()
-            and "exactly one" in result.stderr.lower(),
-            f"{route}: did not refuse the subset graph before endpoint lookup",
-        )
-        untouched(cwd, source, db, cas)
+    absent_endpoint = [("postgres-no-endpoint", subset + follower, "ns:b")]
+    if pg:
+        absent_endpoint.append(("postgres-pair-no-endpoint", pair + follower, PAIR))
+    for name, definition, requested in absent_endpoint:
+        cwd, source, db, cas = case(name, definition)
+        cas.mkdir(mode=0o700)
+        for route in ("cli", "sdk"):
+            result = subprocess.run(
+                materialize(route, source, "--postgres", cas, requested),
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            require(
+                result.returncode == 2
+                and not result.stdout
+                and "subsettable" in result.stderr.lower()
+                and "exactly one" in result.stderr.lower(),
+                f"{route}/{name}: did not refuse the graph before endpoint lookup",
+            )
+            untouched(cwd, source, db, cas)
 
     if pg:
         cwd, source, db, cas = case("postgres-tcp-endpoint")
@@ -997,37 +1019,18 @@ def check_preflight(
     }
     cwd, source, db, cas = case("native-pair-control", pair)
     cas.mkdir(mode=0o700)
-    result = (
-        connected_native(pair_frame, cwd, db, cas)
-        if pg
-        else invoke_native(pair_frame, cwd, ["--postgres"], cas)
-    )
+    (cwd / "mode").write_text("exact", encoding="ascii")
+    result = connected_native(pair_frame, cwd, db, cas)
+    require(result.returncode == 0, f"native pair control failed: {result.stderr}")
+    report = json.loads(result.stdout)
+    check_report(report, min(PAIR), THREE, PAIR, "succeeded")
+    check_native(db, cas, PAIR, report, pg)
     require(
-        result.returncode == 2 and not result.stdout and result.stderr,
-        "native accepted the pair on PostgreSQL",
+        (cwd / "requested-assets").read_bytes() == call_log(PAIR),
+        "native pair control did not deliver the sorted pair once",
     )
-    untouched(cwd, source, db, cas)
-    if not pg:
-        single_pg = invoke_native(frame, cwd, ["--postgres"], cas)
-        require(
-            single_pg.returncode == 2
-            and not single_pg.stdout
-            and single_pg.stderr
-            and result.stderr != single_pg.stderr,
-            "native PostgreSQL pair refusal was indistinguishable from missing endpoint",
-        )
-        untouched(cwd, source, db, cas)
-        (cwd / "mode").write_text("exact", encoding="ascii")
-        result = connected_native(pair_frame, cwd, db, cas)
-        require(result.returncode == 0, f"native pair control failed: {result.stderr}")
-        report = json.loads(result.stdout)
-        check_report(report, min(PAIR), THREE, PAIR, "succeeded")
-        check_native(db, cas, PAIR, report)
-        require(
-            (cwd / "requested-assets").read_bytes() == call_log(PAIR),
-            "native pair control did not deliver the sorted pair once",
-        )
 
+    def check_native_pair_preflight():
         bad_pairs = {
             "missing": {
                 key: value
@@ -1088,28 +1091,46 @@ def check_preflight(
             )
             untouched(cwd, source, db, cas)
 
-    graph = wire_refusals["follower"]
-    cwd, source, db, cas = case("native-postgres-no-endpoint", graph["source"])
-    cas.mkdir(mode=0o700)
-    result = invoke_native(graph, cwd, ["--postgres"], cas)
-    require(
-        result.returncode == 2 and not result.stdout and result.stderr,
-        "native accepted an unsupported PostgreSQL subset graph",
-    )
-    # Both supported native shapes must reach endpoint resolution; the graph
+    check_native_pair_preflight()
+
+    # Supported native shapes must reach endpoint resolution; the graph
     # diagnostic must differ so a missing DSN cannot mask a graph regression.
     batch = wire_refusals["no-capability"].copy()
     del batch["requested_asset"]
-    for wire in (batch, frame):
-        control = invoke_native(wire, cwd, ["--postgres"], cas)
+    absent_endpoint = [
+        ("native-postgres-no-endpoint", wire_refusals["follower"], (batch, frame))
+    ]
+    if pg:
+        absent_endpoint.append(
+            (
+                "native-pair-postgres-no-endpoint",
+                {
+                    **pair_frame,
+                    "source": pair + follower,
+                    "tasks": [pair_producer, {**extra_task, "after": ["producer"]}],
+                },
+                (pair_frame,),
+            )
+        )
+    for name, graph, controls in absent_endpoint:
+        cwd, source, db, cas = case(name, graph["source"])
+        cas.mkdir(mode=0o700)
+        result = invoke_native(graph, cwd, ["--postgres"], cas)
         require(
-            control.returncode == 2
-            and not control.stdout
-            and "postgresql" in control.stderr.lower()
-            and result.stderr != control.stderr,
-            "native PostgreSQL subset graph refusal was indistinguishable from missing endpoint",
+            result.returncode == 2 and not result.stdout and result.stderr,
+            f"{name}: native accepted an unsupported subset graph",
         )
         untouched(cwd, source, db, cas)
+        for wire in controls:
+            control = invoke_native(wire, cwd, ["--postgres"], cas)
+            require(
+                control.returncode == 2
+                and not control.stdout
+                and "postgresql" in control.stderr.lower()
+                and result.stderr != control.stderr,
+                f"{name}: graph refusal was indistinguishable from missing endpoint",
+            )
+            untouched(cwd, source, db, cas)
 
 
 def main():
