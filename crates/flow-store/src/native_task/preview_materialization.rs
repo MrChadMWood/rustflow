@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) mod dag;
+pub use dag::MaterializationGraphPlan;
 pub use dag::Plan as PreviewMaterializationDag;
 pub use dag::RetainedPlan as RetainedMaterializationDag;
 
@@ -235,7 +236,9 @@ impl SqliteTaskStore {
         let dag = dag::Plan::new(plan, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(dag::SqlitePlan::Shared(dag::RetainedPlan::Root(dag))),
+            Some(MaterializationGraphPlan::Shared(dag::RetainedPlan::Root(
+                dag,
+            ))),
         )
     }
 
@@ -249,7 +252,7 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = dag::RetainedPlan::gated(plan, prerequisite, followers)?;
-        self.submit_materialization_graph(plan, Some(dag::SqlitePlan::Shared(dag)))
+        self.submit_materialization_graph(plan, Some(MaterializationGraphPlan::Shared(dag)))
     }
 
     /// Atomically install a single-asset producer gated by one ordinary
@@ -262,14 +265,14 @@ impl SqliteTaskStore {
         prerequisite: &str,
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
-        let dag = dag::SqlitePlan::artifact_input(plan, prerequisite, followers)?;
+        let dag = MaterializationGraphPlan::artifact_input(plan, prerequisite, followers)?;
         self.submit_materialization_graph(plan, Some(dag))
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
-        dag: Option<dag::SqlitePlan>,
+        dag: Option<MaterializationGraphPlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?;
@@ -281,7 +284,7 @@ impl SqliteTaskStore {
             .map_err(|_| Rejection::Invalid)?;
         let after = dag
             .as_ref()
-            .map_or(&[][..], dag::SqlitePlan::producer_after);
+            .map_or(&[][..], MaterializationGraphPlan::producer_after);
         let submit = Self::prepare_bound_submission(
             &plan.invocation,
             None,

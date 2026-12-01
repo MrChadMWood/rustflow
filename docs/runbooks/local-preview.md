@@ -226,15 +226,16 @@ RustFlow reads the exact committed `None`, boolean, or signed 64-bit integer
 from the receipt selected by native admission. It does not dispatch the producer
 if that evidence is unavailable or inconsistent. The same complete-map and 2 KiB
 aggregate bounds apply when a producer uses the scalar to materialize multiple
-assets. On SQLite, if the producer declares exactly one asset, that same data
+assets. On either backend, if the producer declares exactly one asset, that same data
 edge also accepts a prerequisite returning up to 2 KiB of `bytes`, including
 empty bytes. Before starting the producer body, RustFlow verifies the exact
 local artifact against the reference in the admitted prerequisite receipt.
 If the input is missing or corrupt, the command stops without publishing and
 passive inspection reports the producer held. The prerequisite's `downstream`
 success entry contains an `artifact` reference instead of `value`; it does
-not contain the bytes. PostgreSQL and multi-output producers still accept
-only scalar prerequisite returns. Other data edges are not supported here.
+not contain the bytes. Multi-output producers still accept only scalar
+prerequisite returns. Other data edges and distributed artifact storage are
+not supported here.
 
 For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map of all ordinary

@@ -41,8 +41,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read(io::stdin().lock())?;
     let (prerequisite, task, followers) = materialization_order(&plan)?;
-    let artifact_input =
-        matches!(&backend, Backend::Sqlite(_)) && task.assets.len() == 1 && !task.inputs.is_empty();
+    let artifact_input = task.assets.len() == 1 && !task.inputs.is_empty();
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers
@@ -87,7 +86,15 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             PostgresTasks::require_fresh_preview_materialization(&mut endpoint.connect(true)?)?;
             let cas = initialize_cas(&root)?;
             let client = endpoint.connect(false)?;
-            let store = if let Some(prerequisite) = prerequisite {
+            let store = if artifact_input {
+                let prerequisite = prerequisite.ok_or(Error::Contract)?;
+                PostgresTasks::initialize_preview_artifact_input_materialization_dag(
+                    client,
+                    &publication,
+                    &prerequisite.name,
+                    &bindings,
+                )?
+            } else if let Some(prerequisite) = prerequisite {
                 PostgresTasks::initialize_preview_gated_materialization_dag(
                     client,
                     &publication,
@@ -106,7 +113,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             execute(
                 store,
                 &publication,
-                prerequisite.map(|task| (task, false)),
+                prerequisite.map(|task| (task, artifact_input)),
                 &followers,
                 &cas,
                 &plan,

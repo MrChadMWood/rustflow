@@ -223,19 +223,21 @@ impl RetainedPlan {
 /// The distinct wrapper is not part of the shared/PostgreSQL retained format.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ArtifactInputPlan {
+pub struct ArtifactInputPlan {
     artifact_input: GatedPlan,
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-pub(super) enum SqlitePlan {
+/// Retained graph for either local store, including an artifact-capable prerequisite.
+pub enum MaterializationGraphPlan {
     Shared(RetainedPlan),
     ArtifactInput(ArtifactInputPlan),
 }
 
-impl SqlitePlan {
-    pub(super) fn artifact_input(
+impl MaterializationGraphPlan {
+    /// Bind one artifact-capable prerequisite to a single-asset producer.
+    pub fn artifact_input(
         producer: &PreviewMaterialization,
         prerequisite: &str,
         followers: &[(String, Vec<String>)],
@@ -246,7 +248,8 @@ impl SqlitePlan {
         }))
     }
 
-    pub(super) fn producer_after(&self) -> &[String] {
+    /// Required-success predecessor of the producer, if any.
+    pub fn producer_after(&self) -> &[String] {
         match self {
             Self::Shared(plan) => plan.producer_after(),
             Self::ArtifactInput(plan) => std::slice::from_ref(&plan.artifact_input.prerequisite),
@@ -260,20 +263,33 @@ impl SqlitePlan {
         }
     }
 
-    fn followers(&self) -> &[(String, Vec<String>)] {
+    /// Ordinary descendants and their required-success predecessors.
+    pub fn followers(&self) -> &[(String, Vec<String>)] {
         match self {
             Self::Shared(plan) => plan.followers(),
             Self::ArtifactInput(plan) => &plan.artifact_input.followers,
         }
     }
 
-    fn canonical(&self) -> Result<String> {
+    /// Serialize the exact retained graph.
+    pub fn canonical(&self) -> Result<String> {
         match self {
             Self::Shared(plan) => plan.canonical(),
             Self::ArtifactInput(plan) => {
                 serde_json::to_string(plan).map_err(|_| CommandError::Format)
             }
         }
+    }
+
+    /// Parse retained bytes and revalidate the exact graph against the producer.
+    pub fn parse(producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
+        let retained: Self = serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+        retained.validate(producer, raw)
+    }
+
+    /// Whether the prerequisite is pinned to the verified local return route.
+    pub fn has_artifact_input(&self) -> bool {
+        matches!(self, Self::ArtifactInput(_))
     }
 
     fn validate(self, producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
@@ -307,7 +323,7 @@ impl SqlitePlan {
 
     fn prerequisite(&self, producer: &PreviewMaterialization) -> Option<(Invocation, Role)> {
         let task = self.producer_after().first()?;
-        Some(if matches!(self, Self::ArtifactInput(_)) {
+        Some(if self.has_artifact_input() {
             (
                 producer.artifact_prerequisite(task),
                 Role::ArtifactPrerequisite,
@@ -384,7 +400,8 @@ impl Graph {
             "SELECT run,revision,task,plan FROM preview_materialization_dag WHERE singleton = 1",
             [], |r| Ok((read_id(r)?, r.get::<_, String>(3)?)),
         ).optional()? else { return Ok(None) };
-        let retained: SqlitePlan = serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+        let retained: MaterializationGraphPlan =
+            serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
         let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
             .map_err(|_| CommandError::Format)?;
         let expected = retained.validate(&producer, &raw)?;
