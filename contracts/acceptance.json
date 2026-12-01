@@ -197,7 +197,12 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres",
+        "covers": "Installed ordinary scalar and linked local-artifact recovery: inactive dispatch refusal, exact reference verification, fresh-incarnation activation, retained receipts and holds, and continuation of pending work.",
+        "limitations": "Unconfigured local previews only. PostgreSQL uses an operator-managed offline dump/load. No distributed artifact store, high availability, protected-operation reconciliation or full release retention qualification.",
+        "inputs": "A matching Linux x86_64 CPython 3.13 or 3.14 preview wheel, private local SQLite storage and a disposable PostgreSQL 16 Unix-socket fixture."
+      },
       "adjustments": [
         "The user explicitly removes backward-compatibility and migration-document obligations for the initial release; inactive restore, new incarnation and retention safety remain."
       ]
