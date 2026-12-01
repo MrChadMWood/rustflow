@@ -46,6 +46,322 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
+fn followers() -> [(String, Vec<String>); 3] {
+    [
+        ("join".into(), vec!["right".into(), "left".into()]),
+        ("right".into(), vec!["producer".into()]),
+        ("left".into(), vec!["producer".into()]),
+    ]
+}
+
+#[test]
+fn dag_submission_is_atomic_and_only_accepts_a_connected_control_graph() {
+    let scratch = Scratch::new("preview-materialization-dag-submit");
+    let path = scratch.path().join("native");
+    let plan = batch_plan(&[ASSET, SIBLING]);
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let peer = SqliteTaskStore::open_read_only(&path).unwrap();
+    for invalid in [
+        vec![],
+        vec![("left".into(), vec![])],
+        vec![("producer".into(), vec!["producer".into()])],
+        vec![("left".into(), vec!["missing".into()])],
+        vec![
+            ("left".into(), vec!["right".into(), "producer".into()]),
+            ("right".into(), vec!["left".into()]),
+        ],
+        vec![("left".into(), vec!["producer".into(), "producer".into()])],
+        vec![followers()[2].clone(), followers()[2].clone()],
+    ] {
+        assert!(matches!(
+            store.submit_preview_materialization_dag(&plan, &invalid),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    assert!(
+        store
+            .submit_after(&plan.follower("left"), None, &["producer".into()])
+            .is_err()
+    );
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_join AFTER INSERT ON invocation WHEN NEW.task = 'join'
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.submit_preview_materialization_dag(&plan, &followers()),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(!exists(&peer.conn).unwrap());
+    assert!(!dag::installed(&peer.conn).unwrap());
+    assert_eq!(
+        peer.conn
+            .query_row("SELECT count(*) FROM declared_write", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_join")
+        .unwrap();
+    store
+        .submit_preview_materialization_dag(&plan, &followers())
+        .unwrap();
+    assert_eq!(
+        peer.inspect_preview_materialization(SIBLING)
+            .unwrap()
+            .status,
+        "pending"
+    );
+    assert!(
+        peer.inspect_preview_materialization("warehouse:preview/other")
+            .is_err()
+    );
+    assert!(store.submit_preview_materialization(&plan).is_err());
+    assert!(
+        store
+            .submit_after(&plan.follower("left"), None, &["producer".into()])
+            .is_err()
+    );
+    let mut unrelated = plan.follower("other");
+    unrelated.id.run = "another-run".into();
+    assert!(matches!(
+        store.submit(&unrelated),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    // Even a well-formed SQLite predecessor list must agree with the pin.
+    store
+        .conn
+        .execute(
+            "UPDATE invocation SET predecessors = '[\"producer\"]' WHERE task = 'join'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        peer.inspect_preview_materialization(ASSET),
+        Err(CommandError::Format)
+    ));
+    let worker = store.register_worker("worker").unwrap();
+    assert!(matches!(
+        store.claim(&plan.follower("join").id, &worker, 60_000),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
+fn dag_root_acceptance_gates_claims_and_remains_exact_after_follower_failure() {
+    use flow_model::result_bundle::ReturnValue;
+
+    let scratch = Scratch::new("preview-materialization-dag-accept");
+    let cas = storage(&scratch);
+    let path = scratch.path().join("native");
+    let plan = batch_plan(&[ASSET, SIBLING]);
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    store
+        .submit_preview_materialization_dag(&plan, &followers())
+        .unwrap();
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("producer-worker").unwrap();
+    let peer_worker = peer.register_worker("follower-worker").unwrap();
+    let claim = |peer: &mut SqliteTaskStore, task| {
+        peer.claim(&plan.follower(task).id, &peer_worker, 60_000)
+            .unwrap()
+    };
+    assert!(claim(&mut peer, "left").is_none());
+    let root = store
+        .claim(&plan.invocation.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let refs = batch_refs(&cas);
+    let bundle = plan.bundle_batch(refs.clone()).unwrap();
+    let completion = Completion {
+        fence: root.fence,
+        commit: "root-receipt".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    assert!(store.complete(&completion).is_err());
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_root AFTER UPDATE OF state ON invocation
+         WHEN NEW.task = 'producer' AND NEW.state = 'accepted'
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.complete_local_materializations(
+            &completion,
+            &bundle,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline()
+        ),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(peer.lookup(&completion.commit).unwrap().is_none());
+    assert!(claim(&mut peer, "left").is_none());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_root")
+        .unwrap();
+    store
+        .complete_local_materializations(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    let root_reports = [ASSET, SIBLING].map(|asset| {
+        serde_json::to_value(peer.inspect_preview_materialization(asset).unwrap()).unwrap()
+    });
+    let exact = serde_json::to_value(plan.evidence(&completion.commit, &bundle).unwrap()).unwrap();
+    assert_eq!(root_reports[0]["materializations"], exact);
+    assert_eq!(root_reports[1]["materializations"], exact);
+    assert!(claim(&mut peer, "join").is_none());
+    let left = claim(&mut peer, "left").unwrap();
+    assert_eq!(left.invocation, plan.follower("left"));
+    assert_eq!(left.predecessors[0].commit, completion.commit);
+    let scalar = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let mut left_completion = Completion {
+        fence: left.fence,
+        commit: "left-receipt".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    assert!(matches!(
+        peer.complete_local_materializations(
+            &left_completion,
+            &bundle,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline()
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let artifact_return = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(refs[ASSET].clone())),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    left_completion.outcome = artifact_return.outcome_digest();
+    assert!(matches!(
+        peer.complete_local_bundle(
+            &left_completion,
+            &artifact_return,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline()
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    left_completion.outcome = scalar.outcome_digest();
+    assert!(peer.complete(&left_completion).is_err());
+    peer.complete_bundle(&left_completion, &scalar).unwrap();
+    assert_eq!(
+        peer.lookup_bundle("left-receipt")
+            .unwrap()
+            .unwrap()
+            .canonical_bytes(),
+        scalar.canonical_bytes()
+    );
+    assert!(claim(&mut peer, "join").is_none());
+    let right = claim(&mut peer, "right").unwrap();
+    peer.complete(&Completion {
+        fence: right.fence,
+        commit: "right-failure".into(),
+        status: OutcomeStatus::Failed,
+        outcome: local_preview::failed_outcome(),
+    })
+    .unwrap();
+    assert!(claim(&mut peer, "join").is_none());
+    assert!(peer.materializations("left-receipt").unwrap().is_empty());
+    assert!(peer.materializations("right-failure").unwrap().is_empty());
+    assert!(peer.local_preview_recovery_status().is_err());
+
+    store.deactivate().unwrap();
+    assert!(SqliteTaskStore::restore_inactive(&path, &scratch.path().join("restored")).is_err());
+    assert!(store.activate_restored().is_err());
+    assert!(
+        store
+            .validate_local_preview_restore(&store.deployment().incarnation.clone(), None)
+            .is_err()
+    );
+    drop(cas);
+    fs::rename(scratch.path().join("cas"), scratch.path().join("offline")).unwrap();
+    let reopened = SqliteTaskStore::open_read_only(&path).unwrap();
+    for (asset, expected) in [ASSET, SIBLING].into_iter().zip(root_reports) {
+        assert_eq!(
+            serde_json::to_value(reopened.inspect_preview_materialization(asset).unwrap()).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn dag_failed_or_held_root_never_unlocks_followers() {
+    for fail in [true, false] {
+        let scratch = Scratch::new("preview-materialization-dag-blocked");
+        let mut store =
+            SqliteTaskStore::initialize(&scratch.path().join("native"), NAMESPACE).unwrap();
+        let plan = plan();
+        store
+            .submit_preview_materialization_dag(&plan, &followers())
+            .unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let root = store
+            .claim(&plan.invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        let expected = if fail {
+            store
+                .complete(&Completion {
+                    fence: root.fence,
+                    commit: "failure".into(),
+                    status: OutcomeStatus::Failed,
+                    outcome: local_preview::failed_outcome(),
+                })
+                .unwrap();
+            "failed"
+        } else {
+            store
+                .conn
+                .execute("UPDATE attempt SET deadline = 1", [])
+                .unwrap();
+            assert!(matches!(
+                store.recover_expired(&plan.invocation.id).unwrap(),
+                Recovery::Held
+            ));
+            "held"
+        };
+        assert!(store.inspect_hold(&plan.invocation.id).unwrap().is_some());
+        for (task, _) in followers() {
+            assert!(
+                store
+                    .claim(&plan.follower(&task).id, &worker, 60_000)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let report = store.inspect_preview_materialization(ASSET).unwrap();
+        assert_eq!(report.status, expected);
+        assert!(report.materialization.is_none());
+        assert!(report.materializations.is_none());
+    }
+}
+
 #[test]
 fn batch_contract_is_exact_canonical_and_bounded() {
     for assets in [

@@ -1,4 +1,5 @@
-//! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets.
+//! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets,
+//! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
 //! Native claim, coverage, receipt and outbox remain the sole admission and
 //! publication model. This module binds and reads the narrow preview contract.
 //! The dedicated graph does not support retries, continuation, or restore.
@@ -22,6 +23,8 @@ use flow_model::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+pub(super) mod dag;
 
 pub const RUN: &str = "local-materialization-v1";
 const MAX_OUTPUTS: usize = 4;
@@ -214,6 +217,25 @@ impl SqliteTaskStore {
     /// Create-only publication of the preview graph, contract and write
     /// declaration. Use ordinary native claim and verified local completion.
     pub fn submit_preview_materialization(&mut self, plan: &PreviewMaterialization) -> Result<()> {
+        self.submit_materialization_graph(plan, None)
+    }
+
+    /// Atomically install a root and 1–3 scalar tasks. Each follower lists its
+    /// required successful `after` predecessors by task name in this graph.
+    pub fn submit_preview_materialization_dag(
+        &mut self,
+        plan: &PreviewMaterialization,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<()> {
+        let dag = dag::Plan::new(plan, followers)?;
+        self.submit_materialization_graph(plan, Some(dag))
+    }
+
+    fn submit_materialization_graph(
+        &mut self,
+        plan: &PreviewMaterialization,
+        dag: Option<dag::Plan>,
+    ) -> Result<()> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?;
         require(self.deployment.namespace == NAMESPACE && plan.invocation == expected.invocation)?;
@@ -252,6 +274,9 @@ impl SqliteTaskStore {
                 if updated != 1 {
                     return Err(CommandError::Format);
                 }
+            }
+            if let Some(dag) = dag {
+                dag.submit(tx, deployment, &expected)?;
             }
             Ok(())
         })
@@ -322,6 +347,26 @@ fn inspect(
     deployment: &Deployment,
     asset: &str,
 ) -> Result<PreviewMaterializationReport> {
+    let (plan, follower_attempts, follower_accepted) = if let Some(graph) = dag::Graph::read(tx)? {
+        if !graph.root.assets().iter().any(|key| key == asset) {
+            return Err(Rejection::Conflict.into());
+        }
+        let (attempts, accepted) = graph.follower_counts(tx, deployment)?;
+        (graph.root, attempts, accepted)
+    } else {
+        (read_single_producer(tx, asset)?, 0, 0)
+    };
+    inspect_root(
+        tx,
+        deployment,
+        asset,
+        &plan,
+        follower_attempts,
+        follower_accepted,
+    )
+}
+
+fn read_single_producer(tx: &Connection, asset: &str) -> Result<PreviewMaterialization> {
     let mut graph = tx.prepare("SELECT run, revision, task FROM invocation LIMIT 2")?;
     let mut rows = graph.query([])?;
     let id = read_id(rows.next()?.ok_or(Rejection::Conflict)?)?;
@@ -349,7 +394,19 @@ fn inspect(
     } else {
         PreviewMaterialization::new(&id.task, &id.revision, asset)?
     };
-    let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
+    Ok(plan)
+}
+
+fn inspect_root(
+    tx: &Connection,
+    deployment: &Deployment,
+    asset: &str,
+    plan: &PreviewMaterialization,
+    follower_attempts: i64,
+    follower_accepted: i64,
+) -> Result<PreviewMaterializationReport> {
+    let id = &plan.invocation.id;
+    let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     let writes = plan
         .contract
         .writes(NAMESPACE)
@@ -360,7 +417,12 @@ fn inspect(
             deployment.namespace,
             deployment.incarnation,
             plan.contract.canonical_json(),
-            plan.assets().len() as i64
+            plan.assets().len() as i64,
+            id.run,
+            id.revision,
+            id.task,
+            follower_attempts,
+            follower_accepted,
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -369,7 +431,7 @@ fn inspect(
         || stored.retry.is_some()
         || stored.placement.is_some()
         || !exact
-        || !write_scope::matches_declaration(tx, &id, Some(&writes))?
+        || !write_scope::matches_declaration(tx, id, Some(&writes))?
     {
         return Err(CommandError::Format);
     }
@@ -429,28 +491,7 @@ fn inspect(
         (1, "accepted", Some((state, _, attempt_id, worker)), Some(released))
             if state == "accepted" =>
         {
-            let (commit, bytes): (String, Option<Vec<u8>>) = tx.query_row(
-                "SELECT a.commit_id, a.bundle FROM accepted a JOIN outcome_outbox o USING (commit_id)
-                 WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,1)
-                 AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
-                 AND o.pending IN (0,1)",
-                params![id.run, id.revision, id.task], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional()?.ok_or(CommandError::Format)?;
-            if !valid_key(&commit) {
-                return Err(CommandError::Format);
-            }
-            let completion = lookup(tx, NAMESPACE, &commit)?
-                .ok_or(CommandError::Format)?
-                .completion;
-            let fence = completion.fence;
-            if fence.invocation != id
-                || &fence.deployment != deployment
-                || fence.epoch != 1
-                || &fence.attempt != attempt_id
-                || &fence.worker_incarnation != worker
-            {
-                return Err(CommandError::Format);
-            }
+            let (completion, bytes) = accepted(tx, deployment, id, attempt_id, worker)?;
             match (completion.status, bytes, released) {
                 (OutcomeStatus::Failed, None, false) => "failed",
                 (OutcomeStatus::Succeeded, Some(bytes), true) => {
@@ -461,7 +502,7 @@ fn inspect(
                         NAMESPACE,
                     )?;
                     let mut evidence = plan
-                        .evidence(&commit, &bundle)
+                        .evidence(&completion.commit, &bundle)
                         .map_err(|_| CommandError::Format)?;
                     if plan.assets().len() == 1 {
                         materialization = Some(evidence.remove(asset).ok_or(CommandError::Format)?);
@@ -477,12 +518,48 @@ fn inspect(
     };
     Ok(PreviewMaterializationReport {
         version: 1,
-        task: id.task,
+        task: id.task.clone(),
         asset: asset.into(),
         status,
         materialization,
         materializations,
     })
+}
+
+fn accepted(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    attempt: &str,
+    worker: &str,
+) -> Result<(Completion, Option<Vec<u8>>)> {
+    let (commit, bytes): (String, Option<Vec<u8>>) = tx
+        .query_row(
+            "SELECT a.commit_id, a.bundle FROM accepted a JOIN outcome_outbox o USING (commit_id)
+         WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,1)
+         AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
+         AND a.bundled = (a.bundle IS NOT NULL) AND o.pending IN (0,1)",
+            params![id.run, id.revision, id.task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    if !valid_key(&commit) {
+        return Err(CommandError::Format);
+    }
+    let completion = lookup(tx, NAMESPACE, &commit)?
+        .ok_or(CommandError::Format)?
+        .completion;
+    let fence = &completion.fence;
+    if &fence.invocation != id
+        || &fence.deployment != deployment
+        || fence.epoch != 1
+        || fence.attempt != attempt
+        || fence.worker_incarnation != worker
+    {
+        return Err(CommandError::Format);
+    }
+    Ok((completion, bytes))
 }
 
 #[cfg(test)]

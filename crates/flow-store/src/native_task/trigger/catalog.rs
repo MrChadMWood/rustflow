@@ -10,6 +10,10 @@ impl SqliteTaskStore {
     pub fn publish_catalog_task_cut(&mut self, cut: &CatalogTaskCut) -> Result<String> {
         let digest = cut.digest().ok_or(Rejection::Invalid)?;
         self.write(|tx, _| {
+            #[cfg(target_os = "linux")]
+            if super::super::preview_materialization::dag::installed(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
             tx.execute(
                 "INSERT INTO catalog_task_cut VALUES (?1, ?2, ?3, ?4, ?5)
                 ON CONFLICT (digest) DO NOTHING",

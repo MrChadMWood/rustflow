@@ -48,6 +48,10 @@ impl SqliteTaskStore {
         let trigger = &evaluation.trigger;
         let id = &evaluation.id;
         self.write(|tx, _| {
+            #[cfg(target_os = "linux")]
+            if super::preview_materialization::dag::installed(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
             // BEGIN IMMEDIATE serializes the read/compare/write across connections.
             if let Some(accepted) = read_evaluation(tx, trigger, id)? {
                 if &accepted != evaluation {

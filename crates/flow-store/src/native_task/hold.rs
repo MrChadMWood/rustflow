@@ -215,6 +215,12 @@ fn match_release(
     request: &StoppedAndAssessed,
 ) -> Result<Option<HoldReleaseReceipt>> {
     let wanted = &request.hold;
+    #[cfg(target_os = "linux")]
+    if wanted.summary.invocation.run == super::preview_materialization::RUN
+        && super::preview_materialization::dag::installed(conn)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
     if read_details(
         conn,
         &wanted.summary.invocation,

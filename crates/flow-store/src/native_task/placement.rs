@@ -7,6 +7,8 @@ pub(super) enum CompletionPin<'a> {
     PreviewRetry(RetryPolicy),
     #[cfg(target_os = "linux")]
     PreviewMaterialization,
+    #[cfg(target_os = "linux")]
+    PreviewMaterializationFollower,
     Once {
         gated: bool,
     },
@@ -44,6 +46,8 @@ impl SqliteTaskStore {
                 tx.query_row("SELECT EXISTS (SELECT 1 FROM preview_placement)", [], |r| {
                     r.get(0)
                 })?;
+            #[cfg(target_os = "linux")]
+            let installed = installed || super::preview_materialization::dag::installed(tx)?;
             if installed {
                 return Err(Rejection::Conflict.into());
             }
@@ -101,7 +105,13 @@ impl SqliteTaskStore {
         #[cfg(target_os = "linux")]
         require(
             (invocation.id.run == super::preview_materialization::RUN)
-                == matches!(pin, Some(CompletionPin::PreviewMaterialization)),
+                == matches!(
+                    pin,
+                    Some(
+                        CompletionPin::PreviewMaterialization
+                            | CompletionPin::PreviewMaterializationFollower
+                    )
+                ),
         )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
@@ -148,12 +158,20 @@ impl SqliteTaskStore {
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
             #[cfg(target_os = "linux")]
-            Some(CompletionPin::PreviewRetry(_) | CompletionPin::PreviewMaterialization) => {
-                (None, None, None, None, false, None)
-            }
+            Some(
+                CompletionPin::PreviewRetry(_)
+                | CompletionPin::PreviewMaterialization
+                | CompletionPin::PreviewMaterializationFollower,
+            ) => (None, None, None, None, false, None),
             None => (None, None, None, None, false, None),
         };
         Ok(move |tx: &Connection, deployment: &Deployment| {
+            #[cfg(target_os = "linux")]
+            if deployment.namespace == super::local_preview::NAMESPACE
+                && super::preview_materialization::dag::installed(tx)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
             if let Some(writes) = writes {
                 require(
                     writes.namespace().as_str() == deployment.namespace

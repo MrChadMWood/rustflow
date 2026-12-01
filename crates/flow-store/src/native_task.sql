@@ -81,6 +81,23 @@ CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 
 CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE state = 'ready' AND gated_recipe IS NOT NULL;
 CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHERE state = 'ready' AND once_only = 1 AND gated_dispatch = 1;
 
+-- The dedicated DAG is installed last in the graph submission transaction.
+-- Its canonical plan independently pins the ordinary invocations and edges.
+CREATE TABLE preview_materialization_dag (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    run TEXT NOT NULL CHECK (run = 'local-materialization-v1'),
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    plan TEXT NOT NULL CHECK (json_valid(plan) AND length(CAST(plan AS BLOB)) BETWEEN 1 AND 4096),
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT;
+
+CREATE TRIGGER preview_materialization_dag_closed BEFORE INSERT ON invocation
+WHEN EXISTS (SELECT 1 FROM preview_materialization_dag)
+BEGIN
+    SELECT RAISE(ABORT, 'materialization DAG is closed');
+END;
+
 -- Optional immutable parent/retained-input history for a fresh local preview
 -- rerun. The bounded canonical payload, its digest on deployment, and the
 -- selected graph commit together. The digest survives incarnation changes.

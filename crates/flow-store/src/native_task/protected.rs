@@ -139,6 +139,10 @@ impl SqliteTaskStore {
             if state != "ready" {
                 return Ok(None);
             }
+            #[cfg(target_os = "linux")]
+            if id.run == super::preview_materialization::RUN {
+                super::preview_materialization::dag::is_follower(tx, id)?;
+            }
             let combined_keys = match (consumption::read_combined_plan(tx, id)?, &route) {
                 (Some(raw), ClaimRoute::Combined { recipe, contract }) => {
                     let retained =

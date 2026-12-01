@@ -191,10 +191,14 @@ impl SqliteTaskStore {
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             #[cfg(target_os = "linux")]
-            if fence.invocation.run == super::preview_materialization::RUN
-                && completion.status == OutcomeStatus::Succeeded
-            {
-                require(bundle.and_then(super::preview_materialization::preview_outputs).is_some())?;
+            if fence.invocation.run == super::preview_materialization::RUN {
+                use super::preview_materialization::{dag, preview_outputs};
+                let follower = dag::is_follower(tx, &fence.invocation)?;
+                require(capture.is_none() && confirmation.is_none() && match completion.status {
+                    OutcomeStatus::Failed => bundle.is_none(),
+                    OutcomeStatus::Succeeded if follower => bundle.is_some_and(ResultBundle::is_inline_ordinary),
+                    OutcomeStatus::Succeeded => bundle.and_then(preview_outputs).is_some(),
+                })?;
             }
             #[cfg(target_os = "linux")]
             if deployment.namespace == super::local_preview::NAMESPACE
