@@ -199,7 +199,9 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
                 inputs: row.try_get(3)?,
                 output_contract: row.try_get(4)?,
             };
-            if cut.digest().as_deref() != Some(row.try_get(0)?) {
+            if cut.digest().as_deref() != Some(row.try_get(0)?)
+                || materialization::is_late_pin(&cut.output_contract)
+            {
                 return Err(Error::Invariant);
             }
         }

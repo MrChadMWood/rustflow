@@ -14,6 +14,7 @@ enum Evidence {
     VerifiedLocalMaterialization,
     VerifiedLocalMixed,
     VerifiedCheckedS3,
+    VerifiedLateS3,
 }
 
 pub(super) fn read_contract(
@@ -125,6 +126,42 @@ impl PostgresTasks {
             None,
             Evidence::VerifiedCheckedS3,
         )
+    }
+
+    pub(super) fn complete_verified_s3_late(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt, Error> {
+        self.accept_evidence(
+            completion,
+            None,
+            Some(bundle),
+            None,
+            Evidence::VerifiedLateS3,
+        )
+    }
+
+    pub(super) fn replay_s3_late(
+        &self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt, Error> {
+        self.command(|tx| {
+            let retained = replay_completion(
+                tx,
+                &self.deployment.namespace,
+                completion,
+                None,
+                Some(bundle.canonical_bytes()),
+                None,
+            )?
+            .ok_or(Error::Invariant)?;
+            if !materialization::late_route(tx, &completion.fence.invocation)? {
+                return Err(Error::Invariant);
+            }
+            Ok(retained)
+        })
     }
 
     pub(super) fn complete_evidence(
@@ -260,6 +297,12 @@ impl PostgresTasks {
                     == (route == Evidence::VerifiedLocalMixed)
                 && bundle.is_some_and(|b| b.checked_materialized_outputs().is_some())
                     == (route == Evidence::VerifiedCheckedS3)
+                && bundle.is_some_and(|b| b.late_reported_materializations().is_some())
+                    == (route == Evidence::VerifiedLateS3)
+                && (route != Evidence::VerifiedLateS3
+                    || (capture.is_none()
+                        && confirmation.is_none()
+                        && bundle.and_then(materialization::late_s3_outputs).is_some()))
                 && (route != Evidence::VerifiedCheckedS3
                     || (capture.is_none()
                         && confirmation.is_none()
@@ -288,7 +331,13 @@ impl PostgresTasks {
             let bytes = bundle.map(ResultBundle::canonical_bytes);
             let consumed = confirmation.map(ConsumptionConfirmation::canonical_json);
             let replay = |tx: &mut Transaction<'_>| {
-                replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref())
+                let prior = replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref())?;
+                if prior.is_some() && route == Evidence::VerifiedLateS3
+                    && !materialization::late_route(tx, &completion.fence.invocation)?
+                {
+                    return Err(Error::Invariant);
+                }
+                Ok::<_, Error>(prior)
             };
             let id = &completion.fence.invocation;
             if route == Evidence::VerifiedLocalMixed && id.run != preview_materialization::RUN {

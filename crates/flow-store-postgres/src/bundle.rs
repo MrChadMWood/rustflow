@@ -115,60 +115,95 @@ impl PostgresTasks {
     /// Read and verify canonical metadata, including on an inactive copy.
     pub fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>, Error> {
         validate(valid_key(commit))?;
-        self.inspect(|tx| {
-            let Some(row) = tx.query_opt(
+        self.inspect(|tx| read_bundle(tx, commit, &self.deployment))
+    }
+}
+
+pub(super) fn read_bundle(
+    tx: &mut Transaction<'_>,
+    commit: &str,
+    deployment: &Deployment,
+) -> Result<Option<ResultBundle>, Error> {
+    let Some(row) = tx.query_opt(
                 "SELECT a.bundle, coalesce(c.batch_digest, a.outcome), a.run, a.revision, a.task,
                         a.succeeded AND NOT a.captured AND NOT a.reconciled
-                          AND a.consumption IS NULL AND c.commit_id IS NULL
+                          AND a.consumption IS NULL AND c.commit_id IS NULL, i.output_contract
                  FROM flow_native_v1.acceptance a LEFT JOIN flow_native_v1.source_capture c USING (commit_id)
+                 JOIN flow_native_v1.invocation i ON (i.run,i.revision,i.task) = (a.run,a.revision,a.task)
                  WHERE a.commit_id = $1 AND a.bundled",
                 &[&commit],
             )? else {
                 return Ok(None);
             };
-            let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &self.deployment.namespace)?;
-            let run: &str = row.try_get(2)?;
-            if bundle.checked_materialized_outputs().is_some() {
-                let id = InvocationId { run: run.into(), revision: row.try_get(3)?, task: row.try_get(4)? };
-                if !row.try_get::<_, bool>(5)? {
-                    return Err(Error::Invariant);
-                }
-                let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
-                let raw = coverage::read_contract(tx, &id)?.ok_or(Error::Invariant)?;
-                let contract = coverage::check_pin(tx, &id, &invocation.invocation.output_contract,
-                    &self.deployment.namespace, &raw)?;
-                if !contract.matches(&bundle, false) {
-                    return Err(Error::Invariant);
-                }
-            }
-            let materialization = run == preview_materialization::RUN
-                || preview_outputs(&bundle).is_some() || bundle.mixed_outputs().is_some();
-            if materialization || preview_artifact(&bundle).is_some() {
-                let id = InvocationId {
-                    run: run.into(),
-                    revision: row.try_get(3)?,
-                    task: row.try_get(4)?,
-                };
-                let head = placement::read_head_state(tx)?;
-                if !row.try_get::<_, bool>(5)? {
-                    return Err(Error::Invariant);
-                }
-                let shape = if materialization {
-                    preview_materialization::verify_bundle(tx, &self.deployment, &id, &head, commit, &bundle)
-                } else if !local_preview::has_marker(tx)? || head.revision.is_some() || head.installed_preview {
-                    Err(Error::Invariant)
-                } else {
-                    let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
-                    validate_artifact_invocation(tx, &invocation)
-                };
-                shape.map_err(|err| match err {
-                    Error::Rejected(_) => Error::Invariant,
-                    other => other,
-                })?;
-            }
-            Ok(Some(bundle))
-        })
+    let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &deployment.namespace)?;
+    let run: &str = row.try_get(2)?;
+    if materialization::is_late_pin(row.try_get(6)?)
+        || materialization::late_s3_outputs(&bundle).is_some()
+    {
+        let id = InvocationId {
+            run: run.into(),
+            revision: row.try_get(3)?,
+            task: row.try_get(4)?,
+        };
+        if !row.try_get::<_, bool>(5)?
+            || materialization::late_s3_outputs(&bundle).is_none()
+            || !materialization::late_route(tx, &id)?
+        {
+            return Err(Error::Invariant);
+        }
     }
+    if bundle.checked_materialized_outputs().is_some() {
+        let id = InvocationId {
+            run: run.into(),
+            revision: row.try_get(3)?,
+            task: row.try_get(4)?,
+        };
+        if !row.try_get::<_, bool>(5)? {
+            return Err(Error::Invariant);
+        }
+        let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
+        let raw = coverage::read_contract(tx, &id)?.ok_or(Error::Invariant)?;
+        let contract = coverage::check_pin(
+            tx,
+            &id,
+            &invocation.invocation.output_contract,
+            &deployment.namespace,
+            &raw,
+        )?;
+        if !contract.matches(&bundle, false) {
+            return Err(Error::Invariant);
+        }
+    }
+    let materialization = run == preview_materialization::RUN
+        || preview_outputs(&bundle).is_some()
+        || bundle.mixed_outputs().is_some();
+    if materialization || preview_artifact(&bundle).is_some() {
+        let id = InvocationId {
+            run: run.into(),
+            revision: row.try_get(3)?,
+            task: row.try_get(4)?,
+        };
+        let head = placement::read_head_state(tx)?;
+        if !row.try_get::<_, bool>(5)? {
+            return Err(Error::Invariant);
+        }
+        let shape = if materialization {
+            preview_materialization::verify_bundle(tx, deployment, &id, &head, commit, &bundle)
+        } else if !local_preview::has_marker(tx)?
+            || head.revision.is_some()
+            || head.installed_preview
+        {
+            Err(Error::Invariant)
+        } else {
+            let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
+            validate_artifact_invocation(tx, &invocation)
+        };
+        shape.map_err(|err| match err {
+            Error::Rejected(_) => Error::Invariant,
+            other => other,
+        })?;
+    }
+    Ok(Some(bundle))
 }
 
 /// The caller checks store identity and the acceptance shape. Definition and
@@ -206,7 +241,8 @@ pub(super) fn decode_bytes(
         || preview_materialization::mixed_reference(&bundle).is_some()
         || bundle.empty_outputs().is_some()
         || materialization::s3_outputs(&bundle).is_some()
-        || materialization::checked_s3_outputs(&bundle).is_some())
+        || materialization::checked_s3_outputs(&bundle).is_some()
+        || materialization::late_s3_outputs(&bundle).is_some())
         || bundle.workspace() != namespace
         || bundle.canonical_bytes() != bytes
         || bundle.outcome_digest() != digest
@@ -217,14 +253,15 @@ pub(super) fn decode_bytes(
 }
 
 pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Result<(), Error> {
-    tx.batch_execute(
+    tx.execute(
         "DECLARE restored_bundles NO SCROLL CURSOR FOR
          SELECT a.bundle, coalesce(c.batch_digest, a.outcome), i.run, i.revision, i.task, i.output_contract,
                 i.required_outputs, a.succeeded, c.batch_digest IS NOT NULL, i.ordinary_retry_delay_ms IS NOT NULL,
                 a.captured OR a.reconciled OR a.consumption IS NOT NULL
          FROM flow_native_v1.invocation i LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
          LEFT JOIN flow_native_v1.source_capture c ON c.commit_id = a.commit_id
-         WHERE i.required_outputs IS NOT NULL OR a.bundled",
+         WHERE i.required_outputs IS NOT NULL OR a.bundled OR i.output_contract = $1",
+        &[&flow_model::result_bundle::late_reported_output_contract()],
     )?;
     loop {
         let rows = tx.query("FETCH FORWARD 64 FROM restored_bundles", &[])?;
@@ -258,18 +295,30 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             {
                 return Err(Error::Invariant);
             }
-            if let Some(raw) = row.try_get::<_, Option<&str>>(6)? {
-                let id = InvocationId {
-                    run: row.try_get(2)?,
-                    revision: row.try_get(3)?,
-                    task: row.try_get(4)?,
-                };
-                let contract = coverage::check_pin(tx, &id, row.try_get(5)?, namespace, raw)?;
+            let id = InvocationId {
+                run: row.try_get(2)?,
+                revision: row.try_get(3)?,
+                task: row.try_get(4)?,
+            };
+            let digest = row.try_get(5)?;
+            if materialization::is_late_pin(digest) {
+                if !materialization::late_route(tx, &id)?
+                    || (row.try_get::<_, Option<bool>>(7)? == Some(true)
+                        && !bundle
+                            .as_ref()
+                            .is_some_and(|b| materialization::late_s3_outputs(b).is_some()))
+                    || (row.try_get::<_, Option<bool>>(7)? != Some(true) && bundle.is_some())
+                    || row.try_get::<_, Option<bool>>(10)? == Some(true)
+                {
+                    return Err(Error::Invariant);
+                }
+            } else if let Some(raw) = row.try_get::<_, Option<&str>>(6)? {
+                let contract = coverage::check_pin(tx, &id, digest, namespace, raw)?;
                 let succeeded: Option<bool> = row.try_get(7)?;
                 if (succeeded == Some(true)
                     && !bundle.as_ref().is_some_and(|b| contract.matches(b, false)))
                     || (succeeded != Some(true) && bundle.is_some())
-                    || (matches!(contract, coverage::RequiredOutputs::Checked(_))
+                    || (contract.standalone_only()
                         && row.try_get::<_, Option<bool>>(10)? == Some(true))
                 {
                     return Err(Error::Invariant);

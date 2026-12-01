@@ -14,6 +14,11 @@ pub(super) enum RequiredOutputs {
 }
 
 impl RequiredOutputs {
+    pub(super) fn standalone_only(&self) -> bool {
+        matches!(self, Self::Checked(_))
+            || matches!(self, Self::Materialized(pin) if pin.is_sliced())
+    }
+
     pub(super) fn matches(&self, bundle: &ResultBundle, local_materialization: bool) -> bool {
         match self {
             // The caller has already checked the preview role. The pinned
@@ -48,6 +53,7 @@ pub(super) fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
         || bundle.materialized_outputs().is_some()
         || bundle.checked_materialized_outputs().is_some()
         || bundle.mixed_outputs().is_some()
+        || bundle.late_reported_materializations().is_some()
 }
 
 impl PostgresTasks {
@@ -109,21 +115,8 @@ pub(super) fn check_pin(
     raw: &str,
 ) -> Result<RequiredOutputs, Error> {
     if let Ok(contract) = CheckedOutputContract::parse(raw) {
-        let standalone: bool = tx
-            .query_one(
-                "SELECT NOT retry_safe AND ordinary_retry_delay_ms IS NULL
-                    AND cardinality(predecessors) = 0 AND placement IS NULL
-                    AND capture_contract IS NULL AND protected_binding IS NULL
-                    AND consumption_contract IS NULL AND protected_consumption IS NULL
-                    AND NOT once_only AND NOT gated_dispatch
-                 FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)",
-                &params(id),
-            )?
-            .try_get(0)?;
         let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
-        if !standalone
-            || id.run == RUN
-            || id.run == preview_materialization::RUN
+        if !standalone(tx, id)?
             || contract.digest() != digest
             || !write_scope::matches_declaration(tx, id, Some(&writes))?
             || !materialization::subjects_exist(tx, id, namespace, &contract)?
@@ -144,19 +137,46 @@ pub(super) fn check_pin(
         }
         return Ok(RequiredOutputs::Mixed(contract));
     }
-    let contract = EmptyOutputContract::parse(raw).map_err(|_| Error::Invariant)?;
-    let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
-    if !write_scope::matches_declaration(tx, id, Some(&writes))? {
-        return Err(Error::Invariant);
-    }
-    if contract.digest() == digest {
+    if let Ok(contract) = EmptyOutputContract::parse(raw)
+        && contract.digest() == digest
+    {
+        let writes = contract.writes(namespace).map_err(|_| Error::Invariant)?;
+        if !write_scope::matches_declaration(tx, id, Some(&writes))? {
+            return Err(Error::Invariant);
+        }
         return Ok(RequiredOutputs::Empty(contract));
     }
     let materialized = MaterializedOutputContract::parse(raw).map_err(|_| Error::Invariant)?;
-    if materialized.digest() != digest {
+    let writes = materialized
+        .writes(namespace)
+        .map_err(|_| Error::Invariant)?;
+    if materialized.digest() != digest || !write_scope::matches_declaration(tx, id, Some(&writes))?
+    {
+        return Err(Error::Invariant);
+    }
+    if materialized.is_sliced() && !standalone(tx, id)? {
         return Err(Error::Invariant);
     }
     Ok(RequiredOutputs::Materialized(materialized))
+}
+
+fn standalone(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+    Ok(id.run != RUN
+        && id.run != preview_materialization::RUN
+        && !id
+            .run
+            .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
+        && tx
+            .query_one(
+                "SELECT NOT retry_safe AND ordinary_retry_delay_ms IS NULL
+                    AND cardinality(predecessors) = 0 AND placement IS NULL
+                    AND capture_contract IS NULL AND protected_binding IS NULL
+                    AND consumption_contract IS NULL AND protected_consumption IS NULL
+                    AND NOT once_only AND NOT gated_dispatch
+             FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)",
+                &params(id),
+            )?
+            .try_get(0)?)
 }
 
 pub(super) fn validate_pin(
@@ -164,6 +184,13 @@ pub(super) fn validate_pin(
     invocation: &Invocation,
     namespace: &str,
 ) -> Result<(), Error> {
+    if materialization::is_late_pin(&invocation.output_contract) {
+        return if materialization::late_route(tx, &invocation.id)? {
+            Ok(())
+        } else {
+            Err(Error::Invariant)
+        };
+    }
     if let Some(raw) = read_contract(tx, &invocation.id)? {
         check_pin(
             tx,
@@ -183,6 +210,19 @@ pub(super) fn validate_completion(
     bundle: Option<&ResultBundle>,
     namespace: &str,
 ) -> Result<(), Error> {
+    if materialization::is_late_pin(&invocation.output_contract) {
+        if !materialization::late_route(tx, &invocation.id)?
+            || match completion.status {
+                OutcomeStatus::Succeeded => {
+                    bundle.and_then(materialization::late_s3_outputs).is_none()
+                }
+                OutcomeStatus::Failed => bundle.is_some(),
+            }
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        return Ok(());
+    }
     let Some(raw) = read_contract(tx, &invocation.id)? else {
         return if !bundle.is_some_and(has_semantic_outputs) {
             Ok(())

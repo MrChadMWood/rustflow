@@ -10,11 +10,14 @@ use flow_model::{
     check::Verdict,
     identity::blob_digest,
     native_task::{
-        Completion, Deployment, Invocation, InvocationId, LossPolicy, Rejection, TaskCommands,
+        Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy, Rejection,
+        TaskCommands,
     },
+    protected_admission::StableKey,
     result_bundle::{
-        CheckSlot, CheckedOutputContract, MaterializedOutputContract, OutputEvidence,
-        ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
+        AssetWriteScope, CheckSlot, CheckedOutputContract, Coverage, MaterializedOutputContract,
+        OutputEvidence, ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
+        ScopedOutputSlot, late_reported_output_contract,
     },
 };
 use flow_store::artifact_verification::{
@@ -1120,6 +1123,348 @@ fn verify_materialization_batch(
     assert!(fresh.pending_outcomes(10).unwrap().is_empty());
 }
 
+fn verify_scoped_and_late_outputs(
+    admin: &mut Client,
+    store: &mut PostgresTasks,
+    reader: &Minio,
+    worker: &str,
+) {
+    let content = b"scoped fixture";
+    let digest = blob_digest(content);
+    let placeholder =
+        ArtifactRef::s3(WS, &digest, content.len() as u64, BUCKET, "placeholder").unwrap();
+    let path = format!("/{BUCKET}/{}", placeholder.s3_object().unwrap().key);
+    let version = reader
+        .request("PUT", &path, Some(content))
+        .unwrap()
+        .returned_version_id
+        .unwrap();
+    let newer = reader
+        .request("PUT", &path, Some(content))
+        .unwrap()
+        .returned_version_id
+        .unwrap();
+    assert_ne!(version, newer);
+    let artifact = ArtifactRef::s3(WS, &digest, content.len() as u64, BUCKET, &version).unwrap();
+    let scope = |partition: Option<&str>| AssetWriteScope {
+        asset: StableKey::new("scoped-orders").unwrap(),
+        partition: partition.map(|p| StableKey::new(p).unwrap()),
+    };
+    let slot = |name: &str, partition| ScopedOutputSlot {
+        coordinate: format!("asset_coordinate:{}", blob_digest(name.as_bytes())),
+        binding: format!("asset_binding:{}", blob_digest(name.as_bytes())),
+        scope: scope(partition),
+    };
+    let slot_a = slot("a", Some("today"));
+    let slot_b = slot("b", Some("yesterday"));
+    let managed = MaterializedOutputContract::new_scoped(vec![slot_a.clone()]).unwrap();
+    let whole = MaterializedOutputContract::new_scoped(vec![slot("whole", None)]).unwrap();
+    let make_invocation = |task: &str, output_contract| Invocation {
+        id: InvocationId {
+            run: "run".into(),
+            revision: "rev".into(),
+            task: task.into(),
+        },
+        definition: blob_digest(b"scoped fixture definition"),
+        inputs: blob_digest(b"scoped fixture inputs"),
+        loss_policy: LossPolicy::Hold,
+        output_contract,
+    };
+    let a = make_invocation("scoped-today", managed.digest());
+    let overlap_pin =
+        MaterializedOutputContract::new_scoped(vec![slot("rival", Some("today"))]).unwrap();
+    let overlap = make_invocation("scoped-rival", overlap_pin.digest());
+    let other_pin = MaterializedOutputContract::new_scoped(vec![slot_b.clone()]).unwrap();
+    let other = make_invocation("scoped-yesterday", other_pin.digest());
+    let whole_invocation = make_invocation("scoped-whole", whole.digest());
+    let late = make_invocation("scoped-report", late_reported_output_contract());
+    assert!(matches!(
+        store.submit_capture_batch(&a, &managed, "source", 0),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert!(matches!(
+        store.submit(&late),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    for (invocation, pin) in [
+        (&a, &managed),
+        (&overlap, &overlap_pin),
+        (&other, &other_pin),
+        (&whole_invocation, &whole),
+    ] {
+        store.submit_materialized_outputs(invocation, pin).unwrap();
+    }
+    store.submit_late_reported_materializations(&late).unwrap();
+    store.submit_late_reported_materializations(&late).unwrap();
+    let fence_a = store.claim(&a.id, worker, 60_000).unwrap().unwrap().fence;
+    let fence_b = store
+        .claim(&other.id, worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    for blocked in [&overlap, &whole_invocation] {
+        assert!(store.claim(&blocked.id, worker, 60_000).unwrap().is_none());
+    }
+    let bundle = |slot: &ScopedOutputSlot, coverage| {
+        ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs: vec![OutputEvidence {
+                    coordinate: slot.coordinate.clone(),
+                    binding: slot.binding.clone(),
+                    coverage,
+                }],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let command = |commit: &str, fence, bundle: &ResultBundle| Completion {
+        fence,
+        commit: commit.into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    let a_bundle = bundle(&slot_a, Coverage::Materialized(artifact.clone()));
+    let b_bundle = bundle(&slot_b, Coverage::Materialized(artifact.clone()));
+    let a_cmd = command("scoped-today", fence_a.clone(), &a_bundle);
+    let b_cmd = command("scoped-yesterday", fence_b, &b_bundle);
+    let deadline = || Instant::now() + Duration::from_secs(10);
+    let byte_limit = 32;
+    let wrong = command("scoped-today", fence_a.clone(), &b_bundle);
+    assert!(matches!(
+        store.complete_s3_materializations(&wrong, &b_bundle, reader, byte_limit, deadline()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let mut stale = a_cmd.clone();
+    stale.fence.epoch += 1;
+    assert!(matches!(
+        store.complete_s3_materializations(&stale, &a_bundle, reader, byte_limit, deadline()),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    admin.batch_execute("CREATE FUNCTION flow_native_v1.fixture_scoped_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id AND pending)
+            OR (NEW.commit_id = 'scoped-today') != EXISTS (
+                SELECT 1 FROM flow_native_v1.write_reservation WHERE task = NEW.task AND released)
+            THEN RAISE EXCEPTION 'scoped acceptance writes not staged'; END IF;
+        RAISE EXCEPTION 'fixture scoped rollback' USING ERRCODE = '23514'; END $$;
+        CREATE CONSTRAINT TRIGGER fixture_scoped_failure AFTER INSERT ON flow_native_v1.acceptance
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_scoped_failure();").unwrap();
+    let rolled_back = |result: Result<_, Error>| {
+        let Err(Error::Database(error)) = result else {
+            panic!("expected deferred rollback");
+        };
+        assert_eq!(
+            error.code(),
+            Some(&postgres::error::SqlState::CHECK_VIOLATION)
+        );
+    };
+    rolled_back(store.complete_s3_materializations(
+        &a_cmd,
+        &a_bundle,
+        reader,
+        byte_limit,
+        deadline(),
+    ));
+    assert!(store.materializations(&a_cmd.commit).unwrap().is_empty());
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+    assert!(store.claim(&overlap.id, worker, 60_000).unwrap().is_none());
+    let late_bundle = bundle(
+        &slot_a,
+        Coverage::LateReportedMaterialization {
+            scope: scope(Some("today")),
+            artifact: artifact.clone(),
+        },
+    );
+    let late_fence = store
+        .claim(&late.id, worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let late_cmd = command("scoped-report", late_fence.clone(), &late_bundle);
+    assert!(matches!(
+        store.complete(&late_cmd),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.complete_s3_materializations(&late_cmd, &late_bundle, reader, byte_limit, deadline()),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let wrong = command("scoped-report", late_fence, &a_bundle);
+    assert!(matches!(
+        store.complete_s3_materializations(&wrong, &a_bundle, reader, byte_limit, deadline()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let wrong = command("scoped-report", fence_a, &late_bundle);
+    assert!(matches!(
+        store.complete_s3_late_reported_materializations(
+            &wrong,
+            &late_bundle,
+            reader,
+            byte_limit,
+            deadline()
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let mut stale = late_cmd.clone();
+    stale.fence.epoch += 1;
+    assert!(matches!(
+        store.complete_s3_late_reported_materializations(
+            &stale,
+            &late_bundle,
+            reader,
+            byte_limit,
+            deadline()
+        ),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    let latest = Minio {
+        latest_instead: true,
+        ..reader.clone()
+    };
+    assert!(matches!(
+        store.complete_s3_late_reported_materializations(
+            &late_cmd,
+            &late_bundle,
+            &latest,
+            byte_limit,
+            deadline()
+        ),
+        Err(Error::Artifact(ArtifactError("ARTIFACT_OBJECT_MISMATCH")))
+    ));
+    rolled_back(store.complete_s3_late_reported_materializations(
+        &late_cmd,
+        &late_bundle,
+        reader,
+        byte_limit,
+        deadline(),
+    ));
+    assert_eq!(
+        store
+            .lookup_late_reported_materializations(&late_cmd.commit)
+            .unwrap(),
+        None
+    );
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+    admin
+        .batch_execute("DROP TRIGGER fixture_scoped_failure ON flow_native_v1.acceptance;")
+        .unwrap();
+
+    let receipt_a = store
+        .complete_s3_materializations(&a_cmd, &a_bundle, reader, byte_limit, deadline())
+        .unwrap();
+    store
+        .complete_s3_materializations(&b_cmd, &b_bundle, reader, byte_limit, deadline())
+        .unwrap();
+    store.claim(&overlap.id, worker, 60_000).unwrap().unwrap();
+    assert_eq!(
+        store.cancel(&overlap.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let hold = store.inspect_hold(&overlap.id).unwrap().unwrap();
+    let receipt = store
+        .complete_s3_late_reported_materializations(
+            &late_cmd,
+            &late_bundle,
+            reader,
+            byte_limit,
+            deadline(),
+        )
+        .unwrap();
+    assert_eq!(store.inspect_hold(&overlap.id).unwrap(), Some(hold));
+    assert!(
+        store
+            .claim(&whole_invocation.id, worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.materializations(&late_cmd.commit).unwrap().is_empty());
+    assert_eq!(
+        store
+            .lookup_late_reported_materializations(&a_cmd.commit)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .lookup_late_reported_materializations(&late_cmd.commit)
+            .unwrap(),
+        Some((receipt.clone(), late_bundle.clone()))
+    );
+    assert!(
+        admin
+            .query_one(
+                "SELECT scope_count = 0 AND required_outputs IS NULL
+           AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r WHERE r.task = i.task)
+        FROM flow_native_v1.invocation i WHERE task = 'scoped-report'",
+                &[]
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+
+    let subject = store.materializations(&a_cmd.commit).unwrap()[0].check_subject();
+    let bad = CheckedOutputContract::new(
+        whole,
+        vec![CheckSlot {
+            contract: format!("contract:{}", blob_digest(b"late check")),
+            subject_commit: late_cmd.commit.clone(),
+            subject,
+        }],
+    )
+    .unwrap();
+    let check = make_invocation("scoped-late-check", bad.digest());
+    assert!(matches!(
+        store.submit_checked_outputs(&check, &bad),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    for commit in [&a_cmd.commit, &b_cmd.commit, &late_cmd.commit] {
+        assert!(store.acknowledge_outcome(commit).unwrap());
+    }
+    let no_io = Minio {
+        endpoint: String::new(),
+        ..reader.clone()
+    };
+    assert_eq!(
+        store
+            .complete_s3_late_reported_materializations(
+                &late_cmd,
+                &late_bundle,
+                &no_io,
+                0,
+                Instant::now()
+            )
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(
+        store
+            .complete_s3_materializations(&a_cmd, &a_bundle, &no_io, 0, Instant::now())
+            .unwrap(),
+        receipt_a
+    );
+    let changed = bundle(
+        &slot_a,
+        Coverage::LateReportedMaterialization {
+            scope: scope(None),
+            artifact,
+        },
+    );
+    let changed_cmd = command(&late_cmd.commit, late_cmd.fence.clone(), &changed);
+    assert!(matches!(
+        store.complete_s3_late_reported_materializations(
+            &changed_cmd,
+            &changed,
+            &no_io,
+            0,
+            Instant::now()
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+}
+
 #[test]
 #[ignore = "run via tools/test-native-postgres.sh --with-minio"]
 fn exact_s3_version_is_accepted_with_the_fenced_result() {
@@ -1263,6 +1608,7 @@ fn exact_s3_version_is_accepted_with_the_fenced_result() {
     assert!(fresh.pending_outcomes(10).unwrap().is_empty());
     minio.endpoint = std::env::var("RUSTFLOW_TEST_MINIO").unwrap();
     verify_materialization_batch(&mut admin, &mut store, &minio, &worker);
+    verify_scoped_and_late_outputs(&mut admin, &mut store, &minio, &worker);
 }
 
 #[test]
@@ -1287,6 +1633,40 @@ fn s3_materializations_survive_inactive_restore() {
     ));
     admin.execute("UPDATE flow_native_v1.source_capture SET schema_digest = $1 WHERE commit_id = 's3-batch'", &[&capture.schema]).unwrap();
     let passive = PostgresTasks::attach(client(), copied.clone()).unwrap();
+    let (late_receipt, late_bundle) = passive
+        .lookup_late_reported_materializations("scoped-report")
+        .unwrap()
+        .unwrap();
+    assert_eq!(late_receipt.completion.fence.deployment, copied);
+    assert!(
+        passive
+            .materializations("scoped-report")
+            .unwrap()
+            .is_empty()
+    );
+    let scoped_receipt = passive.lookup("scoped-today").unwrap().unwrap();
+    let scoped_bundle = passive.lookup_bundle("scoped-today").unwrap().unwrap();
+    assert_eq!(passive.materializations("scoped-today").unwrap().len(), 1);
+    let replace_route =
+        "UPDATE flow_native_v1.invocation SET output_contract = $1 WHERE task = 'scoped-report'";
+    admin
+        .execute(replace_route, &[&blob_digest(b"ordinary route")])
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin
+        .execute(replace_route, &[&late_reported_output_contract()])
+        .unwrap();
+    let change_scope =
+        "UPDATE flow_native_v1.declared_write SET slice = $1 WHERE task = 'scoped-today'";
+    admin.execute(change_scope, &[&"wrong-slice"]).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut admin, &copied),
+        Err(Error::Invariant)
+    ));
+    admin.execute(change_scope, &[&"today"]).unwrap();
     let records = passive.materializations("s3-batch").unwrap();
     assert_eq!(records.len(), 2);
     let checked = passive.lookup("s3-checked").unwrap().unwrap();
@@ -1402,6 +1782,36 @@ fn s3_materializations_survive_inactive_restore() {
         latest_instead: false,
         deny: false,
     };
+    assert_eq!(
+        fresh
+            .lookup_late_reported_materializations("scoped-report")
+            .unwrap(),
+        Some((late_receipt.clone(), late_bundle.clone()))
+    );
+    assert_eq!(
+        fresh
+            .complete_s3_late_reported_materializations(
+                &late_receipt.completion,
+                &late_bundle,
+                &unreachable,
+                0,
+                Instant::now()
+            )
+            .unwrap(),
+        late_receipt
+    );
+    assert_eq!(
+        fresh
+            .complete_s3_materializations(
+                &scoped_receipt.completion,
+                &scoped_bundle,
+                &unreachable,
+                0,
+                Instant::now()
+            )
+            .unwrap(),
+        scoped_receipt
+    );
     assert_eq!(fresh.checks("s3-checked").unwrap(), checks);
     assert_eq!(
         fresh.materializations("s3-checked").unwrap(),

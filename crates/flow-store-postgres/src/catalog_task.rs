@@ -6,6 +6,7 @@ impl PostgresTasks {
     /// Trusted catalog publisher only. Exact replay returns the same digest.
     /// Publication is independent of trigger evaluation and delivery.
     pub fn publish_catalog_task_cut(&self, cut: &CatalogTaskCut) -> Result<String, Error> {
+        validate(!materialization::is_late_pin(&cut.output_contract))?;
         let digest = cut.digest().ok_or(Rejection::Invalid)?;
         self.command(|tx| {
             let inserted = tx.execute(
@@ -86,7 +87,10 @@ impl CatalogInvocation {
             return Ok(None);
         };
         let invocation = cut.invocation(run).ok_or(Error::Invariant)?;
-        if invocation.id.revision != digest || !invocation.is_valid() {
+        if invocation.id.revision != digest
+            || !invocation.is_valid()
+            || materialization::is_late_pin(&invocation.output_contract)
+        {
             return Err(Error::Invariant);
         }
         let placement = TaskPlacement {

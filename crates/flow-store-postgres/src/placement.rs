@@ -8,6 +8,7 @@ pub(super) enum CompletionPin<'a> {
         gated: bool,
     },
     Capture(&'a str),
+    LateReported,
     Checked(&'a flow_model::result_bundle::CheckedOutputContract),
     Consumption(&'a str),
     Protected(&'a str),
@@ -148,6 +149,10 @@ pub(super) fn submit_bound_in(
     output_contract: Option<&str>,
     pin: Option<CompletionPin<'_>>,
 ) -> Result<bool, Error> {
+    validate(
+        materialization::is_late_pin(&invocation.output_contract)
+            == matches!(&pin, Some(CompletionPin::LateReported)),
+    )?;
     let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
     let preview = matches!(&pin, Some(CompletionPin::PreviewRetry(_)));
     let retry = match &pin {
@@ -178,9 +183,12 @@ pub(super) fn submit_bound_in(
             gated_dispatch,
         ),
         Some(CompletionPin::Once { gated }) => (None, None, None, None, gated),
-        Some(CompletionPin::PreviewRetry(_) | CompletionPin::Checked(_)) | None => {
-            (None, None, None, None, false)
-        }
+        Some(
+            CompletionPin::PreviewRetry(_)
+            | CompletionPin::Checked(_)
+            | CompletionPin::LateReported,
+        )
+        | None => (None, None, None, None, false),
     };
     let [run, rev, task] = params(&invocation.id);
     let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
