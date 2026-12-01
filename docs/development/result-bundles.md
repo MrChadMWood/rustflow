@@ -140,6 +140,35 @@ This native contract does not expose check authoring in the installed CLI/SDK,
 evaluate a check, establish freshness or a gate, support same-bundle subjects,
 or enable checks on capture, mixed, or protected completion routes.
 
+### Reserved slices and late-reported history
+
+Native standalone producers can pin an exact asset scope for each required
+materialized output. `MaterializedOutputContract::new_scoped` binds the output
+coordinate and binding to an asset key and an optional stable slice key. The
+trusted planner resolves this mapping before submission; the store does not
+infer it from opaque coordinate IDs. A whole-asset grant blocks all its slices;
+different slices can proceed independently. Completion requires the exact slot
+set and the reservation of the live fenced attempt. Slice pins are not accepted
+on check-bearing, capture, protected, or installed-preview routes.
+
+A standalone unscoped invocation may instead pin the late-report policy using
+`submit_late_reported_materializations`. Its completion can carry only late
+materialization evidence with exact artifact references. The artifact bytes
+are verified before SQL acceptance, and the report commits with the original
+attempt's receipt and outbox event. The scope is evidence of what the producer
+reported, not proof it reserved the scope before execution. Reporting an
+overlapping scope does not acquire or release a reservation, satisfy a managed
+output or check subject, or move a current pointer. A stale attempt still
+cannot publish a new report.
+
+Read late evidence and its original receipt together with
+`lookup_late_reported_materializations`; managed materialization queries omit
+it. Exact replay does not re-read objects or enqueue another event. Inactive
+restore checks metadata and preserves attribution without recovering the object
+bytes or granting an old fence new authority. These native contracts use Linux
+local CAS on SQLite and the trusted versioned-object reader on PostgreSQL. They
+do not add partition authoring or dynamic reserve-before-effect commands.
+
 ### Nonempty source capture
 
 `submit_capture_batch` pins a source key and expected revision alongside the
