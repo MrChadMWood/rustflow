@@ -17,12 +17,34 @@ from ordinary_materialization_dag import check_producer, check_receipts
 from ordinary_rerun import check_effects, install
 from postgres_preview import Journey
 
-ASSETS = 'assets=["ns:a"]'
 INPUT = 'inputs={"sample": "z_prepare"}'
 MIDDLE = '@task(after=["producer"])\ndef middle():'
 LEAF = '@task(after=["middle"])\ndef leaf():'
 PENDING = {"version": 1, "task": "producer", "asset": "ns:a", "status": "pending"}
 FOLLOWERS = {"middle": False, "leaf": None}
+
+
+def write_postgres_reader(cwd, pg, db):
+    # This trusted fixture gets a disposable, independent read-only session,
+    # not the engine DSN or any credentials.
+    reader = [
+        *map(str, pg.docker),
+        "exec",
+        pg.name,
+        "psql",
+        "-h",
+        "/run/rustflow",
+        "-U",
+        "postgres",
+        "-d",
+        db,
+        "-q1XAt",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-c",
+        "SET TRANSACTION READ ONLY",
+    ]
+    (cwd / "postgres-reader.json").write_text(json.dumps(reader), encoding="utf-8")
 
 
 def check_native(db, followers, code, pg):
@@ -96,7 +118,7 @@ def check_native(db, followers, code, pg):
     return producer
 
 
-def check_graph(stdout, values, code):
+def check_graph(stdout, values, terminal):
     report = json.loads(stdout)
     require(
         report.keys() == {"version", "producer", "downstream"}
@@ -108,17 +130,15 @@ def check_graph(stdout, values, code):
     require(rows.keys() == values.keys(), "wrong set of ordinary tasks in report")
     for name, value in values.items():
         row = rows[name]
-        if code == 0:
+        status = terminal.get(name, "blocked")
+        if status == "succeeded":
             require(
-                row == {"status": "succeeded", "value": value}
+                row == {"status": status, "value": value}
                 and type(row["value"]) is type(value),
                 f"{name}: lost scalar in graph report",
             )
         else:
-            require(
-                row == {"status": "failed" if name == "z_prepare" else "blocked"},
-                f"{name}: wrong incomplete graph status",
-            )
+            require(row == {"status": status}, f"{name}: wrong incomplete graph status")
     return report["producer"]
 
 
@@ -178,23 +198,7 @@ def journey(root, flow, python, env, pg=None):
             cwd, source, db, cas = case(label, source_text)
             (cwd / "seed.json").write_text(json.dumps(value), encoding="ascii")
             if pg:
-                # Give the fixture an independent, read-only session to the
-                # disposable cluster, not the engine DSN or any credentials.
-                reader = [
-                    *map(str, pg.docker),
-                    "exec",
-                    pg.name,
-                    "psql",
-                    "-h", "/run/rustflow",
-                    "-U", "postgres",
-                    "-d", db,
-                    "-q1XAt",
-                    "-v", "ON_ERROR_STOP=1",
-                    "-c", "SET TRANSACTION READ ONLY",
-                ]
-                (cwd / "postgres-reader.json").write_text(
-                    json.dumps(reader), encoding="utf-8"
-                )
+                write_postgres_reader(cwd, pg, db)
             stdout = invoke(
                 label, materialize(route, source, db, cas), db, cwd, code=code
             )
@@ -222,7 +226,12 @@ def journey(root, flow, python, env, pg=None):
                 )
                 producer = PENDING
             else:
-                producer = check_graph(stdout, values, code)
+                terminal = (
+                    dict.fromkeys(values, "succeeded")
+                    if code == 0
+                    else {"z_prepare": "failed"}
+                )
+                producer = check_graph(stdout, values, terminal)
             check_producer(
                 producer,
                 cas,
@@ -252,7 +261,8 @@ def journey(root, flow, python, env, pg=None):
                         )
                     before = reopened
                 pg.sql(
-                    "postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on"
+                    "postgres",
+                    f"ALTER DATABASE {db} SET default_transaction_read_only = on",
                 )
                 require(
                     pg.sql(db, "SHOW transaction_read_only").strip() == "on",
@@ -277,7 +287,6 @@ def journey(root, flow, python, env, pg=None):
 
     other = "\n\n@task\ndef other():\n    mark('other')\n    return 1\n"
     unsupported = {
-        "multiple-assets": short.replace(ASSETS, 'assets=["ns:a", "ns:b"]'),
         "two-inputs": (short + other)
         .replace(INPUT, 'inputs={"sample": "z_prepare", "extra": "other"}')
         .replace("def producer(sample):", "def producer(sample, extra):"),
@@ -321,8 +330,8 @@ def journey(root, flow, python, env, pg=None):
     require(set(operator.iterdir()) == {driver}, "inspection wrote operator files")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def run_installed(check, description, title, prefix):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     parser.add_argument("--postgres", action="store_true", help="use socket-only PG16")
     parser.add_argument(
@@ -336,12 +345,14 @@ def main():
         parser.error("provide an existing .whl file outside this checkout")
     backend = "PostgreSQL 16" if args.postgres else "SQLite"
     try:
-        with tempfile.TemporaryDirectory(prefix="rf-scalar-") as temp:
+        with tempfile.TemporaryDirectory(prefix=prefix) as temp:
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             if args.postgres:
                 docker = shutil.which("docker")
-                require(docker is not None, "Docker with a cached PG16 image is required")
+                require(
+                    docker is not None, "Docker with a cached PG16 image is required"
+                )
                 pg = Journey(root, Path(docker).resolve())
                 require(
                     len(os.fsencode(pg.socket / ".s.PGSQL.5432")) < 108,
@@ -350,7 +361,7 @@ def main():
                 flow, python = install(root, wheel, pg.env)
                 with pg.server(args.image, persistent=True) as version:
                     backend = f"PostgreSQL {version}"
-                    journey(root, flow, python, pg.env, pg)
+                    check(root, flow, python, pg.env, pg)
             else:
                 env = {
                     "PATH": os.defpath,
@@ -359,7 +370,7 @@ def main():
                     "LANG": "C.UTF-8",
                 }
                 flow, python = install(root, wheel, env)
-                journey(root, flow, python, env)
+                check(root, flow, python, env)
     except (
         AssertionError,
         KeyError,
@@ -368,12 +379,14 @@ def main():
         subprocess.TimeoutExpired,
         ValueError,
     ) as exc:
-        print(
-            f"FAIL installed scalar materialization ({backend}): {exc}", file=sys.stderr
-        )
+        print(f"FAIL installed {title} ({backend}): {exc}", file=sys.stderr)
         return 1
-    print(f"PASS installed scalar materialization ({backend}): {wheel}")
+    print(f"PASS installed {title} ({backend}): {wheel}")
     return 0
+
+
+def main():
+    return run_installed(journey, __doc__, "scalar materialization", "rf-scalar-")
 
 
 if __name__ == "__main__":

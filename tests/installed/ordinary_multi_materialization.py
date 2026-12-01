@@ -84,9 +84,9 @@ def content_id(domain, payload):
     return f"{domain}:sha256:{hashlib.sha256(framed).hexdigest()}"
 
 
-def slots():
+def slots(assets=PAYLOADS):
     expected = {}
-    for key in PAYLOADS:
+    for key in assets:
         namespace, path = key.split(":")
         asset = content_id("asset_key", {"namespace": namespace, "path": [path]})
         coordinate = content_id(
