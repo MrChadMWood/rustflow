@@ -8,7 +8,8 @@ use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_task::{
-        Cancellation, Completion, Deployment, Fence, OutcomeStatus, Rejection, TaskCommands,
+        Cancellation, Completion, Deployment, Fence, InvocationId, OutcomeStatus, Rejection,
+        TaskCommands,
     },
     result_bundle::{Coverage, ProposedOutcome, ResultBundle, ReturnValue},
 };
@@ -141,6 +142,20 @@ fn arm_rollback(admin: &mut Client) {
 
 fn disarm_rollback(admin: &mut Client) {
     admin.batch_execute("DROP TRIGGER fixture_abort ON flow_native_v1.acceptance; DROP FUNCTION flow_native_v1.fixture_abort();").unwrap();
+}
+
+fn arm_prerequisite_rollback(admin: &mut Client) {
+    admin.batch_execute(
+        "CREATE FUNCTION flow_native_v1.fixture_abort() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id)
+             OR NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE id = NEW.attempt AND state = 'complete')
+           THEN RAISE EXCEPTION 'fixture expected acceptance writes'; END IF;
+           RAISE EXCEPTION 'fixture rollback' USING ERRCODE = '23514';
+         END; $$;
+         CREATE CONSTRAINT TRIGGER fixture_abort AFTER INSERT ON flow_native_v1.acceptance
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_abort();",
+    ).unwrap();
 }
 
 #[test]
@@ -802,6 +817,7 @@ fn required_materialization_dag_gates_followers_and_inspects_only_the_root() {
 #[ignore = "requires RUSTFLOW_TEST_POSTGRES_PREVIEW_GATED_MATERIALIZATION, a fresh disposable PostgreSQL 16+ database"]
 fn prerequisite_gates_producer_attempt_reservation_and_publication() {
     let mut admin = connect(GATED);
+    two_scalar_input_controls(&mut admin);
     artifact_input_controls(&mut admin);
     let keys = [
         ASSET,
@@ -956,16 +972,7 @@ fn prerequisite_gates_producer_attempt_reservation_and_publication() {
 
         // Abort only at COMMIT, after the prerequisite acceptance and event
         // have been written but before they become visible to a claim.
-        admin.batch_execute(
-            "CREATE FUNCTION flow_native_v1.fixture_abort() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN
-               IF NOT EXISTS (SELECT 1 FROM flow_native_v1.outcome_outbox WHERE commit_id = NEW.commit_id)
-               THEN RAISE EXCEPTION 'fixture expected outbox'; END IF;
-               RAISE EXCEPTION 'fixture rollback' USING ERRCODE = '23514';
-             END; $$;
-             CREATE CONSTRAINT TRIGGER fixture_abort AFTER INSERT ON flow_native_v1.acceptance
-             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION flow_native_v1.fixture_abort();",
-        ).unwrap();
+        arm_prerequisite_rollback(&mut admin);
         let Err(Error::Database(error)) = store.complete_bundle(&success, &scalar) else {
             panic!("expected deferred prerequisite commit failure");
         };
@@ -1076,6 +1083,238 @@ fn prerequisite_gates_producer_attempt_reservation_and_publication() {
             assert_eq!(evidence[key].commit, completion.commit);
         }
         assert!(matches!(install(), Err(Error::UnsupportedFormat)));
+    }
+}
+
+fn two_scalar_input_controls(admin: &mut Client) {
+    let plan = plan();
+    let roots = ["right".into(), "left".into()];
+    let follower = plan.follower("report");
+    let edges = [("report".into(), vec!["snapshot".into(), "right".into()])];
+    let install = || {
+        PostgresTasks::initialize_preview_two_scalar_materialization_dag(
+            connect(GATED),
+            &plan,
+            &roots,
+            &edges,
+        )
+    };
+    for invalid in [&roots[..1], &["left".into(), "left".into()]] {
+        assert!(matches!(
+            PostgresTasks::initialize_preview_two_scalar_materialization_dag(
+                connect(GATED),
+                &plan,
+                invalid,
+                &edges,
+            ),
+            Err(Error::Rejected(Rejection::Invalid))
+        ));
+    }
+    assert!(matches!(
+        PostgresTasks::initialize_preview_two_scalar_materialization_dag(
+            connect(GATED),
+            &plan,
+            &roots,
+            &[("report".into(), vec!["left".into()])],
+        ),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    PostgresTasks::require_fresh_preview_materialization(admin).unwrap();
+
+    let scalar = |returned| {
+        ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(returned),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let scalars = [scalar(ReturnValue::Bool(false)), scalar(ReturnValue::Null)];
+    for (case, first) in [("failed", 0), ("lost", 1), ("succeeded", 0)] {
+        let mut store = install().unwrap();
+        let worker = store.register_worker("fixture-worker").unwrap();
+        let producer = &plan.invocation.id;
+        let claim = |store: &mut PostgresTasks, id: &InvocationId| {
+            store
+                .claim_preview_materialization(id, &worker, 60_000)
+                .unwrap()
+        };
+        let assert_no_reservation = |admin: &mut Client| {
+            assert!(admin.query_one(
+                "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE task = 'snapshot')
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation)
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_anchor)", &[],
+            ).unwrap().get::<_, bool>(0));
+        };
+        let assert_blocked = |store: &mut PostgresTasks, admin: &mut Client| {
+            assert!(claim(store, producer).is_none());
+            assert!(claim(store, &follower.id).is_none());
+            assert_no_reservation(admin);
+            let report = PostgresTasks::inspect_preview_materialization(admin, ASSET).unwrap();
+            assert_eq!(report.status, "pending");
+            assert!(report.materialization.is_none());
+        };
+        assert_blocked(&mut store, admin);
+        let retained: String = admin
+            .query_one(
+                "SELECT plan FROM flow_native_v1.preview_materialization_v1",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            retained,
+            format!(
+                r#"{{"assets":["{ASSET}"],"two_scalar_inputs":["left","right"],"followers":[["report",["right","snapshot"]]]}}"#,
+            )
+        );
+        let scratch = Scratch::new();
+        let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+        let reference = cas.install(BYTES, MAX_ARTIFACT_BYTES, deadline()).unwrap();
+        let artifact = artifact_return(reference.clone());
+        let completions: Vec<_> = ["left", "right"]
+            .into_iter()
+            .zip(&scalars)
+            .map(|(task, bundle)| {
+                let root = plan.follower(task);
+                assert!(store.claim(&root.id, &worker, 60_000).unwrap().is_none());
+                let admission = claim(&mut store, &root.id).unwrap();
+                assert_eq!(admission.invocation, root);
+                assert!(admission.predecessors.is_empty());
+                let completion = Completion {
+                    fence: admission.fence,
+                    commit: format!("{task}-success"),
+                    status: bundle.status(),
+                    outcome: bundle.outcome_digest(),
+                };
+                assert!(matches!(
+                    store.complete_local_bundle(
+                        &Completion {
+                            outcome: artifact.outcome_digest(),
+                            ..completion.clone()
+                        },
+                        &artifact,
+                        &cas,
+                        MAX_ARTIFACT_BYTES,
+                        deadline(),
+                    ),
+                    Err(Error::Rejected(Rejection::Conflict))
+                ));
+                completion
+            })
+            .collect();
+        assert!(store.ready(None, 10).unwrap().ready.is_empty());
+        assert_blocked(&mut store, admin);
+        store
+            .complete_bundle(&completions[first], &scalars[first])
+            .unwrap();
+        assert_blocked(&mut store, admin);
+        let second = 1 - first;
+        let completion = &completions[second];
+        match case {
+            "failed" => {
+                store
+                    .complete(&Completion {
+                        status: OutcomeStatus::Failed,
+                        outcome: failed_outcome(),
+                        ..completion.clone()
+                    })
+                    .unwrap();
+                assert_blocked(&mut store, admin);
+            }
+            "lost" => {
+                admin
+                    .execute(
+                        "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE task = 'left'",
+                        &[],
+                    )
+                    .unwrap();
+                assert!(matches!(
+                    store.complete_bundle(completion, &scalars[second]),
+                    Err(Error::Rejected(Rejection::Stale))
+                ));
+                assert!(store.recover_expired(&completion.fence.invocation).is_err());
+                assert_blocked(&mut store, admin);
+            }
+            _ => {
+                arm_prerequisite_rollback(admin);
+                let Err(Error::Database(error)) =
+                    store.complete_bundle(completion, &scalars[second])
+                else {
+                    panic!("expected deferred second root commit failure");
+                };
+                assert_eq!(error.code(), Some(&SqlState::CHECK_VIOLATION));
+                assert!(store.lookup(&completion.commit).unwrap().is_none());
+                assert_blocked(&mut store, admin);
+                disarm_rollback(admin);
+                store.complete_bundle(completion, &scalars[second]).unwrap();
+
+                // A generic success row is insufficient: each root must have
+                // its exact canonical scalar bundle, even before reservation.
+                for (accepted, scalar) in completions.iter().zip(&scalars) {
+                    admin.execute(
+                        "UPDATE flow_native_v1.acceptance SET bundled = false, bundle = NULL WHERE commit_id = $1",
+                        &[&accepted.commit],
+                    ).unwrap();
+                    assert!(matches!(
+                        store.claim_preview_materialization(producer, &worker, 60_000),
+                        Err(Error::Invariant)
+                    ));
+                    assert_no_reservation(admin);
+                    admin.execute(
+                        "UPDATE flow_native_v1.acceptance SET bundled = true, bundle = $2 WHERE commit_id = $1",
+                        &[&accepted.commit, &scalar.canonical_bytes()],
+                    ).unwrap();
+                }
+                let admission = claim(&mut store, producer).unwrap();
+                assert_eq!(admission.predecessors.len(), 2);
+                for (evidence, accepted) in admission.predecessors.iter().zip(&completions) {
+                    assert_eq!(evidence.task, accepted.fence.invocation.task);
+                    assert_eq!(evidence.commit, accepted.commit);
+                    assert_eq!(evidence.outcome, accepted.outcome);
+                }
+                assert!(claim(&mut store, &follower.id).is_none());
+                let bundle = plan.bundle(reference).unwrap();
+                let done = Completion {
+                    fence: admission.fence,
+                    commit: "two-root-producer".into(),
+                    status: bundle.status(),
+                    outcome: bundle.outcome_digest(),
+                };
+                store
+                    .complete_local_materializations(
+                        &done,
+                        &bundle,
+                        &cas,
+                        MAX_ARTIFACT_BYTES,
+                        deadline(),
+                    )
+                    .unwrap();
+                let follower = claim(&mut store, &follower.id).unwrap();
+                assert_eq!(follower.predecessors[0].commit, completions[1].commit);
+                assert_eq!(follower.predecessors[1].commit, done.commit);
+                let report = PostgresTasks::inspect_preview_materialization(admin, ASSET).unwrap();
+                assert_eq!(report.status, "succeeded");
+                assert_eq!(report.materialization.unwrap().commit, done.commit);
+            }
+        }
+        let deployment = store.deployment().clone();
+        assert!(matches!(
+            PostgresTasks::attach(connect(GATED), deployment.clone()),
+            Err(Error::UnsupportedFormat)
+        ));
+        assert!(matches!(
+            PostgresTasks::stage_restore(admin, &deployment),
+            Err(Error::UnsupportedFormat)
+        ));
+        assert!(matches!(install(), Err(Error::UnsupportedFormat)));
+        drop(store);
+        admin
+            .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
+            .unwrap();
     }
 }
 

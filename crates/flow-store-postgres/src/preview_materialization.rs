@@ -1,4 +1,4 @@
-//! One installed Linux producer with an optional prerequisite and scalar
+//! One installed Linux producer with up to two prerequisites and scalar
 //! control-only followers. Only the artifact-input graph allows
 //! its exact prerequisite to return a bounded local artifact.
 //! The database is create-only; no worker can resume it. A failed or lost
@@ -11,8 +11,9 @@ use flow_store::{
     native_task::{
         local_preview::{NAMESPACE, failed_outcome, preview_artifact, valid_preview_asset_key},
         preview_materialization::{
-            MaterializationGraphPlan, PreviewMaterialization, PreviewMaterializationDag,
-            PreviewMaterializationReport, RetainedMaterializationDag, preview_outputs,
+            InstalledMaterializationGraphPlan, MaterializationGraphPlan, PreviewMaterialization,
+            PreviewMaterializationDag, PreviewMaterializationReport, RetainedMaterializationDag,
+            preview_outputs,
         },
     },
 };
@@ -66,8 +67,8 @@ impl PostgresTasks {
         Self::initialize_materialization_graph(
             client,
             plan,
-            Some(MaterializationGraphPlan::Shared(
-                RetainedMaterializationDag::Root(dag),
+            Some(InstalledMaterializationGraphPlan::Shared(
+                MaterializationGraphPlan::Shared(RetainedMaterializationDag::Root(dag)),
             )),
         )
     }
@@ -86,7 +87,9 @@ impl PostgresTasks {
         Self::initialize_materialization_graph(
             client,
             plan,
-            Some(MaterializationGraphPlan::Shared(dag)),
+            Some(InstalledMaterializationGraphPlan::Shared(
+                MaterializationGraphPlan::Shared(dag),
+            )),
         )
     }
 
@@ -103,13 +106,31 @@ impl PostgresTasks {
     ) -> Result<Self, Error> {
         let dag = MaterializationGraphPlan::artifact_input(plan, prerequisite, followers)
             .map_err(|_| Rejection::Invalid)?;
+        Self::initialize_materialization_graph(
+            client,
+            plan,
+            Some(InstalledMaterializationGraphPlan::Shared(dag)),
+        )
+    }
+
+    /// Atomically install two scalar roots, a producer gated on both exact
+    /// committed scalar receipts, and up to one control-only follower.
+    /// Requires a fresh dedicated PostgreSQL 16+ database. No CAS I/O.
+    pub fn initialize_preview_two_scalar_materialization_dag(
+        client: Client,
+        plan: &PreviewMaterialization,
+        roots: &[String],
+        followers: &[(String, Vec<String>)],
+    ) -> Result<Self, Error> {
+        let dag = InstalledMaterializationGraphPlan::two_scalar(plan, roots, followers)
+            .map_err(|_| Rejection::Invalid)?;
         Self::initialize_materialization_graph(client, plan, Some(dag))
     }
 
     fn initialize_materialization_graph(
         mut client: Client,
         plan: &PreviewMaterialization,
-        dag: Option<MaterializationGraphPlan>,
+        dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<Self, Error> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
@@ -119,12 +140,12 @@ impl PostgresTasks {
         let writes = contract.writes(NAMESPACE).map_err(|_| Rejection::Invalid)?;
         let canonical = dag
             .as_ref()
-            .map(MaterializationGraphPlan::canonical)
+            .map(InstalledMaterializationGraphPlan::canonical)
             .transpose()
             .map_err(|_| Error::Invariant)?;
         let producer_after = dag
             .as_ref()
-            .map_or(&[][..], MaterializationGraphPlan::producer_after);
+            .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
         let mut tx = transaction(&mut client)?;
         require_fresh(&mut tx)?;
         let deployment = Deployment {
@@ -135,8 +156,10 @@ impl PostgresTasks {
         };
         Self::initialize_schema(&mut tx, &deployment)?;
         tx.batch_execute(include_str!("preview_materialization.sql"))?;
-        if let Some((invocation, _)) = dag.as_ref().and_then(|dag| prerequisite(&expected, dag)) {
-            submit_ordinary(&mut tx, &invocation, &[])?;
+        if let Some(dag) = &dag {
+            for (invocation, _) in prerequisites(&expected, dag) {
+                submit_ordinary(&mut tx, &invocation, &[])?;
+            }
         }
         if !placement::submit_bound_in(
             &mut tx,
@@ -230,8 +253,8 @@ impl PostgresTasks {
 
     /// Passively inspect one exact asset using one read-only database snapshot.
     /// A past deadline is displayed as held without updating the attempt.
-    /// A gated producer stays pending if its prerequisite fails or is lost;
-    /// any retained producer attempt must have a successful prerequisite receipt.
+    /// A gated producer stays pending if a prerequisite fails or is lost;
+    /// any retained producer attempt must have successful receipts for all prerequisites.
     pub fn inspect_preview_materialization(
         client: &mut Client,
         asset: &str,
@@ -302,6 +325,7 @@ struct Graph {
     plan: PreviewMaterialization,
     producer: LockedInvocation,
     ordinary: Vec<(LockedInvocation, Role)>,
+    two_scalar_gate: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -318,15 +342,16 @@ impl Role {
     }
 }
 
-fn prerequisite(
-    plan: &PreviewMaterialization,
-    dag: &MaterializationGraphPlan,
-) -> Option<(Invocation, Role)> {
-    let task = dag.producer_after().first()?;
-    Some(if dag.has_artifact_input() {
-        (plan.artifact_prerequisite(task), Role::ArtifactPrerequisite)
-    } else {
-        (plan.follower(task), Role::Scalar)
+fn prerequisites<'a>(
+    plan: &'a PreviewMaterialization,
+    dag: &'a InstalledMaterializationGraphPlan,
+) -> impl Iterator<Item = (Invocation, Role)> + 'a {
+    dag.producer_after().iter().map(move |task| {
+        if dag.has_artifact_input() {
+            (plan.artifact_prerequisite(task), Role::ArtifactPrerequisite)
+        } else {
+            (plan.follower(task), Role::Scalar)
+        }
     })
 }
 
@@ -350,6 +375,48 @@ pub(super) fn verify_route(
     head: &placement::Head,
 ) -> Result<Role, Error> {
     Ok(read_graph(tx, deployment, head)?.binding(id)?.1)
+}
+
+/// Under the invocation lock, capture the committed predecessor evidence and
+/// verify both exact scalar receipts before a two-input producer can reserve.
+pub(super) fn claim_predecessors(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+    head: &placement::Head,
+) -> Result<Option<Vec<PredecessorEvidence>>, Error> {
+    let id = &invocation.invocation.id;
+    // Read acceptance first: under READ COMMITTED, reading the root invocation
+    // first could see it in flight and then observe its newly committed receipt.
+    let evidence = predecessors::successful(tx, id, &invocation.predecessors)?;
+    let graph = read_graph(tx, deployment, head)?;
+    let (_, role) = graph.binding(id)?;
+    if role == Role::Producer
+        && graph.two_scalar_gate
+        && let Some(evidence) = &evidence
+    {
+        let [first, second] = evidence.as_slice() else {
+            return Err(Error::Invariant);
+        };
+        // read_graph binds the canonical prerequisites first.
+        let [first_root, second_root, ..] = graph.ordinary.as_slice() else {
+            return Err(Error::Invariant);
+        };
+        for ((node, role), expected) in [first_root, second_root].into_iter().zip([first, second]) {
+            let (_, completion) = ordinary_state(tx, deployment, node, *role)?;
+            if *role != Role::Scalar
+                || node.invocation.id.task != expected.task
+                || !completion.is_some_and(|c| {
+                    c.status == OutcomeStatus::Succeeded
+                        && c.commit == expected.commit
+                        && c.outcome == expected.outcome
+                })
+            {
+                return Err(Error::Invariant);
+            }
+        }
+    }
+    Ok(evidence)
 }
 
 /// Verify retained result metadata without requiring the CAS to exist.
@@ -420,14 +487,16 @@ fn read_graph(
     }
     let dag = row
         .try_get::<_, Option<&str>>(4)?
-        .map(|raw| MaterializationGraphPlan::parse(&plan, raw).map_err(|_| Error::Invariant))
+        .map(|raw| {
+            InstalledMaterializationGraphPlan::parse(&plan, raw).map_err(|_| Error::Invariant)
+        })
         .transpose()?;
     let producer_after = dag
         .as_ref()
-        .map_or(&[][..], MaterializationGraphPlan::producer_after);
+        .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
     let followers = dag
         .as_ref()
-        .map_or(&[][..], MaterializationGraphPlan::followers);
+        .map_or(&[][..], InstalledMaterializationGraphPlan::followers);
     let count: i64 = tx
         .query_one(
             "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT 5) graph",
@@ -450,8 +519,8 @@ fn read_graph(
     )?;
     let ordinary = dag
         .as_ref()
-        .and_then(|dag| prerequisite(&plan, dag))
         .into_iter()
+        .flat_map(|dag| prerequisites(&plan, dag))
         .map(|(invocation, role)| (invocation, &[][..], role))
         .chain(
             followers
@@ -466,6 +535,9 @@ fn read_graph(
         plan,
         producer,
         ordinary,
+        two_scalar_gate: dag
+            .as_ref()
+            .is_some_and(InstalledMaterializationGraphPlan::has_two_scalar_inputs),
     })
 }
 
@@ -556,44 +628,56 @@ fn ordinary_counts(
 ) -> Result<(i64, i64), Error> {
     let (mut attempts, mut acceptances) = (0, 0);
     for (node, role) in ordinary {
-        let id = &node.invocation.id;
-        let row = read_attempt(tx, deployment, id)?;
-        match (node.epoch, node.state.as_str(), row) {
-            (0, "ready" | "cancelled", None) => continue,
-            (1, state, Some(row)) => {
-                if row.try_get::<_, Option<bool>>(4)?.is_some()
-                    || predecessors::successful(tx, id, &node.predecessors)?.is_none()
-                {
-                    return Err(Error::Invariant);
-                }
-                match (
-                    state,
-                    row.try_get::<_, &str>(2)?,
-                    row.try_get::<_, Option<&str>>(5)?,
-                ) {
-                    ("active", "active", None) | ("held" | "cancel_held", "held", None) => (),
-                    ("complete", "complete", Some(commit)) => {
-                        let (completed, bytes) = accepted(tx, deployment, id, &row, commit)?;
-                        match (completed.status, bytes) {
-                            (OutcomeStatus::Failed, None) => (),
-                            (OutcomeStatus::Succeeded, Some(bytes))
-                                if role.accepts_ordinary(&bundle::decode_bytes(
-                                    &bytes,
-                                    &completed.outcome,
-                                    NAMESPACE,
-                                )?) => {}
-                            _ => return Err(Error::Invariant),
-                        }
-                        acceptances += 1;
-                    }
-                    _ => return Err(Error::Invariant),
-                }
-                attempts += 1;
-            }
-            _ => return Err(Error::Invariant),
-        }
+        let (has_attempt, completion) = ordinary_state(tx, deployment, node, *role)?;
+        attempts += i64::from(has_attempt);
+        acceptances += i64::from(completion.is_some());
     }
     Ok((attempts, acceptances))
+}
+
+fn ordinary_state(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    node: &LockedInvocation,
+    role: Role,
+) -> Result<(bool, Option<Completion>), Error> {
+    let id = &node.invocation.id;
+    let row = read_attempt(tx, deployment, id)?;
+    match (node.epoch, node.state.as_str(), row) {
+        (0, "ready" | "cancelled", None) => Ok((false, None)),
+        (1, state, Some(row)) => {
+            if row.try_get::<_, Option<bool>>(4)?.is_some()
+                || predecessors::successful(tx, id, &node.predecessors)?.is_none()
+            {
+                return Err(Error::Invariant);
+            }
+            match (
+                state,
+                row.try_get::<_, &str>(2)?,
+                row.try_get::<_, Option<&str>>(5)?,
+            ) {
+                ("active", "active", None) | ("held" | "cancel_held", "held", None) => {
+                    Ok((true, None))
+                }
+                ("complete", "complete", Some(commit)) => {
+                    let (completed, bytes) = accepted(tx, deployment, id, &row, commit)?;
+                    match (completed.status, bytes) {
+                        (OutcomeStatus::Failed, None) => (),
+                        (OutcomeStatus::Succeeded, Some(bytes))
+                            if role.accepts_ordinary(&bundle::decode_bytes(
+                                &bytes,
+                                &completed.outcome,
+                                NAMESPACE,
+                            )?) => {}
+                        _ => return Err(Error::Invariant),
+                    }
+                    Ok((true, Some(completed)))
+                }
+                _ => Err(Error::Invariant),
+            }
+        }
+        _ => Err(Error::Invariant),
+    }
 }
 
 fn inspect(

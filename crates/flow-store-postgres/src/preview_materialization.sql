@@ -5,7 +5,7 @@ ALTER TABLE flow_native_v1.invocation
     ADD CONSTRAINT invocation_preview_materialization CHECK (
         run = 'local-materialization-v1' AND epoch <= 1 AND NOT retry_safe
         AND placement IS NULL AND capture_contract IS NULL
-        AND ((definition = revision AND cardinality(predecessors) <= 1
+        AND ((definition = revision AND cardinality(predecessors) <= 2
               AND scope_count BETWEEN 1 AND 4 AND required_outputs IS NOT NULL)
              OR (cardinality(predecessors) <= 3
                   AND scope_count = 0 AND required_outputs IS NULL))

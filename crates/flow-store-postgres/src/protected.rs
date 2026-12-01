@@ -176,11 +176,8 @@ impl PostgresTasks {
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
-            if materialization {
-                preview_materialization::verify_route(tx, &self.deployment, id, &policy)?;
-                if invocation.epoch != 0 {
-                    return Err(Error::Invariant);
-                }
+            if materialization && invocation.epoch != 0 {
+                return Err(Error::Invariant);
             }
             if invocation.once_only != once_only || invocation.gated_dispatch != gated {
                 return Ok(None);
@@ -224,8 +221,17 @@ impl PostgresTasks {
                 }
                 _ => return Ok(None),
             };
-            let Some(predecessors) = predecessors::successful(tx, id, &invocation.predecessors)?
-            else {
+            let predecessors = if materialization {
+                preview_materialization::claim_predecessors(
+                    tx,
+                    &self.deployment,
+                    &invocation,
+                    &policy,
+                )?
+            } else {
+                predecessors::successful(tx, id, &invocation.predecessors)?
+            };
+            let Some(predecessors) = predecessors else {
                 return Ok(None);
             };
             if let Some(revision) = policy.revision {
