@@ -43,6 +43,7 @@ _ASSET_LIMIT = 64
 _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _ARTIFACT_LIMIT = 2 * 1024
+_MATERIALIZATION_ASSET_LIMIT = 4
 _PLACEMENT_GROUP_LIMIT = 64
 _PLACEMENT_PROFILE_LIMIT = 32
 _PLACEMENT_FACT_LIMIT = 32
@@ -1144,7 +1145,39 @@ def inspect(db=None, *, postgres=False):
     )
 
 
-def _materialization_report(result, asset, *, task=None):
+def _check_materialization_evidence(evidence):
+    if (
+        type(evidence) is not dict
+        or evidence.keys() != {"id", "commit", "artifact"}
+        or type(evidence["id"]) is not str
+        or _MATERIALIZATION_ID.fullmatch(evidence["id"]) is None
+        or not _native_key(evidence["commit"])
+    ):
+        raise ValueError
+    _check_artifact(evidence["artifact"])
+
+
+def _check_materializations(evidence, asset, declared_assets):
+    if (
+        type(evidence) is not dict
+        or not 2 <= len(evidence) <= _MATERIALIZATION_ASSET_LIMIT
+        or asset not in evidence
+        or not all(_asset_key(key) for key in evidence)
+        or (declared_assets is not None and evidence.keys() != set(declared_assets))
+    ):
+        raise ValueError
+    for entry in evidence.values():
+        _check_materialization_evidence(entry)
+    if (
+        len({entry["id"] for entry in evidence.values()}) != len(evidence)
+        or len({entry["commit"] for entry in evidence.values()}) != 1
+        or sum(int(entry["artifact"]["byte_count"]) for entry in evidence.values())
+        > _ARTIFACT_LIMIT
+    ):
+        raise ValueError
+
+
+def _materialization_report(result, asset, *, task=None, declared_assets=None):
     expected = _MATERIALIZATION_STATUSES
     unknown = ""
     if task is not None:
@@ -1167,20 +1200,16 @@ def _materialization_report(result, asset, *, task=None):
             raise ValueError
         fields = {"version", "task", "asset", "status"}
         if report["status"] == "succeeded":
-            fields.add("materialization")
-        if report.keys() != fields:
-            raise ValueError
-        if report["status"] == "succeeded":
-            evidence = report["materialization"]
-            if (
-                type(evidence) is not dict
-                or evidence.keys() != {"id", "commit", "artifact"}
-                or type(evidence["id"]) is not str
-                or _MATERIALIZATION_ID.fullmatch(evidence["id"]) is None
-                or not _native_key(evidence["commit"])
+            if report.keys() == fields | {"materializations"}:
+                _check_materializations(report["materializations"], asset, declared_assets)
+            elif report.keys() == fields | {"materialization"} and (
+                declared_assets is None or len(declared_assets) == 1
             ):
+                _check_materialization_evidence(report["materialization"])
+            else:
                 raise ValueError
-            _check_artifact(evidence["artifact"])
+        elif report.keys() != fields:
+            raise ValueError
     except (ValueError, RecursionError):
         raise LocalCommandError(
             f"local engine returned an invalid materialization report{unknown}"
@@ -1191,15 +1220,18 @@ def _materialization_report(result, asset, *, task=None):
 
 
 def materialize(source, db=None, *, postgres=False, artifact_root):
-    """Explicitly materialize one declared asset in a fresh local database.
+    """Explicitly materialize one task's declared assets in a fresh local database.
 
     Select a SQLite path or postgres=True (trusted local RUSTFLOW_POSTGRES_DSN).
-    The source must contain one task with one asset key and no inputs, ordering
-    dependencies, or retry policy. Its return must be bytes (at most 2 KiB).
+    The source must contain one task with one to four asset keys and no inputs,
+    ordering dependencies, or retry policy. Return bytes for one key or a dict
+    from every declared key to bytes for multiple keys (at most 2 KiB total).
     Pass an absolute path to an existing private local artifact store.
 
-    Return a version-1 report on success; a definitive task failure raises
-    LocalRunIncomplete with the same report format and no materialization.
+    The version-1 report names the first key in lexical order as "asset".
+    Success includes "materialization" for one key or a "materializations"
+    map (key to evidence) for multiple keys accepted together. A definitive
+    task failure raises LocalRunIncomplete with no materialization evidence.
     If a submitted command has no usable report, inspect before taking further
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
@@ -1212,13 +1244,16 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     if len(plan["tasks"]) != 1:
         raise ValueError("materialize requires exactly one task")
     entry = plan["tasks"][0]
+    assets = entry.get("assets", ())
     if (
-        len(entry.get("assets", ())) != 1
+        not 1 <= len(assets) <= _MATERIALIZATION_ASSET_LIMIT
         or entry["inputs"]
         or entry.get("after")
         or "retry" in entry
     ):
-        raise ValueError("materialize requires one declared asset and no inputs, after, or retry")
+        raise ValueError(
+            "materialize requires one to four declared assets and no inputs, after, or retry"
+        )
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)
     frame = _encode(plan)
@@ -1229,14 +1264,17 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         raise LocalCommandError(
             f"cannot obtain a materialization report from the local engine{_MATERIALIZATION_UNKNOWN}"
         ) from None
-    return _materialization_report(result, entry["assets"][0], task=entry["name"])
+    return _materialization_report(
+        result, assets[0], task=entry["name"], declared_assets=assets
+    )
 
 
 def inspect_materialization(asset, db=None, *, postgres=False):
     """Passively read a version-1 report for an exact asset key.
 
     Select the existing SQLite db or postgres=True for the configured local
-    PostgreSQL database.
+    PostgreSQL database. The report names the requested key as "asset" and,
+    for a successful multi-asset task, includes the full "materializations" map.
     No source, task execution, or artifact store access is needed. The report
     describes retained native evidence, not current availability of the bytes.
     """

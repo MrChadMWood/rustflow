@@ -39,6 +39,19 @@ _EVIDENCE = {
 }
 _FAILED = {"version": 1, "task": _TASK, "asset": _ASSET, "status": "failed"}
 _SUCCESS = {**_FAILED, "status": "succeeded", "materialization": _EVIDENCE}
+_OTHER = "warehouse:monthly"
+_MULTI_SOURCE = _SOURCE.replace(f"[{_ASSET!r}]", repr([_OTHER, _ASSET])).replace(
+    'b"data"', f'{{{_OTHER!r}: b"", {_ASSET!r}: b"x" * 2048}}'
+)
+_MULTI_EVIDENCE = {
+    _ASSET: _EVIDENCE,
+    _OTHER: {
+        **_EVIDENCE,
+        "id": "materialization:sha256:" + "e" * 64,
+        "artifact": {**_REF, "byte_count": "0"},
+    },
+}
+_MULTI_SUCCESS = {**_FAILED, "status": "succeeded", "materializations": _MULTI_EVIDENCE}
 
 
 def _reply(report, status=0):
@@ -94,14 +107,37 @@ class LocalMaterialization(unittest.TestCase):
             self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
     @_both_backends
+    def test_multi_uses_same_public_plan_and_inspect_names_the_requested_key(self):
+        self.source.write_text(_MULTI_SOURCE, encoding="utf-8")
+        report = {**_MULTI_SUCCESS, "asset": _OTHER}
+        with patch.object(local.subprocess, "run", return_value=_reply(_MULTI_SUCCESS)) as run:
+            self.assertEqual(
+                local.materialize(self.source, artifact_root=self.root, **self.selection),
+                _MULTI_SUCCESS,
+            )
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+                "version": 1, "source": _MULTI_SOURCE, "artifacts": True,
+                "tasks": [{"name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER]}],
+            })
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(self.cli), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), _MULTI_SUCCESS)
+            run.return_value = _reply(report)
+            self.assertEqual(local.inspect_materialization(_OTHER, **self.selection), report)
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(["inspect-materialization", _OTHER, *self.native_backend]), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), report)
+
+    @_both_backends
     def test_asset_declaration_still_uses_ordinary_run(self):
+        self.source.write_text(_MULTI_SOURCE, encoding="utf-8")
         db = None if self.postgres else _DB
         args, frame = local._run_request(
             self.source, db, 1, postgres=self.postgres, artifact_root=self.root
         )
         self.assertEqual(args[0], "run")
         self.assertEqual(json.loads(frame)["tasks"], [
-            {"name": _TASK, "inputs": {}, "assets": [_ASSET]},
+            {"name": _TASK, "inputs": {}, "assets": [_ASSET, _OTHER]},
         ])
         with patch.object(local.subprocess, "run", return_value=_reply({})) as run:
             self.assertEqual(_local_cli.main(["run", str(self.source), *self.native_backend]), 0)
@@ -113,8 +149,9 @@ class LocalMaterialization(unittest.TestCase):
         declaration = f"assets=[{_ASSET!r}]"
         with patch.object(local.subprocess, "run") as run:
             for source, error in (
-                (_SOURCE.replace(f"@task({declaration})", "@task"), "one declared asset"),
-                (_SOURCE.replace(declaration, f"assets=[{_ASSET!r}, 'other:asset']"), "one declared asset"),
+                (_SOURCE.replace(f"@task({declaration})", "@task"), "one to four declared assets"),
+                (_SOURCE.replace(declaration, "assets=['a:a', 'a:b', 'a:c', 'a:d', 'a:e']"),
+                 "one to four declared assets"),
                 (_SOURCE.replace(declaration, f"{declaration}, retry={{'delay_ms': 1}}"), "no inputs, after, or retry"),
                 (_SOURCE + "\n@task\ndef upstream():\n    return 1\n", "exactly one task"),
                 (_SOURCE.replace(declaration, f"{declaration}, after=['produce']"), "contains a cycle"),
@@ -258,6 +295,56 @@ class LocalMaterialization(unittest.TestCase):
         ):
             self._assert_cli_rejected(self.cli, result)
         self._assert_cli_rejected(self.inspect_cli, _reply(_FAILED, 1))
+
+    @_both_backends
+    def test_failed_multi_report_also_has_no_evidence(self):
+        self.source.write_text(_MULTI_SOURCE, encoding="utf-8")
+        with patch.object(local.subprocess, "run", return_value=_reply(_FAILED, 1)):
+            with self.assertRaises(local.LocalRunIncomplete) as error:
+                local.materialize(self.source, artifact_root=self.root, **self.selection)
+            self.assertEqual(error.exception.report, _FAILED)
+
+    @_both_backends
+    def test_bad_multi_reports_reject_the_entire_response(self):
+        self._assert_cli_rejected(self.cli, _reply(_MULTI_SUCCESS))  # A single-key run.
+        self.source.write_text(_MULTI_SOURCE, encoding="utf-8")
+        other = _MULTI_EVIDENCE[_OTHER]
+
+        def entries(second):
+            return {**_MULTI_EVIDENCE, _OTHER: second}
+
+        for evidence in (
+            None, [], {_ASSET: _EVIDENCE},
+            {_OTHER: other, "valid:other": _EVIDENCE},  # Missing the top-level key.
+            {_ASSET: _EVIDENCE, "invalid-key": other},
+            {f"ns:k{i}": other for i in range(5)} | {_ASSET: _EVIDENCE},
+            entries({**other, "id": _EVIDENCE["id"]}),
+            entries({**other, "commit": "other:commit"}),
+            entries({**other, "artifact": {**other["artifact"], "byte_count": "1"}}),
+            entries({**other, "extra": _PRIVATE}),
+        ):
+            result = _reply({**_MULTI_SUCCESS, "materializations": evidence})
+            for command in (self.cli, self.inspect_cli):
+                self._assert_cli_rejected(command, result)
+
+        both_shapes = _reply({**_MULTI_SUCCESS, "materialization": _EVIDENCE})
+        duplicate = subprocess.CompletedProcess([], 0, json.dumps(_MULTI_SUCCESS).replace(
+            f'"materializations": {{"{_ASSET}"',
+            f'"materializations": {{"{_ASSET}": null, "{_ASSET}"',
+        ).encode())
+        for command in (self.cli, self.inspect_cli):
+            self._assert_cli_rejected(command, both_shapes)
+            self._assert_cli_rejected(command, duplicate)
+            self._assert_cli_rejected(command, _reply({
+                **_MULTI_SUCCESS, "status": "failed",
+            }, 1 if command == self.cli else 0))
+
+        for result in (
+            _reply(_SUCCESS),
+            _reply({**_MULTI_SUCCESS, "asset": _OTHER}),
+            _reply({**_MULTI_SUCCESS, "materializations": {_ASSET: _EVIDENCE, "valid:other": other}}),
+        ):
+            self._assert_cli_rejected(self.cli, result)
 
     @_both_backends
     def test_subprocess_error_does_not_claim_non_commit(self):

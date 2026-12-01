@@ -1,6 +1,9 @@
 """Boundary checks for opt-in inline bytes on the local worker pipe."""
 
 import json
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 from flow_sdk import _local_worker
@@ -19,6 +22,7 @@ def echo(value):
 """
 
 _FAILED = {"version": 1, "status": "failed"}
+_ASSETS = ["ns:a", "ns:b", "ns:c", "ns:d"]
 
 
 def _frame(**changes):
@@ -29,6 +33,15 @@ def _frame(**changes):
 
 def _run(raw):
     return _local_worker._execute(*_local_worker._request(raw))
+
+
+def _multi_frame(body, assets=_ASSETS, **changes):
+    return _frame(**{
+        "source": "from flow_sdk.local import task\n\n"
+                  f"@task(assets={assets[::-1]!r})\ndef produce():\n    {body}\n",
+        "task": "produce", "inputs": {}, "artifacts": True,
+        "materialization_assets": assets, **changes,
+    })
 
 
 class ArtifactWorkerTests(unittest.TestCase):
@@ -91,6 +104,79 @@ class ArtifactWorkerTests(unittest.TestCase):
         ):
             with self.subTest(expression=expression):
                 self.assertEqual(run_return(expression, artifacts=True), _FAILED)
+
+    def test_multi_request_requires_the_sorted_exact_declaration_without_inputs(self):
+        for changes in (
+            {"artifacts": False}, {"artifacts": 1}, {"inputs": {"value": False}},
+            {"materialization_assets": None}, {"materialization_assets": {}},
+            {"materialization_assets": [_ASSETS[0]]},
+            {"materialization_assets": _ASSETS[:2]},  # Declared four, asked for two.
+            {"materialization_assets": [*_ASSETS, "ns:e"]},
+            {"materialization_assets": _ASSETS[::-1]},
+            {"materialization_assets": [_ASSETS[0]] * 4},
+            {"materialization_assets": [*_ASSETS[:3], "invalid"]},
+            {"materialization_assets": [*_ASSETS[:3], None]},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                _local_worker._request(_multi_frame("return None", **changes))
+        duplicate = _multi_frame("return None")
+        with self.assertRaises(ValueError):
+            _local_worker._request(b'{"materialization_assets":null,' + duplicate[1:])
+
+    def test_multi_accepts_exact_bytes_dict_at_each_supported_arity(self):
+        for count in (2, 3, 4):
+            assets = _ASSETS[:count]
+            data = {key: b"" for key in reversed(assets)}
+            data[assets[-1]] = b"\x00\xff" * 1024
+            with self.subTest(assets=assets):
+                reply = _run(_multi_frame(f"return {data!r}", assets=assets))
+                self.assertEqual(reply, {
+                    "version": 1, "status": "succeeded",
+                    "outputs": {key: {"bytes_hex": data[key].hex()} for key in assets},
+                })
+
+    def test_multi_rejects_wrong_shape_type_key_set_and_oversize_without_outputs(self):
+        for expression in (
+            "None", "False", "b'x'", "{}", "{'ns:a': b'x'}",
+            "type('Mapping', (dict,), {})({'ns:a': b'x', 'ns:b': b'y'})",
+            "{'ns:a': b'x', 'ns:b': b'y', 'ns:c': b'z'}",
+            "{'ns:a': b'x', 'ns:other': b'y'}",
+            "{type('Key', (str,), {})('ns:a'): b'x', 'ns:b': b'y'}",
+            "{'ns:a': b'x', 'ns:b': bytearray(b'y')}",
+            "{'ns:a': b'x', 'ns:b': type('Payload', (bytes,), {})(b'y')}",
+            "{'ns:a': b'x' * 1024, 'ns:b': b'y' * 1025}",
+        ):
+            with self.subTest(expression=expression):
+                self.assertEqual(_run(_multi_frame(f"return {expression}", assets=_ASSETS[:2])), _FAILED)
+
+    def test_multi_mode_is_opt_in_even_when_artifacts_and_assets_are_declared(self):
+        for expression, expected in (
+            ("False", {"version": 1, "status": "succeeded", "value": False}),
+            ("b'x'", {"version": 1, "status": "succeeded", "value": {"bytes_hex": "78"}}),
+            ("{'ns:a': b'x', 'ns:b': b'y'}", _FAILED),
+        ):
+            frame = json.loads(_multi_frame(f"return {expression}", assets=_ASSETS[:2]))
+            del frame["materialization_assets"]
+            with self.subTest(expression=expression):
+                self.assertEqual(_run(json.dumps(frame).encode()), expected)
+
+    def test_multi_subprocess_replies_once_and_task_exception_has_no_outputs(self):
+        for body, expected in (
+            ("print('task output'); return {'ns:b': b'Y', 'ns:a': b'X'}", {
+                "version": 1, "status": "succeeded",
+                "outputs": {"ns:a": {"bytes_hex": "58"}, "ns:b": {"bytes_hex": "59"}},
+            }),
+            ("raise RuntimeError('private task detail')", _FAILED),
+        ):
+            with self.subTest(body=body):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-m", "flow_sdk._local_worker"],
+                    cwd=Path(_local_worker.__file__).resolve().parent.parent,
+                    input=_multi_frame(body, assets=_ASSETS[:2]),
+                    capture_output=True, check=True, timeout=10,
+                )
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(json.loads(result.stdout), expected)
 
 
 if __name__ == "__main__":

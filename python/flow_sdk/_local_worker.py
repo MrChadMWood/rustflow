@@ -5,6 +5,8 @@ import sys
 
 from .local import (
     RetryTask,
+    _ARTIFACT_LIMIT,
+    _MATERIALIZATION_ASSET_LIMIT,
     _WIRE_LIMIT,
     _decode,
     _encode,
@@ -15,7 +17,6 @@ from .local import (
 )
 
 # The coordinator owns artifact storage. Only bounded inline bytes cross this pipe.
-_ARTIFACT_LIMIT = 2048
 _HEX_DIGITS = frozenset("0123456789abcdef")
 
 
@@ -39,6 +40,16 @@ def _request(raw):
     if not _version_one(message):
         raise ValueError("invalid worker request")
     artifacts = message.pop("artifacts", False)
+    materialization_assets = None
+    if "materialization_assets" in message:
+        materialization_assets = message.pop("materialization_assets")
+        if (
+            artifacts is not True
+            or type(materialization_assets) is not list
+            or not 2 <= len(materialization_assets) <= _MATERIALIZATION_ASSET_LIMIT
+            or message.get("inputs") != {}
+        ):
+            raise ValueError("invalid worker materialization request")
     if type(artifacts) is not bool or message.keys() != {
         "version",
         "source",
@@ -56,10 +67,16 @@ def _request(raw):
     # Control edges are validated in the plan, not passed as function arguments.
     if options is None or inputs.keys() != options["inputs"].keys():
         raise ValueError("worker request does not match local plan")
-    return code, name, inputs, "retry" in options, artifacts
+    # The plan's declared keys are already validated, unique and sorted.
+    if (
+        materialization_assets is not None
+        and materialization_assets != options.get("assets")
+    ):
+        raise ValueError("worker materialization request does not match local plan")
+    return code, name, inputs, "retry" in options, artifacts, materialization_assets
 
 
-def _execute(code, name, inputs, retry_enabled, artifacts):
+def _execute(code, name, inputs, retry_enabled, artifacts, materialization_assets=None):
     namespace = {"__name__": "_flow_local_source"}
     # Module initialization and import errors are not task classifications.
     exec(code, namespace)
@@ -67,9 +84,27 @@ def _execute(code, name, inputs, retry_enabled, artifacts):
     try:
         value = function(**inputs)
     except RetryTask as exc:
-        if retry_enabled and type(exc) is RetryTask:
+        if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}
         raise
+    if materialization_assets is not None:
+        if type(value) is not dict or len(value) != len(materialization_assets):
+            return {"version": 1, "status": "failed"}
+        # Validate and serialize the same entries even if task code retains the dict.
+        value = value.copy()
+        if (
+            any(type(key) is not str or type(data) is not bytes for key, data in value.items())
+            or value.keys() != set(materialization_assets)
+            or sum(map(len, value.values())) > _ARTIFACT_LIMIT
+        ):
+            return {"version": 1, "status": "failed"}
+        return {
+            "version": 1,
+            "status": "succeeded",
+            "outputs": {
+                key: {"bytes_hex": value[key].hex()} for key in materialization_assets
+            },
+        }
     if _scalar(value):
         return {"version": 1, "status": "succeeded", "value": value}
     if artifacts and type(value) is bytes and len(value) <= _ARTIFACT_LIMIT:
