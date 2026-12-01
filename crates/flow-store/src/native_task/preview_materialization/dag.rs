@@ -175,7 +175,11 @@ impl RetainedPlan {
     /// Revalidate retained bytes against the exact producer and canonical form.
     pub fn parse(producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
         let retained: Self = serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
-        let expected = match retained {
+        retained.validate(producer, raw)
+    }
+
+    fn validate(self, producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
+        let expected = match self {
             Self::Root(plan) => Plan::new(producer, plan.followers()).map(Self::Root),
             Self::Gated(plan) => Self::gated(producer, &plan.prerequisite, &plan.followers),
         }
@@ -246,7 +250,7 @@ impl Graph {
             serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
         let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
             .map_err(|_| CommandError::Format)?;
-        let expected = RetainedPlan::parse(&producer, &raw)?;
+        let expected = retained.validate(&producer, &raw)?;
         let after = expected.producer_after();
         if id != producer.invocation.id
             || !tx.query_row(

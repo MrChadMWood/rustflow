@@ -96,6 +96,24 @@ fn assert_producer_unstarted(
 }
 
 #[test]
+fn shared_retained_dag_checks_canonical_shape_and_producer_assets() {
+    let producer = batch_plan(&["ns:a", "ns:b"]);
+    let different_assets = batch_plan(&["ns:a", "ns:c"]);
+    let root = RetainedMaterializationDag::Root(
+        PreviewMaterializationDag::new(&producer, &followers()).unwrap(),
+    );
+    let gated = RetainedMaterializationDag::gated(&producer, "prepare", &[]).unwrap();
+    for plan in [root, gated] {
+        let raw = plan.canonical().unwrap();
+        let decoded = RetainedMaterializationDag::parse(&producer, &raw).unwrap();
+        assert_eq!(decoded.producer_after(), plan.producer_after());
+        assert_eq!(decoded.followers(), plan.followers());
+        assert!(RetainedMaterializationDag::parse(&producer, &format!("{raw}\n")).is_err());
+        assert!(RetainedMaterializationDag::parse(&different_assets, &raw).is_err());
+    }
+}
+
+#[test]
 fn gated_dag_refuses_invalid_graphs_without_installing_rows() {
     let scratch = Scratch::new("preview-materialization-gated-invalid");
     let path = scratch.path().join("native");
