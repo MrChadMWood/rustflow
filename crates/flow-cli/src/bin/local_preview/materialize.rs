@@ -224,10 +224,7 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
                 && producer.after.is_empty()
                 && producer.inputs.len() == 2
                 && producer.inputs.values().collect::<BTreeSet<_>>()
-                    == BTreeSet::from([&first.name, &second.name]) =>
-        {
-            ()
-        }
+                    == BTreeSet::from([&first.name, &second.name]) => {}
         _ => return Err(Error::Contract),
     };
     if producer.assets.len() > 4 {
