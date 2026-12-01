@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, command, require
@@ -70,7 +70,16 @@ class Case:
         return command(label, argv, self.cwd, env, code=code)
 
     def snapshot(self, db):
-        return self.pg.snapshot(db) if self.pg else sqlite_snapshot(db)
+        if self.pg:
+            return self.pg.snapshot(db)
+        # Retain the raw-file secret check, but compare schema and rows. After
+        # runner loss, closing the last writer can checkpoint the existing WAL
+        # even when the command's transaction was refused and wrote nothing.
+        sqlite_snapshot(db)
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            with conn:
+                conn.execute("BEGIN")
+                return tuple(conn.iterdump())
 
     def facts(self, db):
         return pg_facts(self.pg, db) if self.pg else sqlite_facts(db)
