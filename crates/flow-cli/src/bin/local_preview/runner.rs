@@ -29,6 +29,8 @@ use std::{
 
 #[path = "child.rs"]
 mod child;
+#[path = "materialize.rs"]
+mod materialize;
 #[path = "placement.rs"]
 mod placement;
 #[path = "recovery.rs"]
@@ -62,6 +64,7 @@ enum Error {
     Child,
     Output,
     Artifact,
+    Materialization,
     PlacementConfig,
     PlacementConflict,
     PlacementImpossible(String),
@@ -100,6 +103,7 @@ impl Error {
             Self::Child => "local worker exchange did not complete safely",
             Self::Output => "could not write local report",
             Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
+            Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::PlacementConfig => "invalid ordinary placement configuration",
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
@@ -603,6 +607,17 @@ pub fn main() -> ExitCode {
 
 fn command() -> Result<u8> {
     let mut args = std::env::args_os().skip(1).peekable();
+    match args.peek().and_then(|arg| arg.to_str()) {
+        Some("materialize") => {
+            args.next();
+            return materialize::run(args);
+        }
+        Some("inspect-materialization") => {
+            args.next();
+            return materialize::inspect(args);
+        }
+        _ => {}
+    }
     if let Some(operation) = args.peek().and_then(|arg| recovery::Operation::parse(arg)) {
         args.next();
         return recovery::run(operation, args);

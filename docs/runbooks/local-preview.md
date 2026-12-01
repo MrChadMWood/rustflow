@@ -139,6 +139,43 @@ or attest current availability. The [local PostgreSQL preview](postgres-preview.
 supports the same opt-in with the bytes stored on the runner host. Without
 opt-in, bytes are not an accepted result. Do not put secrets in returned values.
 
+### Materialize one declared asset on SQLite
+
+For one unpartitioned asset, use a source file with one no-input task and one
+declared key. For example:
+
+```python
+from flow_sdk.local import task
+
+@task(assets=["sales:daily/totals"])
+def totals():
+    return b"total=12\n"
+```
+
+```sh
+flow materialize totals.py --db totals.sqlite --artifact-root /absolute/private/cas
+flow inspect-materialization sales:daily/totals --db totals.sqlite
+```
+
+The SDK equivalents are `local.materialize(source, db, artifact_root=...)`
+and `local.inspect_materialization(asset, db)`. `materialize` needs a fresh
+database and the same trusted persistent storage setup as bounded local bytes.
+It requires an exact `bytes` return of at most 2 KiB, including empty bytes.
+The native claim reserves the whole asset in that database. It accepts the
+verified reference, receipt, and outbox record together. The same declaration
+under `flow run` still describes producer intent and does not publish an asset.
+
+Inspect reports the accepted materialization ID, receipt commit, and exact
+artifact reference without loading the source or attesting current byte
+availability. A failed or uncertain attempt does not materialize the asset.
+Loss or expiry does not prove that task code stopped. If acknowledgement is
+missing, inspect the same database instead of automatically starting over.
+Separate databases do not share write exclusion.
+
+This route does not support PostgreSQL, multi-output or mixed DAGs, retry,
+resume, rerun, recovery copies, partitions, checks, or historical asset
+satisfaction. An accepted materialization is not proof of logical data change.
+
 ## Limits and verification
 
 This SQLite path supports [one opt-in ordinary retry](ordinary-retry.md) and
