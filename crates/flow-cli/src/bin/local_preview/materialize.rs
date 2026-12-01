@@ -55,7 +55,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     }
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new(&task.name, &plan.digest()?, asset)?;
-    let succeeded = match &backend {
+    let completion = match &backend {
         Backend::Sqlite(db) => {
             store::require_fresh_sqlite(db)?;
             let cas = initialize_cas(&root)?;
@@ -74,8 +74,17 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             publish(store, &publication, &cas, &plan, &python)?
         }
     };
+    let succeeded = completion.status == OutcomeStatus::Succeeded;
     let report = inspect_backend(&backend, asset).map_err(|_| Error::Materialization)?;
-    if report.status != if succeeded { "succeeded" } else { "failed" } {
+    if report.task != task.name
+        || report.asset != *asset
+        || report.status != if succeeded { "succeeded" } else { "failed" }
+        || report
+            .materialization
+            .as_ref()
+            .map(|row| row.commit.as_str())
+            != succeeded.then_some(completion.commit.as_str())
+    {
         return Err(Error::Materialization);
     }
     write_response(&report)?;
@@ -127,7 +136,7 @@ fn publish<S: MaterializationStore>(
     cas: &LocalArtifacts,
     plan: &Plan,
     python: &Path,
-) -> Result<bool>
+) -> Result<Completion>
 where
     Error: From<S::Error>,
 {
@@ -190,7 +199,7 @@ where
     if receipt.completion != completion {
         return Err(Error::Materialization);
     }
-    Ok(bundle.is_some())
+    Ok(completion)
 }
 
 fn inspect_args(mut args: impl Iterator<Item = OsString>) -> Result<(String, Backend)> {
