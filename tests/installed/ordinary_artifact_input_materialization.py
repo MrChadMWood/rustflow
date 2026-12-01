@@ -1,4 +1,4 @@
-"""Verify installed SQLite artifact-input materialization (optional GDB and PG16 cases)."""
+"""Verify installed artifact-input materialization on SQLite and optional PG16."""
 
 import argparse
 import hashlib
@@ -16,14 +16,16 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from local_preview import FIXTURES, ROOT, command, db_snapshot, require
-from ordinary_materialization import receipts
+from ordinary_materialization import check_postgres_restart, receipts
 from ordinary_materialization_dag import check_receipts
 from ordinary_rerun import check_effects, install
+from ordinary_scalar_materialization import write_postgres_reader
 from postgres_preview import Journey
 
 ASSET = "ns:a"
 PAYLOAD = bytes(range(256)) * 8
 PENDING = {"version": 1, "task": "producer", "asset": ASSET, "status": "pending"}
+FOLLOWERS = {"middle": False, "leaf": None}
 
 
 def check_reference(cas, ref, data):
@@ -44,9 +46,9 @@ def check_reference(cas, ref, data):
     return cas / workspace / ("blob-" + digest)
 
 
-def prerequisite(db):
+def prerequisite(db, pg):
     [(task, commit, ok, bundle, pending)] = [
-        row for row in receipts(db) if row[0] == "z_prepare"
+        row for row in receipts(db, pg) if row[0] == "z_prepare"
     ]
     require(ok == pending == 1, f"{task}: missing success receipt or outbox")
     require(
@@ -61,18 +63,27 @@ def prerequisite(db):
     return commit, returned["artifact"]
 
 
-def graph(stdout, outcome):
+def graph(stdout, outcome, followers):
     report = json.loads(stdout)
+    downstream = {"z_prepare": outcome}
+    downstream.update(
+        {name: {"status": "succeeded", "value": value} for name, value in followers.items()}
+    )
     require(
         type(report["version"]) is int
         and report
         == {
             "version": 1,
             "producer": report["producer"],
-            "downstream": {"z_prepare": outcome},
+            "downstream": downstream,
         },
         "wrong DAG report or prerequisite evidence",
     )
+    for name, value in followers.items():
+        require(
+            type(report["downstream"][name]["value"]) is type(value),
+            f"{name}: lost scalar type",
+        )
     return report["producer"]
 
 
@@ -124,56 +135,81 @@ def instrument_native(root, python, env, gdb):
 
 
 def journey(root, flow, python, env, *, pg=None, gdb=None):
-    operator = root / "operator"
-    operator.mkdir()
+    cases = root / ("postgres" if pg else "sqlite")
+    operator = cases / "operator"
+    operator.mkdir(parents=True)
     driver = operator / "sdk.py"
     shutil.copyfile(FIXTURES / "materialization_sdk.py", driver)
     sdk = [python, "-I", driver]
     text = (FIXTURES / "artifact_input_materialization.py").read_text(encoding="utf-8")
+    short = text[: text.index('\n\n@task(after=["producer"])')]
 
-    def case(label, data, *, batch=False, postgres=False):
-        cwd = root / label
+    def case(label, data, *, batch=False, followers=False):
+        cwd = cases / label
         cwd.mkdir()
         source, db, cas = (cwd / name for name in ("dag.py", "run.sqlite", "cas"))
-        variant = text
+        variant = text if followers else short
         if batch:
             variant = variant.replace('["ns:a"]', '["ns:a", "ns:b"]').replace(
                 'return json.dumps([commit, digest]).encode("ascii")',
                 'return {"ns:a": b"first", "ns:b": b"second"}',
             )
-        if postgres:
-            # Give the excluded route a normally publishable body, with no
-            # SQLite receipt query that would independently prevent publication.
-            start = text.index("    assert type(sample) is bytes")
-            variant = text[:start] + '    return b"postgres-output"\n'
+        if pg:
+            db = "artifact_input_" + label.replace("-", "_")
+            pg.sql("postgres", f"CREATE DATABASE {db}")
+            write_postgres_reader(cwd, pg, db)
         source.write_text(variant, encoding="utf-8")
         (cwd / "seed").write_bytes(data)
         cas.mkdir(mode=0o700)
         return cwd, source, db, cas
 
-    def materialize(route, source, db, cas):
-        postgres = isinstance(db, str)
-        if route == "sdk":
-            return [*sdk, "materialize", source, "--postgres" if postgres else db, cas]
-        backend = ["--postgres"] if postgres else ["--db", db]
-        return [flow, "materialize", source, *backend, "--artifact-root", cas]
+    def backend(db):
+        return ["--postgres"] if pg else ["--db", db]
 
-    def inspect_offline(cwd, source, db, cas, producer, effects):
-        before = db_snapshot(db, ignore_empty_wal=True)
+    def materialize(route, source, db, cas):
+        if route == "sdk":
+            return [*sdk, "materialize", source, "--postgres" if pg else db, cas]
+        return [flow, "materialize", source, *backend(db), "--artifact-root", cas]
+
+    def inspect(route, asset, db):
+        if route == "sdk":
+            return [*sdk, "inspect-materialization", asset, "--postgres" if pg else db]
+        return [flow, "inspect-materialization", asset, *backend(db)]
+
+    def invoke(label, argv, db, cwd=operator, *, code=0):
+        label = f"{cases.name} {label} ({cwd.name})"
+        if pg:
+            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
+        return command(label, argv, cwd, env, code=code)
+
+    def snapshot(db):
+        return pg.snapshot(db) if pg else db_snapshot(db, ignore_empty_wal=True)
+
+    def inspect_offline(cwd, source, db, cas, producer, effects, *, restart=False):
+        before = snapshot(db)
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "the import probe missed execution")
         source.unlink()
         cas.rename(cwd / "offline-cas")
+        if pg:
+            if restart:
+                pg.crash_and_reopen()
+                after = snapshot(db)
+                check_postgres_restart(before, after)
+                before = after
+            pg.sql(
+                "postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on"
+            )
+            require(
+                pg.sql(db, "SHOW transaction_read_only").strip() == "on",
+                "read-only inspection precondition not met",
+            )
         for asset in (ASSET, "ns:missing"):
-            for argv in (
-                [flow, "inspect-materialization", asset, "--db", db],
-                [*sdk, "inspect-materialization", asset, db],
-            ):
-                result = command(
+            for route in ("cli", "sdk"):
+                result = invoke(
                     "offline inspection",
-                    argv,
-                    operator,
-                    env,
+                    inspect(route, asset, db),
+                    db,
                     code=0 if asset == ASSET else 2,
                 )
                 if asset == ASSET:
@@ -187,8 +223,8 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                         "inspection returned evidence for an undeclared asset",
                     )
         require(
-            db_snapshot(db, ignore_empty_wal=True) == before,
-            "inspection changed SQLite",
+            snapshot(db) == before,
+            "inspection changed the store",
         )
         require(not cas.exists(), "inspection recreated the CAS")
         require(
@@ -205,13 +241,17 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
             ("batch", None, PAYLOAD, 1),
             ("empty", None, b"", 0),
             ("limit", None, PAYLOAD, 0),
+            ("followers", None, PAYLOAD, 0),
         ):
             name = f"{route}-{label}"
-            cwd, source, db, cas = case(name, data, batch=label == "batch")
+            followers = FOLLOWERS if label == "followers" else {}
+            cwd, source, db, cas = case(
+                name, data, batch=label == "batch", followers=bool(followers)
+            )
             if mode:
                 (cwd / mode).touch()
-            stdout = command(
-                name, materialize(route, source, db, cas), cwd, env, code=code
+            stdout = invoke(
+                name, materialize(route, source, db, cas), db, cwd, code=code
             )
             effects = {"z_prepare": 1}
             if code != 0:
@@ -219,13 +259,13 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                     require(
                         not stdout, "prerequisite loss returned an authoritative report"
                     )
-                    check_receipts(db, {}, "z_prepare", None)
+                    check_receipts(db, {}, "z_prepare", pg)
                 else:
                     require(
-                        graph(stdout, {"status": "failed"}) == PENDING,
+                        graph(stdout, {"status": "failed"}, {}) == PENDING,
                         "prerequisite failure exposed a publication",
                     )
-                    check_receipts(db, {"z_prepare": "failed"}, None, None)
+                    check_receipts(db, {"z_prepare": "failed"}, None, pg)
                 producer = PENDING
                 require(
                     not list(cas.glob("*/blob-*")),
@@ -235,11 +275,18 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                     not (cwd / "consumed").exists(), "producer consumed rejected input"
                 )
             else:
-                commit, input_ref = prerequisite(db)
+                commit, input_ref = prerequisite(db, pg)
                 input_blob = check_reference(cas, input_ref, data)
-                producer = graph(stdout, {"status": "succeeded", "artifact": input_ref})
+                producer = graph(
+                    stdout,
+                    {"status": "succeeded", "artifact": input_ref},
+                    followers,
+                )
                 producer_commit, bundle = check_receipts(
-                    db, {"z_prepare": "succeeded", "producer": "succeeded"}, None, None
+                    db,
+                    dict.fromkeys(("z_prepare", "producer", *followers), "succeeded"),
+                    None,
+                    pg,
                 )
                 record = producer["materialization"]
                 require(
@@ -281,29 +328,16 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                     "bytes differ between the committed prerequisite, producer binding and output evidence",
                 )
                 effects["producer"] = 1
+                effects.update(dict.fromkeys(followers, 1))
             check_effects(cwd, effects)
-            inspect_offline(cwd, source, db, cas, producer, effects)
-
-        if pg:
-            cwd, source, _, cas = case(f"{route}-pg", PAYLOAD, postgres=True)
-            db = f"{route}_artifact_input"
-            pg.sql("postgres", f"CREATE DATABASE {db}")
-            stdout = pg.command(
-                "excluded PostgreSQL artifact input",
-                materialize(route, source, db, cas),
-                cwd=cwd,
-                env=pg.flow_env(db),
-                code=1,
-            )
-            require(
-                graph(stdout, {"status": "failed"}) == PENDING,
-                "PostgreSQL exposed publication",
-            )
-            check_receipts(db, {"z_prepare": "failed"}, None, pg)
-            check_effects(cwd, {"z_prepare": 1})
-            require(
-                not list(cas.glob("*/blob-*")),
-                "excluded PostgreSQL input installed a CAS object",
+            inspect_offline(
+                cwd,
+                source,
+                db,
+                cas,
+                producer,
+                effects,
+                restart=route == "cli" and label == "limit",
             )
 
     if gdb:
@@ -315,7 +349,7 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                 result = subprocess.run(
                     materialize(route, source, db, cas),
                     cwd=cwd,
-                    env=env,
+                    env=pg.flow_env(db) if pg else env,
                     capture_output=True,
                     timeout=120,
                     check=False,
@@ -327,14 +361,16 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                         if log.exists()
                         else "wrapper did not run"
                     )
+                    if pg:
+                        detail = detail.replace(pg.secret, "<redacted>")
                     raise AssertionError(
-                        f"{kind}: did not interrupt a committed CAS open: {detail}"
+                        f"{cases.name} {kind}: did not interrupt a committed CAS open: {detail}"
                     )
                 require(
                     result.returncode == 2 and not result.stdout,
                     f"{kind}: returned a publication report",
                 )
-                _, ref = prerequisite(db)
+                _, ref = prerequisite(db, pg)
                 require(
                     json.loads((cwd / "fault-fired").read_bytes()) == ref,
                     "fault did not target the exact committed reference",
@@ -350,18 +386,14 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                         blob.read_bytes() == b"\x01" + PAYLOAD[1:],
                         "fault changed corrupt data",
                     )
-                require(
-                    [row[0] for row in receipts(db)] == ["z_prepare"],
-                    "fault created a producer receipt",
-                )
+                check_receipts(db, {"z_prepare": "succeeded"}, "producer", pg)
                 effects = {"z_prepare": 1}
                 check_effects(cwd, effects)
                 producer = json.loads(
-                    command(
+                    invoke(
                         "inspect after input loss",
-                        [flow, "inspect-materialization", ASSET, "--db", db],
-                        operator,
-                        env,
+                        inspect("cli", ASSET, db),
+                        db,
                     )
                 )
                 require(
@@ -384,7 +416,7 @@ def main():
     parser.add_argument(
         "--postgres",
         action="store_true",
-        help="also test the exclusion on socket-only PG16",
+        help="also qualify artifact inputs on socket-only PG16",
     )
     parser.add_argument(
         "--image", default="postgres:16.4", help="cached image for --postgres"
@@ -411,7 +443,8 @@ def main():
                     "set a shorter TMPDIR",
                 )
                 flow, python = install(root, wheel, pg.env)
-                with pg.server(args.image):
+                journey(root, flow, python, pg.env, gdb=gdb)
+                with pg.server(args.image, persistent=True):
                     journey(root, flow, python, pg.env, pg=pg, gdb=gdb)
             else:
                 env = {
