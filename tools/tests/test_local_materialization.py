@@ -229,11 +229,11 @@ class LocalMaterialization(unittest.TestCase):
         self.cli = ["materialize", str(self.source), *self.cli_backend, "--artifact-root", str(self.root)]
         self.inspect_cli = ["inspect-materialization", _ASSET, *self.cli_backend]
 
+    @_both_backends
     def test_mixed_sdk_and_cli_pin_marker_and_inspect_exact_batch_by_either_key(self):
-        self._select_backend(False)
         self.source.write_text(_MIXED_SOURCE, encoding="utf-8")
         cli = ["local", *self.cli, "--empty-asset", _OTHER]
-        options = {"artifact_root": self.root, "db": _DB, "empty_asset": _OTHER}
+        options = {"artifact_root": self.root, "empty_asset": _OTHER, **self.selection}
         with patch.object(local.subprocess, "run", return_value=_reply(_MIXED_SUCCESS)) as run:
             self.assertEqual(local.materialize(self.source, **options), _MIXED_SUCCESS)
             sdk_call = run.call_args
@@ -259,10 +259,10 @@ class LocalMaterialization(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue()), _FAILED)
 
         self.source.unlink()
-        for key in (_ASSET, _OTHER):
-            report = {**_MIXED_SUCCESS, "asset": key}
+        for key, base in product((_ASSET, _OTHER), (_MIXED_SUCCESS, {**_FAILED, "status": "held"})):
+            report = {**base, "asset": key}
             with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
-                self.assertEqual(local.inspect_materialization(key, _DB), report)
+                self.assertEqual(local.inspect_materialization(key, **self.selection), report)
                 run.assert_called_once_with(
                     [local._NATIVE, "inspect-materialization", key, *self.native_backend],
                     input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -272,10 +272,10 @@ class LocalMaterialization(unittest.TestCase):
                     self.assertEqual(_local_cli.main(["inspect-materialization", key, *self.cli_backend]), 0)
                 self.assertEqual(json.loads(stdout.getvalue()), report)
 
+    @_both_backends
     def test_mixed_report_rejects_missing_foreign_or_inconsistent_evidence(self):
-        self._select_backend(False)
         self.source.write_text(_MIXED_SOURCE, encoding="utf-8")
-        options = {"artifact_root": self.root, "db": _DB, "empty_asset": _OTHER}
+        options = {"artifact_root": self.root, "empty_asset": _OTHER, **self.selection}
         marker = _MIXED_OUTPUTS["completed_empty"][_OTHER]
         for invalid in (
             {**_MIXED_SUCCESS, "materialization": _EVIDENCE},
@@ -291,13 +291,16 @@ class LocalMaterialization(unittest.TestCase):
                 {**_MIXED_OUTPUTS, "completed_empty": {_OTHER: {**marker, "artifact": _REF}}},
                 {**_MIXED_OUTPUTS, "materialized": _MULTI_EVIDENCE},
                 {**_MIXED_OUTPUTS, "materialized": {_ASSET: {**_EVIDENCE, "id": None}}},
+                {**_MIXED_OUTPUTS, "materialized": {_ASSET: {
+                    **_EVIDENCE, "artifact": {**_REF, "byte_count": "2049"},
+                }}},
             )),
         ):
             with self.subTest(invalid=invalid), patch.object(local.subprocess, "run", return_value=_reply(invalid)):
                 with self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
                     local.materialize(self.source, **options)
                 with self.assertRaisesRegex(local.LocalCommandError, "invalid materialization report"):
-                    local.inspect_materialization(_ASSET, _DB)
+                    local.inspect_materialization(_ASSET, **self.selection)
         for invalid, status in (
             (_MULTI_SUCCESS, 0), (_EMPTY_SUCCESS, 0), (_MIXED_SUCCESS, 1),
             ({**_MIXED_SUCCESS, "mixed_outputs": {
@@ -310,24 +313,28 @@ class LocalMaterialization(unittest.TestCase):
                     local.materialize(self.source, **options)
         with patch.object(local.subprocess, "run", return_value=_reply(_MIXED_SUCCESS)):
             with self.assertRaisesRegex(local.LocalCommandError, "outcome unknown"):
-                local.materialize(self.source, _DB, artifact_root=self.root)
-            with self.assertRaisesRegex(local.LocalCommandError, "invalid materialization report"):
-                local.inspect_materialization(_ASSET, postgres=True)
+                local.materialize(self.source, artifact_root=self.root, **self.selection)
+        cli = [*self.cli, "--empty-asset", _OTHER]
+        self._assert_cli_rejected(cli, _reply(_MIXED_SUCCESS, 2))
+        self._assert_cli_rejected(cli, _reply({**_FAILED, "status": "held"}, 1))
 
+    @_both_backends
     def test_mixed_refuses_unsupported_options_and_sources_before_dispatch(self):
-        self._select_backend(False)
-        options = {"artifact_root": self.root, "db": _DB, "empty_asset": _OTHER}
+        options = {"artifact_root": self.root, "empty_asset": _OTHER, **self.selection}
+        other_backend = ["--db", _DB] if self.postgres else ["--postgres"]
         with patch.object(local.subprocess, "run") as run:
             with patch.object(local, "_read_source") as read_source:
                 for changes in (
-                    {"db": None}, {"db": None, "postgres": True}, {"artifact_root": None},
+                    {"db": None, "postgres": False}, {"db": _DB, "postgres": True},
+                    {"postgres": 1}, {"artifact_root": None},
                     {"artifact_root": "relative"}, {"asset": _ASSET}, {"assets": _PAIR_KEYS},
                     {"completed_empty": True}, {"empty_asset": True}, {"empty_asset": "invalid"},
                 ):
                     with self.subTest(changes=changes), self.assertRaises(ValueError):
                         local.materialize(self.source, **{**options, **changes})
                 for flags in (
-                    [], ["--postgres", "--artifact-root", str(self.root)], self.cli_backend,
+                    [], ["--artifact-root", str(self.root)], self.cli_backend,
+                    [*self.cli[2:], *other_backend],
                     [*self.cli[2:], "--dry-run"], [*self.cli[2:], "--completed-empty"],
                     [*self.cli[2:], "--asset", _ASSET], [*self.cli[2:], "--empty-asset", _ASSET],
                 ):
@@ -340,6 +347,9 @@ class LocalMaterialization(unittest.TestCase):
                 _MIXED_SOURCE.replace(_OTHER, _THIRD),
                 _MIXED_SOURCE.replace(repr([_OTHER, _ASSET]), repr(_PAIR_DECLARED)),
                 _MIXED_SOURCE.replace("@task(assets", '@task(retry={"delay_ms": 10}, assets'),
+                *(_MIXED_SOURCE.replace("@task(assets", f"@task({option}, assets") for option in (
+                    "protected=True", "partitions=[]", "checks=[]", "logical_version='v'",
+                )),
             ):
                 self.source.write_text(source, encoding="utf-8")
                 with self.subTest(source=source), self.assertRaises(ValueError):
@@ -1414,6 +1424,7 @@ class LocalMaterialization(unittest.TestCase):
             "Both roots must commit scalar results, not bytes, before the producer can run",
             "at most one control-only follower", "independent roots still run",
             "On either backend, --asset KEY selects one output from a sole producer",
+            "on either backend, pin COMPLETED_EMPTY for one key of a standalone two-asset producer",
             "trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
         ):
             self.assertIn(text, help_text)

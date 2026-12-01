@@ -144,6 +144,45 @@ does not assert coverage. If the worker is lost or no usable acknowledgement
 arrives, inspect instead of retrying. A hold does not prove the task stopped
 or authorize another attempt.
 
+## Materialize one asset and record completed-empty coverage for its sibling
+
+Reuse [`daily.py` from the SQLite walkthrough](local-preview.md#materialize-one-asset-and-record-completed-empty-coverage-for-its-sibling).
+Point `RUSTFLOW_POSTGRES_DSN` at a precreated empty dedicated database on the
+[trusted local Unix socket](#install-run-and-inspect). Use an existing private
+artifact store on the same host:
+
+```sh
+flow materialize daily.py --postgres \
+  --artifact-root /absolute/path/to/private-store --empty-asset sales:daily/adjustments
+mv daily.py saved-daily.py
+flow inspect-materialization sales:daily/totals --postgres
+flow inspect-materialization sales:daily/adjustments --postgres
+```
+
+The SDK calls are `local.materialize(source, postgres=True, artifact_root=root,
+empty_asset="sales:daily/adjustments")` and `local.inspect_materialization(key,
+postgres=True)`. The one standalone task declares exactly two unpartitioned
+keys and returns an exact dict: `COMPLETED_EMPTY` for the pinned key and up to
+2 KiB of bytes for the other. Empty bytes are a zero-byte artifact, not a marker.
+
+Both scopes are reserved before running the task. The artifact is written and
+verified before PostgreSQL accepts both outputs, the receipt, and the outbox
+event together. Success reports `mixed_outputs` with one entry in `materialized`
+and one in `completed_empty`, sharing the same commit. After PostgreSQL
+restarts, inspect by either key for the same complete batch, with only `asset`
+naming the inspected key. Inspection needs no source, worker, or artifact
+store and does not verify current byte availability.
+
+Invalid results, task failure, and rolled-back acceptance publish neither
+output; this does not roll back the task's external effects. If the worker is
+lost or an acknowledgement is missing, inspect the same database instead of
+retrying. A hold on both scopes does not prove the task stopped or authorize
+another attempt. As on SQLite, there is no selection (`--asset`),
+`--completed-empty`, dry run, subsettable producer, larger batch, additional
+task, dependency, retry, placement, continuation or restore, partition,
+check, logical version, historical satisfaction, distributed storage, or
+protected operation in this mode.
+
 ## Materialize assets from committed scalars
 
 Use `flow materialize SOURCE --postgres --artifact-root /absolute/private/cas`

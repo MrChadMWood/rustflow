@@ -182,8 +182,9 @@ A hold does not prove that the task stopped or authorize another attempt.
 
 ### Materialize one asset and record completed-empty coverage for its sibling
 
-On SQLite, one standalone task can declare exactly two unpartitioned keys and
-commit both outputs together. Explicitly pin which key must return the
+On SQLite and [trusted local PostgreSQL](postgres-preview.md#materialize-one-asset-and-record-completed-empty-coverage-for-its-sibling),
+one standalone task can declare exactly two unpartitioned keys and commit
+both outputs together. Explicitly pin which key must return the
 `COMPLETED_EMPTY` marker. Return an exact dict containing both keys, with up to
 2 KiB of bytes for the other key. `b""` is a zero-byte artifact, not a marker.
 
@@ -206,17 +207,20 @@ flow inspect-materialization sales:daily/adjustments --db mixed.sqlite
 ```
 
 In the SDK, use `local.materialize(source, db, artifact_root=root,
-empty_asset="sales:daily/adjustments")`. Success reports `mixed_outputs` with
-one entry in `materialized` (materialization ID, commit and artifact reference)
-and one in `completed_empty` (only the same commit). Both inspections return
+empty_asset="sales:daily/adjustments")`. For PostgreSQL, omit `db` and pass
+`postgres=True` for the configured dedicated database. Success reports
+`mixed_outputs` with one entry in `materialized` (materialization ID, commit
+and artifact reference) and one in `completed_empty` (only the same commit).
+Both inspections return
 the same batch with the requested key as `asset`. Inspection does not need the
 source, a worker, or the store and does not verify current byte availability.
 
 Wrong keys or values, oversize bytes, and ordinary task exceptions publish
-neither output. If the worker is lost or a report is missing, inspect the same
-database; a hold on both keys does not authorize another attempt. This mode
-does not support PostgreSQL, `--asset`, `--completed-empty`, `--dry-run`,
-subsettable producers, other tasks, dependencies, retries, placement,
+neither output. Atomic publication does not roll back user code's side effects.
+If the worker is lost or a report is missing, inspect the same database; a
+hold on both keys does not authorize another attempt. This mode does not
+support `--asset`, `--completed-empty`, `--dry-run`, subsettable producers,
+other tasks, dependencies, retries, placement,
 continuation or restore, partitions, checks, logical versions, historical
 asset satisfaction, distributed storage, or protected operations.
 
