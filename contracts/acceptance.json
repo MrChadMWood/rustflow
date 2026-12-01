@@ -369,7 +369,12 @@
         "R32-M4-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --locked -p flow-store --lib required_checked_materializations_publish_atomically_and_replay && bash tools/test-native-postgres.sh --with-minio",
+        "covers": "For native checked required materializations, the accepted commit replays only the exact original fenced bundle without object I/O or another outbox event; a changed verdict conflicts. Both backends exercise deferred acceptance rollback and retained checked evidence after inactive restore.",
+        "limitations": "SQLite uses Linux local CAS; PostgreSQL uses the native trusted versioned-object reader with MinIO. The subject is a prior accepted same-workspace materialization; no public check authoring, gate or protected operation is exercised.",
+        "inputs": "Linux development environment and locked Cargo dependencies; PostgreSQL driver requires Docker with cached PostgreSQL 16.4 and MinIO images."
+      }
     },
     {
       "acceptance_id": "R32-S07",
