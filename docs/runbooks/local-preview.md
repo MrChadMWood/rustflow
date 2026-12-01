@@ -490,6 +490,34 @@ Unsupported declarations such as
 `@task(protected=True)` are rejected before run creation or task execution.
 The preview makes no non-Linux platform claim.
 
+### Capture the installed environment
+
+Run `flow environment` or call `flow_sdk.local.environment()` to get the same
+version-1 JSON report: interpreter implementation and version, operating-system
+and machine architecture names, and the installed preview distribution version.
+Save it alongside a run if useful (`flow environment > environment.json`). This
+does not open a database, load task source, launch a worker, or collect hostnames,
+paths, or environment variables. It describes the interpreter running the
+command, not a historical worker. The report is not an admission or cache key.
+Reinstalling the same wheel at a different venv path does not by itself prevent
+resume; the native plan still checks the exact source and execution contract.
+
+### Linux process and resource controls
+
+The ordinary native runner starts Python in an isolated interpreter mode, with
+a cleared environment and a separate Linux process group. It bounds the
+request and reply frames and the worker exchange time (at most 30 seconds,
+with a five-second margin before the native lease deadline). On exchange exit
+or failure it attempts to kill processes still in that group and reap the
+leader. A process that leaves the group is not covered; abrupt loss of the
+runner can bypass cleanup. Cancellation and lease loss fence durable acceptance
+but do not prove a process or external effect stopped.
+
+There are no per-task CPU, memory, process-count, filesystem, or network quotas
+on this route. Process groups and isolated Python imports are not a sandbox;
+use trusted code. External isolation or reproducibility controls are optional
+and are not prerequisites for ordinary execution.
+
 From the matching checkout, run the focused acceptance journey against the
 exact wheel under test:
 

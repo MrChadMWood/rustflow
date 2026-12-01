@@ -261,6 +261,55 @@ mod tests {
     use std::{collections::BTreeMap, fs, os::unix::fs::OpenOptionsExt};
 
     #[test]
+    fn completed_exchange_kills_same_group_descendant() {
+        let path = std::env::temp_dir().join(format!(
+            "flow-local-child-group-test-{}",
+            std::process::id()
+        ));
+        let mut script = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o700)
+            .open(&path)
+            .unwrap();
+        script
+            .write_all(b"#!/bin/sh\n/bin/cat >/dev/null\n/bin/sleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s' \"$!\"\n")
+            .unwrap();
+        drop(script);
+        let reply = exchange(
+            &path,
+            "unused",
+            b"request",
+            Deadline {
+                local: Instant::now() + Duration::from_secs(3),
+                unix_ms: i64::MAX,
+            },
+        );
+        fs::remove_file(path).unwrap();
+        let pid: u32 = std::str::from_utf8(&reply.unwrap())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(pid > 0);
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Ok(stat)
+                    if stat
+                        .rsplit_once(") ")
+                        .is_some_and(|(_, tail)| tail.starts_with("Z ")) =>
+                {
+                    break;
+                }
+                Ok(_) => assert!(Instant::now() < until, "worker descendant still running"),
+                Err(error) => panic!("failed to observe child process state: {error}"),
+            }
+            thread::sleep(TICK);
+        }
+    }
+
+    #[test]
     fn child_that_never_reads_cannot_keep_exchange_open() {
         let path =
             std::env::temp_dir().join(format!("flow-local-child-test-{}", std::process::id()));
