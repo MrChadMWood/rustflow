@@ -194,6 +194,7 @@ exact wheel under test:
 ```sh
 python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the
