@@ -1649,6 +1649,19 @@ fn finish<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
+    accept_return(store, claim, value, cas, started).map(|_| ())
+}
+
+fn accept_return<S: PreviewStore>(
+    store: &mut S,
+    claim: &Admission,
+    value: Option<WireValue>,
+    cas: Option<&LocalArtifacts>,
+    started: Instant,
+) -> Result<Option<flow_model::artifact_ref::ArtifactRef>>
+where
+    Error: From<S::Error>,
+{
     let deadline = started + Duration::from_secs(30);
     let proposal = match value {
         None => None,
@@ -1682,6 +1695,7 @@ where
             .as_ref()
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
+    let artifact = bundle.as_ref().and_then(preview_artifact).cloned();
     let receipt = match bundle {
         Some(bundle) if preview_artifact(&bundle).is_some() => {
             store.complete_artifact(&completion, &bundle, cas.ok_or(Error::Artifact)?, deadline)?
@@ -1692,7 +1706,7 @@ where
     if receipt.completion != completion {
         return Err(Error::Native);
     }
-    Ok(())
+    Ok(artifact)
 }
 
 #[derive(Serialize)]

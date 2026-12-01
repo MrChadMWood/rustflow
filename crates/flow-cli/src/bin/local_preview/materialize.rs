@@ -1,8 +1,8 @@
 //! Explicit required outputs over the native scoped publication commands.
 
 use super::{
-    Args, Backend, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result, SocketEndpoint, child, finish,
-    store,
+    Args, Backend, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result, SocketEndpoint, accept_return,
+    child, store,
     wire::{AttemptReply, Request, Scalar, Task, WireValue},
     write_response,
 };
@@ -41,6 +41,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read(io::stdin().lock())?;
     let (prerequisite, task, followers) = materialization_order(&plan)?;
+    let artifact_input =
+        matches!(&backend, Backend::Sqlite(_)) && task.assets.len() == 1 && !task.inputs.is_empty();
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers
@@ -52,7 +54,14 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             store::require_fresh_sqlite(db)?;
             let cas = initialize_cas(&root)?;
             let mut store = store::initialize_sqlite(db)?;
-            if let Some(prerequisite) = prerequisite {
+            if artifact_input {
+                let prerequisite = prerequisite.ok_or(Error::Contract)?;
+                store.submit_preview_artifact_input_materialization_dag(
+                    &publication,
+                    &prerequisite.name,
+                    &bindings,
+                )?;
+            } else if let Some(prerequisite) = prerequisite {
                 store.submit_preview_gated_materialization_dag(
                     &publication,
                     &prerequisite.name,
@@ -71,6 +80,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 &cas,
                 &plan,
                 &python,
+                artifact_input,
             )?
         }
         Backend::Postgres => {
@@ -102,6 +112,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 &cas,
                 &plan,
                 &python,
+                false,
             )?
         }
     };
@@ -140,10 +151,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     {
         return Err(Error::Materialization);
     }
-    let complete = succeeded
-        && downstream
-            .values()
-            .all(|outcome| matches!(outcome, FollowerOutcome::Succeeded { .. }));
+    let complete = succeeded && downstream.values().all(FollowerOutcome::succeeded);
     if downstream.is_empty() {
         write_response(&report)?;
     } else {
@@ -220,9 +228,21 @@ struct DagReport {
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum FollowerOutcome {
-    Succeeded { value: Scalar },
+    Succeeded {
+        value: Scalar,
+    },
+    #[serde(rename = "succeeded")]
+    Artifact {
+        artifact: serde_json::Value,
+    },
     Failed,
     Blocked,
+}
+
+impl FollowerOutcome {
+    fn succeeded(&self) -> bool {
+        matches!(self, Self::Succeeded { .. } | Self::Artifact { .. })
+    }
 }
 
 type MaterializationOutcome = (Option<Completion>, BTreeMap<String, FollowerOutcome>);
@@ -235,6 +255,7 @@ fn execute<S: MaterializationStore>(
     cas: &LocalArtifacts,
     plan: &Plan,
     python: &Path,
+    artifact_input: bool,
 ) -> Result<MaterializationOutcome>
 where
     Error: From<S::Error>,
@@ -243,8 +264,16 @@ where
     let mut successes = BTreeSet::new();
     let mut outcomes = BTreeMap::new();
     if let Some(task) = prerequisite {
-        let outcome = run_scalar(&mut store, &worker, publication, task, plan, python)?;
-        if matches!(outcome, FollowerOutcome::Succeeded { .. }) {
+        let outcome = run_ordinary(
+            &mut store,
+            &worker,
+            publication,
+            task,
+            plan,
+            python,
+            artifact_input.then_some(cas),
+        )?;
+        if outcome.succeeded() {
             successes.insert(task.name.as_str());
         }
         outcomes.insert(task.name.clone(), outcome);
@@ -257,6 +286,7 @@ where
             cas,
             plan,
             python,
+            artifact_input,
         )?)
     } else {
         None
@@ -273,8 +303,8 @@ where
             .iter()
             .all(|task| successes.contains(task.as_str()))
         {
-            let outcome = run_scalar(&mut store, &worker, publication, task, plan, python)?;
-            if matches!(outcome, FollowerOutcome::Succeeded { .. }) {
+            let outcome = run_ordinary(&mut store, &worker, publication, task, plan, python, None)?;
+            if outcome.succeeded() {
                 successes.insert(&task.name);
             }
             outcome
@@ -286,19 +316,24 @@ where
     Ok((completion, outcomes))
 }
 
-fn run_scalar<S: MaterializationStore>(
+fn run_ordinary<S: MaterializationStore>(
     store: &mut S,
     worker: &str,
     publication: &PreviewMaterialization,
     task: &Task,
     plan: &Plan,
     python: &Path,
+    cas: Option<&LocalArtifacts>,
 ) -> Result<FollowerOutcome>
 where
     Error: From<S::Error>,
 {
     let predecessors = task.predecessors();
-    let invocation = publication.follower(&task.name);
+    let invocation = if cas.is_some() {
+        publication.artifact_prerequisite(&task.name)
+    } else {
+        publication.follower(&task.name)
+    };
     let started = Instant::now();
     let claim = store
         .claim_materialization(&invocation.id, worker)?
@@ -318,21 +353,30 @@ where
         source: &plan.source,
         task: &task.name,
         inputs: BTreeMap::new(),
-        artifacts: false,
+        artifacts: cas.is_some(),
         materialization_assets: &[],
     };
     let value = match child::run(python, &request, started, claim.lease_until_ms) {
-        Ok(AttemptReply::Succeeded(WireValue::Scalar(value))) => Some(value),
+        Ok(AttemptReply::Succeeded(value)) => Some(value),
         Ok(AttemptReply::Failed) => None,
         _ => {
             store.cancel(&invocation.id)?;
             return Err(Error::Materialization);
         }
     };
-    finish(store, &claim, value.map(WireValue::Scalar), None, started)?;
-    Ok(value.map_or(FollowerOutcome::Failed, |value| {
-        FollowerOutcome::Succeeded { value }
-    }))
+    let scalar = match value.as_ref() {
+        Some(WireValue::Scalar(value)) => Some(*value),
+        _ => None,
+    };
+    let artifact = accept_return(store, &claim, value, cas, started)?;
+    Ok(match (scalar, artifact) {
+        (Some(value), None) => FollowerOutcome::Succeeded { value },
+        (None, Some(artifact)) => FollowerOutcome::Artifact {
+            artifact: artifact.to_value(),
+        },
+        (None, None) => FollowerOutcome::Failed,
+        _ => return Err(Error::Materialization),
+    })
 }
 
 fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
@@ -394,6 +438,7 @@ fn publish<S: MaterializationStore>(
     cas: &LocalArtifacts,
     plan: &Plan,
     python: &Path,
+    artifact_input: bool,
 ) -> Result<Completion>
 where
     Error: From<S::Error>,
@@ -426,14 +471,24 @@ where
         if &evidence.task != upstream {
             return Err(Error::Materialization);
         }
-        // Never pass the in-memory worker return. Resolve the exact committed
-        // outcome named by native admission and reject non-scalar evidence.
-        super::verify_predecessor(store, &claim, evidence)?;
-        let bundle = super::predecessor_bundle(store, evidence)?;
-        inputs.insert(
-            parameter.as_str(),
-            WireValue::Scalar(Scalar::from_bundle(&bundle)?),
-        );
+        // Resolve the admitted receipt, not the prerequisite's in-memory return.
+        let input = (|| {
+            super::verify_predecessor(store, &claim, evidence)?;
+            let bundle = super::predecessor_bundle(store, evidence)?;
+            if artifact_input && let Some(reference) = super::preview_artifact(&bundle) {
+                super::read_artifact(Some(cas), reference, started + Duration::from_secs(30))
+            } else {
+                Ok(WireValue::Scalar(Scalar::from_bundle(&bundle)?))
+            }
+        })();
+        let value = match input {
+            Ok(value) => value,
+            Err(error) => {
+                store.cancel(&publication.invocation.id)?;
+                return Err(error);
+            }
+        };
+        inputs.insert(parameter.as_str(), value);
     }
     let request = Request {
         version: 1,
@@ -551,6 +606,19 @@ fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_prerequisite_success_contains_metadata_not_a_scalar_value() {
+        let artifact = serde_json::json!({"format": "artifact-ref-v1"});
+        let outcome = FollowerOutcome::Artifact {
+            artifact: artifact.clone(),
+        };
+        assert!(outcome.succeeded());
+        assert_eq!(
+            serde_json::to_value(outcome).unwrap(),
+            serde_json::json!({"status": "succeeded", "artifact": artifact}),
+        );
+    }
 
     #[test]
     fn all_control_paths_start_at_the_producer() {
