@@ -324,6 +324,221 @@ fn verified_publication_and_outbox_roll_back_together() {
             .unwrap(),
         receipt
     );
+
+    // Reuse this test's dedicated disposable database for the standalone
+    // selected producer, keeping the existing all-required controls above.
+    drop(store);
+    admin
+        .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
+        .unwrap();
+    standalone_subset(&mut admin);
+}
+
+fn standalone_subset(admin: &mut Client) {
+    const SIBLING: &str = "warehouse:index";
+    let assets = [SIBLING.to_owned(), ASSET.to_owned()];
+    let revision = blob_digest(b"preview subset");
+    let new_plan =
+        || PreviewMaterialization::new_subset("snapshot", &revision, &assets, ASSET).unwrap();
+    let plan = new_plan();
+    let mut altered = new_plan();
+    altered.invocation.inputs = blob_digest(b"not the exact selection");
+    assert!(matches!(
+        PostgresTasks::initialize_preview_materialization(connect(PUBLICATION), &altered),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let followers = [("follow".into(), vec!["snapshot".into()])];
+    for result in [
+        PostgresTasks::initialize_preview_materialization_dag(
+            connect(PUBLICATION),
+            &plan,
+            &followers,
+        ),
+        PostgresTasks::initialize_preview_gated_materialization_dag(
+            connect(PUBLICATION),
+            &plan,
+            "root",
+            &[],
+        ),
+        PostgresTasks::initialize_preview_artifact_input_materialization_dag(
+            connect(PUBLICATION),
+            &plan,
+            "root",
+            &[],
+        ),
+        PostgresTasks::initialize_preview_two_scalar_materialization_dag(
+            connect(PUBLICATION),
+            &plan,
+            &["root1".into(), "root2".into()],
+            &[],
+        ),
+    ] {
+        assert!(matches!(result, Err(Error::Rejected(Rejection::Invalid))));
+    }
+    PostgresTasks::require_fresh_preview_materialization(admin).unwrap();
+    let mut store =
+        PostgresTasks::initialize_preview_materialization(connect(PUBLICATION), &plan).unwrap();
+    let deployment = store.deployment().clone();
+    assert!(matches!(
+        PostgresTasks::attach(connect(PUBLICATION), deployment.clone()),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::stage_restore(admin, &deployment),
+        Err(Error::UnsupportedFormat)
+    ));
+
+    let expect = |admin: &mut Client, key, status| {
+        let report = PostgresTasks::inspect_preview_materialization(admin, key).unwrap();
+        assert_eq!(report.status, status);
+        assert_eq!(report.selection.as_ref(), plan.selection());
+        assert!(report.materializations.is_none());
+        assert_eq!(report.materialization.is_some(), status == "succeeded");
+        report.materialization
+    };
+    expect(admin, ASSET, "pending");
+    expect(admin, SIBLING, "unrequested");
+    let canonical: String = admin
+        .query_one(
+            "SELECT plan FROM flow_native_v1.preview_materialization_v1",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        canonical,
+        serde_json::to_string(plan.selection().unwrap()).unwrap()
+    );
+    let set_plan = |admin: &mut Client, raw: Option<&str>| {
+        admin
+            .execute(
+                "UPDATE flow_native_v1.preview_materialization_v1 SET plan = $1",
+                &[&raw],
+            )
+            .unwrap();
+    };
+    let worker = store.register_worker("subset-control").unwrap();
+    let changed = canonical.replace(SIBLING, "warehouse:changed");
+    let spaced = format!(" {canonical}");
+    for invalid in [Some(spaced.as_str()), Some(changed.as_str()), None] {
+        set_plan(admin, invalid);
+        assert!(matches!(
+            PostgresTasks::inspect_preview_materialization(admin, SIBLING),
+            Err(Error::Invariant)
+        ));
+        assert!(matches!(
+            store.claim_preview_materialization(&plan.invocation.id, &worker, 60_000),
+            Err(Error::Invariant)
+        ));
+    }
+    set_plan(admin, Some(&canonical));
+    admin
+        .batch_execute("UPDATE flow_native_v1.declared_write SET slice = 'not-whole'")
+        .unwrap();
+    assert!(matches!(
+        store.claim_preview_materialization(&plan.invocation.id, &worker, 60_000),
+        Err(Error::Invariant)
+    ));
+    assert!(matches!(
+        PostgresTasks::inspect_preview_materialization(admin, SIBLING),
+        Err(Error::Invariant)
+    ));
+    admin
+        .batch_execute("UPDATE flow_native_v1.declared_write SET slice = ''")
+        .unwrap();
+    assert!(admin.query_one("SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt) AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_anchor)", &[]).unwrap().get::<_, bool>(0));
+
+    let (completion, bundle, reference) = proposal(&mut store, &plan);
+    expect(admin, ASSET, "in_flight");
+    expect(admin, SIBLING, "unrequested");
+    let scope = plan.contract().writes(NAMESPACE).unwrap();
+    let [
+        flow_model::protected_admission::WriteScope::Asset {
+            asset,
+            partition: None,
+        },
+    ] = scope.scopes()
+    else {
+        panic!("expected a single whole-asset write scope");
+    };
+    let rows = admin.query("SELECT d.name, d.slice, r.released FROM flow_native_v1.declared_write d JOIN flow_native_v1.write_reservation r USING (run,revision,task) JOIN flow_native_v1.write_anchor k USING (kind,name)", &[]).unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("expected only the selected reservation");
+    };
+    assert_eq!(
+        (
+            row.get::<_, &str>(0),
+            row.get::<_, &str>(1),
+            row.get::<_, bool>(2)
+        ),
+        (asset.as_str(), "", false)
+    );
+
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let publish = |store: &mut PostgresTasks, completion: &Completion, bundle: &ResultBundle| {
+        store.complete_local_materializations(
+            completion,
+            bundle,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline(),
+        )
+    };
+    let wrong = PreviewMaterialization::new("snapshot", &revision, SIBLING)
+        .unwrap()
+        .bundle(reference.clone())
+        .unwrap();
+    let wrong_completion = Completion {
+        outcome: wrong.outcome_digest(),
+        ..completion.clone()
+    };
+    // Refuse the sibling before attempting to read its missing CAS bytes.
+    assert!(matches!(
+        publish(&mut store, &wrong_completion, &wrong),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    set_plan(admin, Some(&changed));
+    assert!(matches!(
+        publish(&mut store, &completion, &bundle),
+        Err(Error::Invariant)
+    ));
+    set_plan(admin, Some(&canonical));
+    assert_unpublished(&store, &completion);
+    assert_eq!(
+        cas.install(BYTES, MAX_ARTIFACT_BYTES, deadline()).unwrap(),
+        reference
+    );
+    let receipt = publish(&mut store, &completion, &bundle).unwrap();
+    assert_eq!(receipt.completion, completion);
+    assert_eq!(store.materializations(&completion.commit).unwrap().len(), 1);
+    drop(store);
+    drop(cas);
+    drop(scratch);
+
+    let mut reader = connect(PUBLICATION);
+    let evidence = expect(&mut reader, ASSET, "succeeded").unwrap();
+    assert_eq!(evidence.commit, completion.commit);
+    assert_eq!(evidence.artifact, reference.to_value());
+    expect(&mut reader, SIBLING, "unrequested");
+    assert!(matches!(
+        PostgresTasks::inspect_preview_materialization(&mut reader, "warehouse:other"),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    // Even valid, canonical artifact metadata cannot replace the accepted
+    // selected binding; an unrequested lookup must not hide that corruption.
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET bundle = $1, outcome = $2",
+            &[&wrong.canonical_bytes(), &wrong.outcome_digest()],
+        )
+        .unwrap();
+    for key in [ASSET, SIBLING] {
+        assert!(matches!(
+            PostgresTasks::inspect_preview_materialization(&mut reader, key),
+            Err(Error::Invariant)
+        ));
+    }
 }
 
 #[test]

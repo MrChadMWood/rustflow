@@ -1,6 +1,7 @@
-//! One installed Linux producer with up to two prerequisites and scalar
-//! control-only followers. Only the artifact-input graph allows
-//! its exact prerequisite to return a bounded local artifact.
+//! One installed Linux producer: standalone selected output, or all required
+//! outputs with optional prerequisites and scalar control-only followers.
+//! Only the artifact-input graph allows its exact prerequisite to return a
+//! bounded local artifact.
 //! The database is create-only; no worker can resume it. A failed or lost
 //! producer attempt retains its reservation. SQL and CAS are not one transaction:
 //! durable bytes left by a failed acceptance are not materializations.
@@ -12,12 +13,13 @@ use flow_store::{
         local_preview::{NAMESPACE, failed_outcome, preview_artifact, valid_preview_asset_key},
         preview_materialization::{
             InstalledMaterializationGraphPlan, MaterializationGraphPlan, PreviewMaterialization,
-            PreviewMaterializationDag, PreviewMaterializationReport, RetainedMaterializationDag,
-            preview_outputs,
+            PreviewMaterializationDag, PreviewMaterializationEvidence,
+            PreviewMaterializationReport, PreviewMaterializationSelection,
+            RetainedMaterializationDag, preview_outputs,
         },
     },
 };
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 pub(super) use flow_store::native_task::preview_materialization::RUN;
 
@@ -46,8 +48,9 @@ impl PostgresTasks {
         require_fresh(client)
     }
 
-    /// Atomically initialize the schema and a single materialization graph in
-    /// a fresh, precreated dedicated PostgreSQL 16+ database. No CAS I/O.
+    /// Atomically initialize a standalone all-required or single-selected
+    /// producer in a fresh, precreated dedicated PostgreSQL 16+ database.
+    /// No CAS I/O.
     pub fn initialize_preview_materialization(
         client: Client,
         plan: &PreviewMaterialization,
@@ -132,18 +135,23 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<Self, Error> {
-        validate(plan.selection().is_none())?;
+        validate(dag.is_none() || plan.selection().is_none())?;
         let id = &plan.invocation.id;
-        let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
-            .map_err(|_| Rejection::Invalid)?;
+        let expected = if let Some(selection) = plan.selection() {
+            reconstruct_subset(id, selection).ok_or(Rejection::Invalid)?
+        } else {
+            PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
+                .map_err(|_| Rejection::Invalid)?
+        };
         validate(plan.invocation == expected.invocation)?;
         let contract = expected.contract();
         let writes = contract.writes(NAMESPACE).map_err(|_| Rejection::Invalid)?;
-        let canonical = dag
-            .as_ref()
-            .map(InstalledMaterializationGraphPlan::canonical)
-            .transpose()
-            .map_err(|_| Error::Invariant)?;
+        let canonical = match (expected.selection(), dag.as_ref()) {
+            (Some(selection), None) => Some(canonical_selection(selection)?),
+            (None, Some(dag)) => Some(dag.canonical().map_err(|_| Error::Invariant)?),
+            (None, None) => None,
+            (Some(_), Some(_)) => return Err(Error::Invariant),
+        };
         let producer_after = dag
             .as_ref()
             .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
@@ -228,9 +236,12 @@ impl PostgresTasks {
         let outputs = preview_outputs(bundle).ok_or(Rejection::Invalid)?;
         self.inspect(|tx| {
             let head = placement::read_head_state(tx)?;
-            if verify_route(tx, &self.deployment, &completion.fence.invocation, &head)?
-                != Role::Producer
-            {
+            let graph = read_graph(tx, &self.deployment, &head)?;
+            if graph.binding(&completion.fence.invocation)?.1 != Role::Producer {
+                return Err(Rejection::Conflict.into());
+            }
+            graph.validate_subset_authority(tx, &self.deployment)?;
+            if graph.plan.selection().is_some() && !graph.plan.contract().matches(bundle) {
                 return Err(Rejection::Conflict.into());
             }
             Ok(())
@@ -282,13 +293,31 @@ impl PostgresTasks {
         let active = row.try_get(1)?;
         let head = placement::read_head_state(&mut tx)?;
         let graph = read_graph(&mut tx, &deployment, &head)?;
-        if !graph.plan.assets().iter().any(|key| key == asset) {
-            return Err(Rejection::Conflict.into());
-        }
         let report = inspect(&mut tx, &deployment, &graph, asset, active)?;
         tx.commit()?;
         Ok(report)
     }
+}
+
+fn canonical_selection(selection: &PreviewMaterializationSelection) -> Result<String, Error> {
+    serde_json::to_string(selection).map_err(|_| Error::Invariant)
+}
+
+fn reconstruct_subset(
+    id: &InvocationId,
+    selection: &PreviewMaterializationSelection,
+) -> Option<PreviewMaterialization> {
+    let [requested] = selection.requested_assets.as_slice() else {
+        return None;
+    };
+    let expected = PreviewMaterialization::new_subset(
+        &id.task,
+        &id.revision,
+        &selection.declared_assets,
+        requested,
+    )
+    .ok()?;
+    (expected.selection() == Some(selection)).then_some(expected)
 }
 
 fn submit_ordinary(
@@ -367,6 +396,17 @@ impl Graph {
             .map(|(node, role)| (node, *role))
             .ok_or_else(|| Rejection::Conflict.into())
     }
+
+    fn validate_subset_authority(
+        &self,
+        tx: &mut Transaction<'_>,
+        deployment: &Deployment,
+    ) -> Result<(), Error> {
+        if self.plan.selection().is_some() {
+            read_producer(tx, deployment, self, true)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn verify_route(
@@ -375,7 +415,10 @@ pub(super) fn verify_route(
     id: &InvocationId,
     head: &placement::Head,
 ) -> Result<Role, Error> {
-    Ok(read_graph(tx, deployment, head)?.binding(id)?.1)
+    let graph = read_graph(tx, deployment, head)?;
+    let role = graph.binding(id)?.1;
+    graph.validate_subset_authority(tx, deployment)?;
+    Ok(role)
 }
 
 /// Under the invocation lock, capture the committed predecessor evidence and
@@ -392,6 +435,7 @@ pub(super) fn claim_predecessors(
     let evidence = predecessors::successful(tx, id, &invocation.predecessors)?;
     let graph = read_graph(tx, deployment, head)?;
     let (_, role) = graph.binding(id)?;
+    graph.validate_subset_authority(tx, deployment)?;
     if role == Role::Producer
         && graph.two_scalar_gate
         && let Some(evidence) = &evidence
@@ -431,6 +475,7 @@ pub(super) fn verify_bundle(
 ) -> Result<(), Error> {
     let graph = read_graph(tx, deployment, head)?;
     let (invocation, role) = graph.binding(id)?;
+    graph.validate_subset_authority(tx, deployment)?;
     let valid = match role {
         Role::Producer => graph.plan.contract().matches(bundle),
         Role::Scalar | Role::ArtifactPrerequisite => role.accepts_ordinary(bundle),
@@ -481,17 +526,10 @@ fn read_graph(
         .ok_or(Error::Invariant)?;
     let id = invocation_id(&row);
     let assets: Vec<String> = row.try_get(3)?;
-    let plan = PreviewMaterialization::new_batch(&id.task, &id.revision, &assets)
-        .map_err(|_| Error::Invariant)?;
+    let (plan, dag) = read_plan(&id, &assets, row.try_get(4)?)?;
     if id != plan.invocation.id || assets != plan.assets() {
         return Err(Error::Invariant);
     }
-    let dag = row
-        .try_get::<_, Option<&str>>(4)?
-        .map(|raw| {
-            InstalledMaterializationGraphPlan::parse(&plan, raw).map_err(|_| Error::Invariant)
-        })
-        .transpose()?;
     let producer_after = dag
         .as_ref()
         .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
@@ -540,6 +578,38 @@ fn read_graph(
             .as_ref()
             .is_some_and(InstalledMaterializationGraphPlan::has_two_scalar_inputs),
     })
+}
+
+fn read_plan(
+    id: &InvocationId,
+    assets: &[String],
+    retained: Option<&str>,
+) -> Result<
+    (
+        PreviewMaterialization,
+        Option<InstalledMaterializationGraphPlan>,
+    ),
+    Error,
+> {
+    // The strict selection object is disjoint from the existing DAG encodings.
+    // The assets column still holds required outputs, not declarations. The
+    // producer inputs digest binds the full canonical selection independently.
+    if let Some(raw) = retained
+        && let Ok(selection) = serde_json::from_str::<PreviewMaterializationSelection>(raw)
+    {
+        let plan = reconstruct_subset(id, &selection).ok_or(Error::Invariant)?;
+        if raw != canonical_selection(&selection)? {
+            return Err(Error::Invariant);
+        }
+        return Ok((plan, None));
+    }
+    let plan = PreviewMaterialization::new_batch(&id.task, &id.revision, assets)
+        .map_err(|_| Error::Invariant)?;
+    let dag = retained
+        .map(|raw| InstalledMaterializationGraphPlan::parse(&plan, raw))
+        .transpose()
+        .map_err(|_| Error::Invariant)?;
+    Ok((plan, dag))
 }
 
 fn check_binding(
@@ -688,6 +758,49 @@ fn inspect(
     asset: &str,
     active: bool,
 ) -> Result<PreviewMaterializationReport, Error> {
+    let plan = &graph.plan;
+    // A negative projection must not hide corrupt pins or accepted evidence.
+    let ProducerState {
+        mut status,
+        evidence,
+    } = read_producer(tx, deployment, graph, active)?;
+    let selection = plan.selection();
+    let declared = selection.map_or(plan.assets(), |s| s.declared_assets.as_slice());
+    if !declared.iter().any(|key| key == asset) {
+        return Err(Rejection::Conflict.into());
+    }
+    let (mut materialization, mut materializations) = (None, None);
+    if !plan.assets().iter().any(|key| key == asset) {
+        status = "unrequested";
+    } else if let Some(mut evidence) = evidence {
+        if plan.assets().len() == 1 {
+            materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
+        } else {
+            materializations = Some(evidence);
+        }
+    }
+    Ok(PreviewMaterializationReport {
+        version: 1,
+        task: plan.invocation.id.task.clone(),
+        asset: asset.into(),
+        status,
+        materialization,
+        materializations,
+        selection: selection.cloned(),
+    })
+}
+
+struct ProducerState {
+    status: &'static str,
+    evidence: Option<BTreeMap<String, PreviewMaterializationEvidence>>,
+}
+
+fn read_producer(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    graph: &Graph,
+    active: bool,
+) -> Result<ProducerState, Error> {
     let invocation = &graph.producer;
     let id = &invocation.invocation.id;
     let plan = &graph.plan;
@@ -712,9 +825,24 @@ fn inspect(
     {
         return Err(Error::Invariant);
     }
+    if plan.selection().is_some()
+        && !tx
+            .query_one(
+                "SELECT (SELECT count(*) FROM flow_native_v1.write_anchor) = $1
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_anchor k
+                     WHERE NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
+                         WHERE (d.kind, d.name) = (k.kind, k.name)))
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_exclusion_release)
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.held_resolution)
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.source_capture)",
+                &[&invocation.epoch],
+            )?
+            .try_get::<_, bool>(0)?
+    {
+        return Err(Error::Invariant);
+    }
     let row = read_attempt(tx, deployment, id)?;
-    let mut materialization = None;
-    let mut materializations = None;
+    let mut evidence = None;
     let status = match (invocation.epoch, invocation.state.as_str(), row) {
         (0, "ready", None) => "pending",
         (1, state, Some(row)) => match (
@@ -741,14 +869,10 @@ fn inspect(
                     }
                     (OutcomeStatus::Succeeded, Some(bytes), true) => {
                         let bundle = bundle::decode_bytes(&bytes, &completed.outcome, NAMESPACE)?;
-                        let mut evidence = plan
-                            .evidence(commit, &bundle)
-                            .map_err(|_| Error::Invariant)?;
-                        if plan.assets().len() == 1 {
-                            materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
-                        } else {
-                            materializations = Some(evidence);
-                        }
+                        evidence = Some(
+                            plan.evidence(commit, &bundle)
+                                .map_err(|_| Error::Invariant)?,
+                        );
                         "succeeded"
                     }
                     _ => return Err(Error::Invariant),
@@ -758,13 +882,5 @@ fn inspect(
         },
         _ => return Err(Error::Invariant),
     };
-    Ok(PreviewMaterializationReport {
-        version: 1,
-        task: id.task.clone(),
-        asset: asset.into(),
-        status,
-        materialization,
-        materializations,
-        selection: None,
-    })
+    Ok(ProducerState { status, evidence })
 }

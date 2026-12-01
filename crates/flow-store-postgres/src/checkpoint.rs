@@ -163,6 +163,12 @@ impl PostgresTasks {
         bundle: &ResultBundle,
     ) -> Result<Receipt, Error> {
         self.command(|tx| {
+            let id = &completion.fence.invocation;
+            if id.run == preview_materialization::RUN {
+                let head = placement::lock_head_state(tx, false)?;
+                lock_invocation(tx, id)?.ok_or(Error::Invariant)?;
+                preview_materialization::verify_route(tx, &self.deployment, id, &head)?;
+            }
             replay_completion(
                 tx,
                 &self.deployment.namespace,
@@ -215,10 +221,10 @@ impl PostgresTasks {
             let replay = |tx: &mut Transaction<'_>| {
                 replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref())
             };
-            if let Some(accepted) = replay(tx)? {
+            let id = &completion.fence.invocation;
+            if id.run != preview_materialization::RUN && let Some(accepted) = replay(tx)? {
                 return Ok(accepted);
             }
-            let id = &completion.fence.invocation;
             let materialization_head = if id.run == preview_materialization::RUN {
                 if capture.is_some() || confirmation.is_some() {
                     return Err(Rejection::Conflict.into());
@@ -241,6 +247,9 @@ impl PostgresTasks {
             let invocation = lock_invocation(tx, id)?;
             // A same-task completion may have committed while we waited on its lock.
             if let Some(accepted) = replay(tx)? {
+                if let Some(head) = &materialization_head {
+                    preview_materialization::verify_route(tx, &self.deployment, id, head)?;
+                }
                 return Ok(accepted);
             }
             if completion.fence.deployment != self.deployment {
