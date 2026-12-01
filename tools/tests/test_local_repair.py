@@ -119,6 +119,29 @@ class LocalRepair(unittest.TestCase):
         start = "from flow_sdk.local import task\n@task\ndef B():\n\t"
         self.accept(request(start + 'return "é\u2028x"', start + 'return "β"'))
 
+    def test_static_asset_declarations_match_source_without_importing_it(self):
+        source = (
+            "import math.no_such_local_asset_module\n"
+            "from flow_sdk.local import task\n"
+            '@task(assets=["ns:second", "ns:first"])\n'
+            "def B():\n    return None\n"
+        )
+
+        def frame(assets):
+            return json.dumps(
+                {
+                    "version": 1,
+                    "original": source,
+                    "tasks": [
+                        {"name": "B", "inputs": {}, "assets": assets},
+                    ],
+                }
+            ).encode()
+
+        self.accept(frame(["ns:first", "ns:second"]))
+        self.refuse(frame(["ns:first", "ns:forged"]))
+        self.refuse(frame(["ns:first"]))
+
     def test_multi_task_growth_and_shrinkage_preserve_exact_outer_text(self):
         for newline in ("\n", "\r\n"):
             original = ORIGINAL.replace("\n", newline)
