@@ -1,6 +1,6 @@
 //! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets,
 //! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
-//! A standalone SQLite producer can instead request exactly one declared asset.
+//! A standalone producer can instead request exactly one declared asset.
 //! Gated graphs support one ordinary prerequisite and up to two scalar followers;
 //! the prerequisite can opt into a bounded local artifact return. Both stores
 //! also support two scalar prerequisites and up to one scalar follower. No
@@ -51,7 +51,7 @@ pub struct PreviewMaterialization {
     selection: Option<PreviewMaterializationSelection>,
 }
 
-/// Exact declarations and request on the standalone SQLite subset route.
+/// Exact declarations and request on the standalone subset route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewMaterializationSelection {
@@ -97,7 +97,7 @@ impl PreviewMaterialization {
     }
 
     /// Bind exactly one requested output, independently pinning the full
-    /// declaration. Only standalone SQLite submission accepts this plan.
+    /// declaration. Only standalone materialization accepts this plan.
     pub fn new_subset(
         task: &str,
         revision: &str,
