@@ -408,6 +408,32 @@ fn restore_exact_recreates_a_missing_object_and_reuses_its_inode() {
 }
 
 #[test]
+fn racing_restores_reuse_one_exact_object() {
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
+    let count = PAYLOAD.len() as u64;
+    let reference = ArtifactRef::local(WS, &blob_digest(PAYLOAD), count).unwrap();
+    let ready = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let restore = || {
+            let cas = LocalArtifacts::open(&scratch.0, WS).unwrap();
+            ready.wait();
+            cas.restore_exact(&reference, PAYLOAD, count, deadline())
+                .unwrap();
+            fs::metadata(scratch.object(&reference)).unwrap().ino()
+        };
+        let first = scope.spawn(restore);
+        let second = restore();
+        assert_eq!(first.join().unwrap(), second);
+    });
+    assert_eq!(
+        cas.read_verified(&reference, count, deadline()).unwrap(),
+        PAYLOAD
+    );
+    assert_eq!(fs::read_dir(scratch.0.join(WS)).unwrap().count(), 1);
+}
+
+#[test]
 fn mismatched_and_unsafe_objects_are_not_replaced_or_read() {
     let scratch = Scratch::new();
     let cas = LocalArtifacts::initialize(&scratch.0, WS).unwrap();
