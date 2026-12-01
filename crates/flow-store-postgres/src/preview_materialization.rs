@@ -394,13 +394,12 @@ fn read_attempt(
            AND w.deployment = $4 AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL",
         &[&id.run, &id.revision, &id.task, &deployment.incarnation],
     )?;
-    if let Some(row) = &row {
-        if !valid_key(row.try_get(0)?)
+    if let Some(row) = &row
+        && (!valid_key(row.try_get(0)?)
             || !valid_key(row.try_get(1)?)
-            || row.try_get::<_, i64>(3)? <= 0
-        {
-            return Err(Error::Invariant);
-        }
+            || row.try_get::<_, i64>(3)? <= 0)
+    {
+        return Err(Error::Invariant);
     }
     Ok(row)
 }
@@ -458,10 +457,7 @@ fn follower_counts(
                             (OutcomeStatus::Failed, None) => (),
                             (OutcomeStatus::Succeeded, Some(bytes))
                                 if bundle::decode_bytes(&bytes, &completed.outcome, NAMESPACE)?
-                                    .is_inline_ordinary() =>
-                            {
-                                ()
-                            }
+                                    .is_inline_ordinary() => {}
                             _ => return Err(Error::Invariant),
                         }
                         acceptances += 1;
