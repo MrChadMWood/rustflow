@@ -435,8 +435,8 @@ class LocalMaterialization(unittest.TestCase):
                 self.assertIs(type(cli_report["downstream"]["gate"]["value"]), type(value))
                 self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
+    @_both_backends
     def test_artifact_prerequisite_uses_the_existing_plan_and_reports_metadata(self):
-        self._select_backend(False)
         self.source.write_text(_ARTIFACT_SOURCE, encoding="utf-8")
         with patch.object(local.subprocess, "run", return_value=_reply(_ARTIFACT_REPORT)) as run:
             self.assertEqual(
@@ -464,26 +464,24 @@ class LocalMaterialization(unittest.TestCase):
             self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
     @_both_backends
-    def test_artifact_report_is_rejected_outside_the_sqlite_single_asset_data_role(self):
+    def test_artifact_report_is_rejected_outside_the_single_asset_data_role(self):
         control_source = _ARTIFACT_SOURCE.replace("inputs={'seed': 'gate'}", "after=['gate']").replace(
             "produce(*, seed)", "produce()"
         ).replace("return seed[::-1]", 'return b"data"')
-        cases = [
+        cases = (
             (control_source, _ARTIFACT_REPORT),
             (_SCALAR_MULTI_SOURCE, {**_ARTIFACT_REPORT, "producer": _MULTI_SUCCESS}),
             (_ARTIFACT_SOURCE, {**_ARTIFACT_REPORT, "downstream": {
-                **_GATED_ORDINARY, "follow": _ARTIFACT_GATE,
+                **_ARTIFACT_REPORT["downstream"], "follow": _ARTIFACT_GATE,
             }}),
-        ]
-        if self.postgres:
-            cases.append((_ARTIFACT_SOURCE, _ARTIFACT_REPORT))
+        )
         for source, report in cases:
             with self.subTest(source=source, report=report):
                 self.source.write_text(source, encoding="utf-8")
                 self._assert_cli_rejected(self.cli, _reply(report))
 
+    @_both_backends
     def test_artifact_prerequisite_requires_an_exact_bounded_reference_on_success(self):
-        self._select_backend(False)
         self.source.write_text(_ARTIFACT_SOURCE, encoding="utf-8")
         for gate in (
             {**_ARTIFACT_GATE, "value": None},
@@ -504,24 +502,27 @@ class LocalMaterialization(unittest.TestCase):
             **_GATED_FAILURE["downstream"], "gate": {**_ARTIFACT_GATE, "status": "failed"},
         }}, 1))
 
+    @_both_backends
     def test_artifact_prerequisite_does_not_change_definitive_failure_status(self):
-        self._select_backend(False)
         self.source.write_text(_ARTIFACT_SOURCE, encoding="utf-8")
-        report = {**_ARTIFACT_REPORT, "downstream": {
+        follower_failed = {**_ARTIFACT_REPORT, "downstream": {
             "gate": _ARTIFACT_GATE, "follow": _FOLLOWER_FAILED, "last": _BLOCKED,
         }}
-        with patch.object(local.subprocess, "run", return_value=_reply(report, 1)):
-            with self.assertRaises(local.LocalRunIncomplete) as exc:
-                local.materialize(self.source, artifact_root=self.root, **self.selection)
-            self.assertEqual(exc.exception.report, report)
-            with redirect_stdout(StringIO()) as stdout:
-                self.assertEqual(_local_cli.main(self.cli), 1)
-            self.assertEqual(json.loads(stdout.getvalue()), report)
-        self._assert_cli_rejected(self.cli, _reply(report, 0))
+        for report in (_GATED_FAILURE, follower_failed):
+            with self.subTest(report=report), patch.object(
+                local.subprocess, "run", return_value=_reply(report, 1)
+            ):
+                with self.assertRaises(local.LocalRunIncomplete) as exc:
+                    local.materialize(self.source, artifact_root=self.root, **self.selection)
+                self.assertEqual(exc.exception.report, report)
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(self.cli), 1)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+            self._assert_cli_rejected(self.cli, _reply(report, 0))
         self._assert_cli_rejected(self.cli, _reply(_ARTIFACT_REPORT, 1))
 
+    @_both_backends
     def test_artifact_input_hold_is_not_an_execution_report(self):
-        self._select_backend(False)
         self.source.write_text(_ARTIFACT_SOURCE, encoding="utf-8")
         no_report = subprocess.CompletedProcess([], 2, b"", _PRIVATE.encode())
         with patch.object(local.subprocess, "run", return_value=no_report) as run:
@@ -719,7 +720,8 @@ class LocalMaterialization(unittest.TestCase):
             "None, bool, or signed 64-bit integer",
             "one named input instead of after", "No retries", "all non-producer tasks in downstream",
             "producer pending without evidence", "exactly the declared assets, up to 2 KiB total",
-            "On SQLite only, a single-asset producer can also receive up to 2 KiB of committed bytes",
+            "On either backend, a single-asset producer can also receive up to 2 KiB of committed bytes",
+            "from the same-host artifact store through that input",
             "reports a local artifact reference, not the bytes",
             "there is no execution report (exit 2)", "inspect-materialization to read the held producer state",
         ):
