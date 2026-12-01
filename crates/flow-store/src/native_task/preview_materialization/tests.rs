@@ -188,12 +188,19 @@ fn two_scalar_dag_rejects_invalid_shapes_and_installs_atomically() {
         .unwrap();
     assert!(RetainedMaterializationDag::parse(&plan, &raw).is_err());
     assert!(MaterializationGraphPlan::parse(&plan, &raw).is_err());
+    let shared = InstalledMaterializationGraphPlan::parse(&plan, &raw).unwrap();
+    assert!(shared.has_two_scalar_inputs());
+    assert!(!shared.has_artifact_input());
+    assert_eq!(shared.producer_after(), ["left", "right"]);
+    assert_eq!(shared.canonical().unwrap(), raw);
+    assert!(InstalledMaterializationGraphPlan::parse(&batch_plan(&[SIBLING]), &raw).is_err());
     assert_eq!(
         peer.inspect_preview_materialization(ASSET).unwrap().status,
         "pending"
     );
     let reversed = raw.replace(r#"["left","right"]"#, r#"["right","left"]"#);
     assert_ne!(raw, reversed);
+    assert!(InstalledMaterializationGraphPlan::parse(&plan, &reversed).is_err());
     store
         .conn
         .execute(
