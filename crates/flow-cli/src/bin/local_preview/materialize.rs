@@ -41,9 +41,6 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
-    if plan.empty_asset.is_some() && matches!(&backend, Backend::Postgres) {
-        return Err(Error::Contract);
-    }
     if plan.completed_empty {
         if artifact_root.is_some() {
             return Err(Error::Contract);
@@ -640,18 +637,14 @@ fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
 }
 
 trait MaterializationStore: store::PreviewStore {
-    fn hold_mixed(&mut self, _fence: &flow_model::native_task::Fence) -> Result<()> {
-        Err(Error::Contract)
-    }
+    fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()>;
     fn accept_mixed(
         &mut self,
-        _completion: &Completion,
-        _bundle: &ResultBundle,
-        _cas: &LocalArtifacts,
-        _deadline: Instant,
-    ) -> Result<Receipt> {
-        Err(Error::Contract)
-    }
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt>;
     fn hold_completed_empty(&mut self, fence: &flow_model::native_task::Fence) -> Result<()>;
     fn accept_completed_empty(
         &mut self,
@@ -673,9 +666,26 @@ trait MaterializationStore: store::PreviewStore {
 }
 
 macro_rules! materialization_store {
-    ($store:ty, $claim:ident $(, $extra:item)*) => {
+    ($store:ty, $claim:ident) => {
         impl MaterializationStore for $store {
-            $($extra)*
+            fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()> {
+                Ok(self.hold_preview_mixed(fence)?)
+            }
+            fn accept_mixed(
+                &mut self,
+                completion: &Completion,
+                bundle: &ResultBundle,
+                cas: &LocalArtifacts,
+                deadline: Instant,
+            ) -> Result<Receipt> {
+                Ok(self.complete_preview_mixed(
+                    completion,
+                    bundle,
+                    cas,
+                    MAX_ARTIFACT_BYTES,
+                    deadline,
+                )?)
+            }
             fn hold_completed_empty(
                 &mut self,
                 fence: &flow_model::native_task::Fence,
@@ -716,22 +726,7 @@ macro_rules! materialization_store {
         }
     };
 }
-materialization_store!(
-    SqliteTaskStore,
-    claim,
-    fn hold_mixed(&mut self, fence: &flow_model::native_task::Fence) -> Result<()> {
-        Ok(self.hold_preview_mixed(fence)?)
-    },
-    fn accept_mixed(
-        &mut self,
-        completion: &Completion,
-        bundle: &ResultBundle,
-        cas: &LocalArtifacts,
-        deadline: Instant,
-    ) -> Result<Receipt> {
-        Ok(self.complete_preview_mixed(completion, bundle, cas, MAX_ARTIFACT_BYTES, deadline)?)
-    }
-);
+materialization_store!(SqliteTaskStore, claim);
 materialization_store!(PostgresTasks, claim_preview_materialization);
 
 fn publish<S: MaterializationStore>(

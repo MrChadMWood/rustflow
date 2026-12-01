@@ -178,6 +178,32 @@ impl PreviewMaterialization {
         self.mixed.as_ref().map(|(pin, _)| pin.empty_asset.as_str())
     }
 
+    /// Exact native output contract for a standalone mixed producer.
+    pub fn mixed_contract(&self) -> Option<&MixedOutputContract> {
+        self.mixed.as_ref().map(|(_, contract)| contract)
+    }
+
+    /// Project the validated mixed batch from a retained acceptance receipt.
+    pub fn mixed_evidence(
+        &self,
+        commit: &str,
+        bundle: &ResultBundle,
+    ) -> Result<PreviewMixedOutputEvidence> {
+        let (pin, contract) = self.mixed.as_ref().ok_or(CommandError::Format)?;
+        if !valid_key(commit) || !valid_mixed_bundle(bundle) || !contract.matches(bundle) {
+            return Err(CommandError::Format);
+        }
+        Ok(PreviewMixedOutputEvidence {
+            materialized: self.materialized_evidence(commit, bundle)?,
+            completed_empty: BTreeMap::from([(
+                pin.empty_asset.clone(),
+                PreviewCompletedEmptyEvidence {
+                    commit: commit.into(),
+                },
+            )]),
+        })
+    }
+
     /// Make a two-slot proposal with one exact local artifact and one empty slot.
     pub fn mixed_bundle(&self, reference: ArtifactRef) -> Result<ResultBundle> {
         let empty_asset = self.mixed_empty_asset().ok_or(Rejection::Invalid)?;
@@ -933,20 +959,8 @@ fn inspect_producer(
                         completed_empty = Some(PreviewCompletedEmptyEvidence {
                             commit: completion.commit,
                         });
-                    } else if let Some((pin, contract)) = &plan.mixed {
-                        if !valid_mixed_bundle(&bundle) || !contract.matches(&bundle) {
-                            return Err(CommandError::Format);
-                        }
-                        mixed_outputs = Some(PreviewMixedOutputEvidence {
-                            materialized: plan
-                                .materialized_evidence(&completion.commit, &bundle)?,
-                            completed_empty: BTreeMap::from([(
-                                pin.empty_asset.clone(),
-                                PreviewCompletedEmptyEvidence {
-                                    commit: completion.commit,
-                                },
-                            )]),
-                        });
+                    } else if plan.mixed.is_some() {
+                        mixed_outputs = Some(plan.mixed_evidence(&completion.commit, &bundle)?);
                     } else {
                         evidence = Some(
                             plan.evidence(&completion.commit, &bundle)
