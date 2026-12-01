@@ -288,7 +288,7 @@ fn completed_empty_uses_exact_pin_and_atomic_acceptance_without_cas() {
     );
     assert_eq!(
         store.pending_outcomes(10).unwrap(),
-        [completion.commit.clone()]
+        [completion.commit.as_str()]
     );
     assert!(
         admin
