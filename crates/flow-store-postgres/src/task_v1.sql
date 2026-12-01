@@ -78,8 +78,7 @@ CREATE TABLE flow_native_v1.invocation (
 );
 
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
-    WHERE state IN ('ready', 'retry_waiting') AND protected_binding IS NULL AND NOT once_only
-      AND run <> 'local-materialization-v1';
+    WHERE state IN ('ready', 'retry_waiting') AND protected_binding IS NULL AND NOT once_only;
 CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state = 'ready' AND once_only AND gated_dispatch;
 
