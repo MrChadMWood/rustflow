@@ -193,10 +193,10 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             if fence.invocation.run == super::preview_materialization::RUN {
                 use super::preview_materialization::{dag, preview_outputs};
-                let follower = dag::is_follower(tx, &fence.invocation)?;
+                let ordinary = dag::is_ordinary(tx, &fence.invocation)?;
                 require(capture.is_none() && confirmation.is_none() && match completion.status {
                     OutcomeStatus::Failed => bundle.is_none(),
-                    OutcomeStatus::Succeeded if follower => bundle.is_some_and(ResultBundle::is_inline_ordinary),
+                    OutcomeStatus::Succeeded if ordinary => bundle.is_some_and(ResultBundle::is_inline_ordinary),
                     OutcomeStatus::Succeeded => bundle.and_then(preview_outputs).is_some(),
                 })?;
             }

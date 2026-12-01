@@ -1,5 +1,7 @@
 //! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets,
 //! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
+//! SQLite also supports one ordinary scalar prerequisite and up to two ordinary
+//! followers; no producer attempt or write reservation precedes prerequisite success.
 //! Native claim, coverage, receipt and outbox remain the sole admission and
 //! publication model. This module binds and reads the narrow preview contract.
 //! The dedicated graph does not support retries, continuation, or restore.
@@ -229,13 +231,26 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = dag::Plan::new(plan, followers)?;
+        self.submit_materialization_graph(plan, Some(dag::RetainedPlan::Root(dag)))
+    }
+
+    /// Atomically install one scalar prerequisite, the producer directly after
+    /// it, and zero to two scalar followers transitively after the producer.
+    /// All dependencies are required-success control edges, not data inputs.
+    pub fn submit_preview_gated_materialization_dag(
+        &mut self,
+        plan: &PreviewMaterialization,
+        prerequisite: &str,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<()> {
+        let dag = dag::RetainedPlan::gated(plan, prerequisite, followers)?;
         self.submit_materialization_graph(plan, Some(dag))
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
-        dag: Option<dag::Plan>,
+        dag: Option<dag::RetainedPlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?;
@@ -245,10 +260,13 @@ impl SqliteTaskStore {
             .contract
             .writes(NAMESPACE)
             .map_err(|_| Rejection::Invalid)?;
+        let after = dag
+            .as_ref()
+            .map_or(&[][..], dag::RetainedPlan::producer_after);
         let submit = Self::prepare_bound_submission(
             &plan.invocation,
             None,
-            &[],
+            after,
             Some(&writes),
             Some(&contract),
             Some(placement::CompletionPin::PreviewMaterialization),
@@ -259,6 +277,9 @@ impl SqliteTaskStore {
                 tx.query_row("SELECT highwater FROM write_generation", [], |r| r.get(0))?;
             if highwater != 0 {
                 return Err(Rejection::Conflict.into());
+            }
+            if let Some(prerequisite) = after.first() {
+                dag::submit_ordinary(tx, deployment, &expected, prerequisite, &[])?;
             }
             submit(tx, deployment)?;
             if expected.assets().len() > 1 {
@@ -276,7 +297,7 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
             }
-            if let Some(dag) = dag {
+            if let Some(dag) = &dag {
                 dag.submit(tx, deployment, &expected)?;
             }
             Ok(())
@@ -348,23 +369,21 @@ fn inspect(
     deployment: &Deployment,
     asset: &str,
 ) -> Result<PreviewMaterializationReport> {
-    let (plan, follower_attempts, follower_accepted) = if let Some(graph) = dag::Graph::read(tx)? {
-        if !graph.root.assets().iter().any(|key| key == asset) {
+    let (plan, stored, counts) = if let Some(graph) = dag::Graph::read(tx)? {
+        if !graph.producer.assets().iter().any(|key| key == asset) {
             return Err(Rejection::Conflict.into());
         }
-        let (attempts, accepted) = graph.follower_counts(tx, deployment)?;
-        (graph.root, attempts, accepted)
+        let counts = graph.ordinary_counts(tx, deployment)?;
+        (graph.producer, graph.producer_row, counts)
     } else {
-        (read_single_producer(tx, asset)?, 0, 0)
+        let plan = read_single_producer(tx, asset)?;
+        let stored = read_invocation(tx, &plan.invocation.id)?.ok_or(CommandError::Format)?;
+        if stored.predecessors != "[]" {
+            return Err(CommandError::Format);
+        }
+        (plan, stored, (0, 0))
     };
-    inspect_root(
-        tx,
-        deployment,
-        asset,
-        &plan,
-        follower_attempts,
-        follower_accepted,
-    )
+    inspect_producer(tx, deployment, asset, &plan, &stored, counts)
 }
 
 fn read_single_producer(tx: &Connection, asset: &str) -> Result<PreviewMaterialization> {
@@ -398,16 +417,15 @@ fn read_single_producer(tx: &Connection, asset: &str) -> Result<PreviewMateriali
     Ok(plan)
 }
 
-fn inspect_root(
+fn inspect_producer(
     tx: &Connection,
     deployment: &Deployment,
     asset: &str,
     plan: &PreviewMaterialization,
-    follower_attempts: i64,
-    follower_accepted: i64,
+    stored: &StoredInvocation,
+    (ordinary_attempts, ordinary_accepted): (i64, i64),
 ) -> Result<PreviewMaterializationReport> {
     let id = &plan.invocation.id;
-    let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     let writes = plan
         .contract
         .writes(NAMESPACE)
@@ -422,17 +440,17 @@ fn inspect_root(
             id.run,
             id.revision,
             id.task,
-            follower_attempts,
-            follower_accepted,
+            ordinary_attempts,
+            ordinary_accepted,
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if stored.invocation != plan.invocation
-        || stored.predecessors != "[]"
         || stored.retry.is_some()
         || stored.placement.is_some()
         || !exact
         || !write_scope::matches_declaration(tx, id, Some(&writes))?
+        || (stored.epoch == 1 && predecessors::successful(tx, id, &stored.predecessors)?.is_none())
     {
         return Err(CommandError::Format);
     }

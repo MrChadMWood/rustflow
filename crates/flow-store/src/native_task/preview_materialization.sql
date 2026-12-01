@@ -1,5 +1,5 @@
 -- The caller has already checked the graph bindings and counted validated
--- follower attempts/receipts. Scope and write generation belong only to root.
+-- ordinary attempts/receipts. Scope and write generation belong only to producer.
 SELECT d.active, coalesce((
     d.namespace = ?1 AND d.incarnation = ?2 AND d.preview_rerun_digest IS NULL
     AND i.scope_count = ?4 AND i.required_outputs = ?3

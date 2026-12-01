@@ -54,6 +54,331 @@ fn followers() -> [(String, Vec<String>); 3] {
     ]
 }
 
+const PREREQUISITE: &str = "prepare";
+
+fn gated_followers() -> [(String, Vec<String>); 2] {
+    [
+        ("last".into(), vec!["middle".into(), PREREQUISITE.into()]),
+        (
+            "middle".into(),
+            vec!["producer".into(), PREREQUISITE.into()],
+        ),
+    ]
+}
+
+fn assert_producer_unstarted(
+    store: &mut SqliteTaskStore,
+    plan: &PreviewMaterialization,
+    worker: &str,
+) {
+    assert!(
+        store
+            .claim(&plan.invocation.id, worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .conn
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM attempt WHERE task = 'producer')
+         AND NOT EXISTS (SELECT 1 FROM write_reservation)
+         AND (SELECT highwater FROM write_generation) = 0",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+    let report = store.inspect_preview_materialization(ASSET).unwrap();
+    assert_eq!(report.status, "pending");
+    assert!(report.materialization.is_none());
+    assert!(report.materializations.is_none());
+}
+
+#[test]
+fn gated_dag_refuses_invalid_graphs_without_installing_rows() {
+    let scratch = Scratch::new("preview-materialization-gated-invalid");
+    let path = scratch.path().join("native");
+    let plan = plan();
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    for (prerequisite, followers) in [
+        ("producer", vec![]),
+        ("", vec![]),
+        (
+            PREREQUISITE,
+            vec![(PREREQUISITE.into(), vec!["producer".into()])],
+        ),
+        (PREREQUISITE, vec![("other-root".into(), vec![])]),
+        (
+            PREREQUISITE,
+            vec![("not-descended".into(), vec![PREREQUISITE.into()])],
+        ),
+        (PREREQUISITE, followers().to_vec()),
+    ] {
+        assert!(matches!(
+            store.submit_preview_gated_materialization_dag(&plan, prerequisite, &followers),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+        assert!(!exists(&store.conn).unwrap());
+        assert!(!dag::installed(&store.conn).unwrap());
+    }
+    let peer = SqliteTaskStore::open_read_only(&path).unwrap();
+    store.conn.execute_batch(
+        "CREATE TEMP TRIGGER refuse_producer AFTER INSERT ON invocation WHEN NEW.task = 'producer'
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
+    ).unwrap();
+    assert!(matches!(
+        store.submit_preview_gated_materialization_dag(&plan, PREREQUISITE, &[]),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(!exists(&peer.conn).unwrap());
+    assert!(!dag::installed(&peer.conn).unwrap());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_producer")
+        .unwrap();
+    store
+        .submit_preview_gated_materialization_dag(&plan, PREREQUISITE, &[])
+        .unwrap();
+    assert_eq!(
+        peer.inspect_preview_materialization(ASSET).unwrap().status,
+        "pending"
+    );
+}
+
+#[test]
+fn gated_dag_failed_or_lost_prerequisite_never_admits_the_producer() {
+    for fail in [true, false] {
+        let scratch = Scratch::new("preview-materialization-gated-blocked");
+        let path = scratch.path().join("native");
+        let plan = plan();
+        let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+        store
+            .submit_preview_gated_materialization_dag(&plan, PREREQUISITE, &gated_followers())
+            .unwrap();
+        let mut peer = SqliteTaskStore::open(&path).unwrap();
+        let worker = store.register_worker("prerequisite-worker").unwrap();
+        let peer_worker = peer.register_worker("producer-worker").unwrap();
+        let prerequisite = plan.follower(PREREQUISITE);
+        let admission = store
+            .claim(&prerequisite.id, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(admission.invocation, prerequisite);
+        assert!(admission.predecessors.is_empty());
+        assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+
+        let completion = Completion {
+            fence: admission.fence,
+            commit: "prerequisite-failure".into(),
+            status: OutcomeStatus::Failed,
+            outcome: local_preview::failed_outcome(),
+        };
+        if fail {
+            store.complete(&completion).unwrap();
+            assert!(
+                peer.materializations(&completion.commit)
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            store
+                .conn
+                .execute("UPDATE attempt SET deadline = 1", [])
+                .unwrap();
+            assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+            assert!(matches!(
+                store.recover_expired(&prerequisite.id).unwrap(),
+                Recovery::Held
+            ));
+            assert!(store.complete(&completion).is_err());
+            assert!(peer.lookup(&completion.commit).unwrap().is_none());
+        }
+        assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+        assert!(
+            peer.claim(&prerequisite.id, &peer_worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        for (task, _) in gated_followers() {
+            assert!(
+                peer.claim(&plan.follower(&task).id, &peer_worker, 60_000)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        store.deactivate().unwrap();
+        assert!(
+            SqliteTaskStore::restore_inactive(&path, &scratch.path().join("restored")).is_err()
+        );
+        assert!(store.activate_restored().is_err());
+        let reopened = SqliteTaskStore::open_read_only(&path).unwrap();
+        let report = reopened.inspect_preview_materialization(ASSET).unwrap();
+        assert_eq!(report.status, "pending");
+        assert!(report.materialization.is_none() && report.materializations.is_none());
+    }
+}
+
+#[test]
+fn gated_dag_requires_committed_scalar_success_before_reserving_and_keeps_exact_evidence() {
+    use flow_model::result_bundle::ReturnValue;
+
+    let scratch = Scratch::new("preview-materialization-gated-success");
+    let cas = storage(&scratch);
+    let path = scratch.path().join("native");
+    let plan = batch_plan(&[ASSET, SIBLING]);
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let prerequisite = plan.follower(PREREQUISITE);
+    assert!(store.submit(&prerequisite).is_err());
+    assert!(
+        store
+            .submit_after(&plan.invocation, None, &[PREREQUISITE.into()])
+            .is_err()
+    );
+    store
+        .submit_preview_gated_materialization_dag(&plan, PREREQUISITE, &gated_followers())
+        .unwrap();
+    let mut unrelated = prerequisite.clone();
+    unrelated.id.run = "another-run".into();
+    assert!(matches!(
+        store.submit(&unrelated),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("prerequisite-worker").unwrap();
+    let peer_worker = peer.register_worker("producer-worker").unwrap();
+    let prepare = store
+        .claim(&prerequisite.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let scalar = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = Completion {
+        fence: prepare.fence,
+        commit: "prerequisite-success".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: scalar.outcome_digest(),
+    };
+    assert!(store.complete(&completion).is_err());
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_prepare AFTER UPDATE OF state ON invocation
+         WHEN NEW.task = 'prepare' AND NEW.state = 'accepted'
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.complete_bundle(&completion, &scalar),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(peer.lookup(&completion.commit).unwrap().is_none());
+    assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_prepare")
+        .unwrap();
+    store.complete_bundle(&completion, &scalar).unwrap();
+    assert_eq!(
+        peer.inspect_preview_materialization(ASSET).unwrap().status,
+        "pending"
+    );
+    let producer = peer
+        .claim(&plan.invocation.id, &peer_worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(producer.invocation, plan.invocation);
+    assert_eq!(
+        producer.predecessors,
+        vec![PredecessorEvidence {
+            task: PREREQUISITE.into(),
+            commit: completion.commit.clone(),
+            outcome: completion.outcome.clone(),
+        }]
+    );
+    assert_eq!(
+        peer.inspect_preview_materialization(ASSET).unwrap().status,
+        "in_flight"
+    );
+    {
+        // A structurally valid failed receipt must not justify an existing
+        // producer attempt, even when every attempt and outbox row is present.
+        let mut fixture = store.conn.savepoint().unwrap();
+        fixture.execute(
+            "UPDATE accepted SET succeeded = 0, bundled = 0, bundle = NULL WHERE commit_id = ?1",
+            [&completion.commit],
+        ).unwrap();
+        assert!(matches!(
+            inspect(&fixture, peer.deployment(), ASSET),
+            Err(CommandError::Format)
+        ));
+        fixture.rollback().unwrap();
+    }
+    let middle = plan.follower("middle");
+    let last = plan.follower("last");
+    assert!(store.claim(&middle.id, &worker, 60_000).unwrap().is_none());
+
+    let bundle = plan.bundle_batch(batch_refs(&cas)).unwrap();
+    let produced = Completion {
+        fence: producer.fence,
+        commit: "producer-success".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    peer.complete_local_materializations(&produced, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    assert!(store.claim(&last.id, &worker, 60_000).unwrap().is_none());
+    let middle = store.claim(&middle.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(
+        middle
+            .predecessors
+            .iter()
+            .map(|p| p.commit.as_str())
+            .collect::<Vec<_>>(),
+        ["prerequisite-success", "producer-success"]
+    );
+    store
+        .complete_bundle(
+            &Completion {
+                fence: middle.fence,
+                commit: "middle-success".into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: scalar.outcome_digest(),
+            },
+            &scalar,
+        )
+        .unwrap();
+    assert!(store.claim(&last.id, &worker, 60_000).unwrap().is_some());
+    let reopened = SqliteTaskStore::open_read_only(&path).unwrap();
+    let exact = serde_json::to_value(plan.evidence(&produced.commit, &bundle).unwrap()).unwrap();
+    for asset in [ASSET, SIBLING] {
+        let report =
+            serde_json::to_value(reopened.inspect_preview_materialization(asset).unwrap()).unwrap();
+        assert_eq!(report["status"], "succeeded");
+        assert_eq!(report["materializations"], exact);
+    }
+
+    store
+        .conn
+        .execute(
+            "UPDATE invocation SET predecessors = '[]' WHERE task = 'producer'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        reopened.inspect_preview_materialization(ASSET),
+        Err(CommandError::Format)
+    ));
+}
+
 #[test]
 fn dag_submission_is_atomic_and_only_accepts_a_connected_control_graph() {
     let scratch = Scratch::new("preview-materialization-dag-submit");

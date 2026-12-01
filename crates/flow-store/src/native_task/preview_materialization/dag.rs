@@ -5,9 +5,10 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 
 const MAX_FOLLOWERS: usize = 3;
+const MAX_GATED_FOLLOWERS: usize = 2;
 
 impl PreviewMaterialization {
-    /// Bind an ordinary scalar follower to this producer and task name. Only
+    /// Bind an ordinary scalar task to this producer and task name. Only
     /// identities/digests travel in the invocation; there are no data inputs.
     pub fn follower(&self, task: &str) -> Invocation {
         let revision = &self.invocation.id.revision;
@@ -48,31 +49,9 @@ impl Plan {
     /// Validate the followers and pin them to the single root.
     pub fn new(root: &PreviewMaterialization, followers: &[(String, Vec<String>)]) -> Result<Self> {
         require((1..=MAX_FOLLOWERS).contains(&followers.len()))?;
-        let root_key = &root.invocation.id.task;
-        let mut pending = BTreeMap::new();
-        for (task, after) in followers {
-            require(
-                valid_key(task) && task != root_key && (1..=MAX_FOLLOWERS).contains(&after.len()),
-            )?;
-            let after =
-                canonical_predecessors(&root.follower(task).id, after).ok_or(Rejection::Invalid)?;
-            require(pending.insert(task.clone(), after).is_none())?;
-        }
-        let mut ordered = Vec::with_capacity(pending.len());
-        let mut visited = BTreeSet::from([root_key.clone()]);
-        while !pending.is_empty() {
-            let next = pending
-                .iter()
-                .find(|(_, after)| after.iter().all(|key| visited.contains(key)))
-                .map(|(task, _)| task.clone())
-                .ok_or(Rejection::Invalid)?;
-            let after = pending.remove(&next).ok_or(CommandError::Format)?;
-            visited.insert(next.clone());
-            ordered.push((next, after));
-        }
         Ok(Self {
             assets: root.assets().to_vec(),
-            followers: ordered,
+            followers: order_followers(root, None, followers)?,
         })
     }
 
@@ -85,30 +64,141 @@ impl Plan {
     pub fn followers(&self) -> &[(String, Vec<String>)] {
         &self.followers
     }
+}
+
+fn order_followers(
+    producer: &PreviewMaterialization,
+    prerequisite: Option<&str>,
+    followers: &[(String, Vec<String>)],
+) -> Result<Vec<(String, Vec<String>)>> {
+    let producer_key = producer.invocation.id.task.as_str();
+    let mut pending = BTreeMap::new();
+    for (task, after) in followers {
+        require(
+            valid_key(task)
+                && task != producer_key
+                && Some(task.as_str()) != prerequisite
+                && (1..=MAX_FOLLOWERS).contains(&after.len())
+                // A dependency on the prerequisite alone does not make this a
+                // producer descendant. Every other visited node does.
+                && after.iter().any(|task| Some(task.as_str()) != prerequisite),
+        )?;
+        let after =
+            canonical_predecessors(&producer.follower(task).id, after).ok_or(Rejection::Invalid)?;
+        require(pending.insert(task.clone(), after).is_none())?;
+    }
+    let mut ordered = Vec::with_capacity(pending.len());
+    let mut visited = BTreeSet::from([producer_key.to_owned()]);
+    visited.extend(prerequisite.map(str::to_owned));
+    while !pending.is_empty() {
+        let next = pending
+            .iter()
+            .find(|(_, after)| after.iter().all(|key| visited.contains(key)))
+            .map(|(task, _)| task.clone())
+            .ok_or(Rejection::Invalid)?;
+        let after = pending.remove(&next).ok_or(CommandError::Format)?;
+        visited.insert(next.clone());
+        ordered.push((next, after));
+    }
+    Ok(ordered)
+}
+
+/// SQLite-only extension to the retained format. Keep `Plan` and its canonical
+/// root-producer representation shared and unchanged.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GatedPlan {
+    assets: Vec<String>,
+    prerequisite: String,
+    followers: Vec<(String, Vec<String>)>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum RetainedPlan {
+    Root(Plan),
+    Gated(GatedPlan),
+}
+
+impl RetainedPlan {
+    pub(super) fn gated(
+        producer: &PreviewMaterialization,
+        prerequisite: &str,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<Self> {
+        require(
+            valid_key(prerequisite)
+                && prerequisite != producer.invocation.id.task
+                && followers.len() <= MAX_GATED_FOLLOWERS,
+        )?;
+        Ok(Self::Gated(GatedPlan {
+            assets: producer.assets().to_vec(),
+            prerequisite: prerequisite.into(),
+            followers: order_followers(producer, Some(prerequisite), followers)?,
+        }))
+    }
+
+    pub(super) fn producer_after(&self) -> &[String] {
+        match self {
+            Self::Root(_) => &[],
+            Self::Gated(plan) => std::slice::from_ref(&plan.prerequisite),
+        }
+    }
+
+    fn assets(&self) -> &[String] {
+        match self {
+            Self::Root(plan) => &plan.assets,
+            Self::Gated(plan) => &plan.assets,
+        }
+    }
+
+    fn followers(&self) -> &[(String, Vec<String>)] {
+        match self {
+            Self::Root(plan) => plan.followers(),
+            Self::Gated(plan) => &plan.followers,
+        }
+    }
+
+    fn canonical(&self) -> Result<String> {
+        match self {
+            Self::Root(plan) => plan.canonical(),
+            Self::Gated(plan) => serde_json::to_string(plan).map_err(|_| CommandError::Format),
+        }
+    }
 
     pub(super) fn submit(
-        self,
+        &self,
         tx: &Connection,
         deployment: &Deployment,
-        root: &PreviewMaterialization,
+        producer: &PreviewMaterialization,
     ) -> Result<()> {
-        for (task, after) in &self.followers {
-            SqliteTaskStore::prepare_bound_submission(
-                &root.follower(task),
-                None,
-                after,
-                None,
-                None,
-                Some(placement::CompletionPin::PreviewMaterializationFollower),
-            )?(tx, deployment)?;
+        for (task, after) in self.followers() {
+            submit_ordinary(tx, deployment, producer, task, after)?;
         }
-        let id = &root.invocation.id;
+        let id = &producer.invocation.id;
         tx.execute(
             "INSERT INTO preview_materialization_dag VALUES (1,?1,?2,?3,?4)",
             params![id.run, id.revision, id.task, self.canonical()?],
         )?;
         Ok(())
     }
+}
+
+pub(super) fn submit_ordinary(
+    tx: &Connection,
+    deployment: &Deployment,
+    producer: &PreviewMaterialization,
+    task: &str,
+    after: &[String],
+) -> Result<()> {
+    SqliteTaskStore::prepare_bound_submission(
+        &producer.follower(task),
+        None,
+        after,
+        None,
+        None,
+        Some(placement::CompletionPin::PreviewMaterializationFollower),
+    )?(tx, deployment)
 }
 
 pub(in crate::native_task) fn installed(tx: &Connection) -> Result<bool> {
@@ -120,8 +210,9 @@ pub(in crate::native_task) fn installed(tx: &Connection) -> Result<bool> {
 }
 
 pub(super) struct Graph {
-    pub(super) root: PreviewMaterialization,
-    followers: Vec<StoredInvocation>,
+    pub(super) producer: PreviewMaterialization,
+    pub(super) producer_row: StoredInvocation,
+    ordinary: Vec<StoredInvocation>,
 }
 
 impl Graph {
@@ -131,50 +222,72 @@ impl Graph {
             "SELECT run,revision,task,plan FROM preview_materialization_dag WHERE singleton = 1",
             [], |r| Ok((read_id(r)?, r.get::<_, String>(3)?)),
         ).optional()? else { return Ok(None) };
-        let retained: Plan = serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
-        let root = PreviewMaterialization::new_batch(&id.task, &id.revision, &retained.assets)
+        let retained: RetainedPlan =
+            serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+        let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
             .map_err(|_| CommandError::Format)?;
-        let expected = Plan::new(&root, &retained.followers).map_err(|_| CommandError::Format)?;
-        if id != root.invocation.id
+        let expected = match retained {
+            RetainedPlan::Root(plan) => {
+                Plan::new(&producer, plan.followers()).map(RetainedPlan::Root)
+            }
+            RetainedPlan::Gated(plan) => {
+                RetainedPlan::gated(&producer, &plan.prerequisite, &plan.followers)
+            }
+        }
+        .map_err(|_| CommandError::Format)?;
+        let after = expected.producer_after();
+        if id != producer.invocation.id
             || raw != expected.canonical()?
             || !tx.query_row(
                 "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT 5)",
-                [1 + expected.followers.len() as i64],
+                [1 + after.len() as i64 + expected.followers().len() as i64],
                 |r| r.get::<_, bool>(0),
             )?
         {
             return Err(CommandError::Format);
         }
-        let writes = root
+        let writes = producer
             .contract
             .writes(NAMESPACE)
             .map_err(|_| CommandError::Format)?;
-        let assets = (root.assets().len() > 1).then(|| json!(root.assets()).to_string());
-        check_binding(
+        let assets = (producer.assets().len() > 1).then(|| json!(producer.assets()).to_string());
+        let producer_row = check_binding(
             tx,
-            &root.invocation,
-            &[],
+            &producer.invocation,
+            after,
             Some(&writes),
-            Some(&root.contract.canonical_json()),
+            Some(&producer.contract.canonical_json()),
             assets.as_deref(),
         )?;
-        let followers = expected
-            .followers
+        let ordinary = after
             .iter()
-            .map(|(task, after)| check_binding(tx, &root.follower(task), after, None, None, None))
+            .map(|task| (task, &[][..]))
+            .chain(
+                expected
+                    .followers()
+                    .iter()
+                    .map(|(task, after)| (task, after.as_slice())),
+            )
+            .map(|(task, after)| {
+                check_binding(tx, &producer.follower(task), after, None, None, None)
+            })
             .collect::<Result<_>>()?;
-        Ok(Some(Self { root, followers }))
+        Ok(Some(Self {
+            producer,
+            producer_row,
+            ordinary,
+        }))
     }
 
-    /// All attempt/outbox rows must belong to a validated root or follower.
-    /// A follower failure or hold does not change the producer's projection.
-    pub(super) fn follower_counts(
+    /// Validate ordinary attempts/receipts so inspection can account for every
+    /// row, while projecting only the producer's own state and evidence.
+    pub(super) fn ordinary_counts(
         &self,
         tx: &Connection,
         deployment: &Deployment,
     ) -> Result<(i64, i64)> {
         let (mut attempts, mut accepted) = (0, 0);
-        for stored in &self.followers {
+        for stored in &self.ordinary {
             let id = &stored.invocation.id;
             let attempt: Option<(String, String, String)> = tx.query_row(
                 "SELECT a.state,a.id,a.worker FROM attempt a JOIN worker w ON w.incarnation = a.worker
@@ -251,15 +364,15 @@ fn check_binding(
     Ok(stored)
 }
 
-/// Determine the reserved-run role and assert the bound follower contracts.
+/// Determine the reserved-run role and assert all bound graph contracts.
 /// The one-producer route has no DAG plan and cannot contain any other task.
-pub(in crate::native_task) fn is_follower(tx: &Connection, id: &InvocationId) -> Result<bool> {
+pub(in crate::native_task) fn is_ordinary(tx: &Connection, id: &InvocationId) -> Result<bool> {
     if let Some(graph) = Graph::read(tx)? {
-        if graph.root.invocation.id == *id {
+        if graph.producer.invocation.id == *id {
             return Ok(false);
         }
         if graph
-            .followers
+            .ordinary
             .iter()
             .any(|stored| stored.invocation.id == *id)
         {
