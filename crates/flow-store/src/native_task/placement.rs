@@ -5,6 +5,8 @@ use super::*;
 pub(super) enum CompletionPin<'a> {
     #[cfg(target_os = "linux")]
     PreviewRetry(RetryPolicy),
+    #[cfg(target_os = "linux")]
+    PreviewMaterialization,
     Once {
         gated: bool,
     },
@@ -96,6 +98,11 @@ impl SqliteTaskStore {
                     .run
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
         )?;
+        #[cfg(target_os = "linux")]
+        require(
+            (invocation.id.run == super::preview_materialization::RUN)
+                == matches!(pin, Some(CompletionPin::PreviewMaterialization)),
+        )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
@@ -141,7 +148,9 @@ impl SqliteTaskStore {
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
             #[cfg(target_os = "linux")]
-            Some(CompletionPin::PreviewRetry(_)) => (None, None, None, None, false, None),
+            Some(CompletionPin::PreviewRetry(_) | CompletionPin::PreviewMaterialization) => {
+                (None, None, None, None, false, None)
+            }
             None => (None, None, None, None, false, None),
         };
         Ok(move |tx: &Connection, deployment: &Deployment| {

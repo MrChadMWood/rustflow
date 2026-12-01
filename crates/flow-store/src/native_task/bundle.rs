@@ -191,6 +191,12 @@ impl SqliteTaskStore {
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             #[cfg(target_os = "linux")]
+            if fence.invocation.run == super::preview_materialization::RUN
+                && completion.status == OutcomeStatus::Succeeded
+            {
+                require(bundle.and_then(super::preview_materialization::preview_output).is_some())?;
+            }
+            #[cfg(target_os = "linux")]
             if deployment.namespace == super::local_preview::NAMESPACE
                 && fence.invocation.run == super::local_preview::RUN
                 && let Some(bundle) = bundle

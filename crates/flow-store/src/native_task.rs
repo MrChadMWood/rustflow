@@ -21,6 +21,8 @@ mod hold;
 #[cfg(target_os = "linux")]
 pub mod local_preview;
 mod materialization;
+#[cfg(target_os = "linux")]
+pub mod preview_materialization;
 pub use materialization::NativeMaterialization;
 mod combined_provenance;
 #[cfg(target_os = "linux")]

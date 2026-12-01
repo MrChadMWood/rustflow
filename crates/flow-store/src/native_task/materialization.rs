@@ -207,7 +207,10 @@ impl SqliteTaskStore {
                 && bundle.workspace() == self.deployment.namespace
                 && bundle.status() == completion.status
                 && expected == completion.outcome
-                && local_outputs(bundle).is_some(),
+                && local_outputs(bundle).is_some()
+                && (completion.fence.invocation.run != super::preview_materialization::RUN
+                    || (capture.is_none()
+                        && super::preview_materialization::preview_output(bundle).is_some())),
         )?;
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_none() {
             verify_local_outputs(bundle, artifacts, byte_limit, deadline)?;

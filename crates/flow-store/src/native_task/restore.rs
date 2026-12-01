@@ -25,7 +25,8 @@ impl SqliteTaskStore {
     /// Copy an already inactive database into a fresh path, validate the copied
     /// metadata, and publish without replacing an existing destination.
     /// The destination's parent must be trusted and already provisioned.
-    /// Installed configured previews do not support restore.
+    /// Installed configured and dedicated materialization previews do not
+    /// support restore.
     pub fn restore_inactive(source: &Path, destination: &Path) -> Result<Self> {
         let mut source = Self::open(source)?;
         let snapshot = source
@@ -36,7 +37,10 @@ impl SqliteTaskStore {
             [],
             |r| r.get(0),
         )?;
-        if active || super::preview_placement::installed(&snapshot)?.is_some() {
+        if active
+            || super::preview_placement::installed(&snapshot)?.is_some()
+            || super::preview_materialization::exists(&snapshot)?
+        {
             return Err(Rejection::Conflict.into());
         }
         copy_snapshot(snapshot, destination, |copy| {
@@ -67,7 +71,10 @@ impl SqliteTaskStore {
                 |r| r.get(0),
             )
             .optional()?;
-        if active != Some(false) || super::preview_placement::installed(&tx)?.is_some() {
+        if active != Some(false)
+            || super::preview_placement::installed(&tx)?.is_some()
+            || super::preview_materialization::exists(&tx)?
+        {
             return Err(Rejection::Conflict.into());
         }
         validate_schema(&tx)?;
