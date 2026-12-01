@@ -1,10 +1,11 @@
-"""Verify explicit ordinary materialization against an installed SQLite wheel."""
+"""Verify installed ordinary materialization on SQLite or socket-only PostgreSQL 16."""
 
 import argparse
 import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from local_preview import FIXTURES, ROOT, command, db_snapshot, require
 from ordinary_rerun import check_effects, install
+from postgres_preview import Journey
 
 ASSET = "namespace:key"
 PAYLOAD = bytes(range(256)) * 8  # Every octet, exactly at the 2048-byte limit.
@@ -38,9 +40,18 @@ def check_artifact(ref, cas):
     require(list(cas.glob("*/blob-*")) == [blob], "unexpected CAS blobs")
 
 
-def receipts(db):
+def receipts(db, pg=None):
     # Supplement the public report with a read-only oracle over native acceptance.
     # Never synthesize claims or inject a failure into the installed database.
+    if pg:
+        rows = pg.sql(
+            db,
+            "SELECT json_build_array(a.task, a.commit_id, a.succeeded, "
+            "COALESCE(convert_from(a.bundle, 'UTF8')::json, '{}'::json), o.pending) "
+            "FROM flow_native_v1.acceptance a "
+            "FULL JOIN flow_native_v1.outcome_outbox o USING (commit_id)",
+        )
+        return [tuple(json.loads(row)) for row in rows.splitlines()]
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         return [
             (task, commit, succeeded, json.loads(bundle) if bundle else {}, pending)
@@ -61,7 +72,7 @@ def check_report(report, status, *, published=False):
     require(("materialization" in report) == published, "incorrect publication status")
 
 
-def check_journey(root, flow, python, env):
+def check_journey(root, flow, python, env, pg=None):
     operator = root / "operator"
     operator.mkdir()
     sdk_driver = operator / "sdk.py"
@@ -69,69 +80,104 @@ def check_journey(root, flow, python, env):
     sdk = [python, "-I", sdk_driver]
     exact = (FIXTURES / "materialization.py").read_text(encoding="utf-8")
 
+    def database(name, path):
+        if pg:
+            # Names come only from the literal case labels below.
+            db = "materialization_" + name.replace("-", "_")
+            pg.sql("postgres", f"CREATE DATABASE {db}")
+            return db
+        return path
+
     def case(name, text=exact):
         cwd = root / name
         cwd.mkdir()
-        source, db, cas = cwd / "dag.py", cwd / "run.sqlite", cwd / "cas"
+        source, cas = cwd / "dag.py", cwd / "cas"
         source.write_text(text, encoding="utf-8")
         cas.mkdir(mode=0o700)
-        return cwd, source, db, cas
+        return cwd, source, database(name, cwd / "run.sqlite"), cas
 
-    def invoke(label, argv, cwd=operator, *, code=0):
+    def invoke(label, argv, db, cwd=operator, *, code=0):
+        if pg:
+            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
         return command(label, argv, cwd, env, code=code)
 
-    def materialize(source, db, cas):
-        return [flow, "materialize", source, "--db", db, "--artifact-root", cas]
+    def backend(db):
+        return ["--postgres"] if pg else ["--db", db]
+
+    def materialize(source, db, cas, *, via_sdk=False):
+        if via_sdk:
+            return [*sdk, "materialize", source, "--postgres" if pg else db, cas]
+        return [flow, "materialize", source, *backend(db), "--artifact-root", cas]
 
     def inspect(db, *, asset=ASSET, via_sdk=False):
         if via_sdk:
-            return [*sdk, "inspect-materialization", asset, db]
-        return [flow, "inspect-materialization", asset, "--db", db]
+            return [*sdk, "inspect-materialization", asset, "--postgres" if pg else db]
+        return [flow, "inspect-materialization", asset, *backend(db)]
+
+    def snapshot(db):
+        return pg.snapshot(db) if pg else db_snapshot(db, ignore_empty_wal=True)
+
+    def enforce_read_only(db):
+        if pg:
+            pg.sql("postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on")
+            require(pg.sql(db, "SHOW transaction_read_only").strip() == "on", "not read-only")
 
     def unchanged(db, before, label):
-        require(db_snapshot(db, ignore_empty_wal=True) == before, f"{label}: changed durable DB")
+        require(snapshot(db) == before, f"{label}: changed durable DB")
 
     def no_evidence(db, *, asset=ASSET, via_sdk=False):
-        out = invoke("inspect absent evidence", inspect(db, asset=asset, via_sdk=via_sdk), code=2)
+        out = invoke(
+            "inspect absent evidence", inspect(db, asset=asset, via_sdk=via_sdk), db, code=2
+        )
         require(not out, "absent evidence reported a materialization")
 
-    def refused(label, argv, cwd):
-        require(not invoke(label, argv, cwd, code=2), f"{label}: unexpected report")
+    def refused(label, argv, db, cwd):
+        require(not invoke(label, argv, db, cwd, code=2), f"{label}: unexpected report")
 
-    missing = operator / "missing.sqlite"
+    # An empty PG database exists but has never had a RustFlow schema initialized.
+    missing = database("missing", operator / "missing.sqlite")
+    if pg:
+        empty = snapshot(missing)
+        enforce_read_only(missing)
     no_evidence(missing)
+    if pg:
+        no_evidence(missing, via_sdk=True)
+        unchanged(missing, empty, "empty database inspection")
     require(set(operator.iterdir()) == {sdk_driver}, "inspection of missing DB created files")
 
     # The same declaration with the same bytes and CAS opt-in succeeds as an
     # ordinary run, but a returned ArtifactRef alone does not publish an asset.
     cwd, source, db, cas = case("ordinary")
     ordinary = json.loads(invoke("ordinary bytes run", [
-        flow, "run", source, "--db", db, "--artifact-root", cas,
-    ], cwd))
+        flow, "run", source, *backend(db), "--artifact-root", cas,
+    ], db, cwd))
     row = ordinary["tasks"]["producer"]
     require(row["status"] == "succeeded" and "value" not in row, "ordinary artifact did not succeed")
     check_artifact(row["artifact"], cas)
-    [(_, _, succeeded, bundle, _)] = receipts(db)
+    [(_, _, succeeded, bundle, _)] = receipts(db, pg)
     require(succeeded == 1 and bundle["outputs"] == [], "ordinary run published an asset")
-    before = db_snapshot(db, ignore_empty_wal=True)
+    before = snapshot(db)
+    imports = (cwd / "source-imports").read_bytes()
+    require(imports, "import probe did not observe ordinary execution")
     no_evidence(db)
     new_root = cwd / "unused-cas"
     new_root.mkdir(mode=0o700)
-    refused("occupied ordinary database", materialize(source, db, new_root), cwd)
+    refused("occupied ordinary database", materialize(source, db, new_root), db, cwd)
     require(not list(new_root.iterdir()), "occupied ordinary database initialized artifact root")
     unchanged(db, before, "ordinary evidence inspection")
+    require((cwd / "source-imports").read_bytes() == imports, "ordinary refusal imported source")
     check_effects(cwd, {"producer": 1})
 
     identities = []
     for name, via_sdk in (("explicit-cli", False), ("explicit-sdk", True)):
         cwd, source, db, cas = case(name)
-        argv = [*sdk, "materialize", source, db, cas] if via_sdk else materialize(source, db, cas)
-        report = json.loads(invoke(name, argv, cwd))
+        argv = materialize(source, db, cas, via_sdk=via_sdk)
+        report = json.loads(invoke(name, argv, db, cwd))
         check_report(report, "succeeded", published=True)
         evidence = report["materialization"]
         require(evidence.keys() == {"id", "commit", "artifact"}, "wrong evidence fields")
         check_artifact(evidence["artifact"], cas)
-        [(task, commit, succeeded, bundle, pending)] = receipts(db)
+        [(task, commit, succeeded, bundle, pending)] = receipts(db, pg)
         require(
             task == "producer" and commit == evidence["commit"]
             and succeeded == 1 and pending == 1,
@@ -149,28 +195,36 @@ def check_journey(root, flow, python, env):
         require(evidence["id"] == f"materialization:sha256:{identity}", "wrong materialization ID")
         identities.append(evidence["id"])
 
-        before = db_snapshot(db, ignore_empty_wal=True)
+        before = snapshot(db)
         no_evidence(db, asset="namespace:unknown", via_sdk=via_sdk)
         require(
-            json.loads(invoke("inspect online evidence", inspect(db))) == report,
+            json.loads(invoke("inspect online evidence", inspect(db), db)) == report,
             "online report differs",
         )
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "import probe did not observe source execution")
         new_root = cwd / "unused-cas"
         new_root.mkdir(mode=0o700)
-        refused("occupied database", materialize(source, db, new_root), cwd)
+        refused("occupied database", materialize(source, db, new_root, via_sdk=via_sdk), db, cwd)
         require(not list(new_root.iterdir()), "occupied database initialized artifact root")
         unchanged(db, before, "occupied refusal")
         check_artifact(evidence["artifact"], cas)
         check_effects(cwd, {"producer": 1})
 
+        if pg and via_sdk:
+            pg.crash_and_reopen()
+            unchanged(db, before, "PostgreSQL restart")
+            check_artifact(evidence["artifact"], cas)
+
         # Both readers must retain exact accepted metadata without source or
         # available bytes. They are not artifact dereference or repair commands.
         source.unlink()
         cas.rename(cwd / "offline-cas")
+        enforce_read_only(db)
         for read_sdk in (False, True):
-            persisted = json.loads(invoke("source-free inspection", inspect(db, via_sdk=read_sdk)))
+            persisted = json.loads(invoke(
+                "source-free inspection", inspect(db, via_sdk=read_sdk), db
+            ))
             require(persisted == report, "offline inspection changed accepted evidence")
             unchanged(db, before, "source-free inspection")
         require(not cas.exists(), "inspection recreated CAS")
@@ -190,34 +244,35 @@ def check_journey(root, flow, python, env):
     ):
         cwd, source, db, cas = case(mode)
         (cwd / mode).touch()
-        argv = (
-            [*sdk, "materialize", source, db, cas]
-            if mode == "wrong-type" else materialize(source, db, cas)
-        )
-        stdout = invoke(mode, argv, cwd, code=code)
+        argv = materialize(source, db, cas, via_sdk=mode == "wrong-type")
+        stdout = invoke(mode, argv, db, cwd, code=code)
         if mode == "loss":
             require(not stdout, "lost execution returned a completion report")
         else:
             check_report(json.loads(stdout), status)
         check_effects(cwd, {"producer": 1})
         require(not list(cas.glob("*/blob-*")), f"{mode}: installed an unexpected blob")
-        outcomes = receipts(db)
+        outcomes = receipts(db, pg)
         if mode == "loss":
-            require(not outcomes, "uncertain execution accepted a terminal receipt")
+            require(not outcomes, "uncertain execution accepted a terminal receipt or outbox entry")
         else:
-            [(task, _, succeeded, bundle, _)] = outcomes
+            [(task, _, succeeded, bundle, pending)] = outcomes
             require(
-                task == "producer" and succeeded == 0 and not bundle.get("outputs"),
-                f"{mode}: wrong failure receipt or unexpected output evidence",
+                task == "producer" and succeeded == 0 and pending == 1
+                and not bundle.get("outputs"),
+                f"{mode}: wrong failure receipt/outbox or unexpected output evidence",
             )
-        before = db_snapshot(db, ignore_empty_wal=True)
+        before = snapshot(db)
         source.unlink()
+        cas.rename(cwd / "offline-cas")
+        enforce_read_only(db)
         for via_sdk in (False, True):
-            persisted = json.loads(invoke(f"inspect {mode}", inspect(db, via_sdk=via_sdk)))
+            persisted = json.loads(invoke(f"inspect {mode}", inspect(db, via_sdk=via_sdk), db))
             check_report(persisted, status)
             if mode != "loss":
                 require(persisted == json.loads(stdout), f"{mode}: evidence changed across reopen")
             unchanged(db, before, mode)
+        require(not cas.exists(), f"{mode}: inspection recreated CAS")
         check_effects(cwd, {"producer": 1})
 
     declaration = f'@task(assets=["{ASSET}"])'
@@ -236,40 +291,80 @@ def check_journey(root, flow, python, env):
             "def producer():", "def producer(arg):"
         ) + upstream,
     }
-    for label, source_text in unsupported.items():
-        cwd, source, db, cas = case(label, source_text)
-        # Verify these are real ordinary plans, not accidentally invalid sources.
-        invoke(f"plan {label}", [flow, "plan", source], cwd)
-        refused(label, materialize(source, db, cas), cwd)
+    def check_refusal(label, argv, cwd, source, db, cas):
+        before = snapshot(db) if pg else None
+        refused(label, argv, db, cwd)
         require(
             set(cwd.iterdir()) == {source, cas}, f"{label}: created DB, imported or executed source"
         )
         require(not list(cas.iterdir()), f"{label}: initialized artifact root")
+        if pg:
+            unchanged(db, before, label)
+
+    for label, source_text in unsupported.items():
+        cwd, source, db, cas = case(label, source_text)
+        # Verify these are real ordinary plans, not accidentally invalid sources.
+        invoke(f"plan {label}", [flow, "plan", source], db, cwd)
+        check_refusal(label, materialize(source, db, cas), cwd, source, db, cas)
     cwd, source, db, cas = case("relative-root")
-    refused("relative artifact root", materialize(source, db, Path("cas")), cwd)
-    require(set(cwd.iterdir()) == {source, cas}, "relative root refusal initialized execution")
-    require(not list(cas.iterdir()), "relative root refusal initialized artifact root")
+    check_refusal(
+        "relative artifact root", materialize(source, db, Path("cas")), cwd, source, db, cas
+    )
+    if pg:
+        check_refusal(
+            "SDK relative artifact root", materialize(source, db, Path("cas"), via_sdk=True),
+            cwd, source, db, cas,
+        )
+        cwd, source, db, cas = case("unsupported-options")
+        for flags in (
+            ["--db", cwd / "unwanted.sqlite"],
+            ["--workers", "2"],
+            ["--placement", cwd / "placement.json"],
+        ):
+            check_refusal(
+                f"unsupported option {flags[0]}", [*materialize(source, db, cas), *flags],
+                cwd, source, db, cas,
+            )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--postgres", action="store_true", help="use disposable socket-only PG16")
+    parser.add_argument("--image", default="postgres:16.4", help="cached image for --postgres")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
+    backend = "PostgreSQL" if args.postgres else "SQLite"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-materialize-") as tmp:
             root = Path(tmp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-            flow, python = install(root, wheel, env)
-            check_journey(root, flow, python, env)
-    except (AssertionError, KeyError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError) as exc:
-        print(f"FAIL installed ordinary materialization (SQLite): {exc}", file=sys.stderr)
+            if args.postgres:
+                docker = shutil.which("docker")
+                require(docker is not None, "Docker with a cached PostgreSQL 16 image is required")
+                pg = Journey(root, Path(docker).resolve())
+                require(
+                    len(os.fsencode(pg.socket / ".s.PGSQL.5432")) < 108,
+                    "set TMPDIR to a shorter path for Unix sockets",
+                )
+                flow, python = install(root, wheel, pg.env)
+                with pg.server(args.image, persistent=True) as version:
+                    backend = f"PostgreSQL {version}"
+                    check_journey(root, flow, python, pg.env, pg)
+            else:
+                env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+                flow, python = install(root, wheel, env)
+                check_journey(root, flow, python, env)
+    except (
+        AssertionError, KeyError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError,
+    ) as exc:
+        print(f"FAIL installed ordinary materialization ({backend}): {exc}", file=sys.stderr)
         return 1
-    print(f"PASS installed ordinary materialization (SQLite): {wheel}")
+    print(f"PASS installed ordinary materialization ({backend}): {wheel}")
     return 0
 
 
