@@ -5,7 +5,7 @@ use crate::{
     asset,
     check::{CheckSubject, Verdict},
     identity, json,
-    native_task::OutcomeStatus,
+    native_task::{OutcomeStatus, valid_key},
     value::exact_fields,
 };
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,10 @@ const WIRE: Limits = Limits {
     integer_digits: 20,
 };
 const MAX_EVIDENCE: usize = 256;
+const MAX_OUTPUT_SLOTS: usize = 64;
+const MAX_CHECK_SLOTS: usize = 64;
+const MAX_OUTPUT_PIN_BYTES: usize = 24 * 1024;
+const CHECKED_OUTPUT_FORMAT: &str = "checked-output-contract-v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReturnValue {
@@ -61,6 +65,7 @@ impl NativeMaterialization {
         bundle
             .materialized_outputs()
             .or_else(|| bundle.mixed_outputs())
+            .or_else(|| bundle.checked_materialized_outputs())
             .unwrap_or_default()
             .iter()
             .filter_map(|output| {
@@ -86,6 +91,28 @@ impl NativeMaterialization {
             })
             .collect()
     }
+
+    /// Exact native result paired with this materialization. This is metadata,
+    /// not evidence of prior acceptance, storage availability, or evaluation.
+    pub fn check_subject(&self) -> CheckSubject {
+        // The artifact includes the workspace and the exact backend/version.
+        // Frame the remaining identity fields as a JSON array, so distinct
+        // field boundaries cannot collide even on an unvalidated projection.
+        let mut bytes = b"rustflow/native-materialization-result/v1\0".to_vec();
+        bytes.extend(
+            serde_json::to_vec(&(&self.commit, &self.coordinate, &self.binding))
+                .expect("serialization of string fields"),
+        );
+        bytes.extend(
+            self.artifact
+                .canonical_bytes()
+                .expect("validated artifact reference"),
+        );
+        CheckSubject {
+            materialization_id: self.id.clone(),
+            result_id: format!("result:{}", identity::blob_digest(&bytes)),
+        }
+    }
 }
 
 /// One required output slot and its canonical whole-asset scope key.
@@ -104,7 +131,7 @@ pub struct EmptyOutputContract(Vec<EmptyOutputSlot>);
 
 impl EmptyOutputContract {
     pub fn new(mut slots: Vec<EmptyOutputSlot>) -> Result<Self, Error> {
-        if !(1..=64).contains(&slots.len()) {
+        if !(1..=MAX_OUTPUT_SLOTS).contains(&slots.len()) {
             return Err(INVALID);
         }
         for slot in &slots {
@@ -127,7 +154,7 @@ impl EmptyOutputContract {
     }
 
     pub fn parse(raw: &str) -> Result<Self, Error> {
-        if raw.len() > 24 * 1024 {
+        if raw.len() > MAX_OUTPUT_PIN_BYTES {
             return Err(RESOURCE_LIMIT);
         }
         let contract = Self::new(serde_json::from_str(raw).map_err(|_| INVALID)?)?;
@@ -213,6 +240,123 @@ impl MaterializedOutputContract {
     }
 }
 
+/// One required check slot. The commit identifies the prior accepted bundle
+/// in which storage must resolve the exact subject pair before publication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSlot {
+    pub contract: String,
+    pub subject_commit: String,
+    pub subject: CheckSubject,
+}
+
+impl CheckSlot {
+    fn key(&self) -> (&str, &str) {
+        check_key(&self.contract, &self.subject)
+    }
+}
+
+/// Required materializations and check verdicts, with neither returned values
+/// nor empty coverage. The tagged pin is limited to 24 KiB, with 1–64 slots of
+/// each kind. Storage must independently bind each `subject_commit` and pair
+/// to a prior check-free accepted bundle. `matches` compares exact slots but
+/// does not establish that provenance or require passing verdicts.
+#[derive(Clone)]
+pub struct CheckedOutputContract {
+    outputs: MaterializedOutputContract,
+    checks: Vec<CheckSlot>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckedOutputPin<F, S, C> {
+    format: F,
+    slots: S,
+    checks: C,
+}
+
+impl CheckedOutputContract {
+    pub fn new(
+        outputs: MaterializedOutputContract,
+        mut checks: Vec<CheckSlot>,
+    ) -> Result<Self, Error> {
+        if !(1..=MAX_CHECK_SLOTS).contains(&checks.len()) {
+            return Err(INVALID);
+        }
+        for slot in &checks {
+            asset::content_ref(&slot.contract, "contract")?;
+            slot.subject.validate()?;
+            if !valid_key(&slot.subject_commit) {
+                return Err(INVALID);
+            }
+        }
+        checks.sort_unstable_by(|a, b| a.key().cmp(&b.key()));
+        if checks.windows(2).any(|pair| pair[0].key() == pair[1].key()) {
+            return Err(Error("DUPLICATE_RESULT_EVIDENCE"));
+        }
+        let contract = Self { outputs, checks };
+        if contract.canonical_json().len() > MAX_OUTPUT_PIN_BYTES {
+            return Err(RESOURCE_LIMIT);
+        }
+        Ok(contract)
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        if raw.len() > MAX_OUTPUT_PIN_BYTES {
+            return Err(RESOURCE_LIMIT);
+        }
+        let pin: CheckedOutputPin<String, Vec<EmptyOutputSlot>, Vec<CheckSlot>> =
+            serde_json::from_str(raw).map_err(|_| INVALID)?;
+        if pin.format != CHECKED_OUTPUT_FORMAT {
+            return Err(INVALID);
+        }
+        let contract = Self::new(MaterializedOutputContract::new(pin.slots)?, pin.checks)?;
+        if contract.canonical_json() != raw {
+            return Err(INVALID);
+        }
+        Ok(contract)
+    }
+
+    pub fn canonical_json(&self) -> String {
+        let MaterializedOutputContract(EmptyOutputContract(slots)) = &self.outputs;
+        serde_json::to_string(&CheckedOutputPin {
+            format: CHECKED_OUTPUT_FORMAT,
+            slots,
+            checks: &self.checks,
+        })
+        .expect("serialization of validated string fields")
+    }
+
+    pub fn digest(&self) -> String {
+        identity::blob_digest(
+            format!(
+                "rustflow/{CHECKED_OUTPUT_FORMAT}\0{}",
+                self.canonical_json()
+            )
+            .as_bytes(),
+        )
+    }
+
+    pub fn writes(&self, namespace: &str) -> Result<crate::protected_admission::WriteSet, Error> {
+        self.outputs.writes(namespace)
+    }
+
+    pub fn matches(&self, bundle: &ResultBundle) -> bool {
+        let Some((outputs, checks)) = bundle.checked_materialized_evidence() else {
+            return false;
+        };
+        self.outputs.0.matches_slots(Some(outputs))
+            && checks.len() == self.checks.len()
+            && checks.iter().zip(&self.checks).all(|(check, slot)| {
+                check.contract == slot.contract && check.subject == slot.subject
+            })
+    }
+
+    pub fn check_slots(&self) -> &[CheckSlot] {
+        &self.checks
+    }
+}
+
 /// Two exact slots, one explicitly completed empty and one materialized.
 #[derive(Clone)]
 pub struct MixedOutputContract {
@@ -247,7 +391,7 @@ impl MixedOutputContract {
     }
 
     pub fn parse(raw: &str) -> Result<Self, Error> {
-        if raw.len() > 24 * 1024 {
+        if raw.len() > MAX_OUTPUT_PIN_BYTES {
             return Err(RESOURCE_LIMIT);
         }
         let pin: MixedOutputPin<Vec<EmptyOutputSlot>, String> =
@@ -293,6 +437,12 @@ pub struct ProposedCheck {
     pub contract: String,
     pub subject: CheckSubject,
     pub verdict: Verdict,
+}
+
+impl ProposedCheck {
+    fn key(&self) -> (&str, &str) {
+        check_key(&self.contract, &self.subject)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,13 +493,11 @@ impl ResultBundle {
                 check.subject.validate()?;
             }
             outputs.sort_unstable_by(|a, b| a.coordinate.cmp(&b.coordinate));
-            checks.sort_unstable_by(|a, b| check_key(a).cmp(&check_key(b)));
+            checks.sort_unstable_by(|a, b| a.key().cmp(&b.key()));
             if outputs
                 .windows(2)
                 .any(|pair| pair[0].coordinate == pair[1].coordinate)
-                || checks
-                    .windows(2)
-                    .any(|pair| check_key(&pair[0]) == check_key(&pair[1]))
+                || checks.windows(2).any(|pair| pair[0].key() == pair[1].key())
             {
                 return Err(Error("DUPLICATE_RESULT_EVIDENCE"));
             }
@@ -424,7 +572,7 @@ impl ResultBundle {
                 returned: None,
                 outputs,
                 checks,
-            } if (1..=64).contains(&outputs.len())
+            } if (1..=MAX_OUTPUT_SLOTS).contains(&outputs.len())
                 && checks.is_empty()
                 && outputs
                     .iter()
@@ -437,18 +585,36 @@ impl ResultBundle {
     }
 
     pub fn materialized_outputs(&self) -> Option<&[OutputEvidence]> {
+        let (outputs, checks) = self.materialized_evidence()?;
+        checks.is_empty().then_some(outputs)
+    }
+
+    /// Bounded materialized outputs accompanied by checks, without a returned
+    /// value. Shape alone does not prove a pinned contract or subject binding.
+    pub fn checked_materialized_outputs(&self) -> Option<&[OutputEvidence]> {
+        self.checked_materialized_evidence()
+            .map(|(outputs, _)| outputs)
+    }
+
+    fn checked_materialized_evidence(&self) -> Option<(&[OutputEvidence], &[ProposedCheck])> {
+        let (outputs, checks) = self.materialized_evidence()?;
+        (1..=MAX_CHECK_SLOTS)
+            .contains(&checks.len())
+            .then_some((outputs, checks))
+    }
+
+    fn materialized_evidence(&self) -> Option<(&[OutputEvidence], &[ProposedCheck])> {
         match &self.proposal {
             ProposedOutcome::Succeeded {
                 returned: None,
                 outputs,
                 checks,
-            } if (1..=64).contains(&outputs.len())
-                && checks.is_empty()
+            } if (1..=MAX_OUTPUT_SLOTS).contains(&outputs.len())
                 && outputs
                     .iter()
                     .all(|o| matches!(o.coverage, Coverage::Materialized(_))) =>
             {
-                Some(outputs)
+                Some((outputs, checks))
             }
             _ => None,
         }
@@ -525,8 +691,8 @@ fn in_workspace(workspace: &str, artifact: &ArtifactRef) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_key(check: &ProposedCheck) -> (&str, &str) {
-    (&check.contract, &check.subject.materialization_id)
+fn check_key<'a>(contract: &'a str, subject: &'a CheckSubject) -> (&'a str, &'a str) {
+    (contract, &subject.materialization_id)
 }
 
 fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, Error> {

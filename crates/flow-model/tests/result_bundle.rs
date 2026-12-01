@@ -5,7 +5,8 @@ use flow_model::{
     identity::blob_digest,
     native_task::OutcomeStatus,
     result_bundle::{
-        Coverage, EmptyOutputSlot, MixedOutputContract, NativeMaterialization, OutputEvidence,
+        CheckSlot, CheckedOutputContract, Coverage, EmptyOutputContract, EmptyOutputSlot,
+        MaterializedOutputContract, MixedOutputContract, NativeMaterialization, OutputEvidence,
         ProposedCheck, ProposedOutcome, ResultBundle, ReturnValue,
     },
 };
@@ -25,6 +26,14 @@ fn entry(n: usize, coverage: Coverage) -> OutputEvidence {
     }
 }
 
+fn slot(n: usize) -> EmptyOutputSlot {
+    EmptyOutputSlot {
+        asset: format!("asset-{n}"),
+        binding: id("asset_binding", 1),
+        coordinate: id("asset_coordinate", n),
+    }
+}
+
 fn check(n: usize) -> ProposedCheck {
     ProposedCheck {
         contract: id("contract", 1),
@@ -33,6 +42,14 @@ fn check(n: usize) -> ProposedCheck {
             result_id: id("result", n),
         },
         verdict: Verdict::Fail,
+    }
+}
+
+fn check_slot(commit: &str, check: &ProposedCheck) -> CheckSlot {
+    CheckSlot {
+        contract: check.contract.clone(),
+        subject_commit: commit.into(),
+        subject: check.subject.clone(),
     }
 }
 
@@ -110,11 +127,6 @@ fn outcome_and_evidence_are_distinct() {
 
 #[test]
 fn mixed_output_pin_binds_coverage_kind_and_projects_only_the_materialization() {
-    let slot = |n| EmptyOutputSlot {
-        asset: format!("asset-{n}"),
-        binding: id("asset_binding", 1),
-        coordinate: id("asset_coordinate", n),
-    };
     let one = slot(1);
     let two = slot(2);
     let contract =
@@ -143,6 +155,276 @@ fn mixed_output_pin_binds_coverage_kind_and_projects_only_the_materialization() 
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].coordinate, two.coordinate);
     assert_eq!(records[0].commit, "commit");
+}
+
+#[test]
+fn checked_output_pin_is_strict_bounded_and_disjoint() {
+    let slots = vec![slot(2), slot(1)];
+    let outputs = MaterializedOutputContract::new(slots.clone()).unwrap();
+    let first = check_slot("prior-1", &check(1));
+    let second = check_slot("prior-2", &check(2));
+    let pin =
+        CheckedOutputContract::new(outputs.clone(), vec![second.clone(), first.clone()]).unwrap();
+    let canonical = pin.canonical_json();
+    assert_eq!(
+        canonical,
+        format!(
+            r#"{{"format":"checked-output-contract-v1","slots":{},"checks":[{},{}]}}"#,
+            outputs.canonical_json(),
+            serde_json::to_string(&first).unwrap(),
+            serde_json::to_string(&second).unwrap(),
+        )
+    );
+    let parsed = CheckedOutputContract::parse(&canonical).unwrap();
+    assert_eq!(parsed.check_slots(), &[first.clone(), second.clone()]);
+    assert_eq!(parsed.digest(), pin.digest());
+    let reordered =
+        CheckedOutputContract::new(outputs.clone(), vec![first.clone(), second.clone()]).unwrap();
+    assert_eq!(pin.digest(), reordered.digest());
+    assert_eq!(pin.writes(WS).unwrap(), outputs.writes(WS).unwrap());
+    assert_ne!(pin.digest(), outputs.digest());
+    let mixed = MixedOutputContract::new(slots, &slot(1).coordinate).unwrap();
+    assert_ne!(pin.digest(), mixed.digest());
+    assert!(EmptyOutputContract::parse(&canonical).is_err());
+    assert!(MaterializedOutputContract::parse(&canonical).is_err());
+    assert!(MixedOutputContract::parse(&canonical).is_err());
+    assert!(CheckedOutputContract::parse(&mixed.canonical_json()).is_err());
+    assert!(CheckedOutputContract::parse(&outputs.canonical_json()).is_err());
+
+    for raw in [
+        format!(" {canonical}"),
+        canonical.replace("contract-v1", "contract-v2"),
+        canonical.replace(r#""slots":"#, r#""extra":null,"slots":"#),
+        canonical.replace(r#""subject_commit":"#, r#""typo":"#),
+        canonical.replace(
+            r#""subject_commit":"#,
+            r#""subject_commit":"shadow","subject_commit":"#,
+        ),
+        canonical.replace(r#""result_id":"#, r#""extra":null,"result_id":"#),
+        canonical.replace(
+            &format!(
+                "{},{}",
+                serde_json::to_string(&first).unwrap(),
+                serde_json::to_string(&second).unwrap(),
+            ),
+            &format!(
+                "{},{}",
+                serde_json::to_string(&second).unwrap(),
+                serde_json::to_string(&first).unwrap(),
+            ),
+        ),
+    ] {
+        assert!(CheckedOutputContract::parse(&raw).is_err(), "{raw}");
+    }
+    assert!(CheckedOutputContract::new(outputs.clone(), vec![]).is_err());
+    let many = |count| {
+        (1..=count)
+            .map(|n| check_slot("prior", &check(n)))
+            .collect()
+    };
+    let at_limit = CheckedOutputContract::new(outputs.clone(), many(64)).unwrap();
+    assert!(CheckedOutputContract::parse(&at_limit.canonical_json()).is_ok());
+    assert!(CheckedOutputContract::new(outputs.clone(), many(65)).is_err());
+    let mut altered = first.clone();
+    altered.subject.result_id = id("result", 3);
+    assert!(CheckedOutputContract::new(outputs.clone(), vec![first.clone(), altered]).is_err());
+    let mut altered = first.clone();
+    altered.subject_commit = "other-prior".into();
+    assert_ne!(
+        pin.digest(),
+        CheckedOutputContract::new(outputs.clone(), vec![altered.clone(), second])
+            .unwrap()
+            .digest()
+    );
+    assert!(CheckedOutputContract::new(outputs.clone(), vec![first, altered.clone()]).is_err());
+    altered.subject_commit = "not a key".into();
+    assert!(CheckedOutputContract::new(outputs, vec![altered]).is_err());
+    let spacious_outputs = MaterializedOutputContract::new((1..=64).map(slot).collect()).unwrap();
+    assert_eq!(
+        CheckedOutputContract::new(spacious_outputs, many(64)).err(),
+        Some(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(
+        CheckedOutputContract::parse(&" ".repeat(24 * 1024 + 1)).err(),
+        Some(Error("RESOURCE_LIMIT"))
+    );
+}
+
+#[test]
+fn checked_output_requires_exact_output_and_subject_slots_without_gating_on_verdict() {
+    let artifact = ArtifactRef::local(WS, &blob_digest(b"prior"), 5).unwrap();
+    let prior = success(
+        None,
+        vec![entry(1, Coverage::Materialized(artifact))],
+        vec![],
+    )
+    .unwrap();
+    let prior_materialization = &NativeMaterialization::from_accepted_bundle("prior", &prior)[0];
+    let checked = ProposedCheck {
+        contract: id("contract", 1),
+        subject: prior_materialization.check_subject(),
+        verdict: Verdict::Fail,
+    };
+    let sibling = ProposedCheck {
+        contract: id("contract", 2),
+        ..checked.clone()
+    };
+    let outputs = MaterializedOutputContract::new(vec![slot(1)]).unwrap();
+    let contract = CheckedOutputContract::new(
+        outputs.clone(),
+        vec![check_slot("prior", &sibling), check_slot("prior", &checked)],
+    )
+    .unwrap();
+    let artifact = ArtifactRef::local(WS, &blob_digest(b"new"), 3).unwrap();
+    let output = entry(1, Coverage::Materialized(artifact));
+    let with = |check: ProposedCheck| {
+        success(None, vec![output.clone()], vec![sibling.clone(), check]).unwrap()
+    };
+    let bundle = with(checked.clone());
+    assert!(contract.matches(&bundle));
+    assert!(!outputs.matches(&bundle));
+    assert_eq!(
+        bundle.checked_materialized_outputs(),
+        Some(std::slice::from_ref(&output))
+    );
+    assert!(bundle.materialized_outputs().is_none());
+    assert!(bundle.empty_outputs().is_none());
+    assert!(bundle.mixed_outputs().is_none());
+    assert!(!bundle.is_inline_ordinary());
+    assert_eq!(bundle.status(), OutcomeStatus::Succeeded);
+    assert_eq!(bundle.artifacts().count(), 1);
+
+    let records = NativeMaterialization::from_accepted_bundle("current", &bundle);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].coordinate, output.coordinate);
+    assert_ne!(records[0].check_subject(), checked.subject);
+    assert_eq!(records[0].commit, "current");
+    let parsed = ResultBundle::parse(bundle.canonical_bytes()).unwrap();
+    assert_eq!(
+        NativeMaterialization::from_accepted_bundle("current", &parsed),
+        records
+    );
+
+    let mut alternate = checked.clone();
+    alternate.verdict = Verdict::Pass;
+    let passed = with(alternate);
+    assert!(contract.matches(&passed));
+    assert_ne!(passed.outcome_digest(), bundle.outcome_digest());
+    let mut alternate = checked.clone();
+    alternate.subject.result_id = id("result", 4);
+    let wrong_subject = with(alternate);
+    assert!(!contract.matches(&wrong_subject));
+    assert_ne!(wrong_subject.outcome_digest(), bundle.outcome_digest());
+    let mut alternate = checked.clone();
+    alternate.subject.materialization_id = id("materialization", 4);
+    assert!(!contract.matches(&with(alternate)));
+    let mut alternate = checked.clone();
+    alternate.contract = id("contract", 4);
+    assert!(!contract.matches(&with(alternate)));
+
+    let mut another_binding = output.clone();
+    another_binding.binding = id("asset_binding", 2);
+    let mut another_coordinate = output.clone();
+    another_coordinate.coordinate = id("asset_coordinate", 2);
+    let checks = vec![sibling, checked];
+    for outputs in [
+        vec![another_coordinate.clone()],
+        vec![another_binding],
+        vec![output.clone(), another_coordinate],
+    ] {
+        let other = success(None, outputs, checks.clone()).unwrap();
+        assert!(other.checked_materialized_outputs().is_some());
+        assert!(!contract.matches(&other));
+    }
+    let short = success(None, vec![output.clone()], vec![checks[0].clone()]).unwrap();
+    assert!(!contract.matches(&short));
+    let extra = success(None, vec![output], [checks, vec![check(4)]].concat()).unwrap();
+    assert!(!contract.matches(&extra));
+}
+
+#[test]
+fn checked_output_shape_refuses_returns_empty_coverage_and_unbounded_evidence() {
+    let artifact = ArtifactRef::local(WS, &blob_digest(b""), 0).unwrap();
+    let output = entry(1, Coverage::Materialized(artifact.clone()));
+    let other = entry(2, Coverage::CompletedEmpty);
+    for (ret, outputs, checks) in [
+        (
+            Some(ReturnValue::Null),
+            vec![output.clone()],
+            vec![check(1)],
+        ),
+        (None, vec![], vec![check(1)]),
+        (None, vec![other.clone()], vec![check(1)]),
+        (None, vec![output.clone(), other], vec![check(1)]),
+        (None, vec![output.clone()], (1..=65).map(check).collect()),
+        (
+            None,
+            (1..=65)
+                .map(|n| entry(n, Coverage::Materialized(artifact.clone())))
+                .collect(),
+            vec![check(1)],
+        ),
+    ] {
+        let bundle = success(ret, outputs, checks).unwrap();
+        assert!(bundle.checked_materialized_outputs().is_none());
+        assert!(NativeMaterialization::from_accepted_bundle("current", &bundle).is_empty());
+    }
+    let unchecked = success(None, vec![output], vec![]).unwrap();
+    assert!(unchecked.checked_materialized_outputs().is_none());
+    assert!(unchecked.materialized_outputs().is_some());
+    assert_eq!(
+        NativeMaterialization::from_accepted_bundle("current", &unchecked).len(),
+        1
+    );
+    let failed = ResultBundle::new(WS, ProposedOutcome::Failed).unwrap();
+    assert!(failed.checked_materialized_outputs().is_none());
+}
+
+#[test]
+fn native_check_subject_result_binds_exact_materialization_and_artifact_identity() {
+    let project = |workspace, commit, coordinate, version| {
+        let artifact =
+            ArtifactRef::s3(workspace, &blob_digest(b"v"), 1, "managed-bucket", version).unwrap();
+        let bundle = ResultBundle::new(
+            workspace,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs: vec![entry(coordinate, Coverage::Materialized(artifact))],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        NativeMaterialization::from_accepted_bundle(commit, &bundle)
+            .pop()
+            .unwrap()
+    };
+    let accepted = project(WS, "commit", 1, "version-1");
+    let subject = accepted.check_subject();
+    subject.validate().unwrap();
+    assert_eq!(
+        subject,
+        project(WS, "commit", 1, "version-1").check_subject()
+    );
+    assert_eq!(subject.materialization_id, accepted.id);
+    for altered in [
+        project(WS, "another-commit", 1, "version-1"),
+        project(WS, "commit", 2, "version-1"),
+        project(
+            "workspace:r128:00000000000000000000000000000000",
+            "commit",
+            1,
+            "version-1",
+        ),
+        project(WS, "commit", 1, "version-2"),
+    ] {
+        assert_ne!(subject.result_id, altered.check_subject().result_id);
+    }
+    let changed_version = project(WS, "commit", 1, "version-2");
+    assert_eq!(subject.materialization_id, changed_version.id);
+    assert_eq!(
+        accepted.artifact.blob_digest(),
+        changed_version.artifact.blob_digest()
+    );
 }
 
 #[test]
