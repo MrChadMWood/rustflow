@@ -1431,18 +1431,27 @@ class LocalRerun(unittest.TestCase):
 
     def test_cli_and_sdk_pass_exact_repair_bytes_and_original_plan(self):
         original = self.source.read_bytes()
-        repair = original.replace(b"return flag", "return not flag  # réparé".encode())
-        self.repair_source.write_bytes(repair)
         _, frame = local._run_request(self.source, self.target, 1)
-        expected = {
-            **json.loads(frame),
-            "repair_source": repair.decode(),
-        }
-        lineage = {
-            **self.lineage,
-            "repair": {"task": "b", "source_digest": "sha256:" + "d" * 64},
-        }
-        for postgres, dry in ((False, True), (False, False), (True, True), (True, False)):
+        for postgres, dry, multi in (
+            (postgres, dry, multi)
+            for postgres in (False, True)
+            for dry in (False, True)
+            for multi in (False, True)
+        ):
+            repair = original.replace(b"return flag", "return not flag  # réparé".encode())
+            if multi:
+                repair = repair.replace(b"def c(): return None", b"def c(): return 7")
+            self.repair_source.write_bytes(repair)
+            expected = {**json.loads(frame), "repair_source": repair.decode()}
+            names = ["c", "b"] if multi else ["b"]
+            rerun_kw = {"repair_tasks": iter(names)} if multi else {"repair_task": "b"}
+            lineage = {
+                **self.lineage,
+                "repair": {
+                    **({"tasks": ["b", "c"]} if multi else {"task": "b"}),
+                    "source_digest": "sha256:" + "d" * 64,
+                },
+            }
             backend = ["--postgres"] if postgres else ["--from-db", str(self.parent)]
             if dry:
                 destination = ["--dry-run"]
@@ -1452,7 +1461,7 @@ class LocalRerun(unittest.TestCase):
                 destination = ["--db", str(self.target)]
             report = {**(self.dry if dry else self.executed), "rerun": lineage}
             with (
-                self.subTest(postgres=postgres, dry_run=dry),
+                self.subTest(postgres=postgres, dry_run=dry, multi=multi),
                 patch(
                     "flow_sdk.local.subprocess.run", return_value=self.result(report)
                 ) as native,
@@ -1461,7 +1470,7 @@ class LocalRerun(unittest.TestCase):
                     local.rerun(
                         self.source,
                         None if postgres else self.parent,
-                        iter(["b"]),
+                        iter(names),
                         db=None if postgres or dry else self.target,
                         postgres=postgres,
                         target_database="target" if postgres and not dry else None,
@@ -1469,22 +1478,19 @@ class LocalRerun(unittest.TestCase):
                         include_downstream=True,
                         include_upstream=True,
                         repair_source=self.repair_source,
-                        repair_task="b",
+                        **rerun_kw,
                     ),
                     report,
                 )
-                seeds = ["--task", "b", "--include-downstream", "--include-upstream"]
+                seeds = [item for name in names for item in ("--task", name)]
+                seeds += ["--include-downstream", "--include-upstream"]
+                repairs = [item for name in names for item in ("--repair-task", name)]
                 self.assertEqual(
                     _local_cli.main(
                         ["rerun", str(self.source), *backend]
                         + seeds
                         + destination
-                        + [
-                            "--repair-source",
-                            str(self.repair_source),
-                            "--repair-task",
-                            "b",
-                        ]
+                        + ["--repair-source", str(self.repair_source), *repairs]
                     ),
                     0,
                 )
@@ -1496,8 +1502,7 @@ class LocalRerun(unittest.TestCase):
                             local._NATIVE,
                             *(["rerun-postgres"] if postgres else ["rerun", *backend]),
                             *seeds,
-                            "--repair-task",
-                            "b",
+                            *repairs,
                             *destination,
                             "--python",
                             os.path.abspath(sys.executable),
@@ -1553,6 +1558,66 @@ class LocalRerun(unittest.TestCase):
                 read_source.assert_not_called()
                 native.assert_not_called()
 
+    def test_multi_repair_refuses_invalid_names_and_ambiguous_sources_before_reads(self):
+        sentinel = "do-not-echo-this-value"
+
+        def too_many():
+            yield from (f"task_{i}" for i in range(65))
+            self.fail("repair_tasks consumed more than 65 entries")
+
+        with (
+            patch("flow_sdk.local.subprocess.run") as native,
+            patch("flow_sdk.local._read_source") as read_source,
+        ):
+            for kwargs, error in (
+                ({"repair_tasks": ["b", "c"], "repair_source": None}, "supplied together"),
+                ({"repair_tasks": ["b"], "repair_task": "b"}, "mutually exclusive"),
+                ({"repair_tasks": ["b", "c"]}, "explicitly selected"),
+                *(
+                    ({"repair_tasks": value}, "distinct ASCII")
+                    for value in ([], "b", b"b", 3, ["b", "b"], ["b", sentinel], too_many())
+                ),
+            ):
+                with (
+                    self.subTest(kwargs=kwargs),
+                    self.assertRaisesRegex(ValueError, error) as failure,
+                ):
+                    local.rerun(
+                        self.source,
+                        self.parent,
+                        ["b"],
+                        dry_run=True,
+                        include_downstream=True,
+                        **{"repair_source": self.repair_source, **kwargs},
+                    )
+                self.assertNotIn(sentinel, str(failure.exception))
+            repair_b = ["--repair-task", "b"]
+            repair_c = ["--repair-task", "c"]
+            source = ["--repair-source", sentinel]
+            for flags, error in (
+                (repair_b + repair_c, "supplied together"),
+                (repair_b + repair_c + source, "explicitly selected"),
+                (repair_b + repair_b + source, "distinct ASCII"),
+                (repair_b + ["--repair-task", sentinel] + source, "distinct ASCII"),
+                (repair_b + source + ["--repair-source", "other"], "only once"),
+            ):
+                with (
+                    self.subTest(flags=flags),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    self.assertEqual(
+                        _local_cli.main(
+                            self.cli
+                            + ["--task", "b", "--include-downstream", "--dry-run"]
+                            + flags
+                        ),
+                        2,
+                    )
+                    self.assertIn(error, stderr.getvalue())
+                    self.assertNotIn(sentinel, stderr.getvalue())
+            read_source.assert_not_called()
+            native.assert_not_called()
+
     def test_repair_source_is_bounded_regular_utf8_but_native_checks_edits(self):
         def rerun():
             return local.rerun(
@@ -1589,6 +1654,7 @@ class LocalRerun(unittest.TestCase):
     def test_inspect_accepts_strict_optional_repair_lineage_without_sources(self):
         self.source.unlink()
         repair = {"task": "b", "source_digest": "sha256:" + "d" * 64}
+        multi = {"tasks": ["b", "c"], "source_digest": repair["source_digest"]}
         with patch("flow_sdk.local.subprocess.run") as native:
             for value in (
                 None,
@@ -1599,12 +1665,24 @@ class LocalRerun(unittest.TestCase):
                 {**repair, "task": "source"},
                 {**repair, "source_digest": True},
                 {**repair, "source_digest": "sha256:" + "D" * 64},
+                {**multi, "task": "b"},
+                {**multi, "extra": "unexpected"},
+                {**multi, "source_digest": False},
+                *(
+                    {**multi, "tasks": names}
+                    for names in (
+                        [], ["b"], ["c", "b"], ["b", "b"], ["b", "source"],
+                        ["B", "c"], ["b", []], "bc", {"b": "c"},
+                        [f"task_{i:02}" for i in range(65)],
+                    )
+                ),
                 repair,
+                multi,
             ):
                 report = {**self.executed, "rerun": {**self.lineage, "repair": value}}
                 native.return_value = self.result(report)
                 with self.subTest(repair=value):
-                    if value == repair:
+                    if value in (repair, multi):
                         self.assertEqual(local.inspect(self.target), report)
                         self.assertIsNone(native.call_args.kwargs["input"])
                     else:
@@ -1612,6 +1690,22 @@ class LocalRerun(unittest.TestCase):
                             local.LocalCommandError, "invalid report"
                         ):
                             local.inspect(self.target)
+
+    def test_inspect_accepts_a_full_repair_set_in_ascii_order(self):
+        names = sorted(["_first", "a", "Z", *(f"t{i:02}" for i in range(61))])
+        lineage = {
+            **self.lineage,
+            "selected": names[::-1],
+            "reused": {},
+            "repair": {"tasks": names, "source_digest": "sha256:" + "d" * 64},
+        }
+        report = {
+            "version": 1,
+            "rerun": lineage,
+            "tasks": {name: {"status": "pending"} for name in names},
+        }
+        with patch("flow_sdk.local.subprocess.run", return_value=self.result(report)):
+            self.assertEqual(local.inspect(self.target), report)
 
     def test_expansion_options_are_rerun_only_and_require_bools(self):
         sentinel = "do-not-echo-this-value"
@@ -1740,22 +1834,29 @@ class LocalRerun(unittest.TestCase):
             self.assertIsNone(native.call_args.kwargs["input"])
 
     def test_resume_linked_cli_and_sdk_send_the_exact_rerun_plan(self):
-        repair = self.source.read_bytes().replace(
+        original = self.source.read_bytes()
+        single = original.replace(
             b"return flag", "return not flag  # réparé".encode()
         )
-        self.repair_source.write_bytes(repair)
-        for postgres, repaired in ((False, False), (False, True), (True, False), (True, True)):
+        multi = single.replace(b"def c(): return None", b"def c(): return 7")
+        for postgres, count in (
+            (postgres, count) for postgres in (False, True) for count in range(3)
+        ):
             backend = ["--postgres"] if postgres else ["--db", str(self.target)]
             args = ["resume-linked", str(self.source), *backend]
-            repair_kw = {"repair_source": self.repair_source} if repaired else {}
-            repair_flag = (
-                ["--repair-source", str(self.repair_source)] if repaired else []
-            )
+            repair_kw = {"repair_source": self.repair_source} if count else {}
+            repair_flag = ["--repair-source", str(self.repair_source)] if count else []
             lineage = self.lineage
-            if repaired:
+            rerun_kw = {}
+            if count:
+                self.repair_source.write_bytes(single if count == 1 else multi)
+                rerun_kw = {"repair_tasks": ("b",) if count == 1 else ("c", "b")}
                 lineage = {
                     **lineage,
-                    "repair": {"task": "b", "source_digest": "sha256:" + "d" * 64},
+                    "repair": {
+                        **({"task": "b"} if count == 1 else {"tasks": ["b", "c"]}),
+                        "source_digest": "sha256:" + "d" * 64,
+                    },
                 }
             report = {**self.executed, "rerun": lineage}
             _, frame = local._rerun_request(
@@ -1769,11 +1870,11 @@ class LocalRerun(unittest.TestCase):
                 workers=2,
                 include_downstream=False,
                 include_upstream=False,
-                repair_task="b" if repaired else None,
+                **rerun_kw,
                 **repair_kw,
             )
             with (
-                self.subTest(postgres=postgres, repaired=repaired),
+                self.subTest(postgres=postgres, repairs=count),
                 patch.dict(os.environ, RUSTFLOW_POSTGRES_DSN="do-not-copy-this-dsn"),
                 patch.dict(sys.modules, {"calendar": None}),
                 patch(

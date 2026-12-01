@@ -647,6 +647,15 @@ def _task_selection(names):
     )
 
 
+def _bounded_task_names(tasks):
+    if not isinstance(tasks, (str, bytes, bytearray)):
+        try:
+            return list(islice(tasks, _TASK_LIMIT + 1))
+        except TypeError:
+            pass
+    return []
+
+
 def _rerun_request(
     source,
     from_db,
@@ -661,6 +670,7 @@ def _rerun_request(
     include_upstream,
     repair_source=None,
     repair_task=None,
+    repair_tasks=None,
     artifact_root=None,
 ):
     if type(postgres) is not bool:
@@ -686,20 +696,27 @@ def _rerun_request(
             raise ValueError("target_database requires postgres=True")
         if type(dry_run) is not bool or (db is not None) == dry_run:
             raise ValueError("select exactly one of db or dry_run=True")
-    if (repair_source is None) != (repair_task is None):
-        raise ValueError("repair_source and repair_task must be supplied together")
-    names = ()
-    if not isinstance(tasks, (str, bytes, bytearray)):
-        try:
-            names = list(islice(tasks, _TASK_LIMIT + 1))
-        except TypeError:
-            pass
+    if repair_task is not None and repair_tasks is not None:
+        raise ValueError("repair_task and repair_tasks are mutually exclusive")
+    has_repair_tasks = repair_task is not None or repair_tasks is not None
+    if (repair_source is not None) != has_repair_tasks:
+        raise ValueError(
+            "repair_source and either repair_task or repair_tasks must be supplied together"
+        )
+    names = _bounded_task_names(tasks)
     if not _task_selection(names):
         raise ValueError("tasks must contain 1 to 64 distinct ASCII task names")
-    if repair_task is not None and (
-        not _identifier(repair_task) or repair_task not in names
-    ):
-        raise ValueError("repair_task must be an explicitly selected task")
+    repairs = []
+    if repair_task is not None:
+        if not _identifier(repair_task) or repair_task not in names:
+            raise ValueError("repair_task must be an explicitly selected task")
+        repairs = [repair_task]
+    elif repair_tasks is not None:
+        repairs = _bounded_task_names(repair_tasks)
+        if not _task_selection(repairs):
+            raise ValueError("repair_tasks must contain 1 to 64 distinct ASCII task names")
+        if not set(repairs).issubset(names):
+            raise ValueError("repair_tasks must all be explicitly selected tasks")
     arguments = [] if postgres else ["--from-db", _db_path(from_db, "--from-db")]
     for name in names:
         arguments.extend(("--task", name))
@@ -707,8 +724,8 @@ def _rerun_request(
         arguments.append("--include-downstream")
     if include_upstream:
         arguments.append("--include-upstream")
-    if repair_task is not None:
-        arguments.extend(("--repair-task", repair_task))
+    for name in repairs:
+        arguments.extend(("--repair-task", name))
     if dry_run:
         arguments.append("--dry-run")
     elif postgres:
@@ -774,6 +791,27 @@ def _digest(value):
     return type(value) is str and _DIGEST.fullmatch(value) is not None
 
 
+def _check_repair(repair, selected):
+    if type(repair) is not dict or not _digest(repair.get("source_digest")):
+        raise ValueError
+    if repair.keys() == {"task", "source_digest"}:
+        name = repair["task"]
+        if not _identifier(name) or name not in selected:
+            raise ValueError
+    elif repair.keys() == {"tasks", "source_digest"}:
+        names = repair["tasks"]
+        if (
+            type(names) is not list
+            or len(names) < 2
+            or not _task_selection(names)
+            or names != sorted(names)
+            or not set(names) <= selected
+        ):
+            raise ValueError
+    else:
+        raise ValueError
+
+
 def _check_rerun(lineage, *, allow_recomputed):
     required_fields = {
         "parent",
@@ -804,15 +842,7 @@ def _check_rerun(lineage, *, allow_recomputed):
         raise ValueError
     selected = set(selected)
     if "repair" in lineage:
-        repair = lineage["repair"]
-        if (
-            type(repair) is not dict
-            or repair.keys() != {"task", "source_digest"}
-            or not _identifier(repair["task"])
-            or repair["task"] not in selected
-            or not _digest(repair["source_digest"])
-        ):
-            raise ValueError
+        _check_repair(lineage["repair"], selected)
     reused = lineage["reused"]
     if type(reused) is not dict or not reused.keys() <= selected:
         raise ValueError
@@ -1272,6 +1302,7 @@ def rerun(
     include_upstream=False,
     repair_source=None,
     repair_task=None,
+    repair_tasks=None,
     artifact_root=None,
 ):
     """Select tasks from an ordinary local run using the exact original source.
@@ -1290,11 +1321,13 @@ def rerun(
     predecessors without retained accepted success and does not expand downstream
     from these additions. Both options require bools.
 
-    To repair one task body, supply both repair_source (a trusted UTF-8
-    Python file up to 64 KiB) and repair_task (one of the explicitly selected names).
-    Still pass the exact original file as source. The native engine verifies
-    that only the named task body changed. Repair lineage adds a repair object
-    with the task name and repair source_digest.
+    To repair task bodies, supply one repair_source (a trusted UTF-8 Python
+    file up to 64 KiB) and either repair_task (one name) or repair_tasks (an
+    iterable of 1–64 distinct names). Name only tasks explicitly listed in tasks,
+    not tasks added by expansion. Still pass the exact original file as source.
+    The native engine verifies the edits are confined to the named task bodies.
+    The repair lineage object has source_digest and either task for one name
+    or tasks for two or more names, sorted by ASCII task name.
 
     With SQLite, pass the parent path as from_db and either a fresh SQLite path
     as db or dry_run=True. On either backend, dry run creates no target and
@@ -1328,6 +1361,7 @@ def rerun(
         include_upstream=include_upstream,
         repair_source=repair_source,
         repair_task=repair_task,
+        repair_tasks=repair_tasks,
         artifact_root=artifact_root,
     )
     return _report(

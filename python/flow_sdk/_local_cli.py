@@ -157,13 +157,16 @@ def main(argv=None):
     rerun.add_argument(
         "--repair-source",
         metavar="PATH",
-        help="trusted UTF-8 Python file with one edited task body "
+        action="append",
+        help="one trusted UTF-8 Python file containing all edited task bodies "
         "(requires --repair-task)",
     )
     rerun.add_argument(
         "--repair-task",
         metavar="NAME",
-        help="explicit --task whose body was edited (requires --repair-source)",
+        action="append",
+        help="distinct explicit --task whose body was edited "
+        "(repeatable; requires --repair-source)",
     )
     destination = rerun.add_mutually_exclusive_group(required=True)
     destination.add_argument(
@@ -273,6 +276,10 @@ def main(argv=None):
                 artifact_root=options.artifact_root,
             )
         elif options.command == "rerun":
+            repair_source = options.repair_source
+            if repair_source is not None and len(repair_source) != 1:
+                raise ValueError("specify --repair-source only once")
+            repairs = options.repair_task
             request = local._rerun_request(
                 options.source,
                 options.from_db,
@@ -284,8 +291,9 @@ def main(argv=None):
                 workers=options.workers,
                 include_downstream=options.include_downstream,
                 include_upstream=options.include_upstream,
-                repair_source=options.repair_source,
-                repair_task=options.repair_task,
+                repair_source=repair_source[0] if repair_source is not None else None,
+                repair_task=repairs[0] if repairs and len(repairs) == 1 else None,
+                repair_tasks=repairs if repairs and len(repairs) > 1 else None,
                 artifact_root=options.artifact_root,
             )
         elif options.command == "inspect":
