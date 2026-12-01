@@ -75,6 +75,32 @@ _DOWNSTREAM = {
 _DAG_SUCCESS = {"version": 1, "producer": _MULTI_SUCCESS, "downstream": _DOWNSTREAM}
 _BLOCKED = {"status": "blocked"}
 _FOLLOWER_FAILED = {"status": "failed"}
+_PENDING = {**_FAILED, "status": "pending"}
+_GATED_PAIR = _MULTI_SOURCE.replace("@task(assets=", "@task(after=['gate'], assets=") + '''
+@task
+def gate():
+    return False
+'''
+_GATED_FOLLOWERS = '''
+@task(after=['gate', 'produce'])
+def follow():
+    return None
+
+@task(after=['gate', 'follow'])
+def last():
+    return 7
+'''
+_GATED_SOURCE = _GATED_PAIR + _GATED_FOLLOWERS
+_GATED_ORDINARY = {
+    "gate": {"status": "succeeded", "value": False},
+    "follow": {"status": "succeeded", "value": None},
+    "last": {"status": "succeeded", "value": 7},
+}
+_GATED_FAILURE = {
+    "version": 1,
+    "producer": _PENDING,
+    "downstream": {"gate": _FOLLOWER_FAILED, "follow": _BLOCKED, "last": _BLOCKED},
+}
 
 
 def _reply(report, status=0):
@@ -262,8 +288,6 @@ class LocalMaterialization(unittest.TestCase):
                  "requires one producer"),
                 (one_follower.replace(declaration, "assets=['a:a', 'a:b', 'a:c', 'a:d', 'a:e']"),
                  "one to four declared assets"),
-                (one_follower.replace("@task(after=['produce'])", "@task")
-                  .replace(declaration, f"{declaration}, after=['follow']"), "depend on the producer"),
                 (one_follower + "\n@task\ndef other():\n    return None\n"
                   "\n@task(after=['other'])\ndef detached():\n    return None\n", "depend on the producer"),
                 (_DAG_SOURCE.replace("after=['produce']", "after=['join']", 1), "contains a cycle"),
@@ -286,6 +310,119 @@ class LocalMaterialization(unittest.TestCase):
                     self.assertEqual(stdout.getvalue(), "")
                     self.assertIn(error, stderr.getvalue())
             run.assert_not_called()
+
+    def test_sqlite_gated_graph_uses_same_frame_and_report_shape(self):
+        self._select_backend(False)
+        self.source.write_text(_GATED_SOURCE, encoding="utf-8")
+        report = {"version": 1, "producer": _MULTI_SUCCESS, "downstream": _GATED_ORDINARY}
+        with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
+            result = local.materialize(self.source, artifact_root=self.root, **self.selection)
+            self.assertEqual(result, report)
+            self.assertIs(result["downstream"]["gate"]["value"], False)
+            self.assertIsNone(result["downstream"]["follow"]["value"])
+            run.assert_called_once()
+            sdk_call = run.call_args
+            self.assertEqual(sdk_call.args, ([
+                local._NATIVE, "materialize", *self.native_backend,
+                "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
+                "--workers", "1",
+            ],))
+            self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
+                "version": 1, "source": _GATED_SOURCE, "artifacts": True,
+                "tasks": [
+                    {"name": _TASK, "inputs": {}, "after": ["gate"], "assets": [_ASSET, _OTHER]},
+                    {"name": "gate", "inputs": {}},
+                    {"name": "follow", "inputs": {}, "after": ["gate", _TASK]},
+                    {"name": "last", "inputs": {}, "after": ["follow", "gate"]},
+                ],
+            })
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(self.cli), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), report)
+            self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
+
+    def test_gated_graph_boundary_refuses_before_launch(self):
+        self._select_backend(False)
+        detached = "\n@task\ndef other():\n    return None\n"
+        with patch.object(local.subprocess, "run") as run:
+            for source, error in (
+                (_GATED_SOURCE + detached, "at most four tasks"),
+                (_GATED_PAIR + detached, "depend on the producer"),
+                (_GATED_SOURCE.replace("['gate', 'follow']", "['gate']"), "depend on the producer"),
+                (_GATED_PAIR.replace("after=['gate']", "after=['gate', 'other']") + detached,
+                 "one root prerequisite"),
+                (_GATED_PAIR.replace("@task\ndef gate", "@task(after=['other'])\ndef gate") + detached,
+                 "one root prerequisite"),
+                (_GATED_PAIR.replace("@task\ndef gate", "@task(retry={'delay_ms': 1})\ndef gate"),
+                 "does not support inputs or retry"),
+                (_GATED_PAIR.replace("after=['gate']", "inputs={'x': 'gate'}")
+                 .replace("produce()", "produce(x)"), "does not support inputs or retry"),
+            ):
+                with self.subTest(source=source):
+                    self.source.write_text(source, encoding="utf-8")
+                    self._assert_graph_refused(error)
+
+            self._select_backend(True)
+            for source in (_GATED_PAIR, _GATED_SOURCE):
+                self.source.write_text(source, encoding="utf-8")
+                self._assert_graph_refused("only on SQLite")
+            run.assert_not_called()
+
+    def _assert_graph_refused(self, error):
+        with self.assertRaisesRegex(ValueError, error):
+            local.materialize(self.source, artifact_root=self.root, **self.selection)
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+            self.assertEqual(_local_cli.main(self.cli), 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn(error, stderr.getvalue())
+
+    def test_gated_graph_definitive_failures(self):
+        self._select_backend(False)
+        for source, report in (
+            (_GATED_PAIR, {**_GATED_FAILURE, "downstream": {"gate": _FOLLOWER_FAILED}}),
+            (_GATED_SOURCE, _GATED_FAILURE),
+            (_GATED_SOURCE, {
+                **_GATED_FAILURE,
+                "producer": _FAILED,
+                "downstream": {**_GATED_FAILURE["downstream"], "gate": _GATED_ORDINARY["gate"]},
+            }),
+            (_GATED_SOURCE, {
+                **_GATED_FAILURE,
+                "producer": _MULTI_SUCCESS,
+                "downstream": {**_GATED_ORDINARY, "follow": _FOLLOWER_FAILED, "last": _BLOCKED},
+            }),
+        ):
+            self.source.write_text(source, encoding="utf-8")
+            with self.subTest(report=report), patch.object(
+                local.subprocess, "run", return_value=_reply(report, 1)
+            ) as run:
+                with self.assertRaises(local.LocalRunIncomplete) as error:
+                    local.materialize(self.source, artifact_root=self.root, **self.selection)
+                self.assertEqual(error.exception.report, report)
+                with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                    self.assertEqual(_local_cli.main(self.cli), 1)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(run.call_count, 2)
+
+    def test_gated_graph_rejects_inconsistent_or_uncertain_reports(self):
+        self._select_backend(False)
+        self.source.write_text(_GATED_SOURCE, encoding="utf-8")
+        blocked = {"follow": _BLOCKED, "last": _BLOCKED}
+        for result in (
+            subprocess.CompletedProcess([], 2, b"", _PRIVATE.encode()),
+            _reply(_GATED_FAILURE),  # pending requires exit 1
+            _reply(_GATED_FAILURE, -9),  # a lost command cannot establish a definitive report
+            _reply({**_GATED_FAILURE, "producer": _FAILED}, 1),
+            _reply({**_GATED_FAILURE, "producer": _MULTI_SUCCESS}, 1),
+            _reply({**_GATED_FAILURE, "producer": {**_PENDING, "materialization": _EVIDENCE}}, 1),
+            _reply({**_GATED_FAILURE, "downstream": blocked}, 1),  # missing prerequisite
+            _reply({**_GATED_FAILURE, "downstream": {**blocked, "gate": _GATED_ORDINARY["gate"]}}, 1),
+            _reply({**_GATED_FAILURE, "downstream": {**blocked, "gate": _BLOCKED}}, 1),
+            _reply({**_GATED_FAILURE, "downstream": {**blocked, "gate": {"status": "held"}}}, 1),
+            _reply({**_GATED_FAILURE, "downstream": {**_GATED_ORDINARY, "gate": _FOLLOWER_FAILED}}, 1),
+        ):
+            self._assert_cli_rejected(self.cli, result)
 
     @_both_backends
     def test_dag_definitive_failures_keep_producer_evidence_if_accepted(self):
@@ -321,7 +458,9 @@ class LocalMaterialization(unittest.TestCase):
             _reply({**_DAG_SUCCESS, "private": _PRIVATE}),
             _reply({**_DAG_SUCCESS, "producer": {**_MULTI_SUCCESS, "task": "left"}}),
             _reply({**_DAG_SUCCESS, "producer": _SUCCESS}),
-            _reply({**_DAG_SUCCESS, "producer": _FAILED}, 1),
+             _reply({**_DAG_SUCCESS, "producer": _FAILED}, 1),
+            _reply({**_DAG_SUCCESS, "producer": _PENDING,
+                    "downstream": dict.fromkeys(_DOWNSTREAM, _BLOCKED)}, 1),
             _reply({**_DAG_SUCCESS, "producer": {**_FAILED, "status": "held"},
                     "downstream": dict.fromkeys(_DOWNSTREAM, _BLOCKED)}, 1),
             _reply({**_DAG_SUCCESS, "producer": _FAILED,
@@ -353,9 +492,11 @@ class LocalMaterialization(unittest.TestCase):
             _local_cli.main(["materialize", "--help"])
         self.assertEqual(exc.exception.code, 0)
         help_text = " ".join(stdout.getvalue().split())
-        for text in ("one worker", "SQLite and PostgreSQL support up to three ordinary tasks",
-                     "without assets", "directly or transitively on the root via after",
-                     "No inputs or retries"):
+        for text in ("one worker", "SQLite and PostgreSQL support a root producer with up to three",
+                     "SQLite also supports one ordinary root prerequisite", "up to two ordinary followers",
+                     "directly or transitively on the producer via after",
+                     "No inputs or retries", "all non-producer tasks in downstream",
+                     "producer pending without evidence"):
             self.assertIn(text, help_text)
 
     @_both_backends

@@ -1200,17 +1200,15 @@ def _check_materialization_report(report, asset, task, declared_assets, expected
         raise ValueError
 
 
-def _check_dag_materialization_report(report, task, declared_assets, followers, returncode):
+def _check_dag_materialization_report(
+    report, task, declared_assets, ordinary, prerequisite, returncode
+):
     if not _version_one(report) or report.keys() != {"version", "producer", "downstream"}:
         raise ValueError
-    producer = report["producer"]
-    _check_materialization_report(
-        producer, declared_assets[0], task, declared_assets, ("succeeded", "failed")
-    )
     downstream = report["downstream"]
-    if type(downstream) is not dict or downstream.keys() != followers.keys():
+    if type(downstream) is not dict or downstream.keys() != ordinary.keys():
         raise ValueError
-    statuses = {task: producer["status"]}
+    statuses = {}
     for name, entry in downstream.items():
         if type(entry) is not dict:
             raise ValueError
@@ -1221,7 +1219,13 @@ def _check_dag_materialization_report(report, task, declared_assets, followers, 
         elif status not in ("failed", "blocked") or entry.keys() != {"status"}:
             raise ValueError
         statuses[name] = status
-    for name, predecessors in followers.items():
+    expected = ("succeeded", "failed")
+    if prerequisite is not None and statuses[prerequisite] == "failed":
+        expected = ("pending",)
+    producer = report["producer"]
+    _check_materialization_report(producer, declared_assets[0], task, declared_assets, expected)
+    statuses[task] = producer["status"]
+    for name, predecessors in ordinary.items():
         ready = all(statuses[predecessor] == "succeeded" for predecessor in predecessors)
         if ready != (statuses[name] != "blocked"):
             raise ValueError
@@ -1229,7 +1233,9 @@ def _check_dag_materialization_report(report, task, declared_assets, followers, 
         raise ValueError
 
 
-def _materialization_report(result, asset, *, task=None, declared_assets=None, followers=None):
+def _materialization_report(
+    result, asset, *, task=None, declared_assets=None, ordinary=None, prerequisite=None
+):
     expected = _MATERIALIZATION_STATUSES
     unknown = ""
     if task is not None:
@@ -1242,11 +1248,11 @@ def _materialization_report(result, asset, *, task=None, declared_assets=None, f
         )
     try:
         report = _decode(result.stdout)
-        if followers is None:
+        if ordinary is None:
             _check_materialization_report(report, asset, task, declared_assets, expected)
         else:
             _check_dag_materialization_report(
-                report, task, declared_assets, followers, result.returncode
+                report, task, declared_assets, ordinary, prerequisite, result.returncode
             )
     except (ValueError, RecursionError):
         raise LocalCommandError(
@@ -1257,7 +1263,7 @@ def _materialization_report(result, asset, *, task=None, declared_assets=None, f
     return report
 
 
-def _materialization_graph(tasks):
+def _materialization_graph(tasks, *, postgres):
     if len(tasks) == 1:
         entry = tasks[0]
         if (
@@ -1269,7 +1275,7 @@ def _materialization_graph(tasks):
             raise ValueError(
                 "materialize requires one to four declared assets and no inputs, after, or retry"
             )
-        return entry, None
+        return entry, None, None
     if len(tasks) > 4:
         raise ValueError("materialize supports at most four tasks")
     if any(entry["inputs"] or "retry" in entry for entry in tasks):
@@ -1280,36 +1286,59 @@ def _materialization_graph(tasks):
             "multi-task materialize requires one producer with one to four declared assets"
         )
     producer = producers[0]
-    followers = {
+    ordinary = {
         entry["name"]: entry.get("after", ()) for entry in tasks if entry is not producer
     }
-    # _execution_plan already checked that all edges name existing tasks and are
-    # acyclic. With only control edges, exactly one root implies reachability.
-    if producer.get("after") or not all(followers.values()):
+    # _execution_plan already checked that all edges name existing tasks and are acyclic.
+    predecessors = producer.get("after", ())
+    prerequisite = None
+    if predecessors:
+        if postgres:
+            raise ValueError("a materialization prerequisite is supported only on SQLite")
+        if len(predecessors) != 1 or ordinary[predecessors[0]]:
+            raise ValueError(
+                "materialize requires exactly one root prerequisite directly before the producer"
+            )
+        prerequisite = predecessors[0]
+
+    # A follower may also name the prerequisite, but needs a path from the producer.
+    reached = {producer["name"]}
+    for _ in ordinary:
+        reached |= {
+            name for name, parents in ordinary.items() if reached.intersection(parents)
+        }
+    if ordinary.keys() - reached - {prerequisite}:
         raise ValueError(
             "multi-task materialize requires every follower to depend on the producer via after"
         )
-    return producer, followers
+    return producer, ordinary, prerequisite
 
 
 def materialize(source, db=None, *, postgres=False, artifact_root):
-    """Materialize a root producer's declared assets in a fresh local database.
+    """Materialize a producer's declared assets in a fresh local database.
 
     Select a SQLite path or postgres=True (trusted local RUSTFLOW_POSTGRES_DSN).
-    The root must declare one to four asset keys. Either backend allows up to three
-    ordinary tasks without assets, each depending on the producer directly or
-    transitively through after. No task may declare inputs or retry. One worker
-    runs the graph. The producer returns bytes for one key or a dict from every
-    declared key to bytes for multiple keys (at most 2 KiB total). Pass an
-    absolute path to an existing private local artifact store.
+    A root producer may have up to three ordinary followers on either backend.
+    SQLite also allows one ordinary root prerequisite directly before the producer
+    and up to two ordinary followers. The producer runs only after committed
+    prerequisite success. The producer declares one to four asset keys; other
+    tasks declare none. Every follower must depend on the producer directly or
+    transitively through after and may also name the prerequisite. No task may
+    declare inputs or retry. One worker runs the graph. The producer returns
+    bytes for one key or a dict from every declared key to bytes for multiple
+    keys (at most 2 KiB total). Pass an absolute path to an existing private
+    local artifact store.
 
     The version-1 producer report names the first key in lexical order as
     "asset". Producer success includes "materialization" for one key or a
     "materializations" map for multiple keys accepted together. A multi-task
-    run wraps this report under "producer" and adds a "downstream" map of
-    follower statuses and scalar values (only on success, including False and
-    None). A definitive failure raises LocalRunIncomplete with the report,
-    which retains evidence if the producer succeeded before a follower failed.
+    run wraps this report under "producer" and adds a "downstream" map of all
+    non-producer tasks, including the prerequisite despite the name. Entries
+    contain statuses and scalar values (only on success, including False and None).
+    A definitive failure raises LocalRunIncomplete with the report. If the
+    prerequisite failed, the producer is pending without evidence and all
+    followers are blocked. If a follower failed after producer success, the
+    report retains the producer's evidence.
     If a submitted command has no usable report, inspect before taking further
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
@@ -1319,7 +1348,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
     plan = _execution_plan(source)
-    entry, followers = _materialization_graph(plan["tasks"])
+    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"], postgres=postgres)
     assets = entry["assets"]
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)
@@ -1332,7 +1361,12 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
             f"cannot obtain a materialization report from the local engine{_MATERIALIZATION_UNKNOWN}"
         ) from None
     return _materialization_report(
-        result, assets[0], task=entry["name"], declared_assets=assets, followers=followers
+        result,
+        assets[0],
+        task=entry["name"],
+        declared_assets=assets,
+        ordinary=ordinary,
+        prerequisite=prerequisite,
     )
 
 

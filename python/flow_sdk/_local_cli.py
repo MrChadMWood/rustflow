@@ -70,7 +70,7 @@ def main(argv=None):
         prog="flow",
         description=(
             "Plan, run, resume, rerun, or inspect a local Python DAG, "
-            "materialize a root task's assets, cancel one task, restore a missing artifact, "
+            "materialize a producer's assets, cancel one task, restore a missing artifact, "
             "or recover a local deployment."
         ),
         allow_abbrev=False,
@@ -82,11 +82,19 @@ def main(argv=None):
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     materialize = commands.add_parser(
         "materialize",
-        help="materialize one to four assets from a root task",
+        help="materialize one to four assets from one producer",
         description=(
-            "Materialize one to four assets from a root task with one worker. "
-            "SQLite and PostgreSQL support up to three ordinary tasks without assets "
-            "depending directly or transitively on the root via after. No inputs or retries."
+            "Materialize one to four assets from one producer with one worker. "
+            "SQLite and PostgreSQL support a root producer with up to three ordinary followers. "
+            "SQLite also supports one ordinary root prerequisite directly before the producer "
+            "and up to two ordinary followers. Followers must depend directly or transitively "
+            "on the producer via after and may also name the prerequisite. "
+            "Other tasks cannot declare assets. No inputs or retries."
+        ),
+        epilog=(
+            "Multi-task reports list all non-producer tasks in downstream, including the "
+            "prerequisite. A failed prerequisite leaves the producer pending without evidence "
+            "and followers blocked (exit 1)."
         ),
         allow_abbrev=False,
     )
