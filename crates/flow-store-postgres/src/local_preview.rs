@@ -14,7 +14,32 @@ mod recovery;
 mod rerun_source;
 mod rerun_target;
 
+pub struct PreviewInspection {
+    pub tasks: Vec<TaskSnapshot>,
+    pub link: Option<flow_store::native_task::local_preview::PreviewRerun>,
+    pub placement_revision: Option<i64>,
+}
+
 impl PostgresTasks {
+    /// Read one passive snapshot, including on an inactive copy. This does
+    /// not provide a handle that can register workers or enter resume.
+    pub fn inspect_local_preview(client: &mut Client) -> Result<PreviewInspection, Error> {
+        let mut tx = read_transaction(client)?;
+        require_preview_server(&mut tx)?;
+        let (deployment, _) = preview_identity(&mut tx)?;
+        let tasks = read_tasks(&mut tx, &deployment, None)?;
+        if tasks.is_empty() {
+            return Err(Error::Invariant);
+        }
+        let view = PreviewInspection {
+            tasks,
+            link: rerun_target::read_validated_link(&mut tx)?,
+            placement_revision: placement::read_head(&mut tx)?,
+        };
+        tx.commit()?;
+        Ok(view)
+    }
+
     /// Initialize a fresh preview in a dedicated, precreated PostgreSQL 16+
     /// database. Schema and identity commit together; no database is created.
     pub fn initialize_local_preview(mut client: Client) -> Result<Self, Error> {

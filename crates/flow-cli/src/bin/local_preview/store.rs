@@ -181,11 +181,13 @@ impl Backend {
                 })
             }
             Self::Postgres => {
-                let store = SocketEndpoint::from_env()?.open_read_only()?;
+                let view = PostgresTasks::inspect_local_preview(
+                    &mut SocketEndpoint::from_env()?.connect(true)?,
+                )?;
                 Ok(PreviewInspection {
-                    tasks: store.snapshot()?,
-                    link: store.local_preview_rerun_link()?,
-                    placement_revision: store.local_preview_placement_revision()?,
+                    tasks: view.tasks,
+                    link: view.link,
+                    placement_revision: view.placement_revision,
                 })
             }
         }
