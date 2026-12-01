@@ -66,3 +66,17 @@ what to do; do not automatically retry activation.
 
 SDK methods use the same operations: `recovery_status`, `recovery_deactivate`,
 `recovery_copy`, `recovery_validate` and `recovery_activate` in `flow_sdk.local`.
+
+## Verify an installed wheel
+
+Run both journeys with the CPython version matching the wheel:
+
+```sh
+python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres
+```
+
+The PostgreSQL journey uses a disposable socket-only server with persistent
+container storage. It abruptly stops and reopens that server after loading the
+inactive copy. This exercises process-loss recovery, not storage-device loss
+or failover to another host.
