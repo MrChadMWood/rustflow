@@ -113,6 +113,288 @@ fn shared_retained_dag_checks_canonical_shape_and_producer_assets() {
     }
 }
 
+fn artifact_return(reference: ArtifactRef) -> ResultBundle {
+    ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(flow_model::result_bundle::ReturnValue::Artifact(reference)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn artifact_input_dag_has_a_canonical_sqlite_only_role_and_accepts_inline_scalar() {
+    let scratch = Scratch::new("preview-materialization-artifact-input-scalar");
+    let path = scratch.path().join("native");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let plan = plan();
+    assert!(matches!(
+        store.submit_preview_artifact_input_materialization_dag(
+            &batch_plan(&[ASSET, SIBLING]),
+            PREREQUISITE,
+            &[]
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert!(matches!(
+        store.submit_preview_artifact_input_materialization_dag(
+            &plan,
+            PREREQUISITE,
+            &[("bypass".into(), vec![PREREQUISITE.into()])]
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert!(!exists(&store.conn).unwrap());
+    assert!(!dag::installed(&store.conn).unwrap());
+    let prerequisite = plan.artifact_prerequisite(PREREQUISITE);
+    assert_eq!(
+        prerequisite.output_contract,
+        local_preview::artifact_output_contract()
+    );
+    assert_ne!(
+        prerequisite.definition,
+        plan.follower(PREREQUISITE).definition
+    );
+    assert_ne!(
+        prerequisite.definition,
+        batch_plan(&[SIBLING])
+            .artifact_prerequisite(PREREQUISITE)
+            .definition
+    );
+    assert!(store.submit(&prerequisite).is_err());
+    store
+        .submit_preview_artifact_input_materialization_dag(&plan, PREREQUISITE, &[])
+        .unwrap();
+    let raw: String = store
+        .conn
+        .query_row("SELECT plan FROM preview_materialization_dag", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(RetainedMaterializationDag::parse(&plan, &raw).is_err());
+    let worker = store.register_worker("worker").unwrap();
+    assert_producer_unstarted(&mut store, &plan, &worker);
+    let admission = store
+        .claim(&prerequisite.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admission.invocation, prerequisite);
+    let scalar = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(flow_model::result_bundle::ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    store
+        .complete_bundle(
+            &Completion {
+                fence: admission.fence,
+                commit: "scalar-input".into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: scalar.outcome_digest(),
+            },
+            &scalar,
+        )
+        .unwrap();
+    assert_eq!(
+        store.inspect_preview_materialization(ASSET).unwrap().status,
+        "pending"
+    );
+    assert!(
+        store
+            .claim(&plan.invocation.id, &worker, 60_000)
+            .unwrap()
+            .is_some()
+    );
+    store.deactivate().unwrap();
+    assert!(SqliteTaskStore::restore_inactive(&path, &scratch.path().join("restored")).is_err());
+    assert!(store.activate_restored().is_err());
+    let peer = SqliteTaskStore::open_read_only(&path).unwrap();
+    for changed in [
+        format!("{raw}\n"),
+        RetainedMaterializationDag::gated(&plan, PREREQUISITE, &[])
+            .unwrap()
+            .canonical()
+            .unwrap(),
+    ] {
+        store
+            .conn
+            .execute(
+                "UPDATE preview_materialization_dag SET plan = ?1",
+                [changed],
+            )
+            .unwrap();
+        assert!(matches!(
+            peer.inspect_preview_materialization(ASSET),
+            Err(CommandError::Format)
+        ));
+    }
+}
+
+#[test]
+fn artifact_input_dag_gates_on_verified_receipt_and_inspects_metadata_without_cas() {
+    let scratch = Scratch::new("preview-materialization-artifact-input-success");
+    let path = scratch.path().join("native");
+    let cas = storage(&scratch);
+    let plan = plan();
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    store
+        .submit_preview_artifact_input_materialization_dag(&plan, PREREQUISITE, &gated_followers())
+        .unwrap();
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let peer_worker = peer.register_worker("peer").unwrap();
+    let prerequisite = plan.artifact_prerequisite(PREREQUISITE);
+    let admission = store
+        .claim(&prerequisite.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(admission.invocation, prerequisite);
+    assert!(admission.predecessors.is_empty());
+
+    let input = [0xAB; MAX_ARTIFACT_BYTES as usize];
+    let reference =
+        ArtifactRef::local(NAMESPACE, &blob_digest(&input), MAX_ARTIFACT_BYTES).unwrap();
+    let bundle = artifact_return(reference.clone());
+    let completion = Completion {
+        fence: admission.fence,
+        commit: "artifact-input".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    assert!(store.complete(&completion).is_err());
+    assert!(store.complete_bundle(&completion, &bundle).is_err());
+    assert!(matches!(
+        store.complete_local_bundle(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline()),
+        Err(CommandError::Artifact(_))
+    ));
+    assert!(peer.lookup(&completion.commit).unwrap().is_none());
+    assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+
+    let oversized = cas
+        .install(
+            &[0; MAX_ARTIFACT_BYTES as usize + 1][..],
+            MAX_ARTIFACT_BYTES + 1,
+            deadline(),
+        )
+        .unwrap();
+    let oversized = artifact_return(oversized);
+    let oversized_completion = Completion {
+        outcome: oversized.outcome_digest(),
+        ..completion.clone()
+    };
+    assert!(matches!(
+        store.complete_local_bundle(
+            &oversized_completion,
+            &oversized,
+            &cas,
+            MAX_ARTIFACT_BYTES + 1,
+            deadline()
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert_producer_unstarted(&mut peer, &plan, &peer_worker);
+    assert_eq!(
+        cas.install(input.as_slice(), MAX_ARTIFACT_BYTES, deadline())
+            .unwrap(),
+        reference
+    );
+    let receipt = store
+        .complete_local_bundle(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    assert_eq!(
+        peer.lookup_bundle(&completion.commit)
+            .unwrap()
+            .unwrap()
+            .canonical_bytes(),
+        bundle.canonical_bytes()
+    );
+    assert!(
+        peer.materializations(&completion.commit)
+            .unwrap()
+            .is_empty()
+    );
+
+    let producer = peer
+        .claim(&plan.invocation.id, &peer_worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        producer.predecessors,
+        [PredecessorEvidence {
+            task: PREREQUISITE.into(),
+            commit: completion.commit.clone(),
+            outcome: completion.outcome.clone(),
+        }]
+    );
+    let output = cas
+        .install(b"output".as_slice(), MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    let output = plan.bundle(output).unwrap();
+    let produced = Completion {
+        fence: producer.fence,
+        commit: "producer-output".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: output.outcome_digest(),
+    };
+    peer.complete_local_materializations(&produced, &output, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    let follower = store
+        .claim(&plan.follower("middle").id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let request = Completion {
+        fence: follower.fence,
+        commit: "follower-artifact".into(),
+        ..completion.clone()
+    };
+    assert!(matches!(
+        store.complete_local_bundle(&request, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline()),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+
+    fs::remove_file(
+        scratch
+            .path()
+            .join("cas")
+            .join(NAMESPACE)
+            .join(reference.local_blob_name().unwrap()),
+    )
+    .unwrap();
+    let replay = store
+        .complete_local_bundle(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    assert_eq!(replay.completion, receipt.completion);
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let report = reader.inspect_preview_materialization(ASSET).unwrap();
+    assert_eq!(report.status, "succeeded");
+    assert_eq!(report.materialization.unwrap().commit, produced.commit);
+
+    // Even canonical bundle bytes with a matching digest cannot install
+    // out-of-bound artifact metadata into an accepted prerequisite receipt.
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET bundle = ?1, digest = ?2 WHERE commit_id = ?3",
+            params![
+                oversized.canonical_bytes(),
+                oversized.outcome_digest(),
+                completion.commit
+            ],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.inspect_preview_materialization(ASSET),
+        Err(CommandError::Format)
+    ));
+}
+
 #[test]
 fn gated_dag_refuses_invalid_graphs_without_installing_rows() {
     let scratch = Scratch::new("preview-materialization-gated-invalid");

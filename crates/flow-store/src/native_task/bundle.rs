@@ -81,16 +81,19 @@ impl SqliteTaskStore {
                 && bundle.outcome_digest() == completion.outcome,
         )?;
         let reference = artifact_return(bundle).ok_or(Rejection::Invalid)?;
+        if completion.fence.invocation.run == super::preview_materialization::RUN {
+            require(super::local_preview::preview_artifact(bundle).is_some())?;
+        }
         // Historical acceptance is independent of present object availability.
         // The transaction still rechecks deployment authority and compares the
         // entire command. Accepted rows are immutable and never removed.
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
-            return self.complete_prepared(completion, Some(bundle), None);
+            return self.complete_with(completion, Some(bundle), None, None, true);
         }
         artifacts
             .verify_durable(reference, byte_limit, deadline)
             .map_err(CommandError::Artifact)?;
-        self.complete_prepared(completion, Some(bundle), None)
+        self.complete_with(completion, Some(bundle), None, None, true)
     }
 
     /// Read a verified canonical bundle by commit ID, including while inactive.
@@ -156,6 +159,17 @@ impl SqliteTaskStore {
         capture: Option<&EmptyCapture>,
         confirmation: Option<&flow_model::native_consumption::ConsumptionConfirmation>,
     ) -> Result<Receipt> {
+        self.complete_with(completion, bundle, capture, confirmation, false)
+    }
+
+    fn complete_with(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        capture: Option<&EmptyCapture>,
+        confirmation: Option<&flow_model::native_consumption::ConsumptionConfirmation>,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] local_artifact: bool,
+    ) -> Result<Receipt> {
         require(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
@@ -192,12 +206,10 @@ impl SqliteTaskStore {
             active_deadline(tx, deployment, fence, now(tx)?)?;
             #[cfg(target_os = "linux")]
             if fence.invocation.run == super::preview_materialization::RUN {
-                use super::preview_materialization::{dag, preview_outputs};
-                let ordinary = dag::is_ordinary(tx, &fence.invocation)?;
+                let role = super::preview_materialization::dag::role(tx, &fence.invocation)?;
                 require(capture.is_none() && confirmation.is_none() && match completion.status {
                     OutcomeStatus::Failed => bundle.is_none(),
-                    OutcomeStatus::Succeeded if ordinary => bundle.is_some_and(ResultBundle::is_inline_ordinary),
-                    OutcomeStatus::Succeeded => bundle.and_then(preview_outputs).is_some(),
+                    OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| role.accepts(bundle, local_artifact)),
                 })?;
             }
             #[cfg(target_os = "linux")]

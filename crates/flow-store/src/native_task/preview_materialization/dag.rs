@@ -11,7 +11,22 @@ impl PreviewMaterialization {
     /// Bind an ordinary scalar task to this producer and task name. Only
     /// identities/digests travel in the invocation; there are no data inputs.
     pub fn follower(&self, task: &str) -> Invocation {
+        self.ordinary(task, false)
+    }
+
+    /// Bind the sole artifact-capable prerequisite to this producer and task
+    /// name. Its return contract also permits inline scalars.
+    pub fn artifact_prerequisite(&self, task: &str) -> Invocation {
+        self.ordinary(task, true)
+    }
+
+    fn ordinary(&self, task: &str, artifact: bool) -> Invocation {
         let revision = &self.invocation.id.revision;
+        let role = if artifact {
+            "rustflow/local-materialization/v1/artifact-prerequisite"
+        } else {
+            "rustflow/local-materialization/v1/follower"
+        };
         Invocation {
             id: InvocationId {
                 run: RUN.into(),
@@ -20,7 +35,7 @@ impl PreviewMaterialization {
             },
             definition: blob_digest(
                 json!([
-                    "rustflow/local-materialization/v1/follower",
+                    role,
                     revision,
                     self.invocation.id.task,
                     self.contract.digest(),
@@ -29,8 +44,12 @@ impl PreviewMaterialization {
                 .to_string()
                 .as_bytes(),
             ),
-            inputs: blob_digest(b"rustflow/local-materialization/v1/follower/no-inputs"),
-            output_contract: local_preview::output_contract(),
+            inputs: blob_digest(format!("{role}/no-inputs").as_bytes()),
+            output_contract: if artifact {
+                local_preview::artifact_output_contract()
+            } else {
+                local_preview::output_contract()
+            },
             loss_policy: LossPolicy::Hold,
         }
     }
@@ -112,6 +131,25 @@ pub struct GatedPlan {
     followers: Vec<(String, Vec<String>)>,
 }
 
+impl GatedPlan {
+    fn new(
+        producer: &PreviewMaterialization,
+        prerequisite: &str,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<Self> {
+        require(
+            valid_key(prerequisite)
+                && prerequisite != producer.invocation.id.task
+                && followers.len() <= MAX_GATED_FOLLOWERS,
+        )?;
+        Ok(Self {
+            assets: producer.assets().to_vec(),
+            prerequisite: prerequisite.into(),
+            followers: order_followers(producer, Some(prerequisite), followers)?,
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 /// Exact retained materialization graph, with or without a prerequisite.
@@ -129,16 +167,7 @@ impl RetainedPlan {
         prerequisite: &str,
         followers: &[(String, Vec<String>)],
     ) -> Result<Self> {
-        require(
-            valid_key(prerequisite)
-                && prerequisite != producer.invocation.id.task
-                && followers.len() <= MAX_GATED_FOLLOWERS,
-        )?;
-        Ok(Self::Gated(GatedPlan {
-            assets: producer.assets().to_vec(),
-            prerequisite: prerequisite.into(),
-            followers: order_followers(producer, Some(prerequisite), followers)?,
-        }))
+        GatedPlan::new(producer, prerequisite, followers).map(Self::Gated)
     }
 
     /// Required-success predecessors of the producer.
@@ -189,6 +218,104 @@ impl RetainedPlan {
         }
         Ok(expected)
     }
+}
+
+/// The distinct wrapper is not part of the shared/PostgreSQL retained format.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ArtifactInputPlan {
+    artifact_input: GatedPlan,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum SqlitePlan {
+    Shared(RetainedPlan),
+    ArtifactInput(ArtifactInputPlan),
+}
+
+impl SqlitePlan {
+    pub(super) fn artifact_input(
+        producer: &PreviewMaterialization,
+        prerequisite: &str,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<Self> {
+        require(producer.assets().len() == 1)?;
+        Ok(Self::ArtifactInput(ArtifactInputPlan {
+            artifact_input: GatedPlan::new(producer, prerequisite, followers)?,
+        }))
+    }
+
+    pub(super) fn producer_after(&self) -> &[String] {
+        match self {
+            Self::Shared(plan) => plan.producer_after(),
+            Self::ArtifactInput(plan) => std::slice::from_ref(&plan.artifact_input.prerequisite),
+        }
+    }
+
+    fn assets(&self) -> &[String] {
+        match self {
+            Self::Shared(plan) => plan.assets(),
+            Self::ArtifactInput(plan) => &plan.artifact_input.assets,
+        }
+    }
+
+    fn followers(&self) -> &[(String, Vec<String>)] {
+        match self {
+            Self::Shared(plan) => plan.followers(),
+            Self::ArtifactInput(plan) => &plan.artifact_input.followers,
+        }
+    }
+
+    fn canonical(&self) -> Result<String> {
+        match self {
+            Self::Shared(plan) => plan.canonical(),
+            Self::ArtifactInput(plan) => {
+                serde_json::to_string(plan).map_err(|_| CommandError::Format)
+            }
+        }
+    }
+
+    fn validate(self, producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
+        match self {
+            Self::Shared(plan) => plan.validate(producer, raw).map(Self::Shared),
+            Self::ArtifactInput(plan) => {
+                let plan = plan.artifact_input;
+                let expected = Self::artifact_input(producer, &plan.prerequisite, &plan.followers)
+                    .map_err(|_| CommandError::Format)?;
+                if raw != expected.canonical()? {
+                    return Err(CommandError::Format);
+                }
+                Ok(expected)
+            }
+        }
+    }
+
+    fn ordinary<'a>(
+        &'a self,
+        producer: &'a PreviewMaterialization,
+    ) -> impl Iterator<Item = (Invocation, &'a [String], Role)> + 'a {
+        self.prerequisite(producer)
+            .map(|(invocation, role)| (invocation, &[][..], role))
+            .into_iter()
+            .chain(
+                self.followers()
+                    .iter()
+                    .map(|(task, after)| (producer.follower(task), after.as_slice(), Role::Scalar)),
+            )
+    }
+
+    fn prerequisite(&self, producer: &PreviewMaterialization) -> Option<(Invocation, Role)> {
+        let task = self.producer_after().first()?;
+        Some(if matches!(self, Self::ArtifactInput(_)) {
+            (
+                producer.artifact_prerequisite(task),
+                Role::ArtifactPrerequisite,
+            )
+        } else {
+            (producer.follower(task), Role::Scalar)
+        })
+    }
 
     pub(super) fn submit(
         &self,
@@ -197,7 +324,7 @@ impl RetainedPlan {
         producer: &PreviewMaterialization,
     ) -> Result<()> {
         for (task, after) in self.followers() {
-            submit_ordinary(tx, deployment, producer, task, after)?;
+            submit_ordinary(tx, deployment, &producer.follower(task), after)?;
         }
         let id = &producer.invocation.id;
         tx.execute(
@@ -206,17 +333,28 @@ impl RetainedPlan {
         )?;
         Ok(())
     }
+
+    pub(super) fn submit_prerequisite(
+        &self,
+        tx: &Connection,
+        deployment: &Deployment,
+        producer: &PreviewMaterialization,
+    ) -> Result<()> {
+        if let Some((invocation, _)) = self.prerequisite(producer) {
+            submit_ordinary(tx, deployment, &invocation, &[])?;
+        }
+        Ok(())
+    }
 }
 
-pub(super) fn submit_ordinary(
+fn submit_ordinary(
     tx: &Connection,
     deployment: &Deployment,
-    producer: &PreviewMaterialization,
-    task: &str,
+    invocation: &Invocation,
     after: &[String],
 ) -> Result<()> {
     SqliteTaskStore::prepare_bound_submission(
-        &producer.follower(task),
+        invocation,
         None,
         after,
         None,
@@ -236,7 +374,7 @@ pub(in crate::native_task) fn installed(tx: &Connection) -> Result<bool> {
 pub(super) struct Graph {
     pub(super) producer: PreviewMaterialization,
     pub(super) producer_row: StoredInvocation,
-    ordinary: Vec<StoredInvocation>,
+    ordinary: Vec<(StoredInvocation, Role)>,
 }
 
 impl Graph {
@@ -246,8 +384,7 @@ impl Graph {
             "SELECT run,revision,task,plan FROM preview_materialization_dag WHERE singleton = 1",
             [], |r| Ok((read_id(r)?, r.get::<_, String>(3)?)),
         ).optional()? else { return Ok(None) };
-        let retained: RetainedPlan =
-            serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+        let retained: SqlitePlan = serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
         let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
             .map_err(|_| CommandError::Format)?;
         let expected = retained.validate(&producer, &raw)?;
@@ -274,17 +411,10 @@ impl Graph {
             Some(&producer.contract.canonical_json()),
             assets.as_deref(),
         )?;
-        let ordinary = after
-            .iter()
-            .map(|task| (task, &[][..]))
-            .chain(
-                expected
-                    .followers()
-                    .iter()
-                    .map(|(task, after)| (task, after.as_slice())),
-            )
-            .map(|(task, after)| {
-                check_binding(tx, &producer.follower(task), after, None, None, None)
+        let ordinary = expected
+            .ordinary(&producer)
+            .map(|(invocation, after, role)| {
+                check_binding(tx, &invocation, after, None, None, None).map(|stored| (stored, role))
             })
             .collect::<Result<_>>()?;
         Ok(Some(Self {
@@ -302,7 +432,7 @@ impl Graph {
         deployment: &Deployment,
     ) -> Result<(i64, i64)> {
         let (mut attempts, mut accepted) = (0, 0);
-        for stored in &self.ordinary {
+        for (stored, role) in &self.ordinary {
             let id = &stored.invocation.id;
             let attempt: Option<(String, String, String)> = tx.query_row(
                 "SELECT a.state,a.id,a.worker FROM attempt a JOIN worker w ON w.incarnation = a.worker
@@ -331,13 +461,15 @@ impl Graph {
                     match (completion.status, bytes) {
                         (OutcomeStatus::Failed, None) => (),
                         (OutcomeStatus::Succeeded, Some(bytes))
-                            if bundle::decode_retained_bundle(
-                                &bytes,
+                            if role.accepts(
+                                &bundle::decode_retained_bundle(
+                                    &bytes,
+                                    true,
+                                    &completion.outcome,
+                                    NAMESPACE,
+                                )?,
                                 true,
-                                &completion.outcome,
-                                NAMESPACE,
-                            )?
-                            .is_inline_ordinary() => {}
+                            ) => {}
                         _ => return Err(CommandError::Format),
                     }
                     attempts += 1;
@@ -379,24 +511,49 @@ fn check_binding(
     Ok(stored)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::native_task) enum Role {
+    Producer,
+    Scalar,
+    ArtifactPrerequisite,
+}
+
+impl Role {
+    /// Metadata-only shape check; artifact admission must also verify bytes.
+    pub(in crate::native_task) fn accepts(
+        self,
+        bundle: &ResultBundle,
+        allow_artifact: bool,
+    ) -> bool {
+        match self {
+            Self::Producer => preview_outputs(bundle).is_some(),
+            Self::Scalar => bundle.is_inline_ordinary(),
+            Self::ArtifactPrerequisite => {
+                bundle.is_inline_ordinary()
+                    || (allow_artifact && local_preview::preview_artifact(bundle).is_some())
+            }
+        }
+    }
+}
+
 /// Determine the reserved-run role and assert all bound graph contracts.
 /// The one-producer route has no DAG plan and cannot contain any other task.
-pub(in crate::native_task) fn is_ordinary(tx: &Connection, id: &InvocationId) -> Result<bool> {
+pub(in crate::native_task) fn role(tx: &Connection, id: &InvocationId) -> Result<Role> {
     if let Some(graph) = Graph::read(tx)? {
         if graph.producer.invocation.id == *id {
-            return Ok(false);
+            return Ok(Role::Producer);
         }
-        if graph
+        if let Some((_, role)) = graph
             .ordinary
             .iter()
-            .any(|stored| stored.invocation.id == *id)
+            .find(|(stored, _)| stored.invocation.id == *id)
         {
-            return Ok(true);
+            return Ok(*role);
         }
         return Err(CommandError::Format);
     }
     if coverage::read_contract(tx, id)?.is_none() {
         return Err(CommandError::Format);
     }
-    Ok(false)
+    Ok(Role::Producer)
 }

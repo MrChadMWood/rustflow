@@ -1,7 +1,8 @@
 //! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets,
 //! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
-//! SQLite also supports one ordinary scalar prerequisite and up to two ordinary
-//! followers; no producer attempt or write reservation precedes prerequisite success.
+//! SQLite also supports one ordinary prerequisite and up to two scalar followers.
+//! For a single asset, that prerequisite can opt into a bounded local artifact
+//! return. No producer attempt or write reservation precedes prerequisite success.
 //! Native claim, coverage, receipt and outbox remain the sole admission and
 //! publication model. This module binds and reads the narrow preview contract.
 //! The dedicated graph does not support retries, continuation, or restore.
@@ -232,7 +233,10 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = dag::Plan::new(plan, followers)?;
-        self.submit_materialization_graph(plan, Some(dag::RetainedPlan::Root(dag)))
+        self.submit_materialization_graph(
+            plan,
+            Some(dag::SqlitePlan::Shared(dag::RetainedPlan::Root(dag))),
+        )
     }
 
     /// Atomically install one scalar prerequisite, the producer directly after
@@ -245,13 +249,27 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = dag::RetainedPlan::gated(plan, prerequisite, followers)?;
+        self.submit_materialization_graph(plan, Some(dag::SqlitePlan::Shared(dag)))
+    }
+
+    /// Atomically install a single-asset producer gated by one ordinary
+    /// prerequisite that may return either an inline scalar or a verified local
+    /// preview artifact. Any followers remain scalar and follow the producer.
+    /// This binds the native graph and return contract, not the producer's bytes.
+    pub fn submit_preview_artifact_input_materialization_dag(
+        &mut self,
+        plan: &PreviewMaterialization,
+        prerequisite: &str,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<()> {
+        let dag = dag::SqlitePlan::artifact_input(plan, prerequisite, followers)?;
         self.submit_materialization_graph(plan, Some(dag))
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
-        dag: Option<dag::RetainedPlan>,
+        dag: Option<dag::SqlitePlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())?;
@@ -263,7 +281,7 @@ impl SqliteTaskStore {
             .map_err(|_| Rejection::Invalid)?;
         let after = dag
             .as_ref()
-            .map_or(&[][..], dag::RetainedPlan::producer_after);
+            .map_or(&[][..], dag::SqlitePlan::producer_after);
         let submit = Self::prepare_bound_submission(
             &plan.invocation,
             None,
@@ -279,8 +297,8 @@ impl SqliteTaskStore {
             if highwater != 0 {
                 return Err(Rejection::Conflict.into());
             }
-            if let Some(prerequisite) = after.first() {
-                dag::submit_ordinary(tx, deployment, &expected, prerequisite, &[])?;
+            if let Some(dag) = &dag {
+                dag.submit_prerequisite(tx, deployment, &expected)?;
             }
             submit(tx, deployment)?;
             if expected.assets().len() > 1 {
