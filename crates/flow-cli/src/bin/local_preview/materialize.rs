@@ -6,7 +6,7 @@ use super::{
     write_response,
 };
 use flow_model::{
-    native_task::{Completion, OutcomeStatus, Receipt, TaskCommands},
+    native_task::{Admission, Completion, InvocationId, OutcomeStatus, Receipt, TaskCommands},
     result_bundle::ResultBundle,
 };
 use flow_store::{
@@ -96,6 +96,11 @@ fn initialize_cas(root: &Path) -> Result<LocalArtifacts> {
 }
 
 trait MaterializationStore: TaskCommands {
+    fn claim_materialization(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+    ) -> Result<Option<Admission>>;
     fn accept_local(
         &mut self,
         completion: &Completion,
@@ -106,8 +111,16 @@ trait MaterializationStore: TaskCommands {
 }
 
 macro_rules! materialization_store {
-    ($store:ty) => {
+    ($store:ty, $claim:ident) => {
         impl MaterializationStore for $store {
+            fn claim_materialization(
+                &mut self,
+                id: &InvocationId,
+                worker: &str,
+            ) -> Result<Option<Admission>> {
+                self.$claim(id, worker, child::LEASE_MS)
+                    .map_err(|_| Error::Materialization)
+            }
             fn accept_local(
                 &mut self,
                 completion: &Completion,
@@ -127,8 +140,8 @@ macro_rules! materialization_store {
         }
     };
 }
-materialization_store!(SqliteTaskStore);
-materialization_store!(PostgresTasks);
+materialization_store!(SqliteTaskStore, claim);
+materialization_store!(PostgresTasks, claim_preview_materialization);
 
 fn publish<S: MaterializationStore>(
     mut store: S,
@@ -143,7 +156,7 @@ where
     let worker = store.register_worker("local-materializer")?;
     let started = Instant::now();
     let claim = store
-        .claim(&publication.invocation.id, &worker, child::LEASE_MS)?
+        .claim_materialization(&publication.invocation.id, &worker)?
         .ok_or(Error::Materialization)?;
     let request = Request {
         version: 1,
