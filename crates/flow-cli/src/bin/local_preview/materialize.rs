@@ -244,6 +244,18 @@ pub(super) fn inspect(args: impl Iterator<Item = OsString>) -> Result<u8> {
     Ok(0)
 }
 
+fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializationReport> {
+    match backend {
+        Backend::Sqlite(db) => {
+            Ok(store::open_sqlite_read_only(db)?.inspect_preview_materialization(asset)?)
+        }
+        Backend::Postgres => Ok(PostgresTasks::inspect_preview_materialization(
+            &mut SocketEndpoint::from_env()?.connect(true)?,
+            asset,
+        )?),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,17 +285,5 @@ mod tests {
         ] {
             assert!(matches!(parse(args), Err(Error::Usage)), "{args:?}");
         }
-    }
-}
-
-fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializationReport> {
-    match backend {
-        Backend::Sqlite(db) => {
-            Ok(store::open_sqlite_read_only(db)?.inspect_preview_materialization(asset)?)
-        }
-        Backend::Postgres => Ok(PostgresTasks::inspect_preview_materialization(
-            &mut SocketEndpoint::from_env()?.connect(true)?,
-            asset,
-        )?),
     }
 }
