@@ -27,7 +27,7 @@ def _add_backend(parser, *, db_help, required=True):
     backend.add_argument(
         "--postgres",
         action="store_true",
-        help="local PostgreSQL via the RUSTFLOW_POSTGRES_DSN environment variable",
+        help="trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
     )
 
 
@@ -104,7 +104,7 @@ def main(argv=None):
             "Other tasks cannot declare assets or inputs. No retries. "
             "Return bytes for one asset or a dict of bytes for exactly the declared assets, "
             "up to 2 KiB total, independent of the input limit. "
-            "On SQLite only, --asset KEY selects one output from a sole producer with "
+            "On either backend, --asset KEY selects one output from a sole producer with "
             "subsettable=True and two to four declared keys. It takes only requested_asset "
             "and returns up to 2 KiB of bytes. With --asset KEY --dry-run, show the "
             "static impact (all siblings for an ordinary producer) without a backend or artifact store."

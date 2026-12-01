@@ -252,10 +252,10 @@ exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
 evidence but does not report follower status.
 
-### Select one key on SQLite
+### Select one declared key
 
 For a source with exactly one task and no inputs, `after`, retry, or placement,
-declare two to four keys and opt in with `subsettable=True`:
+declare two to four unpartitioned keys and opt in with `subsettable=True`:
 
 ```python
 from flow_sdk.local import task
@@ -279,17 +279,26 @@ flow inspect-materialization warehouse:daily --db subset.sqlite
 The `local` prefix is optional for `materialize`. The SDK equivalents are
 `local.preview_materialization(source, asset=key)` and
 `local.materialize(source, db, artifact_root=..., asset=key)`.
+For PostgreSQL, replace `--db subset.sqlite` with `--postgres` (or omit `db`
+and pass `postgres=True` in the SDK). Provision a fresh dedicated database and
+use the [trusted local Unix socket](postgres-preview.md#install-run-and-inspect).
+
 The static preview returns `version`, `task`, `declared_assets` (sorted),
 `requested_assets` (one key), and `impacted_assets`. It does not execute or import
-the source or touch a database or artifact store. For an ordinary producer it
+the source or touch a database or artifact store; do not pass backend or store
+flags with `--dry-run`. For an ordinary producer it
 shows all declared siblings as impacted, not permission to execute a subset:
 omit `--asset` in that case to materialize all required keys. A subsettable
-producer without an explicit key is refused; selected execution is SQLite-only.
+producer without an explicit key is refused. Multiple selected keys and graphs
+with prerequisites or followers are outside selected execution on either backend.
 
-The selected report adds `selection` with `declared_assets` and `requested_assets`.
-On success the requested key has one `materialization` receipt. The unrequested
-sibling has status `unrequested` with no evidence. Both can be inspected after
-the source and artifact store are offline.
+Both backends reserve only the requested key and use the same version-1 report.
+It adds `selection` with `declared_assets` and `requested_assets`. On success
+the requested key has one `materialization` receipt. Each unrequested sibling
+has status `unrequested` with no evidence. Inspect any declared key after reopening
+the database, even with the source and artifact store offline. If an execution
+report is missing or unusable, inspect the retained status rather than retrying;
+passive inspection does not authorize continuation or repeat.
 
 This build uses SQLite native database format 49. It does not open or migrate
 format 48 databases; use a fresh database for the new preview.

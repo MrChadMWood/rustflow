@@ -600,7 +600,7 @@ def _task_entries(tasks):
 
 def _reject_subsettable(tasks):
     if any("subsettable" in entry for entry in tasks):
-        raise ValueError("subsettable tasks require selected SQLite materialization")
+        raise ValueError("subsettable tasks require selected materialization")
 
 
 def _subset_producer(tasks, asset):
@@ -1466,7 +1466,8 @@ def preview_materialization(source, *, asset):
 def materialize(source, db=None, *, postgres=False, artifact_root, asset=None):
     """Materialize a producer's declared assets in a fresh local database.
 
-    Select a SQLite path or postgres=True (trusted local RUSTFLOW_POSTGRES_DSN).
+    Select a SQLite path or postgres=True (trusted Unix socket via
+    RUSTFLOW_POSTGRES_DSN).
     A root producer may have up to three ordinary followers on either backend.
     Either backend also allows one ordinary root prerequisite directly before
     the producer and up to two ordinary followers. Only committed prerequisite
@@ -1487,10 +1488,10 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None):
     bytes for multiple keys (at most 2 KiB total, independent of the input
     limit). Pass an absolute path to an existing private local artifact store.
 
-    With ``asset=key``, only SQLite is supported. The source must contain one
-    task declaring two to four assets with subsettable=True and taking only
-    requested_asset, not a bound input. It returns up to 2 KiB of bytes for
-    the requested key. No other task, input, after, or retry is supported.
+    With ``asset=key``, either backend supports one selected key. The source must
+    contain one task declaring two to four unpartitioned assets with subsettable=True
+    and taking only requested_asset, not a bound input. It returns up to 2 KiB of
+    bytes for the requested key. No other task, input, after, or retry is supported.
     A subsettable producer requires an explicit selection; an ordinary
     producer does not accept one. Use preview_materialization() to see impact.
 
@@ -1517,8 +1518,6 @@ def materialize(source, db=None, *, postgres=False, artifact_root, asset=None):
     run() does not select this completion contract.
     """
     backend = _backend_args(db, postgres)
-    if asset is not None and postgres:
-        raise ValueError("selected materialization is SQLite only")
     root = _absolute_path(
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
@@ -1558,7 +1557,8 @@ def inspect_materialization(asset, db=None, *, postgres=False):
 
     Select the existing SQLite db or postgres=True for the configured local
     PostgreSQL database. The report names the requested key as "asset" and,
-    for a successful multi-asset task, includes the full "materializations" map.
+    for a successful all-required multi-asset task, includes the full
+    "materializations" map.
     For a subsettable task it reports the retained selection and an
     unrequested sibling has status "unrequested" with no evidence.
     No source, task execution, or artifact store access is needed. The report
@@ -1568,7 +1568,7 @@ def inspect_materialization(asset, db=None, *, postgres=False):
         raise ValueError("asset must be a valid declared asset key")
     args = ["inspect-materialization", asset, *_backend_args(db, postgres)]
     return _materialization_report(
-        _native((args, None), capture=True), asset, inspect_subset=not postgres
+        _native((args, None), capture=True), asset, inspect_subset=True
     )
 
 

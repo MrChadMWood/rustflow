@@ -133,6 +133,37 @@ up to 2 KiB total, on producer success. Run
 `flow inspect-materialization ASSET --postgres` to read the retained batch by any
 of its keys without the source or artifact root.
 
+## Materialize one selected asset
+
+Use the [same subsettable producer as on SQLite](local-preview.md#select-one-declared-key).
+Point `RUSTFLOW_POSTGRES_DSN` at a fresh dedicated database on the trusted local
+Unix socket, and use an existing private artifact store on the runner host:
+
+```sh
+flow materialize producer.py --asset warehouse:monthly --dry-run
+flow materialize producer.py --postgres --artifact-root /absolute/private/cas \
+  --asset warehouse:monthly
+flow inspect-materialization warehouse:monthly --postgres
+flow inspect-materialization warehouse:daily --postgres
+```
+
+In the SDK, use `local.materialize(source, postgres=True, artifact_root=..., asset=key)`
+and `local.inspect_materialization(key, postgres=True)`. Preview needs no backend
+or artifact store. An ordinary producer still previews all sibling keys and
+executes only without `--asset`, when every declared output is required.
+
+Selected execution is limited to one standalone `subsettable=True` task with
+two to four unpartitioned declared keys. RustFlow passes the one exact
+`requested_asset`, reserves only that key, and accepts up to 2 KiB of bytes for
+it. As on SQLite, passive inspection uses the same version-1 `selection` and
+reports `unrequested` without evidence for each sibling. It needs neither the
+source nor artifact access. If execution returns no usable report, inspect rather
+than retrying; the read is not permission to repeat the task.
+
+Multiple selected keys, dependencies, retries, placement, continuation or
+restore, partitions, checks, logical versions, historical asset satisfaction,
+distributed storage, and protected operations are not supported on this path.
+
 ## Verify a composed wheel
 
 From a clean checkout containing the full PostgreSQL preview change, build the

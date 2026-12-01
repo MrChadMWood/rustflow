@@ -202,16 +202,21 @@ class LocalMaterialization(unittest.TestCase):
         self.cli = ["materialize", str(self.source), *backend, "--artifact-root", str(self.root)]
         self.inspect_cli = ["inspect-materialization", _ASSET, *backend]
 
+    @_both_backends
     def test_subset_sdk_and_cli_send_one_key_and_read_exact_reports(self):
-        self._select_backend(False)
         self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
         cli = ["local", *self.cli, "--asset", _OTHER]
         with patch.object(local.subprocess, "run", return_value=_reply(_SELECTED_SUCCESS)) as run:
             self.assertEqual(
-                local.materialize(self.source, _DB, artifact_root=self.root, asset=_OTHER),
+                local.materialize(self.source, artifact_root=self.root, asset=_OTHER, **self.selection),
                 _SELECTED_SUCCESS,
             )
             sdk_call = run.call_args
+            self.assertEqual(sdk_call.args, ([
+                local._NATIVE, "materialize", *self.native_backend,
+                "--artifact-root", str(self.root), "--python", os.path.abspath(sys.executable),
+                "--workers", "1",
+            ],))
             self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
                 "version": 1, "source": _SUBSET_SOURCE, "artifacts": True,
                 "requested_asset": _OTHER,
@@ -224,17 +229,32 @@ class LocalMaterialization(unittest.TestCase):
 
         with patch.object(local.subprocess, "run", return_value=_reply(_SELECTED_FAILED, 1)):
             with self.assertRaises(local.LocalRunIncomplete) as exc:
-                local.materialize(self.source, _DB, artifact_root=self.root, asset=_OTHER)
+                local.materialize(self.source, artifact_root=self.root, asset=_OTHER, **self.selection)
             self.assertEqual(exc.exception.report, _SELECTED_FAILED)
             with redirect_stdout(StringIO()) as stdout:
                 self.assertEqual(_local_cli.main(cli), 1)
             self.assertEqual(json.loads(stdout.getvalue()), _SELECTED_FAILED)
 
         self.source.unlink()
-        for report in (_SELECTED_SUCCESS, _UNREQUESTED):
-            with patch.object(local.subprocess, "run", return_value=_reply(report)) as run:
-                self.assertEqual(local.inspect_materialization(report["asset"], _DB), report)
-                self.assertIsNone(run.call_args.kwargs["input"])
+        for report in (
+            _SELECTED_SUCCESS, _UNREQUESTED, _SELECTED_FAILED,
+            *({**_SELECTED_FAILED, "status": status} for status in ("pending", "in_flight", "held")),
+        ):
+            key = report["asset"]
+            with self.subTest(report=report), patch.object(
+                local.subprocess, "run", return_value=_reply(report)
+            ) as run:
+                self.assertEqual(local.inspect_materialization(key, **self.selection), report)
+                run.assert_called_once_with(
+                    [local._NATIVE, "inspect-materialization", key, *self.native_backend],
+                    input=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, check=False,
+                )
+                sdk_call = run.call_args
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main([self.inspect_cli[0], key, *self.inspect_cli[2:]]), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
 
     def test_subset_preview_is_static_and_expands_ordinary_required_siblings(self):
         self._select_backend(False)
@@ -253,12 +273,13 @@ class LocalMaterialization(unittest.TestCase):
                 self._assert_invalid_cli_args([*cli, *flags])
             self._assert_invalid_cli_args([*cli[:2], "--dry-run"])
 
+    @_both_backends
     def test_subset_refuses_unsupported_plans_and_routes_before_launch(self):
-        self._select_backend(False)
         with patch.object(local, "_native", side_effect=AssertionError):
             for source, asset, error in (
                 (_MULTI_SOURCE, _OTHER, "exactly one subsettable"),
                 (_SUBSET_SOURCE, None, "require selected"),
+                (_SUBSET_SOURCE, [_OTHER], "valid declared asset key"),
                 (_SUBSET_SOURCE, "warehouse:unknown", "not declared"),
                 (_SUBSET_SOURCE.replace("subsettable=True", "subsettable=1"), _OTHER, "literal True"),
                 (_SUBSET_SOURCE.replace("requested_asset):", "requested_asset, other):"), _OTHER, "only requested_asset"),
@@ -271,23 +292,25 @@ class LocalMaterialization(unittest.TestCase):
                 with self.subTest(source=source, asset=asset):
                     self.source.write_text(source, encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, error):
-                        local.materialize(self.source, _DB, artifact_root=self.root, asset=asset)
+                        local.materialize(self.source, artifact_root=self.root, asset=asset, **self.selection)
             self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "SQLite only"):
-                local.materialize(self.source, postgres=True, artifact_root=self.root, asset=_OTHER)
+            for flags in (("--asset", _ASSET), ("--workers", "2"), ("--placement", "config.json")):
+                self._assert_invalid_cli_args([*self.cli, "--asset", _OTHER, *flags])
+            backend = self.inspect_cli[2:]
             for args in (
                 ["plan", str(self.source)],
-                ["run", str(self.source), "--db", _DB],
-                ["resume", str(self.source), "--db", _DB],
-                ["resume-linked", str(self.source), "--db", _DB],
-                ["rerun", str(self.source), "--from-db", _DB, "--asset", _OTHER, "--dry-run"],
+                ["run", str(self.source), *backend],
+                ["resume", str(self.source), *backend],
+                ["resume-linked", str(self.source), *backend],
+                ["rerun", str(self.source), *(backend if self.postgres else ["--from-db", _DB]),
+                 "--asset", _OTHER, "--dry-run"],
             ):
                 with self.subTest(args=args), redirect_stderr(StringIO()) as stderr:
                     self.assertEqual(_local_cli.main(args), 2)
                     self.assertIn("require selected", stderr.getvalue())
 
+    @_both_backends
     def test_subset_report_validation_rejects_wrong_selection_and_sibling_evidence(self):
-        self._select_backend(False)
         self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
         for report in (
             {**_SUCCESS, "asset": _OTHER},
@@ -300,11 +323,19 @@ class LocalMaterialization(unittest.TestCase):
         ):
             self._assert_cli_rejected([*self.cli, "--asset", _OTHER], _reply(report))
         for report in (
+            {key: value for key, value in _UNREQUESTED.items() if key != "selection"},
             {**_UNREQUESTED, "materialization": _EVIDENCE},
             {**_UNREQUESTED, "status": "failed"},
             {**_UNREQUESTED, "selection": {**_SELECTION, "requested_assets": [_ASSET]}},
+            {**_UNREQUESTED, "selection": {**_SELECTION, "requested_assets": [_OTHER, _ASSET]}},
+            {**_UNREQUESTED, "selection": {**_SELECTION, "declared_assets": [_OTHER, _ASSET]}},
+            {**_UNREQUESTED, "selection": {**_SELECTION, "backend": "postgres"}},
         ):
             self._assert_cli_rejected(self.inspect_cli, _reply(report))
+        self.source.write_text(_MULTI_SOURCE, encoding="utf-8")
+        self._assert_cli_rejected(self.cli, _reply({
+            **_SUCCESS, "selection": {**_SELECTION, "requested_assets": [_ASSET]},
+        }))
 
     @_both_backends
     def test_materialize_sdk_and_cli_send_the_existing_artifact_plan(self):
@@ -1005,6 +1036,8 @@ class LocalMaterialization(unittest.TestCase):
             "Both backends also support two named producer inputs from two distinct ordinary roots",
             "Both roots must commit scalar results, not bytes, before the producer can run",
             "at most one control-only follower", "independent roots still run",
+            "On either backend, --asset KEY selects one output from a sole producer",
+            "trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
         ):
             self.assertIn(text, help_text)
 
