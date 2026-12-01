@@ -39,8 +39,11 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     else {
         return Err(Error::Usage);
     };
-    let plan = Plan::read(io::stdin().lock())?;
+    let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
+    if plan.requested_asset.is_some() && matches!(&backend, Backend::Postgres) {
+        return Err(Error::Contract);
+    }
     let two_roots = (prerequisites.len() == 2).then(|| {
         prerequisites
             .iter()
@@ -54,7 +57,12 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         artifact_input,
     };
     child::verify_asset_declarations(&python, &plan)?;
-    let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
+    let revision = plan.digest()?;
+    let publication = if let Some(requested) = &plan.requested_asset {
+        PreviewMaterialization::new_subset(&task.name, &revision, &task.assets, requested)?
+    } else {
+        PreviewMaterialization::new_batch(&task.name, &revision, &task.assets)?
+    };
     let bindings = followers
         .iter()
         .map(|task| (task.name.clone(), task.predecessors()))
@@ -162,15 +170,16 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     if report.task != task.name
         || report.asset != asset
         || report.status != expected_status
+        || report.selection.as_ref() != publication.selection()
         || !match (&report.materialization, &report.materializations) {
             (None, None) => !succeeded,
             (Some(row), None) => {
-                task.assets.len() == 1 && Some(row.commit.as_str()) == accepted_commit
+                publication.assets().len() == 1 && Some(row.commit.as_str()) == accepted_commit
             }
             (None, Some(rows)) => {
                 succeeded
-                    && task.assets.len() > 1
-                    && rows.keys().eq(&task.assets)
+                    && publication.assets().len() > 1
+                    && rows.keys().eq(publication.assets())
                     && rows
                         .values()
                         .all(|row| Some(row.commit.as_str()) == accepted_commit)
@@ -202,6 +211,23 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
         || plan.tasks.len() > 4
         || plan.tasks.iter().any(|task| task.retry.is_some())
     {
+        return Err(Error::Contract);
+    }
+    if let Some(requested) = &plan.requested_asset {
+        let [producer] = plan.tasks.as_slice() else {
+            return Err(Error::Contract);
+        };
+        if !producer.subsettable
+            || !(2..=4).contains(&producer.assets.len())
+            || !producer.assets.contains(requested)
+            || !producer.inputs.is_empty()
+            || !producer.after.is_empty()
+        {
+            return Err(Error::Contract);
+        }
+        return Ok((vec![], producer, vec![]));
+    }
+    if plan.tasks.iter().any(|task| task.subsettable) {
         return Err(Error::Contract);
     }
     let order = plan.topological()?;
@@ -399,6 +425,7 @@ where
         inputs: BTreeMap::new(),
         artifacts: cas.is_some(),
         materialization_assets: &[],
+        requested_asset: None,
     };
     let value = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::Succeeded(value)) => Some(value),
@@ -544,6 +571,7 @@ where
         } else {
             &[]
         },
+        requested_asset: publication.selection().map(|_| publication.asset()),
     };
     let bytes = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(BTreeMap::from([(
@@ -730,6 +758,43 @@ mod tests {
         ] {
             assert!(materialization_order(&parse(&format!("{excluded},{prerequisite}"))).is_err());
         }
+    }
+
+    #[test]
+    fn subset_authority_is_materialization_only_and_pins_the_selected_key() {
+        let raw = serde_json::json!({
+            "version": 1, "source": "...", "artifacts": true,
+            "requested_asset": "ns:z",
+            "tasks": [{"name": "produce", "inputs": {}, "assets": ["ns:z", "ns:a"],
+                       "subsettable": true}],
+        });
+        let parse = |raw: &serde_json::Value| {
+            Plan::read_materialization(serde_json::to_vec(raw).unwrap().as_slice()).unwrap()
+        };
+        assert!(Plan::read(raw.to_string().as_bytes()).is_err());
+        let plan = parse(&raw);
+        let (roots, producer, followers) = materialization_order(&plan).unwrap();
+        assert!(roots.is_empty() && followers.is_empty());
+        assert_eq!(producer.assets, ["ns:a", "ns:z"]);
+        let mut other = raw.clone();
+        other["requested_asset"] = "ns:a".into();
+        assert_ne!(plan.digest().unwrap(), parse(&other).digest().unwrap());
+        other["requested_asset"] = "ns:missing".into();
+        assert!(materialization_order(&parse(&other)).is_err());
+        other.as_object_mut().unwrap().remove("requested_asset");
+        assert!(materialization_order(&parse(&other)).is_err());
+        assert!(Plan::read(other.to_string().as_bytes()).is_err());
+        other = raw.clone();
+        other["tasks"][0]["subsettable"] = false.into();
+        assert!(materialization_order(&parse(&other)).is_err());
+        other = raw;
+        other["tasks"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": "follow", "inputs": {}, "after": ["produce"],
+            }));
+        assert!(materialization_order(&parse(&other)).is_err());
     }
 
     #[test]

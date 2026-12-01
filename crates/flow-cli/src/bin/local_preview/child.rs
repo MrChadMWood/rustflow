@@ -90,6 +90,9 @@ pub fn run(
         AttemptReply::Succeeded(_) if !request.materialization_assets.is_empty() => {
             Err(Error::Child)
         }
+        AttemptReply::Succeeded(WireValue::Scalar(_)) if request.requested_asset.is_some() => {
+            Err(Error::Child)
+        }
         AttemptReply::Succeeded(WireValue::Bytes(_)) if !request.artifacts => Err(Error::Child),
         reply => Ok(reply),
     }
@@ -256,6 +259,7 @@ mod tests {
                 inputs: BTreeMap::new(),
                 artifacts: false,
                 materialization_assets: &[],
+                requested_asset: None,
             },
             now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
             wall + 5_150,

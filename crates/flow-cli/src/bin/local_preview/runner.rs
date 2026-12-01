@@ -1595,6 +1595,7 @@ where
         inputs,
         artifacts: cas.is_some(),
         materialization_assets: &[],
+        requested_asset: None,
     };
     child::run(python, &request, started, claim.lease_until_ms)
 }

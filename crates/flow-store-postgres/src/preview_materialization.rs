@@ -764,5 +764,6 @@ fn inspect(
         status,
         materialization,
         materializations,
+        selection: None,
     })
 }

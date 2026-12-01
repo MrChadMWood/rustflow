@@ -69,6 +69,8 @@ pub struct Task {
     pub retry: Option<RetryPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub subsettable: bool,
 }
 
 impl Task {
@@ -151,7 +153,7 @@ pub struct Plan {
     pub tasks: Vec<Task>,
     #[serde(
         default,
-        deserialize_with = "present_repair_source",
+        deserialize_with = "present_string",
         skip_serializing_if = "Option::is_none"
     )]
     pub repair_source: Option<String>,
@@ -159,6 +161,12 @@ pub struct Plan {
     pub artifacts: bool,
     #[serde(default, skip_serializing, deserialize_with = "present_placement")]
     pub placement: Option<super::placement::Config>,
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub requested_asset: Option<String>,
 }
 
 fn present_placement<'de, D: Deserializer<'de>>(
@@ -167,7 +175,7 @@ fn present_placement<'de, D: Deserializer<'de>>(
     Object::<super::placement::Config>::deserialize(d).map(|Object(config)| Some(config))
 }
 
-fn present_repair_source<'de, D: Deserializer<'de>>(
+fn present_string<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
@@ -191,6 +199,14 @@ pub fn identifier(name: &str) -> bool {
 
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
+        Self::read_inner(stdin, false)
+    }
+
+    pub fn read_materialization(stdin: impl Read) -> Result<Self> {
+        Self::read_inner(stdin, true)
+    }
+
+    fn read_inner(stdin: impl Read, materialization: bool) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
             .take(MAX_RUN_BYTES as u64 + 1)
@@ -211,6 +227,9 @@ impl Plan {
             })
             || plan.tasks.is_empty()
             || plan.tasks.len() > MAX_TASKS as usize
+            || (!materialization
+                && (plan.requested_asset.is_some()
+                    || plan.tasks.iter().any(|task| task.subsettable)))
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
                     || task.retry.is_some_and(|retry| !retry.is_valid())
@@ -439,6 +458,8 @@ pub struct Request<'a> {
     pub artifacts: bool,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     pub materialization_assets: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_asset: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -691,6 +712,7 @@ mod tests {
             inputs: BTreeMap::from([("value", WireValue::Scalar(Scalar::Bool(false)))]),
             artifacts: false,
             materialization_assets: &[],
+            requested_asset: None,
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),
