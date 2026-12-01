@@ -106,7 +106,10 @@ def main(argv=None):
             "up to 2 KiB total, independent of the input limit. "
             "On either backend, --asset KEY selects one output from a sole producer with "
             "subsettable=True and two to four declared keys. It takes only requested_asset "
-            "and returns up to 2 KiB of bytes. With --asset KEY --dry-run, show the "
+            "and returns up to 2 KiB of bytes. On SQLite, repeat --asset to select two "
+            "distinct keys from a sole subsettable producer declaring three or four keys. "
+            "It takes only requested_assets (a sorted list) and returns a dict of bytes "
+            "for exactly those two keys, up to 2 KiB total. With --dry-run, show the "
             "static impact (all siblings for an ordinary producer) without a backend or artifact store."
         ),
         epilog=(
@@ -127,7 +130,8 @@ def main(argv=None):
         "--artifact-root", metavar="ABS", help="existing private artifact store"
     )
     materialize.add_argument(
-        "--asset", metavar="KEY", action="append", help="one exact declared key"
+        "--asset", metavar="KEY", action="append",
+        help="exact declared key (repeat once for a SQLite pair)",
     )
     materialize.add_argument(
         "--dry-run", action="store_true", help="preview impact without execution"
@@ -301,8 +305,8 @@ def main(argv=None):
             )
     options = parser.parse_args(argv)
     if options.command == "materialize":
-        if options.asset is not None and len(options.asset) != 1:
-            materialize.error("expected one key")
+        if options.asset is not None and len(options.asset) > 2:
+            materialize.error("expected one key or two distinct keys")
         if options.dry_run:
             if (
                 options.asset is None
@@ -323,9 +327,15 @@ def main(argv=None):
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
             return 0
         if options.command == "materialize":
-            asset = options.asset[0] if options.asset is not None else None
+            selection = {}
+            if options.asset is not None:
+                selection = (
+                    {"asset": options.asset[0]}
+                    if len(options.asset) == 1
+                    else {"assets": options.asset}
+                )
             if options.dry_run:
-                report = local.preview_materialization(options.source, asset=asset)
+                report = local.preview_materialization(options.source, **selection)
                 print(json.dumps(report, separators=(",", ":")))
                 return 0
             try:
@@ -334,7 +344,7 @@ def main(argv=None):
                     options.db,
                     postgres=options.postgres,
                     artifact_root=options.artifact_root,
-                    asset=asset,
+                    **selection,
                 )
                 status = 0
             except local.LocalRunIncomplete as exc:

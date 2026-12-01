@@ -16,6 +16,7 @@ from .local import (
     _identifier,
     _plan,
     _reject_subsettable,
+    _subset_pair_producer,
     _subset_producer,
     _task_entries,
     _version_one,
@@ -110,9 +111,16 @@ def _verify(raw):
     if not _version_one(message):
         raise ValueError("invalid static request")
     static_fields = {"version", "original", "tasks"}
-    if message.keys() in (static_fields, static_fields | {"requested_asset"}):
-        _, tasks = _plan(message["original"])
-        if "requested_asset" in message:
+    if message.keys() in (
+        static_fields,
+        static_fields | {"requested_asset"},
+        static_fields | {"requested_assets"},
+    ):
+        parameter = next(iter(message.keys() - static_fields), None)
+        _, tasks = _plan(message["original"], subset_parameter=parameter)
+        if parameter == "requested_assets":
+            _subset_pair_producer(_task_entries(tasks), message[parameter])
+        elif parameter == "requested_asset":
             _subset_producer(_task_entries(tasks), message["requested_asset"])
         else:
             _reject_subsettable(tasks.values())

@@ -15,6 +15,7 @@ from .local import (
     _plan,
     _reject_subsettable,
     _scalar,
+    _subset_pair_producer,
     _subset_producer,
     _task_entries,
     _version_one,
@@ -44,13 +45,18 @@ def _request(raw):
     if not _version_one(message):
         raise ValueError("invalid worker request")
     artifacts = message.pop("artifacts", False)
-    selected = "requested_asset" in message
+    singular = "requested_asset" in message
+    pair = "requested_assets" in message
+    if singular and pair:
+        raise ValueError("invalid selected worker request")
     requested_asset = message.pop("requested_asset", None)
+    requested_assets = message.pop("requested_assets", None)
     materialization_assets = None
     if "materialization_assets" in message:
         materialization_assets = message.pop("materialization_assets")
         if (
-            selected
+            singular
+            or pair
             or artifacts is not True
             or type(materialization_assets) is not list
             or not 2 <= len(materialization_assets) <= _MATERIALIZATION_ASSET_LIMIT
@@ -73,11 +79,22 @@ def _request(raw):
         raise ValueError("invalid worker materialization request")
     # Inline input bytes have their own limit, independent of the output batch.
     inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
-    code, tasks = _plan(message["source"])
-    if selected:
-        producer = _subset_producer(_task_entries(tasks), requested_asset)
+    parameter = "requested_assets" if pair else "requested_asset" if singular else None
+    code, tasks = _plan(message["source"], subset_parameter=parameter)
+    if parameter is not None:
+        entries = _task_entries(tasks)
+        producer = (
+            _subset_pair_producer(entries, requested_assets)
+            if pair
+            else _subset_producer(entries, requested_asset)
+        )
         if not artifacts or inputs or name != producer["name"]:
             raise ValueError("invalid selected worker request")
+        if pair:
+            # Keep the original selected keys for batch validation even if the
+            # producer mutates the list it receives.
+            inputs = {"requested_assets": requested_assets.copy()}
+            return code, name, inputs, False, artifacts, requested_assets
         return code, name, inputs, False, artifacts, None, requested_asset
     _reject_subsettable(tasks.values())
     options = tasks.get(name)

@@ -289,8 +289,8 @@ the source or touch a database or artifact store; do not pass backend or store
 flags with `--dry-run`. For an ordinary producer it
 shows all declared siblings as impacted, not permission to execute a subset:
 omit `--asset` in that case to materialize all required keys. A subsettable
-producer without an explicit key is refused. Multiple selected keys and graphs
-with prerequisites or followers are outside selected execution on either backend.
+producer without an explicit selection is refused. Selected execution does not
+support graphs with prerequisites or followers on either backend.
 
 Both backends reserve only the requested key and use the same version-1 report.
 It adds `selection` with `declared_assets` and `requested_assets`. On success
@@ -300,8 +300,47 @@ the database, even with the source and artifact store offline. If an execution
 report is missing or unusable, inspect the retained status rather than retrying;
 passive inspection does not authorize continuation or repeat.
 
-This build uses SQLite native database format 49. It does not open or migrate
-format 48 databases; use a fresh database for the new preview.
+### Select two declared keys on SQLite
+
+To publish an exact pair together, declare three or four unpartitioned keys in
+one standalone `subsettable=True` task. Take only `requested_assets`, not
+`requested_asset` and not a bound input. RustFlow passes a sorted list of the
+two distinct selected keys. Return a `dict` with exactly those keys and `bytes`
+values, totaling at most 2 KiB:
+
+```python
+from flow_sdk.local import task
+
+@task(assets=["warehouse:daily", "warehouse:monthly", "warehouse:annual"], subsettable=True)
+def produce(requested_assets):
+    return {key: key.encode("ascii") for key in requested_assets}
+```
+
+```sh
+flow materialize pair.py --asset warehouse:monthly --asset warehouse:daily --dry-run
+flow materialize pair.py --db pair.sqlite --artifact-root "$PWD/cas" \
+  --asset warehouse:monthly --asset warehouse:daily
+flow inspect-materialization warehouse:daily --db pair.sqlite
+flow inspect-materialization warehouse:monthly --db pair.sqlite
+flow inspect-materialization warehouse:annual --db pair.sqlite
+```
+
+In the SDK, use `local.preview_materialization(source, assets=[key_a, key_b])`
+or `local.materialize(source, db, artifact_root=..., assets=[key_a, key_b])`.
+Do not combine `asset=` with `assets=`. The static preview lists only the two
+selected keys as impacted. PostgreSQL pair execution is refused; single-key
+selection still works on either backend with a `requested_asset` producer.
+
+Only the selected keys are reserved. On success the execution report names the
+first selected key in `asset` and records both receipts together under
+`materializations` with one commit. Inspecting either selected key returns the
+same complete map, with the inspected key in `asset`. Inspecting an unrequested
+sibling returns `unrequested` and the selection, with no materialization
+evidence. Failure to publish either output leaves both uncredited. This atomic
+publication does not roll back side effects of user code.
+
+This build uses SQLite native database format 50. It does not open or migrate
+format 49 databases; use a fresh database for the new preview.
 
 Materialization does not support general mixed DAGs, retry, resume, rerun,
 artifact restore, configured placement, partitions, checks, logical versions, shared

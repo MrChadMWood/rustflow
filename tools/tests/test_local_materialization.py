@@ -63,6 +63,19 @@ _SELECTION = {"declared_assets": [_ASSET, _OTHER], "requested_assets": [_OTHER]}
 _SELECTED_FAILED = {**_FAILED, "asset": _OTHER, "selection": _SELECTION}
 _SELECTED_SUCCESS = {**_SELECTED_FAILED, "status": "succeeded", "materialization": _EVIDENCE}
 _UNREQUESTED = {**_SELECTED_FAILED, "asset": _ASSET, "status": "unrequested"}
+_THIRD = "warehouse:annual"
+_PAIR_DECLARED = [_THIRD, _ASSET, _OTHER]
+_PAIR_KEYS = [_ASSET, _OTHER]
+_PAIR_FLAGS = ["--asset", _OTHER, "--asset", _ASSET]
+_PAIR_SOURCE = _SUBSET_SOURCE.replace(
+    repr([_OTHER, _ASSET]), repr([_OTHER, _THIRD, _ASSET])
+).replace("requested_asset", "requested_assets").replace(
+    "requested_assets.encode()", "{key: key.encode() for key in requested_assets}"
+)
+_PAIR_SELECTION = {"declared_assets": _PAIR_DECLARED, "requested_assets": _PAIR_KEYS}
+_PAIR_FAILED = {**_FAILED, "selection": _PAIR_SELECTION}
+_PAIR_SUCCESS = {**_MULTI_SUCCESS, "selection": _PAIR_SELECTION}
+_PAIR_UNREQUESTED = {**_PAIR_FAILED, "asset": _THIRD, "status": "unrequested"}
 _FOLLOWERS = '''
 @task(after=['produce'])
 def left():
@@ -269,7 +282,7 @@ class LocalMaterialization(unittest.TestCase):
                 self.assertEqual(json.loads(stdout.getvalue()), expected)
             with self.assertRaises(ValueError):
                 local.preview_materialization(self.source, asset="warehouse:unknown")
-            for flags in (("--asset", _ASSET), ("--db", _DB), ("--postgres",), ("--artifact-root", str(self.root))):
+            for flags in (("--asset", _ASSET, "--asset", _OTHER), ("--db", _DB), ("--postgres",), ("--artifact-root", str(self.root))):
                 self._assert_invalid_cli_args([*cli, *flags])
             self._assert_invalid_cli_args([*cli[:2], "--dry-run"])
 
@@ -294,7 +307,7 @@ class LocalMaterialization(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, error):
                         local.materialize(self.source, artifact_root=self.root, asset=asset, **self.selection)
             self.source.write_text(_SUBSET_SOURCE, encoding="utf-8")
-            for flags in (("--asset", _ASSET), ("--workers", "2"), ("--placement", "config.json")):
+            for flags in (("--asset", _ASSET, "--asset", _OTHER), ("--workers", "2"), ("--placement", "config.json")):
                 self._assert_invalid_cli_args([*self.cli, "--asset", _OTHER, *flags])
             backend = self.inspect_cli[2:]
             for args in (
@@ -336,6 +349,109 @@ class LocalMaterialization(unittest.TestCase):
         self._assert_cli_rejected(self.cli, _reply({
             **_SUCCESS, "selection": {**_SELECTION, "requested_assets": [_ASSET]},
         }))
+
+    def test_pair_sdk_and_cli_canonicalize_request_and_inspect_exact_batch(self):
+        self._select_backend(False)
+        self.source.write_text(_PAIR_SOURCE, encoding="utf-8")
+        with patch.object(local.subprocess, "run", return_value=_reply(_PAIR_SUCCESS)) as run:
+            self.assertEqual(local.materialize(
+                self.source, _DB, artifact_root=self.root, assets=_PAIR_KEYS[::-1],
+            ), _PAIR_SUCCESS)
+            call = run.call_args
+            self.assertEqual(json.loads(call.kwargs["input"]), {
+                "version": 1, "source": _PAIR_SOURCE, "artifacts": True,
+                "requested_assets": _PAIR_KEYS,
+                "tasks": [{"name": _TASK, "inputs": {}, "assets": _PAIR_DECLARED, "subsettable": True}],
+            })
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(["local", *self.cli, *_PAIR_FLAGS]), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), _PAIR_SUCCESS)
+            self.assertEqual(run.call_args_list, [call, call])
+
+        with patch.object(local.subprocess, "run", return_value=_reply(_PAIR_FAILED, 1)):
+            with self.assertRaises(local.LocalRunIncomplete) as exc:
+                local.materialize(self.source, _DB, artifact_root=self.root, assets=_PAIR_KEYS)
+            self.assertEqual(exc.exception.report, _PAIR_FAILED)
+
+        self.source.unlink()
+        for report in (_PAIR_SUCCESS, {**_PAIR_SUCCESS, "asset": _OTHER}, _PAIR_UNREQUESTED,
+                       {**_PAIR_FAILED, "asset": _OTHER, "status": "held"}):
+            with self.subTest(report=report), patch.object(
+                local.subprocess, "run", return_value=_reply(report),
+            ), redirect_stdout(StringIO()) as stdout:
+                key = report["asset"]
+                self.assertEqual(local.inspect_materialization(key, _DB), report)
+                self.assertEqual(_local_cli.main(["inspect-materialization", key, "--db", _DB]), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+
+    def test_pair_preview_and_refusals_do_not_launch_native(self):
+        self._select_backend(False)
+        self.source.write_text("from math import missing_name\n" + _PAIR_SOURCE, encoding="utf-8")
+        with patch.object(local, "_native", side_effect=AssertionError):
+            preview = {"version": 1, "task": _TASK, **_PAIR_SELECTION, "impacted_assets": _PAIR_KEYS}
+            self.assertEqual(local.preview_materialization(self.source, assets=_PAIR_KEYS[::-1]), preview)
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main([*self.cli[:2], "--dry-run", *_PAIR_FLAGS]), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), preview)
+
+            for selection in (
+                {"asset": _OTHER, "assets": _PAIR_KEYS}, {"assets": []}, {"assets": [_OTHER]},
+                {"assets": [_OTHER, _OTHER]}, {"assets": _PAIR_DECLARED},
+                {"assets": [_ASSET, []]}, {"assets": "ns:a"}, {"assets": [_ASSET, "ns:unknown"]},
+                {"asset": _OTHER},
+            ):
+                with self.subTest(selection=selection):
+                    with self.assertRaises(ValueError):
+                        local.preview_materialization(self.source, **selection)
+                    with self.assertRaises(ValueError):
+                        local.materialize(self.source, _DB, artifact_root=self.root, **selection)
+            with self.assertRaisesRegex(ValueError, "only on SQLite"):
+                local.materialize(self.source, postgres=True, artifact_root=self.root, assets=_PAIR_KEYS)
+            with redirect_stderr(StringIO()) as stderr:
+                self.assertEqual(_local_cli.main([
+                    *self.cli[:2], "--postgres", "--artifact-root", str(self.root), *_PAIR_FLAGS,
+                ]), 2)
+            self.assertIn("only on SQLite", stderr.getvalue())
+            self._assert_invalid_cli_args([*self.cli, *_PAIR_FLAGS, "--asset", _THIRD])
+
+            for source in (
+                _SUBSET_SOURCE, _MULTI_SOURCE, _PAIR_SOURCE + _SECOND_ROOT,
+                _PAIR_SOURCE.replace(repr([_OTHER, _THIRD, _ASSET]), repr(_PAIR_KEYS)),
+                _PAIR_SOURCE.replace("requested_assets):", "requested_assets, other):"),
+                *(_PAIR_SOURCE.replace("@task(", f"@task({option}, ") for option in (
+                    "inputs={}", "after=[]", "retry={'delay_ms': 1}",
+                )),
+            ):
+                with self.subTest(source=source):
+                    self.source.write_text(source, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        local.materialize(self.source, _DB, artifact_root=self.root, assets=_PAIR_KEYS)
+                    with self.assertRaises(ValueError):
+                        local.preview_materialization(self.source, assets=_PAIR_KEYS)
+
+    def test_pair_reports_reject_noncanonical_selection_and_inexact_evidence(self):
+        self._select_backend(False)
+        self.source.write_text(_PAIR_SOURCE, encoding="utf-8")
+        for report in (
+            _MULTI_SUCCESS,
+            {**_PAIR_SUCCESS, "asset": _OTHER},
+            {**_PAIR_SUCCESS, "selection": {**_PAIR_SELECTION, "requested_assets": [_THIRD, _ASSET]}},
+            {**_PAIR_SUCCESS, "selection": {**_PAIR_SELECTION, "requested_assets": _PAIR_KEYS[::-1]}},
+            {**_PAIR_SUCCESS, "selection": {**_PAIR_SELECTION, "declared_assets": _PAIR_KEYS}},
+            {**_PAIR_SUCCESS, "selection": {**_PAIR_SELECTION, "requested_assets": [_ASSET, _ASSET]}},
+            {**_PAIR_FAILED, "status": "succeeded", "materialization": _EVIDENCE},
+            {**_PAIR_SUCCESS, "materializations": {_ASSET: _EVIDENCE}},
+            {**_PAIR_SUCCESS, "materializations": {_ASSET: _EVIDENCE, _THIRD: _MULTI_EVIDENCE[_OTHER]}},
+            {**_PAIR_SUCCESS, "materializations": {**_MULTI_EVIDENCE, _THIRD: _EVIDENCE}},
+            {**_PAIR_SUCCESS, "materializations": {**_MULTI_EVIDENCE, _OTHER: _EVIDENCE}},
+        ):
+            self._assert_cli_rejected([*self.cli, *_PAIR_FLAGS], _reply(report))
+        for report in (
+            {**_PAIR_UNREQUESTED, "materialization": _EVIDENCE},
+            {**_PAIR_UNREQUESTED, "materializations": _MULTI_EVIDENCE},
+            {**_PAIR_UNREQUESTED, "status": "pending"},
+        ):
+            self._assert_cli_rejected(["inspect-materialization", _THIRD, "--db", _DB], _reply(report))
 
     @_both_backends
     def test_materialize_sdk_and_cli_send_the_existing_artifact_plan(self):

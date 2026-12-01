@@ -57,6 +57,16 @@ def _multi_frame(body, assets=_ASSETS, *, parameters=(), **changes):
     })
 
 
+def _pair_frame(body, *, declared=_ASSETS):
+    return dict(
+        version=1,
+        source="from flow_sdk.local import task\n"
+               f"@task(assets={declared[::-1]!r}, subsettable=True)\n"
+               f"def produce(*, requested_assets):\n    {body}\n",
+        task="produce", inputs={}, artifacts=True, requested_assets=["ns:b", "ns:d"],
+    )
+
+
 def _two_input_frame(body, first=False, second=None, *, assets=_ASSETS, after=None):
     frame = json.loads(_multi_frame(
         body, assets, parameters=("seed", "other"), inputs={"seed": first, "other": second},
@@ -126,6 +136,55 @@ class ArtifactWorkerTests(unittest.TestCase):
                 _local_worker._execute(*request),
                 {"version": 1, "status": "succeeded", "value": wire},
             )
+
+    def test_pair_injects_sorted_list_and_reuses_exact_batch_reply(self):
+        for body, outputs in (
+            ("assert type(requested_assets) is list and requested_assets == ['ns:b', 'ns:d']\n"
+             "    return {requested_assets[1]: b'', requested_assets[0]: b'x' * 2048}",
+             {"ns:b": {"bytes_hex": "78" * 2048}, "ns:d": {"bytes_hex": ""}}),
+            ("return b'x'", None),
+            ("return {'ns:b': b'x'}", None),
+            ("return {'ns:b': b'', 'ns:d': b'', 'ns:a': b''}", None),
+            ("return {'ns:b': b'x', 'ns:a': b''}", None),
+            ("return {'ns:b': b'x' * 1025, 'ns:d': b'x' * 1024}", None),
+            ("return {'ns:b': b'', 'ns:d': bytearray()}", None),
+            ("return {'ns:b': b'', type('Key', (str,), {})('ns:d'): b''}", None),
+            ("return type('Outputs', (dict,), {})(dict.fromkeys(requested_assets, b''))", None),
+            ("requested_assets[1] = 'ns:a'; return dict.fromkeys(requested_assets, b'')", None),
+            ("from flow_sdk.local import RetryTask; raise RetryTask()", None),
+        ):
+            with self.subTest(body=body):
+                response = _run_subprocess(json.dumps(_pair_frame(body)).encode())
+                self.assertEqual((response.returncode, response.stderr), (0, b""))
+                expected = _FAILED if outputs is None else {
+                    "version": 1, "status": "succeeded", "outputs": outputs,
+                }
+                self.assertEqual(json.loads(response.stdout), expected)
+
+    def test_pair_worker_refuses_invalid_frames_before_body(self):
+        body = "import os; os._exit(39)"
+        pair = _pair_frame(body)
+        source = pair["source"]
+        for invalid in (
+            {**pair, "requested_asset": "ns:b"},
+            {**pair, "requested_asset": None},
+            {**pair, "materialization_assets": ["ns:b", "ns:d"]},
+            {**pair, "materialization_assets": None},
+            {**pair, "inputs": {"requested_assets": None}},
+            {**pair, "task": "other"},
+            {**pair, "artifacts": False},
+            {**pair, "source": source.replace("requested_assets", "requested_asset")},
+            {**pair, "source": source + "\n@task\ndef extra():\n    return None\n"},
+            _pair_frame(body, declared=["ns:b", "ns:d"]),
+            {key: value for key, value in pair.items() if key != "requested_assets"},
+            *({**pair, "requested_assets": value} for value in (
+                None, True, "ns:b", ["ns:b"], ["ns:b", "ns:b"], ["ns:d", "ns:b"],
+                ["ns:b", "ns:z"], ["ns:b", []], ["ns:a", "ns:b", "ns:c"],
+            )),
+        ):
+            with self.subTest(invalid=invalid):
+                response = _run_subprocess(json.dumps(invalid).encode())
+                self.assertEqual((response.returncode, response.stdout, response.stderr), (2, b"", b""))
 
     def test_opt_in_is_exact_boolean_and_required_for_input(self):
         inputs = {"value": {"bytes_hex": "abcd"}}

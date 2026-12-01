@@ -63,6 +63,36 @@ def request(original=ORIGINAL, repaired=REPAIRED, repair_tasks=("B",), tasks=Non
 
 
 class LocalRepair(unittest.TestCase):
+    def test_static_pair_requires_exact_sorted_selection_and_plural_parameter(self):
+        source = dedent("""\
+            from math import missing_name
+            from flow_sdk.local import task
+
+            @task(assets=['ns:c', 'ns:b', 'ns:a'], subsettable=True)
+            def produce(*, requested_assets):
+                raise RuntimeError('must not run')
+        """)
+        task = {"name": "produce", "inputs": {}, "assets": ["ns:a", "ns:b", "ns:c"], "subsettable": True}
+        frame = {"version": 1, "original": source, "tasks": [task]}
+        pair = {**frame, "requested_assets": ["ns:b", "ns:c"]}
+        self.accept(json.dumps(pair).encode())
+        for invalid in (
+            frame,
+            {**frame, "requested_asset": "ns:c"},
+            {**pair, "requested_asset": "ns:c"},
+            {**pair, "requested_asset": None},
+            {**pair, "tasks": [{**task, "assets": ["ns:b", "ns:c"]}]},
+            {**pair, "original": source.replace(", 'ns:a'", "")},
+            {**pair, "original": source.replace("requested_assets", "requested_asset")},
+            {**pair, "original": source + "\n@task\ndef extra():\n    return None\n"},
+            *({**pair, "requested_assets": keys} for keys in (
+                None, "ns:b", ["ns:c"], ["ns:c", "ns:b"], ["ns:b", "ns:b"],
+                ["ns:b", "ns:z"], ["ns:a", "ns:b", "ns:c"],
+            )),
+        ):
+            with self.subTest(invalid=invalid):
+                self.refuse(json.dumps(invalid).encode())
+
     def test_static_subset_requires_matching_explicit_selection_and_source(self):
         source = dedent("""\
             from flow_sdk.local import task
