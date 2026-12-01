@@ -365,9 +365,8 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                     )
                 )
                 require(
-                    producer == {**PENDING, "status": producer["status"]}
-                    and producer["status"] in ("pending", "held", "in_flight"),
-                    "fault published materialization evidence",
+                    producer == {**PENDING, "status": "held"},
+                    "fault did not leave the producer held without publication",
                 )
                 inspect_offline(cwd, source, db, cas, producer, effects)
 

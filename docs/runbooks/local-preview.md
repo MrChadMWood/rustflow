@@ -277,7 +277,7 @@ python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/
 python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl --postgres
-python3 -B tests/installed/ordinary_artifact_input_materialization.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_artifact_input_materialization.py /absolute/path/to/preview.whl --faults --postgres
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the
