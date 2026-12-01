@@ -90,6 +90,8 @@ def main(argv=None):
             "and up to two ordinary followers. On either backend, the producer may bind that "
             "prerequisite's committed scalar result (None, bool, or signed 64-bit integer) "
             "via one named input instead of after. "
+            "On SQLite only, a single-asset producer can also receive up to 2 KiB of "
+            "committed bytes through that input. "
             "Followers must depend directly or transitively "
             "on the producer via after and may also name the prerequisite. "
             "Other tasks cannot declare assets or inputs. No retries. "
@@ -98,8 +100,11 @@ def main(argv=None):
         ),
         epilog=(
             "Multi-task reports list all non-producer tasks in downstream, including the "
-            "prerequisite. A failed prerequisite leaves the producer pending without evidence "
-            "and followers blocked (exit 1)."
+            "prerequisite. A successful bytes prerequisite reports a local artifact reference, "
+            "not the bytes. A failed prerequisite leaves the producer pending without evidence "
+            "and followers blocked (exit 1). If prerequisite bytes are missing or corrupt, "
+            "the producer does not run and there is no execution report (exit 2); use "
+            "inspect-materialization to read the held producer state."
         ),
         allow_abbrev=False,
     )

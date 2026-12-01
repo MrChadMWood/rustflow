@@ -1201,7 +1201,7 @@ def _check_materialization_report(report, asset, task, declared_assets, expected
 
 
 def _check_dag_materialization_report(
-    report, task, declared_assets, ordinary, prerequisite, returncode
+    report, task, declared_assets, ordinary, prerequisite, returncode, *, artifact_prerequisite
 ):
     if not _version_one(report) or report.keys() != {"version", "producer", "downstream"}:
         raise ValueError
@@ -1214,7 +1214,9 @@ def _check_dag_materialization_report(
             raise ValueError
         status = entry.get("status")
         if status == "succeeded":
-            if entry.keys() != {"status", "value"} or not _scalar(entry["value"]):
+            if name == artifact_prerequisite and entry.keys() == {"status", "artifact"}:
+                _check_artifact(entry["artifact"])
+            elif entry.keys() != {"status", "value"} or not _scalar(entry["value"]):
                 raise ValueError
         elif status not in ("failed", "blocked") or entry.keys() != {"status"}:
             raise ValueError
@@ -1234,7 +1236,14 @@ def _check_dag_materialization_report(
 
 
 def _materialization_report(
-    result, asset, *, task=None, declared_assets=None, ordinary=None, prerequisite=None
+    result,
+    asset,
+    *,
+    task=None,
+    declared_assets=None,
+    ordinary=None,
+    prerequisite=None,
+    artifact_prerequisite=None,
 ):
     expected = _MATERIALIZATION_STATUSES
     unknown = ""
@@ -1252,7 +1261,8 @@ def _materialization_report(
             _check_materialization_report(report, asset, task, declared_assets, expected)
         else:
             _check_dag_materialization_report(
-                report, task, declared_assets, ordinary, prerequisite, result.returncode
+                report, task, declared_assets, ordinary, prerequisite, result.returncode,
+                artifact_prerequisite=artifact_prerequisite,
             )
     except (ValueError, RecursionError):
         raise LocalCommandError(
@@ -1298,7 +1308,7 @@ def _materialization_graph(tasks):
     if inputs:
         if len(inputs) != 1 or predecessors:
             raise ValueError(
-                "materialize data inputs require exactly one named scalar input "
+                "materialize data inputs require exactly one named data input "
                 "and no producer after dependencies"
             )
         predecessors = tuple(inputs.values())
@@ -1334,9 +1344,11 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     other tasks declare none. On either backend, the producer may bind
     the root prerequisite via inputs={"parameter": "prerequisite"} instead of
     after. This passes the exact committed None, bool, or signed 64-bit integer
-    to that parameter. No other data inputs are supported. Every follower must
-    depend on the producer directly or transitively through after and may also
-    name the prerequisite. No task may declare retry. One worker runs the graph.
+    to that parameter. On SQLite only, a producer with one asset may also receive
+    up to 2 KiB of committed bytes through that binding. No other data inputs
+    are supported. Every follower must depend on the producer directly or
+    transitively through after and may also name the prerequisite. No task may
+    declare retry. One worker runs the graph.
     The producer returns bytes for one key or a dict from every declared key to
     bytes for multiple keys (at most 2 KiB total). Pass an absolute path to an
     existing private local artifact store.
@@ -1347,10 +1359,14 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     run wraps this report under "producer" and adds a "downstream" map of all
     non-producer tasks, including the prerequisite despite the name. Entries
     contain statuses and scalar values (only on success, including False and None).
+    A successful bytes prerequisite instead reports its local reference in
+    "artifact", never the bytes themselves.
     A definitive failure raises LocalRunIncomplete with the report. If the
     prerequisite failed, the producer is pending without evidence and all
     followers are blocked. If a follower failed after producer success, the
-    report retains the producer's evidence.
+    report retains the producer's evidence. If prerequisite artifact bytes are
+    missing or corrupt, the producer does not run and there is no execution
+    report; inspect_materialization() can passively report the producer as held.
     If a submitted command has no usable report, inspect before taking further
     action. The SDK never retries. Merely declaring assets on a task used by
     run() does not select this completion contract.
@@ -1362,6 +1378,9 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     plan = _execution_plan(source)
     entry, ordinary, prerequisite = _materialization_graph(plan["tasks"])
     assets = entry["assets"]
+    artifact_prerequisite = (
+        prerequisite if not postgres and len(assets) == 1 and entry["inputs"] else None
+    )
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)
     frame = _encode(plan)
@@ -1379,6 +1398,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         declared_assets=assets,
         ordinary=ordinary,
         prerequisite=prerequisite,
+        artifact_prerequisite=artifact_prerequisite,
     )
 
 
