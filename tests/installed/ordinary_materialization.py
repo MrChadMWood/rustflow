@@ -407,7 +407,9 @@ def check_journey(root, flow, python, env, pg=None):
         ),
         "retry": with_option('retry={"delay_ms": 1}'),
         "multiple-tasks": exact + upstream,
-        "control-edge": with_option('after=["seed"]') + upstream,
+        "two-prerequisites": with_option('after=["seed", "other"]')
+        + upstream
+        + '\n\n@task\ndef other():\n    Path("other.effect").touch()\n    return None\n',
         "input": with_option('inputs={"arg": "seed"}').replace(
             "def producer():", "def producer(arg):"
         )
