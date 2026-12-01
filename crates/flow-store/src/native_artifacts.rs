@@ -163,16 +163,8 @@ impl LocalArtifacts {
             Err(Errno::EXIST) => {
                 let mut file = self.object(&name)?;
                 let before = object_metadata(&file)?;
-                verify_content(&reference, &mut file, byte_limit, deadline).map_err(|error| {
-                    if matches!(
-                        error.0,
-                        "ARTIFACT_LENGTH_MISMATCH" | "ARTIFACT_DIGEST_MISMATCH"
-                    ) {
-                        Error("ARTIFACT_OBJECT_COLLISION")
-                    } else {
-                        error
-                    }
-                })?;
+                verify_content(&reference, &mut file, byte_limit, deadline)
+                    .map_err(object_collision)?;
                 (file, before)
             }
             Err(error) => return Err(path_error(error)),
@@ -201,6 +193,14 @@ impl LocalArtifacts {
             return Err(Error("RESOURCE_LIMIT"));
         }
         verify_content(reference, bytes, byte_limit, deadline)?;
+        // An occupied entry needs no staging file. Only verified absence
+        // permits staging; install still verifies an object linked by a racer.
+        if self
+            .verify_object(reference, byte_limit, deadline, true, true)
+            .map_err(object_collision)?
+        {
+            return Ok(());
+        }
         // The installer receives the same immutable slice we just verified,
         // not a second read of an operator-supplied file.
         self.install(bytes, byte_limit, deadline).map(|_| ())
@@ -393,6 +393,15 @@ impl Read for Capture<'_> {
             self.bytes.extend_from_slice(&buffer[..count]);
         }
         Ok(count)
+    }
+}
+
+fn object_collision(error: Error) -> Error {
+    match error.0 {
+        "ARTIFACT_LENGTH_MISMATCH" | "ARTIFACT_DIGEST_MISMATCH" => {
+            Error("ARTIFACT_OBJECT_COLLISION")
+        }
+        _ => error,
     }
 }
 
