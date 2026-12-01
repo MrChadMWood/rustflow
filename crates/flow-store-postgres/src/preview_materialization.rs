@@ -1,4 +1,4 @@
-//! One installed Linux producer over native claim and atomic materialization acceptance.
+//! One installed Linux producer with optional scalar control-only followers.
 //! The database is create-only; no worker can resume it. A failed or lost
 //! attempt retains its reservation. SQL and CAS are not one transaction:
 //! durable bytes left by a failed acceptance are not materializations.
@@ -9,7 +9,8 @@ use flow_store::{
     native_task::{
         local_preview::{NAMESPACE, failed_outcome, valid_preview_asset_key},
         preview_materialization::{
-            PreviewMaterialization, PreviewMaterializationReport, preview_outputs,
+            PreviewMaterialization, PreviewMaterializationDag, PreviewMaterializationReport,
+            preview_outputs,
         },
     },
 };
@@ -45,8 +46,28 @@ impl PostgresTasks {
     /// Atomically initialize the schema and a single materialization graph in
     /// a fresh, precreated dedicated PostgreSQL 16+ database. No CAS I/O.
     pub fn initialize_preview_materialization(
+        client: Client,
+        plan: &PreviewMaterialization,
+    ) -> Result<Self, Error> {
+        Self::initialize_materialization_graph(client, plan, None)
+    }
+
+    /// Atomically install one required-output producer and up to three
+    /// control-only followers into a fresh dedicated PostgreSQL 16+ database.
+    pub fn initialize_preview_materialization_dag(
+        client: Client,
+        plan: &PreviewMaterialization,
+        followers: &[(String, Vec<String>)],
+    ) -> Result<Self, Error> {
+        let dag =
+            PreviewMaterializationDag::new(plan, followers).map_err(|_| Rejection::Invalid)?;
+        Self::initialize_materialization_graph(client, plan, Some(&dag))
+    }
+
+    fn initialize_materialization_graph(
         mut client: Client,
         plan: &PreviewMaterialization,
+        dag: Option<&PreviewMaterializationDag>,
     ) -> Result<Self, Error> {
         let id = &plan.invocation.id;
         let expected = PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
@@ -54,6 +75,10 @@ impl PostgresTasks {
         validate(plan.invocation == expected.invocation)?;
         let contract = expected.contract();
         let writes = contract.writes(NAMESPACE).map_err(|_| Rejection::Invalid)?;
+        let canonical = dag
+            .map(PreviewMaterializationDag::canonical)
+            .transpose()
+            .map_err(|_| Error::Invariant)?;
         let mut tx = transaction(&mut client)?;
         require_fresh(&mut tx)?;
         let deployment = Deployment {
@@ -75,9 +100,25 @@ impl PostgresTasks {
         )? {
             return Err(Error::Invariant);
         }
+        if let Some(dag) = dag {
+            for (task, after) in dag.followers() {
+                if !placement::submit_bound_in(
+                    &mut tx,
+                    &expected.follower(task),
+                    None,
+                    after,
+                    None,
+                    None,
+                    None,
+                )? {
+                    return Err(Error::Invariant);
+                }
+            }
+        }
         tx.execute(
-            "INSERT INTO flow_native_v1.preview_materialization_v1 (incarnation, assets) VALUES ($1, $2)",
-            &[&deployment.incarnation, &expected.assets()],
+            "INSERT INTO flow_native_v1.preview_materialization_v1 (incarnation, revision, task, assets, plan)
+             VALUES ($1, $2, $3, $4, $5)",
+            &[&deployment.incarnation, &id.revision, &id.task, &expected.assets(), &canonical],
         )?;
         tx.commit()?;
         Ok(Self {
@@ -122,6 +163,14 @@ impl PostgresTasks {
                 && bundle.outcome_digest() == completion.outcome,
         )?;
         let outputs = preview_outputs(bundle).ok_or(Rejection::Invalid)?;
+        self.inspect(|tx| {
+            let head = placement::read_head_state(tx)?;
+            let graph = read_graph(tx, &self.deployment, &head)?;
+            if !graph.is_root(&completion.fence.invocation)? {
+                return Err(Rejection::Conflict.into());
+            }
+            Ok(())
+        })?;
         if self.lookup(&completion.commit)?.is_some() {
             return self.replay_local_bundle(completion, bundle);
         }
@@ -165,21 +214,12 @@ impl PostgresTasks {
             incarnation: row.try_get(0)?,
         };
         let active = row.try_get(1)?;
-        let graph = tx.query(
-            "SELECT run, revision, task FROM flow_native_v1.invocation LIMIT 2",
-            &[],
-        )?;
-        let [row] = graph.as_slice() else {
-            return Err(Error::Invariant);
-        };
-        let id = invocation_id(row);
-        let invocation = read_invocation(&mut tx, &id, false)?.ok_or(Error::Invariant)?;
         let head = placement::read_head_state(&mut tx)?;
-        let plan = verify_route(&mut tx, &deployment, &invocation, &head)?;
-        if !plan.assets().iter().any(|key| key == asset) {
+        let graph = read_graph(&mut tx, &deployment, &head)?;
+        if !graph.plan.assets().iter().any(|key| key == asset) {
             return Err(Rejection::Conflict.into());
         }
-        let report = inspect(&mut tx, &deployment, &invocation, &plan, asset, active)?;
+        let report = inspect(&mut tx, &deployment, &graph, asset, active)?;
         tx.commit()?;
         Ok(report)
     }
@@ -205,15 +245,40 @@ pub(super) fn has_route(tx: &mut Transaction<'_>) -> Result<bool, Error> {
             .try_get(0)?)
 }
 
+struct Graph {
+    plan: PreviewMaterialization,
+    root: LockedInvocation,
+    followers: Vec<LockedInvocation>,
+}
+
+impl Graph {
+    fn is_root(&self, id: &InvocationId) -> Result<bool, Error> {
+        if self.root.invocation.id == *id {
+            Ok(true)
+        } else if self.followers.iter().any(|f| f.invocation.id == *id) {
+            Ok(false)
+        } else {
+            Err(Rejection::Conflict.into())
+        }
+    }
+}
+
 pub(super) fn verify_route(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
-    invocation: &LockedInvocation,
+    id: &InvocationId,
     head: &placement::Head,
-) -> Result<PreviewMaterialization, Error> {
-    let id = &invocation.invocation.id;
+) -> Result<Option<PreviewMaterialization>, Error> {
+    let graph = read_graph(tx, deployment, head)?;
+    Ok(graph.is_root(id)?.then_some(graph.plan))
+}
+
+fn read_graph(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    head: &placement::Head,
+) -> Result<Graph, Error> {
     if deployment.namespace != NAMESPACE
-        || id.run != RUN
         || !valid_deployment(deployment)
         || head.revision.is_some()
         || head.installed_preview
@@ -224,130 +289,263 @@ pub(super) fn verify_route(
     }
     let row = tx
         .query_opt(
-            "SELECT m.assets, i.required_outputs,
-                    i.scope_count = cardinality(m.assets) AND i.capture_contract IS NULL
-                  AND i.consumption_contract IS NULL AND i.protected_consumption IS NULL
-         FROM flow_native_v1.invocation i CROSS JOIN flow_native_v1.preview_materialization_v1 m
-         WHERE (i.run, i.revision, i.task) = ($1, $2, $3) AND m.singleton AND m.incarnation = $4",
-            &[&id.run, &id.revision, &id.task, &deployment.incarnation],
+            "SELECT run, revision, task, assets, plan FROM flow_native_v1.preview_materialization_v1
+             WHERE singleton AND incarnation = $1",
+            &[&deployment.incarnation],
         )?
         .ok_or(Error::Invariant)?;
-    let assets: Vec<String> = row.try_get(0)?;
+    let id = invocation_id(&row);
+    let assets: Vec<String> = row.try_get(3)?;
     let plan = PreviewMaterialization::new_batch(&id.task, &id.revision, &assets)
         .map_err(|_| Error::Invariant)?;
+    if id != plan.invocation.id || assets != plan.assets() {
+        return Err(Error::Invariant);
+    }
+    let dag = row
+        .try_get::<_, Option<&str>>(4)?
+        .map(|raw| {
+            let retained: PreviewMaterializationDag =
+                serde_json::from_str(raw).map_err(|_| Error::Invariant)?;
+            let dag = PreviewMaterializationDag::new(&plan, retained.followers())
+                .map_err(|_| Error::Invariant)?;
+            if raw != dag.canonical().map_err(|_| Error::Invariant)? {
+                return Err(Error::Invariant);
+            }
+            Ok::<_, Error>(dag)
+        })
+        .transpose()?;
+    let followers = dag
+        .as_ref()
+        .map_or(&[][..], PreviewMaterializationDag::followers);
+    let count: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT 5) graph",
+            &[],
+        )?
+        .try_get(0)?;
+    if count != 1 + followers.len() as i64 {
+        return Err(Error::Invariant);
+    }
     let writes = plan
         .contract()
         .writes(NAMESPACE)
         .map_err(|_| Error::Invariant)?;
-    if assets != plan.assets()
-        || invocation.invocation != plan.invocation
+    let root = check_binding(
+        tx,
+        &plan.invocation,
+        &[],
+        Some(&writes),
+        Some(&plan.contract().canonical_json()),
+    )?;
+    let followers = followers
+        .iter()
+        .map(|(task, after)| check_binding(tx, &plan.follower(task), after, None, None))
+        .collect::<Result<_, _>>()?;
+    Ok(Graph {
+        plan,
+        root,
+        followers,
+    })
+}
+
+fn check_binding(
+    tx: &mut Transaction<'_>,
+    expected: &Invocation,
+    after: &[String],
+    writes: Option<&flow_model::protected_admission::WriteSet>,
+    outputs: Option<&str>,
+) -> Result<LockedInvocation, Error> {
+    let id = &expected.id;
+    let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
+    let scope_count = writes.map_or(0, |w| w.scopes().len() as i32);
+    if &invocation.invocation != expected
         || invocation.placement.is_some()
-        || !invocation.predecessors.is_empty()
+        || invocation.predecessors != after
         || invocation.retry.is_some()
         || invocation.protected
         || invocation.gated_dispatch
         || invocation.once_only
-        || !row.try_get::<_, bool>(2)?
-        || row.try_get::<_, Option<&str>>(1)? != Some(plan.contract().canonical_json().as_str())
-        || !write_scope::matches_declaration(tx, id, Some(&writes))?
+        || !tx.query_one(
+            "SELECT scope_count = $4 AND required_outputs IS NOT DISTINCT FROM $5::text
+                    AND capture_contract IS NULL AND consumption_contract IS NULL AND protected_consumption IS NULL
+             FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3)",
+            &[&id.run, &id.revision, &id.task, &scope_count, &outputs],
+        )?.try_get::<_, bool>(0)?
+        || !write_scope::matches_declaration(tx, id, writes)?
     {
         return Err(Error::Invariant);
     }
-    Ok(plan)
+    Ok(invocation)
+}
+
+fn read_attempt(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<Option<Row>, Error> {
+    let row = tx.query_opt(
+        "SELECT t.id, t.worker, t.state, t.deadline_ms, r.released, a.commit_id
+         FROM flow_native_v1.attempt t JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+         LEFT JOIN flow_native_v1.write_reservation r
+            ON (t.run, t.revision, t.task, t.epoch) = (r.run, r.revision, r.task, r.epoch)
+         LEFT JOIN (flow_native_v1.acceptance a JOIN flow_native_v1.outcome_outbox o USING (commit_id))
+            ON a.attempt = t.id AND NOT a.captured AND NOT a.reconciled AND a.consumption IS NULL
+         WHERE (t.run, t.revision, t.task, t.epoch) = ($1, $2, $3, 1)
+           AND w.deployment = $4 AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL",
+        &[&id.run, &id.revision, &id.task, &deployment.incarnation],
+    )?;
+    if let Some(row) = &row {
+        if !valid_key(row.try_get(0)?)
+            || !valid_key(row.try_get(1)?)
+            || row.try_get::<_, i64>(3)? <= 0
+        {
+            return Err(Error::Invariant);
+        }
+    }
+    Ok(row)
+}
+
+fn accepted(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    id: &InvocationId,
+    attempt: &Row,
+    commit: &str,
+) -> Result<(Completion, Option<Vec<u8>>), Error> {
+    let row = tx.query_one(LOOKUP, &[&commit])?;
+    let bytes = row.try_get(11)?;
+    let completed = receipt(row, NAMESPACE).completion;
+    let fence = &completed.fence;
+    if !valid_key(commit)
+        || !valid_digest(&completed.outcome)
+        || fence.deployment != *deployment
+        || fence.invocation != *id
+        || fence.epoch != 1
+        || fence.attempt != attempt.try_get::<_, &str>(0)?
+        || fence.worker_incarnation != attempt.try_get::<_, &str>(1)?
+    {
+        return Err(Error::Invariant);
+    }
+    Ok((completed, bytes))
+}
+
+fn follower_counts(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    followers: &[LockedInvocation],
+) -> Result<(i64, i64), Error> {
+    let (mut attempts, mut acceptances) = (0, 0);
+    for follower in followers {
+        let id = &follower.invocation.id;
+        let row = read_attempt(tx, deployment, id)?;
+        match (follower.epoch, follower.state.as_str(), row) {
+            (0, "ready" | "cancelled", None) => continue,
+            (1, state, Some(row)) => {
+                if row.try_get::<_, Option<bool>>(4)?.is_some()
+                    || predecessors::successful(tx, id, &follower.predecessors)?.is_none()
+                {
+                    return Err(Error::Invariant);
+                }
+                match (
+                    state,
+                    row.try_get::<_, &str>(2)?,
+                    row.try_get::<_, Option<&str>>(5)?,
+                ) {
+                    ("active", "active", None) | ("held" | "cancel_held", "held", None) => (),
+                    ("complete", "complete", Some(commit)) => {
+                        let (completed, bytes) = accepted(tx, deployment, id, &row, commit)?;
+                        match (completed.status, bytes) {
+                            (OutcomeStatus::Failed, None) => (),
+                            (OutcomeStatus::Succeeded, Some(bytes))
+                                if bundle::decode_bytes(&bytes, &completed.outcome, NAMESPACE)?
+                                    .is_inline_ordinary() =>
+                            {
+                                ()
+                            }
+                            _ => return Err(Error::Invariant),
+                        }
+                        acceptances += 1;
+                    }
+                    _ => return Err(Error::Invariant),
+                }
+                attempts += 1;
+            }
+            _ => return Err(Error::Invariant),
+        }
+    }
+    Ok((attempts, acceptances))
 }
 
 fn inspect(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
-    invocation: &LockedInvocation,
-    plan: &PreviewMaterialization,
+    graph: &Graph,
     asset: &str,
     active: bool,
 ) -> Result<PreviewMaterializationReport, Error> {
+    let invocation = &graph.root;
     let id = &invocation.invocation.id;
-    let row = tx.query_one(
-        "SELECT t.id, t.worker, t.state, t.deadline_ms, r.released, a.commit_id,
-          (SELECT count(*) FROM flow_native_v1.attempt) = i.epoch
-          AND (SELECT count(*) FROM flow_native_v1.write_reservation) = i.epoch
-          AND (SELECT count(*) FROM flow_native_v1.acceptance) = (i.state = 'complete')::int
-          AND (SELECT count(*) FROM flow_native_v1.outcome_outbox) = (i.state = 'complete')::int
-          AND (SELECT count(*) FROM flow_native_v1.deployment_incarnation) = 1 AS exact
-         FROM flow_native_v1.invocation i
-         LEFT JOIN (flow_native_v1.attempt t JOIN flow_native_v1.worker w ON w.incarnation = t.worker)
-            ON (i.run, i.revision, i.task, i.epoch) = (t.run, t.revision, t.task, t.epoch)
-             AND w.deployment = $4 AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
-         LEFT JOIN flow_native_v1.write_reservation r
-            ON (t.run, t.revision, t.task, t.epoch) = (r.run, r.revision, r.task, r.epoch)
-         LEFT JOIN (flow_native_v1.acceptance a JOIN flow_native_v1.outcome_outbox o USING (commit_id))
-            ON a.attempt = t.id AND NOT a.captured AND NOT a.reconciled AND a.consumption IS NULL
-         WHERE (i.run, i.revision, i.task) = ($1, $2, $3)",
-        &[&id.run, &id.revision, &id.task, &deployment.incarnation],
-    )?;
-    if !row.try_get::<_, bool>(6)? {
-        return Err(Error::Invariant);
-    }
-    let attempt: Option<&str> = row.try_get(0)?;
-    let worker: Option<&str> = row.try_get(1)?;
-    let state: Option<&str> = row.try_get(2)?;
-    let deadline: Option<i64> = row.try_get(3)?;
-    let released: Option<bool> = row.try_get(4)?;
-    let commit: Option<&str> = row.try_get(5)?;
-    if attempt.is_some_and(|id| !valid_key(id))
-        || worker.is_some_and(|id| !valid_key(id))
-        || deadline.is_some_and(|deadline| deadline <= 0)
+    let plan = &graph.plan;
+    let (follower_attempts, follower_accepted) = follower_counts(tx, deployment, &graph.followers)?;
+    let attempts = follower_attempts + invocation.epoch;
+    let acceptances = follower_accepted + i64::from(invocation.state == "complete");
+    if !tx
+        .query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.attempt) = $1
+            AND (SELECT count(*) FROM flow_native_v1.write_reservation) = $2
+            AND (SELECT count(*) FROM flow_native_v1.acceptance) = $3
+            AND (SELECT count(*) FROM flow_native_v1.outcome_outbox) = $3
+            AND (SELECT count(*) FROM flow_native_v1.deployment_incarnation) = 1",
+            &[&attempts, &invocation.epoch, &acceptances],
+        )?
+        .try_get::<_, bool>(0)?
     {
         return Err(Error::Invariant);
     }
+    let row = read_attempt(tx, deployment, id)?;
     let mut materialization = None;
     let mut materializations = None;
-    let status = match (
-        invocation.epoch,
-        invocation.state.as_str(),
-        state,
-        released,
-        commit,
-    ) {
-        (0, "ready", None, None, None) => "pending",
-        (1, "active", Some("active"), Some(false), None) => {
-            if active && deadline.ok_or(Error::Invariant)? > clock_ms(tx)? {
-                "in_flight"
-            } else {
-                "held"
-            }
-        }
-        (1, "held" | "cancel_held", Some("held"), Some(false), None) => "held",
-        (1, "complete", Some("complete"), Some(released), Some(commit)) if valid_key(commit) => {
-            let accepted = tx.query_one(LOOKUP, &[&commit])?;
-            let bytes: Option<&[u8]> = accepted.try_get(11)?;
-            let completed = receipt(accepted.clone(), NAMESPACE).completion;
-            let fence = &completed.fence;
-            if fence.deployment != *deployment
-                || fence.invocation != *id
-                || fence.epoch != 1
-                || Some(fence.attempt.as_str()) != attempt
-                || Some(fence.worker_incarnation.as_str()) != worker
-            {
-                return Err(Error::Invariant);
-            }
-            match (completed.status, bytes, released) {
-                (OutcomeStatus::Failed, None, false) if completed.outcome == failed_outcome() => {
-                    "failed"
+    let status = match (invocation.epoch, invocation.state.as_str(), row) {
+        (0, "ready", None) => "pending",
+        (1, state, Some(row)) => match (
+            state,
+            row.try_get::<_, &str>(2)?,
+            row.try_get::<_, Option<bool>>(4)?,
+            row.try_get::<_, Option<&str>>(5)?,
+        ) {
+            ("active", "active", Some(false), None) => {
+                if active && row.try_get::<_, i64>(3)? > clock_ms(tx)? {
+                    "in_flight"
+                } else {
+                    "held"
                 }
-                (OutcomeStatus::Succeeded, Some(bytes), true) => {
-                    let bundle = bundle::decode_bytes(bytes, &completed.outcome, NAMESPACE)?;
-                    let mut evidence = plan
-                        .evidence(commit, &bundle)
-                        .map_err(|_| Error::Invariant)?;
-                    if plan.assets().len() == 1 {
-                        materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
-                    } else {
-                        materializations = Some(evidence);
+            }
+            ("held" | "cancel_held", "held", Some(false), None) => "held",
+            ("complete", "complete", Some(released), Some(commit)) => {
+                let (completed, bytes) = accepted(tx, deployment, id, &row, commit)?;
+                match (completed.status, bytes, released) {
+                    (OutcomeStatus::Failed, None, false)
+                        if completed.outcome == failed_outcome() =>
+                    {
+                        "failed"
                     }
-                    "succeeded"
+                    (OutcomeStatus::Succeeded, Some(bytes), true) => {
+                        let bundle = bundle::decode_bytes(&bytes, &completed.outcome, NAMESPACE)?;
+                        let mut evidence = plan
+                            .evidence(commit, &bundle)
+                            .map_err(|_| Error::Invariant)?;
+                        if plan.assets().len() == 1 {
+                            materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
+                        } else {
+                            materializations = Some(evidence);
+                        }
+                        "succeeded"
+                    }
+                    _ => return Err(Error::Invariant),
                 }
-                _ => return Err(Error::Invariant),
             }
-        }
+            _ => return Err(Error::Invariant),
+        },
         _ => return Err(Error::Invariant),
     };
     Ok(PreviewMaterializationReport {

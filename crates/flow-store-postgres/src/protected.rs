@@ -177,7 +177,7 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             if materialization {
-                preview_materialization::verify_route(tx, &self.deployment, &invocation, &policy)?;
+                preview_materialization::verify_route(tx, &self.deployment, id, &policy)?;
                 if invocation.epoch != 0 {
                     return Err(Error::Invariant);
                 }

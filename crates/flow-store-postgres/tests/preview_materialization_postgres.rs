@@ -1,19 +1,21 @@
 #![cfg(target_os = "linux")]
 
 //! Each ignored live test requires a separate precreated, empty PostgreSQL
-//! 16+ fixture database. The DSN variables are `PUBLICATION`, `LOST` and
-//! `BATCH` below; do not point them at an existing application database.
+//! 16+ fixture database. The DSN variables are named below; do not point
+//! them at an existing application database.
 
 use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
-    native_task::{Completion, Deployment, Fence, Rejection, TaskCommands},
-    result_bundle::{Coverage, ProposedOutcome, ResultBundle},
+    native_task::{
+        Cancellation, Completion, Deployment, Fence, OutcomeStatus, Rejection, TaskCommands,
+    },
+    result_bundle::{Coverage, ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        local_preview::{MAX_ARTIFACT_BYTES, NAMESPACE},
+        local_preview::{MAX_ARTIFACT_BYTES, NAMESPACE, failed_outcome},
         preview_materialization::PreviewMaterialization,
     },
 };
@@ -32,6 +34,7 @@ const BYTES: &[u8] = b"exact materialized bytes";
 const PUBLICATION: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION";
 const LOST: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_LOST";
 const BATCH: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_BATCH";
+const DAG: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_DAG";
 
 struct Scratch(PathBuf);
 
@@ -576,4 +579,220 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
         PostgresTasks::inspect_preview_materialization(&mut reader, &keys[1]),
         Err(Error::Invariant)
     ));
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn required_materialization_dag_gates_followers_and_inspects_only_the_root() {
+    let mut admin = connect(DAG);
+    let plan = plan();
+    let edges = [
+        ("leaf".into(), vec!["sibling".into()]),
+        ("sibling".into(), vec!["snapshot".into()]),
+        ("failed".into(), vec!["snapshot".into()]),
+    ];
+    let install =
+        || PostgresTasks::initialize_preview_materialization_dag(connect(DAG), &plan, &edges);
+    assert!(matches!(
+        PostgresTasks::initialize_preview_materialization_dag(
+            connect(DAG),
+            &plan,
+            &[("cycle".into(), vec!["cycle".into()])],
+        ),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    PostgresTasks::require_fresh_preview_materialization(&mut admin).unwrap();
+
+    // A lost or known-failed producer cannot authorize a follower, and its
+    // declared scope is never released. Recreate only the just-created test
+    // schema to exercise each independent one-shot graph on the fixture DSN.
+    for lost in [false, true] {
+        let mut store = install().unwrap();
+        let fence = claim(&mut store, &plan);
+        if lost {
+            admin
+                .execute("UPDATE flow_native_v1.attempt SET deadline_ms = 1", &[])
+                .unwrap();
+        } else {
+            store
+                .complete(&Completion {
+                    fence: fence.clone(),
+                    commit: "producer-failed".into(),
+                    status: OutcomeStatus::Failed,
+                    outcome: failed_outcome(),
+                })
+                .unwrap();
+        }
+        for (task, _) in &edges {
+            assert!(
+                store
+                    .claim_preview_materialization(
+                        &plan.follower(task).id,
+                        &fence.worker_incarnation,
+                        60_000,
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let report = PostgresTasks::inspect_preview_materialization(&mut admin, ASSET).unwrap();
+        assert_eq!(report.status, if lost { "held" } else { "failed" });
+        assert!(report.materialization.is_none() && report.materializations.is_none());
+        assert!(admin.query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.attempt) = 1
+                 AND (SELECT count(*) FROM flow_native_v1.write_reservation WHERE NOT released) = 1",
+            &[],
+        ).unwrap().get::<_, bool>(0));
+        drop(store);
+        admin
+            .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
+            .unwrap();
+    }
+
+    let mut store = install().unwrap();
+    let worker = store.register_worker("graph-worker").unwrap();
+    let failed = plan.follower("failed");
+    let sibling = plan.follower("sibling");
+    let leaf = plan.follower("leaf");
+    let claim = |store: &mut PostgresTasks, id| {
+        store
+            .claim_preview_materialization(id, &worker, 60_000)
+            .unwrap()
+    };
+    assert!(matches!(install(), Err(Error::UnsupportedFormat)));
+    assert!(matches!(
+        PostgresTasks::open_local_preview(connect(DAG)),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::attach(connect(DAG), store.deployment().clone()),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut admin, store.deployment()),
+        Err(Error::UnsupportedFormat)
+    ));
+    for id in [&failed.id, &sibling.id, &leaf.id] {
+        assert!(claim(&mut store, id).is_none());
+    }
+    // Graph metadata is canonical, and an altered follower pin must block
+    // even a claim that targets the unchanged producer.
+    admin.execute("UPDATE flow_native_v1.invocation SET predecessors = ARRAY['failed'] WHERE task = 'leaf'", &[]).unwrap();
+    assert!(matches!(
+        store.claim_preview_materialization(&plan.invocation.id, &worker, 60_000),
+        Err(Error::Invariant)
+    ));
+    admin.execute("UPDATE flow_native_v1.invocation SET predecessors = ARRAY['sibling'] WHERE task = 'leaf'", &[]).unwrap();
+
+    let (completion, bundle, reference) = proposal(&mut store, &plan);
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let scalar = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let bypass = Completion {
+        outcome: scalar.outcome_digest(),
+        ..completion.clone()
+    };
+    assert!(matches!(
+        store.complete_bundle(&bypass, &scalar),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(claim(&mut store, &failed.id).is_none());
+    cas.install(BYTES, MAX_ARTIFACT_BYTES, deadline()).unwrap();
+    store
+        .complete_local_materializations(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
+        .unwrap();
+    assert!(claim(&mut store, &leaf.id).is_none());
+    assert!(store.ready(None, 10).unwrap().ready.is_empty());
+    assert!(store.claim(&failed.id, &worker, 60_000).unwrap().is_none());
+
+    let admission = claim(&mut store, &failed.id).unwrap();
+    assert_eq!(admission.invocation, failed);
+    assert_eq!(admission.predecessors.len(), 1);
+    assert_eq!(admission.predecessors[0].commit, completion.commit);
+    let wrong_role = Completion {
+        fence: admission.fence.clone(),
+        commit: "follower-publication".into(),
+        ..completion.clone()
+    };
+    assert!(matches!(
+        store.complete_local_materializations(&wrong_role, &bundle, &cas, 0, Instant::now()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    store
+        .complete(&Completion {
+            fence: admission.fence,
+            commit: "follower-failed".into(),
+            status: OutcomeStatus::Failed,
+            outcome: failed_outcome(),
+        })
+        .unwrap();
+
+    let admission = claim(&mut store, &sibling.id).unwrap();
+    let scalar_completion = Completion {
+        fence: admission.fence,
+        commit: "sibling-success".into(),
+        status: scalar.status(),
+        outcome: scalar.outcome_digest(),
+    };
+    assert!(matches!(
+        store.complete(&scalar_completion),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    store.complete_bundle(&scalar_completion, &scalar).unwrap();
+    let admission = claim(&mut store, &leaf.id).unwrap();
+    assert_eq!(admission.predecessors[0].commit, scalar_completion.commit);
+
+    // Expiration is passive and does not alter committed root evidence or
+    // permit another claim. The existing cancellation API can fence it.
+    drop(cas);
+    fs::remove_file(
+        scratch
+            .0
+            .join(NAMESPACE)
+            .join(reference.local_blob_name().unwrap()),
+    )
+    .unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = 1 WHERE task = 'leaf'",
+            &[],
+        )
+        .unwrap();
+    drop(admin);
+    let mut reader = connect(DAG);
+    let inspect = |reader: &mut Client| {
+        let report = PostgresTasks::inspect_preview_materialization(reader, ASSET).unwrap();
+        assert_eq!(report.status, "succeeded");
+        let evidence = report.materialization.unwrap();
+        assert_eq!(evidence.commit, completion.commit);
+        assert_eq!(evidence.artifact, reference.to_value());
+    };
+    inspect(&mut reader);
+    assert_eq!(
+        reader
+            .query_one(
+                "SELECT state FROM flow_native_v1.attempt WHERE task = 'leaf'",
+                &[]
+            )
+            .unwrap()
+            .get::<_, &str>(0),
+        "active"
+    );
+    assert!(store.expired(10).unwrap().is_empty());
+    assert!(store.recover_expired(&leaf.id).is_err());
+    assert!(claim(&mut store, &leaf.id).is_none());
+    assert_eq!(
+        store.cancel(&leaf.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    drop(store);
+    inspect(&mut reader);
 }

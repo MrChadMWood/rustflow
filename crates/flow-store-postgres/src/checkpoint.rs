@@ -220,10 +220,7 @@ impl PostgresTasks {
             }
             let id = &completion.fence.invocation;
             let materialization_head = if id.run == preview_materialization::RUN {
-                if !(capture.is_none() && confirmation.is_none() && match completion.status {
-                    OutcomeStatus::Succeeded => route == Evidence::VerifiedLocalMaterialization,
-                    OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
-                }) {
+                if capture.is_some() || confirmation.is_some() {
                     return Err(Rejection::Conflict.into());
                 }
                 Some(placement::lock_head_state(tx, false)?)
@@ -262,7 +259,14 @@ impl PostgresTasks {
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
             let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
             if let Some(head) = materialization_head {
-                preview_materialization::verify_route(tx, &self.deployment, invocation, &head)?;
+                let root = preview_materialization::verify_route(tx, &self.deployment, id, &head)?.is_some();
+                if !match completion.status {
+                    OutcomeStatus::Succeeded if root => route == Evidence::VerifiedLocalMaterialization,
+                    OutcomeStatus::Succeeded => bundle.is_some_and(ResultBundle::is_inline_ordinary),
+                    OutcomeStatus::Failed => bundle.is_none() && (!root || completion.outcome == failed_outcome()),
+                } {
+                    return Err(Rejection::Conflict.into());
+                }
             } else if route == Evidence::VerifiedLocalReturn {
                 bundle::validate_artifact_invocation(tx, invocation)?;
             } else if self.deployment.namespace == NAMESPACE

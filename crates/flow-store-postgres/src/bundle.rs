@@ -127,8 +127,8 @@ impl PostgresTasks {
                     return Err(Error::Invariant);
                 }
                 let shape = if local_materialization {
-                    preview_materialization::verify_route(tx, &self.deployment, &invocation, &head)
-                        .and_then(|plan| if plan.contract().matches(&bundle) { Ok(()) } else { Err(Error::Invariant) })
+                    preview_materialization::verify_route(tx, &self.deployment, &id, &head)
+                        .and_then(|plan| if plan.is_some_and(|plan| plan.contract().matches(&bundle)) { Ok(()) } else { Err(Error::Invariant) })
                 } else if !local_preview::has_marker(tx)? || head.revision.is_some() || head.installed_preview {
                     Err(Error::Invariant)
                 } else {
