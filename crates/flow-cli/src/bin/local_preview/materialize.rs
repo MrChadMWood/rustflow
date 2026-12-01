@@ -41,6 +41,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
+    if plan.requested_assets.is_some() && matches!(&backend, Backend::Postgres) {
+        return Err(Error::Contract);
+    }
     let two_roots = (prerequisites.len() == 2).then(|| {
         prerequisites
             .iter()
@@ -55,8 +58,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     child::verify_asset_declarations(&python, &plan)?;
     let revision = plan.digest()?;
-    let publication = if let Some(requested) = &plan.requested_asset {
-        PreviewMaterialization::new_subset(&task.name, &revision, &task.assets, requested)?
+    let publication = if let Some(requested) = selected_assets(&plan) {
+        PreviewMaterialization::new_subset_batch(&task.name, &revision, &task.assets, requested)?
     } else {
         PreviewMaterialization::new_batch(&task.name, &revision, &task.assets)?
     };
@@ -201,6 +204,13 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
 
 type MaterializationOrder<'a> = (Vec<&'a Task>, &'a Task, Vec<&'a Task>);
 
+fn selected_assets(plan: &Plan) -> Option<&[String]> {
+    plan.requested_assets
+        .as_ref()
+        .map(|pair| pair.as_slice())
+        .or_else(|| plan.requested_asset.as_ref().map(std::slice::from_ref))
+}
+
 fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
     if !plan.artifacts
         || plan.placement.is_some()
@@ -210,13 +220,14 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
     {
         return Err(Error::Contract);
     }
-    if let Some(requested) = &plan.requested_asset {
+    if let Some(requested) = selected_assets(plan) {
         let [producer] = plan.tasks.as_slice() else {
             return Err(Error::Contract);
         };
         if !producer.subsettable
-            || !(2..=4).contains(&producer.assets.len())
-            || !producer.assets.contains(requested)
+            || producer.assets.len() <= requested.len()
+            || producer.assets.len() > 4
+            || !requested.iter().all(|key| producer.assets.contains(key))
             || !producer.inputs.is_empty()
             || !producer.after.is_empty()
         {
@@ -423,6 +434,7 @@ where
         artifacts: cas.is_some(),
         materialization_assets: &[],
         requested_asset: None,
+        requested_assets: None,
     };
     let value = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::Succeeded(value)) => Some(value),
@@ -563,12 +575,21 @@ where
         task: &publication.invocation.id.task,
         inputs,
         artifacts: true,
-        materialization_assets: if publication.assets().len() > 1 {
+        materialization_assets: if publication.selection().is_none()
+            && publication.assets().len() > 1
+        {
             publication.assets()
         } else {
             &[]
         },
-        requested_asset: publication.selection().map(|_| publication.asset()),
+        requested_asset: publication
+            .selection()
+            .filter(|_| publication.assets().len() == 1)
+            .map(|_| publication.asset()),
+        requested_assets: publication
+            .selection()
+            .filter(|_| publication.assets().len() == 2)
+            .map(|_| publication.assets()),
     };
     let bytes = match child::run(python, &request, started, claim.lease_until_ms) {
         Ok(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(BTreeMap::from([(
@@ -792,6 +813,42 @@ mod tests {
                 "name": "follow", "inputs": {}, "after": ["produce"],
             }));
         assert!(materialization_order(&parse(&other)).is_err());
+    }
+
+    #[test]
+    fn selected_pair_requires_a_canonical_proper_subset() {
+        let raw = serde_json::json!({
+            "version": 1, "source": "...", "artifacts": true,
+            "requested_assets": ["ns:a", "ns:c"],
+            "tasks": [{"name": "produce", "inputs": {}, "subsettable": true,
+                       "assets": ["ns:a", "ns:b", "ns:c"]}],
+        });
+        let parse =
+            |raw: &serde_json::Value| Plan::read_materialization(raw.to_string().as_bytes());
+        let plan = parse(&raw).unwrap();
+        assert!(materialization_order(&plan).is_ok());
+        assert!(Plan::read(raw.to_string().as_bytes()).is_err());
+        let mut changed = raw.clone();
+        changed["requested_assets"] = serde_json::json!(["ns:b", "ns:c"]);
+        assert_ne!(
+            plan.digest().unwrap(),
+            parse(&changed).unwrap().digest().unwrap()
+        );
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(["ns:a"]),
+            serde_json::json!(["ns:a", "ns:a"]),
+            serde_json::json!(["ns:c", "ns:a"]),
+        ] {
+            changed["requested_assets"] = invalid;
+            assert!(parse(&changed).is_err());
+        }
+        changed = raw.clone();
+        changed["requested_asset"] = "ns:a".into();
+        assert!(parse(&changed).is_err());
+        changed = raw;
+        changed["tasks"][0]["assets"] = serde_json::json!(["ns:a", "ns:c"]);
+        assert!(materialization_order(&parse(&changed).unwrap()).is_err());
     }
 
     #[test]

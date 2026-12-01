@@ -167,6 +167,22 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub requested_asset: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_asset_pair",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub requested_assets: Option<[String; 2]>,
+}
+
+fn present_asset_pair<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<[String; 2]>, D::Error> {
+    let pair = <[String; 2]>::deserialize(d)?;
+    if pair[0] >= pair[1] || !pair.iter().all(|key| valid_preview_asset_key(key)) {
+        return Err(de::Error::custom("expected two distinct sorted asset keys"));
+    }
+    Ok(Some(pair))
 }
 
 fn present_placement<'de, D: Deserializer<'de>>(
@@ -227,8 +243,10 @@ impl Plan {
             })
             || plan.tasks.is_empty()
             || plan.tasks.len() > MAX_TASKS as usize
+            || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
             || (!materialization
                 && (plan.requested_asset.is_some()
+                    || plan.requested_assets.is_some()
                     || plan.tasks.iter().any(|task| task.subsettable)))
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
@@ -460,6 +478,8 @@ pub struct Request<'a> {
     pub materialization_assets: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_asset: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_assets: Option<&'a [String]>,
 }
 
 #[derive(Deserialize)]
@@ -713,6 +733,7 @@ mod tests {
             artifacts: false,
             materialization_assets: &[],
             requested_asset: None,
+            requested_assets: None,
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),

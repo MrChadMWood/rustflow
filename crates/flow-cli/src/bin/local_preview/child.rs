@@ -75,21 +75,20 @@ pub fn run(
             .max(0),
     };
     let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
+    let batch = request
+        .requested_assets
+        .unwrap_or(request.materialization_assets);
     match parse_reply(&exchange(
         python,
         "flow_sdk._local_worker",
         &frame,
         deadline,
     )?)? {
-        AttemptReply::Materialized(outputs)
-            if request.artifacts && outputs.keys().eq(request.materialization_assets) =>
-        {
+        AttemptReply::Materialized(outputs) if request.artifacts && outputs.keys().eq(batch) => {
             Ok(AttemptReply::Materialized(outputs))
         }
         AttemptReply::Materialized(_) => Err(Error::Child),
-        AttemptReply::Succeeded(_) if !request.materialization_assets.is_empty() => {
-            Err(Error::Child)
-        }
+        AttemptReply::Succeeded(_) if !batch.is_empty() => Err(Error::Child),
         AttemptReply::Succeeded(WireValue::Scalar(_)) if request.requested_asset.is_some() => {
             Err(Error::Child)
         }
@@ -107,6 +106,9 @@ pub fn verify_asset_declarations(python: &Path, plan: &Plan) -> Result<()> {
     });
     if let Some(asset) = &plan.requested_asset {
         request["requested_asset"] = serde_json::Value::String(asset.clone());
+    }
+    if let Some(assets) = &plan.requested_assets {
+        request["requested_assets"] = serde_json::json!(assets);
     }
     verify_static(python, request).map_err(|_| Error::Contract)
 }
@@ -260,6 +262,7 @@ mod tests {
                 artifacts: false,
                 materialization_assets: &[],
                 requested_asset: None,
+                requested_assets: None,
             },
             now - Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS) - 150),
             wall + 5_150,
