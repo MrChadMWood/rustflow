@@ -1,8 +1,9 @@
-"""Verify source-free restoration of one SQLite materialization in an installed wheel."""
+"""Verify installed source-free materialization restore on SQLite or socket-only PG16."""
 
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 from local_preview import ROOT, command, db_snapshot, require
 from ordinary_materialization import ASSET, PAYLOAD, check_artifact, receipts
 from ordinary_rerun import check_effects, install
+from postgres_preview import Journey
 
 OTHER = "namespace:other"
 RESTORE = "artifact-restore-materialization"
@@ -46,9 +48,14 @@ from flow_sdk.local import LocalCommandError, restore_materialization_artifact
 
 asset, file, db, root = sys.argv[1:]
 try:
-    report = restore_materialization_artifact(
-        asset, Path(file), Path(db), artifact_root=Path(root)
-    )
+    if db == "--postgres":
+        report = restore_materialization_artifact(
+            asset, Path(file), artifact_root=Path(root), postgres=True
+        )
+    else:
+        report = restore_materialization_artifact(
+            asset, Path(file), Path(db), artifact_root=Path(root)
+        )
 except (LocalCommandError, ValueError) as error:
     print(error, file=sys.stderr)
     sys.exit(2)
@@ -75,12 +82,22 @@ def cas_snapshot(cas):
     }
 
 
-def check_journey(root, flow, python, env):
+def check_journey(root, flow, python, env, pg=None):
     operator = root / "operator"
     operator.mkdir()
 
-    def invoke(label, argv, *, cwd=operator, code=0):
+    def invoke(label, argv, db, *, cwd=operator, code=0):
+        if pg:
+            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
         return command(label, argv, cwd, env, code=code)
+
+    def backend(db):
+        return ["--postgres"] if pg else ["--db", db]
+
+    def snapshot(db):
+        if pg:
+            return pg.snapshot(db)
+        return db_snapshot(db, ignore_empty_wal=True), fingerprint(db)
 
     def seed(
         label,
@@ -95,9 +112,15 @@ def check_journey(root, flow, python, env):
     ):
         cwd = root / label
         cwd.mkdir()
-        source, producer_input, db, cas = (
-            cwd / name for name in ("dag.py", "producer-input", "run.sqlite", "cas")
+        source, producer_input, cas = (
+            cwd / name for name in ("dag.py", "producer-input", "cas")
         )
+        if pg:
+            # Only literal case labels enter these database identifiers.
+            db = "restore_" + label.replace("-", "_")
+            pg.sql("postgres", f"CREATE DATABASE {db}")
+        else:
+            db = cwd / "run.sqlite"
         source.write_text(
             SOURCE.format(
                 assets=list(assets),
@@ -114,26 +137,34 @@ def check_journey(root, flow, python, env):
         report = json.loads(
             invoke(
                 f"seed {label}",
-                [flow, verb, source, "--db", db, *cas_args, *flags],
+                [flow, verb, source, *backend(db), *cas_args, *flags],
+                db,
                 cwd=cwd,
                 code=code,
             )
         )
         source.unlink()
         producer_input.unlink()
-        db.chmod(0o400)
+        if pg:
+            pg.sql(
+                "postgres",
+                f"ALTER DATABASE {db} SET default_transaction_read_only = on",
+            )
+            require(
+                pg.sql(db, "SHOW transaction_read_only").strip() == "on",
+                f"{label}: read-only database precondition not met",
+            )
+        else:
+            db.chmod(0o400)
         imports = (cwd / "source-imports").read_bytes()
         require(imports, f"{label}: source import probe did not run")
         effects = {"producer": 1, **({"downstream": 1} if graph else {})}
         check_effects(cwd, effects)
-        durable = db_snapshot(db, ignore_empty_wal=True)
-        metadata = fingerprint(db)
+        durable = snapshot(db)
 
         def unchanged(operation):
             require(
-                db_snapshot(db, ignore_empty_wal=True) == durable
-                and fingerprint(db) == metadata,
-                f"{operation}: changed the SQLite database or its durable journal",
+                snapshot(db) == durable, f"{operation}: changed durable database state"
             )
             require(
                 not source.exists() and not producer_input.exists(),
@@ -149,14 +180,16 @@ def check_journey(root, flow, python, env):
         return report, db, cas, unchanged
 
     def cli(db, cas, file, asset=ASSET):
-        return [flow, RESTORE, asset, file, "--db", db, "--artifact-root", cas]
+        return [flow, RESTORE, asset, file, *backend(db), "--artifact-root", cas]
 
     def sdk(db, cas, file, asset=ASSET):
-        return [python, "-I", "-c", SDK, asset, file, db, cas]
+        return [python, "-I", "-c", SDK, asset, file, "--postgres" if pg else db, cas]
 
-    def refuse(label, argv, cas, unchanged):
+    def refuse(label, argv, db, cas, unchanged):
         before = cas_snapshot(cas)
-        require(not invoke(label, argv, code=2), f"{label}: returned a restore report")
+        require(
+            not invoke(label, argv, db, code=2), f"{label}: returned a restore report"
+        )
         require(
             cas_snapshot(cas) == before, f"{label}: changed CAS entries or contents"
         )
@@ -166,7 +199,7 @@ def check_journey(root, flow, python, env):
     evidence = original["materialization"]
     artifact = evidence["artifact"]
     check_artifact(artifact, cas)
-    [(task, commit, succeeded, bundle, pending)] = receipts(db)
+    [(task, commit, succeeded, bundle, pending)] = receipts(db, pg)
     [output] = bundle["outputs"]
     require(
         original["status"] == "succeeded"
@@ -185,9 +218,9 @@ def check_journey(root, flow, python, env):
     backup_state = fingerprint(backup)
     blob.unlink()
 
-    inspect = [flow, "inspect-materialization", ASSET, "--db", db]
+    inspect = [flow, "inspect-materialization", ASSET, *backend(db)]
     require(
-        json.loads(invoke("inspect before restore", inspect)) == original,
+        json.loads(invoke("inspect before restore", inspect, db)) == original,
         "loss of bytes changed accepted materialization evidence",
     )
     unchanged("inspect before restore")
@@ -201,7 +234,7 @@ def check_journey(root, flow, python, env):
     wrong_digest.write_bytes(corrupt)
     symlink = root / "backup-symlink"
     symlink.symlink_to(backup)
-    missing_db = root / "missing.sqlite"
+    missing_db = "restore_missing_database" if pg else root / "missing.sqlite"
     empty_root = root / "unused-cas"
     empty_root.mkdir(mode=0o700)
     empty_before = cas_snapshot(empty_root)
@@ -213,20 +246,43 @@ def check_journey(root, flow, python, env):
         ("symlink backup", cli(db, cas, symlink)),
         ("unknown asset", cli(db, cas, backup, "namespace:missing")),
         ("task name is not an asset key", cli(db, cas, backup, "producer")),
-        ("missing database", cli(missing_db, cas, backup)),
         ("uninitialized CAS root", cli(db, empty_root, backup)),
-        (
-            "PostgreSQL backend",
-            [flow, RESTORE, ASSET, backup, "--postgres", "--artifact-root", cas],
-        ),
     ):
-        refuse(label, argv, cas, unchanged)
+        refuse(label, argv, db, cas, unchanged)
+    refuse("missing database", cli(missing_db, cas, backup), missing_db, cas, unchanged)
+    conflicting_db = root / "conflicting.sqlite" if pg else db
+    refuse(
+        "conflicting backends",
+        [
+            flow,
+            RESTORE,
+            ASSET,
+            backup,
+            "--postgres",
+            "--db",
+            conflicting_db,
+            "--artifact-root",
+            cas,
+        ],
+        db,
+        cas,
+        unchanged,
+    )
     require(not list(root.glob("missing.sqlite*")), "restore created a database file")
+    require(not list(root.glob("conflicting.sqlite*")), "restore created a fallback DB")
+    if pg:
+        require(
+            not pg.sql(
+                "postgres", f"SELECT 1 FROM pg_database WHERE datname = '{missing_db}'"
+            ).strip(),
+            "restore created a PostgreSQL database",
+        )
     require(cas_snapshot(empty_root) == empty_before, "restore changed an unused root")
 
     blob.write_bytes(corrupt)
     blob.chmod(0o400)
-    refuse("corrupt occupied object", cli(db, cas, backup), cas, unchanged)
+    refuse("corrupt occupied object", cli(db, cas, backup), db, cas, unchanged)
+    refuse("corrupt occupied object via SDK", sdk(db, cas, backup), db, cas, unchanged)
     blob.unlink()
 
     expected = {
@@ -241,7 +297,7 @@ def check_journey(root, flow, python, env):
         for mode in ("missing", "existing"):
             label = f"source-free {name} restore ({mode})"
             before = cas_snapshot(cas)
-            report = json.loads(invoke(label, restore(db, cas, backup)))
+            report = json.loads(invoke(label, restore(db, cas, backup), db))
             require(
                 type(report["version"]) is int and report == expected,
                 f"{label}: wrong report: {report!r}",
@@ -263,13 +319,14 @@ def check_journey(root, flow, python, env):
         refuse(
             f"wrong backup with existing object via {name}",
             restore(db, cas, wrong_digest),
+            db,
             cas,
             unchanged,
         )
         if name == "CLI":
             blob.unlink()
     require(
-        json.loads(invoke("inspect after restore", inspect)) == original,
+        json.loads(invoke("inspect after restore", inspect, db)) == original,
         "restore changed accepted materialization evidence",
     )
     unchanged("inspect after restore")
@@ -338,29 +395,53 @@ def check_journey(root, flow, python, env):
             target = artifact_path(cas, reference)
             exact.write_bytes(target.read_bytes())
             target.unlink()
-        refuse(label, cli(db, cas, exact), cas, unchanged)
+        refuse(label, cli(db, cas, exact), db, cas, unchanged)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument(
+        "--postgres", action="store_true", help="use disposable socket-only PG16"
+    )
+    parser.add_argument(
+        "--image", default="postgres:16.4", help="cached image for --postgres"
+    )
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
+    storage = "PostgreSQL" if args.postgres else "SQLite"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-materialization-restore-") as tmp:
             root = Path(tmp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            env = {
-                "PATH": os.defpath,
-                "HOME": str(root),
-                "TMPDIR": str(root),
-                "LANG": "C.UTF-8",
-            }
-            flow, python = install(root, wheel, env)
-            check_journey(root, flow, python, env)
+            if args.postgres:
+                docker = shutil.which("docker")
+                require(
+                    docker is not None,
+                    "Docker with a cached PostgreSQL 16 image is required",
+                )
+                pg = Journey(root, Path(docker).resolve())
+                require(
+                    len(os.fsencode(pg.socket / ".s.PGSQL.5432")) < 108,
+                    "set TMPDIR to a shorter path for Unix sockets",
+                )
+                flow, python = install(root, wheel, pg.env)
+                with pg.server(args.image) as version:
+                    storage = f"PostgreSQL {version}"
+                    check_journey(root, flow, python, pg.env, pg)
+            else:
+                env = {
+                    "PATH": os.defpath,
+                    "HOME": str(root),
+                    "TMPDIR": str(root),
+                    "LANG": "C.UTF-8",
+                }
+                flow, python = install(root, wheel, env)
+                check_journey(root, flow, python, env)
     except (
         AssertionError,
         KeyError,
@@ -370,11 +451,11 @@ def main():
         ValueError,
     ) as error:
         print(
-            f"FAIL installed materialization artifact restore (SQLite): {error}",
+            f"FAIL installed materialization artifact restore ({storage}): {error}",
             file=sys.stderr,
         )
         return 1
-    print(f"PASS installed materialization artifact restore (SQLite): {wheel}")
+    print(f"PASS installed materialization artifact restore ({storage}): {wheel}")
     return 0
 
 
