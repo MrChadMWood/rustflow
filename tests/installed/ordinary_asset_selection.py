@@ -207,8 +207,9 @@ def check_journey(root, flow, python, env, pg=None):
         restart, ["a_producer", "b_held", "z_consumer"], closure_reused,
         ["namespace:key"], closure_impact,
     )
+    # Keep source topological order: independent roots precede a_producer.
     combined = preview(
-        mixed, sorted(expected), closure_reused,
+        mixed, ["auxiliary", "side", "a_producer", "b_held", "z_consumer"], closure_reused,
         ["namespace:auxiliary", "namespace:key", "namespace:sibling"],
         {**closure_impact, "namespace:auxiliary": "auxiliary", "namespace:side": "side"},
     )
