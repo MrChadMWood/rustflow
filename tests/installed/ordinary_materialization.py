@@ -203,6 +203,19 @@ def check_journey(root, flow, python, env, pg=None):
         )
         imports = (cwd / "source-imports").read_bytes()
         require(imports, "import probe did not observe source execution")
+        refused(
+            "ordinary resume on materialization database",
+            [flow, "resume", source, *backend(db), "--artifact-root", cas],
+            db,
+            cwd,
+        )
+        refused(
+            "ordinary recovery on materialization database",
+            [flow, "recovery-status", *backend(db)],
+            db,
+            cwd,
+        )
+        unchanged(db, before, "unsupported ordinary continuation and restore")
         new_root = cwd / "unused-cas"
         new_root.mkdir(mode=0o700)
         refused("occupied database", materialize(source, db, new_root, via_sdk=via_sdk), db, cwd)
