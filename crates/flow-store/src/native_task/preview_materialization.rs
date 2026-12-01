@@ -255,7 +255,7 @@ impl SqliteTaskStore {
         self.submit_materialization_graph(plan, Some(MaterializationGraphPlan::Shared(dag)))
     }
 
-    /// Atomically install a single-asset producer gated by one ordinary
+    /// Atomically install a required-output producer gated by one ordinary
     /// prerequisite that may return either an inline scalar or a verified local
     /// preview artifact. Any followers remain scalar and follow the producer.
     /// This binds the native graph and return contract, not the producer's bytes.

@@ -41,7 +41,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read(io::stdin().lock())?;
     let (prerequisite, task, followers) = materialization_order(&plan)?;
-    let artifact_input = task.assets.len() == 1 && !task.inputs.is_empty();
+    let artifact_input = !task.inputs.is_empty();
     child::verify_asset_declarations(&python, &plan)?;
     let publication = PreviewMaterialization::new_batch(&task.name, &plan.digest()?, &task.assets)?;
     let bindings = followers

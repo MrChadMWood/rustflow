@@ -133,14 +133,6 @@ fn artifact_input_dag_has_a_canonical_role_and_accepts_inline_scalar() {
     let plan = plan();
     assert!(matches!(
         store.submit_preview_artifact_input_materialization_dag(
-            &batch_plan(&[ASSET, SIBLING]),
-            PREREQUISITE,
-            &[]
-        ),
-        Err(CommandError::Rejected(Rejection::Invalid))
-    ));
-    assert!(matches!(
-        store.submit_preview_artifact_input_materialization_dag(
             &plan,
             PREREQUISITE,
             &[("bypass".into(), vec![PREREQUISITE.into()])]
@@ -249,7 +241,7 @@ fn artifact_input_dag_gates_on_verified_receipt_and_inspects_metadata_without_ca
     let scratch = Scratch::new("preview-materialization-artifact-input-success");
     let path = scratch.path().join("native");
     let cas = storage(&scratch);
-    let plan = plan();
+    let plan = batch_plan(&[ASSET, SIBLING]);
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
     store
         .submit_preview_artifact_input_materialization_dag(&plan, PREREQUISITE, &gated_followers())
@@ -340,10 +332,17 @@ fn artifact_input_dag_gates_on_verified_receipt_and_inspects_metadata_without_ca
             outcome: completion.outcome.clone(),
         }]
     );
-    let output = cas
-        .install(b"output".as_slice(), MAX_ARTIFACT_BYTES, deadline())
-        .unwrap();
-    let output = plan.bundle(output).unwrap();
+    let half = (MAX_ARTIFACT_BYTES / 2) as usize;
+    let outputs = [(ASSET, vec![1; half]), (SIBLING, vec![2; half])]
+        .into_iter()
+        .map(|(key, bytes)| {
+            let reference = cas
+                .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline())
+                .unwrap();
+            (key.to_owned(), reference)
+        })
+        .collect();
+    let output = plan.bundle_batch(outputs).unwrap();
     let produced = Completion {
         fence: producer.fence,
         commit: "producer-output".into(),
@@ -379,9 +378,17 @@ fn artifact_input_dag_gates_on_verified_receipt_and_inspects_metadata_without_ca
         .unwrap();
     assert_eq!(replay.completion, receipt.completion);
     let reader = SqliteTaskStore::open_read_only(&path).unwrap();
-    let report = reader.inspect_preview_materialization(ASSET).unwrap();
-    assert_eq!(report.status, "succeeded");
-    assert_eq!(report.materialization.unwrap().commit, produced.commit);
+    for key in [ASSET, SIBLING] {
+        let report = reader.inspect_preview_materialization(key).unwrap();
+        assert_eq!(report.status, "succeeded");
+        assert_eq!(report.asset, key);
+        assert!(report.materialization.is_none());
+        let batch = report.materializations.unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[ASSET].commit, produced.commit);
+        assert_eq!(batch[SIBLING].commit, produced.commit);
+        assert_ne!(batch[ASSET].id, batch[SIBLING].id);
+    }
 
     // Even canonical bundle bytes with a matching digest cannot install
     // out-of-bound artifact metadata into an accepted prerequisite receipt.

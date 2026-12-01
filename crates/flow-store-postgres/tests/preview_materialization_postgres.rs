@@ -1094,16 +1094,16 @@ fn artifact_return(reference: ArtifactRef) -> ResultBundle {
 // Run on the original gated fixture/DSN, before the scalar/batch controls.
 fn artifact_input_controls(admin: &mut Client) {
     PostgresTasks::require_fresh_preview_materialization(admin).unwrap();
-    let plan = plan();
-    let prerequisite = plan.artifact_prerequisite("validate");
-    let follower = plan.follower("report");
     let edges = [("report".into(), vec!["snapshot".into()])];
-    let multi = PreviewMaterialization::new_batch(
+    let keys = [ASSET, "warehouse:other"];
+    let plan = PreviewMaterialization::new_batch(
         "snapshot",
-        &plan.invocation.id.revision,
-        &[ASSET.into(), "warehouse:other".into()],
+        &plan().invocation.id.revision,
+        &keys.map(str::to_owned),
     )
     .unwrap();
+    let prerequisite = plan.artifact_prerequisite("validate");
+    let follower = plan.follower("report");
     let install = |plan: &PreviewMaterialization| {
         PostgresTasks::initialize_preview_artifact_input_materialization_dag(
             connect(GATED),
@@ -1112,10 +1112,6 @@ fn artifact_input_controls(admin: &mut Client) {
             &edges,
         )
     };
-    assert!(matches!(
-        install(&multi),
-        Err(Error::Rejected(Rejection::Invalid))
-    ));
 
     for case in ["failed", "lost", "scalar", "artifact"] {
         let mut store = install(&plan).unwrap();
@@ -1283,12 +1279,18 @@ fn artifact_input_controls(admin: &mut Client) {
         };
         reject_artifact(&mut store, producer.fence.clone());
         assert!(claim(&mut store, &follower.id).is_none());
-        let output = plan
-            .bundle(
-                cas.install(b"asset output".as_slice(), MAX_ARTIFACT_BYTES, deadline())
-                    .unwrap(),
-            )
-            .unwrap();
+        let outputs = keys
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| {
+                let bytes = vec![i as u8; (MAX_ARTIFACT_BYTES / 2) as usize];
+                let reference = cas
+                    .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline())
+                    .unwrap();
+                (key.to_owned(), reference)
+            })
+            .collect();
+        let output = plan.bundle_batch(outputs).unwrap();
         let publication = Completion {
             fence: producer.fence,
             commit: "published".into(),
@@ -1367,13 +1369,21 @@ fn artifact_input_controls(admin: &mut Client) {
         drop(store);
         drop(cas);
         drop(scratch);
-        let inspected =
-            PostgresTasks::inspect_preview_materialization(&mut connect(GATED), ASSET).unwrap();
-        assert_eq!(inspected.status, "succeeded");
-        assert_eq!(
-            inspected.materialization.unwrap().commit,
-            publication.commit
-        );
+        let mut reader = connect(GATED);
+        for key in keys {
+            let inspected =
+                PostgresTasks::inspect_preview_materialization(&mut reader, key).unwrap();
+            assert_eq!(inspected.status, "succeeded");
+            assert_eq!(inspected.asset, key);
+            assert!(inspected.materialization.is_none());
+            let batch = inspected.materializations.unwrap();
+            assert_eq!(batch.len(), keys.len());
+            assert!(
+                keys.iter()
+                    .all(|key| batch[*key].commit == publication.commit)
+            );
+            assert_ne!(batch[keys[0]].id, batch[keys[1]].id);
+        }
         admin
             .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
             .unwrap();

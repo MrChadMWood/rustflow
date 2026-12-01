@@ -1,5 +1,5 @@
 //! One installed Linux producer with an optional prerequisite and scalar
-//! control-only followers. Only the single-asset artifact-input graph allows
+//! control-only followers. Only the artifact-input graph allows
 //! its exact prerequisite to return a bounded local artifact.
 //! The database is create-only; no worker can resume it. A failed or lost
 //! producer attempt retains its reservation. SQL and CAS are not one transaction:
@@ -90,7 +90,7 @@ impl PostgresTasks {
         )
     }
 
-    /// Atomically install a single-asset producer gated on one exact scalar or
+    /// Atomically install a required-output producer gated on one exact scalar or
     /// bounded local artifact return, and up to two control-only followers.
     /// Requires a fresh dedicated PostgreSQL 16+ database. No CAS I/O; the
     /// runner must verify the admitted prerequisite receipt and any local bytes

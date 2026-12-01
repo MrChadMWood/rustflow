@@ -236,13 +236,12 @@ pub enum MaterializationGraphPlan {
 }
 
 impl MaterializationGraphPlan {
-    /// Bind one artifact-capable prerequisite to a single-asset producer.
+    /// Bind one artifact-capable prerequisite to a bounded required-output producer.
     pub fn artifact_input(
         producer: &PreviewMaterialization,
         prerequisite: &str,
         followers: &[(String, Vec<String>)],
     ) -> Result<Self> {
-        require(producer.assets().len() == 1)?;
         Ok(Self::ArtifactInput(ArtifactInputPlan {
             artifact_input: GatedPlan::new(producer, prerequisite, followers)?,
         }))
