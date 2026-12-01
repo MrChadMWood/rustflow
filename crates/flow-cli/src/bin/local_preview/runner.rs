@@ -137,7 +137,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 enum Args {
     RestoreArtifact {
-        task: String,
+        target: RestoreTarget,
         file: PathBuf,
         backend: Backend,
         root: PathBuf,
@@ -181,6 +181,11 @@ enum Args {
     },
 }
 
+enum RestoreTarget {
+    Task(String),
+    Materialization(String),
+}
+
 #[derive(Clone, Copy)]
 enum Mode {
     Run,
@@ -194,7 +199,10 @@ impl Args {
             Some("run") => (Some(Mode::Run), None),
             Some("resume") => (Some(Mode::Resume), None),
             Some("resume-linked") => (Some(Mode::LinkedResume), None),
-            Some("artifact-restore") => return Self::parse_artifact_restore(args),
+            Some("artifact-restore") => return Self::parse_artifact_restore(args, false),
+            Some("artifact-restore-materialization") => {
+                return Self::parse_artifact_restore(args, true);
+            }
             Some("rerun") => return Self::parse_rerun(args, false),
             Some("rerun-postgres") => return Self::parse_rerun(args, true),
             Some("inspect") => (None, None),
@@ -261,11 +269,20 @@ impl Args {
         }
     }
 
-    fn parse_artifact_restore(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
-        let task = args
+    fn parse_artifact_restore(
+        mut args: impl Iterator<Item = OsString>,
+        materialization: bool,
+    ) -> Result<Self> {
+        let key = args
             .next()
             .and_then(|value| value.into_string().ok())
-            .filter(|name| wire::identifier(name))
+            .filter(|name| {
+                if materialization {
+                    valid_preview_asset_key(name)
+                } else {
+                    wire::identifier(name)
+                }
+            })
             .ok_or(Error::Usage)?;
         let file = args
             .next()
@@ -287,13 +304,19 @@ impl Args {
                     }
                     backend = Some(Backend::Sqlite(path.into()));
                 }
-                Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
+                Some("--postgres") if !materialization && backend.is_none() => {
+                    backend = Some(Backend::Postgres)
+                }
                 Some("--artifact-root") if root.is_none() => root = Some(absolute_path(value()?)?),
                 _ => return Err(Error::Usage),
             }
         }
         Ok(Self::RestoreArtifact {
-            task,
+            target: if materialization {
+                RestoreTarget::Materialization(key)
+            } else {
+                RestoreTarget::Task(key)
+            },
             file,
             backend: backend.ok_or(Error::Usage)?,
             root: root.ok_or(Error::Usage)?,
@@ -593,6 +616,29 @@ mod selection_args_tests {
             assert!(matches!(parse(options), Err(Error::Usage)));
         }
     }
+
+    #[test]
+    fn materialization_artifact_restore_requires_an_asset_and_sqlite() {
+        let parse = |key, options: &[&str]| {
+            Args::parse(
+                ["artifact-restore-materialization", key, "backup.bin"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        let sqlite = ["--db", "run.sqlite", "--artifact-root", "/cas"];
+        assert!(matches!(
+            parse("ns:key", &sqlite),
+            Ok(Args::RestoreArtifact {
+                target: RestoreTarget::Materialization(key),
+                backend: Backend::Sqlite(_), ..
+            }) if key == "ns:key"
+        ));
+        assert!(parse("producer", &sqlite).is_err());
+        assert!(parse("ns:key", &["--postgres", "--artifact-root", "/cas"]).is_err());
+        assert!(parse("ns:key", &["--db", "run.sqlite", "--artifact-root", "cas"]).is_err());
+    }
 }
 
 pub fn main() -> ExitCode {
@@ -624,11 +670,26 @@ fn command() -> Result<u8> {
     }
     match Args::parse(args)? {
         Args::RestoreArtifact {
-            task,
+            target,
             file,
             backend,
             root,
-        } => restore_artifact(&task, &file, &backend, &root),
+        } => match target {
+            RestoreTarget::Task(task) => restore_artifact(&task, &file, &backend, &root),
+            RestoreTarget::Materialization(asset) => {
+                let Backend::Sqlite(db) = backend else {
+                    return Err(Error::Usage);
+                };
+                let (task, commit, artifact) = store::open_sqlite_read_only(&db)?
+                    .preview_materialization_restore_target(&asset)?;
+                restore_artifact_bytes(&artifact, &file, &root)?;
+                write_response(&serde_json::json!({
+                    "version": 1, "task": task, "asset": asset, "commit": commit,
+                    "artifact": artifact.to_value(),
+                }))?;
+                Ok(0)
+            }
+        },
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
             report(view.tasks, view.link.as_ref(), view.placement_revision)?;
@@ -871,15 +932,23 @@ fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> 
             _ => None,
         })
         .ok_or(Error::Artifact)?;
-    let cas = LocalArtifacts::open(root, NAMESPACE).map_err(|_| Error::Artifact)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let bytes = read_artifact_backup(path, artifact.byte_count())?;
-    cas.restore_exact(&artifact, &bytes, MAX_ARTIFACT_BYTES, deadline)
-        .map_err(|_| Error::Artifact)?;
+    restore_artifact_bytes(&artifact, path, root)?;
     write_response(
         &serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()}),
     )?;
     Ok(0)
+}
+
+fn restore_artifact_bytes(
+    artifact: &flow_model::artifact_ref::ArtifactRef,
+    path: &Path,
+    root: &Path,
+) -> Result<()> {
+    let cas = LocalArtifacts::open(root, NAMESPACE).map_err(|_| Error::Artifact)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let bytes = read_artifact_backup(path, artifact.byte_count())?;
+    cas.restore_exact(artifact, &bytes, MAX_ARTIFACT_BYTES, deadline)
+        .map_err(|_| Error::Artifact)
 }
 
 fn read_artifact_backup(path: &Path, count: u64) -> Result<Vec<u8>> {
