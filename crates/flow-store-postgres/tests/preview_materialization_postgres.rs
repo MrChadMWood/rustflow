@@ -38,6 +38,9 @@ const LOST: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_LOST";
 const BATCH: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_BATCH";
 const DAG: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_DAG";
 const GATED: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_GATED_MATERIALIZATION";
+const EMPTY: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_COMPLETED_EMPTY";
+const EMPTY_LOST: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_COMPLETED_EMPTY_LOST";
+const EMPTY_FAILED: &str = "RUSTFLOW_TEST_POSTGRES_PREVIEW_COMPLETED_EMPTY_FAILED";
 
 struct Scratch(PathBuf);
 
@@ -124,6 +127,299 @@ fn assert_unpublished(store: &PostgresTasks, completion: &Completion) {
             .is_empty()
     );
     assert!(store.pending_outcomes(10).unwrap().is_empty());
+}
+
+fn empty_plan() -> PreviewMaterialization {
+    PreviewMaterialization::new_completed_empty("snapshot", &plan().invocation.id.revision, ASSET)
+        .unwrap()
+}
+
+fn empty_proposal(
+    store: &mut PostgresTasks,
+    plan: &PreviewMaterialization,
+) -> (Completion, ResultBundle) {
+    let bundle = plan.completed_empty_bundle().unwrap();
+    let completion = Completion {
+        fence: claim(store, plan),
+        commit: "fixture-completed-empty".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    (completion, bundle)
+}
+
+fn assert_no_empty_coverage(client: &mut Client, status: &str) {
+    let report = PostgresTasks::inspect_preview_materialization(client, ASSET).unwrap();
+    assert_eq!(report.status, status);
+    assert!(report.completed_empty.is_none());
+    assert!(report.materialization.is_none());
+    assert!(report.materializations.is_none());
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn completed_empty_uses_exact_pin_and_atomic_acceptance_without_cas() {
+    let mut admin = connect(EMPTY);
+    let plan = empty_plan();
+    assert!(matches!(
+        PostgresTasks::initialize_preview_materialization_dag(
+            connect(EMPTY),
+            &plan,
+            &[("follow".into(), vec!["snapshot".into()])],
+        ),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    let mut store =
+        PostgresTasks::initialize_preview_materialization(connect(EMPTY), &plan).unwrap();
+    let deployment = store.deployment().clone();
+    assert!(matches!(
+        PostgresTasks::attach(connect(EMPTY), deployment.clone()),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut admin, &deployment),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert_no_empty_coverage(&mut admin, "pending");
+    let worker = store.register_worker("pin-control").unwrap();
+    for raw in [
+        None,
+        Some(" \"warehouse:daily/snapshot\""),
+        Some("\"warehouse:other\""),
+    ] {
+        admin
+            .execute(
+                "UPDATE flow_native_v1.preview_materialization_v1 SET plan = $1",
+                &[&raw],
+            )
+            .unwrap();
+        assert!(matches!(
+            PostgresTasks::inspect_preview_materialization(&mut admin, ASSET),
+            Err(Error::Invariant)
+        ));
+        assert!(matches!(
+            store.claim_preview_materialization(&plan.invocation.id, &worker, 60_000),
+            Err(Error::Invariant)
+        ));
+    }
+    admin
+        .execute(
+            "UPDATE flow_native_v1.preview_materialization_v1 SET plan = $1",
+            &[&serde_json::to_string(ASSET).unwrap()],
+        )
+        .unwrap();
+    let (completion, bundle) = empty_proposal(&mut store, &plan);
+    assert_no_empty_coverage(&mut admin, "in_flight");
+    let other = PreviewMaterialization::new_completed_empty(
+        "snapshot",
+        &plan.invocation.id.revision,
+        "warehouse:other",
+    )
+    .unwrap()
+    .completed_empty_bundle()
+    .unwrap();
+    assert!(matches!(
+        store.complete_empty_outputs(
+            &Completion {
+                outcome: other.outcome_digest(),
+                ..completion.clone()
+            },
+            &other
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.complete(&completion),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let scratch = Scratch::new();
+    let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
+    let zero = self::plan()
+        .bundle(ArtifactRef::local(NAMESPACE, &blob_digest(b""), 0).unwrap())
+        .unwrap();
+    assert!(matches!(
+        store.complete_local_materializations(
+            &Completion {
+                outcome: zero.outcome_digest(),
+                ..completion.clone()
+            },
+            &zero,
+            &cas,
+            MAX_ARTIFACT_BYTES,
+            deadline(),
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_unpublished(&store, &completion);
+
+    arm_rollback(&mut admin);
+    assert!(
+        matches!(store.complete_empty_outputs(&completion, &bundle), Err(Error::Postgres(ref err)) if err.code() == Some(&SqlState::CHECK_VIOLATION))
+    );
+    assert_unpublished(&store, &completion);
+    assert_no_empty_coverage(&mut admin, "in_flight");
+    assert!(
+        !admin
+            .query_one("SELECT released FROM flow_native_v1.write_reservation", &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    disarm_rollback(&mut admin);
+
+    let receipt = store.complete_empty_outputs(&completion, &bundle).unwrap();
+    assert_eq!(receipt.completion, completion);
+    assert_eq!(
+        store.complete_empty_outputs(&completion, &bundle).unwrap(),
+        receipt
+    );
+    assert_eq!(
+        store
+            .lookup_bundle(&completion.commit)
+            .unwrap()
+            .unwrap()
+            .canonical_bytes(),
+        bundle.canonical_bytes()
+    );
+    assert!(
+        store
+            .materializations(&completion.commit)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.pending_outcomes(10).unwrap(),
+        [completion.commit.clone()]
+    );
+    assert!(
+        admin
+            .query_one("SELECT released FROM flow_native_v1.write_reservation", &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+
+    drop(store);
+    let report =
+        PostgresTasks::inspect_preview_materialization(&mut connect(EMPTY), ASSET).unwrap();
+    assert_eq!(report.status, "completed_empty");
+    assert_eq!(report.completed_empty.unwrap().commit, completion.commit);
+    assert!(report.materialization.is_none());
+    assert!(report.materializations.is_none());
+    assert!(report.selection.is_none());
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn completed_empty_loss_holds_only_the_exact_live_fence() {
+    let plan = empty_plan();
+    let mut store =
+        PostgresTasks::initialize_preview_materialization(connect(EMPTY_LOST), &plan).unwrap();
+    let mut admin = connect(EMPTY_LOST);
+    let (completion, bundle) = empty_proposal(&mut store, &plan);
+    let fence = &completion.fence;
+    for wrong in [
+        Fence {
+            worker_incarnation: "wrong-worker".into(),
+            ..fence.clone()
+        },
+        Fence {
+            attempt: "wrong-attempt".into(),
+            ..fence.clone()
+        },
+        Fence {
+            epoch: fence.epoch + 1,
+            ..fence.clone()
+        },
+        Fence {
+            deployment: Deployment {
+                incarnation: "wrong-incarnation".into(),
+                ..fence.deployment.clone()
+            },
+            ..fence.clone()
+        },
+    ] {
+        assert!(matches!(
+            store.hold_preview_completed_empty(&wrong),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+    }
+    assert_no_empty_coverage(&mut admin, "in_flight");
+
+    let deadline: i64 = admin
+        .query_one("SELECT deadline_ms FROM flow_native_v1.attempt", &[])
+        .unwrap()
+        .get(0);
+    admin
+        .batch_execute("UPDATE flow_native_v1.attempt SET deadline_ms = 1")
+        .unwrap();
+    assert_no_empty_coverage(&mut admin, "held");
+    assert!(matches!(
+        store.hold_preview_completed_empty(fence),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        admin
+            .query_one("SELECT state FROM flow_native_v1.attempt", &[])
+            .unwrap()
+            .get::<_, &str>(0),
+        "active"
+    );
+    admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET deadline_ms = $1",
+            &[&deadline],
+        )
+        .unwrap();
+
+    store.hold_preview_completed_empty(fence).unwrap();
+    assert!(matches!(
+        store.hold_preview_completed_empty(fence),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        store.complete_empty_outputs(&completion, &bundle),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(
+        store
+            .claim_preview_materialization(&plan.invocation.id, &fence.worker_incarnation, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let scoped = store.inspect_hold(&plan.invocation.id).unwrap().unwrap();
+    assert_eq!(
+        scoped.writes,
+        plan.completed_empty_contract()
+            .unwrap()
+            .writes(NAMESPACE)
+            .unwrap()
+    );
+    assert_no_empty_coverage(&mut admin, "held");
+    assert_unpublished(&store, &completion);
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn completed_empty_failure_keeps_scope_and_never_publishes_coverage() {
+    let plan = empty_plan();
+    let mut store =
+        PostgresTasks::initialize_preview_materialization(connect(EMPTY_FAILED), &plan).unwrap();
+    let (completion, bundle) = empty_proposal(&mut store, &plan);
+    let failed = Completion {
+        commit: "fixture-failed".into(),
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+        ..completion.clone()
+    };
+    assert_eq!(store.complete(&failed).unwrap().completion, failed);
+    assert!(store.lookup_bundle(&failed.commit).unwrap().is_none());
+    assert!(store.lookup(&completion.commit).unwrap().is_none());
+    assert!(matches!(
+        store.complete_empty_outputs(&completion, &bundle),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(store.pending_outcomes(10).unwrap(), [failed.commit]);
+    assert!(store.inspect_hold(&plan.invocation.id).unwrap().is_some());
+    assert_no_empty_coverage(&mut connect(EMPTY_FAILED), "failed");
 }
 
 fn arm_rollback(admin: &mut Client) {
@@ -223,6 +519,21 @@ fn verified_publication_and_outbox_roll_back_together() {
     assert!(PostgresTasks::inspect_preview_materialization(&mut admin, "warehouse:other").is_err());
 
     let (completion, bundle, reference) = proposal(&mut store, &plan);
+    assert!(matches!(
+        store.hold_preview_completed_empty(&completion.fence),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let empty = empty_plan().completed_empty_bundle().unwrap();
+    assert!(matches!(
+        store.complete_empty_outputs(
+            &Completion {
+                outcome: empty.outcome_digest(),
+                ..completion.clone()
+            },
+            &empty,
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
     let scratch = Scratch::new();
     let cas = LocalArtifacts::initialize(&scratch.0, NAMESPACE).unwrap();
     let publish = |store: &mut PostgresTasks| {

@@ -22,8 +22,9 @@ CREATE TABLE flow_native_v1.preview_materialization_v1 (
     run text COLLATE "C" NOT NULL DEFAULT 'local-materialization-v1' CHECK (run = 'local-materialization-v1'),
     revision text COLLATE "C" NOT NULL,
     task text COLLATE "C" NOT NULL,
-    -- Canonical DAG or standalone selection; NULL for the all-required
-    -- standalone producer. assets always names only the required outputs.
+    -- Canonical DAG, standalone selection, or completed-empty asset string;
+    -- NULL for all-required standalone materialization. assets always names
+    -- only the required outputs.
     plan text CHECK (octet_length(plan) BETWEEN 1 AND 4096),
     assets text[] COLLATE "C" NOT NULL CHECK (
         cardinality(assets) BETWEEN 1 AND 4 AND array_ndims(assets) = 1

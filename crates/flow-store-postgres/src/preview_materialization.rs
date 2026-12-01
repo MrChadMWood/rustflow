@@ -3,20 +3,23 @@
 //! control-only followers.
 //! Only the artifact-input graph allows its exact prerequisite to return a
 //! bounded local artifact.
+//! A standalone single-output producer can instead pin completed-empty
+//! coverage with no CAS, return value or checks.
 //! The database is create-only; no worker can resume it. A failed or lost
 //! producer attempt retains its reservation. SQL and CAS are not one transaction:
 //! durable bytes left by a failed acceptance are not materializations.
 use super::*;
+use flow_model::protected_admission::WriteSet;
 use flow_model::result_bundle::{Coverage, ResultBundle};
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         local_preview::{NAMESPACE, failed_outcome, preview_artifact, valid_preview_asset_key},
         preview_materialization::{
-            InstalledMaterializationGraphPlan, MaterializationGraphPlan, PreviewMaterialization,
-            PreviewMaterializationDag, PreviewMaterializationEvidence,
-            PreviewMaterializationReport, PreviewMaterializationSelection,
-            RetainedMaterializationDag, preview_outputs,
+            InstalledMaterializationGraphPlan, MaterializationGraphPlan,
+            PreviewCompletedEmptyEvidence, PreviewMaterialization, PreviewMaterializationDag,
+            PreviewMaterializationEvidence, PreviewMaterializationReport,
+            PreviewMaterializationSelection, RetainedMaterializationDag, preview_outputs,
         },
     },
 };
@@ -50,8 +53,8 @@ impl PostgresTasks {
     }
 
     /// Atomically initialize a standalone producer with all required outputs
-    /// or one or two selected outputs, in a fresh, precreated dedicated
-    /// PostgreSQL 16+ database. No CAS I/O.
+    /// or one or two selected outputs, or exact single-output completed-empty
+    /// coverage, in a fresh, precreated dedicated PostgreSQL 16+ database. No CAS I/O.
     pub fn initialize_preview_materialization(
         client: Client,
         plan: &PreviewMaterialization,
@@ -136,20 +139,25 @@ impl PostgresTasks {
         plan: &PreviewMaterialization,
         dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<Self, Error> {
-        validate(!plan.is_completed_empty() && (dag.is_none() || plan.selection().is_none()))?;
+        validate(dag.is_none() || (!plan.is_completed_empty() && plan.selection().is_none()))?;
         let id = &plan.invocation.id;
-        let expected = if let Some(selection) = plan.selection() {
+        let expected = if plan.is_completed_empty() {
+            PreviewMaterialization::new_completed_empty(&id.task, &id.revision, plan.asset())
+                .map_err(|_| Rejection::Invalid)?
+        } else if let Some(selection) = plan.selection() {
             reconstruct_subset(id, selection).ok_or(Rejection::Invalid)?
         } else {
             PreviewMaterialization::new_batch(&id.task, &id.revision, plan.assets())
                 .map_err(|_| Rejection::Invalid)?
         };
         validate(plan.invocation == expected.invocation)?;
-        let contract = expected.contract();
-        let writes = contract.writes(NAMESPACE).map_err(|_| Rejection::Invalid)?;
+        let (writes, contract) = output_pin(&expected)?;
         let canonical = match (expected.selection(), dag.as_ref()) {
             (Some(selection), None) => Some(canonical_selection(selection)?),
             (None, Some(dag)) => Some(dag.canonical().map_err(|_| Error::Invariant)?),
+            (None, None) if expected.is_completed_empty() => {
+                Some(canonical_completed_empty(expected.asset())?)
+            }
             (None, None) => None,
             (Some(_), Some(_)) => return Err(Error::Invariant),
         };
@@ -177,7 +185,7 @@ impl PostgresTasks {
             None,
             producer_after,
             Some(&writes),
-            Some(&contract.canonical_json()),
+            Some(&contract),
             None,
         )? {
             return Err(Error::Invariant);
@@ -215,6 +223,38 @@ impl PostgresTasks {
         )
     }
 
+    /// Fence a completed-empty worker whose reply was lost. The exact live
+    /// claim is required; this neither accepts an outcome nor releases scope.
+    pub fn hold_preview_completed_empty(&mut self, fence: &Fence) -> Result<(), Error> {
+        let id = &fence.invocation;
+        validate(valid_fence(fence) && self.deployment.namespace == NAMESPACE && id.run == RUN)?;
+        self.command(|tx| {
+            if fence.deployment != self.deployment {
+                return Err(Rejection::Stale.into());
+            }
+            let head = placement::lock_head_state(tx, false)?;
+            let invocation = lock_invocation(tx, id)?;
+            if verify_route(tx, &self.deployment, id, &head)? != Role::CompletedEmptyProducer {
+                return Err(Rejection::Conflict.into());
+            }
+            let (attempt, _) = active_fence(tx, invocation.as_ref(), fence)?;
+            let [run, revision, task] = params(id);
+            if tx.execute(
+                "UPDATE flow_native_v1.attempt SET state = 'held' WHERE id = $1 AND state = 'active'",
+                &[&attempt.id],
+            )? != 1
+                || tx.execute(
+                    "UPDATE flow_native_v1.invocation SET state = 'held'
+                     WHERE (run, revision, task, epoch) = ($1, $2, $3, $4) AND state = 'active'",
+                    &[run, revision, task, &fence.epoch],
+                )? != 1
+            {
+                return Err(Error::Invariant);
+            }
+            Ok(())
+        })
+    }
+
     /// Accept all exact local outputs under one live native fence. Verify the
     /// entire batch in the trusted immutable CAS before opening the acceptance
     /// transaction; replay only checks retained evidence.
@@ -241,7 +281,7 @@ impl PostgresTasks {
             if graph.binding(&completion.fence.invocation)?.1 != Role::Producer {
                 return Err(Rejection::Conflict.into());
             }
-            graph.validate_subset_authority(tx, &self.deployment)?;
+            graph.validate_standalone_authority(tx, &self.deployment)?;
             if graph.plan.selection().is_some() && !graph.plan.contract().matches(bundle) {
                 return Err(Rejection::Conflict.into());
             }
@@ -304,6 +344,24 @@ fn canonical_selection(selection: &PreviewMaterializationSelection) -> Result<St
     serde_json::to_string(selection).map_err(|_| Error::Invariant)
 }
 
+// A canonical JSON string is disjoint from the retained subset and DAG formats.
+fn canonical_completed_empty(asset: &str) -> Result<String, Error> {
+    serde_json::to_string(asset).map_err(|_| Error::Invariant)
+}
+
+fn output_pin(plan: &PreviewMaterialization) -> Result<(WriteSet, String), Error> {
+    let (writes, contract) = if let Some(empty) = plan.completed_empty_contract() {
+        (empty.writes(NAMESPACE), empty.canonical_json())
+    } else {
+        let materialized = plan.contract();
+        (
+            materialized.writes(NAMESPACE),
+            materialized.canonical_json(),
+        )
+    };
+    Ok((writes.map_err(|_| Error::Invariant)?, contract))
+}
+
 fn reconstruct_subset(
     id: &InvocationId,
     selection: &PreviewMaterializationSelection,
@@ -359,11 +417,16 @@ struct Graph {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
     Producer,
+    CompletedEmptyProducer,
     Scalar,
     ArtifactPrerequisite,
 }
 
 impl Role {
+    pub(super) fn is_producer(self) -> bool {
+        matches!(self, Self::Producer | Self::CompletedEmptyProducer)
+    }
+
     fn accepts_ordinary(self, bundle: &ResultBundle) -> bool {
         bundle.is_inline_ordinary()
             || (self == Self::ArtifactPrerequisite && preview_artifact(bundle).is_some())
@@ -386,7 +449,12 @@ fn prerequisites<'a>(
 impl Graph {
     fn binding(&self, id: &InvocationId) -> Result<(&LockedInvocation, Role), Error> {
         if self.producer.invocation.id == *id {
-            return Ok((&self.producer, Role::Producer));
+            let role = if self.plan.is_completed_empty() {
+                Role::CompletedEmptyProducer
+            } else {
+                Role::Producer
+            };
+            return Ok((&self.producer, role));
         }
         self.ordinary
             .iter()
@@ -395,12 +463,12 @@ impl Graph {
             .ok_or_else(|| Rejection::Conflict.into())
     }
 
-    fn validate_subset_authority(
+    fn validate_standalone_authority(
         &self,
         tx: &mut Transaction<'_>,
         deployment: &Deployment,
     ) -> Result<(), Error> {
-        if self.plan.selection().is_some() {
+        if self.plan.selection().is_some() || self.plan.is_completed_empty() {
             read_producer(tx, deployment, self, true)?;
         }
         Ok(())
@@ -415,7 +483,7 @@ pub(super) fn verify_route(
 ) -> Result<Role, Error> {
     let graph = read_graph(tx, deployment, head)?;
     let role = graph.binding(id)?.1;
-    graph.validate_subset_authority(tx, deployment)?;
+    graph.validate_standalone_authority(tx, deployment)?;
     Ok(role)
 }
 
@@ -433,7 +501,7 @@ pub(super) fn claim_predecessors(
     let evidence = predecessors::successful(tx, id, &invocation.predecessors)?;
     let graph = read_graph(tx, deployment, head)?;
     let (_, role) = graph.binding(id)?;
-    graph.validate_subset_authority(tx, deployment)?;
+    graph.validate_standalone_authority(tx, deployment)?;
     if role == Role::Producer
         && graph.two_scalar_gate
         && let Some(evidence) = &evidence
@@ -473,9 +541,13 @@ pub(super) fn verify_bundle(
 ) -> Result<(), Error> {
     let graph = read_graph(tx, deployment, head)?;
     let (invocation, role) = graph.binding(id)?;
-    graph.validate_subset_authority(tx, deployment)?;
+    graph.validate_standalone_authority(tx, deployment)?;
     let valid = match role {
         Role::Producer => graph.plan.contract().matches(bundle),
+        Role::CompletedEmptyProducer => graph
+            .plan
+            .completed_empty_contract()
+            .is_some_and(|contract| contract.matches(bundle)),
         Role::Scalar | Role::ArtifactPrerequisite => role.accepts_ordinary(bundle),
     };
     if !valid {
@@ -543,16 +615,13 @@ fn read_graph(
     if count != 1 + producer_after.len() as i64 + followers.len() as i64 {
         return Err(Error::Invariant);
     }
-    let writes = plan
-        .contract()
-        .writes(NAMESPACE)
-        .map_err(|_| Error::Invariant)?;
+    let (writes, contract) = output_pin(&plan)?;
     let producer = check_binding(
         tx,
         &plan.invocation,
         producer_after,
         Some(&writes),
-        Some(&plan.contract().canonical_json()),
+        Some(&contract),
     )?;
     let ordinary = dag
         .as_ref()
@@ -589,6 +658,16 @@ fn read_plan(
     ),
     Error,
 > {
+    if let Some(raw) = retained
+        && let Ok(asset) = serde_json::from_str::<String>(raw)
+    {
+        if raw != canonical_completed_empty(&asset)? {
+            return Err(Error::Invariant);
+        }
+        let plan = PreviewMaterialization::new_completed_empty(&id.task, &id.revision, &asset)
+            .map_err(|_| Error::Invariant)?;
+        return Ok((plan, None));
+    }
     // The strict selection object is disjoint from the existing DAG encodings.
     // The assets column still holds required outputs, not declarations. The
     // producer inputs digest binds the full canonical selection independently.
@@ -614,7 +693,7 @@ fn check_binding(
     tx: &mut Transaction<'_>,
     expected: &Invocation,
     after: &[String],
-    writes: Option<&flow_model::protected_admission::WriteSet>,
+    writes: Option<&WriteSet>,
     outputs: Option<&str>,
 ) -> Result<LockedInvocation, Error> {
     let id = &expected.id;
@@ -761,6 +840,7 @@ fn inspect(
     let ProducerState {
         mut status,
         evidence,
+        completed_empty,
     } = read_producer(tx, deployment, graph, active)?;
     let selection = plan.selection();
     let declared = selection.map_or(plan.assets(), |s| s.declared_assets.as_slice());
@@ -785,13 +865,14 @@ fn inspect(
         materialization,
         materializations,
         selection: selection.cloned(),
-        completed_empty: None,
+        completed_empty,
     })
 }
 
 struct ProducerState {
     status: &'static str,
     evidence: Option<BTreeMap<String, PreviewMaterializationEvidence>>,
+    completed_empty: Option<PreviewCompletedEmptyEvidence>,
 }
 
 fn read_producer(
@@ -828,7 +909,7 @@ fn read_producer(
     // selected whole-asset scope. The checked declaration and unique anchor
     // keys make exact cardinality plus membership an exact set comparison.
     let anchors = invocation.epoch * plan.assets().len() as i64;
-    if plan.selection().is_some()
+    if (plan.selection().is_some() || plan.is_completed_empty())
         && !tx
             .query_one(
                 "SELECT (SELECT count(*) FROM flow_native_v1.write_anchor) = $1
@@ -846,6 +927,7 @@ fn read_producer(
     }
     let row = read_attempt(tx, deployment, id)?;
     let mut evidence = None;
+    let mut completed_empty = None;
     let status = match (invocation.epoch, invocation.state.as_str(), row) {
         (0, "ready", None) => "pending",
         (1, state, Some(row)) => match (
@@ -872,11 +954,24 @@ fn read_producer(
                     }
                     (OutcomeStatus::Succeeded, Some(bytes), true) => {
                         let bundle = bundle::decode_bytes(&bytes, &completed.outcome, NAMESPACE)?;
-                        evidence = Some(
-                            plan.evidence(commit, &bundle)
-                                .map_err(|_| Error::Invariant)?,
-                        );
-                        "succeeded"
+                        if plan.is_completed_empty() {
+                            let expected = plan
+                                .completed_empty_bundle()
+                                .map_err(|_| Error::Invariant)?;
+                            if bundle.canonical_bytes() != expected.canonical_bytes() {
+                                return Err(Error::Invariant);
+                            }
+                            completed_empty = Some(PreviewCompletedEmptyEvidence {
+                                commit: commit.into(),
+                            });
+                            "completed_empty"
+                        } else {
+                            evidence = Some(
+                                plan.evidence(commit, &bundle)
+                                    .map_err(|_| Error::Invariant)?,
+                            );
+                            "succeeded"
+                        }
                     }
                     _ => return Err(Error::Invariant),
                 }
@@ -885,5 +980,9 @@ fn read_producer(
         },
         _ => return Err(Error::Invariant),
     };
-    Ok(ProducerState { status, evidence })
+    Ok(ProducerState {
+        status,
+        evidence,
+        completed_empty,
+    })
 }

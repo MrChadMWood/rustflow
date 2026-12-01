@@ -273,10 +273,11 @@ impl PostgresTasks {
                 if !match completion.status {
                     OutcomeStatus::Succeeded => match role {
                         Role::Producer => route == Evidence::VerifiedLocalMaterialization,
+                        Role::CompletedEmptyProducer => route == Evidence::Standard && bundle.is_some_and(|b| b.empty_outputs().is_some()),
                         Role::ArtifactPrerequisite if route == Evidence::VerifiedLocalReturn => true,
                         Role::ArtifactPrerequisite | Role::Scalar => bundle.is_some_and(ResultBundle::is_inline_ordinary),
                     },
-                    OutcomeStatus::Failed => bundle.is_none() && (role != Role::Producer || completion.outcome == failed_outcome()),
+                    OutcomeStatus::Failed => bundle.is_none() && (!role.is_producer() || completion.outcome == failed_outcome()),
                 } {
                     return Err(Rejection::Conflict.into());
                 }

@@ -50,6 +50,7 @@ impl PostgresTasks {
     }
 
     /// Accept exactly the required completed-empty outputs under the task fence.
+    /// Standalone preview coverage uses this same transaction without CAS access.
     pub fn complete_empty_outputs(
         &mut self,
         completion: &Completion,
