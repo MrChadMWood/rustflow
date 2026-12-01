@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) mod dag;
+pub use dag::Plan as PreviewMaterializationDag;
 
 pub const RUN: &str = "local-materialization-v1";
 const MAX_OUTPUTS: usize = 4;

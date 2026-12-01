@@ -194,8 +194,8 @@ Loss or expiry does not prove that task code stopped. If acknowledgement is
 missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.
 
-On SQLite, the same command can run one to three ordinary tasks after the
-producer. Connect them using control-only `after` edges:
+On SQLite and local PostgreSQL 16, the same command can run one to three
+ordinary tasks after the producer. Connect them using control-only `after` edges:
 
 ```python
 @task(after=["totals"])
@@ -211,13 +211,12 @@ producer fails or is lost before acceptance, no follower runs. A follower's
 failure does not undo the accepted publication or block independent siblings
 whose own predecessors succeeded.
 
-For a multi-task SQLite run, the report contains `version`, `producer` (the
+For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map from task name to
 `succeeded` with a `value`, `failed`, or `blocked`). A known incomplete DAG
 exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
-evidence but does not report follower status. PostgreSQL still supports only
-single-task materialization.
+evidence but does not report follower status.
 
 This route does not support subset execution, general mixed DAGs, retry, resume,
 rerun, restore, configured placement, partitions, checks, logical versions, shared
@@ -245,6 +244,7 @@ python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_materialization_dag.py /absolute/path/to/preview.whl --postgres
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the

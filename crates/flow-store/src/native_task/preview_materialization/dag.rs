@@ -37,17 +37,16 @@ impl PreviewMaterialization {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Plan {
+/// Canonical bounded materialization graph shared by the local backends.
+pub struct Plan {
     assets: Vec<String>,
     // Canonical order is topological, breaking ties by name.
     followers: Vec<(String, Vec<String>)>,
 }
 
 impl Plan {
-    pub(super) fn new(
-        root: &PreviewMaterialization,
-        followers: &[(String, Vec<String>)],
-    ) -> Result<Self> {
+    /// Validate the followers and pin them to the single root.
+    pub fn new(root: &PreviewMaterialization, followers: &[(String, Vec<String>)]) -> Result<Self> {
         require((1..=MAX_FOLLOWERS).contains(&followers.len()))?;
         let root_key = &root.invocation.id.task;
         let mut pending = BTreeMap::new();
@@ -77,8 +76,14 @@ impl Plan {
         })
     }
 
-    fn canonical(&self) -> Result<String> {
+    /// Serialize the exact graph in canonical order.
+    pub fn canonical(&self) -> Result<String> {
         serde_json::to_string(self).map_err(|_| CommandError::Format)
+    }
+
+    /// Validated follower task names and control predecessors.
+    pub fn followers(&self) -> &[(String, Vec<String>)] {
+        &self.followers
     }
 
     pub(super) fn submit(
