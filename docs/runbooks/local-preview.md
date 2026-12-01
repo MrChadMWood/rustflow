@@ -244,7 +244,7 @@ pending. Other data edges and distributed artifact storage are not supported her
 
 For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map of all ordinary
-tasks, including the prerequisite if present, to `succeeded` with a `value`,
+tasks, including any prerequisites, to `succeeded` with a `value`,
 `failed`, or `blocked`). A known incomplete DAG
 exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
@@ -284,6 +284,7 @@ python3 -B tests/installed/ordinary_scalar_materialization.py /absolute/path/to/
 python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_artifact_input_materialization.py /absolute/path/to/preview.whl --faults --postgres
+python3 -B tests/installed/ordinary_two_scalar_materialization.py /absolute/path/to/preview.whl
 ```
 
 The runner creates its own fresh venv and temporary run directories outside the
