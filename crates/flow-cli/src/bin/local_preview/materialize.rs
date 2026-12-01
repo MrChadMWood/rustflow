@@ -1062,6 +1062,41 @@ mod tests {
     }
 
     #[test]
+    fn mixed_output_pin_requires_one_standalone_producer_and_exact_declared_keys() {
+        let raw = serde_json::json!({
+            "version": 1, "source": "...", "artifacts": true, "empty_asset": "ns:b",
+            "tasks": [{"name": "produce", "inputs": {}, "assets": ["ns:a", "ns:b"]}],
+        });
+        let parse = |value: &serde_json::Value| {
+            Plan::read_materialization(value.to_string().as_bytes()).unwrap()
+        };
+        let plan = parse(&raw);
+        assert!(materialization_order(&plan).is_ok());
+        assert!(Plan::read(raw.to_string().as_bytes()).is_err());
+        let mut other = raw.clone();
+        other["empty_asset"] = "ns:a".into();
+        assert_ne!(plan.digest().unwrap(), parse(&other).digest().unwrap());
+        for (key, invalid) in [
+            ("empty_asset", "ns:unknown".into()),
+            ("completed_empty", true.into()),
+            ("requested_asset", "ns:a".into()),
+            ("artifacts", false.into()),
+        ] {
+            let mut changed = raw.clone();
+            changed[key] = invalid;
+            assert!(materialization_order(&parse(&changed)).is_err());
+        }
+        let mut changed = raw;
+        changed["tasks"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": "follow", "inputs": {}, "after": ["produce"],
+            }));
+        assert!(materialization_order(&parse(&changed)).is_err());
+    }
+
+    #[test]
     fn completed_empty_is_a_standalone_non_artifact_route() {
         let raw = serde_json::json!({
             "version": 1, "source": "...", "completed_empty": true,
