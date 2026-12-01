@@ -81,11 +81,12 @@ _GATED_PAIR = _MULTI_SOURCE.replace("@task(assets=", "@task(after=['gate'], asse
 def gate():
     return False
 '''
-_GATED_FOLLOWERS = '''
+_GATED_FOLLOWER = '''
 @task(after=['gate', 'produce'])
 def follow():
     return None
-
+'''
+_GATED_FOLLOWERS = _GATED_FOLLOWER + '''
 @task(after=['gate', 'follow'])
 def last():
     return 7
@@ -101,6 +102,14 @@ _GATED_FAILURE = {
     "producer": _PENDING,
     "downstream": {"gate": _FOLLOWER_FAILED, "follow": _BLOCKED, "last": _BLOCKED},
 }
+_SCALAR_PAIR = _SOURCE.replace("@task(assets=", "@task(inputs={'seed': 'gate'}, assets=").replace(
+    "produce()", "produce(*, seed)"
+) + '''
+@task
+def gate():
+    return False
+'''
+_SCALAR_SOURCE = _SCALAR_PAIR + _GATED_FOLLOWERS
 
 
 def _reply(report, status=0):
@@ -292,14 +301,12 @@ class LocalMaterialization(unittest.TestCase):
                   "\n@task(after=['other'])\ndef detached():\n    return None\n", "depend on the producer"),
                 (_DAG_SOURCE.replace("after=['produce']", "after=['join']", 1), "contains a cycle"),
                 (one_follower.replace("@task(after=['produce'])", "@task(inputs={'x': 'produce'})")
-                 .replace("follow()", "follow(x)"), "does not support inputs or retry"),
-                (one_follower.replace("@task(after=['produce'])", "@task")
-                 .replace(declaration, f"{declaration}, inputs={{'x': 'follow'}}")
-                 .replace("produce()", "produce(x)"), "does not support inputs or retry"),
+                 .replace("follow()", "follow(x)"),
+                 "only on SQLite" if self.postgres else "only on the producer"),
                 (one_follower.replace("after=['produce']", "after=['produce'], retry={'delay_ms': 1}"),
-                 "does not support inputs or retry"),
+                 "does not support retry"),
                 (one_follower.replace(declaration, f"{declaration}, retry={{'delay_ms': 1}}"),
-                 "does not support inputs or retry"),
+                 "does not support retry"),
             ):
                 with self.subTest(source=source):
                     self.source.write_text(source, encoding="utf-8")
@@ -354,15 +361,89 @@ class LocalMaterialization(unittest.TestCase):
                 (_GATED_PAIR.replace("@task\ndef gate", "@task(after=['other'])\ndef gate") + detached,
                  "one root prerequisite"),
                 (_GATED_PAIR.replace("@task\ndef gate", "@task(retry={'delay_ms': 1})\ndef gate"),
-                 "does not support inputs or retry"),
+                 "does not support retry"),
                 (_GATED_PAIR.replace("after=['gate']", "inputs={'x': 'gate'}")
-                 .replace("produce()", "produce(x)"), "does not support inputs or retry"),
+                 .replace("produce()", "produce(x)"),
+                 "only on SQLite" if self.postgres else "exactly one asset"),
             ):
                 with self.subTest(source=source):
                     self.source.write_text(source, encoding="utf-8")
                     self._assert_graph_refused(error)
 
             run.assert_not_called()
+
+    def test_scalar_prerequisite_uses_existing_frame_and_report_on_sqlite(self):
+        self._select_backend(False)
+        graph = [
+            {"name": _TASK, "inputs": {"seed": "gate"}, "assets": [_ASSET]},
+            {"name": "gate", "inputs": {}},
+            {"name": "follow", "inputs": {}, "after": ["gate", _TASK]},
+            {"name": "last", "inputs": {}, "after": ["follow", "gate"]},
+        ]
+        for count, (followers, value) in enumerate(
+            (("", False), (_GATED_FOLLOWER, None), (_GATED_FOLLOWERS, -(2**63)))
+        ):
+            entries = graph[:2 + count]
+            source = _SCALAR_PAIR.replace("return False", f"return {value!r}") + followers
+            downstream = {entry["name"]: _GATED_ORDINARY[entry["name"]] for entry in entries[1:]}
+            downstream["gate"] = {"status": "succeeded", "value": value}
+            report = {"version": 1, "producer": _SUCCESS, "downstream": downstream}
+            self.source.write_text(source, encoding="utf-8")
+            with self.subTest(value=value), patch.object(
+                local.subprocess, "run", return_value=_reply(report)
+            ) as run:
+                result = local.materialize(self.source, artifact_root=self.root, **self.selection)
+                self.assertEqual(result, report)
+                self.assertIs(type(result["downstream"]["gate"]["value"]), type(value))
+                sdk_call = run.call_args
+                self.assertEqual(json.loads(sdk_call.kwargs["input"]), {
+                    "version": 1, "source": source, "artifacts": True, "tasks": entries,
+                })
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(self.cli), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
+                self.assertEqual(run.call_args_list, [sdk_call, sdk_call])
+
+    def test_scalar_prerequisite_refuses_unsupported_graphs_before_launch(self):
+        self._select_backend(False)
+        detached = "\n@task\ndef other():\n    return None\n"
+        with patch.object(local.subprocess, "run") as run:
+            for source, error in (
+                (_SCALAR_PAIR.replace("@task(inputs=", "@task(after=['gate'], inputs="), "no after"),
+                (_SCALAR_PAIR.replace("{'seed': 'gate'}", "{'seed': 'gate', 'b': 'gate'}")
+                 .replace("*, seed", "*, seed, b"), "one named scalar input"),
+                (_SCALAR_PAIR.replace("@task\ndef gate", "@task(after=['other'])\ndef gate")
+                 + detached, "one root prerequisite"),
+                (_SCALAR_PAIR.replace("@task\ndef gate():", "@task(inputs={'x': 'other'})\ndef gate(x):")
+                 + detached, "only on the producer"),
+                (_SCALAR_PAIR.replace("@task\ndef gate", "@task(assets=['other:key'])\ndef gate"),
+                 "requires one producer"),
+                (_SCALAR_PAIR + detached, "depend on the producer"),
+                (_SCALAR_SOURCE.replace("['gate', 'produce']", "['gate']"), "depend on the producer"),
+                (_SCALAR_SOURCE + detached.replace("@task", "@task(after=['last'])"), "at most four tasks"),
+            ):
+                with self.subTest(source=source):
+                    self.source.write_text(source, encoding="utf-8")
+                    self._assert_graph_refused(error)
+            self._select_backend(True)
+            self.source.write_text(_SCALAR_SOURCE, encoding="utf-8")
+            self._assert_graph_refused("only on SQLite")
+            run.assert_not_called()
+
+    def test_scalar_prerequisite_failure_keeps_producer_pending(self):
+        self._select_backend(False)
+        self.source.write_text(_SCALAR_SOURCE, encoding="utf-8")
+        with patch.object(local.subprocess, "run", return_value=_reply(_GATED_FAILURE, 1)) as run:
+            with self.assertRaises(local.LocalRunIncomplete) as error:
+                local.materialize(self.source, artifact_root=self.root, **self.selection)
+            self.assertEqual(error.exception.report, _GATED_FAILURE)
+            with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                self.assertEqual(_local_cli.main(self.cli), 1)
+            self.assertEqual(json.loads(stdout.getvalue()), _GATED_FAILURE)
+            self.assertEqual(stderr.getvalue(), "")
+            self.assertEqual(run.call_count, 2)
+        self._assert_cli_rejected(self.cli, _reply({**_GATED_FAILURE, "producer": _SUCCESS}, 1))
+        self._assert_cli_rejected(self.cli, _reply(_GATED_FAILURE, -9))
 
     def _assert_graph_refused(self, error):
         with self.assertRaisesRegex(ValueError, error):
@@ -491,7 +572,8 @@ class LocalMaterialization(unittest.TestCase):
         for text in ("one worker", "SQLite and PostgreSQL support a root producer with up to three",
                      "Both also support one ordinary root prerequisite", "up to two ordinary followers",
                      "directly or transitively on the producer via after",
-                     "No inputs or retries", "all non-producer tasks in downstream",
+                      "On SQLite only, a single-asset producer may bind that prerequisite's scalar",
+                      "one named input instead of after", "No retries", "all non-producer tasks in downstream",
                      "producer pending without evidence"):
             self.assertIn(text, help_text)
 

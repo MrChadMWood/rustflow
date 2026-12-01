@@ -1263,7 +1263,7 @@ def _materialization_report(
     return report
 
 
-def _materialization_graph(tasks):
+def _materialization_graph(tasks, *, postgres):
     if len(tasks) == 1:
         entry = tasks[0]
         if (
@@ -1278,8 +1278,10 @@ def _materialization_graph(tasks):
         return entry, None, None
     if len(tasks) > 4:
         raise ValueError("materialize supports at most four tasks")
-    if any(entry["inputs"] or "retry" in entry for entry in tasks):
-        raise ValueError("multi-task materialize does not support inputs or retry")
+    if any("retry" in entry for entry in tasks):
+        raise ValueError("multi-task materialize does not support retry")
+    if postgres and any(entry["inputs"] for entry in tasks):
+        raise ValueError("materialize data inputs are supported only on SQLite")
     producers = [entry for entry in tasks if entry.get("assets")]
     if len(producers) != 1 or len(producers[0]["assets"]) > _MATERIALIZATION_ASSET_LIMIT:
         raise ValueError(
@@ -1289,8 +1291,19 @@ def _materialization_graph(tasks):
     ordinary = {
         entry["name"]: entry.get("after", ()) for entry in tasks if entry is not producer
     }
+    if any(entry["inputs"] for entry in tasks if entry is not producer):
+        raise ValueError("materialize supports data inputs only on the producer")
+
     # _execution_plan already checked that all edges name existing tasks and are acyclic.
     predecessors = producer.get("after", ())
+    inputs = producer["inputs"]
+    if inputs:
+        if len(producer["assets"]) != 1 or len(inputs) != 1 or predecessors:
+            raise ValueError(
+                "materialize data inputs require a producer with exactly one asset, "
+                "one named scalar input, and no after dependencies"
+            )
+        predecessors = tuple(inputs.values())
     prerequisite = None
     if predecessors:
         if len(predecessors) != 1 or ordinary[predecessors[0]]:
@@ -1320,12 +1333,15 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     Either backend also allows one ordinary root prerequisite directly before
     the producer and up to two ordinary followers. Only committed prerequisite
     success lets the producer run. The producer declares one to four asset keys;
-    other tasks declare none. Every follower must depend on the producer directly or
-    transitively through after and may also name the prerequisite. No task may
-    declare inputs or retry. One worker runs the graph. The producer returns
-    bytes for one key or a dict from every declared key to bytes for multiple
-    keys (at most 2 KiB total). Pass an absolute path to an existing private
-    local artifact store.
+    other tasks declare none. On SQLite only, a single-asset producer may bind
+    the root prerequisite via inputs={"parameter": "prerequisite"} instead of
+    after. This passes the exact committed None, bool, or signed 64-bit integer
+    to that parameter. No other data inputs are supported. Every follower must
+    depend on the producer directly or transitively through after and may also
+    name the prerequisite. No task may declare retry. One worker runs the graph.
+    The producer returns bytes for one key or a dict from every declared key to
+    bytes for multiple keys (at most 2 KiB total). Pass an absolute path to an
+    existing private local artifact store.
 
     The version-1 producer report names the first key in lexical order as
     "asset". Producer success includes "materialization" for one key or a
@@ -1346,7 +1362,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
         artifact_root, "--artifact-root requires an absolute path", require_absolute=True
     )
     plan = _execution_plan(source)
-    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"])
+    entry, ordinary, prerequisite = _materialization_graph(plan["tasks"], postgres=postgres)
     assets = entry["assets"]
     plan["artifacts"] = True
     args = _execution_args("materialize", [*backend, "--artifact-root", root], 1)

@@ -415,6 +415,10 @@ def check_journey(root, flow, python, env, pg=None):
         ).replace("def producer():", "def producer(arg):")
         + upstream,
     }
+    if pg:
+        unsupported["sqlite-only-input"] = unsupported["mixed-input-and-control"].replace(
+            ', after=["seed"]', ""
+        )
 
     def check_refusal(label, argv, cwd, source, db, cas):
         before = snapshot(db) if pg else None
