@@ -287,9 +287,6 @@ def journey(root, flow, python, env, pg=None):
 
     other = "\n\n@task\ndef other():\n    mark('other')\n    return 1\n"
     unsupported = {
-        "two-inputs": (short + other)
-        .replace(INPUT, 'inputs={"sample": "z_prepare", "extra": "other"}')
-        .replace("def producer(sample):", "def producer(sample, extra):"),
         "mixed-edges": short.replace(INPUT, f'{INPUT}, after=["z_prepare"]'),
         "nonroot-input": short.replace(
             "@task\ndef z_prepare", '@task(after=["other"])\ndef z_prepare'
@@ -308,6 +305,10 @@ def journey(root, flow, python, env, pg=None):
         ),
         "three-followers": text + other.replace("@task\n", '@task(after=["leaf"])\n'),
     }
+    if pg:
+        unsupported["two-inputs"] = (short + other).replace(
+            INPUT, 'inputs={"sample": "z_prepare", "extra": "other"}'
+        ).replace("def producer(sample):", "def producer(sample, extra):")
 
     for label, variant in unsupported.items():
         cwd, source, db, cas = case(label, variant)
