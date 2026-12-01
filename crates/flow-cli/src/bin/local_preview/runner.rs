@@ -14,6 +14,7 @@ use flow_store::native_task::local_preview::{
     PreviewRerunError, RUN, TaskSnapshot, TaskState, artifact_output_contract, failed_outcome,
     output_contract, preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
+use flow_store_postgres::PostgresTasks;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -304,9 +305,7 @@ impl Args {
                     }
                     backend = Some(Backend::Sqlite(path.into()));
                 }
-                Some("--postgres") if !materialization && backend.is_none() => {
-                    backend = Some(Backend::Postgres)
-                }
+                Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
                 Some("--artifact-root") if root.is_none() => root = Some(absolute_path(value()?)?),
                 _ => return Err(Error::Usage),
             }
@@ -618,7 +617,7 @@ mod selection_args_tests {
     }
 
     #[test]
-    fn materialization_artifact_restore_requires_an_asset_and_sqlite() {
+    fn materialization_artifact_restore_requires_an_asset_and_one_backend() {
         let parse = |key, options: &[&str]| {
             Args::parse(
                 ["artifact-restore-materialization", key, "backup.bin"]
@@ -636,7 +635,35 @@ mod selection_args_tests {
             }) if key == "ns:key"
         ));
         assert!(parse("producer", &sqlite).is_err());
-        assert!(parse("ns:key", &["--postgres", "--artifact-root", "/cas"]).is_err());
+        let postgres = ["--postgres", "--artifact-root", "/cas"];
+        assert!(matches!(
+            parse("ns:key", &postgres),
+            Ok(Args::RestoreArtifact {
+                target: RestoreTarget::Materialization(key),
+                backend: Backend::Postgres, ..
+            }) if key == "ns:key"
+        ));
+        for flags in [
+            &["--artifact-root", "/cas"][..],
+            &[
+                "--postgres",
+                "--db",
+                "run.sqlite",
+                "--artifact-root",
+                "/cas",
+            ],
+            &[
+                "--db",
+                "run.sqlite",
+                "--postgres",
+                "--artifact-root",
+                "/cas",
+            ],
+            &["--db", "--postgres", "--artifact-root", "/cas"],
+            &["--postgres", "--postgres", "--artifact-root", "/cas"],
+        ] {
+            assert!(matches!(parse("ns:key", flags), Err(Error::Usage)));
+        }
         assert!(parse("ns:key", &["--db", "run.sqlite", "--artifact-root", "cas"]).is_err());
     }
 }
@@ -677,11 +704,14 @@ fn command() -> Result<u8> {
         } => match target {
             RestoreTarget::Task(task) => restore_artifact(&task, &file, &backend, &root),
             RestoreTarget::Materialization(asset) => {
-                let Backend::Sqlite(db) = backend else {
-                    return Err(Error::Usage);
+                let (task, commit, artifact) = match &backend {
+                    Backend::Sqlite(db) => store::open_sqlite_read_only(db)?
+                        .preview_materialization_restore_target(&asset)?,
+                    Backend::Postgres => PostgresTasks::preview_materialization_restore_target(
+                        &mut SocketEndpoint::from_env()?.connect(true)?,
+                        &asset,
+                    )?,
                 };
-                let (task, commit, artifact) = store::open_sqlite_read_only(&db)?
-                    .preview_materialization_restore_target(&asset)?;
                 restore_artifact_bytes(&artifact, &file, &root)?;
                 write_response(&serde_json::json!({
                     "version": 1, "task": task, "asset": asset, "commit": commit,
