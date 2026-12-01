@@ -346,8 +346,8 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_subset_materialization.py /absolute/path/to/preview.whl --postgres && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_asset_selection.py /absolute/path/to/preview.whl --postgres",
-        "covers": "An explicitly subsettable producer publishes one selected declared asset and leaves its siblings unfilled on SQLite and local PostgreSQL; passive inspection distinguishes the request from accepted evidence. Selecting one key of an indivisible producer previews impact on every sibling without executing the producer.",
-        "limitations": "One unpartitioned key of one local producer without task dependencies. No partitioned selection, history satisfaction, combined graphs, or protected operations.",
+        "covers": "An explicitly subsettable producer publishes one selected declared asset on SQLite and local PostgreSQL, or an atomic pair on SQLite, leaving unrequested siblings unfilled. Passive inspection distinguishes the request from accepted evidence. Selecting one key of an indivisible producer previews impact on every sibling without executing the producer.",
+        "limitations": "One standalone local producer, only unpartitioned keys, and at most two selected keys on SQLite or one on local PostgreSQL. No partitioned selection, history satisfaction, combined graphs, or protected operations.",
         "inputs": "Exact Linux x86_64 CPython preview wheel, private local CAS and SQLite paths, and a disposable PostgreSQL 16 Unix socket."
       }
     },
