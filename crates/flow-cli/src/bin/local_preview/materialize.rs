@@ -597,6 +597,19 @@ mod tests {
         assert!(
             materialization_order(&parse(&format!("{gated},{prerequisite},{bypass}"))).is_err()
         );
+        let scalar = r#"{"name":"z_root","inputs":{"value":"p"},"assets":["ns:key"]}"#;
+        let plan = parse(&format!("{first},{scalar},{prerequisite}"));
+        let (gate, producer, followers) = materialization_order(&plan).unwrap();
+        assert_eq!(gate.unwrap().name, "p");
+        assert_eq!(producer.inputs["value"], "p");
+        assert_eq!(followers[0].name, "b");
+        for excluded in [
+            r#"{"name":"z_root","inputs":{"value":"p"},"assets":["ns:key","ns:extra"]}"#,
+            r#"{"name":"z_root","inputs":{"value":"p"},"after":["p"],"assets":["ns:key"]}"#,
+            r#"{"name":"z_root","inputs":{"a":"p","b":"p"},"assets":["ns:key"]}"#,
+        ] {
+            assert!(materialization_order(&parse(&format!("{excluded},{prerequisite}"))).is_err());
+        }
     }
 
     #[test]
