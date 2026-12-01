@@ -33,29 +33,30 @@ ORIGINAL = dedent("""\
 
     @task(inputs={"b": "B"})
     def C(b):
-        return b + helper()
+        return b + helper()  # keep C's suffix
 """)
 REPAIRED = ORIGINAL.replace(
     '    raise ValueError("é秘密")',
     "    if a:\n        return (\n            a + 1\n        )\n    return a",
 )
+MULTI_REPAIRED = REPAIRED.replace("return b + helper()", 'return b, "β", helper()')
 
 
-def request(original=ORIGINAL, repaired=REPAIRED, task="B"):
-    if "def A(" in original:
+def request(original=ORIGINAL, repaired=REPAIRED, repair_tasks=("B",), tasks=None):
+    if tasks is None and "def A(" in original:
         tasks = [
             {"name": "A", "inputs": {}},
             {"name": "B", "inputs": {"a": "A"}},
             {"name": "C", "inputs": {"b": "B"}},
         ]
-    else:
+    elif tasks is None:
         tasks = [{"name": "B", "inputs": {}}]
     return json.dumps(
         {
             "version": 1,
             "original": original,
             "repaired": repaired,
-            "task": task,
+            "repair_tasks": repair_tasks,
             "tasks": tasks,
         }
     ).encode()
@@ -118,6 +119,24 @@ class LocalRepair(unittest.TestCase):
         start = "from flow_sdk.local import task\n@task\ndef B():\n\t"
         self.accept(request(start + 'return "é\u2028x"', start + 'return "β"'))
 
+    def test_multi_task_growth_and_shrinkage_preserve_exact_outer_text(self):
+        for newline in ("\n", "\r\n"):
+            original = ORIGINAL.replace("\n", newline)
+            repaired = MULTI_REPAIRED.replace("\n", newline)
+            with self.subTest(newline=newline):
+                self.accept(request(original, repaired, ("B", "C")))
+                self.accept(request(repaired, original, ("B", "C")))
+
+    def test_all_64_tasks_can_change_in_noncanonical_source_order(self):
+        names = [f"t{index:02d}" for index in range(64)]
+        original = "from flow_sdk.local import task\n" + "".join(
+            f"@task\ndef {name}():\n    return 1\n" for name in reversed(names)
+        )
+        tasks = [{"name": name, "inputs": {}} for name in names]
+        self.accept(
+            request(original, original.replace("return 1", "return 2"), names, tasks)
+        )
+
     def test_does_not_import_or_execute_user_source(self):
         # Importing this stdlib-rooted module at runtime would fail; static planning permits it.
         prefix = "import math.no_such_local_repair_module\nfrom flow_sdk.local import task\n@task\ndef B():\n"
@@ -126,6 +145,17 @@ class LocalRepair(unittest.TestCase):
             request(
                 prefix + '    raise RuntimeError("no execution")\n',
                 prefix + f'    open({str(marker)!r}, "w").close()\n',
+            )
+        )
+        self.assertFalse(marker.exists())
+        missing_import = "import math.no_such_local_repair_module\n"
+        self.accept(
+            request(
+                ORIGINAL.replace("import math\n", missing_import),
+                MULTI_REPAIRED.replace("import math\n", missing_import).replace(
+                    'return b, "β", helper()', f'open({str(marker)!r}, "w").close()'
+                ),
+                ("B", "C"),
             )
         )
         self.assertFalse(marker.exists())
@@ -153,12 +183,41 @@ class LocalRepair(unittest.TestCase):
                 self.refuse(request(repaired=REPAIRED.replace(old, new)))
         for task in ("A", "C", "helper", "not_found"):
             with self.subTest(task=task):
-                self.refuse(request(task=task))
+                self.refuse(request(repair_tasks=(task,)))
         self.refuse(request(repaired=ORIGINAL))
         self.refuse(request(repaired=REPAIRED.replace("return a  #", "yield a  #")))
         self.refuse(
             request(original=ORIGINAL.replace("def helper():", "async def helper():"))
         )
+
+    def test_multi_task_selection_requires_all_and_only_selected_bodies_to_change(self):
+        for repaired in (
+            REPAIRED,  # C did not change.
+            ORIGINAL.replace("return b + helper()", "return b"),  # B did not change.
+            MULTI_REPAIRED.replace("return 1", "return 2"),  # Unlisted producer.
+            MULTI_REPAIRED.replace("return 4", "return 5"),  # Unlisted helper.
+            MULTI_REPAIRED.replace('inputs={"b": "B"}', 'inputs={"b": "A"}'),
+            MULTI_REPAIRED.replace('inputs={"b": "B"}', 'inputs={"b": "B"}, after=[]'),
+            MULTI_REPAIRED.replace("def C(b)", "def C(*, b)"),
+            MULTI_REPAIRED.replace("final inline comment", "changed inline comment"),
+            MULTI_REPAIRED.replace('return b, "β", helper()', "yield b"),
+        ):
+            with self.subTest(repaired=repaired):
+                self.refuse(request(repaired=repaired, repair_tasks=("B", "C")))
+
+    def test_multi_task_spans_cannot_share_header_lines_or_swallow_declarations(self):
+        header = "from flow_sdk.local import task\n@task\ndef B():\n"
+        original = header + "    return 1\n@task\ndef C():\n    return 2\n"
+        edited = header + "    return 3\n@task\ndef C()"
+        tasks = [{"name": name, "inputs": {}} for name in ("B", "C")]
+        for repaired in (
+            edited + ": return 4\n",
+            edited + ": \\\n    return 4\n",
+            edited + ":\n    x = 4; return x\n",
+            header + "    return 3\n    @task\n    def C():\n        return 4\n",
+        ):
+            with self.subTest(repaired=repaired):
+                self.refuse(request(original, repaired, ("B", "C"), tasks))
 
     def test_statement_boundary_tricks(self):
         header = "from flow_sdk.local import task\n@task\ndef B():"
@@ -194,7 +253,7 @@ class LocalRepair(unittest.TestCase):
             good + b"\n{}",
             good + b"\0",
             b'{"version":1,' + good[1:],
-            b'{"version":1,"original":"x","repaired":"y","task":"B","task":"B"}',
+            b'{"repair_tasks":["B"],' + good[1:],
             b" " * (512 * 1024 + 1),
             b"[" * 5000,
         ):
@@ -211,12 +270,32 @@ class LocalRepair(unittest.TestCase):
             {"repaired": "#\0"},
             {"repaired": "def"},
             {"repaired": 3},
-            {"task": "B\n"},
-            {"task": []},
             {"extra": "field"},
         ):
             with self.subTest(keys=list(update)):
                 self.refuse(json.dumps(message | update).encode())
+
+    def test_refuses_noncanonical_or_unknown_repair_tasks(self):
+        frame = request(repaired=MULTI_REPAIRED, repair_tasks=("B", "C"))
+        message = json.loads(frame)
+        for names in (
+            "B",
+            None,
+            {},
+            [],
+            ["B\n"],
+            ["B", 1],
+            ["B", "B", "C"],
+            ["C", "B"],
+            ["B", "C", "helper"],
+            ["B", "C", "missing"],
+            [f"t{index:02d}" for index in range(65)],
+        ):
+            with self.subTest(names=names):
+                self.refuse(json.dumps(message | {"repair_tasks": names}).encode())
+        del message["repair_tasks"]
+        self.refuse(json.dumps(message).encode())
+        self.refuse(json.dumps(message | {"task": "B"}).encode())
 
     def test_refuses_task_entries_that_do_not_match_the_original_source(self):
         for change in ({"after": ["A"]}, {"inputs": {}}, {"retry": {"delay_ms": 1}}):
