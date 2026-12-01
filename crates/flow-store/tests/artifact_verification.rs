@@ -1,6 +1,10 @@
 use flow_model::{Error, artifact_ref::ArtifactRef, identity::blob_digest};
-use flow_store::artifact_verification::{S3ReadIdentity, verify_content, verify_s3_read};
+use flow_store::artifact_verification::{
+    S3ReadIdentity, S3VersionRead, S3VersionReadError, S3VersionReader, read_configured_s3_version,
+    verify_configured_s3_version, verify_content, verify_s3_read,
+};
 use std::{
+    cell::Cell,
     io::{self, Read},
     time::{Duration, Instant},
 };
@@ -138,6 +142,119 @@ fn s3_requires_the_pinned_object_even_if_versions_contain_identical_bytes() {
         ),
         Err(Error("ARTIFACT_BACKEND_MISMATCH"))
     );
+}
+
+struct ConfiguredReader<'a> {
+    reference: &'a ArtifactRef,
+    gets: Cell<usize>,
+    deadline: Instant,
+    workspace: &'a str,
+    result: Result<(Option<&'a str>, &'a [u8]), S3VersionReadError>,
+}
+
+impl<'a> S3VersionReader for ConfiguredReader<'a> {
+    type Body = &'a [u8];
+
+    fn workspace(&self) -> &str {
+        self.workspace
+    }
+
+    fn bucket(&self) -> &str {
+        "managed-bucket"
+    }
+
+    fn get_version(
+        &self,
+        key: &str,
+        version: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> Result<S3VersionRead<Self::Body>, S3VersionReadError> {
+        let expected = self.reference.s3_object().unwrap();
+        assert_eq!((key, version), (expected.key.as_str(), expected.version_id));
+        assert_eq!(
+            (limit, deadline),
+            (self.reference.byte_count(), self.deadline)
+        );
+        self.gets.set(self.gets.get() + 1);
+        self.result.map(|(version, body)| S3VersionRead {
+            returned_version_id: version.map(String::from),
+            body,
+        })
+    }
+}
+
+#[test]
+fn configured_verify_and_read_share_one_exact_get_and_reject_the_same_failures() {
+    let reference =
+        ArtifactRef::s3(WORKSPACE, &blob_digest(b"good"), 4, "managed-bucket", "pin").unwrap();
+    for (response, expected) in [
+        (Ok((Some("pin"), &b"good"[..])), Ok(())),
+        (
+            Ok((Some("other"), &b"good"[..])),
+            Err(Error("ARTIFACT_OBJECT_MISMATCH")),
+        ),
+        (
+            Ok((Some("pin"), &b"evil"[..])),
+            Err(Error("ARTIFACT_DIGEST_MISMATCH")),
+        ),
+        (
+            Ok((Some("pin"), &b"good!"[..])),
+            Err(Error("ARTIFACT_LENGTH_MISMATCH")),
+        ),
+        (
+            Ok((None, &b"good"[..])),
+            Err(Error("ARTIFACT_OBJECT_MISMATCH")),
+        ),
+        (
+            Err(S3VersionReadError::MissingVersion),
+            Err(Error("ARTIFACT_UNAVAILABLE")),
+        ),
+        (
+            Err(S3VersionReadError::Unverified),
+            Err(Error("ARTIFACT_IO")),
+        ),
+    ] {
+        let reader = ConfiguredReader {
+            reference: &reference,
+            gets: Cell::new(0),
+            deadline: deadline(),
+            workspace: WORKSPACE,
+            result: response,
+        };
+        assert_eq!(
+            read_configured_s3_version(&reader, &reference, 4, reader.deadline),
+            expected.map(|_| b"good".to_vec())
+        );
+        assert_eq!(reader.gets.get(), 1);
+        assert_eq!(
+            verify_configured_s3_version(&reader, &reference, 4, reader.deadline),
+            expected
+        );
+        assert_eq!(reader.gets.get(), 2);
+    }
+
+    let mut reader = ConfiguredReader {
+        reference: &reference,
+        gets: Cell::new(0),
+        deadline: deadline(),
+        workspace: "wrong",
+        result: Ok((Some("pin"), b"good")),
+    };
+    assert_eq!(
+        read_configured_s3_version(&reader, &reference, 4, reader.deadline),
+        Err(Error("ARTIFACT_STORAGE_MISMATCH"))
+    );
+    reader.workspace = WORKSPACE;
+    assert_eq!(
+        read_configured_s3_version(&reader, &reference, 3, reader.deadline),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(
+        read_configured_s3_version(&reader, &reference, 4, Instant::now()),
+        Err(Error("ARTIFACT_DEADLINE"))
+    );
+    assert_eq!(reader.gets.get(), 0);
 }
 
 #[test]

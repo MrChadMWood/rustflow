@@ -19,6 +19,7 @@ pub mod sqlite;
 pub mod storage_format;
 #[cfg(all(test, target_os = "linux"))]
 mod test_scratch;
+pub mod worker_checkpoint;
 #[cfg(target_os = "linux")]
 mod workspace;
 #[cfg(target_os = "linux")]

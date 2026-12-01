@@ -27,6 +27,7 @@ pub mod python_environment;
 mod python_location;
 #[cfg(target_os = "linux")]
 pub mod python_worker;
+pub mod replacement_worker;
 pub mod saved_plan;
 pub mod sdk_bundle;
 pub mod secrets;

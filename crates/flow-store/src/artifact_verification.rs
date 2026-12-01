@@ -10,9 +10,19 @@ use std::{io::Read, time::Instant};
 /// The deadline is checked around reads; transports must bound blocking I/O.
 pub fn verify_content(
     reference: &ArtifactRef,
+    body: impl Read,
+    byte_limit: u64,
+    deadline: Instant,
+) -> Result<(), Error> {
+    verify_stream(reference, body, byte_limit, deadline, |_| {})
+}
+
+fn verify_stream(
+    reference: &ArtifactRef,
     mut body: impl Read,
     byte_limit: u64,
     deadline: Instant,
+    mut capture: impl FnMut(&[u8]),
 ) -> Result<(), Error> {
     let mut remaining = reference.byte_count();
     if remaining > byte_limit {
@@ -34,7 +44,9 @@ pub fn verify_content(
         remaining = remaining
             .checked_sub(count as u64)
             .ok_or(Error("ARTIFACT_LENGTH_MISMATCH"))?;
-        hasher.update(buffer.get(..count).ok_or(Error("ARTIFACT_IO"))?)?;
+        let chunk = buffer.get(..count).ok_or(Error("ARTIFACT_IO"))?;
+        hasher.update(chunk)?;
+        capture(chunk);
     }
     if remaining != 0 {
         return Err(Error("ARTIFACT_LENGTH_MISMATCH"));
@@ -85,6 +97,7 @@ pub trait S3VersionReader {
 
     fn workspace(&self) -> &str;
     fn bucket(&self) -> &str;
+    /// `byte_limit` excludes the one-byte EOF probe used by the verifier.
     fn get_version(
         &self,
         key: &str,
@@ -108,6 +121,28 @@ pub fn verify_configured_s3_version(
     }
 }
 
+/// Fetch and return the verified body of a single exact-version GET. Never
+/// reopen the object after verification or return its bytes on a failed check.
+/// The limit bounds payload bytes; allow one additional byte for the EOF probe.
+pub fn read_configured_s3_version(
+    reader: &impl S3VersionReader,
+    reference: &ArtifactRef,
+    byte_limit: u64,
+    deadline: Instant,
+) -> Result<Vec<u8>, Error> {
+    let body = configured_s3_body(reader, reference, byte_limit, deadline)?
+        .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
+    let size = usize::try_from(reference.byte_count()).map_err(|_| Error("RESOURCE_LIMIT"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| Error("RESOURCE_LIMIT"))?;
+    verify_stream(reference, body, byte_limit, deadline, |chunk| {
+        bytes.extend_from_slice(chunk);
+    })?;
+    Ok(bytes)
+}
+
 /// Observe an exact version at the configured endpoint, without retention claims.
 pub fn observe_configured_s3_version(
     reader: &impl S3VersionReader,
@@ -115,6 +150,19 @@ pub fn observe_configured_s3_version(
     byte_limit: u64,
     deadline: Instant,
 ) -> Result<bool, Error> {
+    let Some(body) = configured_s3_body(reader, reference, byte_limit, deadline)? else {
+        return Ok(false);
+    };
+    verify_content(reference, body, byte_limit, deadline)?;
+    Ok(true)
+}
+
+fn configured_s3_body<R: S3VersionReader>(
+    reader: &R,
+    reference: &ArtifactRef,
+    byte_limit: u64,
+    deadline: Instant,
+) -> Result<Option<R::Body>, Error> {
     let expected = reference
         .s3_object()
         .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
@@ -129,10 +177,10 @@ pub fn observe_configured_s3_version(
     check_deadline(deadline)?;
     let response = match response {
         Ok(read) => read,
-        Err(S3VersionReadError::MissingVersion) => return Ok(false),
+        Err(S3VersionReadError::MissingVersion) => return Ok(None),
         Err(S3VersionReadError::Unverified) => return Err(Error("ARTIFACT_IO")),
     };
-    verify_s3_read(
+    check_s3_identity(
         reference,
         S3ReadIdentity {
             bucket: reader.bucket(),
@@ -140,11 +188,8 @@ pub fn observe_configured_s3_version(
             requested_version_id: Some(expected.version_id),
             returned_version_id: response.returned_version_id.as_deref(),
         },
-        response.body,
-        byte_limit,
-        deadline,
     )?;
-    Ok(true)
+    Ok(Some(response.body))
 }
 
 /// A point observation, not an expiry or retention decision.
@@ -210,6 +255,11 @@ pub fn verify_s3_read(
     byte_limit: u64,
     deadline: Instant,
 ) -> Result<(), Error> {
+    check_s3_identity(reference, selection)?;
+    verify_content(reference, body, byte_limit, deadline)
+}
+
+fn check_s3_identity(reference: &ArtifactRef, selection: S3ReadIdentity<'_>) -> Result<(), Error> {
     let expected = reference
         .s3_object()
         .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
@@ -220,5 +270,5 @@ pub fn verify_s3_read(
     {
         return Err(Error("ARTIFACT_OBJECT_MISMATCH"));
     }
-    verify_content(reference, body, byte_limit, deadline)
+    Ok(())
 }
