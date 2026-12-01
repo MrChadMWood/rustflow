@@ -1777,7 +1777,6 @@ class LocalRerun(unittest.TestCase):
                 self.assertEqual(failure.exception.code, 2)
                 self.assertNotIn(sentinel, stderr.getvalue())
             for tasks in (
-                [],
                 ["b", "b"],
                 [sentinel],
                 "b",
@@ -1788,6 +1787,8 @@ class LocalRerun(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "distinct ASCII"),
                 ):
                     local.rerun(self.source, self.parent, tasks, self.target)
+            with self.assertRaisesRegex(ValueError, "at least one task or asset seed"):
+                local.rerun(self.source, self.parent, [], self.target)
             with self.assertRaisesRegex(ValueError, "exactly one"):
                 local.rerun(self.source, self.parent, ["b"], self.target, dry_run=True)
             with self.assertRaisesRegex(ValueError, "workers"):

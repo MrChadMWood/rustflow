@@ -1,6 +1,7 @@
 """Static Python authoring and commands for the Linux local preview."""
 
 import ast
+from collections import Counter
 import io
 from itertools import islice
 import json
@@ -35,6 +36,8 @@ __all__ = [
 
 _SOURCE_LIMIT = 64 * 1024
 _TASK_LIMIT = 64
+_ASSETS_PER_TASK_LIMIT = 16
+_ASSET_LIMIT = 64
 _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _ARTIFACT_LIMIT = 2 * 1024
@@ -71,8 +74,15 @@ class RetryTask(Exception):
     """Explicitly classify a task failure as safe to retry if it opted in."""
 
 
-def task(function=None, *, inputs=None, retry=None, after=None):
-    """Mark a task with optional data inputs, retry policy and control dependencies."""
+def task(function=None, *, inputs=None, retry=None, after=None, assets=None):
+    """Mark an ordinary task with optional inputs, retry, control and asset declarations.
+
+    Use a literal list of keys of the form namespace:path[/part...]. Each
+    segment is an ASCII identifier of at most 64 characters and a key is at
+    most 128 characters. Declare at most 16 keys per task and 64 per plan,
+    each with exactly one producer. A declaration is not materialization
+    evidence; the whole task runs even when selected by only one of its keys.
+    """
     if function is None:
         return lambda function: function
     return function
@@ -80,6 +90,15 @@ def task(function=None, *, inputs=None, retry=None, after=None):
 
 def _identifier(value):
     return type(value) is str and _IDENTIFIER.fullmatch(value) is not None
+
+
+def _asset_key(value):
+    if type(value) is not str or len(value) > 128:
+        return False
+    namespace, colon, path = value.partition(":")
+    return bool(colon) and _identifier(namespace) and all(
+        _identifier(part) for part in path.split("/")
+    )
 
 
 def _declaration_error(node, message):
@@ -101,15 +120,21 @@ def _task_options(node):
     for keyword in node.keywords:
         option = keyword.arg
         value = keyword.value
-        if option not in ("inputs", "retry", "after") or option in seen:
+        if option not in ("inputs", "retry", "after", "assets") or option in seen:
             raise _declaration_error(
-                node, "@task accepts only inputs, retry and after, each at most once"
+                node,
+                "@task accepts only inputs, retry, after and assets, each at most once",
             )
         seen.add(option)
         if option == "after":
             after = _task_after(value)
             if after:
                 options["after"] = after
+            continue
+        if option == "assets":
+            assets = _task_assets(value)
+            if assets:
+                options["assets"] = assets
             continue
         if not isinstance(value, ast.Dict):
             raise _declaration_error(value, f"{option} must be a literal dictionary")
@@ -130,6 +155,21 @@ def _task_after(value):
             raise _declaration_error(item, "duplicate upstream task in after")
         names.add(item.value)
     return sorted(names)
+
+
+def _task_assets(value):
+    if not isinstance(value, ast.List):
+        raise _declaration_error(value, "assets must be a literal list of asset keys")
+    if len(value.elts) > _ASSETS_PER_TASK_LIMIT:
+        raise _declaration_error(value, "at most 16 assets per task are supported")
+    keys = set()
+    for item in value.elts:
+        if not isinstance(item, ast.Constant) or not _asset_key(item.value):
+            raise _declaration_error(item, "assets entries must be literal asset keys")
+        if item.value in keys:
+            raise _declaration_error(item, "duplicate asset key in task")
+        keys.add(item.value)
+    return sorted(keys)
 
 
 def _task_inputs(mapping):
@@ -256,6 +296,7 @@ def _plan(source):
     bindings = {"__builtins__", "__name__", "__doc__"}
     functions = []
     tasks = {}
+    declared_assets = set()
     for index, node in enumerate(tree.body):
         if (
             index == 0
@@ -301,6 +342,14 @@ def _plan(source):
                     for child in _function_nodes(node)
                 ):
                     raise _declaration_error(node, "generator tasks are unsupported")
+                assets = options.get("assets", ())
+                if not declared_assets.isdisjoint(assets):
+                    raise _declaration_error(node, "asset key has multiple producers")
+                declared_assets.update(assets)
+                if len(declared_assets) > _ASSET_LIMIT:
+                    raise _declaration_error(
+                        node, "at most 64 declared assets are supported"
+                    )
                 tasks[node.name] = options
                 if len(tasks) > _TASK_LIMIT:
                     raise _declaration_error(node, "at most 64 tasks are supported")
@@ -647,13 +696,23 @@ def _task_selection(names):
     )
 
 
-def _bounded_task_names(tasks):
-    if not isinstance(tasks, (str, bytes, bytearray)):
+def _asset_selection(keys):
+    return (
+        len(keys) <= _ASSET_LIMIT
+        and all(_asset_key(key) for key in keys)
+        and len(set(keys)) == len(keys)
+    )
+
+
+def _bounded_list(values, limit):
+    if values is None:
+        return []
+    if not isinstance(values, (str, bytes, bytearray)):
         try:
-            return list(islice(tasks, _TASK_LIMIT + 1))
+            return list(islice(values, limit + 1))
         except TypeError:
             pass
-    return []
+    return None
 
 
 def _rerun_request(
@@ -662,6 +721,7 @@ def _rerun_request(
     tasks,
     db,
     *,
+    assets=None,
     postgres=False,
     target_database=None,
     dry_run,
@@ -703,23 +763,34 @@ def _rerun_request(
         raise ValueError(
             "repair_source and either repair_task or repair_tasks must be supplied together"
         )
-    names = _bounded_task_names(tasks)
-    if not _task_selection(names):
-        raise ValueError("tasks must contain 1 to 64 distinct ASCII task names")
+    names = _bounded_list(tasks, _TASK_LIMIT)
+    if names is None or (names and not _task_selection(names)):
+        raise ValueError(
+            "tasks must be an iterable of up to 64 distinct ASCII task names"
+        )
+    keys = _bounded_list(assets, _ASSET_LIMIT)
+    if keys is None or not _asset_selection(keys):
+        raise ValueError("assets must be an iterable of up to 64 distinct asset keys")
+    if not names and not keys:
+        raise ValueError(
+            "rerun requires at least one task or asset seed (--task or --asset)"
+        )
     repairs = []
     if repair_task is not None:
         if not _identifier(repair_task) or repair_task not in names:
             raise ValueError("repair_task must be an explicitly selected task")
         repairs = [repair_task]
     elif repair_tasks is not None:
-        repairs = _bounded_task_names(repair_tasks)
-        if not _task_selection(repairs):
+        repairs = _bounded_list(repair_tasks, _TASK_LIMIT)
+        if repairs is None or not _task_selection(repairs):
             raise ValueError("repair_tasks must contain 1 to 64 distinct ASCII task names")
         if not set(repairs).issubset(names):
             raise ValueError("repair_tasks must all be explicitly selected tasks")
     arguments = [] if postgres else ["--from-db", _db_path(from_db, "--from-db")]
     for name in names:
         arguments.extend(("--task", name))
+    for key in keys:
+        arguments.extend(("--asset", key))
     if include_downstream:
         arguments.append("--include-downstream")
     if include_upstream:
@@ -812,6 +883,28 @@ def _check_repair(repair, selected):
         raise ValueError
 
 
+def _check_asset_selection(selection, selected):
+    if type(selection) is not dict or selection.keys() != {"requested", "affected"}:
+        raise ValueError
+    requested = selection["requested"]
+    affected = selection["affected"]
+    if (
+        type(requested) is not list
+        or not _asset_selection(requested)
+        or requested != sorted(requested)
+        or type(affected) is not dict
+        or not affected
+        or not _asset_selection(affected)
+        or not set(requested) <= affected.keys()
+        or not all(_identifier(name) and name in selected for name in affected.values())
+        or any(
+            count > _ASSETS_PER_TASK_LIMIT
+            for count in Counter(affected.values()).values()
+        )
+    ):
+        raise ValueError
+
+
 def _check_rerun(lineage, *, allow_recomputed):
     required_fields = {
         "parent",
@@ -820,7 +913,7 @@ def _check_rerun(lineage, *, allow_recomputed):
         "selected",
         "reused",
     }
-    allowed_fields = required_fields | {"repair"}
+    allowed_fields = required_fields | {"repair", "asset_selection"}
     if allow_recomputed:
         allowed_fields.add("recomputed")
     if type(lineage) is not dict or not (
@@ -843,6 +936,8 @@ def _check_rerun(lineage, *, allow_recomputed):
     selected = set(selected)
     if "repair" in lineage:
         _check_repair(lineage["repair"], selected)
+    if "asset_selection" in lineage:
+        _check_asset_selection(lineage["asset_selection"], selected)
     reused = lineage["reused"]
     if type(reused) is not dict or not reused.keys() <= selected:
         raise ValueError
@@ -1291,9 +1386,10 @@ def resume_linked(
 def rerun(
     source,
     from_db=None,
-    tasks=(),
+    tasks=None,
     db=None,
     *,
+    assets=None,
     postgres=False,
     target_database=None,
     dry_run=False,
@@ -1305,7 +1401,7 @@ def rerun(
     repair_tasks=None,
     artifact_root=None,
 ):
-    """Select tasks from an ordinary local run using the exact original source.
+    """Select tasks by name or asset key using an ordinary run's exact original source.
 
     With postgres=True, the native engine reads RUSTFLOW_POSTGRES_DSN for the
     parent. Pass dry_run=True or name a separate precreated, empty database on
@@ -1315,16 +1411,19 @@ def rerun(
     paths. Linked PostgreSQL targets can be inspected and resumed, but not
     used as rerun parents.
 
-    Pass an iterable of 1–64 distinct task names. By default only those tasks
-    are selected. include_downstream=True includes all transitive
-    descendants of those tasks. Then include_upstream=True adds only required
+    Pass at least one task name or asset key using tasks and/or assets, each an
+    iterable of at most 64 distinct names or keys. The engine selects the union
+    of named tasks and producers of the exact keys in the original plan.
+    include_downstream=True includes all transitive descendants of that
+    selection. Then include_upstream=True adds only required
     predecessors without retained accepted success and does not expand downstream
     from these additions. Both options require bools.
 
     To repair task bodies, supply one repair_source (a trusted UTF-8 Python
     file up to 64 KiB) and either repair_task (one name) or repair_tasks (an
     iterable of 1–64 distinct names). Name only tasks explicitly listed in tasks,
-    not tasks added by expansion. Still pass the exact original file as source.
+    not producers selected only by assets or tasks added by expansion. Still
+    pass the exact original file as source.
     The native engine verifies the edits are confined to the named task bodies.
     The repair lineage object has source_digest and either task for one name
     or tasks for two or more names, sorted by ASCII task name.
@@ -1335,6 +1434,10 @@ def rerun(
     revisions, the selection, and reused success receipts by consumer and
     producer. Execution leaves the parent unchanged and returns the task report
     with lineage; LocalRunIncomplete carries unfinished work.
+    When selected tasks declare assets, the asset_selection lineage lists
+    requested keys (possibly empty) and all affected keys mapped to their
+    selected producers. This is declaration impact, not materialization or
+    evidence that an asset requirement has been satisfied.
     For an artifact-enabled parent, pass its private artifact_root for either mode.
     When an explicitly selected artifact producer is scheduled to replace a
     missing artifact, both reports include a recomputed map keyed by producer.
@@ -1342,9 +1445,10 @@ def rerun(
     this is provenance, not a reused input or proof of new success. The map is
     absent when no artifact producer is scheduled for recomputation.
 
-    The SDK checks the 512 KiB frame, lineage shape, bounded task names and
-    native keys (1–128 ASCII characters), and SHA-256 digest syntax. It does not
-    verify receipt contents against the parent database or resubmit automatically.
+    The SDK checks the 512 KiB frame, lineage shape, bounded task names, asset
+    keys, native keys (1–128 ASCII characters), and SHA-256 digest syntax. It
+    does not verify receipt contents against the parent database or resubmit
+    automatically.
     If execution gives no usable report, inspect the target rather than assume
     that nothing ran.
     """
@@ -1353,6 +1457,7 @@ def rerun(
         from_db,
         tasks,
         db,
+        assets=assets,
         postgres=postgres,
         target_database=target_database,
         dry_run=dry_run,

@@ -142,6 +142,20 @@ class LocalRepair(unittest.TestCase):
         self.refuse(frame(["ns:first", "ns:forged"]))
         self.refuse(frame(["ns:first"]))
 
+    def test_body_repair_preserves_explicit_asset_declarations(self):
+        original = (
+            "from flow_sdk.local import task\n"
+            '@task(assets=["data:z", "data:a/sub"])\n'
+            "def B():\n    return 1\n"
+        )
+        repaired = original.replace("return 1", "return 2")
+        tasks = [{"name": "B", "inputs": {}, "assets": ["data:a/sub", "data:z"]}]
+        self.accept(request(original, repaired, tasks=tasks))
+        self.refuse(
+            request(original, repaired.replace("data:z", "data:new"), tasks=tasks)
+        )
+        self.refuse(request(original, repaired))  # Native frame cannot omit declared keys.
+
     def test_multi_task_growth_and_shrinkage_preserve_exact_outer_text(self):
         for newline in ("\n", "\r\n"):
             original = ORIGINAL.replace("\n", newline)

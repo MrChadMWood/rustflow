@@ -125,7 +125,10 @@ def main(argv=None):
     resume_linked.add_argument("--workers", type=int, choices=(1, 2), default=1)
     _add_artifact_root(resume_linked)
     rerun = commands.add_parser(
-        "rerun", help="select tasks from an ordinary local run", allow_abbrev=False
+        "rerun",
+        help="select tasks by name or declared asset key",
+        description="Select at least one --task or --asset seed from an ordinary local run.",
+        allow_abbrev=False,
     )
     rerun.add_argument(
         "source", metavar="SOURCE", help="exact original complete UTF-8 Python file"
@@ -140,14 +143,19 @@ def main(argv=None):
     rerun.add_argument(
         "--task",
         metavar="NAME",
-        required=True,
         action="append",
         help="task name (repeatable)",
     )
     rerun.add_argument(
+        "--asset",
+        metavar="KEY",
+        action="append",
+        help="exact declared asset key; select its whole producer task (repeatable)",
+    )
+    rerun.add_argument(
         "--include-downstream",
         action="store_true",
-        help="include all transitive descendants of the named tasks",
+        help="include all transitive descendants of the task and asset seeds",
     )
     rerun.add_argument(
         "--include-upstream",
@@ -232,6 +240,11 @@ def main(argv=None):
                 help="absolute path to the retained artifact store",
             )
     options = parser.parse_args(argv)
+    if options.command == "rerun" and not (options.task or options.asset):
+        rerun.print_usage(sys.stderr)
+        rerun.exit(
+            2, "flow rerun: requires at least one task or asset seed (--task or --asset)\n"
+        )
     try:
         if options.command == "plan":
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
@@ -285,6 +298,7 @@ def main(argv=None):
                 options.from_db,
                 options.task,
                 options.db,
+                assets=options.asset,
                 postgres=options.postgres,
                 target_database=options.target_database,
                 dry_run=options.dry_run,
