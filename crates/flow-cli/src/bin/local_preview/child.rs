@@ -86,10 +86,15 @@ pub fn run(
     }
 }
 
-pub fn verify_repair(python: &Path, original: &Plan, repaired: &str, task: &str) -> Result<()> {
+pub fn verify_repair(
+    python: &Path,
+    original: &Plan,
+    repaired: &str,
+    tasks: &[String],
+) -> Result<()> {
     let frame = serde_json::to_vec(&serde_json::json!({
         "version": 1, "original": original.source, "tasks": original.tasks,
-        "repaired": repaired, "task": task,
+        "repaired": repaired, "repair_tasks": tasks,
     }))
     .map_err(|_| Error::RepairMismatch)?;
     let deadline = Deadline {

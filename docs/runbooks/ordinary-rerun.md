@@ -100,11 +100,12 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
-## Repair one task body
+## Repair explicitly selected task bodies
 
 Keep the exact original file and make a separate copy. In the copy, edit only
-the body of one explicitly selected task. Its declaration, signature, imports,
-helpers and all other functions must remain unchanged. The body starts on its
+the bodies of the tasks you explicitly select and name with `--repair-task`.
+Every named body must change. Declarations, signatures, imports, helpers,
+input bindings and all other functions must remain unchanged. Each body starts on its
 own indented line. Keep a consistent LF or CRLF convention. Keep comments
 before the first statement and after the last statement unchanged, and avoid
 shared-line statements in the edited suite. Each file is limited to 64 KiB;
@@ -116,16 +117,20 @@ flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
   --repair-task B --repair-source fixed.py --dry-run
 ```
 
-The engine statically checks the edit without importing or executing either
-file. `rerun.repair` records the task name and SHA-256 digest of the edited
-file. Execute with the same options and a fresh `--db` instead of `--dry-run`.
-Only `B` runs from `fixed.py`; any other selected task runs from the exact
-original source. A selected downstream task receives the new result of `B`,
-while an omitted prerequisite still uses its original accepted receipt. The
-SDK uses `repair_task="B", repair_source="fixed.py"` on `local.rerun`.
+To repair both `B` and `C`, pass `--task B --task C --repair-task B --repair-task C`
+and one `--repair-source fixed.py`. Selection expansion does not count as
+naming a repair task explicitly. The engine checks both files without importing
+or executing them. `rerun.repair` records the edited file's SHA-256 digest and
+either `task` for one body or sorted `tasks` for multiple bodies. Execute with
+the same options and a fresh `--db` instead of `--dry-run`. Only the named
+tasks run from `fixed.py`; other selected tasks use the exact original source.
+Consumers receive newly accepted results from selected producers; omitted
+prerequisites still use their original accepted receipts. The SDK accepts
+`repair_task="B"` or `repair_tasks=["B", "C"]`, with `repair_source="fixed.py"`.
 
 This is a structural check, not a proof of behavioral equivalence or safe
-external effects. The same eligibility, hold and exact receipt rules apply
+external effects. Changed helper code, omitted producers, signatures and
+input contracts are not accepted through this operation. The same eligibility, hold and exact receipt rules apply
 before target creation. Diagnostic reports do not include either source file.
 Do not put secrets in either file.
 

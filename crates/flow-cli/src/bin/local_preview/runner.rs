@@ -84,7 +84,7 @@ impl Error {
             Self::RerunUncertain(task) => return format!("selected task {task} has no accepted outcome or permanent failure barrier").into(),
             Self::RerunMissingSuccess(task) => return format!("omitted prerequisite {task} lacks exact retained success").into(),
             Self::RerunLinkedSource => "a linked rerun cannot be the source of another rerun",
-            Self::RepairMismatch => "repair requires an eligible named task and a change confined to its body",
+            Self::RepairMismatch => "repair requires distinct explicitly selected tasks and changes confined to exactly those bodies",
             Self::DatabasePath => "run requires a fresh private database path",
             Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
             Self::Native => "native task coordination or inspection failed",
@@ -142,7 +142,7 @@ enum Args {
         selected: Vec<String>,
         include_downstream: bool,
         include_upstream: bool,
-        repair_task: Option<String>,
+        repair_tasks: Vec<String>,
         artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
@@ -152,7 +152,7 @@ enum Args {
         selected: Vec<String>,
         include_downstream: bool,
         include_upstream: bool,
-        repair_task: Option<String>,
+        repair_tasks: Vec<String>,
         artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
@@ -299,7 +299,7 @@ impl Args {
         let (mut include_downstream, mut include_upstream) = (false, false);
         let mut names = BTreeSet::new();
         let mut selected = Vec::new();
-        let mut repair_task = None;
+        let mut repair_tasks = BTreeSet::new();
         let mut artifact_root = None;
         while let Some(flag) = args.next() {
             let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
@@ -325,12 +325,11 @@ impl Args {
                 }
                 Some("--include-downstream") if !include_downstream => include_downstream = true,
                 Some("--include-upstream") if !include_upstream => include_upstream = true,
-                Some("--repair-task") if repair_task.is_none() => {
-                    let task = value()?.into_string().map_err(|_| Error::Usage)?;
-                    if !wire::identifier(&task) {
-                        return Err(Error::Usage);
+                Some("--repair-task") if repair_tasks.len() < MAX_TASKS as usize => {
+                    let task = value()?.into_string().map_err(|_| Error::RepairMismatch)?;
+                    if !wire::identifier(&task) || !repair_tasks.insert(task) {
+                        return Err(Error::RepairMismatch);
                     }
-                    repair_task = Some(task);
                 }
                 Some("--python") if python.is_none() => {
                     let path = PathBuf::from(value()?);
@@ -357,19 +356,17 @@ impl Args {
         if (db.is_none() && target_database.is_none() && !dry) || selected.is_empty() {
             return Err(Error::Usage);
         }
-        if repair_task
-            .as_ref()
-            .is_some_and(|task| !names.contains(task))
-        {
+        if !repair_tasks.is_subset(&names) {
             return Err(Error::RepairMismatch);
         }
+        let repair_tasks = repair_tasks.into_iter().collect();
         if postgres {
             return Ok(Self::PostgresRerun {
                 target_database,
                 selected,
                 include_downstream,
                 include_upstream,
-                repair_task,
+                repair_tasks,
                 artifact_root,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
@@ -381,7 +378,7 @@ impl Args {
             selected,
             include_downstream,
             include_upstream,
-            repair_task,
+            repair_tasks,
             artifact_root,
             python: python.ok_or(Error::Usage)?,
             workers: workers.ok_or(Error::Usage)?,
@@ -441,12 +438,39 @@ mod selection_args_tests {
         }
         assert!(
             matches!(parse(&["--dry-run", "--include-upstream", "--include-downstream", "--repair-task", "B"]),
-            Ok(Args::PostgresRerun {include_upstream: true, include_downstream: true, repair_task: Some(task), ..}) if task == "B")
+            Ok(Args::PostgresRerun {include_upstream: true, include_downstream: true, repair_tasks, ..}) if repair_tasks == ["B"])
         );
         assert!(matches!(
             parse(&["--dry-run", "--repair-task", "C"]),
             Err(Error::RepairMismatch)
         ));
+    }
+
+    #[test]
+    fn repairs_are_distinct_explicit_seeds_in_canonical_order() {
+        for (verb, source) in [
+            ("rerun", &["--from-db", "source.sqlite"][..]),
+            ("rerun-postgres", &[][..]),
+        ] {
+            let parse = |flags: &[&str]| {
+                args(
+                    verb,
+                    &[source, &["--dry-run", "--task", "B", "--task", "C"], flags].concat(),
+                )
+            };
+            let result = parse(&["--repair-task", "C", "--repair-task", "B"]);
+            assert!(
+                matches!(result, Ok(Args::Rerun {repair_tasks, ..} | Args::PostgresRerun {repair_tasks, ..}) if repair_tasks == ["B", "C"])
+            );
+            assert!(matches!(
+                parse(&["--repair-task", "B", "--repair-task", "B"]),
+                Err(Error::RepairMismatch)
+            ));
+            assert!(matches!(
+                parse(&["--include-downstream", "--repair-task", "D"]),
+                Err(Error::RepairMismatch)
+            ));
+        }
     }
 
     #[test]
@@ -584,7 +608,7 @@ fn command() -> Result<u8> {
             selected,
             include_downstream,
             include_upstream,
-            repair_task,
+            repair_tasks,
             artifact_root,
             python,
             workers,
@@ -595,7 +619,7 @@ fn command() -> Result<u8> {
             }
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
-            let repair = rerun_repair(repair_task.as_deref(), repaired.as_deref())?;
+            let repair = rerun_repair(&repair_tasks, repaired.as_deref())?;
             let original = Graph::new(&plan)?;
             let source_endpoint = SocketEndpoint::from_env()?;
             let target_endpoint = target_database
@@ -638,7 +662,7 @@ fn command() -> Result<u8> {
             selected,
             include_downstream,
             include_upstream,
-            repair_task,
+            repair_tasks,
             artifact_root,
             python,
             workers,
@@ -649,7 +673,7 @@ fn command() -> Result<u8> {
             }
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
-            let repair = rerun_repair(repair_task.as_deref(), repaired.as_deref())?;
+            let repair = rerun_repair(&repair_tasks, repaired.as_deref())?;
             let original = Graph::new(&plan)?;
             let from_db = from_db.canonicalize().map_err(|_| Error::Native)?;
             let db = db
@@ -879,13 +903,13 @@ fn artifact_store(
     }
 }
 
-fn rerun_repair<'a>(
-    task: Option<&'a str>,
-    edited: Option<&'a str>,
-) -> Result<Option<(&'a str, &'a str)>> {
-    match (task, edited) {
-        (Some(task), Some(edited)) => Ok(Some((task, edited))),
-        (None, None) => Ok(None),
+fn rerun_repair<'a, 'b>(
+    tasks: &'a [String],
+    edited: Option<&'b str>,
+) -> Result<Option<(&'a [String], &'b str)>> {
+    match (tasks, edited) {
+        ([], None) => Ok(None),
+        ([_, ..], Some(edited)) => Ok(Some((tasks, edited))),
         _ => Err(Error::RepairMismatch),
     }
 }
@@ -894,14 +918,14 @@ fn pin_repair(
     link: &mut PreviewRerun,
     python: &Path,
     plan: &Plan,
-    repair: Option<(&str, &str)>,
+    repair: Option<(&[String], &str)>,
 ) -> Result<()> {
-    if let Some((task, repaired)) = repair {
-        child::verify_repair(python, plan, repaired, task)?;
-        link.repair = Some(PreviewRepair {
-            task: task.into(),
-            source_digest: blob_digest(repaired.as_bytes()),
-        });
+    if let Some((tasks, repaired)) = repair {
+        child::verify_repair(python, plan, repaired, tasks)?;
+        link.repair = Some(PreviewRepair::new(
+            tasks.to_vec(),
+            blob_digest(repaired.as_bytes()),
+        ));
     }
     Ok(())
 }
@@ -962,9 +986,9 @@ where
         .map_err(|_| Error::LinkedResumeMismatch)?;
     let repair = match (&link.repair, edited) {
         (None, None) => None,
-        (Some(pin), Some(source)) if pin.source_digest == blob_digest(source.as_bytes()) => {
-            child::verify_repair(python, plan, source, &pin.task)?;
-            Some((pin.task.as_str(), source))
+        (Some(pin), Some(source)) if pin.source_digest() == blob_digest(source.as_bytes()) => {
+            child::verify_repair(python, plan, source, pin.tasks())?;
+            Some((pin.tasks(), source))
         }
         _ => return Err(Error::LinkedResumeMismatch),
     };
@@ -1215,7 +1239,7 @@ impl<'a> Graph<'a> {
     fn selected(
         &self,
         link: &PreviewRerun,
-        repair: Option<(&str, &'a str)>,
+        repair: Option<(&[String], &'a str)>,
         cas: Option<&LocalArtifacts>,
     ) -> Result<Self> {
         if link.artifacts != self.artifacts {
@@ -1224,8 +1248,9 @@ impl<'a> Graph<'a> {
         let deadline = Instant::now() + Duration::from_secs(5);
         match (&link.repair, repair) {
             (None, None) => {}
-            (Some(pin), Some((task, source)))
-                if pin.task == task && pin.source_digest == blob_digest(source.as_bytes()) => {}
+            (Some(pin), Some((tasks, source)))
+                if pin.tasks() == tasks
+                    && pin.source_digest() == blob_digest(source.as_bytes()) => {}
             _ => return Err(Error::RepairMismatch),
         }
         let mut by_name = BTreeMap::new();
@@ -1275,7 +1300,7 @@ impl<'a> Graph<'a> {
                 Ok(Entry {
                     task,
                     source: repair
-                        .filter(|(name, _)| *name == task.name)
+                        .filter(|(names, _)| names.binary_search(&task.name).is_ok())
                         .map_or(original.source, |(_, source)| source),
                     invocation,
                     predecessors: selected.predecessors.clone(),
