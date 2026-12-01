@@ -1296,10 +1296,10 @@ def _materialization_graph(tasks):
     predecessors = producer.get("after", ())
     inputs = producer["inputs"]
     if inputs:
-        if len(producer["assets"]) != 1 or len(inputs) != 1 or predecessors:
+        if len(inputs) != 1 or predecessors:
             raise ValueError(
-                "materialize data inputs require a producer with exactly one asset, "
-                "one named scalar input, and no after dependencies"
+                "materialize data inputs require exactly one named scalar input "
+                "and no producer after dependencies"
             )
         predecessors = tuple(inputs.values())
     prerequisite = None
@@ -1331,7 +1331,7 @@ def materialize(source, db=None, *, postgres=False, artifact_root):
     Either backend also allows one ordinary root prerequisite directly before
     the producer and up to two ordinary followers. Only committed prerequisite
     success lets the producer run. The producer declares one to four asset keys;
-    other tasks declare none. On either backend, a single-asset producer may bind
+    other tasks declare none. On either backend, the producer may bind
     the root prerequisite via inputs={"parameter": "prerequisite"} instead of
     after. This passes the exact committed None, bool, or signed 64-bit integer
     to that parameter. No other data inputs are supported. Every follower must

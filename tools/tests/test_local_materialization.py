@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from functools import wraps
 from io import StringIO
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -110,6 +111,10 @@ def gate():
     return False
 '''
 _SCALAR_SOURCE = _SCALAR_PAIR + _GATED_FOLLOWERS
+_SCALAR_MULTI_PAIR = _GATED_PAIR.replace("after=['gate']", "inputs={'seed': 'gate'}").replace(
+    "produce()", "produce(*, seed)"
+)
+_SCALAR_MULTI_SOURCE = _SCALAR_MULTI_PAIR + _GATED_FOLLOWERS
 
 
 def _reply(report, status=0):
@@ -362,9 +367,6 @@ class LocalMaterialization(unittest.TestCase):
                  "one root prerequisite"),
                 (_GATED_PAIR.replace("@task\ndef gate", "@task(retry={'delay_ms': 1})\ndef gate"),
                  "does not support retry"),
-                (_GATED_PAIR.replace("after=['gate']", "inputs={'x': 'gate'}")
-                 .replace("produce()", "produce(x)"),
-                  "exactly one asset"),
             ):
                 with self.subTest(source=source):
                     self.source.write_text(source, encoding="utf-8")
@@ -374,25 +376,32 @@ class LocalMaterialization(unittest.TestCase):
 
     @_both_backends
     def test_scalar_prerequisite_uses_existing_frame_and_report(self):
-        graph = [
-            {"name": _TASK, "inputs": {"seed": "gate"}, "assets": [_ASSET]},
+        ordinary = [
             {"name": "gate", "inputs": {}},
             {"name": "follow", "inputs": {}, "after": ["gate", _TASK]},
             {"name": "last", "inputs": {}, "after": ["follow", "gate"]},
         ]
-        for count, followers, value in (
+        scalar_cases = (
             (0, "", False),
             (1, _GATED_FOLLOWER, None),
             (2, _GATED_FOLLOWERS, -(2**63)),
             (2, _GATED_FOLLOWERS, 2**63 - 1),
-        ):
-            entries = graph[:2 + count]
-            source = _SCALAR_PAIR.replace("return False", f"return {value!r}") + followers
+        )
+        producer_cases = (
+            (_SCALAR_PAIR, [_ASSET], _SUCCESS),
+            (_SCALAR_MULTI_PAIR, [_ASSET, _OTHER], _MULTI_SUCCESS),
+        )
+        for (pair, assets, producer), (count, followers, value) in product(producer_cases, scalar_cases):
+            entries = [
+                {"name": _TASK, "inputs": {"seed": "gate"}, "assets": assets},
+                *ordinary[:1 + count],
+            ]
+            source = pair.replace("return False", f"return {value!r}") + followers
             downstream = {entry["name"]: _GATED_ORDINARY[entry["name"]] for entry in entries[1:]}
             downstream["gate"] = {"status": "succeeded", "value": value}
-            report = {"version": 1, "producer": _SUCCESS, "downstream": downstream}
+            report = {"version": 1, "producer": producer, "downstream": downstream}
             self.source.write_text(source, encoding="utf-8")
-            with self.subTest(value=value), patch.object(
+            with self.subTest(assets=assets, value=value), patch.object(
                 local.subprocess, "run", return_value=_reply(report)
             ) as run:
                 result = local.materialize(self.source, artifact_root=self.root, **self.selection)
@@ -419,9 +428,15 @@ class LocalMaterialization(unittest.TestCase):
         detached = "\n@task\ndef other():\n    return None\n"
         with patch.object(local.subprocess, "run") as run:
             for source, error in (
-                (_SCALAR_PAIR.replace("@task(inputs=", "@task(after=['gate'], inputs="), "no after"),
+                (_SCALAR_PAIR.replace("@task(inputs=", "@task(after=['gate'], inputs="), "no producer after"),
+                (_SCALAR_MULTI_PAIR.replace("@task(inputs=", "@task(after=['other'], inputs=")
+                 + detached, "no producer after"),
                 (_SCALAR_PAIR.replace("{'seed': 'gate'}", "{'seed': 'gate', 'b': 'gate'}")
                  .replace("*, seed", "*, seed, b"), "one named scalar input"),
+                (_SCALAR_MULTI_PAIR.replace("{'seed': 'gate'}", "{'seed': 'gate', 'b': 'other'}")
+                 .replace("*, seed", "*, seed, b") + detached, "one named scalar input"),
+                (_SCALAR_MULTI_PAIR.replace("@task(inputs=", "@task(retry={'delay_ms': 1}, inputs="),
+                 "does not support retry"),
                 (_SCALAR_PAIR.replace("@task\ndef gate", "@task(after=['other'])\ndef gate")
                  + detached, "one root prerequisite"),
                 (_SCALAR_PAIR.replace("@task\ndef gate():", "@task(inputs={'x': 'other'})\ndef gate(x):")
@@ -439,18 +454,19 @@ class LocalMaterialization(unittest.TestCase):
 
     @_both_backends
     def test_scalar_prerequisite_failure_keeps_producer_pending(self):
-        self.source.write_text(_SCALAR_SOURCE, encoding="utf-8")
-        with patch.object(local.subprocess, "run", return_value=_reply(_GATED_FAILURE, 1)) as run:
-            with self.assertRaises(local.LocalRunIncomplete) as error:
-                local.materialize(self.source, artifact_root=self.root, **self.selection)
-            self.assertEqual(error.exception.report, _GATED_FAILURE)
-            with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
-                self.assertEqual(_local_cli.main(self.cli), 1)
-            self.assertEqual(json.loads(stdout.getvalue()), _GATED_FAILURE)
-            self.assertEqual(stderr.getvalue(), "")
-            self.assertEqual(run.call_count, 2)
-        self._assert_cli_rejected(self.cli, _reply({**_GATED_FAILURE, "producer": _SUCCESS}, 1))
-        self._assert_cli_rejected(self.cli, _reply(_GATED_FAILURE, -9))
+        for source, producer in ((_SCALAR_SOURCE, _SUCCESS), (_SCALAR_MULTI_SOURCE, _MULTI_SUCCESS)):
+            self.source.write_text(source, encoding="utf-8")
+            with patch.object(local.subprocess, "run", return_value=_reply(_GATED_FAILURE, 1)) as run:
+                with self.assertRaises(local.LocalRunIncomplete) as error:
+                    local.materialize(self.source, artifact_root=self.root, **self.selection)
+                self.assertEqual(error.exception.report, _GATED_FAILURE)
+                with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                    self.assertEqual(_local_cli.main(self.cli), 1)
+                self.assertEqual(json.loads(stdout.getvalue()), _GATED_FAILURE)
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(run.call_count, 2)
+            self._assert_cli_rejected(self.cli, _reply({**_GATED_FAILURE, "producer": producer}, 1))
+            self._assert_cli_rejected(self.cli, _reply(_GATED_FAILURE, -9))
 
     def _assert_graph_refused(self, error):
         with self.assertRaisesRegex(ValueError, error):
@@ -580,9 +596,10 @@ class LocalMaterialization(unittest.TestCase):
             "one worker", "SQLite and PostgreSQL support a root producer with up to three",
             "Both also support one ordinary root prerequisite", "up to two ordinary followers",
             "directly or transitively on the producer via after",
-            "On either backend, a single-asset producer may bind that prerequisite's committed scalar",
+            "On either backend, the producer may bind that prerequisite's committed scalar",
+            "None, bool, or signed 64-bit integer",
             "one named input instead of after", "No retries", "all non-producer tasks in downstream",
-            "producer pending without evidence",
+            "producer pending without evidence", "exactly the declared assets, up to 2 KiB total",
         ):
             self.assertIn(text, help_text)
 

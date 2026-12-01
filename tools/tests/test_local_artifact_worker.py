@@ -35,10 +35,15 @@ def _run(raw):
     return _local_worker._execute(*_local_worker._request(raw))
 
 
-def _multi_frame(body, assets=_ASSETS, **changes):
+def _multi_frame(body, assets=_ASSETS, *, parameters=(), **changes):
+    source = "from flow_sdk.local import task\n\n"
+    binding = ""
+    if parameters:
+        source += "@task\ndef gate():\n    return None\n\n"
+        binding = f"inputs={dict.fromkeys(parameters, 'gate')!r}, "
     return _frame(**{
-        "source": "from flow_sdk.local import task\n\n"
-                  f"@task(assets={assets[::-1]!r})\ndef produce():\n    {body}\n",
+        "source": source + f"@task({binding}assets={assets[::-1]!r})\n"
+                  f"def produce({', '.join(parameters)}):\n    {body}\n",
         "task": "produce", "inputs": {}, "artifacts": True,
         "materialization_assets": assets, **changes,
     })
@@ -105,7 +110,7 @@ class ArtifactWorkerTests(unittest.TestCase):
             with self.subTest(expression=expression):
                 self.assertEqual(run_return(expression, artifacts=True), _FAILED)
 
-    def test_multi_request_requires_the_sorted_exact_declaration_without_inputs(self):
+    def test_multi_request_requires_the_sorted_exact_asset_declaration(self):
         for changes in (
             {"artifacts": False}, {"artifacts": 1}, {"inputs": {"value": False}},
             {"materialization_assets": None}, {"materialization_assets": {}},
@@ -122,6 +127,43 @@ class ArtifactWorkerTests(unittest.TestCase):
         duplicate = _multi_frame("return None")
         with self.assertRaises(ValueError):
             _local_worker._request(b'{"materialization_assets":null,' + duplicate[1:])
+
+    def test_multi_request_accepts_one_exact_scalar_binding(self):
+        for count in (2, 3, 4):
+            assets = _ASSETS[:count]
+            for seed in (None, False, True, 0, -(2**63), 2**63 - 1):
+                body = f"return dict.fromkeys({assets!r}, repr(seed).encode())"
+                with self.subTest(count=count, seed=seed):
+                    reply = _run(_multi_frame(body, assets, parameters=("seed",), inputs={"seed": seed}))
+                    self.assertEqual(reply, {
+                        "version": 1, "status": "succeeded",
+                        "outputs": {key: {"bytes_hex": repr(seed).encode().hex()} for key in assets},
+                    })
+
+    def test_multi_request_rejects_missing_extra_or_non_scalar_bindings(self):
+        for inputs in (
+            {}, {"other": None}, {"seed": False, "extra": None},
+            *({"seed": value} for value in (
+                {"bytes_hex": ""}, {"bytes_hex": "ff"}, [], "0", 0.0, -(2**63) - 1, 2**63,
+            )),
+        ):
+            with self.subTest(inputs=inputs), self.assertRaises(ValueError):
+                _local_worker._request(_multi_frame("return None", parameters=("seed",), inputs=inputs))
+        with self.assertRaises(ValueError):
+            _local_worker._request(_multi_frame(
+                "return None", parameters=("seed", "extra"), inputs={"seed": False, "extra": None},
+            ))
+
+    def test_multi_request_rejects_producer_retry_and_mixed_edges(self):
+        for parameters, inputs, option in (
+            ((), {}, "retry={'delay_ms': 1}"),
+            (("seed",), {"seed": None}, "retry={'delay_ms': 1}"),
+            (("seed",), {"seed": None}, "after=['gate']"),
+        ):
+            frame = _multi_frame("return None", parameters=parameters, inputs=inputs)
+            frame = frame.replace(b"assets=[", option.encode() + b", assets=[", 1)
+            with self.subTest(option=option, inputs=inputs), self.assertRaises(ValueError):
+                _local_worker._request(frame)
 
     def test_multi_accepts_exact_bytes_dict_at_each_supported_arity(self):
         for count in (2, 3, 4):
@@ -147,7 +189,10 @@ class ArtifactWorkerTests(unittest.TestCase):
             "{'ns:a': b'x' * 1024, 'ns:b': b'y' * 1025}",
         ):
             with self.subTest(expression=expression):
-                self.assertEqual(_run(_multi_frame(f"return {expression}", assets=_ASSETS[:2])), _FAILED)
+                for parameters, inputs in (((), {}), (("seed",), {"seed": False})):
+                    self.assertEqual(_run(_multi_frame(
+                        f"return {expression}", assets=_ASSETS[:2], parameters=parameters, inputs=inputs,
+                    )), _FAILED)
 
     def test_multi_mode_is_opt_in_even_when_artifacts_and_assets_are_declared(self):
         for expression, expected in (
@@ -162,9 +207,9 @@ class ArtifactWorkerTests(unittest.TestCase):
 
     def test_multi_subprocess_replies_once_and_task_exception_has_no_outputs(self):
         for body, expected in (
-            ("print('task output'); return {'ns:b': b'Y', 'ns:a': b'X'}", {
+            ("print('task output'); return {'ns:b': b'Y', 'ns:a': repr(seed).encode()}", {
                 "version": 1, "status": "succeeded",
-                "outputs": {"ns:a": {"bytes_hex": "58"}, "ns:b": {"bytes_hex": "59"}},
+                "outputs": {"ns:a": {"bytes_hex": b"False".hex()}, "ns:b": {"bytes_hex": "59"}},
             }),
             ("raise RuntimeError('private task detail')", _FAILED),
         ):
@@ -172,7 +217,7 @@ class ArtifactWorkerTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, "-B", "-m", "flow_sdk._local_worker"],
                     cwd=Path(_local_worker.__file__).resolve().parent.parent,
-                    input=_multi_frame(body, assets=_ASSETS[:2]),
+                    input=_multi_frame(body, assets=_ASSETS[:2], parameters=("seed",), inputs={"seed": False}),
                     capture_output=True, check=True, timeout=10,
                 )
                 self.assertEqual(result.stderr, b"")

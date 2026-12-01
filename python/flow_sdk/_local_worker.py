@@ -47,7 +47,6 @@ def _request(raw):
             artifacts is not True
             or type(materialization_assets) is not list
             or not 2 <= len(materialization_assets) <= _MATERIALIZATION_ASSET_LIMIT
-            or message.get("inputs") != {}
         ):
             raise ValueError("invalid worker materialization request")
     if type(artifacts) is not bool or message.keys() != {
@@ -61,7 +60,11 @@ def _request(raw):
     inputs = message["inputs"]
     if not _identifier(name) or type(inputs) is not dict:
         raise ValueError("invalid worker task or inputs")
-    inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
+    if materialization_assets is not None and len(inputs) > 1:
+        raise ValueError("invalid worker materialization request")
+    # Artifact mode carries the outputs, not artifact inputs, for a multi request.
+    allow_bytes = artifacts and materialization_assets is None
+    inputs = {key: _input_value(value, allow_bytes) for key, value in inputs.items()}
     code, tasks = _plan(message["source"])
     options = tasks.get(name)
     # Control edges are validated in the plan, not passed as function arguments.
@@ -70,7 +73,11 @@ def _request(raw):
     # The plan's declared keys are already validated, unique and sorted.
     if (
         materialization_assets is not None
-        and materialization_assets != options.get("assets")
+        and (
+            materialization_assets != options.get("assets")
+            or "retry" in options
+            or (inputs and options.get("after"))
+        )
     ):
         raise ValueError("worker materialization request does not match local plan")
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
