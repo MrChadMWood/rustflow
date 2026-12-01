@@ -75,12 +75,11 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             execute(
                 store,
                 &publication,
-                prerequisite,
+                prerequisite.map(|task| (task, artifact_input)),
                 &followers,
                 &cas,
                 &plan,
                 &python,
-                artifact_input,
             )?
         }
         Backend::Postgres => {
@@ -107,12 +106,11 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             execute(
                 store,
                 &publication,
-                prerequisite,
+                prerequisite.map(|task| (task, false)),
                 &followers,
                 &cas,
                 &plan,
                 &python,
-                false,
             )?
         }
     };
@@ -250,12 +248,11 @@ type MaterializationOutcome = (Option<Completion>, BTreeMap<String, FollowerOutc
 fn execute<S: MaterializationStore>(
     mut store: S,
     publication: &PreviewMaterialization,
-    prerequisite: Option<&Task>,
+    prerequisite: Option<(&Task, bool)>,
     followers: &[&Task],
     cas: &LocalArtifacts,
     plan: &Plan,
     python: &Path,
-    artifact_input: bool,
 ) -> Result<MaterializationOutcome>
 where
     Error: From<S::Error>,
@@ -263,7 +260,8 @@ where
     let worker = store.register_worker("local-materializer")?;
     let mut successes = BTreeSet::new();
     let mut outcomes = BTreeMap::new();
-    if let Some(task) = prerequisite {
+    let artifact_input = prerequisite.is_some_and(|(_, allows_artifact)| allows_artifact);
+    if let Some((task, _)) = prerequisite {
         let outcome = run_ordinary(
             &mut store,
             &worker,
@@ -278,7 +276,8 @@ where
         }
         outcomes.insert(task.name.clone(), outcome);
     }
-    let completion = if prerequisite.is_none_or(|task| successes.contains(task.name.as_str())) {
+    let completion = if prerequisite.is_none_or(|(task, _)| successes.contains(task.name.as_str()))
+    {
         Some(publish(
             &mut store,
             &worker,
