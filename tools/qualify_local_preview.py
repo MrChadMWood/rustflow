@@ -91,6 +91,11 @@ NATIVE = (
         "native-postgres",
         (
             pg_test(
+                "ordinary-object-postgres",
+                "ordinary_object_postgres",
+                databases=(("OBJECT_PLAN", "object_plan"),),
+            ),
+            pg_test(
                 "native-local-artifact-bundle",
                 "native_local_artifact_bundle_postgres",
                 databases=(("LOCAL_ARTIFACT_BUNDLE", "bundle"),),
