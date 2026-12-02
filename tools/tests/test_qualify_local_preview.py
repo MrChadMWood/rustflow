@@ -35,7 +35,9 @@ class QualificationTests(unittest.TestCase):
                 self.assertIn(f"{phase}/{spec.name}: ", qualify.sys.stdout.getvalue())
         journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
         self.assertEqual(len(journeys), len({spec.name for spec in journeys}))
-        self.assertEqual(len(journeys), 56)
+        self.assertEqual(len(journeys), 58)
+        self.assertIn(qualify.journey("ordinary_yaml"), journeys)
+        self.assertIn(qualify.postgres("ordinary_yaml"), journeys)
         pool = dict(qualify.JOURNEYS)["sqlite-pool"]
         self.assertEqual(len(pool), 16)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
@@ -104,7 +106,7 @@ class QualificationTests(unittest.TestCase):
 
         with patch.object(self.gate, "command", side_effect=fake) as command:
             self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel"))
-            self.assertEqual(command.call_count, 56)
+        self.assertEqual(command.call_count, sum(len(checks) for _, checks in qualify.JOURNEYS))
 
     def fake_build(self, argv, log):
         lane = argv[-1]
