@@ -1221,6 +1221,32 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
 }
 
 fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8]) {
+    genuine_fixture_mode(settings, profile_bytes, false);
+}
+
+#[test]
+fn native_port_registry_reads_exact_admitted_named_output() {
+    genuine_fixture_mode(
+        FixtureSettings {
+            pure: false,
+            value_len: 64,
+            file_completion_abort: None,
+            mapped: false,
+            diagnostic_budget: None,
+            completion_scope: false,
+            task_candidate: true,
+            cancellation_controls: false,
+            sealing: false,
+            guard_measurement: false,
+            discovery: None,
+            discovery_inputs: &[],
+        },
+        TASK_CANDIDATE_PROFILE,
+        true,
+    );
+}
+
+fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_origin: bool) {
     let cleanup_control = cleanup::controls::requested();
     let invocation_control = invocation_segments::controls::requested();
     let FixtureSettings {
@@ -1461,7 +1487,7 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
             "bindings":bindings,"outputs":[{"name":"result","optional":false,"codec":if file {"file"} else {"json"},"codec_version":"1","schema_id":null,"managed":true}],"control_rule":"all_success",
             "effect_contract":{"kind":if pure {"PURE"} else {"OPAQUE"},"adapter_id":null,"scope_id":null,"dedup_contract_id":null},"dependency_contract":{"mode":if pure {"DECLARED_TRUSTED"} else {"OPAQUE_NONCACHEABLE"},"code_ids":[implementation],"environment_id":environment["record_id"],"context_fields":[],"scope_observation_ids":[]},
             "configuration":{"tag":"map","entries":{}},"execution_policy_id":execution["record_id"],"resources":task_resources,"mapping_id":null,"partition_policy_id":null,"branch_contract_id":null,"continuation_contract_id":null,"required_validator_ids":[]});
-            if mapped && name != "down" {
+            if (mapped && name != "down") || (port_origin && name == "up") {
                 result["outputs"].as_array_mut().unwrap().insert(0,
                     object!({"name":"other","optional":false,"codec":"json","codec_version":"1","schema_id":null,"managed":true}));
             }
@@ -1886,6 +1912,18 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
                 .unwrap(),
             initial_proof
         );
+        let port_binding = port_origin.then(|| {
+            let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
+            let key = asset_record(&mut store, &owner, 380, "asset_key", object!({"namespace":"fixture","path":["named"]}));
+            let asset = asset_record(&mut store, &owner, 381, "asset_definition", object!({"asset_key_id":key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
+            let producer = asset_record(&mut store, &owner, 382, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":key,"asset_definition_id":asset,"output":{"task_path":"up","output_name":"other"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":[{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}));
+            let binding = asset_record(&mut store, &owner, 383, "asset_binding", object!({"asset_key_id":key,"asset_definition_id":asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":producer,"output":{"task_path":"up","output_name":"other"}}}));
+            let result_key = asset_record(&mut store, &owner, 384, "asset_key", object!({"namespace":"fixture","path":["ordinary"]}));
+            let result_asset = asset_record(&mut store, &owner, 385, "asset_definition", object!({"asset_key_id":result_key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
+            let result_producer = asset_record(&mut store, &owner, 386, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":result_key,"asset_definition_id":result_asset,"output":{"task_path":"up","output_name":"result"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":[{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}));
+            let result_binding = asset_record(&mut store, &owner, 387, "asset_binding", object!({"asset_key_id":result_key,"asset_definition_id":result_asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":result_producer,"output":{"task_path":"up","output_name":"result"}}}));
+            (key, binding, result_binding, scope, Snapshot::open(&path, &p).unwrap())
+        });
         let mut upstream = None;
         let mut downstream = String::new();
         let mut deferred_input_controls = None;
@@ -1948,6 +1986,54 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
                 continue;
             }
             let admitted = admitted.unwrap_or_else(|error| panic!("admit {name}: {error:?}"));
+            if let Some((key, binding_id, result_binding, scope, old)) = port_binding {
+                assert_eq!(name, "up");
+                let command = command["command_id"].as_str().unwrap();
+                assert_eq!(
+                    old.read_admitted_port_origin(command, &binding_id),
+                    Err(Error("PORT_ADMISSION_NOT_AT_CUT"))
+                );
+                let reader = Snapshot::open(&path, &p).unwrap();
+                let state_before = state(&store.connection).unwrap();
+                let exact = reader
+                    .read_admitted_port_origin(command, &binding_id)
+                    .unwrap();
+                assert_eq!(
+                    reader.read_admitted_port_origin(command, &result_binding),
+                    Err(Error("RESERVED_RESULT_PORT"))
+                );
+                assert_eq!(
+                    exact,
+                    reader
+                        .read_admitted_port_origin(command, &binding_id)
+                        .unwrap()
+                );
+                assert_eq!(
+                    exact.port().owner().definition_id(),
+                    definition["record_id"]
+                );
+                assert_eq!(exact.port().owner().task_path(), "up");
+                assert_eq!(exact.port().name(), "other");
+                assert_eq!(exact.slice().asset_key_id(), key);
+                assert!(exact.slice().partition().is_none());
+                assert_eq!(exact.slot().binding, binding_id);
+                let coordinate = flow_model::release::AssetCoordinate {
+                    asset_key_id: key,
+                    scope: serde_json::from_value(scope).unwrap(),
+                    partition: None,
+                };
+                assert_eq!(exact.slot().coordinate, coordinate.id(p.limits).unwrap());
+                let contract = flow_model::result_bundle::MaterializedOutputContract::new(vec![
+                    exact.slot().clone(),
+                ])
+                .unwrap();
+                assert_eq!(
+                    contract.writes("fixture").unwrap().scopes(),
+                    std::slice::from_ref(exact.write_scope())
+                );
+                assert_eq!(state(&store.connection).unwrap(), state_before);
+                return;
+            }
             if guard_measurement && name == "up" {
                 discovery_controls::ordinary_guard_history_controls(
                     &mut store,

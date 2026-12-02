@@ -78,6 +78,25 @@ immutable native submission, not a second caller-defined binding authority.
 Only then can claims use existing accepted bundles for in-batch producers
 without any historical acceptance cut.
 
+`Snapshot::read_admitted_port_origin` implements the workspace side of this
+bridge for one named, unpartitioned managed output. It reads the exact workspace
+admission and registered binding closure in one read transaction, checks the
+producer definition, environment, task and declared output, and derives the
+canonical coordinate and whole-asset write key. Registration must be visible
+at the original admission's registry cut. The registry sequence is not a
+native acceptance cut. Partitioned/TIME writes and the reserved ordinary
+`result` port are refused by this adapter.
+
+The missing link is a **retained executable-origin association**: a native
+invocation row or immutable executable plan that binds its exact invocation
+and executable revision to the authenticated workspace admission digest and
+its Definition/task. The workspace admission already authenticates its own
+source, environment and callable. The local preview's native definition pin
+is instead the execution plan digest, and the generic native stores retain
+only an opaque executable digest. Same task names, caller assertions, and a
+syntactically valid digest cannot bridge those identities. The origin adapter
+returns no submission or execution authority, and neither store consumes it.
+
 Once that bridge is agreed, the coordinated integration needs to:
 
 1. Extend the shared native plan submission to atomically retain the canonical

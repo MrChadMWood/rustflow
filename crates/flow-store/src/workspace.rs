@@ -40,6 +40,8 @@ pub use deletion::{BlobDeletion, DeletionPreview};
 #[path = "expansion_discovery.rs"]
 mod expansion_discovery;
 pub use expansion_discovery::PreparedKeyedDiscovery;
+#[path = "admitted_port.rs"]
+mod admitted_port;
 #[path = "asset_alias.rs"]
 mod asset_alias;
 #[path = "asset_capture.rs"]
@@ -52,6 +54,7 @@ mod asset_impact;
 mod asset_pins;
 #[path = "asset_resolution.rs"]
 mod asset_resolution;
+pub use admitted_port::RegisteredPortOrigin;
 #[path = "asset_view.rs"]
 mod asset_view;
 #[path = "discovery_publication.rs"]
