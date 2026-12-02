@@ -256,6 +256,65 @@ neither starts an issuer, stages inputs, launches the task or submits a PUT,
 and reopening cannot debit the same slot again. This does not exercise
 installed admission or remote SQL startup.
 
+#### Authenticated DB-host publication port (internal)
+
+`tools/publication_ssh.py` is a launcher-side adapter for an **already managed**
+stock OpenSSH endpoint. It does not install an SSH server, open a listener, or
+provide another SQL route. If the operator cannot supply that endpoint and a
+preassigned DB-host issuer, shared dispatch remains disabled. Use one pinned
+numeric address/port and explicit Ed25519 host key, a distinct operator-assigned
+client key for the one operation, and a DB-host account restricted to the
+fixed forced command. The command and scope file must be operator-controlled,
+not writable by the caller, task or service account. Deny shell command
+selection, password/ambient identities, agent, forwarding, PTY, user scripts,
+and user environment. Do not enable other login paths for the publication
+account. Keep the private key and all channel FDs on the trusted launcher side,
+not in the task's environment, command, files or received descriptors.
+
+The launcher uses its live durably bound assignment to open the one-shot port.
+The DB host independently provisions the same original cluster/database,
+deployment, full acknowledged fence and assigned commit before enabling the
+forced key. The host service account gets a private durable spend directory
+for exactly that key and scope. The forced command rejects a requested remote
+command; it writes and syncs an exclusive spend marker before handling one
+bounded frame. Reopening or reconnecting cannot spend it again. Pass the
+existing admission, acknowledged DB lease window and prepared envelope as
+bounded data; none is a selector for a command, role, address or database.
+The local `issue` callback must run the established exact envelope parser,
+live-fence allocation, restricted publication and retirement against the
+operator-configured Unix peer endpoint. A `True` callback result means a
+fresh acknowledged publication, never an exact repeat or an inventory hit.
+
+The caller and forced command each have a local bounded deadline; the caller
+clips to the assignment and confirmed window and the host passes only its
+own monotonic cutoff to the issuer. No monotonic timestamp crosses the wire.
+Only the exact fresh reply, EOF and successful authenticated SSH exit within
+the original caller budget allow its single acceptance send. Loss, late reply,
+replay and refusal do not; no second SSH exchange, SQL fallback or refund is
+attempted. Closing the SSH client does not confirm SQL or remote cleanup.
+
+Focused check (Linux, unprivileged subordinate UID/GID mappings; run from the
+checkout, **not** against a host daemon):
+
+```sh
+unshare --user --map-root-user --map-auto --net --mount --pid --fork --kill-child \
+  python3.14 -B -m tools.tests.publication_ssh_fixture
+```
+
+The fixture starts stock `sshd` on namespace-only loopback with private mounts,
+an isolated non-root account, strict mode and generated disposable keys. It
+checks the real client and forced-command adapters with a durable canary
+standing in for the issuer: exact scope and fresh reply, wrong host or client
+key, attempted command, stale fence or database mismatch, remote spend replay,
+repeat, withheld reply after the canary write, and local deadline expiry.
+This is **not** SQL composition or evidence of a production SSH service. The
+remaining join is an operator-managed endpoint whose forced command can receive
+the exact already-acknowledged scope from trusted provisioning and invoke a
+packaged DB-host mediator for the existing issuer, with distinct Unix peer
+principals where required. The retained store cut `1075b0f1` supplies the SQL
+seam, not that executable or endpoint. Do not expose the test canary, establish
+scope from the request itself, or enable acceptance on this evidence alone.
+
 #### Dedicated SQL epoch maintenance (internal)
 
 `tools/deployment_maintenance.py` wraps the same assignment store in a durable
