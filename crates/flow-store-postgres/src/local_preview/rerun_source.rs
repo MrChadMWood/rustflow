@@ -39,7 +39,7 @@ impl PostgresTasks {
             if rerun_target::read_link(tx)?.is_some() {
                 return Err(PreviewRerunError::LinkedSource.into());
             }
-            if placement::read_head(tx)?.is_some() {
+            if placement::read_head(tx)?.is_some() || ordinary_object::exists(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             let snapshots = read_tasks(tx, &self.deployment, None)?;

@@ -18,6 +18,7 @@ pub struct PreviewInspection {
     pub tasks: Vec<TaskSnapshot>,
     pub link: Option<flow_store::native_task::local_preview::PreviewRerun>,
     pub placement_revision: Option<i64>,
+    pub object_plan: Option<flow_model::ordinary_object::ObjectPlan>,
 }
 
 impl PostgresTasks {
@@ -27,7 +28,8 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         require_preview_server(&mut tx)?;
         let (deployment, _) = preview_identity(&mut tx)?;
-        let tasks = read_tasks(&mut tx, &deployment, None)?;
+        let objects = ordinary_object::read(&mut tx, &deployment)?;
+        let tasks = read_tasks_with_objects(&mut tx, &deployment, None, objects.as_ref())?;
         if tasks.is_empty() {
             return Err(Error::Invariant);
         }
@@ -35,6 +37,7 @@ impl PostgresTasks {
             tasks,
             link: rerun_target::read_validated_link(&mut tx)?,
             placement_revision: placement::read_head(&mut tx)?,
+            object_plan: objects.map(|plan| plan.objects),
         };
         tx.commit()?;
         Ok(view)
@@ -77,18 +80,7 @@ impl PostgresTasks {
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
 
         self.command(|tx| {
-            require_preview(tx, &self.deployment)?;
-            if placement::lock_head(tx, false)?.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
-            // Avoid taking a stronger lock on an already populated store.
-            require_empty_invocations(tx)?;
-            // Serialize even disjoint plans (and inserts through generic routes).
-            // Plain snapshot reads do not conflict with this lock. No task or
-            // claim can see these new rows before the transaction commits.
-            lock_plan_table(tx)?;
-            // READ COMMITTED: use a fresh statement after waiting for any writer.
-            require_empty_invocations(tx)?;
+            prepare_fresh_plan(tx, &self.deployment)?;
             insert_plan(tx, tasks, &BTreeMap::new())
         })
     }
@@ -204,7 +196,29 @@ fn lock_plan_table(tx: &mut Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn insert_plan(
+pub(super) fn prepare_fresh_plan(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+) -> Result<(), Error> {
+    require_preview(tx, deployment)?;
+    if placement::lock_head_state(tx, false)?
+        .preview_revision()?
+        .is_some()
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    // Serialize installation against all inserts while allowing plain reads.
+    require_empty_invocations(tx)?;
+    lock_plan_table(tx)?;
+    // READ COMMITTED: use a fresh statement after waiting for any writer.
+    require_empty_invocations(tx)
+}
+
+pub(super) fn has_link(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    Ok(rerun_target::read_link(tx)?.is_some())
+}
+
+pub(super) fn insert_plan(
     tx: &mut Transaction<'_>,
     tasks: &[PreviewSubmission<'_>],
     bindings: &BTreeMap<String, Vec<u8>>,
@@ -326,8 +340,20 @@ fn read_tasks(
     deployment: &Deployment,
     required: Option<&InvocationId>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
+    let objects = ordinary_object::read(tx, deployment)?;
+    read_tasks_with_objects(tx, deployment, required, objects.as_ref())
+}
+
+pub(super) fn read_tasks_with_objects(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    required: Option<&InvocationId>,
+    objects: Option<&ordinary_object::RetainedPlan>,
+) -> Result<Vec<TaskSnapshot>, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
-    if head.is_some() && rerun_target::read_link(tx)?.is_some() {
+    if (head.is_some() && objects.is_some())
+        || ((head.is_some() || objects.is_some()) && has_link(tx)?)
+    {
         return Err(Error::Invariant);
     }
     let now = clock_ms(tx)?;
@@ -342,6 +368,8 @@ fn read_tasks(
             &deployment.incarnation,
             &head,
             &artifact_contract,
+            &objects.map(|plan| plan.digest.as_str()),
+            &ordinary_object::MAX_BUNDLE_BYTES,
         ],
     )?;
     if rows.len() > MAX_TASKS as usize || (head.is_some() && rows.is_empty()) {
@@ -378,6 +406,11 @@ fn read_tasks(
         let attempt: Option<&str> = row.try_get("attempt_state")?;
         let commit: Option<&str> = row.try_get("commit_id")?;
         let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
+        if let Some(plan) = objects
+            && (id.revision != plan.revision || epoch > 1 || policy.is_some())
+        {
+            return Err(Error::Invariant);
+        }
         let scheduled = row
             .try_get::<_, Option<bool>>("scheduled")?
             .unwrap_or(false);
@@ -419,12 +452,24 @@ fn read_tasks(
                     return Err(Error::Invariant);
                 }
                 match (row.try_get::<_, bool>("succeeded")?, bytes) {
-                    (false, None) if outcome == failure => TaskState::Failed { worker },
+                    (false, None)
+                        if outcome == failure
+                            || (objects.is_some() && ordinary_object::matches_failure(outcome)) =>
+                    {
+                        TaskState::Failed { worker }
+                    }
                     (true, Some(bytes)) => {
                         let bundle = bundle::decode_bytes(bytes, outcome, NAMESPACE)?;
-                        if !(bundle.is_inline_ordinary()
-                            || artifacts && preview_artifact(&bundle).is_some())
-                        {
+                        let matches = if let Some(plan) = objects {
+                            ordinary_object::matches_success(
+                                &bundle,
+                                plan.objects.outputs.get(&id.task),
+                            )
+                        } else {
+                            bundle.is_inline_ordinary()
+                                || artifacts && preview_artifact(&bundle).is_some()
+                        };
+                        if !matches {
                             return Err(Error::Invariant);
                         }
                         TaskState::Succeeded { worker, bundle }
@@ -452,7 +497,15 @@ fn read_tasks(
             state,
         });
     }
-    if !matched {
+    if !matched
+        || objects.is_some_and(|plan| {
+            !plan
+                .objects
+                .outputs
+                .keys()
+                .all(|name| tasks.iter().any(|task| task.name == *name))
+        })
+    {
         return Err(Error::Invariant);
     }
     validate_graph(&tasks)?;

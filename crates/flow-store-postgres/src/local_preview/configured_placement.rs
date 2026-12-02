@@ -49,6 +49,7 @@ impl PostgresTasks {
             if head.revision != expected
                 || head.installed_preview != expected.is_some()
                 || rerun_target::read_link(tx)?.is_some()
+                || ordinary_object::exists(tx)?
             {
                 return Err(Rejection::Conflict.into());
             }

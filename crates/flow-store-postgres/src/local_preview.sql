@@ -2,9 +2,11 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
        i.state AS invocation_state, t.id AS attempt_id, t.state AS attempt_state,
        t.worker, t.deadline_ms, a.commit_id, a.succeeded, a.outcome,
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
-       CASE WHEN octet_length(a.bundle) <= 512 THEN a.bundle END AS bundle,
+       CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL THEN 512 ELSE $7::int END
+            THEN a.bundle END AS bundle,
        i.output_contract = $5 AS artifacts,
-       (i.definition = i.revision AND i.output_contract IN ($1, $5)
+       (i.definition = i.revision AND CASE WHEN $6 IS NULL THEN i.output_contract IN ($1, $5)
+                                         ELSE i.output_contract = $6 END
         AND NOT i.retry_safe AND i.scope_count = 0
         AND i.protected_binding IS NULL AND i.required_outputs IS NULL
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
