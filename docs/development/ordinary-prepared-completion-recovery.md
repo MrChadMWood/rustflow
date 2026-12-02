@@ -207,26 +207,17 @@ fixture failure rather than recycling its resources.
 
 ## Blockers to installed wiring
 
-Installed wiring still needs production principals/capabilities for the allocator
-and independent retirement owner, including how the latter obtains trusted
-original database and operation scope after owner loss. PostgreSQL roles are
-cluster-wide; production must define exclusive role naming, privilege and
-database access isolation, and retain exact role/binding identity across failure
-and restore. The fixture uses deployment-admin catalog/DDL access and pre-mapped
-Unix peers; a remote provisioner outside the database transaction would need
-its own durable ownership-before-enable guarantee. Installed wiring also needs
-production admission capacity and bounded authenticated remote transport.
-A deployment row match is not authentication, and a writer with unrestricted
-SQL access can bypass the adapter. The mapped role and one-process port policies
-are disposable fixture policies rather than a general authorization model.
-The bounded Unix exchange does not qualify remote TLS/authentication; installed
-use must bound supported remote startup/exchanges or explicitly refuse those
-endpoints. Aggregate admission, retention and restore must not collect unresolved
-records or versions. The serial table lock and 64-slot lifetime quota are
-fixture policies, not supported production sizing. No native acceptance change
-or public activation is introduced. Do not send installed final acceptance on
-the strength of these fixtures, a caller-private artifact root, a directory
-scan, or a supplied hash.
+The [first shared deployment contract](provider-deadline.md#first-installed-shared-deployment)
+owns cluster isolation, launch assignment, capacity recovery and no-collection
+retention. Do not install the fixture's peer mappings, fixed publisher login
+or lifetime sizing as production defaults. The production joins here are an
+authenticated issuer/publisher/retirement binding on the dedicated cluster and
+the durable operator-side original scope (exact attempt ID and preassigned
+commit key before allocation) needed by a replacement retirement owner. Put
+credential enablement inside the atomic allocation, not in an external second
+write. No native acceptance change or public activation is introduced. Do not
+send installed final acceptance on the strength of these fixtures, a
+caller-private artifact root, a directory scan or a supplied hash.
 
 ## Focused evidence
 
