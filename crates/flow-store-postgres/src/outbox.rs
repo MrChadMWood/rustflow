@@ -1,6 +1,12 @@
 //! Durable completion events for one logical sink. Scheduling remains separate.
 
 use super::{Error, MAX_DISCOVERY_PAGE, PostgresTasks, valid_key, validate};
+use flow_model::{
+    native_history::{ObjectPin, OutcomeBatch, OutcomeEvent},
+    native_task::{Deployment, InvocationId, valid_digest},
+};
+use flow_store::native_history::{DurableBatch, HistoryOutbox, check_ack};
+use postgres::Transaction;
 
 impl PostgresTasks {
     /// Return a bounded page of pending commit IDs, which identify immutable
@@ -48,4 +54,126 @@ impl PostgresTasks {
             )?.try_get(0)?)
         })
     }
+}
+
+impl HistoryOutbox for PostgresTasks {
+    type Error = Error;
+
+    fn reserve_history(&mut self, limit: u32) -> Result<Option<OutcomeBatch>, Error> {
+        validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        self.command(|tx| {
+            lock_history(tx)?;
+            if let Some(row) = tx.query_opt("SELECT id FROM flow_native_v1.history_batch WHERE manifest_hash IS NULL", &[])? {
+                let id: String = row.try_get(0)?;
+                return load_batch(tx, &self.deployment.namespace, &id);
+            }
+            let events = events(tx, None, limit)?;
+            if events.is_empty() { return Ok(None); }
+            let source = self.deployment.clone();
+            let id = OutcomeBatch::identity(&source, &events).ok_or(Error::Invariant)?;
+            tx.execute("INSERT INTO flow_native_v1.history_batch (id, incarnation) VALUES ($1, $2)", &[&id, &source.incarnation])?;
+            let members: Vec<_> = events.iter().map(|event| &event.event_id).collect();
+            if tx.execute(
+                "UPDATE flow_native_v1.outcome_outbox SET history_batch = $1 WHERE history_batch IS NULL AND commit_id = ANY($2)",
+                &[&id, &members],
+            )? != events.len() as u64 { return Err(Error::Invariant); }
+            Ok(Some(OutcomeBatch { batch_id: id, source, events, manifest: None }))
+        })
+    }
+
+    fn history_batch(&self, id: &str) -> Result<Option<OutcomeBatch>, Error> {
+        validate(valid_digest(id))?;
+        self.inspect(|tx| load_batch(tx, &self.deployment.namespace, id))
+    }
+
+    fn acknowledge_history(&mut self, durable: &DurableBatch) -> Result<(), Error> {
+        let published = durable.batch();
+        self.command(|tx| {
+            lock_history(tx)?;
+            let stored = load_batch(tx, &self.deployment.namespace, &published.batch_id)?.ok_or(Error::Invariant)?;
+            let pin = check_ack(&stored, published).ok_or(Error::Invariant)?;
+            let size = i64::try_from(pin.size).map_err(|_| Error::Invariant)?;
+            if stored.manifest.is_none() && tx.execute(
+                "UPDATE flow_native_v1.history_batch SET manifest_hash = $2, manifest_size = $3 WHERE id = $1 AND manifest_hash IS NULL",
+                &[&published.batch_id, &pin.sha256, &size],
+            )? != 1 { return Err(Error::Invariant); }
+            Ok(())
+        })
+    }
+}
+
+fn lock_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    // Only exporter commands contend here; acceptance inserts into the outbox
+    // with no batch FK check, and need not wait for the exporter.
+    tx.batch_execute("LOCK TABLE flow_native_v1.history_batch IN SHARE ROW EXCLUSIVE MODE")?;
+    Ok(())
+}
+
+fn load_batch(
+    tx: &mut Transaction<'_>,
+    namespace: &str,
+    id: &str,
+) -> Result<Option<OutcomeBatch>, Error> {
+    let Some(row) = tx.query_opt("SELECT incarnation, manifest_hash, manifest_size FROM flow_native_v1.history_batch WHERE id = $1", &[&id])? else { return Ok(None); };
+    let manifest = match (
+        row.try_get::<_, Option<String>>(1)?,
+        row.try_get::<_, Option<i64>>(2)?,
+    ) {
+        (Some(sha256), Some(size)) => Some(ObjectPin {
+            path: OutcomeBatch::manifest_path(id).ok_or(Error::Invariant)?,
+            sha256,
+            size: u64::try_from(size).map_err(|_| Error::Invariant)?,
+        }),
+        (None, None) => None,
+        _ => return Err(Error::Invariant),
+    };
+    let batch = OutcomeBatch {
+        batch_id: id.into(),
+        source: Deployment {
+            namespace: namespace.into(),
+            incarnation: row.try_get(0)?,
+        },
+        events: events(tx, Some(id), MAX_DISCOVERY_PAGE + 1)?,
+        manifest,
+    };
+    if !batch.is_valid() {
+        return Err(Error::Invariant);
+    }
+    Ok(Some(batch))
+}
+
+fn events(
+    tx: &mut Transaction<'_>,
+    batch: Option<&str>,
+    limit: u32,
+) -> Result<Vec<OutcomeEvent>, Error> {
+    let limit = i64::from(limit);
+    let (filter, args): (&str, &[&(dyn postgres::types::ToSql + Sync)]) = match batch.as_ref() {
+        Some(id) => ("o.history_batch = $2", &[&limit, id]),
+        None => ("o.history_batch IS NULL", &[&limit]),
+    };
+    tx.query(
+        &format!(
+            "SELECT o.commit_id, a.run, a.revision, a.task, t.epoch, a.succeeded, a.outcome
+         FROM flow_native_v1.outcome_outbox o JOIN flow_native_v1.acceptance a USING (commit_id)
+         JOIN flow_native_v1.attempt t ON t.id = a.attempt
+         WHERE {filter} ORDER BY o.commit_id LIMIT $1"
+        ),
+        args,
+    )?
+    .into_iter()
+    .map(|r| {
+        Ok(OutcomeEvent {
+            event_id: r.try_get(0)?,
+            invocation: InvocationId {
+                run: r.try_get(1)?,
+                revision: r.try_get(2)?,
+                task: r.try_get(3)?,
+            },
+            epoch: r.try_get(4)?,
+            succeeded: r.try_get(5)?,
+            outcome_digest: r.try_get(6)?,
+        })
+    })
+    .collect()
 }

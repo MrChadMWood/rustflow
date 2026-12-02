@@ -485,13 +485,27 @@ CREATE TABLE consumed_input (
 
 CREATE INDEX consumed_input_commit ON consumed_input (commit_id);
 
--- Delivery acknowledgement changes only this projection, never the receipt.
+CREATE TABLE history_batch (
+    id TEXT PRIMARY KEY NOT NULL,
+    incarnation TEXT NOT NULL REFERENCES deployment_history (incarnation),
+    manifest_hash TEXT,
+    manifest_size INTEGER,
+    CHECK ((manifest_hash IS NULL) = (manifest_size IS NULL)),
+    CHECK (manifest_size BETWEEN 1 AND 65536)
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX history_open ON history_batch ((1)) WHERE manifest_hash IS NULL;
+
+-- Delivery and history acknowledgements are independent sinks.
 CREATE TABLE outcome_outbox (
     commit_id TEXT PRIMARY KEY REFERENCES accepted (commit_id),
-    pending INTEGER NOT NULL DEFAULT 1 CHECK (pending IN (0, 1))
+    pending INTEGER NOT NULL DEFAULT 1 CHECK (pending IN (0, 1)),
+    history_batch TEXT REFERENCES history_batch (id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX outcome_pending ON outcome_outbox (commit_id) WHERE pending = 1;
+CREATE INDEX history_pending ON outcome_outbox (commit_id) WHERE history_batch IS NULL;
+CREATE INDEX history_members ON outcome_outbox (history_batch, commit_id) WHERE history_batch IS NOT NULL;
 
 CREATE TRIGGER accepted_outbox AFTER INSERT ON accepted BEGIN
     INSERT INTO outcome_outbox (commit_id) VALUES (new.commit_id);

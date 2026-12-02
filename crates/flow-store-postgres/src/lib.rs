@@ -273,6 +273,10 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                     AND attname = 'installed_preview' AND NOT attisdropped)
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
+               AND to_regclass('flow_native_v1.history_batch') IS NOT NULL
+               AND to_regclass('flow_native_v1.history_open') IS NOT NULL
+               AND to_regclass('flow_native_v1.history_pending') IS NOT NULL
+               AND to_regclass('flow_native_v1.history_members') IS NOT NULL
                AND to_regclass('flow_native_v1.capture_source') IS NOT NULL
                AND to_regclass('flow_native_v1.source_capture') IS NOT NULL
                AND to_regclass('flow_native_v1.consumed_input') IS NOT NULL

@@ -21,6 +21,10 @@ delivery is possible; the sink deduplicates by commit ID. This is not
 trigger/cursor acceptance, a multi-sink broker, or exactly-once delivery to
 external systems.
 
+[Native history export](native-history-export.md) reserves and acknowledges
+its own exact batch membership from the same outbox. Delivery acknowledgement
+does not remove the event from the history sink.
+
 ## Standalone real-server verification
 
 `bash tools/test-native-postgres.sh` runs this case alongside the other native
@@ -53,4 +57,6 @@ the lower transaction. A newly attached sink then finds the lower event and
 does not rediscover the acknowledged higher one. The test also injects a
 failure after enqueue, verifies that neither receipt nor event survives, then
 accepts the same request successfully after removing the fault. This fixture
-does not make additional durability or failover claims.
+also races two history reservations, verifies publication recovery across a
+reconnect, and exports the earlier-sorting commit without a watermark. It does
+not make additional durability or failover claims.
