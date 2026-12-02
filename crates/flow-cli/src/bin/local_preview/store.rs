@@ -1,7 +1,7 @@
 use super::{Error, Result};
 use flow_core::worker_policy::prebound::{PolicySnapshot, TaskPlacement};
 use flow_model::{
-    native_task::{Cancellation, Completion, Deployment, Fence, Receipt, TaskCommands},
+    native_task::{Cancellation, Completion, Deployment, Fence, Receipt, Rejection, TaskCommands},
     ordinary_object::ObjectPlan,
     preview_submission::PreviewSubmission,
     result_bundle::ResultBundle,
@@ -161,12 +161,10 @@ macro_rules! impl_preview_store {
                     object_limit.unwrap_or(MAX_ARTIFACT_BYTES),
                     deadline,
                 )
-                .map_err(|error| {
-                    if object_limit.is_some() {
-                        error.into()
-                    } else {
-                        Error::Artifact
-                    }
+                .map_err(|error| match error.into() {
+                    error @ Error::CompletionStale => error,
+                    error if object_limit.is_some() => error,
+                    _ => Error::Artifact,
                 })
             }
 
@@ -246,6 +244,7 @@ impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {
         match error {
             CommandError::PlacementDenied(reason) => Self::PlacementDenied(reason),
+            CommandError::Rejected(Rejection::Stale) => Self::CompletionStale,
             CommandError::Artifact(_) => Self::Artifact,
             _ => Self::Native,
         }

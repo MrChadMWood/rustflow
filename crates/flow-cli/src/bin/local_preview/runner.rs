@@ -70,6 +70,7 @@ enum Error {
     CancelUnknown,
     Child,
     LeaseLost,
+    CompletionStale,
     CompletionUnknown,
     Output,
     Artifact,
@@ -111,6 +112,7 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::LeaseLost => "local worker authority could not be confirmed; inspect the retained task state",
+            Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
             Self::Output => "could not write local report",
             Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
@@ -2304,9 +2306,12 @@ impl Publication {
     }
 
     fn unconfirmed(self, error: impl Into<Error>) -> Error {
-        match self {
-            Self::Legacy(_) => error.into(),
-            Self::Fenced(_) => Error::CompletionUnknown,
+        match (self, error.into()) {
+            (Self::Legacy(_), error) => error,
+            // A native stale-fence rejection is definitive. Never turn it
+            // into a lost acknowledgement or cancel by invocation.
+            (Self::Fenced(_), Error::CompletionStale) => Error::CompletionStale,
+            (Self::Fenced(_), _) => Error::CompletionUnknown,
         }
     }
 }
