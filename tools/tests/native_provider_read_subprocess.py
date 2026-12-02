@@ -1,6 +1,7 @@
 """Opt-in native-to-Python provider interoperability under real Linux role UIDs."""
 
 import io
+import json
 import os
 import select
 import signal
@@ -127,6 +128,7 @@ CLAIM_LOST_CASE = "cleanup-task-fenced-claim-lost"
 CLAIM_DEADLINE_CASE = "cleanup-task-fenced-claim-deadline"
 REPLACEMENT_CASES = ("replacement-producer", "replacement-consumer", "replacement-missing")
 PUBLISHER_TESTS = "runner::object_io::provider::attempt_fenced_fixture::publisher_owner::"
+ISSUER_STARTS = 3  # allocate, publish, retire: separate physical startups
 
 
 def replacement_db_env(pg):
@@ -144,7 +146,8 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
 
     role.check_namespace()
     withhold_publication = mode == "replacement-publication-lost"
-    if withhold_publication:
+    assignment_fault = mode.removeprefix("replacement-assignment-") if mode.startswith("replacement-assignment-") else ""
+    if withhold_publication or assignment_fault:
         mode = "replacement"
     fixture = Path(__file__).resolve()
     cases = {
@@ -220,13 +223,22 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
                 (scratch / name).chmod(0o555 if name == "client" else 0o444)
         if mode == "replacement":
             with chdir(scratch):
-                run_replacement(role, test, (pg_fd, "fenced_0", workspace), withhold_publication)
+                run_replacement(role, test, (pg_fd, "fenced_0", workspace), withhold_publication, assignment_fault)
             return
+        assignments = None
+        if mode == "handoff":
+            from tools.deployment_assignment import AssignmentPlan, AssignmentStore
+
+            assignments = AssignmentStore(scratch / "assignments", AssignmentPlan(
+                "fixture", "handoff", "offline", len(cases), 8, 256 * 1024**2, 256,
+            ))
+            assignments.initialize()
         for index, case in enumerate(cases):
             if cleanup_mode:
                 with chdir(scratch):
                     pg = (pg_fd, f"fenced_{index}", workspace) if attempt_fenced else None
-                    run_cleanup_case(role, test, case, handoff=handoff, pg=pg)
+                    run_cleanup_case(role, test, case, handoff=handoff, pg=pg,
+                                     assignment_slot=(assignments, index) if assignments else None)
             else:
                 run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
 
@@ -270,9 +282,18 @@ def queue_client(case, deadline):
             role.check(observed.recv(1) == b"", "terminal acknowledged with a retained right")
 
 
-def run_replacement(role, test, pg, withhold_publication):
-    subprocess.run(publisher_test("replacement_provision"), env=replacement_db_env(pg),
-                   stdin=subprocess.DEVNULL, pass_fds=(pg[0],), check=True, timeout=8)
+def run_replacement(role, test, pg, withhold_publication, assignment_fault):
+    from tools.deployment_assignment import AssignmentError, AssignmentPlan, AssignmentStore
+
+    setup = subprocess.run(publisher_test("replacement_provision"), env=replacement_db_env(pg),
+                           stdin=subprocess.DEVNULL, pass_fds=(pg[0],), check=True, timeout=8,
+                           stdout=subprocess.PIPE, text=True)
+    [identity] = [json.loads(line.removeprefix("ASSIGNMENT_DEPLOYMENT "))
+                  for line in setup.stdout.splitlines() if line.startswith("ASSIGNMENT_DEPLOYMENT ")]
+    plan = AssignmentPlan(identity["namespace"], identity["incarnation"], "mapped-replacement", 1,
+                          13, 256 * 1024**2, 256)
+    assignments = AssignmentStore(Path.cwd() / "assignments", plan)
+    assignments.initialize()
     versions = Path("shared-versions")
     versions.mkdir(mode=0o700)
     os.chown(versions, role.PROVIDER, role.PROVIDER)
@@ -280,13 +301,35 @@ def run_replacement(role, test, pg, withhold_publication):
     exact = versions / "produced-v1"
     newer = versions / "produced-v2"
     run_cleanup_case(role, test, producer, handoff=True, pg=pg,
-                     withhold_publication=withhold_publication)
+                     withhold_publication=withhold_publication, assignment_slot=(assignments, 0),
+                     assignment_fault=assignment_fault)
+    reopened = AssignmentStore(Path.cwd() / "assignments", plan)
+    try:
+        reopened.debit(0, cutoff_ns=monotonic_ns() + 1_000_000_000)
+    except AssignmentError:
+        pass
+    else:
+        raise RuntimeError("reopen reenabled the producer")
+    if assignment_fault == "mismatch":
+        try:
+            reopened.read_binding(0)
+        except FileNotFoundError:
+            print("mismatched claim scope: no operator binding or launch path", flush=True)
+            return
+        raise RuntimeError("mismatched assignment left a binding")
+    namespace, incarnation, attempt, commit = reopened.read_binding(0)
+    role.check((namespace, incarnation) == (plan.namespace, plan.incarnation) and bool(attempt),
+               "reopened the wrong operator scope")
+    if assignment_fault == "ambiguous":
+        print("interrupted bind: exact scope reopens, no issuer or task/provider start", flush=True)
+        return
     role.check((Path(producer) / "private/producer-only").read_bytes() == b"not an input",
                "producer never used its own private directory")
     shutil.rmtree(producer)
     print("producer exited and was reaped; removed its entire attempt directory", flush=True)
     # New caller, no provider or task rendezvous, no producer files or envelope.
     env = replacement_db_env(pg)
+    env["NATIVE_PROVIDER_FIXTURE_RECOVERY_COMMIT"] = commit
     if withhold_publication:
         env["NATIVE_PROVIDER_FIXTURE_WITHHOLD_PUBLICATION"] = "1"
     subprocess.run(
@@ -310,7 +353,50 @@ def run_replacement(role, test, pg, withhold_publication):
                "unexpected offline object versions")
 
 
-def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False):
+def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fds, cutoff, role):
+    from tools.deployment_assignment import AssignmentError
+
+    with port:
+        port.settimeout(role.remaining(cutoff))
+        frame, _, flags, _ = port.recvmsg(8193)
+        if not frame or len(frame) > 8192 or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise AssignmentError("invalid private acknowledged claim frame")
+        scope = json.loads(frame)
+        fence = scope["fence"]
+        if fence["invocation"]["task"] != "produce":
+            raise AssignmentError("assigned claim is not for the fixture producer")
+        deployment = fence["deployment"]
+        try:
+            assignment.bind_acknowledged(namespace=deployment["namespace"], incarnation=deployment["incarnation"],
+                                         attempt=fence["attempt"], commit=scope["commit"])
+        except AssignmentError:
+            if fault != "mismatch":
+                raise
+            port.send(b"U")
+            return None
+        if fault == "mismatch":
+            raise RuntimeError("mismatched binding succeeded")
+        if fault == "ambiguous":
+            # Simulate loss of the live owner after sync and before the
+            # allocation gate. The retained scope is recovery-only.
+            return None
+
+        def spawn(bound):
+            if bound != (deployment["namespace"], deployment["incarnation"], fence["attempt"], scope["commit"]):
+                raise AssignmentError("issuer scope differs from the durable binding")
+            # Python timeout mode sets O_NONBLOCK on this description; the
+            # issuer sets bounded SO_RCVTIMEO/SO_SNDTIMEO instead.
+            port.setblocking(True)
+            return subprocess.Popen(publisher_test("replacement_publisher"),
+                                    env={**env, "NATIVE_PROVIDER_FIXTURE_ASSIGNED_SCOPE": frame.decode("utf-8"),
+                                         "NATIVE_PROVIDER_FIXTURE_ISSUER_STARTS": str(ISSUER_STARTS)},
+                                    cwd=directory, stdin=port, pass_fds=pass_fds)
+
+        return assignment.allocate_publisher(spawn)
+
+
+def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False,
+                     assignment_slot=None, assignment_fault=""):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -346,6 +432,11 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
     # precision. Includes caller startup, bind, exec, accept and SDK work.
     budget = {"replacement-producer": 22, "cleanup-unknown": 3, "cleanup-task-aborted": 3}
     cutoff = monotonic_ns() // 1_000_000_000 + budget.get(case, 8)
+    cutoff_ns = cutoff * 1_000_000_000
+    assignment = None
+    if assignment_slot is not None:
+        store, slot = assignment_slot
+        assignment = store.debit(slot, cutoff_ns=cutoff_ns)
     setup = (
         "import os, sys, traceback\n"
         "sys.path.insert(0, '/proc/self/cwd')\n"
@@ -373,10 +464,14 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             "assert not os.getgroups(); "
             "assert {fd for fd in os.listdir('/proc/self/fd') "
             "if os.path.islink('/proc/self/fd/'+fd)} == {'0','1','2'}; "
-            "assert not os.access(sys.argv[1], os.X_OK)"
+            "assert all(not os.access(path, mode) for path in sys.argv[1:] "
+            "for mode in (os.X_OK, os.W_OK))"
         )
+        paths = [f"/proc/self/cwd/{case}/endpoint"]
+        if assignment:
+            paths.append("/proc/self/cwd/assignments")
         subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-c", task, f"/proc/self/cwd/{case}/endpoint"],
+            [sys.executable, "-I", "-S", "-B", "-c", task, *paths],
             user=role.TASK, group=role.TASK, extra_groups=(), stdin=subprocess.DEVNULL,
             env={}, check=True, timeout=role.remaining(cutoff),
         )
@@ -401,15 +496,19 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
         publisher_port = None
         if replacement:
             env.update(replacement_db_env(pg))
+            if assignment_fault:
+                env["NATIVE_PROVIDER_FIXTURE_ASSIGNMENT_FAULT"] = assignment_fault
         if case == "replacement-producer":
+            assert assignment is not None
             owner_port, caller_port = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            cleanup.enter_context(owner_port)
             publisher_port = cleanup.enter_context(caller_port)
             publisher_dir = base / "publisher-owner"
             publisher_dir.mkdir(mode=0o700)
-            with owner_port:
-                publisher = subprocess.Popen(publisher_test("replacement_publisher"), env=env.copy(),
-                                             cwd=publisher_dir, stdin=owner_port, pass_fds=pass_fds)
-            cleanup.callback(lambda: publisher.wait(timeout=role.remaining(cutoff + 3)))
+            owner_port.settimeout(role.remaining(cutoff))
+            native_starts = assignment.sql_starts - ISSUER_STARTS
+            role.check(0 < native_starts <= 255, "invalid assigned native startup allowance")
+            owner_port.send(assignment.commit.encode("ascii") + bytes([native_starts]))
         if deployed_task:
             task_listener = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
             task_address = f"rustflow-task-{os.urandom(16).hex()}"
@@ -442,13 +541,16 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
                         "import sys; sys.path.insert(0, '/proc/self/cwd'); "
                         "from fixture import queue_client; queue_client(sys.argv[1], float(sys.argv[2]))",
                         case, str(cutoff)]
-            native = subprocess.Popen(
-                argv,
-                user=role.CALLER, group=role.CALLER, extra_groups=(),
-                stdin=publisher_port if publisher_port is not None else (subprocess.DEVNULL if handoff else caller),
-                env=env, pass_fds=pass_fds, cwd=base if replacement else None,
-            )
-            if publisher is not None:
+            def start_caller():
+                return subprocess.Popen(
+                    argv,
+                    user=role.CALLER, group=role.CALLER, extra_groups=(),
+                    stdin=publisher_port if publisher_port is not None else (subprocess.DEVNULL if handoff else caller),
+                    env=env, pass_fds=pass_fds, cwd=base if replacement else None,
+                )
+
+            native = assignment.start_caller(start_caller) if assignment else start_caller()
+            if publisher_port is not None:
                 caller_port.close()
         with ExitStack() as process:
             pidfd = os.pidfd_open(native.pid)
@@ -463,11 +565,24 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
                     native.wait(timeout=2)
 
             process.callback(stop)
+            if publisher_port is not None:
+                publisher = bind_replacement_assignment(assignment, assignment_fault, owner_port,
+                                                        publisher_dir, env, pass_fds, cutoff, role)
+                if publisher is None:
+                    role.check(native.wait(timeout=role.remaining(cutoff)) == 0, "refused caller failed")
+                    role.check(not select.select([task_listener], [], [], 0)[0], "refusal entered task launch")
+                    role.check(not endpoint.exists() and not list(data.glob("*.trace")),
+                               "assignment refusal entered provider")
+                    return
+                cleanup.callback(lambda: publisher.wait(timeout=role.remaining(cutoff + 3)))
             if deployed_task and not claim_lost:
                 from tools.tests import native_task_launch_fixture as task_launch
 
-                task_observer = task_launch.launch(Path.cwd(), task_listener, native.pid, role,
-                                                   cutoff, process, refuse=case.endswith("-refused"))
+                def start_task():
+                    return task_launch.launch(Path.cwd(), task_listener, native.pid, role,
+                                              cutoff, process, refuse=case.endswith("-refused"))
+
+                task_observer = assignment.start_task_launcher(start_task) if assignment else start_task()
             if handoff:
                 # No attempt control channel existed at exec. The owner can
                 # only create it after the running caller sends its ticket.
@@ -498,10 +613,13 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
                     print("PASS native claim acknowledgment lost: no provider ticket, GET, PUT or task launch",
                           flush=True)
                     return
-                owner = AttemptProviderOwner.provision_for_caller(
-                    rendezvous, endpoint, launch,
-                    ticket=b"role-handoff-001", cutoff_ns=cutoff * 1_000_000_000,
-                )
+                options = {"ticket": b"role-handoff-001", "cutoff_ns": cutoff_ns}
+                if assignment:
+                    owner = AttemptProviderOwner.provision_assigned_for_caller(
+                        assignment, rendezvous, endpoint, launch, **options,
+                    )
+                else:
+                    owner = AttemptProviderOwner.provision_for_caller(rendezvous, endpoint, launch, **options)
                 cleanup.callback(owner.close)
                 probe_task()
             try:

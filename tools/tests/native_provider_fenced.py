@@ -52,7 +52,8 @@ def main(binary, workspace, mode="fenced"):
         raise RuntimeError("local Docker with cached postgres:16.4 is required")
     databases = {"fenced": len(FENCED_CASES), "attempt-fenced": len(ATTEMPT_FENCED_CASES),
                  "claim-commit-lost": 1, "claim-commit-deadline": 1, "replacement": 1,
-                 "replacement-publication-lost": 1}[mode]
+                 "replacement-publication-lost": 1, "replacement-assignment-mismatch": 1,
+                 "replacement-assignment-ambiguous": 1}[mode]
     with TemporaryDirectory(prefix="rf-fenced-") as directory:
         journey = Journey(Path(directory).resolve(), Path(docker).resolve())
         namespace = ("unshare", "--user", "--map-root-user", "--map-auto", "--net")

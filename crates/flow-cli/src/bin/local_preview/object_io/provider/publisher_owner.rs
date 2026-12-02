@@ -36,8 +36,15 @@ pub(super) fn with_user(mut config: tokio_postgres::Config, user: &str) -> tokio
 fn replacement_provision() {
     assert_eq!(rustix::process::geteuid().as_raw(), 0);
     let (dir, config) = pg_endpoint();
-    let admin = || connect_via(&dir, with_user(config.clone(), "postgres"));
-    PostgresTasks::initialize_local_preview(admin()).unwrap();
+    let starts = SqlStarts::new(2);
+    let admin = || {
+        starts.take().expect("fixture setup startup");
+        connect_via(&dir, with_user(config.clone(), "postgres"))
+    };
+    let deployment = PostgresTasks::initialize_local_preview(admin())
+        .unwrap()
+        .deployment()
+        .clone();
     let mut admin = admin();
     let mut tx = admin.transaction().unwrap();
     inventory::initialize(&mut tx).unwrap();
@@ -55,6 +62,10 @@ fn replacement_provision() {
         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO rf_discovery;")
         .unwrap();
     tx.commit().unwrap();
+    println!(
+        "ASSIGNMENT_DEPLOYMENT {}",
+        serde_json::to_string(&deployment).unwrap()
+    );
 }
 
 fn monotonic_ns() -> u64 {
@@ -92,6 +103,50 @@ pub(super) fn caller_port() -> UnixDatagram {
     let stdin = io::stdin();
     fcntl_setfd(stdin.as_fd(), FdFlags::CLOEXEC).unwrap();
     UnixDatagram::from(stdin.as_fd().try_clone_to_owned().unwrap())
+}
+
+pub(super) fn assigned_commit(port: &UnixDatagram, until: Instant) -> (String, u8) {
+    let mut frame = [0; 66];
+    assert_eq!(recv(port, &mut frame, until).unwrap(), 65);
+    assert!(
+        frame[..64]
+            .iter()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+    assert!(frame[64] != 0);
+    (String::from_utf8(frame[..64].to_vec()).unwrap(), frame[64])
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AssignedScope {
+    pub(super) commit: String,
+    pub(super) fence: flow_model::native_task::Fence,
+}
+
+pub(super) fn bind_claim(
+    port: &UnixDatagram,
+    claim: &Admission,
+    commit: &str,
+    until: Instant,
+) -> bool {
+    let mut scope = AssignedScope {
+        commit: commit.into(),
+        fence: claim.fence.clone(),
+    };
+    if assignment_fault() == "mismatch" {
+        scope.commit.replace_range(..1, "x");
+    }
+    let frame = serde_json::to_vec(&scope).unwrap();
+    assert!(frame.len() <= MAX_FRAME);
+    let mut reply = [0; 2];
+    send(port, &frame, until)
+        .and_then(|()| recv(port, &mut reply, until))
+        .is_ok_and(|count| count == 1 && reply[0] == b'A')
+}
+
+pub(super) fn assignment_fault() -> String {
+    env::var("NATIVE_PROVIDER_FIXTURE_ASSIGNMENT_FAULT").unwrap_or_default()
 }
 
 pub(super) fn publish(
@@ -156,8 +211,17 @@ fn replacement_publisher() {
         |ns: u64| Instant::now() + Duration::from_nanos(ns.saturating_sub(monotonic_ns()));
     let mut frame = [0; MAX_FRAME + 1];
     let mut until = deadline(cutoff_ns);
+    let scope: AssignedScope =
+        serde_json::from_str(&env::var("NATIVE_PROVIDER_FIXTURE_ASSIGNED_SCOPE").unwrap()).unwrap();
+    let starts = SqlStarts::new(
+        env::var("NATIVE_PROVIDER_FIXTURE_ISSUER_STARTS")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
     let mut bound_scope = None;
     let publication = (|| {
+        send(&port, b"A", until).map_err(|_| InventoryError::Unacknowledged)?;
         let len = recv(&port, &mut frame, until).map_err(|_| InventoryError::Unacknowledged)?;
         if len > MAX_FRAME {
             return Err(InventoryError::Denied);
@@ -167,23 +231,30 @@ fn replacement_publisher() {
         until = until
             .min(deadline(request.cutoff_ns))
             .min(Instant::now() + PORT_BUDGET);
-        if request.admission.fence.invocation.task != "produce" {
+        if request.admission.fence != scope.fence || scope.fence.invocation.task != "produce" {
             return Err(InventoryError::Denied);
         }
         let prepared = PreparedOrdinary::decode(request.record.as_bytes())
             .map_err(|_| InventoryError::InvalidRecord)?;
+        if prepared.envelope().0.commit != scope.commit
+            || prepared.envelope().0.fence != scope.fence
+        {
+            return Err(InventoryError::Denied);
+        }
+        starts.take().ok_or(InventoryError::Denied)?;
         inventory::allocate_original_publisher(
             &owner,
             LOGIN,
             &request.admission,
             request.confirmed_until_ms,
-            PRODUCER_COMMIT,
+            &scope.commit,
             &prepared,
             until.min(Instant::now() + SQL_BUDGET),
         )?;
         let fence = request.admission.fence;
         bound_scope = Some((fence.deployment, fence.attempt));
         let publish = |path| {
+            starts.take().ok_or(InventoryError::Denied)?;
             inventory::publish_bound(
                 &Inventory {
                     socket: path,
@@ -205,11 +276,12 @@ fn replacement_publisher() {
     // publication is ambiguous. If allocation was unacknowledged, report
     // unknown. A replacement owner can reconcile by exact original scope.
     if let Some((deployment, attempt)) = bound_scope {
+        starts.take().expect("assigned retirement startup");
         inventory::retire_bound_publisher(
             &owner,
             &deployment,
             &attempt,
-            PRODUCER_COMMIT,
+            &scope.commit,
             Instant::now() + SQL_BUDGET,
         )
         .unwrap();

@@ -125,6 +125,16 @@ class AttemptProviderOwner:
     """One private channel, one protected directory, at most one active exchange."""
 
     @classmethod
+    def provision_assigned_for_caller(cls, assignment, rendezvous, directory, launch, *, ticket, cutoff_ns):
+        """Consume the provider lane of an already debited operator launch."""
+        try:
+            assignment.take_provider_handoff(cutoff_ns)
+        except BaseException:
+            rendezvous.close()
+            raise
+        return cls.provision_for_caller(rendezvous, directory, launch, ticket=ticket, cutoff_ns=cutoff_ns)
+
+    @classmethod
     def provision_for_caller(cls, rendezvous, directory, launch, *, ticket, cutoff_ns):
         """Spend one preassigned rendezvous, only after the live caller admits it."""
         with rendezvous:

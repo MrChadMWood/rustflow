@@ -50,9 +50,22 @@ mod relay;
 const RETAINED_COMMIT: &str = "fixture:retained";
 const OUTPUT_COMMIT: &str = "fixture:ordinary-return";
 const RETAINED_BYTES: &[u8] = br#"{"count":41}"#;
-const PRODUCER_COMMIT: &str = "fixture:produced";
 const PRODUCED: &[u8] = br#"{"count":41}"#;
 const SQL_BUDGET: Duration = Duration::from_millis(900);
+
+// A spend is permanent for this assigned fixture process, including failed
+// starts. `take` is called before a one-start adapter; no API refunds it.
+struct SqlStarts(std::cell::Cell<u8>);
+
+impl SqlStarts {
+    fn new(count: u8) -> Self {
+        Self(std::cell::Cell::new(count))
+    }
+    fn take(&self) -> Option<()> {
+        self.0.set(self.0.get().checked_sub(1)?);
+        Some(())
+    }
+}
 
 #[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
@@ -84,6 +97,13 @@ fn deployment_owned_replacement_publication_lost_postgres() {
     run_fixture("replacement-publication-lost");
 }
 
+#[test]
+#[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
+fn deployment_owned_replacement_assignment_refusal_postgres() {
+    run_fixture("replacement-assignment-mismatch");
+    run_fixture("replacement-assignment-ambiguous");
+}
+
 fn publication_lost() -> bool {
     env::var_os("NATIVE_PROVIDER_FIXTURE_WITHHOLD_PUBLICATION").is_some()
 }
@@ -99,7 +119,10 @@ fn replacement_receipt_caller() {
         std::io::ErrorKind::PermissionDenied
     );
     let (dir, config) = pg_endpoint();
+    let assigned_commit = env::var("NATIVE_PROVIDER_FIXTURE_RECOVERY_COMMIT").unwrap();
+    let starts = SqlStarts::new(3);
     let config = publisher_owner::with_user(config, "rf_discovery");
+    starts.take().unwrap();
     let mut reader = connect_via(&dir, config.clone());
     let state = reader
         .query_one(
@@ -128,13 +151,14 @@ fn replacement_receipt_caller() {
     // The caller has only the fixture's DB endpoint and original scoped commit
     // identity, no transport to a provider/task and no serialized producer state.
     let until = Instant::now() + Duration::from_secs(3);
+    starts.take().unwrap();
     let prepared = inventory::reopen(
         &inventory::Inventory {
             socket: &upstream,
             config: &config,
         },
         deployment,
-        PRODUCER_COMMIT,
+        &assigned_commit,
         until,
     )
     .unwrap()
@@ -146,6 +170,7 @@ fn replacement_receipt_caller() {
     assert_eq!(reference.blob_digest(), blob_digest(PRODUCED));
     assert_eq!(reference.byte_count(), PRODUCED.len() as u64);
     assert_eq!(reference.s3_object().unwrap().version_id, "produced+1/=");
+    starts.take().unwrap();
     let mut owner = Acceptance::attach(&upstream, &config, deployment.clone(), until).unwrap();
     let receipt = prepared.replay(&mut owner, until).unwrap();
     if publication_lost() {
@@ -271,9 +296,11 @@ fn accept_replacement(
     (completion, bundle): (&Completion, &ResultBundle),
     cutoff: Instant,
     withhold: bool,
+    starts: &SqlStarts,
 ) -> Result<Receipt, Error> {
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
+    starts.take().expect("assigned acceptance startup");
     let attach = |path| attach_acceptance(pool, path, &config, observer.deployment(), cutoff);
     let complete = |owner: &mut Acceptance| {
         let now = Instant::now();
@@ -669,7 +696,6 @@ pub(super) fn replacement(
 
     const CONSUMED: &[u8] = br#"{"count":42}"#;
     const NAMES: [&str; 3] = ["produce", "consume", "missing"];
-    const COMMITS: [&str; 3] = [PRODUCER_COMMIT, "fixture:consumed", "fixture:missing"];
     const CAP: u64 = 96_000;
     const FIRST_PRODUCER_LEASE_MS: u32 = 12_000;
     let index = match case {
@@ -693,6 +719,25 @@ pub(super) fn replacement(
         assert_eq!(fs::read_dir("private").unwrap().count(), 0);
     }
     let publisher = (index == 0).then(publisher_owner::caller_port);
+    let provider_cutoff = handoff.deadline().unwrap();
+    let (own_commit, allowance) = if let Some(port) = &publisher {
+        publisher_owner::assigned_commit(port, provider_cutoff)
+    } else {
+        (
+            if index == 1 {
+                "fixture:consumed"
+            } else {
+                "fixture:missing"
+            }
+            .to_owned(),
+            5,
+        )
+    };
+    let starts = SqlStarts::new(allowance);
+    let connect = || {
+        starts.take().expect("assigned native/probe startup");
+        self::connect()
+    };
     let source = format!(
         r#"from flow_sdk.local import task
 
@@ -758,7 +803,6 @@ def missing(value):
         retained: Default::default(),
         retained_objects: Default::default(),
     });
-    let provider_cutoff = handoff.deadline().unwrap();
     let mut store = PostgresTasks::open_local_preview(connect()).unwrap();
     let native_cutoff = if index == 0 {
         let mut sql = connect();
@@ -784,6 +828,7 @@ def missing(value):
         );
         let (dir, config) = pg_endpoint();
         for role in ["postgres", "rf_publisher"] {
+            starts.take().expect("assigned denial probe startup");
             let denied = Config::from(publisher_owner::with_user(config.clone(), role))
                 .host_path(&dir)
                 .connect_timeout(Duration::from_secs(2))
@@ -820,12 +865,13 @@ def missing(value):
     };
     let observer = PostgresTasks::open_local_preview(connect()).unwrap();
     let entry = &entries[index];
-    let commit = COMMITS[index];
+    let commit = own_commit.as_str();
     assert!(observer.lookup(commit).unwrap().is_none());
     let worker = store.register_worker(case).unwrap();
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
     let control = native_cutoff.map(|_| {
+        starts.take().expect("assigned renewal owner startup");
         ReservedControl::attach(
             pool,
             &upstream,
@@ -842,6 +888,7 @@ def missing(value):
     };
     let try_claim = || {
         provider_attempt::claim_with(pool, entry, &objects, |id| {
+            starts.take().ok_or(Error::ControlUnacknowledged)?;
             claim_ordinary_once(
                 &upstream,
                 &config,
@@ -860,6 +907,7 @@ def missing(value):
             try_claim(),
             Err(ClaimFailure::Admission(Refusal::Saturated))
         ));
+        starts.take().expect("assigned saturation probe startup");
         assert_unclaimed(&entry.invocation.id);
         assert!(observer.lookup(commit).unwrap().is_none());
         drop(occupied);
@@ -867,6 +915,27 @@ def missing(value):
     }
     let attempt = try_claim().unwrap().unwrap();
     let claim = attempt.admission().clone();
+    if let Some(port) = &publisher {
+        let acknowledged = publisher_owner::bind_claim(
+            port,
+            &claim,
+            commit,
+            provider_cutoff.min(Instant::now() + Duration::from_secs(3)),
+        );
+        if !publisher_owner::assignment_fault().is_empty() {
+            assert!(!acknowledged);
+            assert!(observer.lookup(commit).unwrap().is_none());
+            assert!(observer.pending_outcomes(16).unwrap().is_empty());
+            assert!(connect().query_one(
+                "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'rf_publisher') AND NOT EXISTS (SELECT 1 FROM flow_native_v1.acceptance)", &[],
+            ).map(|row| row.get::<_, bool>(0)).unwrap());
+            return;
+        }
+        assert!(
+            acknowledged,
+            "unacknowledged operator bind, refuse before staging"
+        );
+    }
     let expected = |bytes: &[u8], version: &str| {
         ArtifactRef::s3(
             NAMESPACE,
@@ -880,7 +949,6 @@ def missing(value):
     let inputs = match claim.predecessors.as_slice() {
         [] if index == 0 => Default::default(),
         [producer] if index != 0 => {
-            assert_eq!(producer.commit, COMMITS[0]);
             verify_predecessor(&observer, &claim, producer, false).unwrap();
             let retained = observer.lookup(&producer.commit).unwrap().unwrap();
             assert_ne!(retained.completion.fence.worker_incarnation, worker);
@@ -911,8 +979,12 @@ def missing(value):
         pending,
         match index {
             0 => vec![],
-            1 => vec![COMMITS[0]],
-            _ => vec![COMMITS[1], COMMITS[0]],
+            1 => vec![claim.predecessors[0].commit.as_str()],
+            _ => {
+                let mut expected = vec!["fixture:consumed", claim.predecessors[0].commit.as_str()];
+                expected.sort_unstable();
+                expected
+            }
         }
     );
     if index == 2 {
@@ -971,14 +1043,15 @@ def missing(value):
                 prepared.envelope(),
                 authority,
                 true,
+                &starts,
             )
         });
         let accepted = !publication_lost();
         if accepted {
-            assert!(matches!(
-                result,
-                Ok(Some(Err(Error::ControlUnacknowledged)))
-            ));
+            assert!(
+                matches!(result, Ok(Some(Err(Error::ControlUnacknowledged)))),
+                "{result:?}"
+            );
             // Observation only. This caller does not replay on a new owner.
             let (completion, bundle) = prepared.envelope();
             assert_eq!(
@@ -1036,6 +1109,7 @@ def missing(value):
         (&completion, &bundle),
         provider_cutoff,
         false,
+        &starts,
     )
     .unwrap();
     assert_eq!(receipt.completion, completion);

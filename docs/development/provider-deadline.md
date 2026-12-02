@@ -1,4 +1,375 @@
-# Opt-in provider deadline supervision (R32-M2-01 development seam)
+# Shared ordinary deployment and provider supervision (R32-M2-01)
+
+## First installed shared deployment
+
+This is the selected support boundary for one installed ordinary object handoff,
+not current command support. Shared dispatch remains disabled. The adopted
+requirements are compatible workers without producer-private paths, authenticated
+access to PostgreSQL and reachable versioned storage, exact accepted references,
+fenced transitions, honest uncertainty and inactive restore. The dedicated
+deployment, finite admission budget and operator maintenance barrier below are
+chosen mechanisms for this slice, not general r3.2 topology requirements.
+
+### Actors and authority
+
+- **Deployment operator:** one trust domain owns a dedicated PostgreSQL cluster
+  and RustFlow database, one active namespace/incarnation, a dedicated versioned
+  bucket, and separately provisioned Linux worker hosts. The cluster has no
+  unrelated tenants, automatic failover, pooler or unmanaged clients. The
+  operator pins endpoint identities, trust roots, database/incarnation, bucket
+  and workspace, host placements, and process and resource limits independently
+  of task source or requests. No task can select a provider binding or DSN.
+- **Trusted launcher and native caller:** the host operator installs the trusted
+  absolute binaries, interpreter/bootstrap and configuration, provisions a
+  private attempt directory and assigns distinct caller, provider and task
+  UID/GID pairs. Use the deployment-owned PID-namespace launch, with an
+  acknowledged launch/lifetime channel and exec-time FD exclusion, not a nested
+  user mapping from the dropped caller, same-UID direct launch or a fallback.
+  Give the native caller only its data-plane SQL identity and private one-shot
+  launch, provider and publication endpoints; no role DDL, unrestricted schema
+  ownership, publisher login or S3 credential. Native SQL callers and their
+  installed binaries are trusted within this entire deployment: table grants
+  are not isolation from a malicious native client. No project imports may run
+  under those principals; any definition evaluation, site hooks, codec and task
+  execution run on the task side of the credential boundary.
+- **Provider:** only the fixed provider bootstrap/SDK child uses S3 credentials.
+  Use one configured HTTPS S3 endpoint with verified identity and SigV4, explicit
+  non-task-controlled credentials, versioning status check, exact-version GET
+  and bounded single PUT. Grant only bucket versioning read and object PUT and
+  version GET for the deployment's data; no delete, lifecycle/retention, list,
+  latest-version read or bucket administration. Do not authorize credential
+  helpers, redirects to another endpoint, or SDK retries. Keep credentials off
+  the task filesystem, environment, stdio and received descriptors. Only
+  verified input stages and the bounded output stage cross to the task.
+- **Publication and recovery operators:** preassign a private one-shot mediated
+  publication port to the original native caller. The deployment-owned issuer
+  uses its separate database administration identity to allocate and bind a
+  new, reserved cluster role name in one transaction; authenticate as the
+  restricted publisher only after allocation ACK. The native caller never gets
+  that credential. Keep admin credentials on the trusted side; neither owner
+  nor publisher accepts an endpoint, role name or arbitrary invocation from the
+  port. Revoke default `PUBLIC` database/schema/function access where it would
+  let a serving principal exceed its grants; exclude role membership and grants
+  that permit impersonation of the owner or publisher. Independently
+  authenticated exact retirement and metadata-only discovery/receipt replay use
+  separate grants from task execution. See the
+  [prepared-completion contract](ordinary-prepared-completion-recovery.md).
+  The operator must be able to supply original operation scope after the issuer
+  and caller are gone: preserve the trusted original cluster binding, namespace,
+  incarnation, exact attempt ID and stable commit key outside their ephemeral
+  files before sending allocation. Durably capture the exact attempt ID from
+  the acknowledged claim and bind it to the preassigned commit key, not a
+  caller-selected retirement target. A missing scope is not a reason to scan for
+  candidate roles, trust a supplied hash or reissue. A recovery read may expose
+  the whole deployment's inventory; it is not for an untrusted tenant.
+- **Task:** ordinary compatible Python environment, trusted project, imports
+  and codecs for this slice; no data-plane or admin login, provider access or
+  means to inherit, read or borrow their authority. Run with empty supplementary
+  groups, no usable privilege and `no_new_privs`; use OS protections against
+  opening credential/socket paths and inspecting trusted processes. This does
+  not qualify adversarial Python, same-UID isolation, general network/mount
+  sandboxing, or universal process-tree or external-effect termination.
+
+### Allocation, retention and restore
+
+Provision a finite lifetime budget for new attempts, publisher names/bindings,
+prepared records and real PUTs (including unacknowledged PUTs), and size SQL
+data/indexes/WAL/backups and versioned storage for that budget. Fix maximum
+record and object sizes (use the existing 4 KiB envelope cap; the fixture's
+64-row limit is not production sizing). Reserve a unique operation scope and a
+record/role/PUT allowance before its effect path; never substitute another role
+or key after an ambiguous response. Confirmed `NOLOGIN` plus retired binding
+stops publication but leaves the exact role identity and pin available. It
+does not disconnect an existing session or clear its SQL charge.
+
+For this finite slice there is **no online reclamation** of roles/bindings,
+pins or object versions. The operator disables rules that expire current or
+noncurrent versions and excludes deletion and versioning suspension by serving
+principals. Retain the authoritative SQL records and exact versions for accepted,
+in-flight and unknown work, including unreferenced versions a lost PUT could
+have created. Reserve conservatively for every possible PUT at its byte cap; do
+not compute retained storage only from accepted references. Stop new admission
+before exhaustion, keeping protected recovery/inspection headroom. A
+maintenance restart does not replenish this durable allocation budget. No
+ongoing GC or rollover is promised by this slice.
+
+Restore is **inactive and isolated**. Never start serving from a copied database
+in place of the live one or point restored workers at the live writer's bucket
+as writable. Preserve the original metadata and exact versions with continuous
+retention, including unresolved work. Copying identical bytes to a new version
+does not restore a pinned version. A backup/inspection copy must be isolated
+from serving networks/credentials before it starts; do not enable copied
+publisher roles or rebind their OIDs/names to new logins. Native shared-object
+restore currently refuses. Keep that refusal for active restore or resume from
+a backup in this slice. Any later activation requires a new native incarnation,
+preserved fencing/admission history, exact version reachability and integrity,
+and a reviewed retention and role isolation procedure; restore never resolves
+external effects. This does not exclude replacement against the unchanged live
+deployment.
+
+### Capacity and bounded maintenance recovery
+
+The launcher reserves the full attempt envelope before native claim. Budget
+local task/owner/bootstrap/SDK processes (including unreaped children), all
+ends of private control and launch channels, queued rights and aliases, sockets,
+staging/memfd bytes at codec maxima, output/verification copy overlap, and FDs
+and execution capacity for control. Sum disjoint host allotments against host
+limits; a per-runner mutex or `RLIMIT_NOFILE` is not aggregate admission. The
+provider lane is one exchange at a time; only its correlated terminal evidence
+and disposal of caller-owned resources permit local refund. Keep the otherwise
+unconfirmed allowance charged. Confirmed cleanup never implies no PUT.
+
+For the first supported PostgreSQL profile, charge **one ticket per physical
+connection startup** against a finite allowance for the current server run,
+including pre-authentication, failed or half-open starts, and acknowledged and
+unacknowledged exchanges. An attempt pre-reserves its maximum starts: claim,
+renewal owner(s) (bounded by the fixed attempt cutoff and configured cadence/budget),
+issuer allocation, restricted publication, issuer retirement and final
+acceptance. Count any separate connection for attachment, submission, readiness
+or other runner operations too; prohibit implicit reconnect. Reserve additional
+independent tickets for metadata discovery, receipt replay, exact retirement
+after issuer loss and operator/health checks. Reserve server background and
+admin headroom separately. The sum of all serving allotments and the separate
+recovery and admin allotments must fit the server budget at once, even if no
+submitted startup has cleaned up. Enforce both a server connection limit and the
+deployment's smaller explicit startup budget; neither limit is evidence that a
+particular backend disappeared. Provision disjoint one-use startup allowances
+for trusted callers/owners across hosts. Debit those allotments in the
+operator's durable launch assignments before enabling them; never reassign a
+launched allowance even after process loss. Refuse before claim when the
+complete allowance will not fit. This conservative policy does **not** recycle a
+submitted SQL ticket during the same server run. A ticket reserved but never
+sent may be returned only by the owner that can prove it was never used.
+
+The operator's supported replenishment is one **maintenance stop/start of the
+same dedicated persistent cluster**, not per-session recovery:
+
+1. Close admissions and block all old client starts, including pre-authentication
+   access. Revoke the old launch allotments and quiesce or isolate the old
+   worker/owner processes so they cannot reconnect on reopen. Preserve operation
+   identities and holds; when possible use the reserved read/retirement capacity
+   without entering a fresh send path.
+2. Within a preselected maintenance deadline, request a controlled fast shutdown
+   through the deployment's PostgreSQL service owner and require positive evidence
+   of complete stop of that specific server instance, including all sessions and
+   pending startups (e.g. successful controlled stop and no processes left in
+   the isolated service cgroup, with automatic restart disabled).
+   `pg_stat_activity`, elapsed time, a port probe, cancellation,
+   `NOLOGIN`, caller close and a restart request are not that barrier. If any
+   prerequisite or observation is missing, keep admissions shut and the old
+   charges; no background retry or forced reset is implied.
+3. Start the same persistent data directory under the closed admission gate and
+   verify authenticated healthy service, cluster/database and native deployment
+   identity with the reserved operations lane. Fence off old client access and
+   confirm exact publisher retirement where needed before granting new access.
+   Only then issue a new finite SQL allowance for fresh launch assignments.
+   Timeout or identity mismatch leaves it closed. This resets only the physical
+   server-run charge. Local task/provider debts still require their own cleanup
+   evidence; unknown effects, stable keys, native attempts, and retained inventory
+   and version debts are unchanged. A receipt may positively reconcile an
+   accepted decision; a missing pin or receipt never authorizes resend or retry.
+
+Admission and maintenance use the deployment operator, existing launcher and
+PostgreSQL service ownership, not a new broker, scheduler, watchdog or background
+recovery service. This profile does not promise continuous availability across
+maintenance or automatic recovery on a shared or managed PostgreSQL service
+without that barrier.
+
+#### Operator-local launch assignment (internal)
+
+`tools/deployment_assignment.py` implements the exclusive pre-launch debit for
+one operator and one server run. The operator explicitly initializes one
+private `0700` root on a local filesystem with durable file and directory
+`fsync`; its ancestors and selected path must be operator-controlled and not
+replaceable by serving roles. Never clone, move over, or reinitialize a store
+to recover serving capacity. The immutable plan binds namespace, incarnation,
+operator-selected server-run identity, a finite number of numbered slots,
+and separate per-slot SQL-start, stage-byte and FD allowances. Each slot
+assigns one ordinary task lane and at most one provider lane. Size the uniform
+allowances for all work that can use a slot and provision the separate
+operations/recovery headroom; the assignment store does not substitute for
+native admission or meter sockets in the PostgreSQL driver.
+
+An exclusive debit spends the whole slot. `O_EXCL` rejects an existing name,
+including an interrupted write; the launcher must observe file and directory
+sync and a live original cutoff before it receives a process-local gate.
+The gate authorizes at most one fixed caller launch, one task-launch owner
+and one provider handoff, through separately preassigned endpoints. The
+mapped fixture uses its existing PID-namespace launcher and calls
+`AttemptProviderOwner.provision_assigned_for_caller` with the original cutoff.
+Refusal consumes no endpoint beyond closing the rejected private rendezvous;
+there is no fallback. Launch callbacks are trusted, use the same cutoff and
+retain their supervision duties; this does not put a hard wall-clock bound on
+filesystem sync, process spawn or kernel exit. A late debit never authorizes
+launch even if the durable slot was spent. No grant survives owner loss. SQL
+tickets, local process/FD/stage debt and retained records or versions have
+different lifetimes: no local reap, connection close or receipt replay refunds
+an allotment. The assignment store itself exposes no reset API.
+
+The stable commit key is derived from the original deployment, server run and
+slot. The live trusted claim owner must supply its exact acknowledged attempt
+ID to `bind_acknowledged`; it is not an assertion checked by parsing an
+admission. The allocation gate calls the trusted issuer only after the exact
+scope is stored and synced. Reopen can read that scope for retirement only,
+never mint a launch or publication grant. A read can make a complete record
+durable for exact retirement even after a lost bind result; it cannot resume
+allocation. The mapped PostgreSQL producer now receives the operator's stable
+key and its SQL-start allotment over the preassigned private datagram port.
+After the native claim ACK and before staging, it returns the exact fence and
+key. The operator checks the scope, syncs the binding, and hands its endpoint
+only to the one issuer it starts through the allocation gate. The issuer
+acknowledges that handoff, then later matches the full fence and key again
+against both the publication request and the prepared envelope before invoking
+the existing SQL allocation. A mismatched scope, lost bind acknowledgment or
+reopened slot cannot start an issuer or launch the body. A fresh recovery
+process uses the original commit obtained from the reopened operator binding;
+it cannot provision an issuer.
+
+The mapped issuer has three separate startup spends (allocation, publication,
+retirement); the caller owns the rest of the debited allowance. The mapped
+producer spends before its synchronous data-plane/probe connections, renewal
+owner, claim and final acceptance owner. Renewal on the existing attached
+owner is not another startup. The test relay's upstream connection is the
+physical start represented by the corresponding owner spend, not additional
+available capacity. Separate fixture-only spends cover setup, metadata replay,
+downstream workers and saturation inspection. External fixture server/admin
+setup, non-replacement test routes, production submission/readiness/inspection,
+remote startup and independent retirement remain outside this joined accounting.
+The shared transport interface needs one non-refundable permit immediately
+before each physical PostgreSQL dial, including pre-authentication and failed
+starts. No fallback or internal reconnect may bypass that permit. Distinct
+explicit issuer, publisher, retirement and native data-plane identities must
+be configured on the appropriate trusted side; the Unix peer fixture still
+uses the same admin role for issuance and retirement, not a production
+credential model. No secret goes in a debit, binding or task/provider handoff.
+
+Focused checks: `python3 -B -m unittest -v tools.tests.test_deployment_assignment`
+covers simultaneous exclusive allocation, process interruption after durable
+debit, short/late writes, reopen, exact bind and binding sync failure, and
+refusal on real private sockets. The mapped `handoff_provider_roles` fixture
+below composes the successful debit with real separated UIDs, the existing
+launcher, and offline provider exchanges. The mapped exact PostgreSQL cases
+below also exercise the real claim, private bind/issuer and the lost upstream
+commit replies. `deployment_owned_replacement_assignment_refusal_postgres`
+runs a wrong assigned commit and a withheld bind response after durable sync;
+neither starts an issuer, stages inputs, launches the task or submits a PUT,
+and reopening cannot debit the same slot again. This does not exercise
+installed admission or remote SQL startup.
+
+#### Dedicated SQL epoch maintenance (internal)
+
+`tools/deployment_maintenance.py` wraps the same assignment store in a durable
+operator admission barrier. A process lock serializes maintenance and launch
+release; admission refuses immediately on contention. The current epoch is
+closed and synced before the operator adapter can fence or stop anything.
+Previously obtained store handles and live grants cannot debit or release a
+launch while closed or after their epoch is superseded. An already launched
+caller is not recalled by the file barrier: the service owner must fence its
+access, including pre-authentication starts, independently.
+
+The trusted adapter is scoped to one service instance and persistent cluster.
+It must fence old access, positively observe complete exit of the exact
+original service generation, restart in isolation, authenticate and check the
+persistent cluster identity and a new service generation, and confirm stale
+access is still fenced. Only then can the barrier publish the ready record for
+a new epoch. Incomplete maintenance, a changed cluster, and a missing access
+confirmation all leave admission closed on reopen. Re-entry is permitted only
+through the same observations of the recorded original generation. If a
+restart already happened and its stop cannot be confirmed, no grant is
+issued. There is no automatic restart, service implementation or forced reset.
+
+New launch slots are separate lifetime allocations reserved in advance. Size
+local/process/stage capacity and durable role, pin and object budgets for
+**all** configured cohorts; no old slot or operation identity is recycled.
+Maintenance does not mutate old assignments or bindings, grant repeat authority,
+retire a role, delete a version, or resolve any unknown outcome.
+
+Focused evidence: `RUSTFLOW_TEST_SQL_EPOCH=1 python3.14 -B -m unittest -v
+tools.tests.test_deployment_maintenance tools.tests.test_deployment_assignment`
+uses a disposable cached PostgreSQL 16.4 instance with persistent `PGDATA`,
+network disabled and automatic restart disabled. The service owner fences an
+old client UID at its Unix socket directory while its admitted session remains
+live. An incomplete stop leaves the durable barrier closed. PostgreSQL fast
+shutdown and the isolated container's acknowledged complete exit precede the
+same-container restart. The fixture checks the system identifier, fresh
+postmaster start and denial of the old UID at both endpoints before new work.
+It verifies retained role, operation record, unresolved SQL row and local
+version canaries; these are not a live S3/remote-ack or physical task cleanup
+test. The production join still needs an operator adapter that observes whole
+service exit and fences **all** stale credentials/paths before readiness,
+including DB-host-local peer access and new remote starts. The Docker
+test adapter is not a production service-control or TLS configuration.
+
+### Sequence and required evidence before activation
+
+1. **Provision and install.** Build the exact composed artifact and install it
+   without source-tree imports on separately provisioned Linux workers with no
+   access to one another's private files. Configure the dedicated persistent
+   PostgreSQL and real versioned S3 endpoint, role grants, launcher and
+   retirement/recovery identities, and enforce the above ceilings. Qualify the
+   TLS owner's bounded authenticated PostgreSQL path across *every required*
+   shared operation; no Unix/cleartext/synchronous fallback for a remote call.
+   Record actual hosts/versions (task and helper Python separately), endpoints
+   without secrets, artifact ID and exact commands. Exercise denied DB, provider,
+   publisher and control access as the task UID, including exec FD and env
+   observations, and refusal on exhausted launch or SQL headroom before claim.
+2. **Produce via the installed ordinary CLI/SDK.** Submit a Python
+   strict-JSON producer/dependent DAG with stable keys, no seed artifact or
+   private CAS. Reserve before claim; only an acknowledged native admission
+   opens handoff and launch. Run one body across its first lease, with bounded
+   acknowledged renewal on the separate lane and no extension of the task
+   cutoff. Freeze the returned `{"count":41}` and submit one sealed PUT. Observe
+   the real non-null returned version, exact record/role binding and fresh
+   inventory ACK. Use one exact-version, full-byte verified GET and the common
+   fenced SQL decision. Observe the exact receipt, bundle and outbox row
+   together; no success is accepted before the decision.
+3. **Replace against the same live deployment.** First exercise the direct
+   configured endpoints; then in a disposable fault run withhold final acceptance's
+   acknowledged COMMIT/idle response after a separate SQL observer sees the
+   commit. Require bounded unknown, no reconnect/resend and retained SQL
+   charge. Reap the producer and remove its attempt directory; a freshly
+   installed metadata-only process must discover the pin and replay the exact
+   receipt using only trusted original binding and key, with no task/provider
+   access. On the other host a fresh worker resumes the existing plan without
+   resubmitting it, claims the dependent once and consumes the exact accepted
+   version even with an equal-byte newer version present. Return and accept
+   `{"count":42}`. Assert exact versions, digests, attempt/outbox counts, and no
+   dependency on producer folders, runtime state, or exact interpreter path.
+4. **Prove refusal and recovery on the same path.** Independently lose claim,
+   renewal, PUT, allocation and publication acknowledgments. Require no launch
+   on unknown claim, no further send under an unconfirmed renewal, no verification
+   or write repeat on unknown PUT, and no final acceptance on unknown
+   allocation/publication. Confirm atomic allocation
+   and exact retirement after owner loss without affecting another role. In a
+   disposable fault case make the accepted version unavailable and show the
+   exact GET fails before body launch without fallback. Exercise a charged SQL
+   startup/commit during admission pressure and maintenance: an incomplete stop
+   leaves the budget closed; a confirmed stop and same-cluster restart with old
+   access fenced enable fresh admission without clearing the unknown outcome or
+   dropping retained evidence. Demonstrate inactive/isolated restore refusal
+   before effects, not active restore. Capture actual trace/SQL and resource
+   observations, not just configure a timeout or assert that a client exited.
+
+Use the composed replacement and loss fixtures below plus the
+[allocation/retirement evidence](ordinary-prepared-completion-recovery.md#focused-evidence)
+as regression oracles, not qualification substitutes. The maintained HTTP
+MinIO native fixture is live storage evidence at another boundary, not this
+installed HTTPS/role-separated path. Record the installed command, exact source
+and limits in existing acceptance bindings (in particular the shared-object
+portion of R32-WP05); do not claim full M2-01/M2-02, other codecs/checkpoints,
+protected operations, arbitrary-effect retry, shared restore activation,
+multi-tenant isolation or aggregate performance from this increment.
+
+**Unimplemented joins at the fixture cut:** an installed deployment launch and
+control entry with validated private roles/FDs, original-scope persistence and a
+production authenticated publisher/retirement binding, startup allowance and
+maintenance ownership, and clean installation of the provider/runtime against
+the selected live versioned endpoint. PostgreSQL transport is a separate join.
+The exact remote/role credentials and source of trusted launch allotments must
+be settled at composition; do not wire fixture UID mappings, role names or
+fault relays into a public runner.
+
+## Opt-in provider deadline supervision (development seam)
 
 `tools.s3_provider_supervisor.serve_s3_once_supervised` is an uninstalled
 function for a trusted, disposable Linux bootstrap. It owns one already
