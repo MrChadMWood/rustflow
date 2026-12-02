@@ -27,7 +27,8 @@ class S3ProviderIPC:
         self._binding = binding
 
     def serve_once(
-        self, conn: socket.socket, roles: ipc.DeploymentRoles, *, deadline: float
+        self, conn: socket.socket, roles: ipc.DeploymentRoles, *, deadline: float,
+        operation: Literal["G", "P"] | None = None,
     ) -> None:
         """Own/close one accepted connection; expose only pre-bound read and put."""
         ipc.serve_provider_once(
@@ -35,8 +36,8 @@ class S3ProviderIPC:
             roles,
             byte_limit=self._binding.byte_limit,
             deadline=deadline,
-            put=self._provider.put,
-            get_exact=self._get_exact,
+            put=self._provider.put if operation != "G" else None,
+            get_exact=self._get_exact if operation != "P" else None,
         )
 
     def _get_exact(

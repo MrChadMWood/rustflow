@@ -21,8 +21,9 @@ and body/client close are inside that one disposable process and budget.
 
 The parent waits independently of SDK progress, through the pidfd. At expiry
 it sends `SIGKILL` to that pidfd, never to a numeric PID. Child death and reap
-must be observed with nonblocking waits; the cleanup observation budget is
-500 ms, not additional SDK time. Bootstrap setup failure before gate release
+must be observed with nonblocking waits; cleanup observation adds at most
+500 ms, capped at the original work cutoff plus 500 ms, not additional SDK
+time. Bootstrap setup failure before gate release
 allows no SDK work, and does not use a numeric-PID signal fallback. A missing
 terminal observation is an error: retire the bootstrap, keep the slot charged
 until the deployment can account for the process, and do not replace it in a
@@ -90,12 +91,10 @@ deadline. The existing provider IPC still authenticates both data peers and
 handles the request exactly once; no control records or storage selectors go
 over that IPC.
 
-The deployment owner sends `T` with that sequence only after it has closed the
-one-shot listener and accounted for accepted/queued sockets and their rights,
-the SDK child, and its own exact bootstrap. The fixture uses the actual
-pidfd supervisor, then reaps the exact bootstrap as its direct parent; the
-trusted bootstrap succeeds only after supervised child reap and socket
-disposal. Bare process exit or a process found by PID is not that proof.
+The deployment owner sends `T` with that sequence only after the one-shot
+listener has closed and it has accounted for accepted/queued sockets and their
+rights, the SDK child, and the exact bootstrap. Bare process exit or a process
+found by PID is not that proof.
 Factories must still be child-contained as above. On unconfirmed supervision,
 withhold evidence and retire the bootstrap; do not replace it under an
 unresolved charge. Closing the control stream is not evidence either.
@@ -110,38 +109,86 @@ about provider write absence or repeat authority. Unknown PUT remains unknown
 and blocks subsequent operations on that attempt, while confirmed local
 cleanup permits refund when the permit is dropped.
 
-There is **no installed owner/provisioner**. The existing pathname-only
-provider binding does not own the listener or its accept queue, cannot bind
-a bootstrap to a particular attempt, and cannot reap it. A production owner
-must supply the exclusive FD handoff, provider-role launch and direct reap
-or equivalent trustworthy process/queue ownership with bounded startup and
-the same cutoff. A shared listener UID, readiness file, or provider data
-reply cannot substitute. This seam does not install a scheduler, activate
-shared dispatch, or change native acceptance.
+### Internal deployment owner
+
+`tools.provider_provisioning.AttemptProviderOwner` is an uninstalled
+composition for one admitted attempt. It creates a fresh control socket pair
+and claims a new attempt directory under a deployment-controlled local parent.
+The caller takes exactly one CLOEXEC endpoint; the owner keeps the other.
+Bind `CleanupOwner` to the two fixed socket paths and the same Linux monotonic
+cutoff, translated conservatively to `Instant`. A different deadline cannot
+start an exchange on that permit. The owner does not accept paths, deadlines,
+commands, auth, storage binding or credentials over the control channel. A
+shared listener UID, readiness file, or provider data reply cannot substitute.
+
+The owner requires a dedicated, single-threaded Linux deployment process with
+authority to set all three provider UIDs/GIDs and drop supplementary groups
+(UID 0 in the trusted role namespace; no task or SDK runs as that owner).
+Configure three distinct dedicated UID/GID pairs in one trusted UID/PID/time
+namespace, with no task member in the caller group. Provision normal process
+security settings with no privilege retention, default child reaping and no
+custom fork/signal hooks. All path components, cwd, executable, interpreter,
+loader and imports must be trusted and not task/caller/provider-writable.
+These are deployment preconditions, not inferred from a pathname. Account
+for the owner, its private control FD and the peak bootstrap/SDK topology at
+admission. Do not pass the control capability to the task, even via stdio.
+
+On each matching start, the owner binds the selected Unix seqpacket socket
+in the caller-traversable, deployment-owned directory without adopting an
+existing entry. Only the credential-dropped provider bootstrap calls
+`listen` (Linux snapshots the peer credentials there). The gated fork/exec
+passes only that FD and a private readiness pipe, with stdio replaced,
+empty environment and `no_new_privs`. The owner closes its listener copy
+before launch release, holds the exact bootstrap's pidfd and observes its
+readiness pipe only within the original budget. The bootstrap must call
+`serve_provisioned_bootstrap` with the trusted binding and explicit,
+child-contained client factory, and exit zero only if that helper certifies
+supervision. Do not use ambient SDK profiles, credential chains, helpers or
+task data for provider config. The helper closes the sole listener on accept
+(disposing of the remaining queue and rights), then runs the one-shot
+supervisor with only the selected operation enabled and the unchanged work
+cutoff. The owner reaps the exact bootstrap via pidfd and unlinks its socket
+entry before sending a terminal record, no later than the work cutoff plus
+500 ms. A launch, supervision or reap failure retires the owner without
+such a record. No numeric PID signal, replacement, or fallback follows.
+Leave the attempt directory reserved for deployment retirement; never adopt it
+as a new attempt.
+
+There is **no installed provisioning route**. The existing ordinary task
+launcher maps a task role; it does not bootstrap this dedicated deployment
+owner or hand an owner-created capability into an already running trusted
+shared caller. Installed integration still needs that launch/handoff under
+the actual deployment confinement, explicit credential provisioning and
+aggregate accounting. This seam does not install a scheduler, activate shared
+dispatch, or change native acceptance.
 
 ### Offline ordinary bridge fixture
 
 Using the offline helper packages and mapped Linux roles described below:
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target/m201-cleanup/rust"
+export CARGO_TARGET_DIR="$PWD/target/m201-provision/rust"
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
 export NATIVE_PROVIDER_FIXTURE_PYTHON=/usr/bin/python3.14
-export NATIVE_PROVIDER_FIXTURE_DEPS="$PWD/target/m201-cleanup/python"
+export NATIVE_PROVIDER_FIXTURE_DEPS="$PWD/target/m201-provision/python"
 cargo test --offline --locked -j 2 -p flow-cli --bin flow-local -- \
   --ignored --exact runner::object_io::provider::tests::cleanup_provider_roles --nocapture
 ```
 
 With Linux 6.18.48, Rust 1.98.1, CPython 3.14.7 and Botocore 1.44.10,
-the fixture used real mapped peer roles, private Unix sockets and sealed
-descriptors; only the SDK HTTP transport was substituted. One permit covered
-an exact retained-version input GET, one PUT, and the existing exact
-verification of the returned version. A submitted but blocked PUT remained
-unknown after reaping (one PUT, no verification, repeat or delete). A valid PUT
-reply with a withheld terminal record, and a valid PUT reply with the previous
-GET's sequence substituted, both prevented further GET and preserved debt on
-drop. No task execution, live S3, PostgreSQL, production provisioning, or
-installed acceptance was tested here.
+the fixture used the actual owner-created channel and role launcher, real
+UID/GID pairs and private Unix sockets. The separate task-role probe inherited
+neither control FD and could not traverse the endpoint directory. One native
+permit covered an exact retained-version input GET, one PUT from a sealed
+descriptor, and exact verification of the returned version. A submitted but
+blocked PUT remained unknown after reaping (one PUT, no verification, repeat
+or delete). An injected SDK close failure after a valid PUT reply prevented
+bootstrap certification, further GET and local admission refund. A separate
+case observed a live queued `SCM_RIGHTS` reference and its disappearance before
+the terminal record. A Rust control test rejects a mismatched terminal
+sequence and any replacement cutoff. The SDK transport was offline; no task
+body, live S3, PostgreSQL, installed provisioning, provider finality or repeat
+authority was tested here.
 
 ## Local evidence
 

@@ -190,9 +190,11 @@ entry point. Before wiring it into the existing claim/exchange/finish loop:
   authenticated caller/provider roles, protected socket and worker access
   to the same pinned workspace/bucket/owner. The development cleanup seam below
   requires an exclusive deployment-owned per-attempt control socket and an
-  owner of each one-shot listener/bootstrap. There is no approved production
-  provisioner for that topology or compatible-worker availability contract in
-  this cut. Do not fall back to direct launch or a private CAS for shared work.
+  owner of each one-shot listener/bootstrap. The internal
+  [deployment owner](provider-deadline.md#internal-deployment-owner) composes
+  those pieces in an offline role fixture, not an installed launch/handoff or
+  compatible-worker availability contract. Do not fall back to direct launch
+  or a private CAS for shared work.
 - The native shared PostgreSQL object plan excludes retry and does not pin
   task cutoffs. PostgreSQL has native `renew`, but the ordinary preview store
   adapter enables the acknowledged renewal/control loop only for SQLite.

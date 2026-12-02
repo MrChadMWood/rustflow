@@ -534,15 +534,28 @@ mod tests {
         let (local, permit) = pool.try_attempt(&demand).unwrap();
         let mut permit = permit.unwrap();
         let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
+        let base = Instant::now();
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let cutoff = env::var("NATIVE_PROVIDER_FIXTURE_CUTOFF")
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        // Convert the owner's absolute Linux monotonic cutoff, rounding down
+        // by the time taken between the two clock samples, never extending it.
+        let remaining = Duration::from_secs(cutoff)
+            - Duration::new(
+                now.tv_sec.try_into().unwrap(),
+                now.tv_nsec.try_into().unwrap(),
+            );
+        let deadline = base + remaining;
         permit
-            .attach_owner(CleanupOwner::new(control, &get, &put).unwrap())
+            .attach_owner(CleanupOwner::new(control, &get, &put, deadline).unwrap())
             .unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(8);
         let reference = |version| {
             ArtifactRef::s3(WORKSPACE, &blob_digest(&bytes), size, BUCKET, version).unwrap()
         };
-        if matches!(case.as_str(), "cleanup-sequential" | "cleanup-mismatch") {
+        if case == "cleanup-sequential" {
             let input = reference("retained-v1");
             let sink = StagedObject::input(
                 InputResolver::Provider(&provider, &permit),
@@ -586,7 +599,7 @@ mod tests {
             Err(UploadFailure::Admission(Refusal::Unavailable))
         );
         drop((local, permit));
-        if matches!(case.as_str(), "cleanup-withheld" | "cleanup-mismatch") {
+        if case == "cleanup-unconfirmed" {
             assert!(matches!(pool.try_attempt(&demand), Err(Refusal::Saturated)));
         } else {
             // Even unknown PUT can relinquish its *local* resources, without

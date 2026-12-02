@@ -7,7 +7,7 @@ import socket
 from base64 import b64encode
 from dataclasses import replace
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from traceback import print_exc
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,7 +16,9 @@ from botocore.awsrequest import AWSResponse
 import role_support as role
 from tools import provider_upload_ipc as ipc
 from tools.s3_provider import StorageBinding
-from tools.s3_provider_supervisor import SupervisionStatus, serve_s3_once_supervised
+from tools.s3_provider_supervisor import (
+    SupervisionStatus, serve_provisioned_bootstrap, serve_s3_once_supervised,
+)
 from tools.tests.s3_provider_offline import BINDING as OFFLINE_BINDING
 from tools.tests.s3_provider_offline import Body, offline_client
 
@@ -31,11 +33,11 @@ BINDING = StorageBinding(
 VERSIONING = b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
 
 
-def listener(case, step, deadline, workspace=None, *, cleanup_owner=False):
+def listener(case, step, deadline, workspace=None, *, provisioned=None):
     role.check(os.getresuid() == (role.PROVIDER,) * 3, "wrong supervised listener UID")
     binding = BINDING if workspace is None else replace(BINDING, workspace_id=workspace)
     baseline = set(os.listdir("/proc/self/fd"))
-    endpoint = Path(case) / "endpoint"
+    endpoint = Path(case) / ("data" if provisioned else "endpoint")
     path = endpoint / step
     trace = path.with_suffix(".trace")
     stored = endpoint / "fake-s3-object"
@@ -62,7 +64,7 @@ def listener(case, step, deadline, workspace=None, *, cleanup_owner=False):
         namespace = binding.workspace_id.removeprefix("workspace:r128:")
         key = f"rustflow/artifacts/{namespace}/blob-{role.DIGEST.hexdigest()}"
         role.check(url.path == f"{bucket}/{key}", "wrong object key")
-        retained = cleanup_owner and step == "get" and not stored.exists()
+        retained = provisioned and step == "get" and not stored.exists()
         version = "retained-v1" if retained else role.VERSION
         headers = {"x-amz-version-id": version}
         if step == "put" and event == "PUT":
@@ -111,7 +113,41 @@ def listener(case, step, deadline, workspace=None, *, cleanup_owner=False):
             print_exc()  # fake, empty-environment factory; no credentials to disclose
             raise
         client._endpoint.http_session.send = send
+        if case == "cleanup-unconfirmed":
+            def fail_close():
+                raise RuntimeError("injected SDK teardown failure after reply")
+
+            client.close = fail_close
         return client
+
+    roles = ipc.DeploymentRoles(role.PROVIDER, role.CALLER, role.TASK)
+    expected = SupervisionStatus.DEADLINE if blocked else SupervisionStatus.EXITED
+    if provisioned:
+        operation, listener_fd, readiness_fd = provisioned
+        role.check(os.getresgid() == (role.PROVIDER,) * 3 and not os.getgroups(), "provider GID")
+        # CPython may populate LC_CTYPE while coercing its startup locale.
+        role.check(set(os.environ) <= {"LC_CTYPE"}, "bootstrap inherited environment")
+        if case == "cleanup-queued":
+            # Test-only accept barrier. Real listen/readiness/accept/close and
+            # pidfd supervision are unchanged; queue both peers before accept.
+            original = socket.socket
+
+            class QueuedSocket(original):
+                def accept(self):
+                    while not (Path(case) / "gate" / "queued").exists():
+                        sleep(min(0.005, role.remaining(deadline)))
+                    return super().accept()
+
+            socket.socket = QueuedSocket
+        try:
+            status = serve_provisioned_bootstrap(
+                operation, listener_fd, readiness_fd, roles, binding, make_client, deadline=deadline,
+            )
+        finally:
+            if case == "cleanup-queued":
+                socket.socket = original
+        role.check(status is expected, "unexpected provisioned supervision status")
+        return
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
         server.bind(str(path))
@@ -120,19 +156,15 @@ def listener(case, step, deadline, workspace=None, *, cleanup_owner=False):
         path.with_suffix(".ready").touch()
         server.settimeout(role.remaining(deadline))
         conn, _ = server.accept()
-        if cleanup_owner:
-            # No retained listener or pending accepts/rights after this point.
-            server.close()
         with conn:
             role.check_peer(conn, role.CALLER)
             status = serve_s3_once_supervised(
                 conn,
-                ipc.DeploymentRoles(role.PROVIDER, role.CALLER, role.TASK),
+                roles,
                 binding,
                 make_client,
                 deadline=min(deadline, monotonic() + (2 if blocked else 5)),
             )
-        expected = SupervisionStatus.DEADLINE if blocked else SupervisionStatus.EXITED
         role.check(status is expected, f"{step}: got {status.name}, expected {expected.name}")
         try:
             os.waitpid(-1, os.WNOHANG)
@@ -145,10 +177,9 @@ def listener(case, step, deadline, workspace=None, *, cleanup_owner=False):
 
         # Keep the pathname live until the native caller exits, so a second
         # connection cannot slip by as a failed connect to a closed listener.
-        if not cleanup_owner:
-            while not (endpoint / "caller-done").exists():
-                pending, _, _ = select.select([server], [], [], min(0.01, role.remaining(deadline)))
-                role.check(not pending, f"native caller repeated {step}")
-            role.check(not select.select([server], [], [], 0)[0], f"native caller repeated {step}")
+        while not (endpoint / "caller-done").exists():
+            pending, _, _ = select.select([server], [], [], min(0.01, role.remaining(deadline)))
+            role.check(not pending, f"native caller repeated {step}")
+        role.check(not select.select([server], [], [], 0)[0], f"native caller repeated {step}")
     role.check(set(os.listdir("/proc/self/fd")) == baseline, "supervised listener leaked an fd")
     print(f"  {step}: {status.name}, one exchange, {', '.join(events)}", flush=True)

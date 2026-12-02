@@ -12,6 +12,7 @@ from contextlib import suppress
 from enum import Enum, auto
 from threading import current_thread, main_thread
 from time import monotonic, sleep
+from typing import Literal
 
 from botocore.client import BaseClient
 
@@ -41,7 +42,7 @@ def _prctl():
     return prctl
 
 
-def _child(conn, roles, binding, make_client, deadline, gate, parent, prctl):
+def _child(conn, roles, binding, make_client, deadline, gate, parent, prctl, operation):
     status = 1
     try:
         # The fork parent is the sole (main) thread. Detect its death in the
@@ -59,7 +60,9 @@ def _child(conn, roles, binding, make_client, deadline, gate, parent, prctl):
         ipc._remaining(deadline)
         client = make_client()
         try:
-            S3ProviderIPC(client, binding).serve_once(conn, roles, deadline=deadline)
+            S3ProviderIPC(client, binding).serve_once(
+                conn, roles, deadline=deadline, operation=operation,
+            )
         finally:
             client.close()
         status = 0
@@ -82,8 +85,8 @@ def _wait(poll, pidfd, deadline):
     return None
 
 
-def _abort(poll, pidfd, pid, released):
-    until = monotonic() + _REAP_GRACE
+def _abort(poll, pidfd, pid, released, deadline):
+    until = min(monotonic(), deadline) + _REAP_GRACE
     if released:
         try:
             signal.pidfd_send_signal(pidfd, signal.SIGKILL)
@@ -114,6 +117,7 @@ def serve_s3_once_supervised(
     make_client: Callable[[], BaseClient],
     *,
     deadline: float,
+    operation: Literal["G", "P"] | None = None,
 ) -> SupervisionStatus:
     """Own one accepted socket, once per dedicated trusted bootstrap process.
 
@@ -163,6 +167,7 @@ def serve_s3_once_supervised(
                         read_gate,
                         parent,
                         prctl,
+                        operation,
                     )
                 finally:
                     os._exit(1)
@@ -193,7 +198,7 @@ def serve_s3_once_supervised(
                 if read_gate is not None:
                     os.close(read_gate)
                 if pid is not None and not reaped:
-                    info = _abort(poll, pidfd, pid, released)
+                    info = _abort(poll, pidfd, pid, released, deadline)
             finally:
                 if pidfd is not None:
                     os.close(pidfd)
@@ -203,3 +208,39 @@ def serve_s3_once_supervised(
         if not (clean or (timed_out and killed)):
             raise SupervisionError("provider child exited abnormally")
         return SupervisionStatus.DEADLINE if timed_out else SupervisionStatus.EXITED
+
+
+def serve_provisioned_bootstrap(
+    operation: Literal["G", "P"],
+    listener_fd: int,
+    readiness_fd: int,
+    roles: ipc.DeploymentRoles,
+    binding: StorageBinding,
+    make_client: Callable[[], BaseClient],
+    *,
+    deadline: float,
+) -> SupervisionStatus:
+    """Provider-role entry point for the owner-bound socket, never a path bind."""
+    with socket.socket(fileno=listener_fd) as listener:
+        try:
+            if operation not in ("G", "P") or os.getresuid() != (roles.provider_uid,) * 3:
+                raise SupervisionError("invalid provisioned bootstrap role or operation")
+            listener.set_inheritable(False)
+            listener.settimeout(ipc._remaining(deadline))
+            listener.listen(1)
+            if os.write(readiness_fd, b"R") != 1:
+                raise SupervisionError("bootstrap readiness failed")
+        finally:
+            os.close(readiness_fd)
+        listener.settimeout(ipc._remaining(deadline))
+        conn, _ = listener.accept()
+        # Sole listener: closing it discards the rest of the accept queue and
+        # any rights on those unaccepted sockets before the SDK can start.
+        with conn:
+            listener.close()
+            status = serve_s3_once_supervised(
+                conn, roles, binding, make_client, deadline=deadline, operation=operation,
+            )
+    if status is SupervisionStatus.NOT_STARTED:
+        raise SupervisionError("provider supervision not certified")
+    return status

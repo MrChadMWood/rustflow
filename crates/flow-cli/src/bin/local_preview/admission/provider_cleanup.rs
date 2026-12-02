@@ -27,11 +27,17 @@ pub(in crate::runner) struct CleanupOwner {
     sequence: Cell<u64>,
     get: PathBuf,
     put: PathBuf,
+    deadline: Instant,
 }
 
 impl CleanupOwner {
     #[allow(dead_code, reason = "no installed deployment owner")]
-    pub(in crate::runner) fn new(stream: UnixStream, get: &Path, put: &Path) -> io::Result<Self> {
+    pub(in crate::runner) fn new(
+        stream: UnixStream,
+        get: &Path,
+        put: &Path,
+        deadline: Instant,
+    ) -> io::Result<Self> {
         if !fcntl_getfd(&stream)?.contains(FdFlags::CLOEXEC)
             || !get.is_absolute()
             || !put.is_absolute()
@@ -44,6 +50,7 @@ impl CleanupOwner {
             sequence: Cell::new(0),
             get: get.to_owned(),
             put: put.to_owned(),
+            deadline,
         })
     }
 
@@ -57,7 +64,7 @@ impl CleanupOwner {
             Operation::Get => (b'G', &self.get),
             Operation::Put => (b'P', &self.put),
         };
-        if path != bound {
+        if path != bound || deadline != self.deadline {
             return Err(Refusal::Invalid);
         }
         let sequence = self
@@ -136,4 +143,28 @@ fn frame(sequence: u64, kind: u8) -> [u8; 9] {
     let mut frame = [kind; 9];
     frame[..8].copy_from_slice(&sequence.to_be_bytes());
     frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_requires_matching_terminal_and_original_cutoff() {
+        let (caller, mut peer) = UnixStream::pair().unwrap();
+        let get = Path::new("/get");
+        let cutoff = Instant::now() + Duration::from_secs(2);
+        let owner = CleanupOwner::new(caller, get, Path::new("/put"), cutoff).unwrap();
+        assert_eq!(
+            owner.start(Operation::Get, get, cutoff + Duration::from_secs(1)),
+            Err(Refusal::Invalid)
+        );
+        peer.write_all(&frame(1, b'R')).unwrap();
+        assert_eq!(owner.start(Operation::Get, get, cutoff), Ok(1));
+        let mut start = [0; 9];
+        peer.read_exact(&mut start).unwrap();
+        assert_eq!(start, frame(1, b'G'));
+        peer.write_all(&frame(2, b'T')).unwrap();
+        assert!(!owner.terminal(1, cutoff));
+    }
 }

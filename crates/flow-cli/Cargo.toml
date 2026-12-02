@@ -26,7 +26,7 @@ flow-store-postgres = { path = "../flow-store-postgres" }
 postgres = "=0.19.14"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["net", "time"] }
 serde.workspace = true
 
 [lints]
