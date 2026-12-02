@@ -171,19 +171,39 @@ No port or role is reused. The launcher preassigns one owner process, the
 caller retains its publication reservation, and the owner does not recycle any
 of its fixture connections as available backend capacity.
 
-After the single exchange the owner retires the login (`NOLOGIN`) and marks
-its binding retired in one separately bounded transaction. Retirement and
-publication serialize on the binding row; a previously authenticated session
-is not disconnected by `NOLOGIN`, but it cannot use the retired binding. The
-acknowledged retirement does not terminate those sessions, release a database
-slot, cancel the native attempt, or delete/refund a binding, pin or artifact.
-An unacknowledged retirement cannot authorize acceptance or reuse. On fixture
-failure the disposable server is torn down rather than recycling its resources.
+After an acknowledged bind the owner uses a separately bounded retirement
+transaction, even if the publication reply was lost. A fresh independently
+provisioned deployment owner can use the same operation against the trusted
+original database. It takes only the original namespace, incarnation, attempt
+ID and stable commit key from trusted deployment control metadata. It does not
+need the original process, producer's files, a live fence, a pin, its digest,
+or the publisher login or credential.
+
+The transaction locks the exact durable binding against publication and other
+retirement requests. With the fixture's existing deployment-admin authority it
+checks the recorded role OID **and** name against PostgreSQL, excluding role
+DDL during the identity check and name-addressed `ALTER ROLE`. It sets
+`NOLOGIN` and marks the binding retired in the same durable COMMIT. If both
+records already show retirement, confirmation performs no second write. A
+catalog mismatch or inconsistent state fails closed; a deadline or lost reply
+does not confirm retirement. An existing session is not disconnected by
+`NOLOGIN`, but it cannot publish against the retired binding. Neither retirement
+nor discovery authorizes acceptance or repetition, proves backend cleanup,
+releases capacity, cancels a native attempt, or deletes a binding, pin or
+artifact.
+
+This recovery is **only for already-bound publishers**. A missing binding
+cannot distinguish an unallocated role from a pre-binding loss or a binding
+COMMIT that has not become visible. Do not sweep roles, infer their ownership by
+name, or re-grant anything. The mapped owner reports unknown on an unacknowledged
+bind without guessing at retirement. On fixture failure the disposable server
+is torn down rather than recycling its resources.
 
 ## Blockers to installed wiring
 
 Installed wiring still needs supported deployment identity and provisioner
-allocation (including owner failure and durable retirement/reconciliation),
+allocation (including loss before a durable publisher binding, and provisioning
+the trusted original scope for a replacement owner),
 production admission capacity, and bounded authenticated remote transport.
 A deployment row match is not authentication, and a writer with unrestricted
 SQL access can bypass the adapter. The mapped role and one-process port policies
@@ -246,7 +266,8 @@ secrets held in the Rust test process, not task artifacts or argv. Its SQL
 setup is skipped by normal tests. Run separately against each fresh socket:
 
 ```sh
-case=postgres_inventory_operation_bound_roles # or postgres_inventory_operation_bound_roles_lost_ack
+case=postgres_inventory_reconcile_retirement_ack_loss
+# Or postgres_inventory_operation_bound_roles[_lost_ack].
 RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
   cargo test -j 2 --offline --locked -p flow-cli --bin flow-local \
   "runner::recovery::prepared_ordinary::inventory::tests::$case" -- --ignored --exact
@@ -266,6 +287,20 @@ fence without erasing discovery. The SQL cases also reject a claimed cutoff
 beyond the durable deadline, verify that `NOLOGIN` denies a new connection, and
 use a preexisting publisher session to distinguish a live session from a retired
 binding. Neither role-bound case performs provider I/O.
+
+The retirement case passes on cached PostgreSQL 16.4 (`server_version_num=160004`)
+with the peer/SCRAM setup above. It exercises a non-default publisher login and
+a separately provisioned PostgreSQL deployment-admin login. Before retirement an
+established publisher session can publish the exact envelope in a rolled-back
+probe. Pre-binding and wrong-incarnation/attempt/commit lookups refuse action.
+The relay withholds the real retirement COMMIT response and idle ReadyForQuery;
+the original owner reports unacknowledged and closes its local connection.
+The fresh owner confirms `AlreadyRetired` from scope and durable metadata alone.
+Fresh publisher login fails and the previously established session still runs
+SQL but cannot publish the same envelope. An unrelated unbound login remains
+enabled. One retired binding and one native attempt remain, with no pin, native
+acceptance or outbox row. This is a post-COMMIT reply-loss test, not an owner
+process crash, a pre-COMMIT fault, or a production provisioning test.
 
 The race observes both competing publishers waiting on a real PostgreSQL lock.
 The reader misses the uncommitted pin, then reopens the winner; exact repeat

@@ -158,6 +158,7 @@ fn replacement_publisher() {
         |ns: u64| Instant::now() + Duration::from_nanos(ns.saturating_sub(monotonic_ns()));
     let mut frame = [0; MAX_FRAME + 1];
     let mut until = deadline(cutoff_ns);
+    let mut bound_scope = None;
     let publication = (|| {
         let len = recv(&port, &mut frame, until).map_err(|_| InventoryError::Unacknowledged)?;
         if len > MAX_FRAME {
@@ -182,6 +183,8 @@ fn replacement_publisher() {
             &prepared,
             until.min(Instant::now() + SQL_BUDGET),
         )?;
+        let fence = request.admission.fence;
+        bound_scope = Some((fence.deployment, fence.attempt));
         let publish = |path| {
             inventory::publish_bound(
                 &Inventory {
@@ -200,9 +203,19 @@ fn replacement_publisher() {
             publish(&socket)
         }
     })();
-    // Separate bounded retirement even on ambiguity; never turn retirement
-    // into evidence of backend cleanup or replenish either exchange budget.
-    inventory::retire_replacement_publisher(&owner, Instant::now() + SQL_BUDGET).unwrap();
+    // Separate bounded retirement after an acknowledged bind, even if the
+    // publication is ambiguous. If bind was not acknowledged, report the
+    // unknown exchange without guessing which role to retire.
+    if let Some((deployment, attempt)) = bound_scope {
+        inventory::retire_bound_publisher(
+            &owner,
+            &deployment,
+            &attempt,
+            PRODUCER_COMMIT,
+            Instant::now() + SQL_BUDGET,
+        )
+        .unwrap();
+    }
     let reply = match publication {
         Ok(Publication::Fresh) => b"F",
         Ok(Publication::ExactRepeat) => b"R",

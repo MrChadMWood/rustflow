@@ -20,11 +20,18 @@ pub(in crate::runner) enum Publication {
     ExactRepeat,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::runner) enum Retirement {
+    Retired,
+    AlreadyRetired,
+}
+
 #[derive(Debug)]
 pub(in crate::runner) enum InventoryError {
     Unacknowledged,
     InvalidRecord,
     Denied,
+    NoPublisherBinding,
     WrongDeployment,
     Conflict,
     Full,
@@ -122,12 +129,27 @@ pub(in crate::runner) fn bind_original(
     )
 }
 
-/// This fixture's dedicated role is never recycled. Keep the binding as a
-/// retired tombstone, not a reusable slot; pin discovery is unaffected.
-pub(in crate::runner) fn retire_replacement_publisher(
+/// Deployment owner only. Take the trusted original scope, not a login name,
+/// producer envelope, or live fence. Recover only an already-bound publisher.
+/// Keep the binding as a tombstone; this result conveys no acceptance authority.
+pub(in crate::runner) fn retire_bound_publisher(
     owner: &Inventory<'_>,
+    deployment: &Deployment,
+    attempt: &str,
+    commit: &str,
     until: Instant,
-) -> Result<()> {
+) -> Result<Retirement> {
+    if ![
+        deployment.namespace.as_str(),
+        deployment.incarnation.as_str(),
+        attempt,
+        commit,
+    ]
+    .into_iter()
+    .all(valid_key)
+    {
+        return Err(InventoryError::InvalidRecord);
+    }
     fixture_transaction(
         owner.socket,
         owner.config,
@@ -136,12 +158,43 @@ pub(in crate::runner) fn retire_replacement_publisher(
         SETTINGS,
         |tx| {
             durable(tx)?;
-            tx.batch_execute(
-                "ALTER ROLE rf_publisher NOLOGIN;
-            UPDATE flow_prepared_ordinary_test.publisher SET retired = true
-            WHERE role_name = 'rf_publisher'",
+            // Order against both publication (FOR SHARE) and another retire.
+            // A miss may be pre-binding or race its COMMIT. Never guess a role.
+            let Some(binding) = tx.query_opt(
+                "SELECT role_oid, role_name::text, retired FROM flow_prepared_ordinary_test.publisher
+                 WHERE namespace = $1 AND incarnation = $2 AND attempt = $3 AND commit_key = $4
+                 FOR UPDATE",
+                &[&deployment.namespace, &deployment.incarnation, &attempt, &commit],
+            )? else {
+                return Err(InventoryError::NoPublisherBinding);
+            };
+            let oid: u32 = binding.try_get(0)?;
+            let name: &str = binding.try_get(1)?;
+            let retired: bool = binding.try_get(2)?;
+            // ALTER ROLE takes a name, not an OID. Exclude concurrent role DDL
+            // between the identity check and ALTER in this disposable cluster.
+            tx.batch_execute("LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE")?;
+            let role = tx.query_opt(
+                "SELECT rolcanlogin, pg_catalog.quote_ident(rolname::text) FROM pg_catalog.pg_roles
+                 WHERE oid = $1 AND rolname::text COLLATE \"C\" = $2",
+                &[&oid, &name],
+            )?.ok_or(InventoryError::Conflict)?;
+            match (retired, role.try_get::<_, bool>(0)?) {
+                (true, false) => return Ok(Retirement::AlreadyRetired),
+                (false, true) => (),
+                _ => return Err(InventoryError::Conflict),
+            }
+            let quoted: &str = role.try_get(1)?;
+            tx.batch_execute(&format!("ALTER ROLE {quoted} NOLOGIN"))?;
+            let changed = tx.execute(
+                "UPDATE flow_prepared_ordinary_test.publisher SET retired = true
+                 WHERE role_oid = $1 AND NOT retired",
+                &[&oid],
             )?;
-            Ok(())
+            if changed != 1 {
+                return Err(InventoryError::Conflict);
+            }
+            Ok(Retirement::Retired)
         },
     )
 }
