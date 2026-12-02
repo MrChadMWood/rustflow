@@ -463,6 +463,23 @@ acknowledgment must also match the selected invocation and worker before
 publisher allocation; this check does not replace the native fence or the
 independent fresh publication acknowledgment.
 
+The strict JSON v1 launcher also pins the installed decoder identity in the
+durable selection and the worker grant. The existing namespace launcher
+measures the chosen operator-controlled venv entry and installed SDK decoder
+components before starting the wrapper. It returns a single `T1` packet with
+the plan digest, deployment, invocation, worker, commit, cutoff and measured
+decoder identity alongside the four task endpoints. The worker checks the
+whole binding before staging or sending any task descriptors; it does not
+accept the old bare marker on this route. PID 1 checks the same decoder
+identity again before invoking the chosen Python entry. No task output or
+codec label is evidence of what interpreter or SDK the launcher selected.
+
+The venv, base interpreter, executable paths, launcher and any import/site
+hooks or caches must stay operator-controlled until task exec, and must not
+redirect the worker module away from the selected installed SDK. This is a
+local launch binding, not an interpreter-tree fingerprint, a proof about
+untrusted plug-ins, or remote attestation.
+
 Scope is one strict JSON return with at most one staged predecessor. A retry
 declaration anywhere in the plan, including an unselected task or explicit
 default policy, is refused before TLS startup. The grant pins plan bytes/digest,

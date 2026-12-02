@@ -50,6 +50,7 @@ const SQL: Duration = Duration::from_millis(900);
 struct Grant {
     plan: String,
     plan_sha256: String,
+    decoder_sha256: String,
     invocation: InvocationId,
     deployment: Deployment,
     worker: String,
@@ -267,6 +268,7 @@ pub(crate) fn run() -> Result<()> {
         || ![&g.worker, &g.commit].into_iter().all(|v| valid_key(v))
         || !g.provider_path.is_absolute()
         || blob_digest(g.plan.as_bytes()) != g.plan_sha256
+        || !flow_model::native_task::valid_digest(&g.decoder_sha256)
         || !(11_000..=35_000).contains(&g.lease_ms)
         || !(128..=1024).contains(&g.fds)
         || g.stage_bytes > 256 * 1024 * 1024
@@ -395,6 +397,15 @@ pub(crate) fn run() -> Result<()> {
         uid,
         gid,
         timeout(cutoff)?.min(Duration::from_secs(3)),
+        &child::TaskLaunchBinding {
+            plan_sha256: g.plan_sha256.clone(),
+            invocation: g.invocation.clone(),
+            deployment: g.deployment.clone(),
+            worker: g.worker.clone(),
+            commit: g.commit.clone(),
+            cutoff_ns: g.cutoff_ns,
+            decoder_sha256: g.decoder_sha256.clone(),
+        },
     )
     .map_err(|_| eprintln!("shared worker: task endpoint handoff refused"))?;
     let Staged::Uploaded(upload) = provider_attempt::stage_with(

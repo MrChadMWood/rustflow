@@ -249,7 +249,7 @@ class LaunchAssignment:
         # still checks the original cutoff; the caller has that same cutoff.
         return caller
 
-    def start_preselected(self, *, plan_digest, invocation, worker, grant, endpoints, start):
+    def start_preselected(self, *, plan_digest, invocation, worker, grant, endpoints, start, decoder_sha256=None):
         """Sync and queue one exact launch; start receives only the private stdin socket.
 
         Takes ownership of the three worker-side endpoints. The trusted caller
@@ -258,9 +258,9 @@ class LaunchAssignment:
         """
         with ExitStack() as owned:
             ports = tuple(owned.enter_context(endpoint) for endpoint in endpoints)
-            return self._start_preselected(plan_digest, invocation, worker, grant, ports, start)
+            return self._start_preselected(plan_digest, invocation, worker, grant, ports, start, decoder_sha256)
 
-    def _start_preselected(self, plan_digest, invocation, worker, grant, ports, start):
+    def _start_preselected(self, plan_digest, invocation, worker, grant, ports, start, decoder_sha256):
         with self._store._admission():
             self._take("caller", caller_required=False)
             if (not isinstance(invocation, dict) or set(invocation) != {"run", "revision", "task"}
@@ -273,6 +273,10 @@ class LaunchAssignment:
                         "deployment": {"namespace": policy.namespace, "incarnation": policy.incarnation},
                         "starts": self.sql_starts - _ISSUER_STARTS,
                         "stage_bytes": policy.stage_bytes_per_slot, "fds": policy.fds_per_slot}
+            if decoder_sha256 is not None:
+                if not isinstance(decoder_sha256, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", decoder_sha256):
+                    raise AssignmentError("invalid provisioned decoder identity")
+                expected["decoder_sha256"] = decoder_sha256
             if not 3 <= expected["starts"] <= 13:
                 raise AssignmentError("preselected startup allowance unavailable")
             # Snapshot exactly once. The persisted selection and sent bytes
@@ -283,6 +287,8 @@ class LaunchAssignment:
                 if len(frame) > _MAX_LAUNCH:
                     raise AssignmentError("oversize preselected grant")
                 frozen = json.loads(frame)
+                if ("decoder_sha256" in frozen) != (decoder_sha256 is not None):
+                    raise AssignmentError("decoder identity missing from selection or grant")
                 delivered = _encode({key: frozen[key] for key in expected})
                 actual_digest = "sha256:" + hashlib.sha256(frozen["plan"].encode("utf-8")).hexdigest()
             except (TypeError, ValueError, KeyError, AttributeError) as error:

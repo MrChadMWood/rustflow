@@ -44,6 +44,8 @@ pub(super) use trusted_launch::TrustedLaunch;
 mod deployment_exchange_fixture;
 #[cfg(any(test, feature = "operator-shared-worker"))]
 pub(super) use deployment_exchange_fixture::DeploymentExchange;
+#[cfg(feature = "operator-shared-worker")]
+pub(super) use deployment_exchange_fixture::TaskLaunchBinding;
 
 #[derive(Clone, Copy)]
 pub(super) enum Launch<'a> {

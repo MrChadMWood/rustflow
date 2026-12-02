@@ -19,6 +19,8 @@ from tools.tests.versioned_https_fixture import BUCKET, CONSUMED, PRODUCED, key,
 
 def check_before_spawn(stdin, selection_path, grant, transferred):
     fields = ("plan_sha256", "invocation", "worker", "commit", "cutoff_ns", "deployment", "starts", "stage_bytes", "fds")
+    if "decoder_sha256" in grant:
+        fields += ("decoder_sha256",)
     assert json.loads(selection_path.read_bytes()) == {field: grant[field] for field in fields}
     assert all(end.fileno() == -1 for end in transferred)
     # Do not peek SCM_RIGHTS (a peek can duplicate rights). Readability and
@@ -30,10 +32,13 @@ def check_before_spawn(stdin, selection_path, grant, transferred):
 
 
 def journey(role, pg, identity, cluster, assignments, ssh, tls, admin):
+    from tools.tests.native_task_launch_fixture import decoder_identity
     from tools.tests.native_provider_read_subprocess import replacement_db_env
     from tools.tests.publication_tls_fixture import ROLES, credentials
 
     root = Path.cwd()
+    task_python = root / "task-env/bin/python"
+    decoder = decoder_identity(task_python)
     assert len({os.geteuid(), role.CALLER, role.PROVIDER, role.TASK, 31, 32}) == 6
     (root / "shared-versions").mkdir(mode=0o700)  # recovery sees no provider files
     source = '''from flow_sdk.local import task
@@ -104,6 +109,7 @@ def consume(value):
             provider_owner, provider = pair(socket.SOCK_SEQPACKET)
             publisher_owner, publisher = pair(socket.SOCK_DGRAM)
             grant = {"plan": raw, "plan_sha256": "sha256:" + sha256(raw.encode()).hexdigest(),
+                "decoder_sha256": decoder,
                 **bound[name], "deployment": identity, "commit": assignment.commit,
                 "cutoff_ns": cutoff_ns, "lease_ms": 12000, "ticket": list(ticket),
                 "bucket": BUCKET, "provider_path": "/proc/self/cwd/endpoint", "provider_uid": role.PROVIDER,
@@ -118,7 +124,7 @@ def consume(value):
                     env={}, cwd=case_path, close_fds=True)
 
             worker = assignment.start_preselected(plan_digest="sha256:" + sha256(raw.encode()).hexdigest(),
-                                                 **bound[name], grant=grant,
+                                                 **bound[name], grant=grant, decoder_sha256=decoder,
                                                  endpoints=(task, provider, publisher), start=spawn_worker)
             owned.callback(reap, worker)
             publisher_owner.settimeout(3)
@@ -131,7 +137,8 @@ def consume(value):
             publisher_owner.close()
             owned.callback(reap, broker)
             observer = assignment.start_task_launcher(lambda: subprocess.Popen([sys.executable, "-I", "-S", "-B",
-                root / "task_launcher.py", "observe", shutil.which("unshare"), root, root / "task-env/bin/python", str(cutoff)],
+                root / "task_launcher.py", "observe", shutil.which("unshare"), root, task_python, str(cutoff),
+                root / "assignments" / f"slot-{slot}-selection"],
                 stdin=task_owner, cwd="/", env={"LC_ALL": "C"}, close_fds=True))
             task_owner.close()
             owned.callback(reap, observer)
