@@ -10,9 +10,10 @@ use flow_model::{
 };
 use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
-    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewAssetSelection, PreviewRepair, PreviewRerun,
-    PreviewRerunError, RUN, TaskSnapshot, TaskState, artifact_output_contract, failed_outcome,
-    output_contract, preview_artifact, preview_value_artifact, valid_preview_asset_key,
+    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewAssetSelection, PreviewEnvironment,
+    PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot, TaskState,
+    artifact_output_contract, failed_outcome, output_contract, preview_artifact,
+    preview_value_artifact, valid_preview_asset_key,
 };
 use flow_store_postgres::PostgresTasks;
 use serde::Serialize;
@@ -172,9 +173,13 @@ enum Args {
         artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
+        environment: Option<PreviewEnvironment>,
     },
     Inspect {
         backend: Backend,
+    },
+    InspectEnvironment {
+        db: PathBuf,
     },
     Cancel {
         backend: Backend,
@@ -207,6 +212,20 @@ impl Args {
             Some("rerun") => return Self::parse_rerun(args, false),
             Some("rerun-postgres") => return Self::parse_rerun(args, true),
             Some("inspect") => (None, None),
+            Some("inspect-environment") => {
+                if args.next().as_deref() != Some(std::ffi::OsStr::new("--db")) {
+                    return Err(Error::Usage);
+                }
+                let db = args
+                    .next()
+                    .filter(|p| !p.is_empty() && p != "--postgres")
+                    .ok_or(Error::Usage)?
+                    .into();
+                if args.next().is_some() {
+                    return Err(Error::Usage);
+                }
+                return Ok(Self::InspectEnvironment { db });
+            }
             Some("cancel") => {
                 let task = args
                     .next()
@@ -218,6 +237,7 @@ impl Args {
             _ => return Err(Error::Usage),
         };
         let (mut backend, mut python, mut workers, mut artifact_root) = (None, None, None, None);
+        let mut environment = None;
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
@@ -225,6 +245,15 @@ impl Args {
                     .ok_or(Error::Usage)
             };
             match flag.to_str() {
+                Some("--environment-json")
+                    if matches!(mode, Some(Mode::Run)) && environment.is_none() =>
+                {
+                    let raw = value()?;
+                    environment = Some(
+                        PreviewEnvironment::parse(raw.to_str().ok_or(Error::Usage)?)
+                            .map_err(|_| Error::Usage)?,
+                    );
+                }
                 Some("--artifact-root") if mode.is_some() && artifact_root.is_none() => {
                     artifact_root = Some(absolute_path(value()?)?);
                 }
@@ -255,6 +284,9 @@ impl Args {
             }
         }
         let backend = backend.ok_or(Error::Usage)?;
+        if environment.is_some() && !matches!(backend, Backend::Sqlite(_)) {
+            return Err(Error::Usage);
+        }
         if let Some(mode) = mode {
             Ok(Self::Execute {
                 mode,
@@ -262,6 +294,7 @@ impl Args {
                 artifact_root,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
+                environment,
             })
         } else if let Some(task) = task {
             Ok(Self::Cancel { backend, task })
@@ -453,6 +486,55 @@ mod selection_args_tests {
                     "1".into(),
                 ]),
         )
+    }
+
+    #[test]
+    fn environment_arguments_are_restricted_to_sqlite_launch_and_passive_read() {
+        let report = concat!(
+            r#"{"version":1,"python":{"implementation":"CPython","version":"3.14.7"},"#,
+            r#""platform":{"system":"Linux","machine":"x86_64"},"#,
+            r#""distribution":{"name":"rustflow-local-preview","version":"0.1.0"}}"#
+        );
+        let python = std::env::current_exe().unwrap();
+        let executable = python.to_str().unwrap();
+        let options = [
+            "--db",
+            "run.sqlite",
+            "--python",
+            executable,
+            "--workers",
+            "1",
+            "--environment-json",
+            report,
+        ];
+        assert!(matches!(
+            args("run", &options),
+            Ok(Args::Execute {
+                environment: Some(_),
+                ..
+            })
+        ));
+        assert!(args("resume", &options).is_err());
+        assert!(args("resume-linked", &options).is_err());
+        let postgres = [
+            "--postgres",
+            "--python",
+            executable,
+            "--workers",
+            "1",
+            "--environment-json",
+            report,
+        ];
+        assert!(args("run", &postgres).is_err());
+        let mut invalid = options;
+        invalid[7] = "{}";
+        assert!(args("run", &invalid).is_err());
+        assert!(matches!(
+            args("inspect-environment", &["--db", "run.sqlite"]),
+            Ok(Args::InspectEnvironment { .. })
+        ));
+        assert!(args("inspect-environment", &["--postgres"]).is_err());
+        assert!(args("inspect-environment", &["--db", "run.sqlite", "--postgres"]).is_err());
     }
 
     #[test]
@@ -696,6 +778,13 @@ fn command() -> Result<u8> {
         return recovery::run(operation, args);
     }
     match Args::parse(args)? {
+        Args::InspectEnvironment { db } => {
+            let environment = store::open_sqlite_read_only(&db)?
+                .local_preview_environment()?
+                .ok_or(Error::Native)?;
+            write_response(&environment)?;
+            Ok(0)
+        }
         Args::RestoreArtifact {
             target,
             file,
@@ -863,6 +952,7 @@ fn command() -> Result<u8> {
             artifact_root,
             python,
             workers,
+            environment: _,
         } => resume_linked(backend, &python, workers, artifact_root.as_deref()),
         Args::Execute {
             mode,
@@ -870,8 +960,12 @@ fn command() -> Result<u8> {
             artifact_root,
             python,
             workers,
+            environment,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
+            if environment.is_some() && plan.placement.is_some() {
+                return Err(Error::Usage);
+            }
             if plan.repair_source.is_some() {
                 return Err(Error::RepairMismatch);
             }
@@ -909,7 +1003,7 @@ fn command() -> Result<u8> {
                         },
                         mode,
                         &python,
-                        Launch::new(workers, prepared),
+                        Launch::new(workers, prepared, environment.as_ref()),
                         &graph,
                         cas.as_ref(),
                         |deployment| store::open_sqlite_worker(&db, deployment),
@@ -937,7 +1031,7 @@ fn command() -> Result<u8> {
                         },
                         mode,
                         &python,
-                        Launch::new(workers, prepared),
+                        Launch::new(workers, prepared, None),
                         &graph,
                         cas.as_ref(),
                         |deployment| endpoint.open_worker(deployment),
@@ -1189,7 +1283,7 @@ fn run<S: PreviewStore>(
     mut store: S,
     mode: Mode,
     python: &Path,
-    launch: Launch,
+    launch: Launch<'_>,
     graph: &Graph<'_>,
     cas: Option<&LocalArtifacts>,
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
@@ -1220,9 +1314,9 @@ where
                 .collect();
             Workers::Configured(revision, cohort)
         }
-        Launch::Unconfigured(workers) => {
+        Launch::Unconfigured(workers, environment) => {
             match mode {
-                Mode::Run => store.submit_local_preview_plan(&tasks)?,
+                Mode::Run => store.submit_local_preview_plan(&tasks, environment)?,
                 Mode::Resume => {
                     store
                         .verify_local_preview_plan(&tasks)
@@ -1239,15 +1333,19 @@ where
     run_workers(&store, python, workers, graph, None, cas, open_worker)
 }
 
-enum Launch {
-    Unconfigured(usize),
+enum Launch<'a> {
+    Unconfigured(usize, Option<&'a PreviewEnvironment>),
     Configured(Box<placement::Prepared>),
 }
 
-impl Launch {
-    fn new(workers: usize, placement: Option<placement::Prepared>) -> Self {
+impl<'a> Launch<'a> {
+    fn new(
+        workers: usize,
+        placement: Option<placement::Prepared>,
+        environment: Option<&'a PreviewEnvironment>,
+    ) -> Self {
         placement.map_or_else(
-            || Self::Unconfigured(workers),
+            || Self::Unconfigured(workers, environment),
             |config| Self::Configured(Box::new(config)),
         )
     }

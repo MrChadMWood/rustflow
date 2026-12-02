@@ -496,11 +496,20 @@ Run `flow environment` or call `flow_sdk.local.environment()` to get the same
 version-1 JSON report: interpreter implementation and version, operating-system
 and machine architecture names, and the installed preview distribution version.
 Save it alongside a run if useful (`flow environment > environment.json`). This
-does not open a database, load task source, launch a worker, or collect hostnames,
-paths, or environment variables. It describes the interpreter running the
+without `--db` does not open a database, load task source, launch a worker, or
+collect hostnames, paths, or environment variables. It describes the interpreter running the
 command, not a historical worker. The report is not an admission or cache key.
+Fresh, unconfigured SQLite runs also retain the launch report with the plan.
+Read it without source using `flow environment --db run.sqlite` or
+`flow_sdk.local.environment(db="run.sqlite")`. This is the original launch
+interpreter's diagnostic identity, not evidence about each task or worker.
+No record is created by inspection. A missing report is an error, not a fallback
+to current diagnostics. PostgreSQL runs, configured placement, materialization,
+and linked rerun targets do not record this launch report.
+
 Reinstalling the same wheel at a different venv path does not by itself prevent
-resume; the native plan still checks the exact source and execution contract.
+resume or change the retained report; the native plan still checks the exact
+source and execution contract.
 
 ### Linux process and resource controls
 

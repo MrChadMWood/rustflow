@@ -9,7 +9,9 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         CommandError, SqliteTaskStore,
-        local_preview::{MAX_ARTIFACT_BYTES, NAMESPACE, PreviewRerun, TaskSnapshot},
+        local_preview::{
+            MAX_ARTIFACT_BYTES, NAMESPACE, PreviewEnvironment, PreviewRerun, TaskSnapshot,
+        },
     },
 };
 use flow_store_postgres::PostgresTasks;
@@ -37,7 +39,11 @@ pub(super) trait PreviewStore: TaskCommands {
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>)>;
     fn local_preview_placement_revision(&self) -> Result<Option<i64>>;
-    fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
+    fn submit_local_preview_plan(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+    ) -> Result<()>;
     fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
@@ -59,7 +65,7 @@ pub(super) trait PreviewStore: TaskCommands {
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty) => {
+    ($store:ty $(, $with_environment:ident)?) => {
         impl PreviewStore for $store {
             fn configure_local_preview(
                 &mut self,
@@ -75,7 +81,14 @@ macro_rules! impl_preview_store {
             fn local_preview_placement_revision(&self) -> Result<Option<i64>> {
                 <$store>::local_preview_placement_revision(self).map_err(Into::into)
             }
-            fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
+            fn submit_local_preview_plan(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                environment: Option<&PreviewEnvironment>,
+            ) -> Result<()> {
+                if let Some(environment) = environment {
+                    return impl_preview_store!(@environment self, tasks, environment $(, $with_environment)?);
+                }
                 <$store>::submit_local_preview_plan(self, tasks).map_err(Into::into)
             }
 
@@ -134,9 +147,16 @@ macro_rules! impl_preview_store {
             }
         }
     };
+    (@environment $store:ident, $tasks:ident, $environment:ident, $method:ident) => {
+        $store.$method($tasks, $environment).map_err(Into::into)
+    };
+    (@environment $store:ident, $tasks:ident, $environment:ident) => {{
+        let _ = $environment;
+        Err(Error::Usage)
+    }};
 }
 
-impl_preview_store!(SqliteTaskStore);
+impl_preview_store!(SqliteTaskStore, submit_local_preview_plan_with_environment);
 impl_preview_store!(PostgresTasks);
 
 impl From<CommandError> for Error {
