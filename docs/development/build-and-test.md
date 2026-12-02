@@ -87,6 +87,69 @@ fixtures when the new runtime contract needs different inputs; preserve useful
 failure and independent-oracle evidence. Do not spend ordinary development on a
 retired profile solely to reproduce an old exit condition.
 
+## Exact-cut local preview qualification
+
+Use `tools/qualify_local_preview.py` at a composed integration boundary, not as
+the default for focused development. Run it from a clean, dedicated checkout of
+the full cut containing both this tool and `tests/installed/ordinary_deadline.py`.
+The older retry-budget-only baseline does not contain the required deadline
+journey and is rejected before running native checks. Do not edit or reuse an
+already registered checkout to run the maintained gate.
+
+```sh
+# Read-only inventory; no build, install or fixture startup:
+python3 -B tools/qualify_local_preview.py --list
+
+# After the next cut is integrated and ready to qualify:
+set -o pipefail  # Bash; preserve the gate's exit status when retaining the console log.
+python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" \
+  --python313 /absolute/path/to/python3.13 \
+  --python314 /absolute/path/to/python3.14 \
+  --out-dir "$QUALIFICATION_ROOT" --cargo-target-dir "$NATIVE_TARGET" \
+  --tmp-dir /tmp/opencode --installed-jobs 2 2>&1 | tee "$QUALIFICATION_LOG"
+```
+
+The paths for evidence, native Cargo cache and short fixture scratch must be
+outside the checkout; the `tee` destination's parent must already exist. Use a
+trusted Linux x86-64 host, a Python 3.11+ runner, ordinary GIL-enabled CPython
+3.13 and 3.14 with venv/pip and pidfds, cached offline Cargo inputs, and local
+Docker with preloaded `postgres:16.4` and
+`minio/minio:RELEASE.2024-08-17T01-24-54Z` images. No image pulls, prebuilt wheel,
+shared venv, live database DSN or existing object store are accepted. Native PG
+and installed PG journeys use dedicated socket-only clusters/stores; the MinIO
+checks use disposable containers, dynamically assigned loopback ports, and the
+inactive dump/restore sequence. No live PG journey overlaps another journey.
+
+The inventory covers format, workspace Clippy, 15 focused native commands,
+five live native PostgreSQL commands, both exact live S3 acceptance/restore
+tests, 56 installed journeys **per interpreter**, and the final all-target
+workspace regression and harness totals. Builds and lanes run serially. Only
+the 16 independent SQLite journeys use a pool (default and measured cap: 2); build
+jobs and ordinary native test threads are capped at 2. A failed prerequisite
+stops its lane; pool and serial-tail failures are collected without dropping
+other checks in those groups. A failed lane prevents the next lane/workspace.
+
+The fresh evidence directory contains native check logs, fixture diagnostics for
+MinIO, per-lane build and journey logs, and `SHA256SUMS` for each lane's wheel and
+exact Git source archive. The gate verifies the wheel's source provenance and
+rechecks both hashes even on installed failure. To verify retained files later,
+run `sha256sum --check SHA256SUMS` from each lane directory. Retain the console
+output for wall time by phase, check, lane and journey, with separate readiness,
+database creation and inactive-restore timings where the gate owns setup.
+Installed journey wall times include their fresh venv/install and fixture work;
+their current logs do not isolate those setup costs from behavior. Overlapped
+journey wall times must not be added to estimate total lane wall time.
+
+For a cost reference, the prior **retry** qualification at `205a7b0f` reported
+22m21.982s and 23m29.614s for the installed 3.13 and 3.14 phases (`installed.time`).
+Each build log spanned about 128s by file birth/mtime (a coarse estimate), with
+2m05s reported by Cargo for the release build itself. Workspace Cargo reported
+1m12s for the test build, not for test execution. The combined artifact-input
+faults/PostgreSQL journey took 159.177s and 167.211s; these are whole-journey
+costs, not measures of server startup. The old output did not separately time
+venv/pip, PostgreSQL or MinIO readiness, or restore setup. These measurements
+are not results for the maintained runner, and do not justify raising its caps.
+
 ## Documentation and state checks
 
 Catalog validation, generated-handoff checks and the bounded public source/link

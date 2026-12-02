@@ -1,0 +1,200 @@
+import contextlib
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from tools import qualify_local_preview as qualify
+
+
+class QualificationTests(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(root)
+        self.cut = "a" * 40
+        self.gate = qualify.Gate(
+            SimpleNamespace(installed_jobs=2, commit=self.cut, tmp_dir=self.root),
+            self.root,
+            {},
+        )
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def test_inventory(self):
+        with patch.object(
+            qualify, "preflight", side_effect=AssertionError("unexpected execution")
+        ):
+            self.assertEqual(qualify.main(["--list"]), 0)
+        for phase, checks in (*qualify.NATIVE, *qualify.JOURNEYS):
+            for spec in checks:
+                self.assertIn(f"{phase}/{spec.name}: ", qualify.sys.stdout.getvalue())
+        journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
+        self.assertEqual(len(journeys), len({spec.name for spec in journeys}))
+        self.assertEqual(len(journeys), 56)
+        pool = dict(qualify.JOURNEYS)["sqlite-pool"]
+        self.assertEqual(len(pool), 16)
+        self.assertTrue(all(len(spec.args) == 1 for spec in pool))
+
+    def test_missing_deadline_refuses_before_interpreter_or_native(self):
+        with (
+            patch.object(qualify, "INSTALLED", self.root),
+            patch.object(qualify, "clean_cut"),
+            patch.object(subprocess, "run") as run,
+        ):
+            with self.assertRaisesRegex(ValueError, r"ordinary_deadline\.py"):
+                qualify.preflight(self.gate.args, {})
+            run.assert_not_called()
+
+    def test_installed_pool_cannot_exceed_measured_cap(self):
+        args = [
+            self.cut,
+            "--out-dir",
+            str(self.root),
+            "--cargo-target-dir",
+            str(self.root),
+        ]
+        with (
+            patch.dict(qualify.os.environ, {"RUSTFLOW_INSTALLED_JOBS": "3"}),
+            patch.object(qualify, "preflight") as preflight,
+        ):
+            with self.assertRaises(SystemExit) as error:
+                qualify.main(args)
+            self.assertEqual(error.exception.code, 2)
+            preflight.assert_not_called()
+
+    def test_dirty_or_wrong_source_rejected(self):
+        with patch.object(subprocess, "check_output", return_value="b" * 40) as git:
+            with self.assertRaisesRegex(ValueError, "full commit"):
+                qualify.clean_cut(self.cut)
+            self.assertEqual(git.call_count, 1)
+        with patch.object(
+            subprocess, "check_output", side_effect=[self.cut, "?? dirty.py"]
+        ):
+            with self.assertRaisesRegex(ValueError, "clean checkout"):
+                qualify.clean_cut(self.cut)
+
+    def test_serial_prerequisite_failure_stops_lane(self):
+        with patch.object(
+            self.gate, "command", side_effect=subprocess.CalledProcessError(7, "mock")
+        ) as command:
+            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel"))
+            self.assertEqual(command.call_count, 1)
+            self.assertEqual(command.call_args.args[0][4].name, "ordinary_deadline.py")
+
+    def test_pool_failure_drains_all_journeys_before_serial_tail(self):
+        completed_pool = set()
+        groups = dict(qualify.JOURNEYS)
+        pool_scripts = {spec.args[0] for spec in groups["sqlite-pool"]}
+        tail_start = groups["serial-regressions"][0].args[0]
+
+        def fake(argv, log):
+            script = argv[4].name
+            if script in pool_scripts and not argv[6:]:
+                completed_pool.add(script)
+                if script == "ordinary_materialization.py":
+                    raise subprocess.CalledProcessError(7, "mock")
+            elif script == tail_start:
+                self.assertEqual(completed_pool, pool_scripts)
+                raise subprocess.CalledProcessError(8, "mock")
+
+        with patch.object(self.gate, "command", side_effect=fake) as command:
+            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel"))
+            self.assertEqual(command.call_count, 56)
+
+    def fake_build(self, argv, log):
+        lane = argv[-1]
+        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+        archive.write_bytes(b"tracked source")
+        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp313-none-linux_x86_64.whl"
+        with zipfile.ZipFile(wheel, "w") as file:
+            file.writestr(
+                "preview.dist-info/local-preview-source.json",
+                json.dumps(
+                    {
+                        "commit": self.cut,
+                        "source_archive": archive.name,
+                        "source_archive_sha256": qualify.sha256(archive),
+                    }
+                ),
+            )
+
+    def test_hashes_retained_and_rechecked_on_installed_failure(self):
+        def mutate(interpreter, lane, wheel):
+            self.assertEqual(len((lane / "SHA256SUMS").read_text().splitlines()), 2)
+            wheel.write_bytes(b"tampered")
+            return False
+
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(self.gate, "command", side_effect=self.fake_build),
+            patch.object(self.gate, "installed", side_effect=mutate),
+        ):
+            with self.assertRaisesRegex(ValueError, "artifact changed"):
+                self.gate.wheel_lane("3.13", "/mock/cpython")
+
+    def test_restore_commands_and_fixture_cleanup_on_failed_check(self):
+        def fake(argv, log, **kwargs):
+            if "run" in argv:
+                cidfile = argv[argv.index("--cidfile") + 1]
+                cidfile.write_text(cidfile.name)
+            if "port" in argv:
+                return SimpleNamespace(returncode=0, stdout="127.0.0.1:43120\n")
+            return SimpleNamespace(returncode=0)
+
+        specs = dict(qualify.NATIVE)["native-minio"]
+        with (
+            patch.object(self.gate, "command", side_effect=fake) as command,
+            patch.object(
+                self.gate,
+                "check",
+                side_effect=[None, subprocess.CalledProcessError(7, "mock")],
+            ) as check,
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.gate.native_minio("native-minio", specs)
+        argv = [call.args[0] for call in command.call_args_list]
+        self.assertEqual(
+            [row[-1] for row in argv if "rm" in row], ["minio", "postgres"]
+        )
+        restore = [row for row in argv if "pg_restore" in row][0]
+        self.assertIn("--single-transaction", restore)
+        self.assertIn("--exit-on-error", restore)
+        self.assertTrue(
+            any(
+                "ALLOW_CONNECTIONS false" in arg
+                for row in argv
+                for arg in map(str, row)
+            )
+        )
+        for call, db in zip(
+            check.call_args_list,
+            ("native_s3_result", "native_s3_restored"),
+            strict=True,
+        ):
+            self.assertTrue(call.args[2]["RUSTFLOW_TEST_POSTGRES"].endswith(f"/{db}"))
+            self.assertEqual(
+                call.args[2]["RUSTFLOW_TEST_MINIO"], "http://127.0.0.1:43120"
+            )
+
+    def test_workspace_totals_ignore_nested_subprocess_report(self):
+        text = """    Running target1
+test result: ok. 74 passed; 0 failed; 2 ignored;
+test result: ok. 1 passed; 0 failed; 0 ignored;
+    Running target2
+test result: ok. 2 passed; 0 failed; 1 ignored;
+"""
+        self.assertEqual(
+            qualify.workspace_summary(text),
+            "2 top-level workspace harnesses; (3, 0, 1) passed/failed/ignored",
+        )
+        with self.assertRaises(ValueError):
+            qualify.workspace_summary("cargo failed before running tests")
+
+
+if __name__ == "__main__":
+    unittest.main()

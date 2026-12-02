@@ -1,0 +1,891 @@
+#!/usr/bin/env python3
+"""Qualify a clean exact cut of the installed local preview on Linux."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLED = ROOT / "tests/installed"
+PG_IMAGE = "postgres:16.4"
+MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
+REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    args: tuple[str, ...]
+    databases: tuple[tuple[str, str], ...] = ()
+
+
+def words(command):
+    # Inventory entries are fixed whitespace-separated argv, never shell input.
+    return tuple(command.split())
+
+
+def cargo_test(name, args, *, databases=()):
+    return Check(
+        name, ("cargo", "test", "--offline", "--locked", *words(args)), databases
+    )
+
+
+def pg_test(name, selection, *, databases, test_args=""):
+    return cargo_test(
+        name,
+        f"-p flow-store-postgres --test {selection} -- --ignored {test_args}",
+        databases=databases,
+    )
+
+
+def preview_databases():
+    return (
+        ("PREVIEW_MATERIALIZATION", "materialization"),
+        ("PREVIEW_MATERIALIZATION_LOST", "materialization_lost"),
+        ("PREVIEW_MATERIALIZATION_BATCH", "materialization_batch"),
+        ("PREVIEW_MATERIALIZATION_DAG", "materialization_dag"),
+        ("PREVIEW_GATED_MATERIALIZATION", "gated_materialization"),
+        *(
+            (f"PREVIEW_{family}{suffix}", f"{family.lower()}{suffix.lower()}")
+            for family in ("COMPLETED_EMPTY", "MIXED")
+            for suffix in ("", "_LOST", "_FAILED")
+        ),
+    )
+
+
+NATIVE = (
+    (
+        "native",
+        (
+            Check("format", words("cargo fmt --all -- --check")),
+            Check(
+                "clippy",
+                words(
+                    "cargo clippy --workspace --all-targets --offline --locked -- -D warnings"
+                ),
+            ),
+            cargo_test(
+                "preview-materialization",
+                "-p flow-store --lib native_task::preview_materialization::tests -- --test-threads=2",
+            ),
+        ),
+    ),
+    (
+        "native-postgres",
+        (
+            pg_test(
+                "native-local-artifact-bundle",
+                "native_local_artifact_bundle_postgres",
+                databases=(("LOCAL_ARTIFACT_BUNDLE", "bundle"),),
+            ),
+            pg_test(
+                "preview-artifact-graph",
+                "local_preview_artifact_graph_postgres",
+                databases=(
+                    ("ARTIFACT_GRAPH_SOURCE", "artifact_source"),
+                    ("ARTIFACT_GRAPH_TARGET", "artifact_target"),
+                ),
+            ),
+            pg_test(
+                "preview-materialization-postgres",
+                "preview_materialization_postgres",
+                databases=preview_databases(),
+                test_args="--test-threads=1",
+            ),
+            pg_test(
+                "preview-rerun-target",
+                "local_preview_rerun_target_postgres",
+                databases=(("RERUN_TARGET", "linked_integrity"),),
+            ),
+            pg_test(
+                "preview-activation",
+                "local_preview_postgres local_preview_activation_preserves_retry_receipt_and_hold",
+                databases=(("PREVIEW_RESTORE", "preview_recovery"),),
+            ),
+        ),
+    ),
+    (
+        "native-minio",
+        (
+            pg_test(
+                "exact-s3-result",
+                "s3_bundle_postgres exact_s3_version_is_accepted_with_the_fenced_result",
+                databases=(("", "native_s3_result"),),
+                test_args="--exact",
+            ),
+            pg_test(
+                "restored-s3-materializations",
+                "s3_bundle_postgres s3_materializations_survive_inactive_restore",
+                databases=(("", "native_s3_restored"),),
+                test_args="--exact",
+            ),
+        ),
+    ),
+    (
+        "focused-native",
+        (
+            cargo_test("result-bundle", "-p flow-model --test result_bundle"),
+            cargo_test(
+                "required-checks",
+                "-p flow-store --lib required_checked_materializations_publish_atomically_and_replay",
+            ),
+            cargo_test(
+                "materialization-scope",
+                "-p flow-store --lib native_task::materialization::tests::scope -- --test-threads=2",
+            ),
+            cargo_test(
+                "worker-checkpoint",
+                "-p flow-store --lib native_task::worker_checkpoint::tests -- --test-threads=2",
+            ),
+            cargo_test(
+                "native-worker-sqlite",
+                "-p flow-runtime --test native_worker_sqlite -- --test-threads=2",
+            ),
+            cargo_test(
+                "replacement-worker",
+                "-p flow-runtime --test replacement_worker",
+            ),
+            cargo_test(
+                "artifact-verification",
+                "-p flow-store --test artifact_verification",
+            ),
+            cargo_test("child", "-p flow-cli --bin flow-local child::tests"),
+            cargo_test(
+                "local-preview-environment",
+                "-p flow-store --lib native_task::local_preview::environment::tests",
+            ),
+            cargo_test(
+                "environment-arguments",
+                "-p flow-cli --bin flow-local environment_arguments",
+            ),
+            cargo_test("all-done", "-p flow-cli --bin flow-local all_done"),
+            cargo_test(
+                "retry-and-submission",
+                "-p flow-model --test ordinary_retry --test preview_submission",
+            ),
+            cargo_test(
+                "preview-retry",
+                "-p flow-store --lib native_task::preview_retry::tests",
+            ),
+            cargo_test(
+                "absolute-deadline",
+                "-p flow-cli --bin flow-local absolute_deadline",
+            ),
+        ),
+    ),
+)
+WORKSPACE = cargo_test(
+    "workspace-regression",
+    "--workspace --all-targets --no-fail-fast -- --test-threads=2",
+)
+
+
+def journey(script, *args, name=None):
+    return Check(name or script, (f"{script}.py", *args))
+
+
+def postgres(script):
+    return journey(script, "--postgres", name=f"postgres-{script}")
+
+
+JOURNEYS = (
+    (
+        "serial-prerequisites",
+        (
+            journey("ordinary_deadline"),
+            journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
+            journey("control_all_done", name="ordinary_tolerant_join"),
+            journey("ordinary_environment"),
+            *(
+                item
+                for script in (
+                    "ordinary_materialization_artifact_restore",
+                    "ordinary_mixed_materialization",
+                    "ordinary_completed_empty",
+                    "ordinary_subset_materialization",
+                )
+                for item in (journey(script), postgres(script))
+            ),
+        ),
+    ),
+    # Only these SQLite journeys may overlap; each owns its temp root, venv and store.
+    (
+        "sqlite-pool",
+        tuple(
+            map(
+                journey,
+                (
+                    "ordinary_materialization",
+                    "ordinary_materialization_dag",
+                    "ordinary_gated_materialization",
+                    "ordinary_multi_materialization",
+                    "ordinary_asset_selection",
+                    "ordinary_multi_repair",
+                    "ordinary_recovery",
+                    "ordinary_artifact_recompute",
+                    "ordinary_artifact_restore",
+                    "ordinary_artifact",
+                    "ordinary_linked_resume",
+                    "ordinary_repair",
+                    "ordinary_rerun",
+                    "local_preview",
+                    "ordinary_hold",
+                    "control_dag",
+                ),
+            )
+        ),
+    ),
+    (
+        "serial-regressions",
+        (
+            journey(
+                "ordinary_artifact_input_materialization", "--faults", "--postgres"
+            ),
+            journey("ordinary_two_scalar_materialization"),
+            postgres("ordinary_two_scalar_materialization"),
+            *map(
+                journey,
+                (
+                    "ordinary_scalar_batch_materialization",
+                    "ordinary_scalar_materialization",
+                    "ordinary_placement",
+                    "ordinary_retry",
+                    "ordinary_cancel",
+                    "ordinary_resume",
+                ),
+            ),
+            *map(
+                postgres,
+                (
+                    "ordinary_scalar_batch_materialization",
+                    "ordinary_scalar_materialization",
+                    "ordinary_gated_materialization",
+                    "ordinary_materialization_dag",
+                    "ordinary_multi_materialization",
+                    "ordinary_materialization",
+                    "ordinary_asset_selection",
+                    "ordinary_multi_repair",
+                    "ordinary_recovery",
+                    "ordinary_placement",
+                ),
+            ),
+            *map(
+                journey,
+                (
+                    "ordinary_postgres_artifact",
+                    "ordinary_postgres_lifecycle",
+                    "ordinary_postgres_rerun",
+                    "postgres_preview",
+                ),
+            ),
+            *map(
+                postgres,
+                (
+                    "ordinary_hold",
+                    "ordinary_retry",
+                    "control_dag",
+                    "ordinary_cancel",
+                    "ordinary_resume",
+                ),
+            ),
+        ),
+    ),
+)
+
+
+@contextmanager
+def timed(name):
+    start = time.monotonic()
+    verdict = "FAILED"
+    try:
+        yield
+        verdict = "passed"
+    finally:
+        print(
+            f"{name} {verdict} elapsed_seconds={time.monotonic() - start:.3f}",
+            flush=True,
+        )
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def clean_cut(cut):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+    require(
+        git("rev-parse", "HEAD") == cut, "HEAD must be the requested full commit hash"
+    )
+    require(
+        not git(
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ),
+        "qualification requires a clean checkout including untracked files",
+    )
+
+
+def outside(path):
+    path = path.resolve()
+    require(
+        path.is_absolute() and not path.is_relative_to(ROOT),
+        f"path must be outside the checkout: {path}",
+    )
+    return path
+
+
+class Gate:
+    def __init__(self, args, out, env):
+        self.args = args
+        self.out = out
+        self.env = env
+        self.docker = ("docker", "--host=unix:///var/run/docker.sock")
+
+    def command(
+        self,
+        argv,
+        log,
+        *,
+        extra=None,
+        reduced=True,
+        capture=False,
+        check=True,
+        timeout=None,
+    ):
+        with log.open("a") as output:
+            return subprocess.run(
+                (*REDUCED, *argv) if reduced else argv,
+                cwd=ROOT,
+                env=self.env | (extra or {}),
+                stdout=subprocess.PIPE if capture else output,
+                stderr=output,
+                text=True,
+                check=check,
+                timeout=timeout,
+            )
+
+    def check(self, phase, spec, env=None):
+        log = self.out / f"{spec.name}.log"
+        with timed(f"{phase}/{spec.name} ({log})"):
+            self.command(spec.args, log, extra=env, reduced=spec.name != "format")
+
+    def native_postgres(self, phase, checks):
+        # Reuse the installed preview's socket-only server lifecycle, without installing a wheel.
+        sys.path.insert(0, str(INSTALLED))
+        try:
+            from postgres_preview import DSN, Journey
+        finally:
+            sys.path.pop(0)
+
+        with (
+            tempfile.TemporaryDirectory(
+                prefix="rf-repair-exact-", dir=self.args.tmp_dir
+            ) as root,
+            ExitStack() as stack,
+        ):
+            fixture = Journey(Path(root), shutil.which("docker"))
+            with timed(f"{phase}/server-ready"):
+                stack.enter_context(fixture.server(PG_IMAGE))
+            with timed(f"{phase}/database-setup"):
+                for spec in checks:
+                    for _, db in spec.databases:
+                        fixture.sql("postgres", f"CREATE DATABASE {db}")
+            for spec in checks:
+                self.check(
+                    phase,
+                    spec,
+                    {
+                        f"RUSTFLOW_TEST_POSTGRES_{key}": fixture.flow_env(db)[DSN]
+                        for key, db in spec.databases
+                    },
+                )
+
+    @contextmanager
+    def container(self, root, label, log, *args):
+        cidfile = root / label
+        try:
+            self.command(
+                (
+                    *self.docker,
+                    "run",
+                    "-d",
+                    "--pull=never",
+                    "--cidfile",
+                    cidfile,
+                    *args,
+                ),
+                log,
+                timeout=45,
+            )
+            yield cidfile.read_text().strip()
+        finally:
+            if cidfile.is_file():
+                self.command(
+                    (*self.docker, "rm", "-fv", cidfile.read_text().strip()),
+                    log,
+                    timeout=30,
+                )
+
+    def native_minio(self, phase, checks):
+        first, restored = checks
+        source_db = first.databases[0][1]
+        restored_db = restored.databases[0][1]
+        log = self.out / "native-minio-fixture.log"
+
+        def docker(*args, **options):
+            return self.command((*self.docker, *args), log, timeout=45, **options)
+
+        def port(cid, number):
+            address = docker("port", cid, f"{number}/tcp", capture=True).stdout.strip()
+            require(
+                re.fullmatch(r"127\.0\.0\.1:[0-9]+", address),
+                "fixture port is not loopback-only",
+            )
+            return address
+
+        with (
+            tempfile.TemporaryDirectory(prefix="rf-s3-", dir=self.args.tmp_dir) as temp,
+            ExitStack() as stack,
+        ):
+            root = Path(temp)
+            with timed(f"{phase}/postgres-ready ({log})"):
+                pg = stack.enter_context(
+                    self.container(
+                        root,
+                        "postgres",
+                        log,
+                        "-e",
+                        "POSTGRES_PASSWORD=fixture-only",
+                        "-p",
+                        "127.0.0.1::5432",
+                        PG_IMAGE,
+                        "-c",
+                        "fsync=on",
+                        "-c",
+                        "full_page_writes=on",
+                        "-c",
+                        "synchronous_commit=on",
+                    )
+                )
+                for _ in range(60):
+                    if (
+                        docker(
+                            "exec",
+                            pg,
+                            "pg_isready",
+                            "-h",
+                            "127.0.0.1",
+                            "-U",
+                            "postgres",
+                            "-q",
+                            check=False,
+                        ).returncode
+                        == 0
+                    ):
+                        break
+                    time.sleep(0.5)
+                else:
+                    docker("logs", pg, check=False)
+                    raise ValueError(f"PostgreSQL not ready; see {log}")
+                address = port(pg, 5432)
+
+            with timed(f"{phase}/minio-ready ({log})"):
+                minio = stack.enter_context(
+                    self.container(
+                        root,
+                        "minio",
+                        log,
+                        "-p",
+                        "127.0.0.1::9000",
+                        "-e",
+                        "MINIO_ROOT_USER=fixture-user",
+                        "-e",
+                        "MINIO_ROOT_PASSWORD=fixture-password",
+                        MINIO_IMAGE,
+                        "server",
+                        "/data",
+                    )
+                )
+                endpoint = f"http://{port(minio, 9000)}"
+                curl = (
+                    "curl",
+                    "-fsS",
+                    "--noproxy",
+                    "*",
+                    f"{endpoint}/minio/health/ready",
+                )
+                for _ in range(60):
+                    if (
+                        self.command(
+                            (*curl, "--max-time", "1"), log, check=False
+                        ).returncode
+                        == 0
+                    ):
+                        break
+                    time.sleep(0.5)
+                self.command((*curl, "--max-time", "2"), log)
+
+            def run_case(spec, db):
+                self.check(
+                    phase,
+                    spec,
+                    {
+                        "RUSTFLOW_TEST_POSTGRES": f"postgresql://postgres:fixture-only@{address}/{db}",
+                        "RUSTFLOW_TEST_MINIO": endpoint,
+                    },
+                )
+
+            with timed(f"{phase}/database-setup ({log})"):
+                for db in (source_db, "native_fixture_destination"):
+                    docker("exec", pg, "createdb", "-U", "postgres", db)
+            run_case(first, source_db)
+            with timed(f"{phase}/inactive-restore-setup ({log})"):
+                dump = "/tmp/native-s3-result.dump"  # Inside the private PG container.
+                docker(
+                    "exec",
+                    pg,
+                    "pg_dump",
+                    "-U",
+                    "postgres",
+                    "--format=custom",
+                    f"--file={dump}",
+                    source_db,
+                )
+                docker(
+                    "exec",
+                    pg,
+                    "psql",
+                    "-U",
+                    "postgres",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-c",
+                    f"ALTER DATABASE {source_db} ALLOW_CONNECTIONS false",
+                )
+                docker("exec", pg, "createdb", "-U", "postgres", restored_db)
+                docker(
+                    "exec",
+                    pg,
+                    "pg_restore",
+                    "-U",
+                    "postgres",
+                    "--single-transaction",
+                    "--exit-on-error",
+                    "--no-owner",
+                    "--no-privileges",
+                    f"--dbname={restored_db}",
+                    dump,
+                )
+            run_case(restored, restored_db)
+
+    def installed(self, interpreter, lane, wheel):
+        def run(spec):
+            script, *args = spec.args
+            log = lane / f"{spec.name}.log"
+            try:
+                with timed(f"{lane.name}/{spec.name} ({log})"):
+                    self.command(
+                        (
+                            interpreter,
+                            "-E",
+                            "-s",
+                            "-B",
+                            INSTALLED / script,
+                            wheel,
+                            *args,
+                        ),
+                        log,
+                    )
+            except (OSError, subprocess.CalledProcessError) as error:
+                print(f"{lane.name}/{spec.name}: {error}", file=sys.stderr, flush=True)
+                return False
+            return True
+
+        ok = True
+        for group, cases in JOURNEYS:
+            if group == "serial-prerequisites":
+                if not all(run(spec) for spec in cases):
+                    return False
+            elif group == "sqlite-pool":
+                with ThreadPoolExecutor(max_workers=self.args.installed_jobs) as pool:
+                    # Drain all results even if one failed. The serial tail cannot overlap the pool.
+                    ok = all(list(pool.map(run, cases))) and ok
+            else:
+                for spec in cases:
+                    ok = run(spec) and ok
+        return ok
+
+    def wheel_lane(self, minor, interpreter):
+        lane = self.out / f"python{minor}"
+        lane.mkdir()
+        log = lane / "build.log"
+        clean_cut(self.args.commit)
+        with timed(f"{lane.name}/build ({log})"):
+            self.command(
+                (
+                    interpreter,
+                    "-E",
+                    "-s",
+                    "-B",
+                    ROOT / "tools/build_local_preview.py",
+                    "--offline",
+                    "--jobs",
+                    "2",
+                    "--out-dir",
+                    lane,
+                ),
+                log,
+            )
+        wheel, archive = wheel_artifacts(lane, self.args.commit, minor)
+        with timed(f"{lane.name}/hash-before"):
+            expected = [(path, sha256(path)) for path in (wheel, archive)]
+            with zipfile.ZipFile(wheel) as package:
+                (record,) = [
+                    name
+                    for name in package.namelist()
+                    if name.endswith(".dist-info/local-preview-source.json")
+                ]
+                provenance = json.loads(package.read(record))
+            require(
+                provenance["commit"] == self.args.commit
+                and provenance["source_archive"] == archive.name
+                and provenance["source_archive_sha256"] == expected[1][1],
+                "wheel/source provenance mismatch",
+            )
+            (lane / "SHA256SUMS").write_text(
+                "".join(f"{digest}  {path.name}\n" for path, digest in expected)
+            )
+        try:
+            with timed(f"{lane.name}/installed"):
+                require(
+                    self.installed(interpreter, lane, wheel),
+                    f"installed journeys failed for {lane.name}",
+                )
+        finally:
+            with timed(f"{lane.name}/hash-after"):
+                for path, digest in expected:
+                    require(
+                        sha256(path) == digest,
+                        f"artifact changed during qualification: {path}",
+                    )
+
+    def run(self, interpreters):
+        for phase, checks in NATIVE:
+            with timed(phase):
+                if phase == "native-postgres":
+                    self.native_postgres(phase, checks)
+                elif phase == "native-minio":
+                    self.native_minio(phase, checks)
+                else:
+                    for spec in checks:
+                        self.check(phase, spec)
+        for minor, interpreter in interpreters:
+            with timed(f"python{minor}"):
+                self.wheel_lane(minor, interpreter)
+        clean_cut(self.args.commit)
+        self.check("workspace", WORKSPACE)
+        print(
+            workspace_summary((self.out / f"{WORKSPACE.name}.log").read_text()),
+            flush=True,
+        )
+        clean_cut(self.args.commit)
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def wheel_artifacts(lane, cut, minor):
+    # A fresh lane cannot pick up a wheel left by another run or interpreter.
+    wheels = list(lane.glob("*.whl"))
+    require(len(wheels) == 1, f"expected exactly one built wheel in {lane}")
+    wheel = wheels[0]
+    require(
+        wheel.name.endswith(
+            f"+g{cut}-cp{minor.replace('.', '')}-none-linux_x86_64.whl"
+        ),
+        f"wheel does not match the exact cut and interpreter: {wheel}",
+    )
+    archive = lane / f"rustflow-source-{cut}.tar.gz"
+    require(
+        all(path.is_file() and not path.is_symlink() for path in (wheel, archive)),
+        "missing or non-regular build artifact",
+    )
+    return wheel, archive
+
+
+def workspace_summary(text):
+    reports = [
+        matches[-1]
+        for block in re.split(r"^\s*Running ", text, flags=re.M)[1:]
+        if (
+            matches := re.findall(
+                r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",
+                block,
+                re.M,
+            )
+        )
+    ]
+    require(reports, "workspace log lacks top-level successful test harness results")
+    totals = tuple(sum(int(row[i]) for row in reports) for i in range(3))
+    return (
+        f"{len(reports)} top-level workspace harnesses; {totals} passed/failed/ignored"
+    )
+
+
+def inventory():
+    for phase, checks in (*NATIVE, *JOURNEYS, ("workspace", (WORKSPACE,))):
+        for spec in checks:
+            bindings = " ".join(
+                f"{key or 'RUSTFLOW_TEST_POSTGRES'}={db}" for key, db in spec.databases
+            )
+            print(
+                " ".join(filter(None, (f"{phase}/{spec.name}:", *spec.args, bindings)))
+            )
+
+
+def preflight(args, env):
+    clean_cut(args.commit)
+    for _, cases in JOURNEYS:
+        for spec in cases:
+            require(
+                (INSTALLED / spec.args[0]).is_file(),
+                f"cut lacks required installed journey: {spec.args[0]}",
+            )
+    interpreters = (("3.13", args.python313), ("3.14", args.python314))
+    for minor, interpreter in interpreters:
+        require(
+            interpreter and Path(interpreter).is_absolute(),
+            f"provide an absolute CPython {minor} executable",
+        )
+        subprocess.run([interpreter, "-VV"], env=env, check=True)
+        subprocess.run(
+            [
+                interpreter,
+                "-I",
+                "-c",
+                (
+                    "import platform, os, sys, sysconfig; "
+                    f"assert platform.python_implementation() == 'CPython' and sys.version_info[:2] == {tuple(map(int, minor.split('.')))}; "
+                    "assert not sysconfig.get_config_var('Py_GIL_DISABLED'); "
+                    "os.close(os.pidfd_open(os.getpid()))"
+                ),
+            ],
+            env=env,
+            check=True,
+        )
+    return interpreters
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "commit", nargs="?", help="full exact commit hash of this checkout"
+    )
+    parser.add_argument(
+        "--list", action="store_true", help="print the inventory without running checks"
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        help="parent for a fresh evidence directory (outside checkout)",
+    )
+    parser.add_argument(
+        "--cargo-target-dir", type=Path, help="native build cache (outside checkout)"
+    )
+    parser.add_argument(
+        "--tmp-dir",
+        type=Path,
+        default=Path(os.environ.get("TMPDIR") or "/tmp/opencode"),
+        help="short, existing external fixture scratch path",
+    )
+    parser.add_argument("--python313", default=os.environ.get("RUSTFLOW_QUALIFY_PY313"))
+    parser.add_argument("--python314", default=shutil.which("python3.14"))
+    parser.add_argument(
+        "--installed-jobs",
+        choices=(1, 2),
+        type=int,
+        default=os.environ.get("RUSTFLOW_INSTALLED_JOBS", "2"),
+    )
+    args = parser.parse_args(argv)
+    if args.list:
+        inventory()
+        return 0
+    if not all((args.commit, args.out_dir, args.cargo_target_dir)):
+        parser.error(
+            "commit, --out-dir and --cargo-target-dir are required (unless --list)"
+        )
+    # argparse does not check choices for string defaults passed via environment variables.
+    if args.installed_jobs not in (1, 2):
+        parser.error("--installed-jobs must be 1 or 2")
+    try:
+        with timed("preflight"):
+            args.tmp_dir = outside(args.tmp_dir)
+            args.out_dir = outside(args.out_dir)
+            args.cargo_target_dir = outside(args.cargo_target_dir)
+            require(args.tmp_dir.is_dir(), "fixture scratch directory does not exist")
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if not key.startswith(
+                    (
+                        "PYTHON",
+                        "RUSTFLOW_POSTGRES_DSN",
+                        "RUSTFLOW_TEST_POSTGRES",
+                        "RUSTFLOW_TEST_MINIO",
+                    )
+                )
+            }
+            env.update(
+                TMPDIR=str(args.tmp_dir),
+                CARGO_TARGET_DIR=str(args.cargo_target_dir),
+                CARGO_BUILD_JOBS="2",
+                CARGO_INCREMENTAL="0",
+                RUST_TEST_THREADS="2",
+            )
+            interpreters = preflight(args, env)
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        out = Path(
+            tempfile.mkdtemp(
+                prefix=f"local-preview-{args.commit[:8]}-", dir=args.out_dir
+            )
+        )
+        print(
+            f"Exact cut: {args.commit}\nEvidence: {out}\nSQLite pool limit: {args.installed_jobs}",
+            flush=True,
+        )
+        with timed("qualification"):
+            Gate(args, out, env).run(interpreters)
+    except (
+        AssertionError,
+        OSError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+        zipfile.BadZipFile,
+    ) as error:
+        print(f"qualification failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

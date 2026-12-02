@@ -68,6 +68,9 @@ of this artifact's supported interface.
 
 ## Source identity and verification
 
+For the complete composed-cut check on both interpreters, use the maintained
+[exact-cut qualification gate](build-and-test.md#exact-cut-local-preview-qualification).
+
 The wheel version includes the full commit. Keep the companion
 `rustflow-source-<commit>.tar.gz` with the wheel. This is the tracked Git source
 used for the build, not a vendored bundle of the registry. The wheel's
