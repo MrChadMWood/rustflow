@@ -217,6 +217,7 @@ JOURNEYS = (
             journey("ordinary_deadline"),
             journey("ordinary_yaml"),
             postgres("ordinary_yaml"),
+            journey("ordinary_explain"),
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             journey("ordinary_environment"),
