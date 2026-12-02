@@ -121,7 +121,7 @@ pub fn run(
 }
 
 pub fn verify_asset_declarations(python: &Path, plan: &Plan) -> Result<()> {
-    if !plan.tasks.iter().any(|task| !task.assets.is_empty()) {
+    if !plan.has_all_done() && !plan.tasks.iter().any(|task| !task.assets.is_empty()) {
         return Ok(());
     }
     let mut request = serde_json::json!({
