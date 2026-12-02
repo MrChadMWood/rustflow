@@ -36,8 +36,9 @@ class QualificationTests(unittest.TestCase):
                 self.assertIn(f"{phase}/{spec.name}: ", qualify.sys.stdout.getvalue())
         journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
         self.assertEqual(len(journeys), len({spec.name for spec in journeys}))
-        self.assertEqual(len(journeys), 59)
+        self.assertEqual(len(journeys), 60)
         self.assertIn(qualify.journey("ordinary_objects"), journeys)
+        self.assertIn(qualify.journey("ordinary_explain"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml"), journeys)
         pool = dict(qualify.JOURNEYS)["sqlite-pool"]

@@ -765,6 +765,10 @@ pub fn main() -> ExitCode {
 fn command() -> Result<u8> {
     let mut args = std::env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("explain") => {
+            args.next();
+            return explain(args, io::stdin().lock());
+        }
         Some("authoring-yaml") => {
             args.next();
             if args.next().is_some() {
@@ -1079,6 +1083,63 @@ fn command() -> Result<u8> {
             }
         }
     }
+}
+
+fn explain(mut args: impl Iterator<Item = OsString>, input: impl Read) -> Result<u8> {
+    let mut python = None;
+    let mut task = None;
+    let mut worker = None;
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or(Error::Usage)?;
+        match flag.to_str() {
+            Some("--python") if python.is_none() => python = Some(absolute_path(value)?),
+            Some("--task") if task.is_none() && worker.is_none() => {
+                let name = value.into_string().map_err(|_| Error::Usage)?;
+                if !wire::identifier(&name) {
+                    return Err(Error::Usage);
+                }
+                task = Some(name);
+            }
+            Some("--worker") if task.is_none() && worker.is_none() => {
+                let slot = value.into_string().map_err(|_| Error::Usage)?;
+                if !flow_model::native_task::valid_key(&slot) {
+                    return Err(Error::Usage);
+                }
+                worker = Some(slot);
+            }
+            _ => return Err(Error::Usage),
+        }
+    }
+    let python = python.ok_or(Error::Usage)?;
+    if task.is_none() && worker.is_none() {
+        return Err(Error::Usage);
+    }
+    let plan = Plan::read(input)?;
+    if plan.artifacts
+        || plan.repair_source.is_some()
+        || plan.has_all_done()
+        || plan.has_extended_retry()
+        || plan.has_deadlines()
+        || plan.tasks.iter().any(|task| !task.assets.is_empty())
+    {
+        return Err(Error::Contract);
+    }
+    let config = plan.placement.as_ref().ok_or(Error::PlacementConfig)?;
+    child::verify_declarations(&python, &plan)?;
+    let graph = Graph::new(&plan)?;
+    let matches = config.explain(&graph, task.as_deref(), worker.as_deref())?;
+    #[derive(Serialize)]
+    struct Explanation {
+        version: u8,
+        plan_revision: String,
+        matches: Vec<placement::CompatibilityRow>,
+    }
+    write_response(&Explanation {
+        version: 1,
+        plan_revision: plan.digest()?,
+        matches,
+    })?;
+    Ok(0)
 }
 
 fn authoring_yaml(input: impl Read) -> Result<u8> {

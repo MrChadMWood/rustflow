@@ -3,11 +3,12 @@
 
 use super::{Error, Graph, Mode, Result, wire::Object};
 use flow_core::worker_policy::{
-    DefinitionRevision, GroupScope, GroupSelector, Route, TaskGroup, TaskRequirements, WorkerFacts,
+    DefinitionRevision, GroupScope, GroupSelector, HardPolicy, Ineligible, Route, TaskGroup,
+    TaskRequirements, WorkerEligibility, WorkerFacts,
     prebound::{PolicySnapshot, TaskPlacement},
 };
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize,
     de::{self, MapAccess, Visitor},
 };
 use std::{
@@ -104,16 +105,74 @@ pub(super) struct Prepared {
     pub eligible: BTreeMap<String, BTreeSet<String>>,
 }
 
+#[derive(Debug, Serialize)]
+pub(super) struct CompatibilityRow {
+    task: String,
+    worker: String,
+    online: bool,
+    compatible: bool,
+    reasons: Vec<CompatibilityReason>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+enum CompatibilityReason {
+    UnknownTask,
+    UnsupportedRevision,
+    OutsideAllowList,
+    ExplicitlyExcluded,
+    SlotMismatch,
+    PoolMismatch,
+    QueueMismatch,
+    MissingCapability { capability: String },
+}
+
+impl From<Ineligible> for CompatibilityReason {
+    fn from(reason: Ineligible) -> Self {
+        match reason {
+            Ineligible::UnknownTask => Self::UnknownTask,
+            Ineligible::UnsupportedRevision => Self::UnsupportedRevision,
+            Ineligible::OutsideAllowList => Self::OutsideAllowList,
+            Ineligible::ExplicitlyExcluded => Self::ExplicitlyExcluded,
+            Ineligible::SlotMismatch => Self::SlotMismatch,
+            Ineligible::PoolMismatch => Self::PoolMismatch,
+            Ineligible::QueueMismatch => Self::QueueMismatch,
+            Ineligible::MissingCapability(capability) => Self::MissingCapability { capability },
+        }
+    }
+}
+
+struct Compiled {
+    snapshot: PolicySnapshot,
+    policy: HardPolicy,
+    definitions: BTreeSet<DefinitionRevision>,
+}
+
+impl Compiled {
+    fn candidates(&self) -> Result<Vec<(&str, WorkerEligibility<'_>)>> {
+        self.snapshot
+            .workers
+            .iter()
+            .map(|(slot, facts)| {
+                Ok((
+                    slot.as_str(),
+                    self.policy
+                        .for_worker(facts)
+                        .map_err(|_| Error::PlacementConfig)?,
+                ))
+            })
+            .collect()
+    }
+}
+
 impl Config {
-    pub(super) fn prepare(&self, graph: &Graph<'_>, mode: Mode) -> Result<Prepared> {
+    fn compile(&self, graph: &Graph<'_>) -> Result<Compiled> {
         let online_count = self
             .profiles
             .values()
             .filter(|profile| profile.online)
             .count();
-        if (matches!(mode, Mode::Run) != self.expected_revision.is_none())
-            || matches!(mode, Mode::LinkedResume)
-            || online_count > 2
+        if online_count > 2
             || self
                 .requires
                 .keys()
@@ -126,7 +185,7 @@ impl Config {
         {
             return Err(Error::PlacementConfig);
         }
-        let supported: BTreeSet<_> = graph
+        let definitions: BTreeSet<_> = graph
             .entries
             .iter()
             .map(|entry| DefinitionRevision {
@@ -134,8 +193,8 @@ impl Config {
                 revision: entry.invocation.definition.clone(),
             })
             .collect();
-        let mut snapshot = PolicySnapshot {
-            tasks: supported.iter().map(|item| item.task.clone()).collect(),
+        let snapshot = PolicySnapshot {
+            tasks: definitions.iter().map(|item| item.task.clone()).collect(),
             groups: self
                 .groups
                 .iter()
@@ -173,7 +232,7 @@ impl Config {
                         slot.clone(),
                         WorkerFacts {
                             slot: slot.clone(),
-                            supported: supported.clone(),
+                            supported: definitions.clone(),
                             capabilities: profile.capabilities.clone(),
                             ..WorkerFacts::default()
                         },
@@ -186,18 +245,84 @@ impl Config {
             .encode_for_activation()
             .map_err(|_| Error::PlacementConfig)?;
         let policy = snapshot.compile().map_err(|_| Error::PlacementConfig)?;
-        let candidates = snapshot
-            .workers
-            .iter()
-            .map(|(slot, facts)| {
-                Ok((
-                    slot,
-                    policy
-                        .for_worker(facts)
-                        .map_err(|_| Error::PlacementConfig)?,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        Ok(Compiled {
+            snapshot,
+            policy,
+            definitions,
+        })
+    }
+
+    fn task_placement(
+        &self,
+        definition: &DefinitionRevision,
+    ) -> Result<(TaskPlacement, TaskRequirements)> {
+        let binding = TaskPlacement {
+            task: definition.task.clone(),
+            capabilities: self
+                .requires
+                .get(&definition.task)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        binding
+            .encode_for_submit()
+            .map_err(|_| Error::PlacementConfig)?;
+        let required = TaskRequirements {
+            definition: definition.clone(),
+            capabilities: binding.capabilities.clone(),
+        };
+        Ok((binding, required))
+    }
+
+    /// Explain only declared compatibility, not claim authority or live capacity.
+    pub(super) fn explain(
+        &self,
+        graph: &Graph<'_>,
+        task: Option<&str>,
+        worker: Option<&str>,
+    ) -> Result<Vec<CompatibilityRow>> {
+        let valid_selector = match (task, worker) {
+            (Some(name), None) => graph.by_name.contains_key(name),
+            (None, Some(slot)) => self.profiles.contains_key(slot),
+            _ => false,
+        };
+        if self.expected_revision.is_some() || !valid_selector {
+            return Err(Error::PlacementConfig);
+        }
+        let compiled = self.compile(graph)?;
+        let candidates = compiled.candidates()?;
+        let mut rows = Vec::new();
+        for definition in &compiled.definitions {
+            // Validate even unselected tasks: the query concerns a whole config.
+            let (_, required) = self.task_placement(definition)?;
+            if task.is_some_and(|name| name != definition.task) {
+                continue;
+            }
+            for (slot, candidate) in &candidates {
+                if worker.is_some_and(|name| name != *slot) {
+                    continue;
+                }
+                let reasons = candidate.reasons(&required);
+                rows.push(CompatibilityRow {
+                    task: definition.task.clone(),
+                    worker: (*slot).to_owned(),
+                    online: self.profiles[*slot].online,
+                    compatible: reasons.is_empty(),
+                    reasons: reasons.into_iter().map(Into::into).collect(),
+                });
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn prepare(&self, graph: &Graph<'_>, mode: Mode) -> Result<Prepared> {
+        if matches!(mode, Mode::Run) != self.expected_revision.is_none()
+            || matches!(mode, Mode::LinkedResume)
+        {
+            return Err(Error::PlacementConfig);
+        }
+        let compiled = self.compile(graph)?;
+        let candidates = compiled.candidates()?;
         let mut bindings = BTreeMap::new();
         let mut eligible = self
             .profiles
@@ -206,20 +331,9 @@ impl Config {
             .map(|(slot, _)| (slot.clone(), BTreeSet::new()))
             .collect::<BTreeMap<_, _>>();
         let mut offline = None;
-        for definition in supported {
-            let name = definition.task.clone();
-            let capabilities = self.requires.get(&name).cloned().unwrap_or_default();
-            let binding = TaskPlacement {
-                task: name.clone(),
-                capabilities: capabilities.clone(),
-            };
-            binding
-                .encode_for_submit()
-                .map_err(|_| Error::PlacementConfig)?;
-            let required = TaskRequirements {
-                definition,
-                capabilities,
-            };
+        for definition in &compiled.definitions {
+            let name = &definition.task;
+            let (binding, required) = self.task_placement(definition)?;
             let compatible = candidates
                 .iter()
                 .filter(|(_, worker)| worker.reasons(&required).is_empty());
@@ -233,16 +347,17 @@ impl Config {
                 }
             }
             if !any {
-                return Err(Error::PlacementImpossible(name));
+                return Err(Error::PlacementImpossible(name.clone()));
             }
             if !live {
                 offline.get_or_insert_with(|| name.clone());
             }
-            bindings.insert(name, binding);
+            bindings.insert(name.clone(), binding);
         }
         if let Some(name) = offline {
             return Err(Error::PlacementOffline(name));
         }
+        let mut snapshot = compiled.snapshot;
         snapshot
             .workers
             .retain(|slot, _| self.profiles[slot].online);
@@ -259,6 +374,7 @@ impl Config {
 mod tests {
     use super::*;
     use crate::runner::Plan;
+    use serde_json::json;
 
     fn plan(placement: &str) -> Plan {
         let source = r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{}}]"#;
@@ -274,6 +390,19 @@ mod tests {
         let plan = plan(json);
         let graph = Graph::new(&plan)?;
         plan.placement.as_ref().unwrap().prepare(&graph, mode)
+    }
+
+    fn explain(
+        placement: &str,
+        task: Option<&str>,
+        worker: Option<&str>,
+    ) -> Result<Vec<CompatibilityRow>> {
+        let plan = plan(placement);
+        let graph = Graph::new(&plan)?;
+        plan.placement
+            .as_ref()
+            .unwrap()
+            .explain(&graph, task, worker)
     }
 
     #[test]
@@ -301,12 +430,29 @@ mod tests {
             "profiles":{{"regular":{{"capabilities":["exact"]}},"special":{{{online}}}}}}}"#
             )
         };
+        let impossible = config("");
         assert!(
-            matches!(prepare(&config(""), Mode::Run), Err(Error::PlacementImpossible(task)) if task == "a")
+            matches!(prepare(&impossible, Mode::Run), Err(Error::PlacementImpossible(task)) if task == "a")
         );
+        assert_eq!(
+            serde_json::to_value(explain(&impossible, Some("a"), None).unwrap()).unwrap(),
+            json!([
+                {"task":"a","worker":"regular","online":true,"compatible":false,
+                 "reasons":[{"code":"slot_mismatch"}]},
+                {"task":"a","worker":"special","online":true,"compatible":false,
+                 "reasons":[{"code":"missing_capability","capability":"exact"}]}
+            ])
+        );
+
+        let offline = config(r#""capabilities":["exact"],"online":false"#);
         assert!(
-            matches!(prepare(&config(r#""capabilities":["exact"],"online":false"#), Mode::Run), Err(Error::PlacementOffline(task)) if task == "a")
+            matches!(prepare(&offline, Mode::Run), Err(Error::PlacementOffline(task)) if task == "a")
         );
+        assert_eq!(
+            serde_json::to_value(explain(&offline, None, Some("special")).unwrap()).unwrap(),
+            json!([{"task":"a","worker":"special","online":false,"compatible":true,"reasons":[]}])
+        );
+
         let json = config(r#""capabilities":["exact"]"#);
         let prepared = prepare(&json, Mode::Run).unwrap();
         let definition = prepared.snapshot.workers["special"]
@@ -316,6 +462,102 @@ mod tests {
         assert_eq!(definition.task, "a");
         assert_eq!(definition.revision, plan("").digest().unwrap());
         assert_eq!(plan(&json).digest().unwrap(), plan("").digest().unwrap());
+    }
+
+    #[test]
+    fn both_query_directions_match_launch_eligibility_in_name_order() {
+        let plan = Plan::read(
+            r#"{
+            "version":1,"source":"...","tasks":[{"name":"z","inputs":{}},{"name":"a","inputs":{}}],
+            "placement":{
+                "groups":{"top":{"children":["leaf"]},"leaf":{"tasks":["a"]}},
+                "group_routes":{"top":["special"]},"requires":{"a":["z_cap","a_cap"]},
+                "profiles":{"special":{"capabilities":["a_cap","z_cap"]},"regular":{}}
+            }
+        }"#
+            .as_bytes(),
+        )
+        .unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        let config = plan.placement.as_ref().unwrap();
+        let launch = config.prepare(&graph, Mode::Run).unwrap();
+        let for_task = config.explain(&graph, Some("a"), None).unwrap();
+        let for_worker = config.explain(&graph, None, Some("regular")).unwrap();
+        let incompatible = json!({"task":"a","worker":"regular","online":true,"compatible":false,
+                                  "reasons":[{"code":"slot_mismatch"},
+                                             {"code":"missing_capability","capability":"a_cap"},
+                                             {"code":"missing_capability","capability":"z_cap"}]});
+        assert_eq!(
+            serde_json::to_value(&for_task).unwrap(),
+            json!([incompatible,
+                   {"task":"a","worker":"special","online":true,"compatible":true,"reasons":[]}])
+        );
+        assert_eq!(
+            serde_json::to_value(&for_worker).unwrap(),
+            json!([incompatible,
+                   {"task":"z","worker":"regular","online":true,"compatible":true,"reasons":[]}])
+        );
+        for row in for_task.iter().chain(&for_worker) {
+            assert_eq!(
+                launch.eligible[&row.worker].contains(&row.task),
+                row.compatible
+            );
+        }
+    }
+
+    #[test]
+    fn queries_refuse_bad_selectors_and_invalid_fresh_configs() {
+        let fresh = r#"{"profiles":{"local":{}}}"#;
+        for (task, worker) in [
+            (None, None),
+            (Some("a"), Some("local")),
+            (Some("unknown"), None),
+            (None, Some("unknown")),
+        ] {
+            assert!(matches!(
+                explain(fresh, task, worker),
+                Err(Error::PlacementConfig)
+            ));
+        }
+        for invalid in [
+            r#"{"expected_revision":1,"profiles":{"local":{}}}"#,
+            r#"{"groups":{"loop":{"children":["loop"]}},"profiles":{"local":{}}}"#,
+            r#"{"groups":{"all":{"tasks":["a"]}},"group_routes":{"all":["unknown"]},"profiles":{"local":{}}}"#,
+            r#"{"requires":{"unknown":[]},"profiles":{"local":{}}}"#,
+            r#"{"requires":{"a":["invalid label"]},"profiles":{"local":{}}}"#,
+            r#"{"profiles":{"invalid slot":{}}}"#,
+            r#"{"profiles":{"local":{},"two":{},"three":{}}}"#,
+        ] {
+            assert!(
+                matches!(prepare(invalid, Mode::Run), Err(Error::PlacementConfig)),
+                "{invalid}"
+            );
+            assert!(
+                matches!(
+                    explain(invalid, Some("a"), None),
+                    Err(Error::PlacementConfig)
+                ),
+                "{invalid}"
+            );
+        }
+        assert!(
+            explain(r#"{"profiles":{}}"#, Some("a"), None)
+                .unwrap()
+                .is_empty()
+        );
+
+        let plan = Plan::read(
+            r#"{"version":1,"source":"...","tasks":[{"name":"a","inputs":{}},{"name":"z","inputs":{}}],
+                "placement":{"requires":{"z":["invalid label"]},"profiles":{"local":{}}}}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        let config = plan.placement.as_ref().unwrap();
+        assert!(matches!(
+            config.explain(&graph, Some("a"), None),
+            Err(Error::PlacementConfig)
+        ));
     }
 
     #[test]

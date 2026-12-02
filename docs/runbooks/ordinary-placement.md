@@ -49,6 +49,32 @@ The configuration chooses the local workers; do not combine it with `--workers`.
   This is a check against the proposed local cohort, not a persistent heartbeat
   or distributed liveness service.
 
+### Explain a proposed placement before launch
+
+For an ordinary scalar Python DAG, query a proposed fresh configuration in
+either direction:
+
+```sh
+flow explain dag.py --placement placement.json --task transform
+flow explain dag.py --placement placement.json --worker local_worker
+```
+
+The command and `flow_sdk.local.explain()` return versioned JSON with the exact
+plan revision and matching task/profile pairs. A pair has `compatible`, the
+profile's declared `online` flag, and hard-policy `reasons`, such as
+`slot_mismatch` or `missing_capability`. An offline but compatible profile is
+not a routing conflict. The query also works when no profile could run a task.
+
+Use the same fresh placement configuration you would provide to `flow run`
+on SQLite or local PostgreSQL, without `expected_revision`. The query does
+not open a database, import task source, start a worker, measure liveness or
+grant admission. Executable definitions are derived from the supplied DAG,
+just as at local launch; this does not compare external worker installations.
+YAML, artifact and asset tasks, `all_done`, absolute deadlines and extended
+retry policies are outside this query's scope.
+
+### Activate placement
+
 Run installs revision 1 on a fresh store. To reopen or edit policy, include the
 last inspected `placement_revision` as `"expected_revision"` in the replacement
 configuration. Use the exact original source and per-task capability requirements.

@@ -172,6 +172,10 @@ NATIVE = (
                 "-p flow-store --test artifact_verification",
             ),
             cargo_test("child", "-p flow-cli --bin flow-local child::tests"),
+            cargo_test("ordinary-object-model", "-p flow-model --lib ordinary_object::tests"),
+            cargo_test("ordinary-object-store", "-p flow-store --lib native_task::ordinary_object::tests"),
+            cargo_test("ordinary-wire", "-p flow-cli --bin flow-local wire::tests"),
+            cargo_test("ordinary-object-staging", "-p flow-cli --bin flow-local object_io::tests"),
             cargo_test(
                 "local-preview-environment",
                 "-p flow-store --lib native_task::local_preview::environment::tests",
@@ -217,6 +221,7 @@ JOURNEYS = (
             journey("ordinary_deadline"),
             journey("ordinary_yaml"),
             postgres("ordinary_yaml"),
+            journey("ordinary_explain"),
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             journey("ordinary_environment"),
