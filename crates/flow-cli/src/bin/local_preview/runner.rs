@@ -751,6 +751,13 @@ pub fn main() -> ExitCode {
 fn command() -> Result<u8> {
     let mut args = std::env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("authoring-yaml") => {
+            args.next();
+            if args.next().is_some() {
+                return Err(Error::Usage);
+            }
+            return authoring_yaml(io::stdin().lock());
+        }
         Some("materialize") => {
             args.next();
             return materialize::run(args);
@@ -1040,6 +1047,48 @@ fn command() -> Result<u8> {
                     )
                 }
             }
+        }
+    }
+}
+
+fn authoring_yaml(input: impl Read) -> Result<u8> {
+    // This route is passive: it cannot select a backend or start a worker.
+    let mut bytes = Vec::new();
+    input
+        .take(wire::MAX_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::Contract)?;
+    if bytes.is_empty() || bytes.len() > wire::MAX_SOURCE_BYTES || bytes.contains(&0) {
+        return Err(Error::Contract);
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| Error::Contract)?;
+    match flow_frontends::validate_ordinary_yaml(source) {
+        Ok(report) => {
+            writeln!(io::stdout().lock(), "{report}").map_err(|_| Error::Output)?;
+            Ok(0)
+        }
+        Err(error) => {
+            // A parser diagnostic may contain user-selected keys or paths.
+            // Report only the fixed code and numeric source coordinates.
+            let diagnostic = error
+                .diagnostic
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+            let coords = |name: &str| {
+                let span = diagnostic.as_ref()?.get("error")?.get(name)?;
+                Some((span.get("line")?.as_u64()?, span.get("column")?.as_u64()?))
+            };
+            let mut stderr = io::stderr().lock();
+            write!(stderr, "flow-local: {}", error.code).map_err(|_| Error::Output)?;
+            if let Some((line, column)) = coords("source") {
+                write!(stderr, " at line {line}, column {column}").map_err(|_| Error::Output)?;
+            }
+            if let Some((line, column)) = coords("first_source") {
+                write!(stderr, " (first at line {line}, column {column})")
+                    .map_err(|_| Error::Output)?;
+            }
+            writeln!(stderr).map_err(|_| Error::Output)?;
+            Ok(2)
         }
     }
 }

@@ -15,7 +15,7 @@ use std::{
 };
 
 const MAX_RUN_BYTES: usize = 512 * 1024;
-const MAX_SOURCE_BYTES: usize = 64 * 1024;
+pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 2048;
 pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 1024;
