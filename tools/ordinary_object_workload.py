@@ -1,0 +1,361 @@
+"""Collect raw timings for bounded installed Python object work on local SQLite."""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
+from time import perf_counter_ns
+from zipfile import BadZipFile, ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MIB = 1024 * 1024
+CODEC = {"id": "json", "version": 1, "max_bytes": 16 * MIB}
+NATIVE = "flow_sdk/_bin/flow-local"
+CALL = """
+import json
+import sys
+from flow_sdk.local import inspect, run
+
+operation, db, *args = sys.argv[1:]
+if operation == 'run':
+    source, cas, workers = args
+    report = run(source, db, artifact_root=cas, workers=int(workers))
+elif operation == 'inspect' and not args:
+    report = inspect(db)
+else:
+    raise ValueError('unknown workload operation')
+print(json.dumps(report))
+"""
+PROBE = """
+import importlib.metadata as metadata
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+dist = metadata.distribution('rustflow-local-preview')
+spec = importlib.util.find_spec('flow_sdk')
+root = Path(dist.locate_file('')).resolve()
+assert sys.implementation.name == 'cpython' and sys.version_info >= (3, 13)
+assert sys.prefix != sys.base_prefix and root.is_relative_to(Path(sys.prefix).resolve())
+assert spec.origin and Path(spec.origin).resolve() == root / 'flow_sdk/__init__.py'
+print(json.dumps({'site': str(root), 'prefix': sys.prefix, 'python': sys.version,
+                  'distributions': sorted((d.metadata['Name'], d.version)
+                                          for d in metadata.distributions()),
+                  'distribution': dist.version}))
+"""
+
+DAG_HEADER = '''\
+import hashlib
+import time
+from flow_sdk.local import task
+
+
+def check_input(value, name, digest):
+    if (type(value) is not dict or value.keys() != {"name", "markers", "payload"}
+            or value["name"] != name or type(value["markers"]) is not list
+            or len(value["markers"]) != 2 or value["markers"][0] is not False
+            or value["markers"][1] is not None or type(value["payload"]) is not str
+            or hashlib.sha256(value["payload"].encode("ascii")).hexdigest() != digest):
+        raise ValueError("wrong decoded predecessor")
+'''
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def parse_args(argv):
+    def bounded(low, high):
+        def parse(text):
+            value = int(text)
+            if not low <= value <= high:
+                raise argparse.ArgumentTypeError(f"expected {low} through {high}")
+            return value
+        return parse
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--wheel", type=Path, required=True, help="exact installed preview wheel")
+    parser.add_argument("--venv", type=Path, required=True, help="already provisioned CPython venv")
+    parser.add_argument("--temp-parent", type=Path, help="existing local filesystem parent")
+    parser.add_argument("--seed", type=bounded(0, 2**32 - 1), default=32)
+    parser.add_argument("--depth", type=bounded(1, 16), default=2, help="object-producing layers")
+    parser.add_argument("--width", type=bounded(1, 16), default=2, help="tasks per layer")
+    parser.add_argument("--fan-in", type=bounded(1, 4), default=1)
+    parser.add_argument("--payload-min", type=bounded(0, 4 * MIB), default=1024)
+    parser.add_argument("--payload-max", type=bounded(0, 4 * MIB), default=64 * 1024)
+    parser.add_argument("--sleep-min-ms", type=bounded(0, 1000), default=0)
+    parser.add_argument("--sleep-max-ms", type=bounded(0, 1000), default=5)
+    parser.add_argument("--workers", type=bounded(1, 2), default=1)
+    parser.add_argument("--warm-runs", type=bounded(0, 8), default=1)
+    parser.add_argument("--timeout-seconds", type=bounded(1, 300), default=60,
+                        help="wall timeout per command, including fresh process startup")
+    args = parser.parse_args(argv)
+    if (args.fan_in > args.width or args.payload_min > args.payload_max
+            or args.sleep_min_ms > args.sleep_max_ms):
+        parser.error("require fan-in <= width and min <= max")
+    if (args.depth + 1) * args.width > 64 or args.depth * args.width * args.payload_max > 64 * MIB:
+        parser.error("require at most 64 tasks and a worst-case total payload <= 64 MiB per run")
+    return args
+
+
+def schedule(cfg):
+    """Make an ordered, version-independent manifest without writing any bulk input."""
+    def choose(name, field, lo, hi):
+        key = f"{cfg.seed}/{name}/{field}".encode()
+        return lo + int(sha(key)[:16], 16) % (hi - lo + 1)
+
+    graph = {}
+    for layer in range(cfg.depth + 1):
+        for lane in range(cfg.width):
+            name = f"layer_{layer:02}_{lane:02}"
+            parents = [f"layer_{layer - 1:02}_{(lane + offset) % cfg.width:02}"
+                       for offset in range(cfg.fan_in)] if layer else []
+            entry = {"parents": parents, "sleep_ms": choose(
+                name, "sleep", cfg.sleep_min_ms, cfg.sleep_max_ms)}
+            if layer == cfg.depth:
+                entry["value"] = None if lane % 2 else False
+            else:
+                entry["payload_bytes"] = choose(name, "bytes", cfg.payload_min, cfg.payload_max)
+                entry["token"] = sha(f"{cfg.seed}/{name}/payload".encode())
+            graph[name] = entry
+    return graph
+
+
+def make_dag(graph):
+    source = [DAG_HEADER]
+    expected = {}
+    for name, entry in graph.items():
+        inputs = {f"v{i}": upstream for i, upstream in enumerate(entry["parents"])}
+        options = [f"inputs={inputs!r}"] if inputs else []
+        if "token" in entry:
+            options.append('output_codec="json"')
+        source.extend([f"\n\n@task({', '.join(options)})", f"def {name}({', '.join(inputs)}):"])
+        for param, parent in inputs.items():
+            source.append(f"    check_input({param}, {parent!r}, {expected[parent]['payload_sha256']!r})")
+        if entry["sleep_ms"]:
+            source.append(f"    time.sleep({entry['sleep_ms']} / 1000)")
+        if "token" in entry:
+            size, token = entry["payload_bytes"], entry["token"]
+            count = (size + len(token) - 1) // len(token)
+            source.extend([f"    payload = ({token!r} * {count})[:{size}]",
+                           f'    return {{"name": {name!r}, "markers": [False, None], "payload": payload}}'])
+            expected[name] = {"payload_sha256": sha((token * count)[:size].encode())}
+        else:
+            source.append(f"    return {entry['value']!r}")
+            expected[name] = {"value": entry["value"]}
+    return ("\n".join(source) + "\n").encode(), expected
+
+
+def command(python, args, cwd, env, timeout, label):
+    start = perf_counter_ns()
+    with subprocess.Popen([python, *args], cwd=cwd, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as proc:
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Stop the SDK and its native engine, and never retry a command.
+            # The engine starts workers in separate groups. Generated bodies
+            # have bounded work, no child launches and no writes of their own.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            raise
+    elapsed = perf_counter_ns() - start
+    require(proc.returncode == 0, f"{label} exited {proc.returncode}; no usable sample")
+    return out, elapsed
+
+
+def verify_install(wheel, venv, runtime):
+    require(Path(runtime["prefix"]).resolve() == venv, "interpreter is not from the supplied venv")
+    site = Path(runtime["site"])
+    with ZipFile(wheel) as archive:
+        prefix = f"rustflow_local_preview-{runtime['distribution']}.dist-info/"
+        provenance = prefix + "local-preview-source.json"
+        names = archive.namelist()
+        sdk = {name for name in names if name.startswith("flow_sdk/") and not name.endswith("/")}
+        installed = {path.relative_to(site).as_posix() for path in (site / "flow_sdk").rglob("*")
+                     if path.is_file() and "__pycache__" not in path.parts}
+        require(NATIVE in sdk and "flow_sdk/local.py" in sdk and sdk == installed
+                and provenance in names, "wheel and installed SDK inventory differ")
+        for name in sorted(sdk | {provenance, prefix + "METADATA", prefix + "WHEEL"}):
+            path = site / name
+            require(path.resolve().is_relative_to(site) and sha(archive.read(name)) == file_sha(path),
+                    f"wheel and installed file differ: {name}")
+        source = json.loads(archive.read(provenance))
+    native_sha = file_sha(site / NATIVE)
+    require(re.fullmatch(r"[0-9a-f]{40}", source["commit"]) and native_sha == source["native_sha256"],
+            "invalid source provenance or mismatched wheel native binary")
+    return {"wheel": wheel.name, "wheel_sha256": file_sha(wheel), "native_sha256": native_sha,
+            "source_commit": source["commit"], "build_profile": source["profile"]}
+
+
+def verify_report(report, cas, graph, expected):
+    require(report.keys() == {"version", "tasks"} and type(report["version"]) is int
+            and report["version"] == 1 and report["tasks"].keys() == expected.keys(),
+            "unexpected report envelope or task coverage")
+    artifacts = []
+    for name, target in expected.items():
+        row = report["tasks"][name]
+        require(row.get("status") == "succeeded" and type(row.get("worker")) is str
+                and row["worker"], f"{name}: missing successful task outcome")
+        if "value" in target:
+            require(row.keys() == {"status", "worker", "value"} and row["value"] is target["value"],
+                    f"{name}: wrong inline False/None outcome")
+            continue
+        require(row.keys() == {"status", "worker", "object"} and row["object"].get("codec") == CODEC,
+                f"{name}: wrong managed object result")
+        ref = row["object"]["artifact"]
+        workspace, digest = ref["workspace_id"], ref["blob_digest"]
+        require(ref.keys() == {"format", "backend", "workspace_id", "blob_digest", "byte_count"}
+                and ref["format"] == "artifact-ref-v1" and ref["backend"] == "local"
+                and re.fullmatch(r"workspace:r128:[0-9a-f]{32}", workspace)
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"{name}: wrong object locator")
+        blob = cas / workspace / f"blob-{digest[7:]}"
+        size = graph[name]["payload_bytes"]
+        require(blob.resolve().is_relative_to(cas), f"{name}: object outside private CAS")
+        with blob.open("rb") as stream:
+            raw = stream.read(size + 1024)  # allow framing, but never read arbitrary data
+        require(len(raw) < size + 1024 and ref["byte_count"] == str(len(raw))
+                and digest == "sha256:" + sha(raw), f"{name}: bad retained object bytes")
+        value = json.loads(raw)
+        require(value.keys() == {"name", "markers", "payload"} and value["name"] == name
+                and type(value["markers"]) is list and len(value["markers"]) == 2
+                and value["markers"][0] is False and value["markers"][1] is None
+                and type(value["payload"]) is str and len(value["payload"]) == size
+                and sha(value["payload"].encode("ascii")) == target["payload_sha256"],
+                f"{name}: wrong persisted logical value")
+        artifacts.append({"task": name, "blob_digest": digest, "encoded_bytes": len(raw)})
+    return artifacts
+
+
+def receipt_oracle(db, expected):
+    # Public inspect omits commit IDs. Read native evidence only after engine
+    # exit, with the same read-only approach as tests/installed/ordinary_rerun.py.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+        journal, = con.execute("PRAGMA journal_mode").fetchone()
+        rows = con.execute("SELECT run, revision, task, epoch, succeeded, commit_id, digest "
+                           "FROM accepted ORDER BY task LIMIT 65").fetchall()
+        attempts, = con.execute("SELECT count(*) FROM attempt").fetchone()
+    require(journal == "wal" and len(rows) == attempts == len(expected)
+            and {row[2] for row in rows} == expected.keys()
+            and len({row[:2] for row in rows}) == 1
+            and all(epoch == 1 and succeeded == 1 and commit and digest
+                    for _, _, _, epoch, succeeded, commit, digest in rows),
+            "expected WAL and exactly one first-attempt success receipt per task in one revision")
+    return {"journal_mode": journal, "count": len(rows), "receipt_set_sha256": sha(canonical(rows))}
+
+
+def sample(case, setup_start, index, python, env, args, source, graph, expected):
+    dag, db, cas = case / "dag.py", case / "run.sqlite", case / "cas"
+    dag.write_bytes(source)
+    cas.mkdir(mode=0o700)
+    setup_ns = perf_counter_ns() - setup_start
+    sdk = ("-I", "-B", "-c", CALL)
+    out, work_ns = command(python, (*sdk, "run", db, dag, cas, str(args.workers)), case, env,
+                           args.timeout_seconds, "run")
+    inspect_args = (*sdk, "inspect", db)
+    first, first_ns = command(python, inspect_args, case, env, args.timeout_seconds, "first inspect")
+    repeat, repeat_ns = command(python, inspect_args, case, env, args.timeout_seconds, "repeat inspect")
+    start = perf_counter_ns()
+    report = json.loads(out)
+    require(json.loads(first) == report == json.loads(repeat), "reopened report changed")
+    artifacts = verify_report(report, cas, graph, expected)
+    receipts = receipt_oracle(db, expected)
+    return {"sample": index, "cache_label": "first_in_batch" if index == 0 else "warm_in_batch",
+            "setup_ns": setup_ns, "work_ns": work_ns, "inspect_first_ns": first_ns,
+            "inspect_repeat_ns": repeat_ns, "verification_ns": perf_counter_ns() - start,
+            "artifacts": artifacts, "receipts": receipts}
+
+
+def collect(args):
+    require(sys.platform == "linux", "installed preview workload requires Linux")
+    wheel, venv = args.wheel.resolve(), args.venv.resolve()
+    python = venv / "bin" / "python"  # Do not resolve the venv executable symlink.
+    require(wheel.suffix == ".whl" and wheel.is_file(), "provide an existing composed preview wheel")
+    require((venv / "pyvenv.cfg").is_file() and python.is_file(), "provide a provisioned venv")
+    require(not venv.is_relative_to(ROOT), "use a disposable venv outside this checkout")
+    parent = (args.temp_parent or Path(tempfile.gettempdir())).resolve()
+    require(not parent.is_relative_to(ROOT) and not parent.is_relative_to(venv),
+            "use a local temp parent outside this checkout and venv")
+    start = perf_counter_ns()
+    with tempfile.TemporaryDirectory(prefix="rf-object-workload-", dir=parent) as tmp:
+        root = Path(tmp)
+        env = {"PATH": os.pathsep.join((str(python.parent), os.defpath)), "HOME": tmp,
+               "TMPDIR": tmp, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+        probe, probe_ns = command(python, ("-I", "-B", "-c", PROBE), root, env,
+                                  args.timeout_seconds, "installed runtime identity probe")
+        runtime = json.loads(probe)
+        identity = verify_install(wheel, venv, runtime)
+        runtime.pop("site")
+        runtime.pop("prefix")
+        graph = schedule(args)
+        source, expected = make_dag(graph)
+        preflight_ns = perf_counter_ns() - start
+        import_args = ("-I", "-B", "-c", "from flow_sdk.local import task")
+        _, first_import_ns = command(python, import_args, root, env, args.timeout_seconds, "first import")
+        samples = []
+        for index in range(args.warm_runs + 1):
+            setup_start = perf_counter_ns()
+            with tempfile.TemporaryDirectory(prefix=f"sample-{index}-", dir=root) as case:
+                samples.append(sample(Path(case), setup_start, index, python, env, args,
+                                      source, graph, expected))
+        _, warm_import_ns = command(python, import_args, root, env, args.timeout_seconds, "warm import")
+        return {
+            "version": 1, "purpose": "observations_only_no_comparison", "platform": {
+                "system": platform.system(), "kernel": platform.release(), "machine": platform.machine(),
+                "libc": platform.libc_ver(), "cpu_affinity_count": len(os.sched_getaffinity(0)),
+            }, "artifact": identity, "runtime": runtime,
+            "driver_sha256": file_sha(Path(__file__)), "dag_sha256": sha(source),
+            "config": {k: v for k, v in vars(args).items() if k not in {"wheel", "venv", "temp_parent"}},
+            "workload_sha256": sha(canonical(graph)), "graph": graph,
+            "expected_outcomes_sha256": sha(canonical(expected)),
+            "durability": {"route": "ordinary local SQLite + managed local CAS", "mode": "installed_defaults",
+                           "verified": "engine-stopped reopen, accepted receipts and object bytes",
+                           "equal_durability_established": False},
+            "preflight_ns": preflight_ns, "identity_probe_ns_within_preflight": probe_ns,
+            "import_first_ns": first_import_ns, "import_after_work_ns": warm_import_ns,
+            "samples": samples,
+        }
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    try:
+        report = collect(args)
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, BadZipFile, sqlite3.Error,
+            subprocess.TimeoutExpired) as exc:
+        print(f"ordinary object workload: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
