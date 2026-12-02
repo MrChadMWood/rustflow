@@ -226,12 +226,11 @@ pub(super) fn validate_data(
             {
                 return Err(Error("INVALID_OBSERVATION"));
             }
-            if d["projector_version"] != wire::PROJECTOR
-                || d["event_schema_bundle_digest"] != model::bundle_digest()
-                || d["facet_schema_bundle_digest"] != wire::facet_bundle_digest()
-            {
+            if d["projector_version"] != wire::PROJECTOR {
                 return Err(Error("UNSUPPORTED_OBSERVATION_CONTRACT"));
             }
+            model::digest(&d["event_schema_bundle_digest"])?;
+            model::digest(&d["facet_schema_bundle_digest"])?;
             model::fields(
                 &d["progress"],
                 &[
@@ -689,6 +688,12 @@ pub(super) fn validate_native(
                 return Err(Error("CORRUPT_STORE"));
             }
             let s = source(c, p, model::text(&d["source_intent"])?, birth, b)?;
+            let registration = &data(&s)["registration"];
+            for key in ["event_schema_bundle_digest", "facet_schema_bundle_digest"] {
+                if d[key] != registration[key] {
+                    return Err(Error("CORRUPT_STORE"));
+                }
+            }
             let previous_source = prior(c, p, &d["previous_source_turn"], birth, b)?;
             if let Some(v) = &previous_source
                 && (data(v)["source_intent"] != d["source_intent"]
@@ -785,7 +790,7 @@ pub(super) fn validate_native(
                     .and_then(|s| s.get(model::count(&d["segment_index"]).ok()? as usize))
                     .ok_or(Error("CORRUPT_STORE"))?;
                 let raw = decode_capture(&d["capture_bytes"], b)?;
-                let r = wire::Registration::parse(&data(&s)["registration"], p.limits)?;
+                let r = wire::Registration::parse(registration, p.limits)?;
                 let (delta, occurrences) = project(
                     c,
                     p,
@@ -811,6 +816,7 @@ pub(super) fn validate_native(
                             &d["catalog_intent"],
                             manifest,
                             segment,
+                            registration,
                             p,
                         )?
                 {
@@ -993,7 +999,7 @@ impl Snapshot<'_> {
             // serializing/cloning them through json!'s borrowed-value adapter.
             b.memory(4096)?;
             let mut value = object!({"catalog":catalog,"as_of_cut":self.cut.to_string(),"projector_version":wire::PROJECTOR,
-                "event_schema_bundle_digest":model::bundle_digest(),"native_authority":false});
+                "event_schema_bundle_digest":model::bundle_digest(),"standard_support_bundle_digest":wire::standard_bundle_digest(),"native_authority":false});
             let fields = value.as_object_mut().ok_or(Error("CORRUPT_STORE"))?;
             fields.insert(
                 "latest_turn".to_owned(),
@@ -1066,10 +1072,11 @@ fn input_cut(
     catalog: &Value,
     manifest: &Value,
     segment: &Value,
+    registration: &Value,
     p: &OperationalProfile,
 ) -> Result<String, Error> {
     Ok(identity::blob_digest(&canonical(
-        &object!({"projector":wire::PROJECTOR,"schema":model::bundle_digest(),"facet_schema":wire::facet_bundle_digest(),"previous":previous,"source":source,"catalog":catalog,"manifest_digest":identity::blob_digest(&canonical(manifest,p)?),"segment":segment}),
+        &object!({"projector":wire::PROJECTOR,"schema":registration["event_schema_bundle_digest"],"facet_schema":registration["facet_schema_bundle_digest"],"previous":previous,"source":source,"catalog":catalog,"manifest_digest":identity::blob_digest(&canonical(manifest,p)?),"segment":segment}),
         p,
     )?))
 }
@@ -1264,7 +1271,7 @@ fn conflicting_evidence(
     b: &mut Budget,
 ) -> Result<flow_core::observation::Evidence, Error> {
     let bytes = event_range(raw, receipt)?;
-    let event = model::event::parse(bytes, b)?;
+    let event = r.parse_event(bytes, b)?;
     b.memory(4096)?;
     let envelope = object!({"event_id":receipt["logical"][4],
         "producer_order":receipt["producer_order"],"event_byte_count":bytes.len().to_string()});
@@ -1323,7 +1330,7 @@ fn project(
             return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
         }
     }
-    wire::frames(raw, segment, b, |ordinal, offset, envelope, event, b| {
+    wire::source_frames(Some(r), raw, segment, b, |ordinal, offset, envelope, event, b| {
         #[cfg(test)]
         crash_tests::boundary("projection")?;
         let mut evidence = flow_core::observation::evidence(
@@ -1841,6 +1848,7 @@ impl Store<'_> {
         };
         let source_record = &current["source"];
         let source_id = &source_record["receipt"]["intent_id"];
+        let registered = &data(source_record)["registration"];
         let mut progress = current["previous_source"]
             .get("record")
             .map(|_| data(&current["previous_source"])["progress"].clone())
@@ -1864,10 +1872,7 @@ impl Store<'_> {
             if file["size"] != segment["byte_count"] {
                 return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
             }
-            let registration = wire::Registration::parse(
-                &data(source_record)["registration"],
-                self.profile.limits,
-            )?;
+            let registration = wire::Registration::parse(registered, self.profile.limits)?;
             (delta, occurrences) = project(
                 &self.connection,
                 self.profile,
@@ -1890,6 +1895,7 @@ impl Store<'_> {
                 &context["catalog_intent"],
                 &selected["manifest"],
                 segment,
+                registered,
                 self.profile
             )?);
             #[cfg(test)]
@@ -1955,7 +1961,7 @@ impl Store<'_> {
             cuts["applied"] = cut.clone();
         }
         let witnesses = projection_witnesses(&delta, b)?;
-        let d = object!({"catalog_intent":catalog,"source_intent":source_id,"previous_turn":context["previous_turn"],"previous_source_turn":context["previous_source_turn"],"discovery_intent":discovery.map(|d|d["receipt"]["intent_id"].clone()),"segment_index":index.to_string(),"capture_bytes":encoded,"capture_codec":"BYTE_SCALARS/1","file_witness":file,"status":status,"retry_key":retry,"progress":progress,"projection_delta":witnesses,"projection_codec":PROJECTION_CODEC,"input_cut":cut,"next_source":context["next_source"],"occurrences":occurrences,"projector_version":wire::PROJECTOR,"event_schema_bundle_digest":model::bundle_digest(),"facet_schema_bundle_digest":wire::facet_bundle_digest(),"disposition_intent":disposition,"cuts":cuts});
+        let d = object!({"catalog_intent":catalog,"source_intent":source_id,"previous_turn":context["previous_turn"],"previous_source_turn":context["previous_source_turn"],"discovery_intent":discovery.map(|d|d["receipt"]["intent_id"].clone()),"segment_index":index.to_string(),"capture_bytes":encoded,"capture_codec":"BYTE_SCALARS/1","file_witness":file,"status":status,"retry_key":retry,"progress":progress,"projection_delta":witnesses,"projection_codec":PROJECTION_CODEC,"input_cut":cut,"next_source":context["next_source"],"occurrences":occurrences,"projector_version":wire::PROJECTOR,"event_schema_bundle_digest":registered["event_schema_bundle_digest"],"facet_schema_bundle_digest":registered["facet_schema_bundle_digest"],"disposition_intent":disposition,"cuts":cuts});
         recheck()?;
         let mut result = append(self, intent, "ITURN", d, b)?;
         result["projection_view"] = delta;

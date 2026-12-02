@@ -43,7 +43,7 @@
         "facet_schema_bundle_digest": { "$ref": "#/$defs/Digest" },
         "required_facets": { "type": "array", "maxItems": 1, "items": { "const": "rfStringFields" } },
         "head_policy": { "const": "exclusive-owner-replace/1" },
-        "framing": { "const": "u32be-envelope-event/1" }
+        "framing": { "enum": ["u32be-envelope-event/1", "openlineage-2-0-2-json/1", "openlineage-2-0-2-jsonl/1", "openlineage-2-0-2-envelope/1"] }
       },
       "required": ["source", "wire", "producer_id", "generation_id", "head_locator", "producer_order_contract", "event_key_contract", "event_schema_bundle_digest", "facet_schema_bundle_digest", "required_facets", "head_policy", "framing"],
       "additionalProperties": false

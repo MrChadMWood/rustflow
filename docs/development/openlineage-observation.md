@@ -1,0 +1,108 @@
+# Standard OpenLineage on the local observation writer
+
+This development route imports sealed producer snapshots into the existing
+indexed observation journal. It does not require a listener or start an
+executor. Use it only for explicitly authorized **nonsecret** bytes; SQL,
+URLs, extension data and raw events are retained, not redacted.
+
+## Publish, ingest and inspect
+
+1. Use an explicit candidate profile and a fresh private workspace with
+   `flow observation init-indexed-development`. Register one private producer
+   directory using `indexed-register` and select its registration intent with
+   `indexed-catalog`. The ordinary registration, manifest and head fields are
+   in [the indexed observation schema](../../schemas/observation-indexed-dev-v1.schema.json).
+2. In the registration select `openlineage-2-0-2-json/1` for one JSON document
+   per segment, or `openlineage-2-0-2-jsonl/1` for one record per LF-terminated
+   line (CRLF accepted; no blank lines). Set both bundle digest fields to the
+   SHA-256 of the [support inventory](../../crates/flow-model/src/observation/event/openlineage-2-0-2-support.json),
+   including the `sha256:` prefix. Set `required_facets` to `[]` and
+   `event_key_contract` to `null` for these raw framings.
+3. In an owner-controlled directory, publish immutable segment bytes and the
+   manifest before replacing the registered head. `publish_openlineage_segment`
+   in `flow_sdk.observations` takes the exact bytes of a complete snapshot plus
+   a fresh `locator` and the previous head, if any. It does not reserialize
+   events. For trusted producer order or event keys use the separately selected
+   `openlineage-2-0-2-envelope/1` and `publish_indexed_segment` instead. The
+   envelope is transport metadata, not part of a standard OpenLineage event.
+4. Run `flow observation indexed-step` with the workspace/profile, exact
+   catalog intent, producer directory and a fresh step intent. A successful
+   `APPLIED` step records the capture, occurrences and applied progress
+   together. Reusing the step intent resolves the retained result without
+   source access. `indexed-inspect` reads the passive view at the current
+   cut; `intent` reads an exact historical receipt including the raw capture
+   and per-record byte ranges. A fresh reader does not open producer files.
+
+The [focused CLI journey](../../tools/tests/test_standard_observation_journey.py)
+constructs the full registration/profile and exercises the commands. Run it
+with `PYTHONPATH=python FLOW_BINARY=target/debug/flow python3 -B -m unittest
+tools.tests.test_standard_observation_journey` after building `flow`.
+
+## Occurrences, progress and projection
+
+- The receipt identifies the registered source, immutable version and position
+  (byte offset in JSON/JSONL, frame ordinal in the envelope), with exact
+  capture bytes, segment digest, record range and exact event digest. A JSONL
+  LF is a delimiter, not part of the record; any preceding CR is retained in
+  the record bytes. Producer URLs inside events are attributed claims, not
+  authentication of the registering source. Run IDs identify reported runs,
+  not event occurrences. Equal bytes at distinct positions/versions remain
+  distinct without a separately declared stable event key. A stable key can
+  group exact republications while retaining physical witnesses; different
+  bytes or order for the same key retain conflict evidence instead.
+- Publication sequence, producer order and event timestamp are distinct.
+  Rotate to a fresh segment locator/version. A partial producer tail is not a
+  published segment; the helper refuses an unterminated JSONL snapshot. An
+  incorrectly published malformed or truncated segment records a poison
+  disposition without committing its valid prefix or advancing applied
+  progress. Discovery alone is not acceptance. Past immutable locator changes
+  are conflicts, not cursor restarts. This route does not watch or repair live
+  file tails; use a corrected source generation when immutable source claims
+  cannot be honored.
+- Out-of-order event times do not move the ingest cursor. START and OTHER do
+  not erase a terminal assertion; contradictory terminal assertions are shown
+  as conflicts. Job and dataset declarations do not fabricate a run. Before
+  and after datasets can share a name without sharing their input/output facet
+  context. Where a trusted producer ordinal is supplied, a later comparable
+  facet replaces the whole earlier facet in its scope; no JSON deep merge.
+  Without comparable order, the inspection retains alternatives instead of
+  inventing a latest facet. Historical captures remain inspectable either way.
+- Input/output membership does not imply edges. The event-local lineage view
+  presents explicit dataset/job targets and inputs as reported. On overlapping
+  dataset targets the recognized explicit facet takes precedence; the legacy
+  column claim remains retained and marked ineffective. With an uninterpreted
+  explicit facet, legacy precedence is unknown rather than assumed. The view
+  does not join distinct events into a synthetic edge or resolve an omitted
+  job identity beyond the declaring event context.
+
+## Coverage and limits
+
+Event envelope: OpenLineage **2-0-2** only, root URL or exact matching
+`#/$defs/RunEvent`, `JobEvent` or `DatasetEvent`. This is a bounded structural
+importer, not a generic JSON Schema validator. It rejects ambiguous event
+families, duplicate JSON members, unsupported core schema versions and
+malformed known envelope fields. Optional facets require base producer/schema
+members and are preserved as exact JSON, including unknown extensions and
+numbers not representable in the typed projection. Replay never fetches a
+schema URL. Accepted payloads stay under the workspace profile's source,
+memory, work and response bounds; resource refusal is not successful ingest.
+
+| Facet data | Passive interpretation in this cut |
+| --- | --- |
+| SQL, schema, dataset version | Query/dialect, observed field descriptions, and producer-reported version. No inferred schema compatibility or schema version from the facet URL. |
+| Explicit lineage and column lineage | Event-local precedence; literal `DIRECT` value derivation and `INDIRECT` match/filter influence stay distinguishable. Unclassified dependencies are not inferred. |
+| Read/write subsets | Recognized location, partition and compare/binary condition descriptions are retained as structured metadata, not evaluated or used as a completeness assertion. |
+| `rustflow_transform` | Optional `urn:rustflow:openlineage:transform:1` job facet: MERGE match predicate, optional keys, ordered `branches` and reported `captureMethod`. No SQL parsing, branch execution or row proof. |
+| Other or uninterpreted facet versions/shapes | Exact raw facet and event retention; no semantic projection. |
+
+The pinned inventory lists exact interpreted facet versions. `NORMALIZED` means
+selected shape checked and represented for inspection, not verified producer
+truth; a supported whole-facet tombstone is represented as a deletion claim.
+No facet is used for readiness, publication, checks or native completion. Even
+`COMPLETE` remains an observation.
+
+This cut is local Linux/SQLite on the existing opt-in indexed observation
+workspace. It does not activate shared storage, add S3, tail a mutable file,
+provide the complete all-facet producer fixture matrix, or feed the native
+catalog/Parquet exporter. Those are separate release exits, not implied by
+local observation acceptance.

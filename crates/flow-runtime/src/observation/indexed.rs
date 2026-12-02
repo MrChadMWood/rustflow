@@ -94,7 +94,7 @@ fn step_admitted(
             b,
         );
     }
-    let retry = json!({"scope":r.id(b.limits)?,"head_digest":identity::blob_digest(head_file.bytes()),"head_witness":head_file.witness(),"schema":model::bundle_digest(),"facet_schema":wire::facet_bundle_digest(),"policy":wire::WIRE});
+    let retry = json!({"scope":r.id(b.limits)?,"head_digest":identity::blob_digest(head_file.bytes()),"head_witness":head_file.witness(),"schema":r.value()["event_schema_bundle_digest"],"facet_schema":r.value()["facet_schema_bundle_digest"],"policy":wire::WIRE});
     // Bind an interrupted request before parsing a replacement head, including
     // malformed/empty replacements. A committed discovery is not a new head window.
     if !context["pending_discovery"].is_null() {
@@ -311,7 +311,8 @@ fn record_unavailable(
     // head. A stable policy-scoped negative still advances the fair cursor.
     b.memory(8192)?;
     let source = &context["source"]["receipt"]["intent_id"];
-    let object = json!({"source":source,"head_version":"UNAVAILABLE_OR_UNSAFE","schema":model::bundle_digest(),"facet_schema":wire::facet_bundle_digest(),"policy":wire::WIRE});
+    let r = &context["source"]["record"]["payload"]["data"]["registration"];
+    let object = json!({"source":source,"head_version":"UNAVAILABLE_OR_UNSAFE","schema":r["event_schema_bundle_digest"],"facet_schema":r["facet_schema_bundle_digest"],"policy":wire::WIRE});
     let prior = store.indexed_poison(model::text(source)?, &object, b)?;
     let retry = prior
         .as_ref()

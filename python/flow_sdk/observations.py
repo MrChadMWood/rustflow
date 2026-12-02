@@ -184,21 +184,13 @@ def publish_indexed_segment(directory, registration, events, *, locator,
     An interrupted owner lock is deliberately not stolen automatically. Corrections
     after closure require a newly registered generation. No COMPLETE-event sealing.
     """
-    if (registration.get("wire") != "rf-local-indexed-observation-dev/1"
-            or registration.get("source", {}).get("privacy_policy_id") != POLICY
-            or registration.get("head_policy") != "exclusive-owner-replace/1"):
-        raise ValueError("OBSERVATION_CAPTURE_NOT_AUTHORIZED")
+    profile = _indexed_profile(registration)
     if type(maximum_bytes) is not int or maximum_bytes <= 0 or type(seal) is not bool:
         raise ValueError("RESOURCE_LIMIT")
-    profile = registration["source"]["profile"]
-    if profile not in ("INDEXED_BATCHES/1", "SEALED_ATTEMPT/1"):
+    if registration.get("framing", "u32be-envelope-event/1") not in (
+        "u32be-envelope-event/1", "openlineage-2-0-2-envelope/1"
+    ):
         raise ValueError("UNSUPPORTED_OBSERVATION_CONTRACT")
-    if profile == "SEALED_ATTEMPT/1" and (previous_head is not None or not seal):
-        raise ValueError("INVALID_OBSERVATION_SEAL")
-    _basename(locator)
-    head_name = _basename(registration["head_locator"])
-    if locator == head_name:
-        raise ValueError("INVALID_OBSERVATION_LOCATOR")
     raw = bytearray()
     count = 0
     for event_bytes, event_id, order in events:
@@ -216,6 +208,51 @@ def publish_indexed_segment(directory, registration, events, *, locator,
         raw.extend(envelope)
         raw.extend(event_bytes)
         count += 1
+    return _publish_indexed(directory, registration, profile, raw, count, locator, previous_head, seal, maximum_bytes)
+
+
+def publish_openlineage_segment(directory, registration, raw, *, locator,
+                                previous_head=None, seal=False, maximum_bytes=1024):
+    """Seal a complete standard JSON or LF-terminated JSONL segment verbatim.
+
+    The caller selects a completed nonsecret snapshot, not a live file tail.
+    Native acceptance independently validates all frames before any progress.
+    """
+    profile = _indexed_profile(registration)
+    if type(maximum_bytes) is not int or type(raw) is not bytes or not 0 < len(raw) <= maximum_bytes:
+        raise ValueError("RESOURCE_LIMIT")
+    framing = registration.get("framing")
+    if framing == "openlineage-2-0-2-json/1":
+        count = 1
+    elif framing == "openlineage-2-0-2-jsonl/1":
+        if not raw.endswith(b"\n"):
+            raise ValueError("OBSERVATION_TRUNCATED_FRAME")
+        count = raw.count(b"\n")
+    else:
+        raise ValueError("UNSUPPORTED_OBSERVATION_CONTRACT")
+    return _publish_indexed(directory, registration, profile, raw, count, locator, previous_head, seal, maximum_bytes)
+
+
+def _indexed_profile(registration):
+    if (registration.get("wire") != "rf-local-indexed-observation-dev/1"
+            or registration.get("source", {}).get("privacy_policy_id") != POLICY
+            or registration.get("head_policy") != "exclusive-owner-replace/1"):
+        raise ValueError("OBSERVATION_CAPTURE_NOT_AUTHORIZED")
+    profile = registration["source"]["profile"]
+    if profile not in ("INDEXED_BATCHES/1", "SEALED_ATTEMPT/1"):
+        raise ValueError("UNSUPPORTED_OBSERVATION_CONTRACT")
+    return profile
+
+
+def _publish_indexed(directory, registration, profile, raw, count, locator, previous_head, seal, maximum_bytes):
+    if type(seal) is not bool:
+        raise ValueError("RESOURCE_LIMIT")
+    if profile == "SEALED_ATTEMPT/1" and (previous_head is not None or not seal):
+        raise ValueError("INVALID_OBSERVATION_SEAL")
+    _basename(locator)
+    head_name = _basename(registration["head_locator"])
+    if locator == head_name:
+        raise ValueError("INVALID_OBSERVATION_LOCATOR")
     if not count:
         raise ValueError("INVALID_OBSERVATION_SEAL")
     registration_raw = _canonical(registration).encode()
