@@ -62,6 +62,22 @@ fn linked_json_pins_one_contract_and_closes_the_native_graph() {
     let path = scratch.path().join("target.db");
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
     let mut link = linked_plan();
+    let assert_empty = |store: &SqliteTaskStore| {
+        // Public inspection deliberately refuses an uninitialized preview graph.
+        assert!(matches!(
+            store.local_preview_snapshot(),
+            Err(CommandError::Format)
+        ));
+        assert_eq!(
+            store
+                .conn
+                .query_row("SELECT count(*) FROM invocation", [], |row| row
+                    .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        assert!(store.local_preview_rerun_link().unwrap().is_none());
+    };
     let codec = ObjectCodec {
         id: CodecId::Json,
         version: 1,
@@ -95,7 +111,7 @@ fn linked_json_pins_one_contract_and_closes_the_native_graph() {
         .unwrap()
         .max_bytes = 8191;
     assert!(store.submit_local_preview_rerun(&invalid).is_err());
-    assert!(store.local_preview_snapshot().unwrap().is_empty());
+    assert_empty(&store);
 
     store
         .conn
@@ -108,8 +124,7 @@ fn linked_json_pins_one_contract_and_closes_the_native_graph() {
         store.submit_local_preview_rerun(&link),
         Err(CommandError::Sqlite(_))
     ));
-    assert!(store.local_preview_snapshot().unwrap().is_empty());
-    assert!(store.local_preview_rerun_link().unwrap().is_none());
+    assert_empty(&store);
     store
         .conn
         .execute_batch("DROP TRIGGER abort_obj_link")
