@@ -1,0 +1,178 @@
+//! Passive projection of the flat, required-success subset of AssetWorkflow.
+use crate::{
+    Failure, Limits, asset_authoring,
+    document::{self, Error, Kind, Node},
+    typed_scalar::Budget,
+};
+use flow_model::identity::blob_digest;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+// Keep the declaration compatible with the ordinary local plan bounds. The
+// caller must still validate the actual Python functions and their signatures.
+const SOURCE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_TASKS: usize = 64;
+pub(crate) const MAX_INPUTS: usize = 64;
+const DIAGNOSTIC_BYTES: usize = 16 * 1024;
+
+/// Validate admitted AssetWorkflow YAML and return a version-1 ordinary task
+/// graph with raw source identity and task-key anchors. This is static authoring:
+/// it does not read any files, import callables or grant execution authority.
+///
+/// A producer `name` must declare `callable: tasks.name`. Inputs use
+/// `{task: upstream, output: result}` and `after` waits for successful tasks.
+/// The document cannot declare assets, nested producers or richer bindings.
+pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
+    let failure = |error: Error| Failure {
+        code: error.code,
+        diagnostic: document::error_report(&error, DIAGNOSTIC_BYTES).ok(),
+    };
+    let parser = Limits {
+        bytes: SOURCE_BYTES,
+        depth: 16,
+        events: 32 * 1024,
+        key_bytes: 1024,
+        scalar_bytes: SOURCE_BYTES,
+        work: 2 * 1024 * 1024,
+    };
+    let limits = flow_model::Limits {
+        bytes: 16 * 1024 * 1024,
+        depth: parser.depth,
+        nodes: 32 * 1024,
+        integer_digits: 4096,
+    };
+    let (root, mut budget, _) = document::construct_admitted(
+        source,
+        parser,
+        limits.integer_digits,
+        limits.bytes,
+        limits.nodes,
+    )
+    .map_err(failure)?;
+    let response_bytes = budget.remaining.min(512 * 1024);
+    let report = asset_authoring::render(&root, &mut budget, response_bytes, limits, Some(source))
+        .map_err(|error| failure(document::anchor_error(&root, error, &mut budget)))?;
+    if report.len() > budget.remaining {
+        return Err(failure(asset_authoring::fail(&root, "RESOURCE_LIMIT")));
+    }
+    Ok(report)
+}
+
+pub(crate) fn named_python(name: &str) -> bool {
+    name.len() <= 64
+        && !name.contains('.')
+        && flow_model::prepared_project::python_module(name)
+        && !matches!(
+            name,
+            "False"
+                | "None"
+                | "True"
+                | "and"
+                | "as"
+                | "assert"
+                | "async"
+                | "await"
+                | "break"
+                | "class"
+                | "continue"
+                | "def"
+                | "del"
+                | "elif"
+                | "else"
+                | "except"
+                | "finally"
+                | "for"
+                | "from"
+                | "global"
+                | "if"
+                | "import"
+                | "in"
+                | "is"
+                | "lambda"
+                | "nonlocal"
+                | "not"
+                | "or"
+                | "pass"
+                | "raise"
+                | "return"
+                | "try"
+                | "while"
+                | "with"
+                | "yield"
+                | "__debug__"
+        )
+}
+
+pub(crate) fn project(
+    producers: &Node,
+    dag: &str,
+    source: &str,
+    lowered: Vec<Value>,
+    task_origins: Map<String, Value>,
+    budget: &mut Budget,
+    bytes: usize,
+) -> Result<String, Error> {
+    let fail = |code| asset_authoring::fail(producers, code);
+    let invalid = || fail("INVALID_FRONTEND_REPORT");
+    let mut tasks = Vec::with_capacity(lowered.len());
+    let mut pending = BTreeMap::new();
+    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut ready = Vec::new();
+    for producer in &lowered {
+        let name = producer["path"].as_str().ok_or_else(invalid)?;
+        let mut inputs = BTreeMap::new();
+        let mut incoming = BTreeSet::new();
+        for (parameter, binding) in producer["bindings"].as_object().ok_or_else(invalid)? {
+            let upstream = binding["task_path"].as_str().ok_or_else(invalid)?;
+            inputs.insert(parameter, upstream);
+            incoming.insert(upstream);
+        }
+        let mut task = json!({"name":name,"inputs":inputs});
+        let after = producer["after"].as_array().ok_or_else(invalid)?;
+        if !after.is_empty() {
+            let mut names = BTreeSet::new();
+            for item in after {
+                let upstream = item.as_str().ok_or_else(invalid)?;
+                names.insert(upstream);
+                incoming.insert(upstream);
+            }
+            task["after"] = json!(names);
+        }
+        if incoming.is_empty() {
+            ready.push(name);
+        }
+        pending.insert(name, incoming.len());
+        for upstream in incoming {
+            dependents.entry(upstream).or_default().push(name);
+        }
+        tasks.push(task);
+    }
+    while let Some(name) = ready.pop() {
+        pending.remove(name);
+        for dependent in dependents.remove(name).unwrap_or_default() {
+            budget.charge(1).map_err(fail)?;
+            let degree = pending.get_mut(dependent).ok_or_else(invalid)?;
+            *degree -= 1;
+            if *degree == 0 {
+                ready.push(dependent);
+            }
+        }
+    }
+    if let Some((name, _)) = pending.first_key_value() {
+        let Kind::Map(entries) = &producers.kind else {
+            return Err(invalid());
+        };
+        return Err(asset_authoring::at_key(
+            &entries[*name],
+            "YAML_CONTROL_CYCLE",
+        ));
+    }
+    budget.charge(source.len()).map_err(fail)?;
+    let report = json!({"version":1,"dag_id":dag,"source_sha256":blob_digest(source.as_bytes()),
+        "tasks":tasks,"task_origins":{"coverage":"TASK_KEY_ANCHOR","paths":task_origins}});
+    let encoded = serde_json::to_string(&report).map_err(|_| invalid())?;
+    if encoded.len() > bytes {
+        return Err(fail("RESOURCE_LIMIT"));
+    }
+    Ok(encoded)
+}

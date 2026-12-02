@@ -1,0 +1,252 @@
+use flow_frontends::{Admission, Limits, Mode, validate, validate_ordinary_yaml};
+use flow_model::identity::blob_digest;
+use serde_json::{Value, json};
+
+const HEADER: &str = "schema_version: 1\ndag_id: sample\nproducers:\n";
+const SEED: &str = "  seed: {callable: tasks.seed}\n";
+
+#[test]
+fn projects_sorted_flat_graph_with_original_source_identity_and_key_anchors() {
+    let source = concat!(
+        "# é\r\nschema_version: 1\r\ndag_id: sample\r\nproducers:\r\n",
+        "  'finish':\r\n    callable: tasks.finish\r\n",
+        "    trigger_rule: all_success\r\n",
+        "    inputs: {value: {task: seed, output: result}}\r\n",
+        "    after: [seed, prepare]\r\n",
+        "  seed: {callable: tasks.seed, after: []}\r\n",
+        "  prepare: {callable: tasks.prepare}\r\n",
+    );
+    let encoded = validate_ordinary_yaml(source).unwrap();
+    assert_eq!(encoded, validate_ordinary_yaml(source).unwrap());
+    let report: Value = serde_json::from_str(&encoded).unwrap();
+    let anchors = [
+        ("finish", "'finish'", "5"),
+        ("seed", "seed", "10"),
+        ("prepare", "prepare", "11"),
+    ];
+    let paths: serde_json::Map<_, _> = anchors
+        .into_iter()
+        .map(|(name, raw, line)| {
+            let start = source.find(&format!("\r\n  {raw}:")).unwrap() + 4;
+            (
+                name.to_owned(),
+                json!({"byte_start":start.to_string(), "byte_end":(start + raw.len()).to_string(),
+                    "line":line, "column":"3"}),
+            )
+        })
+        .collect();
+    assert_eq!(
+        report,
+        json!({"version":1, "dag_id":"sample", "source_sha256":blob_digest(source.as_bytes()),
+            "tasks":[
+                {"name":"finish", "inputs":{"value":"seed"}, "after":["prepare", "seed"]},
+                {"name":"prepare", "inputs":{}},
+                {"name":"seed", "inputs":{}}
+            ],
+            "task_origins":{"coverage":"TASK_KEY_ANCHOR", "paths":paths}})
+    );
+}
+
+fn assert_rejected(source: &str, code: &str, pointer: &str, token: &str) {
+    let failure = validate_ordinary_yaml(source).unwrap_err();
+    assert_eq!(failure.code, code, "{source}");
+    let diagnostic: Value = serde_json::from_str(&failure.diagnostic.unwrap()).unwrap();
+    assert_eq!(diagnostic["error"]["pointer"], pointer, "{source}");
+    assert_eq!(diagnostic["execution_authorized"], false);
+    assert_eq!(diagnostic["apply_authorized"], false);
+    let location = &diagnostic["error"]["source"];
+    let start = location["start_byte"].as_u64().unwrap() as usize;
+    let end = location["end_byte"].as_u64().unwrap() as usize;
+    assert_eq!(&source[start..end], token);
+}
+
+#[test]
+fn refuses_richer_clauses_before_normalization_can_erase_them() {
+    for field in [
+        "aliases",
+        "blueprints",
+        "external",
+        "groups",
+        "keyed_expansions",
+        "partition_predecessors",
+        "registered",
+        "steps",
+        "views",
+    ] {
+        assert_rejected(
+            &format!("{HEADER}{SEED}{field}: {{}}\n"),
+            "YAML_UNKNOWN_FIELD",
+            &format!("/{field}"),
+            field,
+        );
+    }
+    for (field, value) in [
+        ("assets", "{}"),
+        ("branch", "false"),
+        ("input_windows", "{}"),
+        ("outputs", "{}"),
+        (
+            "scope",
+            "{name: [local], account_scope: local, resource_scope: local}",
+        ),
+    ] {
+        assert_rejected(
+            &format!("{HEADER}  seed: {{callable: tasks.seed, {field}: {value}}}\n"),
+            "YAML_UNKNOWN_FIELD",
+            &format!("/producers/seed/{field}"),
+            field,
+        );
+    }
+    for (field, clause) in [
+        ("literal", "literal: null"),
+        ("asset", "asset: {namespace: sample, path: [raw]}"),
+        ("collection", "task: seed, output: result, collection: true"),
+        (
+            "mapping_relation_id",
+            "task: seed, output: result, mapping_relation_id: ignored",
+        ),
+    ] {
+        assert_rejected(
+            &format!(
+                "{HEADER}{SEED}  next: {{callable: tasks.next, inputs: {{value: {{{clause}}}}}}}\n"
+            ),
+            "YAML_UNKNOWN_FIELD",
+            &format!("/producers/next/inputs/value/{field}"),
+            field,
+        );
+    }
+    for (clause, pointer, token) in [
+        (
+            "inputs: {value: {task: seed, output: other}}",
+            "inputs/value/output",
+            "other",
+        ),
+        ("trigger_rule: all_done", "trigger_rule", "all_done"),
+    ] {
+        assert_rejected(
+            &format!("{HEADER}{SEED}  next: {{callable: tasks.next, {clause}}}\n"),
+            "UNSUPPORTED_YAML_IMPLEMENTATION",
+            &format!("/producers/next/{pointer}"),
+            token,
+        );
+    }
+}
+
+#[test]
+fn rejects_nonflat_names_nonmatching_callables_and_bad_graphs_at_source() {
+    for (line, code, pointer, token) in [
+        (
+            "  stage/next: {callable: tasks.next}",
+            "UNSUPPORTED_IDENTIFIER_PROFILE",
+            "stage~1next",
+            "stage/next",
+        ),
+        (
+            "  next: {callable: pkg.next}",
+            "YAML_INVALID_CALLABLE",
+            "next/callable",
+            "pkg.next",
+        ),
+        (
+            "  next: {callable: tasks.seed}",
+            "YAML_INVALID_CALLABLE",
+            "next/callable",
+            "tasks.seed",
+        ),
+        (
+            "  next: {callable: tasks.next, inputs: {not-a-parameter: {task: seed, output: result}}}",
+            "UNSUPPORTED_IDENTIFIER_PROFILE",
+            "next/inputs/not-a-parameter",
+            "not-a-parameter",
+        ),
+        (
+            "  next: {callable: tasks.next, after: [missing]}",
+            "YAML_UNKNOWN_DEPENDENCY",
+            "next/after/0",
+            "missing",
+        ),
+        (
+            "  next: {callable: tasks.next, after: [seed, seed]}",
+            "YAML_DUPLICATE_DEPENDENCY",
+            "next/after/1",
+            "seed",
+        ),
+        (
+            "  next: {callable: tasks.next, inputs: {value: {task: missing, output: result}}}",
+            "YAML_UNKNOWN_DEPENDENCY",
+            "next/inputs/value/task",
+            "missing",
+        ),
+        (
+            "  next: {callable: tasks.next, after: [next]}",
+            "YAML_CONTROL_CYCLE",
+            "next",
+            "next",
+        ),
+    ] {
+        assert_rejected(
+            &format!("{HEADER}{SEED}{line}\n"),
+            code,
+            &format!("/producers/{pointer}"),
+            token,
+        );
+    }
+    assert_rejected(
+        &format!(
+            "{HEADER}  next: {{callable: tasks.next, after: [seed]}}\n  seed: {{callable: tasks.seed, inputs: {{value: {{task: next, output: result}}}}}}\n"
+        ),
+        "YAML_CONTROL_CYCLE",
+        "/producers/next",
+        "next",
+    );
+}
+
+#[test]
+fn admits_at_most_sixty_four_named_tasks() {
+    let mut source = HEADER.to_owned();
+    for i in 0..64 {
+        source.push_str(&format!("  task_{i}: {{callable: tasks.task_{i}}}\n"));
+    }
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(report["tasks"].as_array().unwrap().len(), 64);
+    source.push_str(SEED);
+    assert_rejected(&source, "RESOURCE_LIMIT", "/producers", "producers");
+}
+
+#[test]
+fn retains_existing_admission_and_richer_asset_workflow() {
+    let source =
+        format!("{HEADER}  stage/seed: {{callable: pkg.seed, assets: {{}}}}\nblueprints: {{}}\n");
+    let admission = Admission {
+        parser: Limits {
+            bytes: 32768,
+            depth: 32,
+            events: 8192,
+            key_bytes: 1024,
+            scalar_bytes: 8192,
+            work: 100000,
+        },
+        integer_digits: 4096,
+        retained_bytes: 32768,
+        nodes: 8192,
+        response_bytes: 32768,
+        schema_work: 100000,
+    };
+    assert!(validate(&source, Mode::AssetWorkflow, admission).is_ok());
+    assert_eq!(
+        validate_ordinary_yaml(&source).unwrap_err().code,
+        "YAML_UNKNOWN_FIELD"
+    );
+    assert_eq!(
+        validate_ordinary_yaml(&format!("{HEADER}{SEED}{SEED}"))
+            .unwrap_err()
+            .code,
+        "YAML_DUPLICATE_KEY"
+    );
+    assert_eq!(
+        validate_ordinary_yaml(&format!("{}\n{HEADER}{SEED}", " ".repeat(64 * 1024)))
+            .unwrap_err()
+            .code,
+        "RESOURCE_LIMIT"
+    );
+}

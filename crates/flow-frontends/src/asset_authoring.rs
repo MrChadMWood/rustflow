@@ -7,13 +7,20 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-fn fail(node: &Node, code: &'static str) -> Error {
+pub(crate) fn fail(node: &Node, code: &'static str) -> Error {
     Error {
         code,
         pointer: node.pointer.clone(),
         at: node.origin.clone().map(Box::new),
         first: None,
         admission_phase: None,
+    }
+}
+
+pub(crate) fn at_key(entry: &crate::document::Entry, code: &'static str) -> Error {
+    Error {
+        at: Some(Box::new(entry.key_origin.clone())),
+        ..fail(&entry.node, code)
     }
 }
 
@@ -29,13 +36,7 @@ fn fields<'a>(
         .iter()
         .find(|(key, _)| !allowed.contains(&key.as_str()))
     {
-        return Err(Error {
-            code: "YAML_UNKNOWN_FIELD",
-            pointer: entry.node.pointer.clone(),
-            at: Some(Box::new(entry.key_origin.clone())),
-            first: None,
-            admission_phase: None,
-        });
+        return Err(at_key(entry, "YAML_UNKNOWN_FIELD"));
     }
     if required.iter().any(|key| !entries.contains_key(*key)) {
         return Err(fail(node, "YAML_REQUIRED_FIELD"));
@@ -159,24 +160,41 @@ pub fn report(
     bytes: usize,
     limits: flow_model::Limits,
 ) -> Result<String, Error> {
+    render(root, budget, bytes, limits, None)
+}
+
+pub(crate) fn render(
+    root: &Node,
+    budget: &mut Budget,
+    bytes: usize,
+    limits: flow_model::Limits,
+    ordinary_source: Option<&str>,
+) -> Result<String, Error> {
+    use crate::ordinary_yaml::{MAX_INPUTS, MAX_TASKS, named_python};
+
+    let ordinary = ordinary_source.is_some();
     // Structural/schema work counts semantic visits. Output bytes retain their
     // independent response cap and remaining-parser-work admission in render.
     charge_tree(root, budget)?;
     let charge = |budget: &mut Budget, count| budget.charge(count).map_err(|code| fail(root, code));
     let root_fields = fields(
         root,
-        &[
-            "schema_version",
-            "dag_id",
-            "producers",
-            "external",
-            "aliases",
-            "views",
-            "registered",
-            "partition_predecessors",
-            "keyed_expansions",
-            "blueprints",
-        ],
+        if ordinary {
+            &["schema_version", "dag_id", "producers"]
+        } else {
+            &[
+                "schema_version",
+                "dag_id",
+                "producers",
+                "external",
+                "aliases",
+                "views",
+                "registered",
+                "partition_predecessors",
+                "keyed_expansions",
+                "blueprints",
+            ]
+        },
         &["schema_version", "dag_id", "producers"],
     )?;
     if !matches!(&root_fields["schema_version"].node.kind, Kind::Scalar(Scalar::Int(value)) if value == "1")
@@ -192,7 +210,8 @@ pub fn report(
     let Kind::Map(producers) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));
     };
-    if producers.len() > 1024 {
+    let max_producers = if ordinary { MAX_TASKS } else { 1024 };
+    if producers.len() > max_producers || (ordinary && producers.is_empty()) {
         return Err(fail(node, "RESOURCE_LIMIT"));
     }
     let mut paths: BTreeSet<_> = producers.keys().map(String::as_str).collect();
@@ -355,6 +374,9 @@ pub fn report(
     let mut task_origins = blueprint_origins;
     for (path, entry) in producers {
         charge(budget, 1)?;
+        if ordinary && !named_python(path) {
+            return Err(at_key(entry, "UNSUPPORTED_IDENTIFIER_PROFILE"));
+        }
         identifier(&entry.node, path, true)?;
         // A collection's parser marker is not its complete lexical range. The
         // declaration key is an exact, useful anchor; never invent its map end.
@@ -378,26 +400,42 @@ pub fn report(
                     "column":entry.key_origin.column.to_string()
                 }),
             );
+        } else if ordinary {
+            return Err(at_key(entry, "SOURCE_COORDINATE_UNQUALIFIED"));
         }
         let properties = fields(
             &entry.node,
-            &[
-                "callable",
-                "inputs",
-                "assets",
-                "scope",
-                "after",
-                "input_windows",
-                "trigger_rule",
-                "branch",
-            ],
+            if ordinary {
+                &["callable", "inputs", "after", "trigger_rule"]
+            } else {
+                &[
+                    "callable",
+                    "inputs",
+                    "assets",
+                    "scope",
+                    "after",
+                    "input_windows",
+                    "trigger_rule",
+                    "branch",
+                ]
+            },
             &["callable"],
         )?;
-        let callable = text(&properties["callable"].node)?;
+        let callable_node = &properties["callable"].node;
+        let callable = text(callable_node)?;
+        let callable_error = || {
+            fail(
+                if ordinary { callable_node } else { &entry.node },
+                "YAML_INVALID_CALLABLE",
+            )
+        };
         let trigger_rule = properties
             .get("trigger_rule")
             .map(|entry| {
                 let rule = text(&entry.node)?;
+                if ordinary && rule != "all_success" {
+                    return Err(fail(&entry.node, "UNSUPPORTED_YAML_IMPLEMENTATION"));
+                }
                 if !matches!(
                     rule,
                     "all_success"
@@ -414,28 +452,35 @@ pub fn report(
                 Ok(rule)
             })
             .transpose()?;
-        let (module, function) = callable
-            .rsplit_once('.')
-            .ok_or_else(|| fail(&entry.node, "YAML_INVALID_CALLABLE"))?;
+        let (module, function) = callable.rsplit_once('.').ok_or_else(callable_error)?;
         if !flow_model::prepared_project::python_module(module)
             || !flow_model::prepared_project::python_module(function)
             || function.contains('.')
+            || (ordinary && (module != "tasks" || function != path))
         {
-            return Err(fail(&entry.node, "YAML_INVALID_CALLABLE"));
+            return Err(callable_error());
         }
-        let after = properties
-            .get("after")
+        let after_entry = properties.get("after");
+        let after = after_entry
             .map(|entry| texts(&entry.node))
             .transpose()?
             .unwrap_or_default();
         let mut dependencies = BTreeSet::new();
-        for dependency in &after {
+        for (index, dependency) in after.iter().enumerate() {
             charge(budget, 1)?;
+            let at = if ordinary
+                && let Some(after_entry) = after_entry
+                && let Kind::List(items) = &after_entry.node.kind
+            {
+                &items[index]
+            } else {
+                &entry.node
+            };
             if !paths.contains(dependency.as_str()) {
-                return Err(fail(&entry.node, "YAML_UNKNOWN_DEPENDENCY"));
+                return Err(fail(at, "YAML_UNKNOWN_DEPENDENCY"));
             }
             if !dependencies.insert(dependency) {
-                return Err(fail(&entry.node, "YAML_DUPLICATE_DEPENDENCY"));
+                return Err(fail(at, "YAML_DUPLICATE_DEPENDENCY"));
             }
         }
         let mut bindings = serde_json::Map::new();
@@ -443,19 +488,29 @@ pub fn report(
             let Kind::Map(inputs) = &inputs.node.kind else {
                 return Err(fail(&inputs.node, "YAML_EXPECTED_MAPPING"));
             };
+            if ordinary && inputs.len() > MAX_INPUTS {
+                return Err(fail(&properties["inputs"].node, "RESOURCE_LIMIT"));
+            }
             for (name, input) in inputs {
                 charge(budget, 1)?;
+                if ordinary && !named_python(name) {
+                    return Err(at_key(input, "UNSUPPORTED_IDENTIFIER_PROFILE"));
+                }
                 identifier(&input.node, name, false)?;
                 let binding = fields(
                     &input.node,
-                    &[
-                        "literal",
-                        "task",
-                        "output",
-                        "asset",
-                        "mapping_relation_id",
-                        "collection",
-                    ],
+                    if ordinary {
+                        &["task", "output"]
+                    } else {
+                        &[
+                            "literal",
+                            "task",
+                            "output",
+                            "asset",
+                            "mapping_relation_id",
+                            "collection",
+                        ]
+                    },
                     &[],
                 )?;
                 let value = if let Some(literal) = binding.get("literal") {
@@ -506,9 +561,22 @@ pub fn report(
                             .ok_or_else(|| fail(&input.node, "YAML_REQUIRED_FIELD"))?
                             .node,
                     )?;
+                    if ordinary && output != "result" {
+                        return Err(fail(
+                            &binding["output"].node,
+                            "UNSUPPORTED_YAML_IMPLEMENTATION",
+                        ));
+                    }
                     identifier(&input.node, output, false)?;
                     if !paths.contains(producer) {
-                        return Err(fail(&input.node, "YAML_UNKNOWN_DEPENDENCY"));
+                        return Err(fail(
+                            if ordinary {
+                                &binding["task"].node
+                            } else {
+                                &input.node
+                            },
+                            "YAML_UNKNOWN_DEPENDENCY",
+                        ));
                     }
                     let mut value = json!({"kind":if collection {"collection"} else {"output"},"task_path":producer,"output_name":output});
                     if let Some(mapping) = binding.get("mapping_relation_id") {
@@ -638,6 +706,19 @@ pub fn report(
             producer["input_windows"] = windows_value;
         }
         lowered.push(producer);
+    }
+    // The ordinary allowlists above checked the original clauses, including
+    // empty declarations that the richer manifest may omit when normalized.
+    if let Some(source) = ordinary_source {
+        return crate::ordinary_yaml::project(
+            node,
+            dag,
+            source,
+            lowered,
+            task_origins,
+            budget,
+            bytes,
+        );
     }
     for producer in &lowered {
         for binding in producer["bindings"]
