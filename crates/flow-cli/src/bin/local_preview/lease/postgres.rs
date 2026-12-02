@@ -1,0 +1,83 @@
+//! Opt-in local fixture composition; not selected by the worker CLI.
+
+use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, supervise_with};
+use crate::runner::{admission::LocalAdmission, child::LEASE_MS};
+use flow_model::native_task::{Admission, Deployment, Rejection};
+use flow_store_postgres::{Error as PgError, owned_control::Control};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use tokio_postgres::Config;
+
+const EXCHANGE_BUDGET: Duration = Duration::from_millis(900);
+// The Unix socket and headroom for the current-thread reactor's descriptors.
+const CONTROL_FDS: u64 = 8;
+
+pub(in crate::runner) struct ReservedControl {
+    control: Control,
+    cutoff: Instant,
+}
+
+impl ReservedControl {
+    /// A distinct owner, attached before issuing a native claim. `cutoff` is
+    /// the caller's already selected local work limit, not a fresh lease.
+    pub(in crate::runner) fn attach(
+        pool: &LocalAdmission,
+        path: &Path,
+        config: &Config,
+        deployment: Deployment,
+        cutoff: Instant,
+    ) -> Result<Self> {
+        let now = Instant::now();
+        let until = cutoff.min(now + EXCHANGE_BUDGET);
+        if now >= until {
+            return Err(Error::LeaseLost);
+        }
+        let permit = pool
+            .try_control(CONTROL_FDS)
+            .map_err(|_| Error::LeaseLost)?;
+        // Neither a failed startup nor dropping an attached socket confirms
+        // server cleanup. This one-shot fixture never returns the charge to
+        // the pool. No reconnect, automatic repeat or rollback claim.
+        permit.retain();
+        let control =
+            Control::attach(path, config, deployment, until).map_err(|_| Error::LeaseLost)?;
+        Ok(Self { control, cutoff })
+    }
+
+    pub(in crate::runner) fn supervise<T>(
+        mut self,
+        claim: &Admission,
+        started: Instant,
+        prepare: impl FnOnce(&Watch) -> Result<T>,
+    ) -> Result<(T, Window)> {
+        let initial = Window::new(
+            started,
+            claim.lease_until_ms,
+            self.cutoff.min(started + SUPERVISION_LIMIT),
+        );
+        // The shared loop joins after signalling stop. Only an in-flight
+        // exchange can delay that join; it uses this absolute deadline and
+        // retires locally without waiting for cleanup or a driver task.
+        supervise_with(
+            initial,
+            started,
+            |window| {
+                window.renew_with(|sent| {
+                    let until = sent + EXCHANGE_BUDGET.min(window.remaining_at(sent));
+                    self.control
+                        .renew(&claim.fence, LEASE_MS, until)
+                        .map_err(|error| match error {
+                            PgError::Rejected(Rejection::Stale) => Error::LeaseRenewalStale,
+                            _ => Error::LeaseLost,
+                        })
+                })
+            },
+            prepare,
+        )
+    }
+}
+
+#[path = "postgres/tests.rs"]
+mod tests;

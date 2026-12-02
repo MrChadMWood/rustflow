@@ -1,5 +1,4 @@
-//! Private native control composition, compiled only for Unix evidence tests.
-//! No worker or public entry point can acquire this owner yet.
+//! Native control owner exposed only to Unix evidence tests.
 
 use super::*;
 use std::{
@@ -22,7 +21,7 @@ struct Session {
     runtime: Runtime,
 }
 
-struct Control {
+pub struct Control {
     deployment: Deployment,
     // A permanently empty slot after an unacknowledged exchange. Dropping the
     // transport never returns admission capacity or proves backend cleanup.
@@ -59,7 +58,7 @@ fn within<T>(
 }
 
 impl Control {
-    fn attach(
+    pub fn attach(
         path: &Path,
         config: &Config,
         deployment: Deployment,
@@ -104,7 +103,7 @@ impl Control {
         })
     }
 
-    fn renew(&mut self, fence: &Fence, lease_ms: u32, until: Instant) -> Result<i64, Error> {
+    pub fn renew(&mut self, fence: &Fence, lease_ms: u32, until: Instant) -> Result<i64, Error> {
         // Take first: a timed-out, disconnected, or unwinding exchange cannot
         // leave a client or driver available for a later call.
         let mut session = self.session.take().ok_or(Error::ControlUnacknowledged)?;
@@ -220,4 +219,5 @@ impl RenewalSql for Exchange<'_> {
     }
 }
 
+#[cfg(test)]
 mod tests;

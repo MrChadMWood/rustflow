@@ -25,6 +25,10 @@ rustix.workspace = true
 flow-store-postgres = { path = "../flow-store-postgres" }
 postgres = "=0.19.14"
 
+[target.'cfg(unix)'.dev-dependencies]
+flow-store-postgres = { path = "../flow-store-postgres", features = ["unix-control-test"] }
+tokio-postgres = "=0.7.18"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }
 serde.workspace = true

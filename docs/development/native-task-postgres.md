@@ -142,11 +142,8 @@ with the driver before returning, without an I/O cleanup wait, and never reuses
 the retired client. That is local retirement, not proof of server rollback or
 backend cleanup, nor permission to release admission capacity. The budget is
 for cooperative I/O on a scheduled control lane against a trusted local peer,
-not a hard real-time CPU bound. This owner and its dependencies are test-only;
-no configured or public worker can select it. A runner still needs to reserve
-and supervise this lane before claim, set the acknowledgment budget inside its
-existing authority window, hold uncertain capacity, and compose bounded
-completion. Remote authenticated TLS is not addressed.
+not a hard real-time CPU bound. The `unix-control-test` feature is a cross-crate
+fixture seam, not a configured or public worker selector.
 
 ```sh
 cargo test --offline --locked -p flow-store-postgres --lib \
@@ -171,6 +168,36 @@ independent healthy control observes a definitive stale rejection after
 fixture cancellation. Both tests use a 900 ms exchange budget and assert
 return in under 3 s with scheduling slack. Neither test measures server
 teardown or qualifies the installed runner.
+
+The `flow-local` tests also attach that distinct owner before claim using the
+ordinary admission envelope's reserved control lane. They run the existing
+ordinary `Watch`/`Window` supervisor and child preparation. Startup shares one
+absolute deadline across connect and attach, capped by the preselected local
+work cutoff. Each renewal is capped at 900 ms inside the last confirmed
+window and the original local cutoff. The supervisor stops and joins before
+handing off a prepared result; only an exchange already in flight can hold
+that join, under the same deadline with no asynchronous driver or cleanup
+wait. A late reply cannot revive lost authority. The fixture retains the
+reservation after attempted attachment, even after a timely renewal, because
+socket closure doesn't confirm backend teardown.
+
+```sh
+cargo test --offline --locked -p flow-cli --bin flow-local runner::lease
+
+# Use a separate fresh cluster with the same Unix-socket requirements above.
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
+  cargo test --offline --locked -p flow-cli --bin flow-local \
+  runner::lease::postgres::tests::supervises_native_ack_loss_and_stale -- --ignored --exact
+```
+
+The PostgreSQL runner fixture demonstrates timely renewal and a prepared
+`False` result, with the native lease capped at the persisted task deadline.
+Withheld `COMMIT` and `ReadyForQuery` stop an active child exchange while the
+preceding lease is still live; no result is handed off even though the
+renewal committed. Native stale rejection after cancellation remains distinct.
+This tests the preparation handoff, not bounded completion, provider I/O
+interruptibility, backend cleanup or remote TLS. Public PostgreSQL dispatch
+continues to leave renewal disabled.
 
 ## Restore a native metadata cut
 

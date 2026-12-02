@@ -185,6 +185,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tokio-postgres",
 ]
 
 [[package]]

@@ -79,6 +79,8 @@ enum Error {
     CancelUnknown,
     Child,
     LeaseLost,
+    #[cfg(test)]
+    LeaseRenewalStale,
     CompletionStale,
     CompletionUnknown,
     Output,
@@ -121,6 +123,8 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::LeaseLost => "local worker authority could not be confirmed; inspect the retained task state",
+            #[cfg(test)]
+            Self::LeaseRenewalStale => "local worker renewal refused by the native fence",
             Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
             Self::Output => "could not write local report",

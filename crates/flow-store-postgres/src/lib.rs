@@ -30,8 +30,9 @@ mod once_recovery;
 mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
-#[cfg(all(test, unix))]
-mod owned_control;
+#[cfg(all(unix, any(test, feature = "unix-control-test")))]
+#[doc(hidden)]
+pub mod owned_control;
 mod placement;
 mod predecessors;
 mod preview_materialization;
@@ -55,7 +56,7 @@ pub enum Error {
     Rejected(Rejection),
     PlacementDenied(PlacementDenial),
     Database(postgres::Error),
-    #[cfg(all(test, unix))]
+    #[cfg(all(unix, any(test, feature = "unix-control-test")))]
     ControlUnacknowledged,
     UnsupportedFormat,
     Artifact(flow_model::Error),
@@ -86,7 +87,7 @@ impl fmt::Display for Error {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
-            #[cfg(all(test, unix))]
+            #[cfg(all(unix, any(test, feature = "unix-control-test")))]
             Self::ControlUnacknowledged => {
                 f.write_str("PostgreSQL control exchange unacknowledged")
             }

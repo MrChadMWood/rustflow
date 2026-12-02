@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(test)]
+#[path = "lease/postgres.rs"]
+pub(super) mod postgres;
+
 const RENEW_EVERY: Duration = Duration::from_secs(10);
 // Independent of the child limit: a blocked staging syscall must not keep an
 // attempt alive indefinitely. This cannot preempt the syscall itself.
@@ -34,12 +38,16 @@ impl Window {
     }
 
     fn remaining(self) -> Duration {
+        self.remaining_at(Instant::now())
+    }
+
+    fn remaining_at(self, now: Instant) -> Duration {
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_millis()).ok());
         self.local
-            .saturating_duration_since(Instant::now())
+            .saturating_duration_since(now)
             .min(Duration::from_millis(wall.map_or(0, |wall| {
                 u64::try_from(self.until_ms.saturating_sub(wall)).unwrap_or(0)
             })))
@@ -54,11 +62,17 @@ impl Window {
     }
 
     fn renew(self, control: &mut impl TaskCommands, claim: &Admission) -> Result<Self> {
+        self.renew_with(|_| {
+            control
+                .renew(&claim.fence, LEASE_MS)
+                .map_err(|_| Error::LeaseLost)
+        })
+    }
+
+    fn renew_with(self, exchange: impl FnOnce(Instant) -> Result<i64>) -> Result<Self> {
         self.check()?;
         let started = Instant::now();
-        let until = control
-            .renew(&claim.fence, LEASE_MS)
-            .map_err(|_| Error::LeaseLost)?;
+        let until = exchange(started)?;
         // Do not revive local permission if the last confirmed window ran out
         // while the next acknowledgement was outstanding.
         self.check()?;
@@ -100,6 +114,8 @@ impl Watch {
         let state = self.0.lock().map_err(|_| Error::LeaseLost)?;
         match *state {
             Ok(window) => Ok(window),
+            #[cfg(test)]
+            Err(Error::LeaseRenewalStale) => Err(Error::LeaseRenewalStale),
             Err(_) => Err(Error::LeaseLost),
         }
     }
@@ -112,7 +128,7 @@ pub(super) fn supervise<T>(
     prepare: impl FnOnce(&Watch) -> Result<T>,
 ) -> Result<(T, Window)> {
     supervise_with(
-        claim,
+        Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT),
         started,
         |window| window.renew(control, claim),
         prepare,
@@ -120,12 +136,11 @@ pub(super) fn supervise<T>(
 }
 
 fn supervise_with<T>(
-    claim: &Admission,
+    initial: Window,
     started: Instant,
     mut renew: impl FnMut(Window) -> Result<Window> + Send,
     prepare: impl FnOnce(&Watch) -> Result<T>,
 ) -> Result<(T, Window)> {
-    let initial = Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT);
     initial.check()?;
     let watch = Watch(Mutex::new(Ok(initial)));
     thread::scope(|scope| {
@@ -328,9 +343,10 @@ mod tests {
         let (committed, observe_commit) = mpsc::channel();
         let (prepared_tx, observe_prepared) = mpsc::channel();
         let fence = &claim;
+        let started = Instant::now() - RENEW_EVERY;
         let result = supervise_with(
-            &claim,
-            Instant::now() - RENEW_EVERY,
+            Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT),
+            started,
             move |window| {
                 let renewed = window.renew(&mut control, fence)?;
                 committed.send(renewed.until_ms).unwrap();
