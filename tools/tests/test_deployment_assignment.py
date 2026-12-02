@@ -1,10 +1,14 @@
 import errno
+import hashlib
+import json
 import multiprocessing as mp
 import os
 import socket
 import struct
 import tempfile
 import unittest
+from array import array
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic_ns
@@ -68,6 +72,132 @@ class DeploymentAssignments(unittest.TestCase):
         unused = reopened.debit(1, cutoff_ns=cutoff)
         self.assertNotEqual(grant.commit, unused.commit)
         self.assertEqual(launches, ["caller", "task launcher"])
+
+    def preselected(self, assignment, owned):
+        ports, peers = zip(*(tuple(owned.enter_context(s) for s in socket.socketpair(socket.AF_UNIX, kind))
+                             for kind in (socket.SOCK_SEQPACKET, socket.SOCK_SEQPACKET, socket.SOCK_DGRAM)))
+        plan = '{"source":"original"}'
+        selection = {"plan_digest": "sha256:" + hashlib.sha256(plan.encode()).hexdigest(),
+                     "invocation": {"run": "run", "revision": "revision", "task": "producer"},
+                     "worker": "assigned-worker"}
+        grant = {"plan": plan, "plan_sha256": selection["plan_digest"],
+                 "invocation": dict(selection["invocation"]), "worker": selection["worker"],
+                 "deployment": {"namespace": self.plan.namespace, "incarnation": self.plan.incarnation},
+                 "commit": assignment.commit, "cutoff_ns": assignment.cutoff_ns,
+                 "starts": assignment.sql_starts - 3, "stage_bytes": self.plan.stage_bytes_per_slot,
+                 "fds": self.plan.fds_per_slot, "claim": {"password": "never-on-disk"}}
+        return selection, grant, ports, peers
+
+    def test_preselected_delivers_exact_synced_selection_and_rights_before_spawn(self):
+        assignment = self.store.debit(0, cutoff_ns=_deadline())
+        with ExitStack() as owned:
+            selection, grant, ports, peers = self.preselected(assignment, owned)
+            expected = json.loads(json.dumps(grant))
+
+            def spawn(stdin):
+                # Simulate accidentally mutating the original inputs at spawn.
+                grant["invocation"]["task"] = "substituted"
+                grant["claim"]["password"] = "changed-after-enqueue"
+                saved = (self.path / "slot-0-selection").read_text()
+                actual = json.loads(saved)
+                self.assertEqual(actual, {k: v for k, v in expected.items() if k not in {"plan", "claim"}})
+                self.assertNotIn("never-on-disk", saved)
+                self.assertTrue(all(port.fileno() == -1 for port in ports))
+                stdin.settimeout(1)
+                packet, messages, flags, _ = stdin.recvmsg(128 * 1024, socket.CMSG_SPACE(12), socket.MSG_CMSG_CLOEXEC)
+                self.assertEqual(json.loads(packet), expected)
+                self.assertFalse(flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+                [(level, kind, data)] = messages
+                self.assertEqual((level, kind), (socket.SOL_SOCKET, socket.SCM_RIGHTS))
+                rights = array("i")
+                rights.frombytes(data)
+                self.assertEqual(len(rights), 3)
+                with ExitStack() as received:
+                    for index, (fd, peer) in enumerate(zip(rights, peers, strict=True)):
+                        end = received.enter_context(socket.socket(fileno=fd))
+                        self.assertFalse(end.get_inheritable())
+                        end.settimeout(1)
+                        peer.send(bytes([index]))
+                        self.assertEqual(end.recv(1), bytes([index]))
+                self.assertEqual(stdin.recv(1), b"")
+                return "launched once"
+
+            self.assertEqual(assignment.start_preselected(**selection, grant=grant, endpoints=ports, start=spawn),
+                             "launched once")
+            _, fresh_frame, fresh_ports, _ = self.preselected(assignment, owned)
+            with self.assertRaisesRegex(AssignmentError, "not available"):
+                assignment.start_preselected(**selection, grant=fresh_frame, endpoints=fresh_ports,
+                                             start=lambda _: self.fail("delivered slot redelivered"))
+            with self.assertRaisesRegex(AssignmentError, "differs from launch selection"):
+                assignment.bind_acknowledged(namespace=self.plan.namespace, incarnation=self.plan.incarnation,
+                                             attempt="attempt", commit=assignment.commit,
+                                             invocation=grant["invocation"], worker=selection["worker"])
+            with self.assertRaisesRegex(AssignmentError, "confirmed durable binding"):
+                assignment.allocate_publisher(lambda _: self.fail("mismatched claim authorized publication"))
+
+    def test_preselected_refuses_mismatches_and_cannot_redeliver_after_refusal(self):
+        for field, value in (("worker", "another-worker"), ("plan", "changed-plan"),
+                             ("invocation", {"run": "run", "revision": "revision", "task": "different"}),
+                             ("commit", "another-commit"), ("cutoff_ns", 42),
+                             ("deployment", {"namespace": "workspace", "incarnation": "elsewhere"}),
+                             ("starts", 13), ("stage_bytes", 4097), ("fds", 33)):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory, ExitStack() as owned:
+                store = AssignmentStore(Path(directory).resolve() / "assignments", self.plan)
+                store.initialize()
+                assignment = store.debit(0, cutoff_ns=_deadline())
+                selection, grant, ports, _ = self.preselected(assignment, owned)
+                with self.assertRaisesRegex(AssignmentError, "does not match durable selection"):
+                    assignment.start_preselected(**selection, grant={**grant, field: value}, endpoints=ports,
+                                                 start=lambda _: self.fail("mismatch launched worker"))
+                self.assertFalse((Path(directory) / "assignments/slot-0-selection").exists())
+                selection, grant, ports, _ = self.preselected(assignment, owned)
+                with self.assertRaisesRegex(AssignmentError, "not available"):
+                    assignment.start_preselected(**selection, grant=grant, endpoints=ports,
+                                                 start=lambda _: self.fail("refused slot redelivered"))
+                with self.assertRaises(AssignmentError):
+                    store.debit(0, cutoff_ns=_deadline())
+
+    def test_preselected_queue_failure_preserves_debit_and_never_spawns(self):
+        assignment = self.store.debit(0, cutoff_ns=_deadline())
+        with ExitStack() as owned:
+            selection, grant, ports, _ = self.preselected(assignment, owned)
+            with patch.object(socket.socket, "sendmsg", side_effect=BlockingIOError):
+                with self.assertRaisesRegex(AssignmentError, "delivery unconfirmed"):
+                    assignment.start_preselected(**selection, grant=grant, endpoints=ports,
+                                                 start=lambda _: self.fail("queue failure launched worker"))
+            self.assertTrue((self.path / "slot-0-selection").exists())
+            self.assertTrue(all(port.fileno() == -1 for port in ports))
+            selection, grant, ports, _ = self.preselected(assignment, owned)
+            with self.assertRaisesRegex(AssignmentError, "not available"):
+                assignment.start_preselected(**selection, grant=grant, endpoints=ports,
+                                             start=lambda _: self.fail("uncertain delivery redelivered"))
+
+    def test_preselected_refuses_duplicate_capabilities_before_spawn(self):
+        assignment = self.store.debit(0, cutoff_ns=_deadline())
+        with ExitStack() as owned:
+            selection, grant, ports, _ = self.preselected(assignment, owned)
+            alias = owned.enter_context(ports[0].dup())
+            with self.assertRaisesRegex(AssignmentError, "duplicate launch endpoints"):
+                assignment.start_preselected(**selection, grant=grant, endpoints=(ports[0], alias, ports[2]),
+                                             start=lambda _: self.fail("cross-wired launch"))
+        self.assertFalse((self.path / "slot-0-selection").exists())
+
+    def test_preselected_spawn_error_discards_queued_rights_without_retry(self):
+        assignment = self.store.debit(0, cutoff_ns=_deadline())
+        with ExitStack() as owned:
+            selection, grant, ports, peers = self.preselected(assignment, owned)
+
+            def interrupted(_stdin):
+                raise OSError(errno.EIO, "fixture spawn failure")
+
+            with self.assertRaises(OSError):
+                assignment.start_preselected(**selection, grant=grant, endpoints=ports, start=interrupted)
+            self.assertTrue((self.path / "slot-0-selection").exists())
+            for peer in peers[:2]:
+                peer.settimeout(1)
+                self.assertEqual(peer.recv(1), b"")
+            with self.assertRaisesRegex(AssignmentError, "not available"):
+                assignment.start_caller(lambda: self.fail("spawn failure reopened caller lane"))
 
     def test_binding_precedes_one_allocation_and_reopens_metadata_only(self):
         grant = self.store.debit(0, cutoff_ns=_deadline())

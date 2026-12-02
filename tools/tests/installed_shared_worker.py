@@ -6,7 +6,6 @@ import shutil
 import socket
 import subprocess
 import sys
-from array import array
 from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
@@ -86,7 +85,6 @@ def consume(value):
             def pair(kind):
                 return tuple(owned.enter_context(end) for end in socket.socketpair(socket.AF_UNIX, kind))
 
-            control, stdin = pair(socket.SOCK_SEQPACKET)
             task_owner, task = pair(socket.SOCK_SEQPACKET)
             provider_owner, provider = pair(socket.SOCK_SEQPACKET)
             publisher_owner, publisher = pair(socket.SOCK_DGRAM)
@@ -97,27 +95,20 @@ def consume(value):
                 "task_uid": role.TASK, "starts": assignment.sql_starts - 3,
                 "stage_bytes": 256 * 1024**2, "fds": 256, "address": f"127.0.0.1:{tls[1]}",
                 "server_name": "db.fixture.invalid", "database": pg[1], "ca_der": ca, **logins}
-            def spawn_worker():
+            def spawn_worker(stdin):
                 return subprocess.Popen([binary, "--assigned-stdio", str(os.geteuid()), str(os.getegid())],
                     stdin=stdin, user=role.CALLER, group=role.CALLER, extra_groups=(),
                     env={}, cwd=case_path, close_fds=True)
 
-            worker = assignment.start_preselected(plan_digest=grant["plan_sha256"], invocation=grant["invocation"],
-                                                 worker=grant["worker"], start=spawn_worker)
-            stdin.close()
+            worker = assignment.start_preselected(plan_digest="sha256:" + sha256(raw.encode()).hexdigest(),
+                                                 **bound[name], grant=grant,
+                                                 endpoints=(task, provider, publisher), start=spawn_worker)
             owned.callback(reap, worker)
-            control.settimeout(2)
-            try:
-                control.sendmsg([json.dumps(grant).encode()], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
-                    array("i", [task.fileno(), provider.fileno(), publisher.fileno()]))])
-            finally:
-                for end in (control, task, provider, publisher):
-                    end.close()
             publisher_owner.settimeout(3)
             scope = json.loads(publisher_owner.recv(8193))
             fence = scope["fence"]
-            assert fence["invocation"] == bound[name]["invocation"] and fence["worker_incarnation"] == bound[name]["worker"]
-            assignment.bind_acknowledged(**fence["deployment"], attempt=fence["attempt"], commit=scope["commit"])
+            assignment.bind_acknowledged(**fence["deployment"], attempt=fence["attempt"], commit=scope["commit"],
+                                         invocation=fence["invocation"], worker=fence["worker_incarnation"])
             broker = assignment.allocate_publisher(lambda _: start_broker(ssh, scope, cluster, root, publisher_owner,
                 starts=3, cutoff=cutoff, publisher_role=publisher_role))
             publisher_owner.close()

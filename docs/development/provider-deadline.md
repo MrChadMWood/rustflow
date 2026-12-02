@@ -448,8 +448,20 @@ exclusive connected Unix seqpacket on stdin. The worker checks the explicit
 kernel peer and receives one bounded JSON grant and exactly three CLOEXEC
 rights: connected task and provider seqpacket endpoints, then the mediated
 publication datagram endpoint. Nothing in task source can select the port,
-role, TLS identity, grant, plan or resource allotment. The launcher must
-durably debit before provisioning and never redeliver a grant on reopen.
+role, TLS identity, grant, plan or resource allotment.
+
+The launcher uses `LaunchAssignment.start_preselected` with the independently
+selected plan digest, invocation and worker. It freezes one bounded frame,
+checks those fields and the commit, cutoff, deployment and resource allotments
+against the debit, then syncs and checks the selection record. It queues the
+same frame with three distinct worker-side endpoints on a fresh private
+socketpair **before** starting the worker; the spawn callback only receives
+the reader. The stored selection does not contain plan source or credentials.
+Mismatch, failed queue or failed spawn cannot reopen the launch lane, and
+reopen cannot redeliver. The launcher must not retain aliases. A later claim
+acknowledgment must also match the selected invocation and worker before
+publisher allocation; this check does not replace the native fence or the
+independent fresh publication acknowledgment.
 
 Scope is one strict JSON return with at most one staged predecessor. The
 grant pins plan bytes/digest, invocation, deployment and worker incarnation,

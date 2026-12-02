@@ -4,8 +4,11 @@ import hashlib
 import json
 import os
 import re
+import socket
 import stat
-from contextlib import contextmanager, nullcontext
+import struct
+from array import array
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import monotonic_ns
@@ -13,6 +16,8 @@ from time import monotonic_ns
 _MAX_RECORD = 4096
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 _KEY = re.compile(r"[a-zA-Z0-9._:/-]{1,128}")
+_MAX_LAUNCH = 128 * 1024
+_ISSUER_STARTS = 3
 
 
 class AssignmentError(RuntimeError):
@@ -212,11 +217,12 @@ class LaunchAssignment:
     _pid: int
     _spent: set
     _binding: list
+    _selection: list
 
     def __init__(self, store, slot, commit, cutoff_ns):
         for name, value in (("_store", store), ("slot", slot), ("commit", commit),
                             ("cutoff_ns", cutoff_ns), ("_pid", os.getpid()), ("_spent", set()),
-                            ("_binding", [])):
+                            ("_binding", []), ("_selection", [])):
             object.__setattr__(self, name, value)
 
     def __reduce__(self):
@@ -243,24 +249,72 @@ class LaunchAssignment:
         # still checks the original cutoff; the caller has that same cutoff.
         return caller
 
-    def start_preselected(self, *, plan_digest, invocation, worker, start):
-        """Sync the exact operator selection before releasing the caller."""
-        if (not isinstance(invocation, dict) or set(invocation) != {"run", "revision", "task"}
-                or not all(_key(value) for value in invocation.values()) or not _key(worker)
-                or not isinstance(plan_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", plan_digest)):
-            raise AssignmentError("invalid preselected invocation")
+    def start_preselected(self, *, plan_digest, invocation, worker, grant, endpoints, start):
+        """Sync and queue one exact launch; start receives only the private stdin socket.
+
+        Takes ownership of the three worker-side endpoints. The trusted caller
+        supplies fresh pairs without aliases; it retains only their peer ends.
+        No delivery/reconnect handle is exposed, even on interruption.
+        """
+        with ExitStack() as owned:
+            ports = tuple(owned.enter_context(endpoint) for endpoint in endpoints)
+            return self._start_preselected(plan_digest, invocation, worker, grant, ports, start)
+
+    def _start_preselected(self, plan_digest, invocation, worker, grant, ports, start):
         with self._store._admission():
             self._take("caller", caller_required=False)
+            if (not isinstance(invocation, dict) or set(invocation) != {"run", "revision", "task"}
+                    or not all(_key(value) for value in invocation.values()) or not _key(worker)
+                    or not isinstance(plan_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", plan_digest)):
+                raise AssignmentError("invalid preselected invocation")
+            selection = _encode({"plan_sha256": plan_digest, "invocation": invocation, "worker": worker})
+            policy = self._store._plan
+            expected = {**json.loads(selection), "commit": self.commit, "cutoff_ns": self.cutoff_ns,
+                        "deployment": {"namespace": policy.namespace, "incarnation": policy.incarnation},
+                        "starts": self.sql_starts - _ISSUER_STARTS,
+                        "stage_bytes": policy.stage_bytes_per_slot, "fds": policy.fds_per_slot}
+            if not 3 <= expected["starts"] <= 13:
+                raise AssignmentError("preselected startup allowance unavailable")
+            # Snapshot exactly once. The persisted selection and sent bytes
+            # are checked against this same snapshot, not against mutable input
+            # after the spawn callback (or after a second encoding).
+            try:
+                frame = _encode(grant)
+                if len(frame) > _MAX_LAUNCH:
+                    raise AssignmentError("oversize preselected grant")
+                frozen = json.loads(frame)
+                delivered = _encode({key: frozen[key] for key in expected})
+                actual_digest = "sha256:" + hashlib.sha256(frozen["plan"].encode("utf-8")).hexdigest()
+            except (TypeError, ValueError, KeyError, AttributeError) as error:
+                raise AssignmentError("invalid preselected grant") from error
+            if delivered != _encode(expected) or actual_digest != plan_digest:
+                raise AssignmentError("preselected grant does not match durable selection")
+            _check_launch_ports(ports)
             with self._store._open() as directory:
                 self._store._check_plan(directory)
                 if self._store._check_debit(directory, self.slot) != self.cutoff_ns:
                     raise AssignmentError("launch debit mismatch")
-                self._store._write(directory, self._store._slot(self.slot) + "-selection", _encode({
-                    "commit": self.commit, "cutoff_ns": self.cutoff_ns, "plan": plan_digest,
-                    "invocation": invocation, "worker": worker,
-                }))
-            _live(self.cutoff_ns)
-            caller = start()
+                name = self._store._slot(self.slot) + "-selection"
+                self._store._write(directory, name, delivered)
+                if self._store._read(directory, name) != delivered:
+                    raise AssignmentError("durable launch selection mismatch")
+            sender, stdin = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with sender, stdin:
+                _live(self.cutoff_ns)
+                sender.setblocking(False)
+                rights = array("i", [port.fileno() for port in ports])
+                try:
+                    sent = sender.sendmsg([frame], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, rights)])
+                except OSError as error:
+                    raise AssignmentError("preselected delivery unconfirmed") from error
+                if sent != len(frame):
+                    raise AssignmentError("preselected delivery unconfirmed")
+                sender.close()
+                for port in ports:
+                    port.close()
+                _live(self.cutoff_ns)
+                caller = start(stdin)
+            self._selection.append(selection)
             self._spent.add("caller-started")
         return caller
 
@@ -276,7 +330,7 @@ class LaunchAssignment:
         with self._store._admission():
             self._take("provider")
 
-    def bind_acknowledged(self, *, namespace, incarnation, attempt, commit):
+    def bind_acknowledged(self, *, namespace, incarnation, attempt, commit, invocation=None, worker=None):
         """For the trusted live claim owner only, before publisher allocation.
 
         This persists scope, not a proof of claim ACK or fresh publisher authority.
@@ -284,6 +338,10 @@ class LaunchAssignment:
         """
         with self._store._admission():
             self._take("binding")
+            if self._selection:
+                selected = json.loads(self._selection[0])
+                if (invocation, worker) != (selected["invocation"], selected["worker"]):
+                    raise AssignmentError("acknowledged claim differs from launch selection")
             self._store._bind(self, namespace, incarnation, attempt, commit)
             self._binding.append((namespace, incarnation, attempt, commit))
 
@@ -294,3 +352,22 @@ class LaunchAssignment:
             if not self._binding:
                 raise AssignmentError("publisher allocation requires a confirmed durable binding")
             return allocate(self._binding[0])
+
+
+def _check_launch_ports(ports):
+    kinds = (socket.SOCK_SEQPACKET, socket.SOCK_SEQPACKET, socket.SOCK_DGRAM)
+    if len(ports) != len(kinds):
+        raise AssignmentError("wrong number of launch endpoints")
+    identities = set()
+    for port, kind in zip(ports, kinds, strict=True):
+        if (port.family != socket.AF_UNIX or port.get_inheritable()
+                or port.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != kind):
+            raise AssignmentError("invalid launch endpoint")
+        port.getpeername()
+        _, uid, gid = struct.unpack("=iII", port.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if (uid, gid) != (os.geteuid(), os.getegid()):
+            raise AssignmentError("wrong launch endpoint peer")
+        stat_info = os.fstat(port.fileno())
+        identities.add((stat_info.st_dev, stat_info.st_ino))
+    if len(identities) != len(kinds):
+        raise AssignmentError("duplicate launch endpoints")
