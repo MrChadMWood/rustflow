@@ -2021,7 +2021,7 @@ where
             let prepare = |timing: Preparation<'_>| {
                 execute(
                     &store,
-                    python,
+                    child::Launch::Direct(python),
                     entry,
                     &claim,
                     timing,
@@ -2176,7 +2176,7 @@ impl Preparation<'_> {
 
 fn execute<S: PreviewStore>(
     store: &S,
-    python: &Path,
+    launch: child::Launch<'_>,
     entry: &Entry<'_>,
     claim: &Admission,
     timing: Preparation<'_>,
@@ -2295,8 +2295,10 @@ where
         empty_asset: None,
     };
     let reply = match timing {
-        Preparation::Legacy(started) => child::run(python, &request, started, claim.lease_until_ms),
-        Preparation::Renewing(watch) => child::run_renewed(python, &request, watch),
+        Preparation::Legacy(started) => {
+            child::run_launched(launch, &request, started, claim.lease_until_ms)
+        }
+        Preparation::Renewing(watch) => child::run_renewed(launch, &request, watch),
     }?;
     timing.check()?;
     let deadline = timing.staging_deadline();

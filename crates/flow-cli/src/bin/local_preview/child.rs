@@ -11,7 +11,7 @@ use rustix::{
     process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use std::{
-    io::{self, Read, Write},
+    io::{self, PipeWriter, Read, Write},
     os::{fd::AsFd, unix::process::CommandExt},
     path::Path,
     process::{Child, Command, Stdio},
@@ -24,6 +24,21 @@ const LEASE_MARGIN_MS: u32 = 5_000;
 const TICK: Duration = Duration::from_millis(5);
 const PIPE_LIMIT: Duration = Duration::from_secs(5);
 const CHILD_LIMIT: Duration = Duration::from_secs(10 * 60);
+const REAP_GRACE: Duration = Duration::from_millis(100);
+
+#[path = "trusted_launch.rs"]
+mod trusted_launch;
+pub(super) use trusted_launch::TrustedLaunch;
+
+#[derive(Clone, Copy)]
+pub(super) enum Launch<'a> {
+    Direct(&'a Path),
+    #[allow(dead_code, reason = "internal launch choice; no public selector")]
+    Trusted {
+        provisioned: &'a TrustedLaunch<'a>,
+        task_python: &'a Path,
+    },
+}
 
 struct Deadline {
     local: Instant,
@@ -39,23 +54,54 @@ impl Deadline {
     }
 }
 
-struct Process(Child, Pid, bool);
+enum Ownership {
+    Direct,
+    Trusted(PipeWriter),
+}
+
+struct Process {
+    child: Child,
+    pid: Pid,
+    ownership: Option<Ownership>,
+    reaped: bool,
+}
+
+impl Process {
+    fn observe_reap(&mut self) -> bool {
+        let until = Instant::now() + REAP_GRACE;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) if Instant::now() < until => thread::sleep(TICK),
+                _ => return false,
+            }
+        }
+    }
+
+    fn signal_group_if_direct(&self) {
+        if matches!(self.ownership, Some(Ownership::Direct)) {
+            // Not yet reaped, so the group leader PID cannot be recycled.
+            let _ = kill_process_group(self.pid, Signal::KILL);
+        }
+    }
+}
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if self.2 {
+        if self.reaped {
             return;
         }
-        // The group leader has not been reaped, so its PID cannot be recycled.
-        let _ = kill_process_group(self.1, Signal::KILL);
-        let _ = self.0.kill();
-        let until = Instant::now() + Duration::from_millis(100);
-        while let Ok(None) = self.0.try_wait() {
-            if Instant::now() >= until {
-                break; // even an uninterruptible child cannot delay runner exit
+        self.signal_group_if_direct();
+        if let Some(Ownership::Trusted(owner)) = self.ownership.take() {
+            drop(owner); // ask PID 1 to tear down; never signal a mapped task PID
+            if self.observe_reap() {
+                return;
             }
-            thread::sleep(TICK);
+            // Fall back only to killing the *owned wrapper*, not to direct exec.
+            // unshare --kill-child requests PID 1 termination on wrapper death.
         }
+        let _ = self.child.kill();
+        self.observe_reap(); // bounded wrapper observation, not a stop receipt
     }
 }
 
@@ -70,23 +116,37 @@ pub fn run(
     claim_started: Instant,
     lease_until_ms: i64,
 ) -> Result<AttemptReply> {
+    run_launched(
+        Launch::Direct(python),
+        request,
+        claim_started,
+        lease_until_ms,
+    )
+}
+
+pub(super) fn run_launched(
+    launch: Launch<'_>,
+    request: &Request<'_>,
+    claim_started: Instant,
+    lease_until_ms: i64,
+) -> Result<AttemptReply> {
     let deadline = Deadline {
         local: claim_started + Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS)),
         unix_ms: lease_until_ms
             .saturating_sub(i64::from(LEASE_MARGIN_MS))
             .max(0),
     };
-    run_with(python, request, || deadline.live(), None)
+    run_with(launch, request, || deadline.live(), None)
 }
 
 pub(super) fn run_renewed(
-    python: &Path,
+    launch: Launch<'_>,
     request: &Request<'_>,
     lease: &super::lease::Watch,
 ) -> Result<AttemptReply> {
     let supervised_until = Instant::now() + CHILD_LIMIT;
     run_with(
-        python,
+        launch,
         request,
         || Instant::now() < supervised_until && lease.check().is_ok(),
         Some(PIPE_LIMIT),
@@ -94,17 +154,27 @@ pub(super) fn run_renewed(
 }
 
 fn run_with(
-    python: &Path,
+    launch: Launch<'_>,
     request: &Request<'_>,
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
 ) -> Result<AttemptReply> {
+    // The existing object paths belong to same-UID direct launch. Never send
+    // a path-bearing attempt over the mapped-role boundary.
+    if matches!(launch, Launch::Trusted { .. })
+        && request
+            .object_io
+            .as_ref()
+            .is_some_and(|io| !io.inputs.is_empty() || io.output.is_some())
+    {
+        return Err(Error::Child);
+    }
     let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
     let batch = request
         .requested_assets
         .unwrap_or(request.materialization_assets);
     match parse_reply(&exchange(
-        python,
+        launch,
         "flow_sdk._local_worker",
         &frame,
         live,
@@ -215,7 +285,7 @@ fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
         unix_ms: i64::MAX,
     };
     match exchange(
-        python,
+        Launch::Direct(python),
         "flow_sdk._local_repair",
         &frame,
         || deadline.live(),
@@ -227,7 +297,7 @@ fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
 }
 
 fn exchange(
-    python: &Path,
+    launch: Launch<'_>,
     module: &str,
     frame: &[u8],
     live: impl Fn() -> bool,
@@ -237,19 +307,39 @@ fn exchange(
         return Err(Error::Child);
     }
     let write_until = pipe_limit.map(|limit| Instant::now() + limit);
-    let child = Command::new(python)
-        .args(["-I", "-m", module])
-        .env_clear()
+    let (mut command, ownership) = match launch {
+        Launch::Direct(python) => {
+            let mut command = Command::new(python);
+            command
+                .args(["-I", "-m", module])
+                .env_clear()
+                .stderr(Stdio::null());
+            (command, Ownership::Direct)
+        }
+        Launch::Trusted {
+            provisioned,
+            task_python,
+        } => {
+            let (command, owner) = provisioned.command(task_python, module)?;
+            (command, Ownership::Trusted(owner))
+        }
+    };
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|_| Error::Child)?;
     let pid = Pid::from_raw(child.id() as i32).expect("positive Linux PID");
-    let mut child = Process(child, pid, false);
-    let mut stdin = child.0.stdin.take();
-    let mut stdout = child.0.stdout.take();
+    drop(command); // close caller copies of launcher-side endpoints
+    let mut child = Process {
+        child,
+        pid,
+        ownership: Some(ownership),
+        reaped: false,
+    };
+    let mut stdin = child.child.stdin.take();
+    let mut stdout = child.child.stdout.take();
     nonblock(stdin.as_ref().ok_or(Error::Child)?)?;
     nonblock(stdout.as_ref().ok_or(Error::Child)?)?;
     let mut todo = frame;
@@ -312,10 +402,11 @@ fn exchange(
             .map_err(|_| Error::Child)?
             .is_some()
         {
-            // Do not leave a same-group descendant behind when the frame ends.
-            let _ = kill_process_group(pid, Signal::KILL);
-            let status = child.0.wait();
-            child.2 = true;
+            // Direct mode keeps its existing same-group cleanup. Trusted mode
+            // instead observes the owned wrapper, which waits for namespace init.
+            child.signal_group_if_direct();
+            let status = child.child.wait();
+            child.reaped = true;
             let status = status.map_err(|_| Error::Child)?;
             return if status.success() && live() && transport_live(false, read_until) {
                 Ok(reply)
@@ -336,6 +427,103 @@ mod tests {
     use std::{collections::BTreeMap, fs, os::unix::fs::OpenOptionsExt};
 
     #[test]
+    #[ignore = "requires already-provisioned Linux roles; use tools/probe_ordinary_trusted_exchange.py"]
+    fn provisioned_exchange() {
+        let path = |key| std::path::PathBuf::from(std::env::var_os(key).unwrap());
+        let var = |key| std::env::var(key).unwrap();
+        let mode = var("FLOW_TEST_MODE");
+        let task_python = path("FLOW_TEST_TASK");
+        let bootstrap = path("FLOW_TEST_BOOTSTRAP");
+        let unshare = path("FLOW_TEST_UNSHARE");
+        let provisioned = TrustedLaunch::provision(
+            &unshare,
+            &bootstrap,
+            var("FLOW_TEST_UID").parse().unwrap(),
+            var("FLOW_TEST_GID").parse().unwrap(),
+        )
+        .unwrap();
+        let launch = if mode == "direct" {
+            Launch::Direct(&task_python)
+        } else {
+            Launch::Trusted {
+                provisioned: &provisioned,
+                task_python: &task_python,
+            }
+        };
+        let started = Instant::now();
+        let release = path("FLOW_TEST_RELEASE");
+        let live = || {
+            started.elapsed() < Duration::from_secs(8)
+                && !(mode.starts_with("cancel") && release.exists())
+        };
+        if matches!(mode.as_str(), "worker" | "path-request") {
+            let codec = flow_model::ordinary_object::ObjectCodec {
+                id: flow_model::ordinary_object::CodecId::Json,
+                version: 1,
+                max_bytes: 64,
+                module: None,
+            };
+            let reply = run_with(
+                launch,
+                &Request {
+                    version: 1,
+                    source: "from flow_sdk.local import task\n\n@task\ndef demo():\n    return 42\n",
+                    task: "demo",
+                    inputs: BTreeMap::new(),
+                    object_io: (mode == "path-request").then(|| super::super::wire::ObjectIo {
+                        inputs: BTreeMap::new(),
+                        output: Some(super::super::wire::ObjectFile {
+                            path: "/proc/1/fd/3".into(),
+                            codec: &codec,
+                        }),
+                    }),
+                    artifacts: false,
+                    materialization_assets: &[],
+                    requested_asset: None,
+                    requested_assets: None,
+                    completed_empty: false,
+                    empty_asset: None,
+                },
+                live,
+                Some(PIPE_LIMIT),
+            );
+            if mode == "path-request" {
+                assert!(matches!(reply, Err(Error::Child)));
+            } else {
+                assert!(matches!(
+                    reply,
+                    Ok(AttemptReply::Succeeded(WireValue::Scalar(
+                        super::super::wire::Scalar::Integer(42)
+                    )))
+                ));
+            }
+        } else {
+            let reply = exchange(
+                launch,
+                "flow_exchange_fixture",
+                b"fixture request\0\xff\n",
+                live,
+                Some(PIPE_LIMIT),
+            );
+            match mode.as_str() {
+                "direct" | "exit" => assert_eq!(
+                    reply.unwrap(),
+                    br#"{"version":1,"status":"succeeded","value":42}"#
+                ),
+                "missing-task" | "missing-bootstrap" | "nonzero" => {
+                    assert!(matches!(reply, Err(Error::Child)))
+                }
+                "cancel" | "cancel-stopped-init" => {
+                    assert!(release.exists());
+                    assert!(started.elapsed() < Duration::from_secs(5));
+                    assert!(matches!(reply, Err(Error::Child)));
+                }
+                _ => panic!("owner loss fixture must be killed by probe"),
+            }
+        }
+    }
+
+    #[test]
     fn completed_exchange_kills_same_group_descendant() {
         let path = std::env::temp_dir().join(format!(
             "flow-local-child-group-test-{}",
@@ -352,7 +540,7 @@ mod tests {
             .unwrap();
         drop(script);
         let reply = exchange(
-            &path,
+            Launch::Direct(&path),
             "unused",
             b"request",
             {
@@ -370,7 +558,12 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(2);
         loop {
             match fs::read_to_string(format!("/proc/{pid}/stat")) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+                {
+                    break; // proc entry vanished before open or during read
+                }
                 Ok(stat)
                     if stat
                         .rsplit_once(") ")

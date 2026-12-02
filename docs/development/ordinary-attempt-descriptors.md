@@ -1,16 +1,17 @@
 # R32-M2-01: attempt descriptors in the ordinary worker exchange
 
-**Design, not enabled.** The installed runner still uses the same-UID procfs
-handoff. Replacing that pathname with a descriptor does not require a second
-execution route, but the current launcher cannot enforce an FD allowlist at
-interpreter exec. `local_preview/child.rs` uses `Command` for safe stdio
+**Descriptor design, not enabled.** The installed runner still uses direct
+launch and the same-UID procfs handoff. An internal mapped-role launcher now
+uses the ordinary exchange for FD-free requests. Replacing the pathname with
+a descriptor does not require a second execution route, but direct launch
+cannot enforce an FD allowlist at interpreter exec. `local_preview/child.rs` uses `Command` for safe stdio
 remapping and process-group setup. `env_clear()` neither closes nor excludes
 an inheritable FD supplied to the runner by its parent. Checking
 `/proc/self/fd` from the multithreaded parent is not an atomic exec-time
 allowlist. Checking from `_local_worker.main` is too late: interpreter startup
 and site hooks already ran.
 
-## Launcher primitive demonstrated, not wired
+## Trusted launch in the ordinary exchange (internal only)
 
 The launcher must map the request endpoint to FD 0, the reply pipe to FD 1 and
 null stderr to FD 2, then exclude all other FDs **before the task interpreter starts**.
@@ -38,7 +39,7 @@ original `-I -m …` task invocation retains **site enabled**, so its normal ven
 packages and startup hooks are reached only after exclusion. This is a launcher
 primitive for `child::exchange`, not a new runner or a fallback dispatcher.
 
-For distinct task UIDs, the bootstrap can be the trusted PID 1 of the existing
+For distinct task UIDs, the bootstrap is the trusted PID 1 of the
 [mapped-role fixture](ordinary-python-environment.md#r32-m2-01-provisioned-linux-callertask-role-probe),
 which sets `no_new_privs` and supplies `user`, `group` and empty `extra_groups`
 to `subprocess` before exec. The same-UID control pair alone proves **no** new
@@ -49,14 +50,39 @@ resources still need CLOEXEC, private access, and explicit ownership/closure
 on the trusted side. In particular, a trusted wrapper must not keep unwanted
 copies of protocol endpoints that prevent EOF.
 
-Before wiring this into source, provision the trusted installation and bootstrap
-independently of task environment resolution. Integrate bounded launch/exec
-error and exit-status handling, an owned wrapper/init identity, teardown and
-reap confirmation under the existing exchange deadline, and an owner-loss
-contract. A `subprocess` wrapper is not an in-place exec: blindly substituting
-it would change which PID the runner waits on. Process-group signaling alone
-cannot supervise a distinct-UID or detached descendant. Do not silently fall
-back to direct task exec if trusted launch fails.
+`local_preview::child::Launch::Trusted` takes a deployment-provisioned
+`TrustedLaunch` plus the separately selected absolute task interpreter. The
+provisioner must trust util-linux `unshare`, the fixed `/usr/bin:/bin` mapping
+helpers, the base CPython installation, and their path components, and own the
+two nonoverlapping subordinate IDs. Path validation alone is not a trust check.
+The bootstrap is embedded in the binary and checks mapped PID 1 and the exact
+UID/GID maps. Public callers still choose `Direct`; static verification and
+materialization remain direct. Trusted mode refuses any request with existing
+object stage paths, and never retries by launching directly.
+
+- **Caller:** Rust owns the spawned `unshare` child identity and the sole
+  close-on-exec writer of a private pipe. The read end occupies launcher FD 2,
+  not task stderr. Stdin/stdout still carry the existing EOF-framed request
+  and reply. The task gets null stderr. Success requires a complete frame,
+  reply EOF, successful wrapper exit and the same exchange liveness checks.
+- **Wrapper and init:** `unshare --pid --fork --kill-child=KILL` owns and waits
+  for its init. PID 1 closes its own stdin/stdout after the task exec handshake;
+  the wrapper can retain its stdio until init exits. PID 1 checks for owner loss
+  before spawn, then watches the pipe independently of the spawn/wait path.
+  EOF makes PID 1 exit, triggering PID-namespace teardown, including for
+  descendants that left the original process group. Wrapper death requests
+  SIGKILL of init; no signal is addressed to an arbitrary mapped-task PID.
+- **Bounded observation, not fencing:** On failure/cancel the live caller
+  closes the writer and polls for wrapper reap for up to 100 ms, then requests
+  wrapper kill and polls for up to another 100 ms. Reap is not guaranteed;
+  spawn and kernel teardown are not hard real-time operations. Caller SIGKILL
+  also closes the writer. Before init starts, mapping helpers may still run;
+  after init starts, a stopped or unschedulable init cannot act on EOF, and a
+  dead caller cannot perform the kill escalation. Cancellation can race exec.
+  A failed exchange remains uncertain even when physical exit is observed.
+  Neither EOF, signals nor process exit are native fences, proof of non-start,
+  or evidence that external effects stopped. No network, mount, resource or
+  cross-attempt isolation is supplied.
 
 ## Proposed private protocol and staging
 
@@ -158,7 +184,36 @@ namespace teardown under runner loss, task/resource containment, network or
 other OS configurations. They do not qualify cross-attempt isolation or the
 installed shared path.
 
-When wiring the launcher, race parallel attempts with an unrelated spawn and
+The integrated FD-free exchange was checked separately on the same Linux,
+util-linux, CPython and Rust versions:
+
+```sh
+CARGO_TARGET_DIR="$PWD/target/m201-trusted" cargo test --offline --locked -p flow-cli --bin flow-local
+# Substitute the flow_local-* unit-test executable printed by Cargo.
+TMPDIR=/tmp/opencode python3 -B tools/probe_ordinary_trusted_exchange.py \
+  --test-binary target/m201-trusted/debug/deps/flow_local-3c4f41ec69c4cde1 \
+  --trusted-python /usr/bin/python3.14 --unshare /usr/bin/unshare \
+  --task-uid 100000 --task-gid 100000
+```
+
+The direct control saw the inheritable sentinel in a venv `.pth` hook; the
+same hook in trusted mode observed only FDs 0–2, mapped IDs, no supplementary
+groups, zero tested capability sets and `NoNewPrivs: 1`. The probe checked
+exact binary stdin through EOF and exact reply, then the real `_local_worker`
+and parsed scalar result `42`. Missing task/bootstrap and a proc-path request
+failed without reaching task startup; a valid-looking reply with nonzero exit
+was refused. For normal exit, cancellation, cancellation with PID 1 stopped
+(wrapper-kill escalation), and SIGKILL of the Rust caller alone, the harness
+opened pidfds after a `setsid` descendant was ready and observed wrapper,
+init, task and descendant exit within the 4-second observation window. This
+is a fixture result, not a reap guarantee or a native recovery decision.
+The offline `flow-local` unit run passed (47 regular cases); the direct SQLite
+regression `workers_overlap_and_feed_exact_accepted_values_then_reopen` also
+passed.
+
+Next use the same launch choice for a private, attempt-scoped stage transport
+once its caller owns the descriptors and provisions the launch policy. When
+wiring that transport, race parallel attempts with an unrelated spawn and
 verify no other attempt's payload or control reaches it. Cover malformed ancillary
 records and cleanup, repeated bindings, zero/exact/over-cap outputs, custom
 codec seek/truncate/re-extension, mapping freeze failure, lost exchange and a

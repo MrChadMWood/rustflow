@@ -54,6 +54,8 @@ reachability and protected/remote execution are outside this slice.
 
 This is a developer launch proof, not an installed feature or an alternative
 execution path. It does not touch native uploads, stores, or acceptance.
+The [ordinary exchange successor](ordinary-attempt-descriptors.md#trusted-launch-in-the-ordinary-exchange-internal-only)
+now uses this topology internally for FD-free requests, without public activation.
 
 **Why a different handoff is needed.** The local Rust preview's `child::exchange`
 clears the environment, starts Python with private request/reply pipes, and
