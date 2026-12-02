@@ -268,8 +268,7 @@ def check_uncertain(root, flow, env):
 
 def check_native_declaration_mismatch(root, flow, python, env):
     case = Case(root, flow, env, "native-plan-mismatch")
-    # Seed a parent through the private native wire with a valid graph that
-    # differs from the original Python declarations only at an unselected branch.
+    # Refuse a wire graph that disagrees with source on an unselected branch.
     driver = """
 import json, subprocess, sys
 from pathlib import Path
@@ -277,7 +276,6 @@ from flow_sdk.local import _NATIVE, plan
 source, edit, db, target = map(Path, sys.argv[1:])
 frame = plan(source)
 frame['source'] = source.read_text(encoding='utf-8')
-next(task for task in frame['tasks'] if task['name'] == 'D')['after'] = ['A']
 common = ['--python', sys.executable, '--workers', '1']
 def native(args):
     return subprocess.run([_NATIVE, *args, *common], input=json.dumps(frame).encode(),
@@ -286,10 +284,14 @@ seed = native(['run', '--db', db])
 assert seed.returncode == 1
 assert json.loads(seed.stdout)['tasks']['D']['status'] == 'succeeded'
 before = Path('source-imports').read_bytes()
+next(task for task in frame['tasks'] if task['name'] == 'D')['after'] = ['A']
+invalid = b'invalid version-1 ordinary DAG request'
+refused = native(['run', '--db', target])
+assert refused.returncode == 2 and not refused.stdout and invalid in refused.stderr
 frame['repair_source'] = edit.read_text(encoding='utf-8')
 refused = native(['rerun', '--from-db', db, '--db', target, '--task', 'B', '--repair-task', 'B'])
 assert refused.returncode == 2 and not refused.stdout
-assert b'changes confined to exactly those bodies' in refused.stderr
+assert invalid in refused.stderr
 assert Path('source-imports').read_bytes() == before
 """
     target = case.cwd / "mismatch.sqlite"

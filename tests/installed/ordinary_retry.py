@@ -515,12 +515,10 @@ def check_native_policy_preflight(root, flow, env):
     python = flow.with_name("python")
     native = Path(
         subprocess.check_output(
-            [
-                python, "-I", "-c",
-                "from pathlib import Path; import flow_sdk.local as m; "
-                "print(Path(m.__file__).parent / '_bin' / 'flow-local')",
-            ],
-            env=env, text=True, timeout=10,
+            [python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"],
+            env=env,
+            text=True,
+            timeout=10,
         ).strip()
     )
     policy = exponential_policy(SHORT_DELAY_MS)
