@@ -89,13 +89,16 @@ substitute peer UID lookup; the test also exercises real kernel wrong-peer
 refusal, and the separate fixtures below exercise distinct UIDs. No credentials,
 external sockets, Rust acceptance, or installed service are exercised here.
 
-**Activation blocker:** the bounded IPC exchange is not a total SDK deadline.
+The direct IPC exchange is not a total SDK deadline.
 The synchronous SDK may block in connection setup, request submission, response
 parsing, body reads, or close beyond the transport deadline. Per-operation
 socket timeouts and a one-attempt policy do not provide bounded execution or
 shutdown. Do not activate this seam without an independently enforced backend
 total deadline and bounded resource/shutdown policy. A late or interrupted
 upload remains unconfirmed; do not retry or infer that no version was written.
+The [opt-in Linux supervisor](provider-deadline.md) adds a process deadline to
+this composition under a narrow trusted bootstrap contract; it is not wired
+into deployment or installed dispatch.
 
 ## Unwired Linux native caller
 
@@ -145,5 +148,5 @@ before any request data, and descriptor cleanup. The native unit tests also
 exercise fd cardinality, truncation, positional reads, bad descriptors and
 socket waits on Linux. No check uses an external network or live provider.
 Runner/CLI wiring, runtime launch and role enforcement, aggregate resource
-policy, backend total deadline and installed cross-host PostgreSQL/versioned
-storage remain outside this result.
+policy, backend total deadline in installed dispatch, and installed cross-host
+PostgreSQL/versioned storage remain outside this result.

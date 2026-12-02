@@ -90,6 +90,8 @@ per-exchange limit; keep
 renewal/cancellation/native control progress independent of bulk I/O. A sealed
 memfd consumes memory/shmem budget and is not durable staging. Establish a
 backend I/O deadline and uncertainty policy without retrying unknown uploads.
+See the [opt-in Linux supervisor](provider-deadline.md) for one uninstalled
+process-bound composition and its provisioning limits.
 The opt-in check below exercises different-UID transport authentication. Before
 making a deployment claim, verify task access denial under the actual launcher,
 loss during real provider I/O, and installed PostgreSQL plus versioned storage

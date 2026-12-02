@@ -1,0 +1,88 @@
+# Opt-in provider deadline supervision (R32-M2-01 development seam)
+
+`tools.s3_provider_supervisor.serve_s3_once_supervised` is an uninstalled
+function for a trusted, disposable Linux bootstrap. It owns one already
+accepted provider IPC socket and spends one slot, even if admission fails.
+It adds no listener, runner, command, retry loop, or way to bind storage from
+the wire. The existing direct `S3ProviderIPC` path is unchanged and still has
+only transport deadline checks.
+
+Pass the existing deployment roles, trusted storage binding, a **factory** for
+one exclusive Botocore client, and the original absolute `time.monotonic()`
+deadline selected by the deployment. Do not pass an existing client, or
+perform SDK setup or credential retrieval before calling this function. The
+parent authenticates the connected peer under the provider UID before forking.
+The child cannot call the factory until the parent has a pidfd and verified
+signal and wait support. It closes inherited descriptors other than stdio and
+the exchange connection before client construction. The parent closes its own
+copy of the exchange socket. The child runs the unchanged authenticated IPC
+handler and closes the client. The factory, DNS/TLS, all SDK calls, body I/O
+and body/client close are inside that one disposable process and budget.
+
+The parent waits independently of SDK progress, through the pidfd. At expiry
+it sends `SIGKILL` to that pidfd, never to a numeric PID. Child death and reap
+must be observed with nonblocking waits; the cleanup observation budget is
+500 ms, not additional SDK time. Bootstrap setup failure before gate release
+allows no SDK work, and does not use a numeric-PID signal fallback. A missing
+terminal observation is an error: retire the bootstrap, keep the slot charged
+until the deployment can account for the process, and do not replace it in a
+loop. Parent death is covered by Linux `PR_SET_PDEATHSIG(SIGKILL)` plus a
+parent-PID race check before gate admission. This is not a hard real-time or
+physical-stop guarantee: the supervisor must be scheduled, host suspension is
+outside the monotonic budget, and the kernel may delay process exit (e.g. in
+uninterruptible I/O). No graceful interruption of the SDK is required.
+
+`NOT_STARTED`, `EXITED`, `DEADLINE`, and supervision errors are **local
+lifecycle diagnostics**, not wire replies. `DEADLINE` means the budget ran
+out and the child was reaped (exit can race the kill). The supervisor does
+not fabricate a response. A send-attempted upload without a valid reply is
+unknown, even when the child is known dead; S3 may have written a version.
+No retry, delete, or permission to repeat follows from that observation. An
+already-delivered valid reply is not revoked if client cleanup subsequently
+blocks. A read reply remains provisional: Rust verifies the pinned and actual
+identities and all bytes through EOF, and the existing fenced SQL command
+alone accepts results. Caller disconnect neither resets the provider deadline
+nor proves cancellation of an effect.
+
+## Provisioning limits
+
+- Use a fresh, single-threaded main process under the actual provider UID,
+  with trusted local `/proc`, working Linux pidfds and `prctl`, trusted stdio,
+  default `SIGCHLD` (no auto-reaping), an exclusive child reaper, and no custom
+  at-fork or signal handlers that interfere with bounded operation. Do not
+  fork a multithreaded runner or an already-initialized SDK/runtime. The
+  bootstrap must not retain another copy of the exchange or credentials and
+  sockets from task code. This child is not a sandbox or privilege boundary
+  from its trusted parent.
+- The entire trusted factory/SDK stack must stay within the child process. In
+  particular do not use Botocore `credential_process`, executable callbacks,
+  helper subprocesses that can outlive it, credential/role changes, or
+  caller-supplied execution/configuration. A single pidfd does not contain a
+  process tree. Keep credentials and configuration outside tasks under the
+  existing deployment role isolation contract.
+- This contributes one admitted SDK child for one connection, not a bound on
+  how many bootstraps a launcher may start, on outstanding caller-owned fds, or
+  on aggregate socket/shmem usage. Budget those at deployment admission,
+  including an unresolved child and retained stage fds. There is no process
+  pool, admission service, or alternate scheduler here. Installed launcher
+  role/FD exclusion, production aggregate admission and live storage are not
+  demonstrated; do not activate shared dispatch from this evidence alone.
+
+## Local evidence
+
+With Botocore 1.44.10 provisioned offline and a Python build exposing the Linux
+IPC/pidfd APIs:
+
+```sh
+python3 -B -m unittest -v tools.tests.s3_provider_supervisor_offline tools.tests.s3_provider_ipc_offline tools.tests.s3_provider_offline tools.tests.test_provider_upload_ipc tools.tests.test_provider_read_ipc
+```
+
+The supervisor fixture uses fresh local processes, real pidfd signals and
+reaping, real Unix sockets with a retained live caller endpoint, sealed fds,
+and Botocore with its HTTP transport substituted (no network or credentials).
+It reaches blocking client construction, PUT after payload submission, GET
+body read, body close, and client close, and tests a body making periodic
+progress. It also tests kernel wrong-peer refusal, injected pidfd refusal and
+a withheld terminal observation; success paths substitute peer UID lookup.
+The check does not qualify real DNS/TLS or hard kernel hangs, installed
+role separation, cross-host access, or fenced SQL acceptance.
