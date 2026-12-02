@@ -77,6 +77,56 @@ succeed. Failure does not roll back effects already made by user code.
 For a flat scalar graph declared separately from its Python implementation,
 see [ordinary YAML authoring](ordinary-yaml.md).
 
+### Pass a Python object between tasks
+
+Choose an output codec on the producer and bind its return to an ordinary
+consumer parameter. The task bodies do not serialize data or create artifacts:
+
+```python
+from flow_sdk.local import task
+
+@task(output_codec="json")
+def produce():
+    return {"rows": ["ready", 1.25, False, None]}
+
+@task(inputs={"batch": "produce"})
+def count(batch):
+    assert batch["rows"][2] is False
+    return len(batch["rows"])
+```
+
+Save this as `objects.py`. On Linux, use a private directory on durable
+local storage and SQLite. These commands stop after the producer's attempt,
+then resume from its accepted result in a new runner:
+
+```sh
+mkdir -m 700 object-cas
+flow run objects.py --db objects.sqlite --artifact-root "$PWD/object-cas" --workers 1 --max-attempts 1
+flow resume objects.py --db objects.sqlite --artifact-root "$PWD/object-cas"
+flow inspect --db objects.sqlite
+```
+
+The first command exits 1 because the consumer is still pending. Resume needs
+the same source and exact retained bytes. Inspect needs neither and reports
+object references and codec metadata, never reconstructed values.
+
+JSON preserves plain Python dicts with string keys, lists, strings, finite
+floats, signed 64-bit integers, booleans and `None` without coercion. Choose
+`output_codec="pickle"` for explicitly trusted protocol-5 Python values, or
+declare `output_codec={"id": "custom", "module": "project.codec", "version": 1}`
+for an installed package implementing `encode(value, file, version)` and
+`decode(file, version)`. Importable classes and dependencies must be installed
+in the worker environment. Pickle and custom decoders execute trusted code;
+never use them with untrusted producers or artifact stores. No codec falls
+back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
+(up to 64 MiB per object, with up to 128 MiB of distinct inputs per attempt).
+
+This route does not combine with PostgreSQL, placement, YAML, linked rerun,
+inactive restore, asset/materialization declarations, `all_done`, retry, or
+deadlines. Missing or corrupt object bytes do not cause automatic producer
+reexecution. The existing 2 KiB inline transport limit for the separate
+legacy bytes route does not apply to managed objects.
+
 ### Run a control join after a known failure
 
 `after` normally requires successful completion. For a control-only join in an
