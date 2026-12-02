@@ -2,10 +2,18 @@
 
 use flow_model::{Error, artifact_ref::ArtifactRef, identity::blob_digest};
 use flow_runtime::provider_read::{ProviderReadEndpoint, ProviderReadRoles};
+use flow_runtime::provider_upload::{
+    ProviderUploadEndpoint, ProviderUploadIdentity, ProviderUploadOutcome,
+};
 use flow_store::artifact_verification::{
     S3VersionReadError, S3VersionReader, read_configured_s3_version,
 };
+use rustix::{
+    fd::AsFd,
+    fs::{self, MemfdFlags, Mode, SealFlags, SeekFrom},
+};
 use std::{
+    io::Write,
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -28,6 +36,16 @@ fn fds() -> Vec<(std::ffi::OsString, std::path::PathBuf)> {
 #[test]
 #[ignore = "requires unprivileged Linux user namespaces and subordinate UID/GID mappings"]
 fn provider_python_roles() {
+    check_python_roles("read");
+}
+
+#[test]
+#[ignore = "requires unprivileged Linux user namespaces and subordinate UID/GID mappings"]
+fn provider_python_upload_roles() {
+    check_python_roles("upload");
+}
+
+fn check_python_roles(mode: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = Command::new("unshare")
         .args([
@@ -40,10 +58,118 @@ fn provider_python_roles() {
             "tools.tests.native_provider_read_subprocess",
         ])
         .arg(std::env::current_exe().unwrap())
+        .arg(mode)
         .current_dir(root)
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+#[ignore = "spawned with fixture role credentials by provider_python_upload_roles"]
+fn provider_native_upload_role() {
+    use ProviderUploadOutcome::*;
+    let endpoint = std::env::var("NATIVE_PROVIDER_FIXTURE_ENDPOINT").unwrap();
+    let scenario = std::env::var("NATIVE_PROVIDER_FIXTURE_CASE").unwrap();
+    let path = Path::new(&endpoint);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let data = b"provider fixture\0".repeat(5000);
+    let digest = blob_digest(&data);
+    let wrong_digest = blob_digest(b"not the staged bytes");
+    let count = data.len() as u64;
+    let identity = ProviderUploadIdentity {
+        workspace: WORKSPACE,
+        bucket: BUCKET,
+        blob_digest: if scenario == "upload-rejected" {
+            &wrong_digest
+        } else {
+            &digest
+        },
+        byte_count: count,
+    };
+    let baseline = fds();
+    let stage = fs::memfd_create(
+        "native-provider-upload-fixture",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .unwrap();
+    fs::fchmod(&stage, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut stage = std::fs::File::from(stage);
+    stage.write_all(&data).unwrap();
+    fs::fcntl_add_seals(
+        &stage,
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK,
+    )
+    .unwrap();
+    let roles = || ProviderReadRoles {
+        provider_uid: 1,
+        caller_uid: 2,
+        task_uid: 3,
+    };
+    let upload = ProviderUploadEndpoint::new(path, roles(), WORKSPACE, BUCKET).unwrap();
+
+    // The listener is waiting for the real upload. These calls must refuse
+    // without taking a connection, not just send a request the server rejects.
+    for invalid in [
+        ProviderUploadIdentity {
+            bucket: "different-bucket",
+            ..identity
+        },
+        ProviderUploadIdentity {
+            byte_count: count - 1,
+            ..identity
+        },
+    ] {
+        assert_eq!(
+            upload.upload_once(stage.as_fd(), &invalid, deadline),
+            NotSent
+        );
+    }
+    assert_eq!(
+        upload.upload_once(stage.as_fd(), &identity, Instant::now()),
+        NotSent
+    );
+    let wrong_local = ProviderUploadEndpoint::new(
+        path,
+        ProviderReadRoles {
+            caller_uid: 3,
+            task_uid: 2,
+            ..roles()
+        },
+        WORKSPACE,
+        BUCKET,
+    )
+    .unwrap();
+    assert_eq!(
+        wrong_local.upload_once(stage.as_fd(), &identity, deadline),
+        NotSent
+    );
+    let outcome = upload.upload_once(stage.as_fd(), &identity, deadline);
+    assert_eq!(fs::seek(&stage, SeekFrom::Current(0)).unwrap(), count);
+    drop(stage);
+
+    match scenario.as_str() {
+        "upload-rejected" => assert_eq!(outcome, Rejected),
+        "upload-unknown" => assert_eq!(outcome, OutcomeUnknown),
+        "upload-wrong-peer" => assert_eq!(outcome, NotSent),
+        "upload-verified" | "upload-corrupt" => {
+            let ProvisionalVersion(actual) = outcome else {
+                panic!("expected provisional version, got {outcome:?}");
+            };
+            assert_eq!(actual, VERSION);
+            let reference = ArtifactRef::s3(WORKSPACE, &digest, count, BUCKET, &actual).unwrap();
+            let read = ProviderReadEndpoint::new(path, roles(), WORKSPACE, BUCKET).unwrap();
+            let reader = read.bind(&reference).unwrap();
+            let result = read_configured_s3_version(&reader, &reference, count + 17, deadline);
+            if scenario == "upload-verified" {
+                assert_eq!(result.unwrap(), data);
+            } else {
+                assert_eq!(result.unwrap_err(), Error("ARTIFACT_DIGEST_MISMATCH"));
+            }
+        }
+        _ => panic!("unknown fixture case"),
+    }
+    assert_eq!(fds(), baseline, "exchanges must not leak descriptors");
 }
 
 #[test]

@@ -19,8 +19,12 @@ pub mod output;
 pub mod partitioned_once;
 pub mod protected_consumption;
 #[cfg(target_os = "linux")]
+mod provider_ipc;
+#[cfg(target_os = "linux")]
 pub mod provider_read;
 pub mod provider_registry;
+#[cfg(target_os = "linux")]
+pub mod provider_upload;
 #[cfg(target_os = "linux")]
 pub mod python;
 #[cfg(target_os = "linux")]

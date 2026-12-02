@@ -39,6 +39,28 @@ fake provider does not qualify that adapter or any real service.
   a blocked filesystem syscall or provider call. A caller timing out does not
   prove the provider stopped or that a version was not created.
 
+## Unwired Linux native caller
+
+[`flow_runtime::provider_upload::ProviderUploadEndpoint`](../../crates/flow-runtime/src/provider_upload.rs)
+shares the [native read client's transport](provider-read-ipc.md). It opens its
+own nonblocking, close-on-exec pathname socket under the trusted caller UID,
+checks the kernel peer UID before sending, and closes the socket after one
+exchange. Supply a deployment-owned binding and an independently selected
+workspace, bucket, SHA-256 digest and exact count. The binding must match before
+connecting; only digest and count travel on the wire. The caller borrows a
+private, anonymous, readable, close-on-exec file with write/grow/shrink seals and
+the exact size. It leaves the descriptor and its offset with the caller. The
+Python handler checks the digest against the sealed bytes before calling `put`.
+
+`NotSent` means no send syscall was attempted (including local preflight,
+connection and authentication failures). The caller attempts `sendmsg` at most
+once, even for a local error such as `EINTR` or `EAGAIN`. After that, only a
+timely, exact, fd-free `RFR1R` is `Rejected`; a valid success carries only the
+`ProvisionalVersion` received from the provider. Any other result, including
+send failure, silence, disconnect, `RFR1U`, or an invalid or late reply, is
+`OutcomeUnknown`. The caller does not retry or authorize a repeat. It uses its
+original absolute deadline across preflight, connection, send and receive.
+
 A returned version is provisional information, not a read grant or acceptance.
 Before proposing SQL acceptance, the native caller still needs the retained
 exact-version read path with Rust verification of selected and returned identity
@@ -57,10 +79,11 @@ listener or connected socket made under another role. `SO_PEERCRED` reflects
 connection/listener credentials, not the identity of whoever now holds a
 copied fd. Fresh task children and close-on-exec alone are not a sandbox.
 
-Wire the trusted caller and exact version read, enforce credential separation
-for all task code (including imports and codecs), and provision credentials and
-storage bindings outside tasks. Bound total staged bytes, open connections and
-concurrent provider work separately from this per-exchange limit; keep
+Wire these unexposed native upload and exact version read seams, enforce
+credential separation for all task code (including imports and codecs), and
+provision credentials and storage bindings outside tasks. Bound total staged
+bytes, open connections and concurrent provider work separately from this
+per-exchange limit; keep
 renewal/cancellation/native control progress independent of bulk I/O. A sealed
 memfd consumes memory/shmem budget and is not durable staging. Establish a
 backend I/O deadline and uncertainty policy without retrying unknown uploads.
@@ -73,6 +96,7 @@ across workers without shared producer-private paths.
 
 ```sh
 python3 -B -m unittest -v tools.tests.test_provider_upload_ipc
+CARGO_TARGET_DIR=target/native-provider-upload cargo test --offline --locked -p flow-runtime --lib provider_
 ```
 
 The unit suite uses real Unix packets, kernel credentials for wrong-peer refusal,
@@ -87,6 +111,7 @@ namespaces, `unshare --map-auto` support and subordinate UID/GID mappings:
 
 ```sh
 unshare --user --map-root-user --map-auto python3 -B -m tools.tests.provider_upload_ipc_subprocess
+CARGO_TARGET_DIR=target/native-provider-upload cargo test --offline --locked -p flow-runtime --test provider_read_ipc -- --ignored --exact provider_python_upload_roles --nocapture
 ```
 
 The trusted namespace observer provisions private, per-case scratch in the
@@ -103,9 +128,16 @@ request data. The fixture deliberately permits socket connection in both negativ
 cases to test IPC authentication, not filesystem denial. Unusable mappings or
 unsupported transport fail the command; there is no mocked fallback.
 
-Neither check makes network or SQL requests. The fixture assigns role UIDs
-itself; it does not show that the runtime enforces them for real tasks, imports
-or codecs, or that a deployed task cannot access credentials or inherit fds. It
-does not establish a backend I/O deadline, qualify a live provider or exact
-version read and fenced acceptance, or exercise installed cross-host PostgreSQL
-and storage. This is local transport evidence, not R32-M2-01 completion.
+The native check uses the unchanged Python handler with real caller, provider,
+and task UIDs. It exercises a one-shot fake put followed by the existing Rust
+exact-version verifier, including refusal of wrong bytes with the right length
+and version. It also checks authenticated rejection on digest mismatch before
+`put`, unknown after a fake write raises, wrong-peer refusal before request data,
+local preflight failures, and descriptor cleanup.
+
+No check makes network or SQL requests. The fixtures assign role UIDs themselves;
+they do not show that the runtime enforces them for real tasks, imports or codecs,
+or that a deployed task cannot access credentials or inherit fds. They do not
+establish a backend I/O deadline, qualify a live provider or fenced acceptance,
+or exercise installed cross-host PostgreSQL and storage. This is local boundary
+evidence, not R32-M2-01 completion.

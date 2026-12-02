@@ -1,48 +1,38 @@
 //! Trusted, unwired caller for the private Linux exact-version provider IPC.
+use crate::provider_ipc::{
+    Endpoint, MAX_BYTES, MAX_VERSION, REPLY_HEADER, REQUEST_HEADER, Refused, before,
+    check_descriptor, receive_packet, request_header, socket_io,
+};
 use flow_model::{Error, artifact_ref::ArtifactRef};
 use flow_store::artifact_verification::{S3VersionRead, S3VersionReadError, S3VersionReader};
 use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    fd::{AsFd, OwnedFd},
-    fs::{self, FileType, OFlags, SealFlags},
-    io::{Errno, FdFlags, fcntl_getfd},
-    net::{
-        self, AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
-        SendFlags, SocketAddrUnix, SocketFlags, SocketType,
-    },
+    event::PollFlags,
+    fd::OwnedFd,
+    net::{self, SendFlags},
 };
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, IoSliceMut, Read},
-    mem::MaybeUninit,
+    io::{self, Read},
     os::unix::fs::FileExt,
     path::Path,
     time::Instant,
 };
 
-const MAX_BYTES: u64 = 5_000_000_000;
-const MAX_VERSION: usize = 1024;
-const REQUEST_HEADER: usize = 44;
-const REPLY_HEADER: usize = 5;
+pub use crate::provider_ipc::ProviderRoles as ProviderReadRoles;
+
 const UNVERIFIED: S3VersionReadError = S3VersionReadError::Unverified;
 
-/// Independently provisioned roles in the same trusted Linux UID and PID namespaces.
-pub struct ProviderReadRoles {
-    pub provider_uid: u32,
-    pub caller_uid: u32,
-    pub task_uid: u32,
+impl From<Refused> for S3VersionReadError {
+    fn from(_: Refused) -> Self {
+        UNVERIFIED
+    }
 }
 
 /// One deployment-owned pathname and its authenticated workspace/bucket binding.
 /// The deployment must protect the pathname and enforce the role separation;
 /// the provider behind it must bind the same workspace/bucket, endpoint and
 /// expected owner. Neither this configuration nor the reference is a read grant.
-pub struct ProviderReadEndpoint {
-    address: SocketAddrUnix,
-    roles: ProviderReadRoles,
-    workspace: String,
-    bucket: String,
-}
+pub struct ProviderReadEndpoint(Endpoint);
 
 impl ProviderReadEndpoint {
     pub fn new(
@@ -51,28 +41,9 @@ impl ProviderReadEndpoint {
         workspace: &str,
         bucket: &str,
     ) -> Result<Self, Error> {
-        let ProviderReadRoles {
-            provider_uid,
-            caller_uid,
-            task_uid,
-        } = roles;
-        let invalid = Error("INVALID_PROVIDER_READ_ENDPOINT");
-        if !path.is_absolute()
-            || [provider_uid, caller_uid, task_uid]
-                .iter()
-                .any(|uid| matches!(*uid, 0 | u32::MAX))
-            || provider_uid == caller_uid
-            || provider_uid == task_uid
-            || caller_uid == task_uid
-        {
-            return Err(invalid);
-        }
-        Ok(Self {
-            address: SocketAddrUnix::new(path).map_err(|_| invalid)?,
-            roles,
-            workspace: workspace.to_owned(),
-            bucket: bucket.to_owned(),
-        })
+        Endpoint::new(path, roles, workspace, bucket)
+            .map(Self)
+            .map_err(|_| Error("INVALID_PROVIDER_READ_ENDPOINT"))
     }
 
     /// Bind an independently selected, trusted reference before any I/O.
@@ -85,39 +56,23 @@ impl ProviderReadEndpoint {
         let object = reference
             .s3_object()
             .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
-        if self.workspace != reference.workspace_id() || self.bucket != object.bucket {
+        if !self.0.matches(reference.workspace_id(), &object.bucket) {
             return Err(Error("ARTIFACT_STORAGE_MISMATCH"));
         }
         if reference.byte_count() > MAX_BYTES {
             return Err(Error("RESOURCE_LIMIT"));
         }
         Ok(BoundRead {
-            endpoint: self,
+            endpoint: &self.0,
             reference,
             key: object.key,
             version: object.version_id,
         })
     }
-
-    fn connect(&self, deadline: Instant) -> Result<OwnedFd, S3VersionReadError> {
-        before(deadline)?;
-        check_local_uid(self.roles.caller_uid)?;
-        let socket = new_socket()?;
-        before(deadline)?;
-        // Linux pathname Unix seqpacket connect succeeds immediately or fails
-        // (including EAGAIN on a full backlog). Do not repeat connect.
-        net::connect(&socket, &self.address).map_err(|_| UNVERIFIED)?;
-        let peer = net::sockopt::socket_peercred(&socket).map_err(|_| UNVERIFIED)?;
-        if peer.pid.as_raw_pid() <= 0 || peer.uid.as_raw() != self.roles.provider_uid {
-            return Err(UNVERIFIED);
-        }
-        before(deadline)?;
-        Ok(socket)
-    }
 }
 
 struct BoundRead<'a> {
-    endpoint: &'a ProviderReadEndpoint,
+    endpoint: &'a Endpoint,
     reference: &'a ArtifactRef,
     key: String,
     version: &'a str,
@@ -146,15 +101,13 @@ impl S3VersionReader for BoundRead<'_> {
             return Err(UNVERIFIED);
         }
 
-        // ArtifactRef already validates lowercase SHA-256 hex and the exact
-        // version alphabet (including its length and non-null constraint).
+        // ArtifactRef already validates the exact version alphabet and length.
         let mut packet = [0; REQUEST_HEADER + MAX_VERSION];
-        packet[..4].copy_from_slice(b"RFG1");
-        let hex = &self.reference.blob_digest()["sha256:".len()..];
-        for (i, byte) in packet[4..36].iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| UNVERIFIED)?;
-        }
-        packet[36..REQUEST_HEADER].copy_from_slice(&count.to_be_bytes());
+        packet[..REQUEST_HEADER].copy_from_slice(&request_header(
+            b"RFG1",
+            self.reference.blob_digest(),
+            count,
+        )?);
         let packet = &mut packet[..REQUEST_HEADER + self.version.len()];
         packet[REQUEST_HEADER..].copy_from_slice(self.version.as_bytes());
 
@@ -169,75 +122,6 @@ impl S3VersionReader for BoundRead<'_> {
     }
 }
 
-fn new_socket() -> Result<OwnedFd, S3VersionReadError> {
-    // A fresh, privately owned socket never enables SO_PASSCRED,
-    // SO_PASSPIDFD or other ancillary delivery options. In particular rustix
-    // cannot take ownership of SCM_PIDFD; the kernel must not attach one.
-    net::socket_with(
-        AddressFamily::UNIX,
-        SocketType::SEQPACKET,
-        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(|_| UNVERIFIED)
-}
-
-fn check_local_uid(expected: u32) -> Result<(), S3VersionReadError> {
-    // rustix has no getresuid. The kernel's per-thread proc status exposes
-    // real, effective, saved and filesystem UIDs, in that order.
-    let status = File::open("/proc/thread-self/status").map_err(|_| UNVERIFIED)?;
-    for line in BufReader::new(status).lines() {
-        let line = line.map_err(|_| UNVERIFIED)?;
-        if let Some(value) = line.strip_prefix("Uid:") {
-            let mut uids = value.split_ascii_whitespace();
-            return if (0..3).all(|_| uids.next().and_then(|uid| uid.parse().ok()) == Some(expected))
-            {
-                Ok(())
-            } else {
-                Err(UNVERIFIED)
-            };
-        }
-    }
-    Err(UNVERIFIED)
-}
-
-fn before(deadline: Instant) -> Result<(), S3VersionReadError> {
-    if Instant::now() >= deadline {
-        return Err(UNVERIFIED);
-    }
-    Ok(())
-}
-
-fn socket_io<T>(
-    socket: &OwnedFd,
-    interest: PollFlags,
-    deadline: Instant,
-    mut operation: impl FnMut() -> rustix::io::Result<T>,
-) -> Result<T, S3VersionReadError> {
-    loop {
-        before(deadline)?;
-        match operation() {
-            Ok(result) => return Ok(result), // receive owns ancillary data before any further check
-            Err(Errno::INTR) => continue,
-            Err(Errno::AGAIN) => {}
-            Err(_) => return Err(UNVERIFIED),
-        }
-        loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|remaining| !remaining.is_zero())
-                .ok_or(UNVERIFIED)?;
-            let timeout = Timespec::try_from(remaining).map_err(|_| UNVERIFIED)?;
-            let mut fds = [PollFd::new(socket, interest)];
-            match poll(&mut fds, Some(&timeout)) {
-                Ok(1) if fds[0].revents().contains(interest) => break,
-                Err(Errno::INTR) => continue,
-                _ => return Err(UNVERIFIED),
-            }
-        }
-    }
-}
-
 fn receive(
     socket: &OwnedFd,
     version: &str,
@@ -245,43 +129,7 @@ fn receive(
     deadline: Instant,
 ) -> Result<S3VersionRead<PositionalBody>, S3VersionReadError> {
     let mut packet = [0; REPLY_HEADER + MAX_VERSION];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut ancillary = RecvAncillaryBuffer::new(&mut space);
-    let msg = socket_io(socket, PollFlags::IN, deadline, || {
-        net::recvmsg(
-            socket,
-            &mut [IoSliceMut::new(&mut packet)],
-            &mut ancillary,
-            RecvFlags::CMSG_CLOEXEC,
-        )
-    })?;
-
-    // On any early return the buffer and rights iterators close the fds they
-    // still own, including rights installed on a truncated receive.
-    before(deadline)?;
-    if msg
-        .flags
-        .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
-    {
-        return Err(UNVERIFIED);
-    }
-    let mut descriptor = None;
-    let mut unexpected = false;
-    for message in ancillary.drain() {
-        match message {
-            RecvAncillaryMessage::ScmRights(mut rights)
-                if descriptor.is_none() && rights.len() == 1 =>
-            {
-                descriptor = rights.next();
-            }
-            _ => unexpected = true,
-        }
-    }
-    if unexpected {
-        return Err(UNVERIFIED);
-    }
-
-    let reply = packet.get(..msg.bytes).ok_or(UNVERIFIED)?;
+    let (reply, descriptor) = receive_packet(socket, &mut packet, deadline)?;
     if reply == b"RFG2M" && descriptor.is_none() {
         before(deadline)?;
         return Err(S3VersionReadError::MissingVersion);
@@ -301,32 +149,6 @@ fn receive(
             offset: 0,
         },
     })
-}
-
-fn check_descriptor(fd: impl AsFd, count: u64) -> Result<(), S3VersionReadError> {
-    let immutable = SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW;
-    if !fs::fcntl_get_seals(&fd)
-        .map_err(|_| UNVERIFIED)?
-        .contains(immutable)
-    {
-        return Err(UNVERIFIED);
-    }
-    // Stat after the irreversible seals; the sender cannot race a resize.
-    let info = fs::fstat(&fd).map_err(|_| UNVERIFIED)?;
-    let flags = fs::fcntl_getfl(&fd).map_err(|_| UNVERIFIED)?;
-    if FileType::from_raw_mode(info.st_mode) != FileType::RegularFile
-        || u64::try_from(info.st_size) != Ok(count)
-        || info.st_nlink != 0
-        || info.st_mode & 0o077 != 0
-        || flags.contains(OFlags::PATH)
-        || !matches!(flags & OFlags::ACCMODE, OFlags::RDONLY | OFlags::RDWR)
-        || !fcntl_getfd(&fd)
-            .map_err(|_| UNVERIFIED)?
-            .contains(FdFlags::CLOEXEC)
-    {
-        return Err(UNVERIFIED);
-    }
-    Ok(())
 }
 
 struct PositionalBody {
