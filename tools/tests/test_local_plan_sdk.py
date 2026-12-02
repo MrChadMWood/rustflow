@@ -43,6 +43,24 @@ _TASKS = [
     {"name": "data", "inputs": {"flag": "root"}},
     {"name": "root", "inputs": {}},
 ]
+_ALL_DONE = _IMPORT + textwrap.dedent('''\
+    @task(after=["root", "other"], trigger_rule="all_done")
+    def join():
+        return False
+
+    @task(retry={"delay_ms": 25})
+    def root():
+        raise RetryTask
+
+    @task(assets=["ns:output"])
+    def other():
+        return None
+''')
+_ALL_DONE_TASKS = [
+    {"name": "join", "inputs": {}, "after": ["other", "root"], "trigger_rule": "all_done"},
+    {"name": "root", "inputs": {}, "retry": {"delay_ms": 25}},
+    {"name": "other", "inputs": {}, "assets": ["ns:output"]},
+]
 
 
 class LocalPlanSDK(unittest.TestCase):
@@ -99,6 +117,63 @@ class LocalPlanSDK(unittest.TestCase):
                     b'{"name":"a","inputs":{"x":"root"},"retry":{"delay_ms":250}}]}',
                 )
 
+    def test_all_done_plan_and_sqlite_requests_pin_the_rule_only_on_the_join(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "dag.py"
+            path.write_text(_ALL_DONE, encoding="utf-8")
+            with patch.object(local, "_native", side_effect=AssertionError):
+                self.assertEqual(
+                    local.plan(path),
+                    {"version": 1, "tasks": [_ALL_DONE_TASKS[i] for i in (0, 2, 1)]},
+                )
+            for command in ("run", "resume"):
+                with self.subTest(command=command):
+                    _, frame = local._run_request(path, Path(folder) / "db", 2, command=command)
+                    self.assertEqual(
+                        json.loads(frame),
+                        {"version": 1, "source": _ALL_DONE, "tasks": _ALL_DONE_TASKS},
+                    )
+
+    def test_all_done_refuses_entire_plan_on_excluded_routes(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(local, "_native") as native:
+            path = Path(folder) / "dag.py"
+            # The producer is a root and join is its follower. Without the trigger
+            # rule this would fit the ordinary materialization shape.
+            path.write_text(_IMPORT + textwrap.dedent('''\
+                @task(assets=["ns:output"])
+                def other():
+                    return b"output"
+
+                @task(after=["other"], trigger_rule="all_done")
+                def join():
+                    return None
+            '''), encoding="utf-8")
+            db = Path(folder) / "db"
+            target = Path(folder) / "target"
+            cases = [
+                (local.materialize, (path, db), {"artifact_root": folder}),
+                (local.preview_materialization, (path,), {"asset": "ns:output"}),
+                (local.rerun, (path, db, ["other"]), {"dry_run": True}),
+                (local.rerun, (path, db, ["other"], target), {}),
+                (local.resume_linked, (path, db), {}),
+            ]
+            for operation in (local.run, local.resume):
+                placement = {"profiles": {"local": {}}}
+                if operation is local.resume:
+                    placement["expected_revision"] = 1
+                cases.extend((
+                    (operation, (path,), {"postgres": True}),
+                    (operation, (path, db), {"artifact_root": folder}),
+                    (operation, (path, db), {"placement": placement}),
+                ))
+            for operation, args, kwargs in cases:
+                with self.subTest(command=operation.__name__, kwargs=kwargs):
+                    with self.assertRaisesRegex(ValueError, "unconfigured scalar SQLite"):
+                        operation(*args, **kwargs)
+            native.assert_not_called()
+            self.assertFalse(db.exists())
+            self.assertFalse(target.exists())
+
     def test_refuses_invalid_control_declarations_and_graphs_before_launch(self):
         invalid = {
             "tuple": ('after=("root",)', "literal list"),
@@ -113,9 +188,23 @@ class LocalPlanSDK(unittest.TestCase):
             "self": ('after=["a"]', "contains a cycle"),
             "trigger": (
                 'after=["root"], trigger="all_done"',
-            "only inputs, retry, after, assets and subsettable",
+                "only inputs, retry, after, trigger_rule, assets and subsettable",
             ),
         }
+        for spelling in ('"all_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):
+            invalid[spelling] = (f'after=["root"], trigger_rule={spelling}', "must be literal")
+        for prefix in ("", "after=[], "):
+            invalid[prefix] = (f'{prefix}trigger_rule="all_done"', "requires nonempty after")
+        for option in (
+            'inputs={}', 'inputs={"x": "root"}', 'retry={"delay_ms": 2}',
+            'assets=[]', 'assets=["ns:out"]', 'assets=["ns:a", "ns:b"], subsettable=True',
+        ):
+            invalid[option] = (
+                f'after=["root"], trigger_rule="all_done", {option}', "no inputs, retry, assets",
+            )
+        invalid["duplicate trigger rule"] = (
+            'after=["root"], trigger_rule="all_done", trigger_rule="all_done"', "invalid Python syntax",
+        )
         cases = {
             reason: (f"@task({options})\ndef a(): pass\n", diagnostic)
             for reason, (options, diagnostic) in invalid.items()
@@ -166,3 +255,20 @@ class LocalPlanSDK(unittest.TestCase):
             request(after=["z_control"])
         with self.assertRaisesRegex(ValueError, "unknown upstream"):
             request(source=_MIXED.replace('after=["root"]', 'after=["missing"]'))
+
+    def test_worker_all_done_validates_source_and_takes_no_parent_values(self):
+        def request(**changes):
+            return _local_worker._request(local._encode({
+                "version": 1, "source": _ALL_DONE, "task": "join", "inputs": {}, **changes,
+            }))
+
+        self.assertEqual(
+            _local_worker._execute(*request()),
+            {"version": 1, "status": "succeeded", "value": False},
+        )
+        with self.assertRaisesRegex(ValueError, "does not match local plan"):
+            request(inputs={"root": None})
+        with self.assertRaisesRegex(ValueError, "unconfigured scalar SQLite"):
+            request(task="other", artifacts=True)
+        with self.assertRaisesRegex(ValueError, "unknown upstream"):
+            request(task="other", source=_ALL_DONE.replace('"root", "other"', '"missing"'))

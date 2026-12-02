@@ -223,6 +223,31 @@ class LocalRepair(unittest.TestCase):
         self.refuse(frame(["ns:first", "ns:forged"]))
         self.refuse(frame(["ns:first"]))
 
+    def test_static_all_done_must_match_source_and_cannot_be_repaired(self):
+        source = dedent('''\
+            from flow_sdk.local import task
+
+            @task(assets=["ns:output"])
+            def A():
+                return None
+
+            @task(after=["A"], trigger_rule="all_done")
+            def B():
+                return False
+        ''')
+        task = {"name": "B", "inputs": {}, "after": ["A"]}
+        tasks = [{"name": "A", "inputs": {}, "assets": ["ns:output"]}, task]
+        frame = {"version": 1, "original": source, "tasks": tasks}
+        self.refuse(json.dumps(frame).encode())
+        frame["tasks"] = [tasks[0], {**task, "trigger_rule": "all_done"}]
+        self.accept(json.dumps(frame).encode())
+        no_trigger = source.replace(', trigger_rule="all_done"', '')
+        self.refuse(json.dumps({**frame, "original": no_trigger}).encode())
+        self.refuse(json.dumps({
+            **frame, "repaired": source.replace("return False", "return True"),
+            "repair_tasks": ["B"],
+        }).encode())
+
     def test_static_completed_empty_matches_the_exact_standalone_declaration(self):
         source = (
             "import math.no_such_local_asset_module\n"

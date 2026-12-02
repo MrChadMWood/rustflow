@@ -203,11 +203,25 @@ def _retained_environment(db):
 
 
 def task(
-    function=None, *, inputs=None, retry=None, after=None, assets=None, subsettable=False
+    function=None,
+    *,
+    inputs=None,
+    retry=None,
+    after=None,
+    trigger_rule=None,
+    assets=None,
+    subsettable=False,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
-    Use a literal list of keys of the form namespace:path[/part...]. Each
+    By default, all upstream tasks must succeed. In an unconfigured scalar
+    SQLite run or resume, use ``trigger_rule="all_done"`` with a nonempty
+    ``after`` list to wait for each named parent to commit success or
+    definitive failure. This task cannot declare inputs, retry, assets, or
+    subsettable. A parent that is waiting to retry, held, cancelled, or has
+    never run does not satisfy the rule.
+
+    For assets, use a literal list of keys of the form namespace:path[/part...]. Each
     segment is an ASCII identifier of at most 64 characters and a key is at
     most 128 characters. Declare at most 16 keys per task and 64 per plan,
     each with exactly one producer. A declaration is not materialization
@@ -255,14 +269,20 @@ def _task_options(node):
         option = keyword.arg
         value = keyword.value
         if (
-            option not in ("inputs", "retry", "after", "assets", "subsettable")
+            option not in ("inputs", "retry", "after", "trigger_rule", "assets", "subsettable")
             or option in seen
         ):
             raise _declaration_error(
                 node,
-                "@task accepts only inputs, retry, after, assets and subsettable, each at most once",
+                "@task accepts only inputs, retry, after, trigger_rule, assets and subsettable, "
+                "each at most once",
             )
         seen.add(option)
+        if option == "trigger_rule":
+            if not isinstance(value, ast.Constant) or value.value != "all_done":
+                raise _declaration_error(value, 'trigger_rule must be literal "all_done"')
+            options[option] = "all_done"
+            continue
         if option == "after":
             after = _task_after(value)
             if after:
@@ -282,6 +302,13 @@ def _task_options(node):
             raise _declaration_error(value, f"{option} must be a literal dictionary")
         options[option] = (
             _task_inputs(value) if option == "inputs" else _task_retry(value)
+        )
+    if "trigger_rule" in options and (
+        not options.get("after")
+        or not seen.isdisjoint(("inputs", "retry", "assets", "subsettable"))
+    ):
+        raise _declaration_error(
+            node, "all_done requires nonempty after and no inputs, retry, assets, or subsettable"
         )
     if "subsettable" in options and (
         not 2 <= len(options.get("assets", ())) <= _MATERIALIZATION_ASSET_LIMIT
@@ -733,6 +760,11 @@ def _reject_subsettable(tasks):
         raise ValueError("subsettable tasks require selected materialization")
 
 
+def _reject_all_done(tasks):
+    if any("trigger_rule" in entry for entry in tasks):
+        raise ValueError("all_done execution requires unconfigured scalar SQLite run or resume")
+
+
 def _subset_producer(tasks, asset):
     # The entries must come from the static parser, not an untrusted frame.
     if not _asset_key(asset):
@@ -848,6 +880,7 @@ def _execution_request(
     repair_source=None,
     artifact_root=None,
     placement=None,
+    allow_all_done=False,
 ):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
@@ -856,6 +889,8 @@ def _execution_request(
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source)
+    if not allow_all_done:
+        _reject_all_done(plan["tasks"])
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
@@ -891,6 +926,12 @@ def _run_request(
         workers,
         artifact_root=artifact_root,
         placement=placement,
+        allow_all_done=(
+            command in ("run", "resume")
+            and not postgres
+            and artifact_root is None
+            and placement is None
+        ),
     )
     if command == "run" and not postgres and placement is None:
         report = environment()
@@ -1720,6 +1761,7 @@ def preview_materialization(source, *, asset=None, assets=None):
         raise ValueError("asset must be a valid declared asset key")
     _, tasks = _plan(_read_source(source), subset_parameter=parameter)
     entries = _task_entries(tasks)
+    _reject_all_done(entries)
     if parameter == "requested_assets":
         entry = _subset_pair_producer(entries, selected)
         impacted = selected.copy()
@@ -1839,6 +1881,7 @@ def materialize(
         )
         backend.extend(["--artifact-root", root])
     plan = _execution_plan(source, subset_parameter=parameter)
+    _reject_all_done(plan["tasks"])
     ordinary, prerequisites = None, ()
     if empty_asset is not None:
         entry = _mixed_producer(plan["tasks"], empty_asset)

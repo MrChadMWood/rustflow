@@ -16,6 +16,7 @@ from .local import (
     _materialization_graph,
     _mixed_producer,
     _plan,
+    _reject_all_done,
     _reject_subsettable,
     _scalar,
     _subset_pair_producer,
@@ -119,6 +120,8 @@ def _request(raw):
     inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
     parameter = "requested_assets" if pair else "requested_asset" if singular else None
     code, tasks = _plan(message["source"], subset_parameter=parameter)
+    if artifacts:
+        _reject_all_done(tasks.values())
     if parameter is not None:
         entries = _task_entries(tasks)
         producer = (
