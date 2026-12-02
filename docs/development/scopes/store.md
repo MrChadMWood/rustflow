@@ -28,6 +28,18 @@ entire stage on any error. The transport and sink must bound their blocking I/O.
 This does not choose storage or credentials from task data, seal or publish
 files, accept inputs, add an upload adapter, or enable installed shared storage.
 
+For an ordinary PostgreSQL graph backed by shared storage,
+`PostgresTasks::submit_shared_object_plan` commits the graph and canonical
+`ObjectPlan` together. `verify_shared_object_plan` compares the retained graph
+and codec pins in an active snapshot without opening payloads. Mapped task
+returns require a versioned S3 reference, the retained byte limit, and trusted
+verification through `complete_s3_bundle`; other ordinary returns in the same
+graph stay inline. Fresh acceptance rechecks the pinned shape under the native
+fence. Exact replay and passive inspection use retained metadata, not S3 reads
+or decoders. Private CAS, placement, retry, restore, and linked rerun are not
+enabled for this route. The installed runner still needs a trusted versioned
+upload transport and configured access before it can use this native path.
+
 ### Linked local preview asset selection
 
 The shared SQLite/PostgreSQL rerun manifest can pin explicitly requested asset
