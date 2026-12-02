@@ -203,10 +203,8 @@ retain their supervision duties; this does not put a hard wall-clock bound on
 filesystem sync, process spawn or kernel exit. A late debit never authorizes
 launch even if the durable slot was spent. No grant survives owner loss. SQL
 tickets, local process/FD/stage debt and retained records or versions have
-different lifetimes: no stop, local reap, connection close or receipt replay
-here refunds any allotment. The store deliberately exposes no rotation or
-maintenance-reset API; the operator's verified service-stop boundary above
-must not be replaced by systemd-specific assumptions or by filesystem reopen.
+different lifetimes: no local reap, connection close or receipt replay refunds
+an allotment. The assignment store itself exposes no reset API.
 
 The stable commit key is derived from the original deployment, server run and
 slot. The live trusted claim owner must supply its exact acknowledged attempt
@@ -256,7 +254,51 @@ commit replies. `deployment_owned_replacement_assignment_refusal_postgres`
 runs a wrong assigned commit and a withheld bind response after durable sync;
 neither starts an issuer, stages inputs, launches the task or submits a PUT,
 and reopening cannot debit the same slot again. This does not exercise
-installed admission, remote SQL startup or operator service-stop replenishment.
+installed admission or remote SQL startup.
+
+#### Dedicated SQL epoch maintenance (internal)
+
+`tools/deployment_maintenance.py` wraps the same assignment store in a durable
+operator admission barrier. A process lock serializes maintenance and launch
+release; admission refuses immediately on contention. The current epoch is
+closed and synced before the operator adapter can fence or stop anything.
+Previously obtained store handles and live grants cannot debit or release a
+launch while closed or after their epoch is superseded. An already launched
+caller is not recalled by the file barrier: the service owner must fence its
+access, including pre-authentication starts, independently.
+
+The trusted adapter is scoped to one service instance and persistent cluster.
+It must fence old access, positively observe complete exit of the exact
+original service generation, restart in isolation, authenticate and check the
+persistent cluster identity and a new service generation, and confirm stale
+access is still fenced. Only then can the barrier publish the ready record for
+a new epoch. Incomplete maintenance, a changed cluster, and a missing access
+confirmation all leave admission closed on reopen. Re-entry is permitted only
+through the same observations of the recorded original generation. If a
+restart already happened and its stop cannot be confirmed, no grant is
+issued. There is no automatic restart, service implementation or forced reset.
+
+New launch slots are separate lifetime allocations reserved in advance. Size
+local/process/stage capacity and durable role, pin and object budgets for
+**all** configured cohorts; no old slot or operation identity is recycled.
+Maintenance does not mutate old assignments or bindings, grant repeat authority,
+retire a role, delete a version, or resolve any unknown outcome.
+
+Focused evidence: `RUSTFLOW_TEST_SQL_EPOCH=1 python3.14 -B -m unittest -v
+tools.tests.test_deployment_maintenance tools.tests.test_deployment_assignment`
+uses a disposable cached PostgreSQL 16.4 instance with persistent `PGDATA`,
+network disabled and automatic restart disabled. The service owner fences an
+old client UID at its Unix socket directory while its admitted session remains
+live. An incomplete stop leaves the durable barrier closed. PostgreSQL fast
+shutdown and the isolated container's acknowledged complete exit precede the
+same-container restart. The fixture checks the system identifier, fresh
+postmaster start and denial of the old UID at both endpoints before new work.
+It verifies retained role, operation record, unresolved SQL row and local
+version canaries; these are not a live S3/remote-ack or physical task cleanup
+test. The production join still needs an operator adapter that observes whole
+service exit and fences **all** stale credentials/paths before readiness,
+including DB-host-local peer access and new remote starts. The Docker
+test adapter is not a production service-control or TLS configuration.
 
 ### Sequence and required evidence before activation
 

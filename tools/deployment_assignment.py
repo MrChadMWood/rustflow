@@ -5,7 +5,7 @@ import json
 import os
 import re
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import monotonic_ns
@@ -58,13 +58,18 @@ class AssignmentPlan:
 class AssignmentStore:
     """No deletion, repair, refund or epoch rotation. Reopen never issues a grant."""
 
-    def __init__(self, path: Path, plan: AssignmentPlan):
+    def __init__(self, path: Path, plan: AssignmentPlan, *, _epoch_guard=None):
         plan.validate()
         if not path.is_absolute() or path.parent != path.parent.resolve(strict=True):
             raise AssignmentError("requires an absolute operator-local store path")
         self._path = path
         self._plan = plan
-        self._manifest = _encode({"format": "rustflow-launch-assignments-v1", **asdict(plan)})
+        self._epoch_guard = _epoch_guard
+        self._manifest = _encode({"format": "rustflow-launch-assignments-v1", **asdict(plan),
+                                  **({"epoch_managed": True} if _epoch_guard is not None else {})})
+
+    def _admission(self):
+        return nullcontext() if self._epoch_guard is None else self._epoch_guard()
 
     @contextmanager
     def _open(self):
@@ -143,7 +148,7 @@ class AssignmentStore:
         _live(cutoff_ns)
         commit = self._commit(slot)
         try:
-            with self._open() as directory:
+            with self._admission(), self._open() as directory:
                 self._check_plan(directory)
                 _live(cutoff_ns)
                 self._write(directory, name, _encode({"commit": commit, "cutoff_ns": cutoff_ns}))
@@ -230,22 +235,25 @@ class LaunchAssignment:
 
     def start_caller(self, start):
         """Start the fixed trusted caller with deployment-owned endpoints."""
-        self._take("caller", caller_required=False)
-        caller = start()
-        self._spent.add("caller-started")
+        with self._store._admission():
+            self._take("caller", caller_required=False)
+            caller = start()
+            self._spent.add("caller-started")
         # Do not lose the process handle to a late spawn. Downstream release
         # still checks the original cutoff; the caller has that same cutoff.
         return caller
 
     def start_task_launcher(self, start):
         """Start the preassigned PID-namespace launcher, never a direct task."""
-        self._take("task")
-        return start()
+        with self._store._admission():
+            self._take("task")
+            return start()
 
     def take_provider_handoff(self, cutoff_ns):
         if cutoff_ns != self.cutoff_ns:
             raise AssignmentError("provider handoff cutoff differs from launch assignment")
-        self._take("provider")
+        with self._store._admission():
+            self._take("provider")
 
     def bind_acknowledged(self, *, namespace, incarnation, attempt, commit):
         """For the trusted live claim owner only, before publisher allocation.
@@ -253,13 +261,15 @@ class LaunchAssignment:
         This persists scope, not a proof of claim ACK or fresh publisher authority.
         No serialized admission from an arbitrary request is an allowed input.
         """
-        self._take("binding")
-        self._store._bind(self, namespace, incarnation, attempt, commit)
-        self._binding.append((namespace, incarnation, attempt, commit))
+        with self._store._admission():
+            self._take("binding")
+            self._store._bind(self, namespace, incarnation, attempt, commit)
+            self._binding.append((namespace, incarnation, attempt, commit))
 
     def allocate_publisher(self, allocate):
         """Call the fixed trusted issuer only after this launch's durable bind."""
-        self._take("allocation")
-        if not self._binding:
-            raise AssignmentError("publisher allocation requires a confirmed durable binding")
-        return allocate(self._binding[0])
+        with self._store._admission():
+            self._take("allocation")
+            if not self._binding:
+                raise AssignmentError("publisher allocation requires a confirmed durable binding")
+            return allocate(self._binding[0])
