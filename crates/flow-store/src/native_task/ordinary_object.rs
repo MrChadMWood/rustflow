@@ -24,6 +24,16 @@ impl SqliteTaskStore {
         tasks: &[PreviewSubmission<'_>],
         objects: &ObjectPlan,
     ) -> Result<()> {
+        self.submit_local_object_plan_with_environment(tasks, objects, None)
+    }
+
+    /// Install the plan and optional launch diagnostics in the same transaction.
+    pub fn submit_local_object_plan_with_environment(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        environment: Option<&local_preview::PreviewEnvironment>,
+    ) -> Result<()> {
         let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
         self.write(|tx, deployment| {
             local_preview::require_fresh(tx)?;
@@ -41,6 +51,9 @@ impl SqliteTaskStore {
                 "INSERT INTO preview_object_plan VALUES (1, ?1, ?2, ?3)",
                 params![tasks[0].invocation.id.revision, digest, bytes],
             )?;
+            if let Some(environment) = environment {
+                environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
+            }
             Ok(())
         })
     }

@@ -194,7 +194,7 @@ fn submit_sqlite(
 ) -> Result<()> {
     if let Some(objects) = objects {
         return store
-            .submit_local_object_plan(tasks, objects)
+            .submit_local_object_plan_with_environment(tasks, objects, environment)
             .map_err(Into::into);
     }
     store
