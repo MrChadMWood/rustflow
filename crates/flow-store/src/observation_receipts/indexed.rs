@@ -99,8 +99,12 @@ fn require_indexed(c: &Connection, p: &OperationalProfile) -> Result<(), Error> 
 }
 
 fn workspace_id(c: &Connection) -> Result<String, Error> {
-    c.query_row("SELECT workspace_id FROM workspace_header WHERE singleton=1", [], |r| r.get(0))
-        .map_err(db_error)
+    c.query_row(
+        "SELECT workspace_id FROM workspace_header WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(db_error)
 }
 
 fn source_witness(r: &wire::Registration, root: &Value) -> Result<Option<wire::SealedS3>, Error> {
@@ -921,6 +925,16 @@ impl Snapshot<'_> {
     /// Exact context keys come from a completed H1 inventory, not an asserted
     /// side-index or unbounded raw-facet query language.
     pub fn indexed_inspect(&self, catalog: &str) -> Result<Value, Error> {
+        self.indexed_view(catalog, None)
+    }
+
+    /// Bounded, source-scoped, observation-only handoff. One held Snapshot
+    /// pins both the edge claims and their authenticated progress receipt.
+    pub fn indexed_lineage_snapshot(&self, catalog: &str, source: &str) -> Result<Value, Error> {
+        self.indexed_view(catalog, Some(source))
+    }
+
+    fn indexed_view(&self, catalog: &str, source: Option<&str>) -> Result<Value, Error> {
         require_contracts(&self.header)?;
         let operation = self.read_operation()?;
         let result = (|| {
@@ -932,13 +946,20 @@ impl Snapshot<'_> {
             if cat["record"]["payload"]["kind"] != "ICATALOG" {
                 return Err(Error("INVALID_OBSERVATION_CURSOR"));
             }
-            let last = latest_native_at_cut(
-                &self.connection,
-                self.profile,
-                object!(["indexed-turn", catalog]),
-                self.cut,
-                &mut b,
-            )?;
+            let scoped = source
+                .map(|intent| self.lineage_scope(catalog, intent, &cat, &mut b))
+                .transpose()?;
+            let last = if scoped.is_none() {
+                latest_native_at_cut(
+                    &self.connection,
+                    self.profile,
+                    object!(["indexed-turn", catalog]),
+                    self.cut,
+                    &mut b,
+                )?
+            } else {
+                None
+            };
             // Inspection needs a cut/receipt link, not a second full capture and
             // projection copy. Full immutable turns remain available by intent.
             let last_summary = last
@@ -1057,6 +1078,17 @@ impl Snapshot<'_> {
                 }
             }
             let state = Value::Array(projection.into_values().collect());
+            if let Some((mut value, occurrences, registration)) = scoped {
+                value["edge_claims"] = wire::lineage_claims(
+                    &state,
+                    &registration,
+                    &occurrences,
+                    self.profile.query_rows,
+                    &mut b,
+                )?;
+                read_operation::response(self.profile, &value)?;
+                return Ok(value);
+            }
             let diagnostics = flow_core::observation::diagnostics(&state, &mut b)?;
             // Move the admitted native trees into the response rather than
             // serializing/cloning them through json!'s borrowed-value adapter.
@@ -1074,6 +1106,101 @@ impl Snapshot<'_> {
             Ok(value)
         })();
         operation.finish(&self.connection, result)
+    }
+
+    fn lineage_scope(
+        &self,
+        catalog: &str,
+        intent: &str,
+        cat: &Value,
+        b: &mut Budget,
+    ) -> Result<
+        (
+            Value,
+            std::collections::BTreeSet<String>,
+            wire::Registration,
+        ),
+        Error,
+    > {
+        valid_intent(intent)?;
+        if !data(cat)["sources"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|id| id == intent))
+        {
+            return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+        }
+        let source = older(
+            &self.connection,
+            self.profile,
+            intent,
+            self.cut.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?,
+            "IGENERATION",
+            b,
+        )?;
+        let r = wire::Registration::parse(&data(&source)["registration"], b.limits)?;
+        let latest = latest_native_at_cut(
+            &self.connection,
+            self.profile,
+            object!(["indexed-source-turn", catalog, intent]),
+            self.cut,
+            b,
+        )?;
+        let mut applied = Value::Null;
+        let mut diagnostic = Value::Null;
+        let mut occurrences = std::collections::BTreeSet::new();
+        let mut cursor = latest;
+        for walked in 0..=self.profile.query_rows {
+            let Some(turn) = cursor else {
+                break;
+            };
+            if walked == self.profile.query_rows {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            b.work(1)?;
+            let d = data(&turn);
+            if turn["record"]["payload"]["kind"] != "ITURN"
+                || d["source_intent"] != intent
+                || d["catalog_intent"] != catalog
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            let receipt = || object!({"intent_id":turn["receipt"]["intent_id"],"record_id":turn["record"]["record_id"],"committed_sequence":turn["receipt"]["committed_sequence"]});
+            if walked == 0 {
+                b.memory(2048)?;
+                diagnostic = object!({"receipt":receipt(),"status":d["status"]});
+            }
+            if d["status"] == "APPLIED" {
+                if applied.is_null() {
+                    b.memory(4096)?;
+                    applied = object!({"receipt":receipt(),"applied_input_cut":d["input_cut"],"progress":d["progress"]});
+                }
+                // The catalog's diagnostic projection can revive counterpart
+                // conflict witnesses from another catalog. Only occurrences
+                // applied in this exact source/catalog chain can leave it.
+                for row in d["occurrences"].as_array().ok_or(Error("CORRUPT_STORE"))? {
+                    occurrences.insert(wire::lineage_occurrence_id(&row["physical"], b)?);
+                }
+            }
+            cursor = if d["previous_source_turn"].is_null() {
+                None
+            } else {
+                let birth = i64::try_from(model::count(&turn["receipt"]["committed_sequence"])?)
+                    .map_err(|_| Error("CORRUPT_STORE"))?;
+                Some(older(
+                    &self.connection,
+                    self.profile,
+                    model::text(&d["previous_source_turn"])?,
+                    birth,
+                    "ITURN",
+                    b,
+                )?)
+            };
+        }
+        b.memory(4096)?;
+        let value = object!({"version":1,"scope":"OBSERVATION_WORKSPACE_ONLY","workspace_id":self.header["workspace_id"],"incarnation":self.header["incarnation"],
+            "catalog_intent":catalog,"source_intent":intent,"source_id":r.value()["source"]["source_id"],"source_registration_record_id":source["record"]["record_id"],
+            "as_of_cut":self.cut.to_string(),"latest_source_turn":diagnostic,"applied_progress":applied,"native_authority":false});
+        Ok((value, occurrences, r))
     }
 }
 

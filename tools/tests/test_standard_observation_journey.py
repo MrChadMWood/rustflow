@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from flow_sdk.observations import _canonical, publish_indexed_segment, publish_o
 
 ROOT = Path(__file__).resolve().parents[2]
 FLOW = os.environ.get("FLOW_BINARY")
+PINNED_READER = os.environ.get("FLOW_PINNED_OBSERVATION_TEST_BINARY")
 SCHEMA = "https://openlineage.io/spec/2-0-2/OpenLineage.json"
 FACET = "https://openlineage.io/spec/facets/"
 RUN = {"runId": "00000000-0000-0000-0000-000000000001"}
@@ -89,6 +91,15 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertIs(view["native_authority"], False)
         return view
 
+    def lineage_snapshot(self):
+        return self.call("indexed-lineage-snapshot", catalog=intent(3), source_intent=intent(2))
+
+    def snapshot_fixture(self, target, date="2026-11-01"):
+        lineage = dict(_producer="urn:test:facet", _schemaURL=FACET+"1-0-0/LineageFacet.json#/$defs/LineageJobFacet",
+                       entries=[dict(named(target), type="DATASET", inputs=[dict(named("source-dataset"), type="DATASET")])])
+        raw = event("JobEvent", job=named("build", facets={"lineage":lineage}))
+        return raw.replace(b"2026-11-01", date.encode())
+
     def test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths(self):
         reg = self.register("jsonl")
         custom = dict(_producer="urn:test:ext", _schemaURL="https://never-fetch.invalid/v1", huge="opaque-marker")
@@ -128,6 +139,15 @@ class StandardObservationJourney(unittest.TestCase):
         lineage = next(p["lineage"] for p in payloads if p.get("family") == "JobEvent")
         self.assertEqual([(e["inputs"][0]["name"], e["name"]) for e in lineage["explicit"]], [("a", "x"), ("b", "y")])
         self.assertIs(lineage["legacy_columns"][0]["effective"], False)
+        snapshot = self.lineage_snapshot()
+        self.assertEqual(snapshot["as_of_cut"], view["as_of_cut"])
+        self.assertEqual(snapshot["scope"], "OBSERVATION_WORKSPACE_ONLY")
+        self.assertFalse(snapshot["native_authority"])
+        self.assertEqual(snapshot["source_intent"], intent(2))
+        edges = snapshot["edge_claims"][0]["edges"]
+        self.assertEqual([(e["from"]["name"], e["to"]["name"]) for e in edges], [("a", "x"), ("b", "y")])
+        self.assertNotIn("never-fetch", json.dumps(snapshot))
+        self.assertNotIn("wrong", json.dumps(snapshot))
 
     def test_framed_conflicting_events_share_one_producer_key_not_one_occurrence(self):
         reg = self.register("envelope")
@@ -179,6 +199,11 @@ class StandardObservationJourney(unittest.TestCase):
         body = next(p["lineage"] for p in payloads if p.get("family") == "RunEvent")["legacy_columns"][0]["body"]
         self.assertEqual(body["fields"]["value"]["inputFields"][0]["transformations"][0]["type"], "DIRECT")
         self.assertEqual(body["dataset"][0]["transformations"][0]["type"], "INDIRECT")
+        snapshot = self.lineage_snapshot()
+        edges = snapshot["edge_claims"][0]["edges"]
+        self.assertEqual({e["relation"] for e in edges}, {"DIRECT", "INDIRECT"})
+        self.assertNotIn("MERGE INTO", json.dumps(snapshot))
+        self.assertNotIn("s3://test/batch", json.dumps(snapshot))
 
     def test_malformed_segment_does_not_commit_a_valid_prefix(self):
         reg = self.register("jsonl")
@@ -192,6 +217,51 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(data["occurrences"], [])
         self.assertIsNone(data["cuts"]["applied"])
         self.assertEqual(self.inspect()["projection"], [])
+        self.assertIsNone(self.lineage_snapshot()["applied_progress"])
+
+    @unittest.skipUnless(PINNED_READER, "set FLOW_PINNED_OBSERVATION_TEST_BINARY to the native fixture")
+    def test_pinned_snapshot_excludes_late_ingestion_and_poison(self):
+        reg = self.register("jsonl")
+        empty = self.lineage_snapshot()
+        self.assertIsNone(empty["latest_source_turn"])
+        self.assertIsNone(empty["applied_progress"])
+        head = publish_openlineage_segment(self.source, reg, self.snapshot_fixture("original")+b"\n", locator="first.jsonl")
+        self.step(4)
+        env = dict(os.environ, LINEAGE_TEST_PROFILE=str(self.profile), LINEAGE_TEST_WORKSPACE=str(self.root / "store"),
+                   LINEAGE_TEST_CATALOG=intent(3), LINEAGE_TEST_SOURCE=intent(2))
+        with subprocess.Popen([str(Path(PINNED_READER).resolve()), "--ignored", "--exact", "hold_pinned_lineage_snapshot", "--nocapture"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(child.stdout, selectors.EVENT_READ)
+                    stdout = b""
+                    while b"LINEAGE_READY " not in stdout or not stdout.endswith(b"\n"):
+                        self.assertTrue(selector.select(5), stdout)
+                        chunk = os.read(child.stdout.fileno(), 65536)
+                        self.assertTrue(chunk, stdout)
+                        stdout += chunk
+                pinned = json.loads(stdout.split(b"LINEAGE_READY ", 1)[1])
+                self.assertEqual(pinned["applied_progress"]["receipt"]["intent_id"], intent(4))
+                head = publish_openlineage_segment(self.source, reg, self.snapshot_fixture("late", "2025-01-01")+b"\n",
+                                                   locator="second.jsonl", previous_head=head)
+                second = self.step(5)["turn"]["record"]["payload"]["data"]
+                publish_openlineage_segment(self.source, reg, b"{\n", locator="invalid.jsonl", previous_head=head)
+                self.assertEqual(self.step(6)["turn"]["record"]["payload"]["data"]["status"], "POISON")
+                self.source.rename(self.root / "offline")
+                now = self.lineage_snapshot()
+                self.assertGreater(int(now["as_of_cut"]), int(pinned["as_of_cut"]))
+                self.assertEqual(now["latest_source_turn"]["status"], "POISON")
+                self.assertEqual(now["latest_source_turn"]["receipt"]["intent_id"], intent(6))
+                self.assertEqual(now["applied_progress"]["receipt"]["intent_id"], intent(5))
+                self.assertEqual(now["applied_progress"]["applied_input_cut"], second["input_cut"])
+                self.assertEqual(now["applied_progress"]["progress"], second["progress"])
+                by_target = {e["to"]["name"]: claim["observed_event_time"] for claim in now["edge_claims"] for e in claim["edges"]}
+                self.assertEqual(by_target, {"original":"2026-11-01T00:00:00Z", "late":"2025-01-01T00:00:00Z"})
+                stdout, stderr = child.communicate(b"\n", timeout=5)
+                self.assertEqual(child.returncode, 0, (stdout, stderr))
+            finally:
+                if child.poll() is None:
+                    child.kill()
 
     def test_ordered_replacement_is_whole_and_history_remains(self):
         reg = self.register("envelope")

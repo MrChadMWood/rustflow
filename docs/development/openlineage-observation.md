@@ -137,3 +137,43 @@ stay outside retained observation records. The opt-in fixture
 `flow-runtime --test sealed_s3_observation` uses disposable loopback MinIO and
 does not qualify endpoint/owner enforcement, production credentials or shared
 workspace deployment.
+
+## Passive catalog handoff
+
+Use `flow observation indexed-lineage-snapshot --json --candidate-profile
+--profile PROFILE --workspace WORKSPACE --catalog CATALOG_INTENT
+--source-intent REGISTRATION_INTENT`, or hold a native `Snapshot` and call
+`indexed_lineage_snapshot(catalog_intent, source_intent)`. The CLI opens a new
+snapshot each time. The native caller can hold one snapshot across calls; later
+ingestion does not become visible at its cut. Neither reads the producer or uses
+S3 credentials.
+
+The version-1 response is scoped to one **indexed observation workspace**,
+incarnation, catalog and registered source. It is not a common cut with a native
+task database, an archive or another observation workspace. A static exporter
+can retain this response as an immutable observation capture; it cannot infer
+cross-database snapshot coherence from it.
+
+- `as_of_cut` is the observation snapshot sequence. `latest_source_turn` is the
+  exact diagnostic receipt at that cut, or `null` if no turn has been recorded.
+- `applied_progress` identifies the most recent **successfully applied** turn in
+  that source/catalog's authenticated chain. It includes that receipt, the
+  immutable applied input cut, and its manifest sequence, next segment and seal
+  state. A poison receipt cannot advance it. `null` means no proven application
+  in the complete visible chain; authentication or resource exhaustion fails the
+  read instead of making an approximation.
+- `edge_claims` allowlists entity and field endpoints, explicit or column
+  evidence, and reported direct/indirect classification. Occurrence identifiers
+  are hashes of physical source/version/position and are checked against the
+  selected source/catalog's applied receipts. Event time is reported separately
+  from both the cut and applied receipt. Conflicts remain labeled, not resolved.
+  Suppressed or indeterminate legacy column claims are not emitted. No raw
+  facets, SQL, producer URLs, storage selectors, or execution grants are exposed.
+  Identifiers are producer-authored nonsecret text, not URLs to load or HTML to
+  render. This is an attributed view of supported claims, not an assertion of
+  complete lineage or native truth.
+
+Work, response, edge count and turn traversal are bounded by the workspace
+profile. The caller gets the entire bounded response or a refusal, never a
+silently truncated result. The aggregate turn bound intentionally does not
+promise export for arbitrarily large catalogs or histories.

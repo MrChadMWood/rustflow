@@ -62,6 +62,9 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         .finish()?
     } else if action == "indexed-inspect" {
         flow_store::Snapshot::open(&path, &profile)?.indexed_inspect(get("--catalog")?)?
+    } else if action == "indexed-lineage-snapshot" {
+        flow_store::Snapshot::open(&path, &profile)?
+            .indexed_lineage_snapshot(get("--catalog")?, get("--source-intent")?)?
     } else if action == "init-development" {
         if !candidate {
             return Err(Error("CANDIDATE_PROFILE_REQUIRED"));
