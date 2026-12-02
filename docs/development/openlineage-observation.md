@@ -1,0 +1,179 @@
+# Standard OpenLineage on the local observation writer
+
+This development route imports sealed producer snapshots into the existing
+indexed observation journal. It does not require a listener or start an
+executor. Use it only for explicitly authorized **nonsecret** bytes; SQL,
+URLs, extension data and raw events are retained, not redacted.
+
+## Publish, ingest and inspect
+
+1. Use an explicit candidate profile and a fresh private workspace with
+   `flow observation init-indexed-development`. Register one private producer
+   directory using `indexed-register` and select its registration intent with
+   `indexed-catalog`. The ordinary registration, manifest and head fields are
+   in [the indexed observation schema](../../schemas/observation-indexed-dev-v1.schema.json).
+2. In the registration select `openlineage-2-0-2-json/1` for one JSON document
+   per segment, or `openlineage-2-0-2-jsonl/1` for one record per LF-terminated
+   line (CRLF accepted; no blank lines). Set both bundle digest fields to the
+   SHA-256 of the [support inventory](../../crates/flow-model/src/observation/event/openlineage-2-0-2-support.json),
+   including the `sha256:` prefix. Set `required_facets` to `[]` and
+   `event_key_contract` to `null` for these raw framings.
+3. In an owner-controlled directory, publish immutable segment bytes and the
+   manifest before replacing the registered head. `publish_openlineage_segment`
+   in `flow_sdk.observations` takes the exact bytes of a complete snapshot plus
+   a fresh `locator` and the previous head, if any. It does not reserialize
+   events. For trusted producer order or event keys use the separately selected
+   `openlineage-2-0-2-envelope/1` and `publish_indexed_segment` instead. The
+   envelope is transport metadata, not part of a standard OpenLineage event.
+4. Run `flow observation indexed-step` with the workspace/profile, exact
+   catalog intent, producer directory and a fresh step intent. A successful
+   `APPLIED` step records the capture, occurrences and applied progress
+   together. Reusing the step intent resolves the retained result without
+   source access. `indexed-inspect` reads the passive view at the current
+   cut; `intent` reads an exact historical receipt including the raw capture
+   and per-record byte ranges. A fresh reader does not open producer files.
+
+The [focused CLI journey](../../tools/tests/test_standard_observation_journey.py)
+constructs the full registration/profile and exercises the commands. Run it
+with `PYTHONPATH=python FLOW_BINARY=target/debug/flow python3 -B -m unittest
+tools.tests.test_standard_observation_journey` after building `flow`.
+
+## Occurrences, progress and projection
+
+- The receipt identifies the registered source, immutable version and position
+  (byte offset in JSON/JSONL, frame ordinal in the envelope), with exact
+  capture bytes, segment digest, record range and exact event digest. A JSONL
+  LF is a delimiter, not part of the record; any preceding CR is retained in
+  the record bytes. Producer URLs inside events are attributed claims, not
+  authentication of the registering source. Run IDs identify reported runs,
+  not event occurrences. Equal bytes at distinct positions/versions remain
+  distinct without a separately declared stable event key. A stable key can
+  group exact republications while retaining physical witnesses; different
+  bytes or order for the same key retain conflict evidence instead.
+- Publication sequence, producer order and event timestamp are distinct.
+  Rotate to a fresh segment locator/version. A partial producer tail is not a
+  published segment; the helper refuses an unterminated JSONL snapshot. An
+  incorrectly published malformed or truncated segment records a poison
+  disposition without committing its valid prefix or advancing applied
+  progress. Discovery alone is not acceptance. Past immutable locator changes
+  are conflicts, not cursor restarts. This route does not watch or repair live
+  file tails; use a corrected source generation when immutable source claims
+  cannot be honored.
+- Out-of-order event times do not move the ingest cursor. START and OTHER do
+  not erase a terminal assertion; contradictory terminal assertions are shown
+  as conflicts. Job and dataset declarations do not fabricate a run. Before
+  and after datasets can share a name without sharing their input/output facet
+  context. Where a trusted producer ordinal is supplied, a later comparable
+  facet replaces the whole earlier facet in its scope; no JSON deep merge.
+  Without comparable order, the inspection retains alternatives instead of
+  inventing a latest facet. Historical captures remain inspectable either way.
+- Input/output membership does not imply edges. The event-local lineage view
+  presents explicit dataset/job targets and inputs as reported. On overlapping
+  dataset targets the recognized explicit facet takes precedence; the legacy
+  column claim remains retained and marked ineffective. With an uninterpreted
+  explicit facet, legacy precedence is unknown rather than assumed. The view
+  does not join distinct events into a synthetic edge or resolve an omitted
+  job identity beyond the declaring event context.
+
+## Coverage and limits
+
+Event envelope: OpenLineage **2-0-2** only, root URL or exact matching
+`#/$defs/RunEvent`, `JobEvent` or `DatasetEvent`. This is a bounded structural
+importer, not a generic JSON Schema validator. It rejects ambiguous event
+families, duplicate JSON members, unsupported core schema versions and
+malformed known envelope fields. Optional facets require base producer/schema
+members and are preserved as exact JSON, including unknown extensions and
+numbers not representable in the typed projection. Replay never fetches a
+schema URL. Accepted payloads stay under the workspace profile's source,
+memory, work and response bounds; resource refusal is not successful ingest.
+
+| Facet data | Passive interpretation in this cut |
+| --- | --- |
+| SQL, schema, dataset version | Query/dialect, observed field descriptions, and producer-reported version. No inferred schema compatibility or schema version from the facet URL. |
+| Explicit lineage and column lineage | Event-local precedence; literal `DIRECT` value derivation and `INDIRECT` match/filter influence stay distinguishable. Unclassified dependencies are not inferred. |
+| Read/write subsets | Recognized location, partition and compare/binary condition descriptions are retained as structured metadata, not evaluated or used as a completeness assertion. |
+| `rustflow_transform` | Optional `urn:rustflow:openlineage:transform:1` job facet: MERGE match predicate, optional keys, ordered `branches` and reported `captureMethod`. No SQL parsing, branch execution or row proof. |
+| Other or uninterpreted facet versions/shapes | Exact raw facet and event retention; no semantic projection. |
+
+The pinned inventory lists exact interpreted facet versions. `NORMALIZED` means
+selected shape checked and represented for inspection, not verified producer
+truth; a supported whole-facet tombstone is represented as a deletion claim.
+No facet is used for readiness, publication, checks or native completion. Even
+`COMPLETE` remains an observation.
+
+The CLI cut is local Linux/SQLite on the existing opt-in indexed observation
+workspace. It does not tail a mutable file, provide the complete all-facet
+producer fixture matrix, or feed the native catalog/Parquet exporter.
+
+## Trusted in-process sealed S3 adapter
+
+`flow_runtime::observation::sealed_s3` uses the same journal and parser for one
+exact version per source registration. Use `SEALED_ATTEMPT/1` with both
+`locator_scope` and `head_policy` set to `sealed-managed-s3/1`, and `head_locator`
+set to `sealed-object`. This is not a live head: the trusted registration seals
+one existing managed S3 `ArtifactRef` and the expected record count. The
+journal's head and manifest encodings are derived from that seal, not fetched
+from the provider. The retained witness contains the exact artifact reference
+(workspace, bucket, provider version, expected byte count and digest, with the
+managed key derivable from workspace and digest). Use a fresh generation for a
+different object. All three standard-event framings use the existing parser.
+
+The runtime takes a deployment-owned `S3VersionReader`, not a URL, endpoint,
+credential, object key, or version supplied by a step request or an event. It
+uses the configured verifier for one bounded GET, checking workspace/bucket,
+provider-returned version, byte count and SHA-256 before projection. Missing,
+unverified or corrupt versions do not advance ingestion; they never fall back
+to latest. A committed intent and passive inspection resolve entirely from the
+local journal. This does not reauthorize native work or show that remote bytes
+remain available.
+
+**Installation boundary:** no production transport implements this reader on
+the installed observation route. Before activation, provision a trusted reader
+bound to the configured endpoint, partition, account/bucket owner and allowed
+managed keys/versions with authenticated, bounded I/O. The existing verifier's
+`ArtifactRef` contract is workspace-managed, so this cut does not read arbitrary
+third-party S3 keys or discover buckets/objects. Credentials and their binding
+stay outside retained observation records. The opt-in fixture
+`flow-runtime --test sealed_s3_observation` uses disposable loopback MinIO and
+does not qualify endpoint/owner enforcement, production credentials or shared
+workspace deployment.
+
+## Passive catalog handoff
+
+Use `flow observation indexed-lineage-snapshot --json --candidate-profile
+--profile PROFILE --workspace WORKSPACE --catalog CATALOG_INTENT
+--source-intent REGISTRATION_INTENT`, or hold a native `Snapshot` and call
+`indexed_lineage_snapshot(catalog_intent, source_intent)`. The CLI opens a new
+snapshot each time. The native caller can hold one snapshot across calls; later
+ingestion does not become visible at its cut. Neither reads the producer or uses
+S3 credentials.
+
+The version-1 response is scoped to one **indexed observation workspace**,
+incarnation, catalog and registered source. It is not a common cut with a native
+task database, an archive or another observation workspace. A static exporter
+can retain this response as an immutable observation capture; it cannot infer
+cross-database snapshot coherence from it.
+
+- `as_of_cut` is the observation snapshot sequence. `latest_source_turn` is the
+  exact diagnostic receipt at that cut, or `null` if no turn has been recorded.
+- `applied_progress` identifies the most recent **successfully applied** turn in
+  that source/catalog's authenticated chain. It includes that receipt, the
+  immutable applied input cut, and its manifest sequence, next segment and seal
+  state. A poison receipt cannot advance it. `null` means no proven application
+  in the complete visible chain; authentication or resource exhaustion fails the
+  read instead of making an approximation.
+- `edge_claims` allowlists entity and field endpoints, explicit or column
+  evidence, and reported direct/indirect classification. Occurrence identifiers
+  are hashes of physical source/version/position and are checked against the
+  selected source/catalog's applied receipts. Event time is reported separately
+  from both the cut and applied receipt. Conflicts remain labeled, not resolved.
+  Suppressed or indeterminate legacy column claims are not emitted. No raw
+  facets, SQL, producer URLs, storage selectors, or execution grants are exposed.
+  Identifiers are producer-authored nonsecret text, not URLs to load or HTML to
+  render. This is an attributed view of supported claims, not an assertion of
+  complete lineage or native truth.
+
+Work, response, edge count and turn traversal are bounded by the workspace
+profile. The caller gets the entire bounded response or a refusal, never a
+silently truncated result. The aggregate turn bound intentionally does not
+promise export for arbitrarily large catalogs or histories.

@@ -2,6 +2,9 @@
 use super::*;
 use std::collections::BTreeMap;
 
+mod standard;
+pub use standard::{STANDARD_SCHEMA, parse_standard};
+
 enum Node {
     Object(BTreeMap<String, Node>, std::ops::Range<usize>),
     Array(Vec<Node>),
@@ -203,6 +206,7 @@ fn shape(m: &BTreeMap<String, Node>, required: &[&str], optional: &[&str]) -> Re
 pub struct ValidatedEvent<'a> {
     bytes: &'a [u8],
     root: Node,
+    family: Option<standard::Family>,
 }
 impl ValidatedEvent<'_> {
     pub fn bytes(&self) -> &[u8] {
@@ -220,6 +224,9 @@ impl ValidatedEvent<'_> {
                 .and_then(|n| n.checked_add(4096))
                 .ok_or(Error("RESOURCE_LIMIT"))?,
         )?;
+        if let Some(family) = self.family {
+            return standard::summary(bytes, self.root.object()?, family, budget);
+        }
         let m = self.root.object()?;
         let job = field(m, "job")?.object()?;
         let run = field(m, "run")?.object()?;
@@ -382,6 +389,45 @@ pub fn validate(bytes: &[u8], budget: &mut Budget) -> Result<(), Error> {
 }
 
 pub fn parse<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<ValidatedEvent<'a>, Error> {
+    let root = syntax(bytes, budget)?;
+    let m = root.object()?;
+    shape(
+        m,
+        &[
+            "eventType",
+            "eventTime",
+            "run",
+            "job",
+            "producer",
+            "schemaURL",
+        ],
+        &["inputs", "outputs"],
+    )?;
+    if field(m, "schemaURL")?.text()? != SCHEMA_URL {
+        return Err(Error("UNSUPPORTED_OBSERVATION_EVENT"));
+    }
+    base(m)?;
+    lifecycle(field(m, "eventType")?)?;
+    run(field(m, "run")?, true)?;
+    named(field(m, "job")?, false)?;
+    for key in ["inputs", "outputs"] {
+        if let Some(v) = m.get(key) {
+            let Node::Array(items) = v else {
+                return Err(Error("INVALID_OBSERVATION_EVENT"));
+            };
+            for item in items {
+                named(item, true)?;
+            }
+        }
+    }
+    Ok(ValidatedEvent {
+        bytes,
+        root,
+        family: None,
+    })
+}
+
+fn syntax(bytes: &[u8], budget: &mut Budget) -> Result<Node, Error> {
     if bytes.len() > budget.object_bytes || bytes.is_empty() {
         return Err(Error("RESOURCE_LIMIT"));
     }
@@ -398,27 +444,24 @@ pub fn parse<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<ValidatedEvent<
     if parser.at != bytes.len() {
         return Err(Error("INVALID_OBSERVATION_EVENT"));
     }
-    let m = root.object()?;
-    shape(
-        m,
-        &[
-            "eventType",
-            "eventTime",
-            "run",
-            "job",
-            "producer",
-            "schemaURL",
-        ],
-        &["inputs", "outputs"],
-    )?;
-    if !["START", "RUNNING", "COMPLETE", "ABORT", "FAIL", "OTHER"]
-        .contains(&field(m, "eventType")?.text()?)
-        || !timestamp(field(m, "eventTime")?.text()?)
-        || field(m, "schemaURL")?.text()? != SCHEMA_URL
-    {
+    Ok(root)
+}
+
+fn lifecycle(value: &Node) -> Result<(), Error> {
+    if !["START", "RUNNING", "COMPLETE", "ABORT", "FAIL", "OTHER"].contains(&value.text()?) {
         return Err(Error("UNSUPPORTED_OBSERVATION_EVENT"));
     }
-    let producer = field(m, "producer")?.text()?;
+    Ok(())
+}
+
+fn base(m: &BTreeMap<String, Node>) -> Result<(), Error> {
+    if !timestamp(field(m, "eventTime")?.text()?) {
+        return Err(Error("UNSUPPORTED_OBSERVATION_EVENT"));
+    }
+    uri(field(m, "producer")?.text()?)
+}
+
+fn uri(producer: &str) -> Result<(), Error> {
     let Some((scheme, _)) = producer.split_once(':') else {
         return Err(Error("INVALID_OBSERVATION_EVENT"));
     };
@@ -433,8 +476,14 @@ pub fn parse<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<ValidatedEvent<
     {
         return Err(Error("INVALID_OBSERVATION_EVENT"));
     }
-    let run = field(m, "run")?.object()?;
-    shape(run, &["runId"], &["facets"])?;
+    Ok(())
+}
+
+fn run(node: &Node, closed: bool) -> Result<(), Error> {
+    let run = node.object()?;
+    if closed {
+        shape(run, &["runId"], &["facets"])?;
+    }
     let uuid = field(run, "runId")?.text()?.as_bytes();
     if uuid.len() != 36
         || uuid.iter().enumerate().any(|(i, b)| {
@@ -450,18 +499,7 @@ pub fn parse<'a>(bytes: &'a [u8], budget: &mut Budget) -> Result<ValidatedEvent<
     if let Some(v) = run.get("facets") {
         facets(v)?;
     }
-    named(field(m, "job")?, false)?;
-    for key in ["inputs", "outputs"] {
-        if let Some(v) = m.get(key) {
-            let Node::Array(items) = v else {
-                return Err(Error("INVALID_OBSERVATION_EVENT"));
-            };
-            for item in items {
-                named(item, true)?;
-            }
-        }
-    }
-    Ok(ValidatedEvent { bytes, root })
+    Ok(())
 }
 
 #[cfg(test)]

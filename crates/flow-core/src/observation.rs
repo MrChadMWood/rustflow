@@ -61,17 +61,34 @@ fn summary_contexts(summary: &Value, b: &mut Budget) -> Result<Vec<Value>, Error
             .and_then(|n| n.checked_add(4096))
             .ok_or(Error("RESOURCE_LIMIT"))?,
     )?;
-    let mut contexts = vec![json!(["run-state", summary["job"], summary["run"]])];
+    let mut contexts = if let Some(event) = summary.get("standard_event") {
+        vec![if event["family"] == "RunEvent" {
+            json!(["openlineage-run-state", event["job"], event["run"]])
+        } else {
+            json!([
+                "openlineage-event",
+                event["family"],
+                event["job"],
+                event["dataset"]
+            ])
+        }]
+    } else {
+        vec![json!(["run-state", summary["job"], summary["run"]])]
+    };
     for facet in summary["facets"]
         .as_array()
         .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?
     {
-        contexts.push(json!([
-            facet["context"],
-            facet["group"],
-            facet["name"],
-            facet["schema_url"]
-        ]));
+        if facet["context"][0] == "openlineage" {
+            contexts.push(json!([facet["context"], facet["group"], facet["name"]]));
+        } else {
+            contexts.push(json!([
+                facet["context"],
+                facet["group"],
+                facet["name"],
+                facet["schema_url"]
+            ]));
+        }
     }
     Ok(contexts)
 }
@@ -208,6 +225,30 @@ pub fn reduce_owned(
                 {
                     return Err(Error("INVALID_OBSERVATION_PROJECTION"));
                 }
+            } else if ["openlineage-run-state", "openlineage-event"]
+                .iter()
+                .any(|k| entry["context"][0] == *k)
+            {
+                if !payload.is_object() || !payload["family"].is_string() {
+                    return Err(Error("INVALID_OBSERVATION_PROJECTION"));
+                }
+            } else if entry["context"][0][0] == "openlineage" {
+                fields(
+                    payload,
+                    &[
+                        "raw",
+                        "support",
+                        "producer",
+                        "schema_url",
+                        "normalized",
+                        "position",
+                    ],
+                )?;
+                if !payload["raw"].is_string()
+                    || !["NORMALIZED", "UNKNOWN"].contains(&text(&payload["support"])?)
+                {
+                    return Err(Error("INVALID_OBSERVATION_PROJECTION"));
+                }
             } else {
                 fields(payload, &["raw", "support"])?;
                 if !payload["raw"].is_string()
@@ -230,7 +271,13 @@ pub fn reduce_owned(
     let run = contexts
         .next()
         .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?;
-    let mut updates = vec![(run, json!({"event_type":s["event_type"]}), false)];
+    let mut updates = vec![(
+        run,
+        s.get("standard_event")
+            .cloned()
+            .unwrap_or_else(|| json!({"event_type":s["event_type"]})),
+        false,
+    )];
     for facet in s["facets"]
         .as_array()
         .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?
@@ -239,7 +286,11 @@ pub fn reduce_owned(
             contexts
                 .next()
                 .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?,
-            json!({"raw":facet["raw"],"support":facet["support"]}),
+            if facet["context"][0] == "openlineage" {
+                json!({"raw":facet["raw"],"support":facet["support"],"producer":facet["producer"],"schema_url":facet["schema_url"],"normalized":facet["normalized"],"position":facet["position"]})
+            } else {
+                json!({"raw":facet["raw"],"support":facet["support"]})
+            },
             true,
         ));
     }
@@ -466,7 +517,7 @@ pub fn diagnostics(state: &Value, b: &mut Budget) -> Result<Value, Error> {
         let alternatives = entry["alternatives"]
             .as_array()
             .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?;
-        if entry["context"][0] == "run-state" {
+        if entry["context"][0] == "run-state" || entry["context"][0] == "openlineage-run-state" {
             fn start_identity(a: &Value) -> &Value {
                 if a["logical"].is_null() {
                     &a["physical"]
@@ -512,7 +563,7 @@ pub fn diagnostics(state: &Value, b: &mut Budget) -> Result<Value, Error> {
             result.push(json!({"context":entry["context"],"missing_start":starts==0,
                 "ambiguous_start":starts>1,"terminal_conflict":terminals.len()>1,
                 "state":if terminals.len()>1 {"CONFLICT"} else if let Some(t)=terminals.first(){t} else {"NONTERMINAL"}}));
-        } else {
+        } else if entry["context"][0] != "openlineage-event" {
             let first = alternatives
                 .first()
                 .ok_or(Error("INVALID_OBSERVATION_PROJECTION"))?;
@@ -597,10 +648,14 @@ pub fn evidence(
             r["producer_order_contract"]
         ]),
         order: envelope["producer_order"].clone(),
-        payload_digest: identity::blob_digest(&identity::canonical(
-            &json!({"event_digest":identity::blob_digest(raw),"producer_order":envelope["producer_order"]}),
-            b.limits,
-        )?),
+        payload_digest: if summary.get("standard_event").is_some() {
+            identity::blob_digest(raw)
+        } else {
+            identity::blob_digest(&identity::canonical(
+                &json!({"event_digest":identity::blob_digest(raw),"producer_order":envelope["producer_order"]}),
+                b.limits,
+            )?)
+        },
         summary,
         contexts,
         logical_conflict: false,

@@ -88,18 +88,65 @@ pub(super) fn is_kind(kind: &Value) -> bool {
     )
 }
 fn require_indexed(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
-    let workspace: String = c
-        .query_row(
-            "SELECT workspace_id FROM workspace_header WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(db_error)?;
+    let workspace = workspace_id(c)?;
     let genesis = file_outputs::read_fact(c, p, 1, "WORKSPACE_INITIALIZED", &workspace)?;
     if genesis["record_contracts"]["required_contracts"].get(wire::CAPABILITY)
         != Some(&object!(wire::CAPABILITY_VERSION))
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    Ok(())
+}
+
+fn workspace_id(c: &Connection) -> Result<String, Error> {
+    c.query_row(
+        "SELECT workspace_id FROM workspace_header WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(db_error)
+}
+
+fn source_witness(r: &wire::Registration, root: &Value) -> Result<Option<wire::SealedS3>, Error> {
+    if r.is_sealed_s3() {
+        return wire::SealedS3::parse(root).map(Some);
+    }
+    root_witness(root)?;
+    if model::count(&root["mode"])? & 0o022 != 0 {
+        return Err(Error("UNSAFE_OBSERVATION_SOURCE"));
+    }
+    Ok(None)
+}
+
+fn capture_witness(witness: &Value) -> Result<(), Error> {
+    if wire::SealedS3::matches_wire(witness) {
+        wire::SealedS3::parse(witness).map(|_| ())
+    } else {
+        file_witness(witness)
+    }
+}
+
+fn segment_witness(
+    r: &wire::Registration,
+    root: &Value,
+    file: &Value,
+    segment: &Value,
+) -> Result<(), Error> {
+    if r.is_sealed_s3() {
+        if file != root {
+            return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+        }
+        let sealed = wire::SealedS3::parse(root)?;
+        if sealed.reference().byte_count() != model::count(&segment["byte_count"])?
+            || sealed.reference().blob_digest() != segment["source_digest"]
+        {
+            return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
+        }
+    } else {
+        file_witness(file)?;
+        if file["size"] != segment["byte_count"] || model::count(&file["mode"])? & 0o022 != 0 {
+            return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
+        }
     }
     Ok(())
 }
@@ -111,11 +158,9 @@ pub(super) fn validate_data(
     match kind {
         Some("IGENERATION") => {
             model::fields(d, &["registration", "root"])?;
-            wire::Registration::parse(&d["registration"], p.limits)?;
-            root_witness(&d["root"])?;
-            if d["registration"]["source"]["operational_profile_id"] != p.profile_id
-                || model::count(&d["root"]["mode"])? & 0o022 != 0
-            {
+            let r = wire::Registration::parse(&d["registration"], p.limits)?;
+            source_witness(&r, &d["root"])?;
+            if d["registration"]["source"]["operational_profile_id"] != p.profile_id {
                 return Err(Error("INVALID_OBSERVATION"));
             }
         }
@@ -148,7 +193,7 @@ pub(super) fn validate_data(
                 ],
             )?;
             valid_intent(model::text(&d["source_intent"])?)?;
-            file_witness(&d["head_witness"])?;
+            capture_witness(&d["head_witness"])?;
             let chain = d["chain"].as_array().ok_or(Error("INVALID_OBSERVATION"))?;
             if chain.len() > p.query_rows || (d["chain_ref"].is_null() && chain.is_empty()) {
                 return Err(Error("RESOURCE_LIMIT"));
@@ -226,12 +271,11 @@ pub(super) fn validate_data(
             {
                 return Err(Error("INVALID_OBSERVATION"));
             }
-            if d["projector_version"] != wire::PROJECTOR
-                || d["event_schema_bundle_digest"] != model::bundle_digest()
-                || d["facet_schema_bundle_digest"] != wire::facet_bundle_digest()
-            {
+            if d["projector_version"] != wire::PROJECTOR {
                 return Err(Error("UNSUPPORTED_OBSERVATION_CONTRACT"));
             }
+            model::digest(&d["event_schema_bundle_digest"])?;
+            model::digest(&d["facet_schema_bundle_digest"])?;
             model::fields(
                 &d["progress"],
                 &[
@@ -250,7 +294,7 @@ pub(super) fn validate_data(
                 return Err(Error("INVALID_OBSERVATION"));
             }
             if d["status"] == "APPLIED" {
-                file_witness(&d["file_witness"])?;
+                capture_witness(&d["file_witness"])?;
                 model::digest(&d["input_cut"])?;
             }
         }
@@ -522,7 +566,14 @@ pub(super) fn validate_native(
     let mut projection_view = None;
     let mut discovery_view = None;
     match payload["kind"].as_str() {
-        Some("IGENERATION") => {}
+        Some("IGENERATION") => {
+            if wire::SealedS3::matches_wire(&d["root"]) {
+                let object = wire::SealedS3::parse(&d["root"])?;
+                if object.reference().workspace_id() != workspace_id(c)? {
+                    return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+                }
+            }
+        }
         Some("ICATALOG") => {
             for id in d["sources"].as_array().ok_or(Error("CORRUPT_STORE"))? {
                 source(c, p, model::text(id)?, birth, b)?;
@@ -596,6 +647,20 @@ pub(super) fn validate_native(
             }
             let s = source(c, p, model::text(&d["source_intent"])?, birth, b)?;
             let r = wire::Registration::parse(&data(&s)["registration"], p.limits)?;
+            if r.is_sealed_s3() {
+                let root = &data(&s)["root"];
+                let object = wire::SealedS3::parse(root)?;
+                let (head, manifest) = object.publication(&r, p.limits, b.object_bytes)?;
+                if d["head_witness"] != *root
+                    || d["head"] != head
+                    || d["chain"] != object!([manifest])
+                    || !d["chain_ref"].is_null()
+                {
+                    return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+                }
+            } else {
+                file_witness(&d["head_witness"])?;
+            }
             let expanded = if !d["chain_ref"].is_null() {
                 if d["chain"] != object!([]) {
                     return Err(Error("CORRUPT_STORE"));
@@ -689,6 +754,12 @@ pub(super) fn validate_native(
                 return Err(Error("CORRUPT_STORE"));
             }
             let s = source(c, p, model::text(&d["source_intent"])?, birth, b)?;
+            let registration = &data(&s)["registration"];
+            for key in ["event_schema_bundle_digest", "facet_schema_bundle_digest"] {
+                if d[key] != registration[key] {
+                    return Err(Error("CORRUPT_STORE"));
+                }
+            }
             let previous_source = prior(c, p, &d["previous_source_turn"], birth, b)?;
             if let Some(v) = &previous_source
                 && (data(v)["source_intent"] != d["source_intent"]
@@ -785,7 +856,8 @@ pub(super) fn validate_native(
                     .and_then(|s| s.get(model::count(&d["segment_index"]).ok()? as usize))
                     .ok_or(Error("CORRUPT_STORE"))?;
                 let raw = decode_capture(&d["capture_bytes"], b)?;
-                let r = wire::Registration::parse(&data(&s)["registration"], p.limits)?;
+                let r = wire::Registration::parse(registration, p.limits)?;
+                segment_witness(&r, &data(&s)["root"], &d["file_witness"], segment)?;
                 let (delta, occurrences) = project(
                     c,
                     p,
@@ -811,6 +883,7 @@ pub(super) fn validate_native(
                             &d["catalog_intent"],
                             manifest,
                             segment,
+                            registration,
                             p,
                         )?
                 {
@@ -852,6 +925,16 @@ impl Snapshot<'_> {
     /// Exact context keys come from a completed H1 inventory, not an asserted
     /// side-index or unbounded raw-facet query language.
     pub fn indexed_inspect(&self, catalog: &str) -> Result<Value, Error> {
+        self.indexed_view(catalog, None)
+    }
+
+    /// Bounded, source-scoped, observation-only handoff. One held Snapshot
+    /// pins both the edge claims and their authenticated progress receipt.
+    pub fn indexed_lineage_snapshot(&self, catalog: &str, source: &str) -> Result<Value, Error> {
+        self.indexed_view(catalog, Some(source))
+    }
+
+    fn indexed_view(&self, catalog: &str, source: Option<&str>) -> Result<Value, Error> {
         require_contracts(&self.header)?;
         let operation = self.read_operation()?;
         let result = (|| {
@@ -863,13 +946,20 @@ impl Snapshot<'_> {
             if cat["record"]["payload"]["kind"] != "ICATALOG" {
                 return Err(Error("INVALID_OBSERVATION_CURSOR"));
             }
-            let last = latest_native_at_cut(
-                &self.connection,
-                self.profile,
-                object!(["indexed-turn", catalog]),
-                self.cut,
-                &mut b,
-            )?;
+            let scoped = source
+                .map(|intent| self.lineage_scope(catalog, intent, &cat, &mut b))
+                .transpose()?;
+            let last = if scoped.is_none() {
+                latest_native_at_cut(
+                    &self.connection,
+                    self.profile,
+                    object!(["indexed-turn", catalog]),
+                    self.cut,
+                    &mut b,
+                )?
+            } else {
+                None
+            };
             // Inspection needs a cut/receipt link, not a second full capture and
             // projection copy. Full immutable turns remain available by intent.
             let last_summary = last
@@ -988,12 +1078,23 @@ impl Snapshot<'_> {
                 }
             }
             let state = Value::Array(projection.into_values().collect());
+            if let Some((mut value, occurrences, registration)) = scoped {
+                value["edge_claims"] = wire::lineage_claims(
+                    &state,
+                    &registration,
+                    &occurrences,
+                    self.profile.query_rows,
+                    &mut b,
+                )?;
+                read_operation::response(self.profile, &value)?;
+                return Ok(value);
+            }
             let diagnostics = flow_core::observation::diagnostics(&state, &mut b)?;
             // Move the admitted native trees into the response rather than
             // serializing/cloning them through json!'s borrowed-value adapter.
             b.memory(4096)?;
             let mut value = object!({"catalog":catalog,"as_of_cut":self.cut.to_string(),"projector_version":wire::PROJECTOR,
-                "event_schema_bundle_digest":model::bundle_digest(),"native_authority":false});
+                "event_schema_bundle_digest":model::bundle_digest(),"standard_support_bundle_digest":wire::standard_bundle_digest(),"native_authority":false});
             let fields = value.as_object_mut().ok_or(Error("CORRUPT_STORE"))?;
             fields.insert(
                 "latest_turn".to_owned(),
@@ -1005,6 +1106,101 @@ impl Snapshot<'_> {
             Ok(value)
         })();
         operation.finish(&self.connection, result)
+    }
+
+    fn lineage_scope(
+        &self,
+        catalog: &str,
+        intent: &str,
+        cat: &Value,
+        b: &mut Budget,
+    ) -> Result<
+        (
+            Value,
+            std::collections::BTreeSet<String>,
+            wire::Registration,
+        ),
+        Error,
+    > {
+        valid_intent(intent)?;
+        if !data(cat)["sources"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|id| id == intent))
+        {
+            return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+        }
+        let source = older(
+            &self.connection,
+            self.profile,
+            intent,
+            self.cut.checked_add(1).ok_or(Error("RESOURCE_LIMIT"))?,
+            "IGENERATION",
+            b,
+        )?;
+        let r = wire::Registration::parse(&data(&source)["registration"], b.limits)?;
+        let latest = latest_native_at_cut(
+            &self.connection,
+            self.profile,
+            object!(["indexed-source-turn", catalog, intent]),
+            self.cut,
+            b,
+        )?;
+        let mut applied = Value::Null;
+        let mut diagnostic = Value::Null;
+        let mut occurrences = std::collections::BTreeSet::new();
+        let mut cursor = latest;
+        for walked in 0..=self.profile.query_rows {
+            let Some(turn) = cursor else {
+                break;
+            };
+            if walked == self.profile.query_rows {
+                return Err(Error("RESOURCE_LIMIT"));
+            }
+            b.work(1)?;
+            let d = data(&turn);
+            if turn["record"]["payload"]["kind"] != "ITURN"
+                || d["source_intent"] != intent
+                || d["catalog_intent"] != catalog
+            {
+                return Err(Error("CORRUPT_STORE"));
+            }
+            let receipt = || object!({"intent_id":turn["receipt"]["intent_id"],"record_id":turn["record"]["record_id"],"committed_sequence":turn["receipt"]["committed_sequence"]});
+            if walked == 0 {
+                b.memory(2048)?;
+                diagnostic = object!({"receipt":receipt(),"status":d["status"]});
+            }
+            if d["status"] == "APPLIED" {
+                if applied.is_null() {
+                    b.memory(4096)?;
+                    applied = object!({"receipt":receipt(),"applied_input_cut":d["input_cut"],"progress":d["progress"]});
+                }
+                // The catalog's diagnostic projection can revive counterpart
+                // conflict witnesses from another catalog. Only occurrences
+                // applied in this exact source/catalog chain can leave it.
+                for row in d["occurrences"].as_array().ok_or(Error("CORRUPT_STORE"))? {
+                    occurrences.insert(wire::lineage_occurrence_id(&row["physical"], b)?);
+                }
+            }
+            cursor = if d["previous_source_turn"].is_null() {
+                None
+            } else {
+                let birth = i64::try_from(model::count(&turn["receipt"]["committed_sequence"])?)
+                    .map_err(|_| Error("CORRUPT_STORE"))?;
+                Some(older(
+                    &self.connection,
+                    self.profile,
+                    model::text(&d["previous_source_turn"])?,
+                    birth,
+                    "ITURN",
+                    b,
+                )?)
+            };
+        }
+        b.memory(4096)?;
+        let value = object!({"version":1,"scope":"OBSERVATION_WORKSPACE_ONLY","workspace_id":self.header["workspace_id"],"incarnation":self.header["incarnation"],
+            "catalog_intent":catalog,"source_intent":intent,"source_id":r.value()["source"]["source_id"],"source_registration_record_id":source["record"]["record_id"],
+            "as_of_cut":self.cut.to_string(),"latest_source_turn":diagnostic,"applied_progress":applied,"native_authority":false});
+        Ok((value, occurrences, r))
     }
 }
 
@@ -1066,10 +1262,11 @@ fn input_cut(
     catalog: &Value,
     manifest: &Value,
     segment: &Value,
+    registration: &Value,
     p: &OperationalProfile,
 ) -> Result<String, Error> {
     Ok(identity::blob_digest(&canonical(
-        &object!({"projector":wire::PROJECTOR,"schema":model::bundle_digest(),"facet_schema":wire::facet_bundle_digest(),"previous":previous,"source":source,"catalog":catalog,"manifest_digest":identity::blob_digest(&canonical(manifest,p)?),"segment":segment}),
+        &object!({"projector":wire::PROJECTOR,"schema":registration["event_schema_bundle_digest"],"facet_schema":registration["facet_schema_bundle_digest"],"previous":previous,"source":source,"catalog":catalog,"manifest_digest":identity::blob_digest(&canonical(manifest,p)?),"segment":segment}),
         p,
     )?))
 }
@@ -1264,7 +1461,7 @@ fn conflicting_evidence(
     b: &mut Budget,
 ) -> Result<flow_core::observation::Evidence, Error> {
     let bytes = event_range(raw, receipt)?;
-    let event = model::event::parse(bytes, b)?;
+    let event = r.parse_event(bytes, b)?;
     b.memory(4096)?;
     let envelope = object!({"event_id":receipt["logical"][4],
         "producer_order":receipt["producer_order"],"event_byte_count":bytes.len().to_string()});
@@ -1300,10 +1497,6 @@ fn project(
         raw,
         file,
     } = input;
-    file_witness(file)?;
-    if file["size"] != segment["byte_count"] || model::count(&file["mode"])? & 0o022 != 0 {
-        return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
-    }
     let mut projection = object!([]);
     let mut occurrences = Vec::new();
     let mut loaded = std::collections::BTreeSet::new();
@@ -1323,7 +1516,7 @@ fn project(
             return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
         }
     }
-    wire::frames(raw, segment, b, |ordinal, offset, envelope, event, b| {
+    wire::source_frames(Some(r), raw, segment, b, |ordinal, offset, envelope, event, b| {
         #[cfg(test)]
         crash_tests::boundary("projection")?;
         let mut evidence = flow_core::observation::evidence(
@@ -1514,6 +1707,7 @@ fn project(
                 || witness["source_digest"] != receipt["source_digest"]
                 || data(&old)["file_witness"] != *file
                 || bytes != raw
+                || (r.is_sealed_s3() && data(&old)["source_intent"] != *source)
             {
                 return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
             }
@@ -1548,10 +1742,14 @@ impl Store<'_> {
     ) -> Result<Value, Error> {
         read_operation::check_observation_budget(&self.connection, b)?;
         require_indexed(&self.connection, self.profile)?;
-        if r.value()["source"]["operational_profile_id"] != self.profile.profile_id
-            || model::count(&root["mode"])? & 0o022 != 0
-        {
+        if r.value()["source"]["operational_profile_id"] != self.profile.profile_id {
             return Err(Error("UNSAFE_OBSERVATION_SOURCE"));
+        }
+        if let Some(object) = source_witness(r, &root)? {
+            if object.reference().workspace_id() != workspace_id(&self.connection)? {
+                return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+            }
+            object.publication(r, b.limits, b.object_bytes)?;
         }
         let key = object!([
             "indexed-generation",
@@ -1841,6 +2039,7 @@ impl Store<'_> {
         };
         let source_record = &current["source"];
         let source_id = &source_record["receipt"]["intent_id"];
+        let registered = &data(source_record)["registration"];
         let mut progress = current["previous_source"]
             .get("record")
             .map(|_| data(&current["previous_source"])["progress"].clone())
@@ -1861,13 +2060,8 @@ impl Store<'_> {
                 .as_array()
                 .and_then(|a| a.get(index))
                 .ok_or(Error("INVALID_OBSERVATION"))?;
-            if file["size"] != segment["byte_count"] {
-                return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
-            }
-            let registration = wire::Registration::parse(
-                &data(source_record)["registration"],
-                self.profile.limits,
-            )?;
+            let registration = wire::Registration::parse(registered, self.profile.limits)?;
+            segment_witness(&registration, &data(source_record)["root"], &file, segment)?;
             (delta, occurrences) = project(
                 &self.connection,
                 self.profile,
@@ -1890,6 +2084,7 @@ impl Store<'_> {
                 &context["catalog_intent"],
                 &selected["manifest"],
                 segment,
+                registered,
                 self.profile
             )?);
             #[cfg(test)]
@@ -1955,7 +2150,7 @@ impl Store<'_> {
             cuts["applied"] = cut.clone();
         }
         let witnesses = projection_witnesses(&delta, b)?;
-        let d = object!({"catalog_intent":catalog,"source_intent":source_id,"previous_turn":context["previous_turn"],"previous_source_turn":context["previous_source_turn"],"discovery_intent":discovery.map(|d|d["receipt"]["intent_id"].clone()),"segment_index":index.to_string(),"capture_bytes":encoded,"capture_codec":"BYTE_SCALARS/1","file_witness":file,"status":status,"retry_key":retry,"progress":progress,"projection_delta":witnesses,"projection_codec":PROJECTION_CODEC,"input_cut":cut,"next_source":context["next_source"],"occurrences":occurrences,"projector_version":wire::PROJECTOR,"event_schema_bundle_digest":model::bundle_digest(),"facet_schema_bundle_digest":wire::facet_bundle_digest(),"disposition_intent":disposition,"cuts":cuts});
+        let d = object!({"catalog_intent":catalog,"source_intent":source_id,"previous_turn":context["previous_turn"],"previous_source_turn":context["previous_source_turn"],"discovery_intent":discovery.map(|d|d["receipt"]["intent_id"].clone()),"segment_index":index.to_string(),"capture_bytes":encoded,"capture_codec":"BYTE_SCALARS/1","file_witness":file,"status":status,"retry_key":retry,"progress":progress,"projection_delta":witnesses,"projection_codec":PROJECTION_CODEC,"input_cut":cut,"next_source":context["next_source"],"occurrences":occurrences,"projector_version":wire::PROJECTOR,"event_schema_bundle_digest":registered["event_schema_bundle_digest"],"facet_schema_bundle_digest":registered["facet_schema_bundle_digest"],"disposition_intent":disposition,"cuts":cuts});
         recheck()?;
         let mut result = append(self, intent, "ITURN", d, b)?;
         result["projection_view"] = delta;

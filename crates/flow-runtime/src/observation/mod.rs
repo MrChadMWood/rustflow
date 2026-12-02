@@ -5,4 +5,5 @@
 mod files;
 pub mod indexed;
 mod replay;
+pub mod sealed_s3;
 pub use replay::{discover, register, replay};

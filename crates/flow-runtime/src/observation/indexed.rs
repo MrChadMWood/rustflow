@@ -15,6 +15,9 @@ pub fn register(
     directory: &Path,
     r: &wire::Registration,
 ) -> Result<Value, Error> {
+    if r.is_sealed_s3() {
+        return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+    }
     store.observation_invocation(|store, b| {
         let scope = ReadScope::granted(directory, b)?;
         store.indexed_register(intent, r, scope.root_witness()?, b)
@@ -41,11 +44,17 @@ fn step_admitted(
 ) -> Result<Value, Error> {
     let context = store.indexed_context(intent, catalog, b)?;
     if let Some(original) = context.get("original") {
+        if wire::SealedS3::matches_wire(&original["record"]["payload"]["data"]["file_witness"]) {
+            return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+        }
         return Ok(json!({"turn":original,"source_access":"NOT_REQUIRED"}));
     }
     let source = &context["source"];
     let sd = &source["record"]["payload"]["data"];
     let r = wire::Registration::parse(&sd["registration"], b.limits)?;
+    if r.is_sealed_s3() {
+        return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+    }
     let prior = &context["previous_source"]["record"]["payload"]["data"];
     if prior["progress"]["closed"] == true || !context["closed_generation"].is_null() {
         let turn = store.indexed_turn(
@@ -94,7 +103,7 @@ fn step_admitted(
             b,
         );
     }
-    let retry = json!({"scope":r.id(b.limits)?,"head_digest":identity::blob_digest(head_file.bytes()),"head_witness":head_file.witness(),"schema":model::bundle_digest(),"facet_schema":wire::facet_bundle_digest(),"policy":wire::WIRE});
+    let retry = json!({"scope":r.id(b.limits)?,"head_digest":identity::blob_digest(head_file.bytes()),"head_witness":head_file.witness(),"schema":r.value()["event_schema_bundle_digest"],"facet_schema":r.value()["facet_schema_bundle_digest"],"policy":wire::WIRE});
     // Bind an interrupted request before parsing a replacement head, including
     // malformed/empty replacements. A committed discovery is not a new head window.
     if !context["pending_discovery"].is_null() {
@@ -311,7 +320,8 @@ fn record_unavailable(
     // head. A stable policy-scoped negative still advances the fair cursor.
     b.memory(8192)?;
     let source = &context["source"]["receipt"]["intent_id"];
-    let object = json!({"source":source,"head_version":"UNAVAILABLE_OR_UNSAFE","schema":model::bundle_digest(),"facet_schema":wire::facet_bundle_digest(),"policy":wire::WIRE});
+    let r = &context["source"]["record"]["payload"]["data"]["registration"];
+    let object = json!({"source":source,"head_version":"UNAVAILABLE_OR_UNSAFE","schema":r["event_schema_bundle_digest"],"facet_schema":r["facet_schema_bundle_digest"],"policy":wire::WIRE});
     let prior = store.indexed_poison(model::text(source)?, &object, b)?;
     let retry = prior
         .as_ref()
