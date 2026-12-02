@@ -32,18 +32,40 @@ impl SqliteTaskStore {
     /// Register a complete ordinary preview graph in one native transaction.
     /// This is creation only; resume verifies retained pins instead of submitting.
     pub fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
+        self.submit_local_preview_plan_inner(tasks, None)
+    }
+
+    /// Atomically retain validated launch diagnostics with a fresh ordinary plan.
+    /// The report is not an execution pin, worker compatibility check or grant.
+    pub fn submit_local_preview_plan_with_environment(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: &PreviewEnvironment,
+    ) -> Result<()> {
+        self.submit_local_preview_plan_inner(tasks, Some(environment))
+    }
+
+    fn submit_local_preview_plan_inner(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+    ) -> Result<()> {
         validate_preview_plan(tasks)?;
         for task in tasks {
             validate_request(&self.deployment, task.invocation, task.retry)?;
         }
         self.write(|tx, deployment| {
-            let occupied: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM invocation) OR EXISTS (SELECT 1 FROM placement_policy)",
-                [],
-                |r| r.get(0),
-            )?;
-            if occupied {
-                return Err(Rejection::Conflict.into());
+            if environment.is_some() {
+                require_fresh(tx)?;
+            } else {
+                let occupied: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM invocation) OR EXISTS (SELECT 1 FROM placement_policy)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if occupied {
+                    return Err(Rejection::Conflict.into());
+                }
             }
             for task in tasks {
                 Self::prepare_bound_submission(
@@ -54,6 +76,9 @@ impl SqliteTaskStore {
                     None,
                     task.retry.map(placement::CompletionPin::PreviewRetry),
                 )?(tx, deployment)?;
+            }
+            if let Some(environment) = environment {
+                environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
             }
             Ok(())
         })

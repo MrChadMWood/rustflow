@@ -127,6 +127,14 @@ CREATE TABLE preview_rerun_link (
     plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 1048576)
 ) STRICT;
 
+-- Launch diagnostics for the ordinary fresh-plan route, not execution pins.
+CREATE TABLE preview_environment (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    graph_revision TEXT NOT NULL CHECK (length(graph_revision) = 71),
+    task_count INTEGER NOT NULL CHECK (task_count BETWEEN 1 AND 64),
+    report TEXT NOT NULL CHECK (length(CAST(report AS BLOB)) BETWEEN 1 AND 1024 AND json_valid(report))
+) STRICT;
+
 CREATE TABLE attempt (
     id TEXT NOT NULL UNIQUE,
     run TEXT NOT NULL,

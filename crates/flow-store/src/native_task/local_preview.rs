@@ -1,5 +1,8 @@
 //! Ordinary-preview projection and exact-name cancellation over native invocations.
 
+pub(super) mod environment;
+pub use environment::PreviewEnvironment;
+
 pub use super::preview_rerun_source::plan_preview_rerun;
 pub use super::preview_revision::{
     PreviewAssetSelection, PreviewRepair, PreviewRerun, PreviewRerunError, PreviewRerunTask,
@@ -314,6 +317,7 @@ pub(super) fn require_fresh(tx: &Connection) -> Result<()> {
              OR EXISTS (SELECT 1 FROM preview_rerun_link)
              OR EXISTS (SELECT 1 FROM deployment WHERE preview_rerun_digest IS NOT NULL)
              OR EXISTS (SELECT 1 FROM preview_placement)
+             OR EXISTS (SELECT 1 FROM preview_environment)
              OR EXISTS (SELECT 1 FROM placement_policy)
              OR EXISTS (SELECT 1 FROM worker)
              OR EXISTS (SELECT 1 FROM trigger_evaluation)

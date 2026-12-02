@@ -153,33 +153,9 @@ fn validate_preview(conn: &Connection) -> Result<Vec<ArtifactRef>> {
         return Err(CommandError::Format);
     }
     restore::validate_schema(conn)?;
-    let invalid: bool =
-        conn.query_row(include_str!("preview_recovery.sql"), [], |row| row.get(0))?;
-    if invalid {
-        return Err(CommandError::Format);
-    }
-    let (revision, tasks) = SqliteTaskStore::read_local_preview(conn)?;
-    if revision.is_none() || tasks.is_empty() {
+    let (_, tasks) = read_unconfigured_graph(conn)?;
+    if tasks.is_empty() {
         return Err(Rejection::Conflict.into());
-    }
-    // read_local_preview checks the task/state contracts. Check the actual
-    // graph too: each predecessor must exist and precede its consumer in a
-    // topological ordering, regardless of the order of row keys.
-    let mut visited = BTreeSet::new();
-    while visited.len() < tasks.len() {
-        let before = visited.len();
-        for task in &tasks {
-            if task
-                .predecessors
-                .iter()
-                .all(|key| visited.contains(key.as_str()))
-            {
-                visited.insert(task.name.as_str());
-            }
-        }
-        if visited.len() == before {
-            return Err(CommandError::Format);
-        }
     }
     restore::validate_history(conn)?;
     let mut history_keys = conn.prepare(
@@ -216,6 +192,38 @@ fn validate_preview(conn: &Connection) -> Result<Vec<ArtifactRef>> {
         }
     }
     Ok(references)
+}
+
+/// Shared metadata checks for unconfigured preview recovery and retained
+/// environment attribution; neither reads source files nor artifact bytes.
+pub(super) fn read_unconfigured_graph(
+    conn: &Connection,
+) -> Result<(Option<String>, Vec<super::local_preview::TaskSnapshot>)> {
+    let invalid: bool =
+        conn.query_row(include_str!("preview_recovery.sql"), [], |row| row.get(0))?;
+    if invalid {
+        return Err(CommandError::Format);
+    }
+    let (revision, tasks) = SqliteTaskStore::read_local_preview(conn)?;
+    // Check that every predecessor exists and precedes its consumer in some
+    // topological ordering, regardless of the order of row keys.
+    let mut visited = BTreeSet::new();
+    while visited.len() < tasks.len() {
+        let before = visited.len();
+        for task in &tasks {
+            if task
+                .predecessors
+                .iter()
+                .all(|key| visited.contains(key.as_str()))
+            {
+                visited.insert(task.name.as_str());
+            }
+        }
+        if visited.len() == before {
+            return Err(CommandError::Format);
+        }
+    }
+    Ok((revision, tasks))
 }
 
 #[cfg(test)]

@@ -239,6 +239,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     super::worker_checkpoint::validate_history(conn, &namespace)?;
     super::preview_retry::validate_history(conn, &namespace)?;
     super::preview_rerun_target::validate_history(conn)?;
+    super::local_preview::environment::read(conn, &namespace)?;
     super::hold::validate_history(conn, &namespace)?;
     super::held_resolution::validate_history(conn, &namespace)?;
     super::protected::validate_history(conn, &namespace)?;
