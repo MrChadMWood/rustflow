@@ -508,20 +508,24 @@ exact version, verifies length and digest and seals the copied bytes before
 stage is evidence for the existing operator-mediated read path; the decoder
 join must not issue a second GET or infer that the child has provider access.
 
-The missing input to `ordinary_object_reuse::assess` is the actual launch's
-decoder capability. `DeploymentExchange::receive_connected` authenticates the
-operator peer but receives only marker `T` and four request, reply, lifetime
-and status descriptors. Neither that handoff nor the grant binds those
-descriptors to an immutable installed decoder identity/capability. The fixture
-chooses an interpreter and `flow_sdk._local_worker` in its launcher, but the
-receiver cannot verify that choice from a peer role, fixture startup flag, or
-the `ObjectCodec` fields carried in its own request. The request binds the
-source the caller sends; it is not independent evidence of what the endpoint
-runs. The task-launch owner must establish strict JSON v1 support through a
-trusted binding of the actual one-shot launch endpoints to the provisioned
-decoder and selected plan before the caller sends the frame and descriptors.
-No new compatibility decision is wired at this cut; existing internal
-behavior and public shared refusal are unchanged.
+The checked `T1` handoff now binds those endpoints to the selected plan and
+independently measured installed decoder identity under the operator-controlled
+launch assumptions above. That proves identity continuity, not strict JSON v1
+support. `start_preselected` checks the decoder digest's syntax and equality
+with the grant, and `task_launch_packet` independently checks equality with the
+measured files. Neither establishes that this digest identifies an approved
+strict JSON v1 decoder. For example, matching measurements of an installed
+package containing only placeholder components also pass the identity checks.
+The digest's domain tag and the request's `ObjectCodec` fields are not a
+capability declaration.
+
+Before calling `ordinary_object_reuse::assess`, the task-launch owner must
+provide an independently trusted association from the checked measurement to
+strict JSON v1 support (for example, validated provisioning of the reviewed
+SDK bound to that measurement). Then the worker can evaluate the exact input
+against that support and the existing sealed stage before sending the child
+request and descriptors. No new compatibility decision is wired at this cut;
+existing internal behavior and public shared refusal are unchanged.
 
 The cut remains an internal operator integration: no public dispatch selector,
 production bootstrap/SSH account installer or cross-host qualification. The

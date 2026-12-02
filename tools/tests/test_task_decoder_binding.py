@@ -41,6 +41,18 @@ class TaskDecoderBinding(unittest.TestCase):
                 observe("not-executed", self.root, self.python, "1", self.selection)
             launch.assert_not_called()
 
+    def test_reselected_measurement_does_not_prove_decoder_support(self):
+        # The files in this synthetic venv define no decoder. Reauthorizing
+        # their exact identity passes the binding check, not a codec check.
+        component = self.package / "_local_object.py"
+        component.write_text("# no JSON decoder here\n")
+        measured = decoder_identity(self.python)
+        self.assertNotEqual(measured, self.binding["decoder_sha256"])
+        self.selection.write_text(json.dumps({**self.binding, "decoder_sha256": measured}))
+        packet, _, reported = task_launch_packet(self.python, self.selection)
+        self.assertEqual(reported, measured)
+        self.assertEqual(json.loads(packet[2:])["decoder_sha256"], measured)
+
     def test_non_operator_writable_component_refused(self):
         (self.package / "_local_object.py").chmod(0o666)
         with self.assertRaisesRegex(ValueError, "not operator-controlled"):
@@ -61,7 +73,10 @@ class TaskDecoderBinding(unittest.TestCase):
         self.selection.write_text(json.dumps({**self.binding, "decoder_sha256": measured}))
         _, _, reported = task_launch_packet(python, self.selection)
         output = subprocess.check_output([python, "-I", "-B", "-c",
+            "from io import BytesIO; "
             "from flow_sdk import _local_worker, _local_object; "
+            "codec = _local_object.descriptor({'id': 'json', 'version': 1, 'max_bytes': 128}); "
+            "assert _local_object.decode({'codec': codec}, BytesIO(b'{\"count\":41}')) == {'count': 41}; "
             "print(_local_worker.__file__); print(_local_object.__file__)"],
             env={}, cwd="/", text=True, timeout=3)
         self.assertEqual(output.splitlines(), [str(package / name) for name in ("_local_worker.py", "_local_object.py")])
