@@ -26,6 +26,7 @@ __all__ = [
     "RetryTask",
     "cancel",
     "environment",
+    "explain",
     "inspect",
     "inspect_materialization",
     "materialize",
@@ -56,6 +57,10 @@ _MATERIALIZATION_ASSET_LIMIT = 4
 _PLACEMENT_GROUP_LIMIT = 64
 _PLACEMENT_PROFILE_LIMIT = 32
 _PLACEMENT_FACT_LIMIT = 32
+_EXPLAIN_SIMPLE_REASONS = frozenset({
+    "unknown_task", "unsupported_revision", "outside_allow_list", "explicitly_excluded",
+    "slot_mismatch", "pool_mismatch", "queue_mismatch",
+})
 _IDENTIFIER = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}\Z")
 _POSTGRES_DATABASE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
 _NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
@@ -521,7 +526,7 @@ def _parse_source(source):
     return tree, code
 
 
-def _plan(source, *, subset_parameter=None):
+def _plan(source, *, subset_parameter=None, allow_assets=True):
     """Validate the entire module and DAG without running any source code."""
     tree, code = _parse_source(source)
 
@@ -590,6 +595,10 @@ def _plan(source, *, subset_parameter=None):
                 ):
                     raise _declaration_error(node, "generator tasks are unsupported")
                 if "assets" in options:
+                    if not allow_assets:
+                        raise _declaration_error(
+                            node, "placement explain does not support assets"
+                        )
                     has_asset_declaration = True
                     if not options["assets"]:
                         del options["assets"]  # Preserve the canonical wire omission.
@@ -975,8 +984,8 @@ def _check_placement(placement, command):
             and type(value.get("online", True)) is bool
         )
 
-    if command not in ("run", "resume"):
-        raise ValueError("placement is supported only with run and resume")
+    if command not in ("run", "resume", "explain"):
+        raise ValueError("placement is supported only with run, resume and explain")
     if not fields(
         placement,
         {"expected_revision", "groups", "group_routes", "requires", "profiles"},
@@ -988,7 +997,7 @@ def _check_placement(placement, command):
                 "resume placement requires a positive i64 expected_revision"
             )
     elif "expected_revision" in placement:
-        raise ValueError("run placement must omit expected_revision")
+        raise ValueError(f"{command} placement must omit expected_revision")
     if not mapping(
         placement.get("profiles"), _PLACEMENT_PROFILE_LIMIT, _native_key, profile
     ):
@@ -1036,6 +1045,12 @@ def _reject_extended_retry(tasks):
 def _reject_deadlines(tasks, *, reason=None):
     if any("deadline_at_ms" in entry for entry in tasks):
         raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
+
+
+def _check_restricted_execution_tasks(tasks):
+    _reject_deadlines(tasks)
+    _reject_all_done(tasks)
+    _reject_extended_retry(tasks)
 
 
 def _subset_producer(tasks, asset):
@@ -1129,24 +1144,21 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
-def _execution_plan(source, *, subset_parameter=None):
+def _execution_plan(source, *, subset_parameter=None, allow_assets=True):
     source = _read_source(source)
-    _, tasks = _plan(source, subset_parameter=subset_parameter)
+    _, tasks = _plan(source, subset_parameter=subset_parameter, allow_assets=allow_assets)
     return {"version": 1, "source": source, "tasks": _task_entries(tasks)}
 
 
-def _execution_args(command, arguments, workers):
+def _python_args():
     if not sys.executable:
         raise LocalCommandError("cannot locate the current Python interpreter")
     # Keep the venv executable path, even when it is a symlink to the base interpreter.
-    return [
-        command,
-        *arguments,
-        "--python",
-        os.path.abspath(sys.executable),
-        "--workers",
-        str(workers),
-    ]
+    return ["--python", os.path.abspath(sys.executable)]
+
+
+def _execution_args(command, arguments, workers):
+    return [command, *arguments, *_python_args(), "--workers", str(workers)]
 
 
 def _execution_request(
@@ -1174,9 +1186,7 @@ def _execution_request(
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source) if yaml is None else _yaml_execution_plan(source, yaml)
     if not unconfigured_scalar_sqlite:
-        _reject_deadlines(plan["tasks"])
-        _reject_all_done(plan["tasks"])
-        _reject_extended_retry(plan["tasks"])
+        _check_restricted_execution_tasks(plan["tasks"])
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
@@ -1415,6 +1425,113 @@ def _native_key(value):
 
 def _digest(value):
     return type(value) is str and _DIGEST.fullmatch(value) is not None
+
+
+def _check_explain_reasons(reasons):
+    if type(reasons) is not list or len(reasons) > (
+        len(_EXPLAIN_SIMPLE_REASONS) + _PLACEMENT_FACT_LIMIT
+    ):
+        raise ValueError
+    seen = set()
+    for reason in reasons:
+        if type(reason) is not dict or type(reason.get("code")) is not str:
+            raise ValueError
+        code = reason["code"]
+        if code == "missing_capability":
+            if reason.keys() != {"code", "capability"} or not _native_key(
+                reason["capability"]
+            ):
+                raise ValueError
+            key = (code, reason["capability"])
+        else:
+            if reason.keys() != {"code"} or code not in _EXPLAIN_SIMPLE_REASONS:
+                raise ValueError
+            key = (code,)
+        if key in seen:
+            raise ValueError
+        seen.add(key)
+
+
+def _explain_report(result, expected):
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; no usable explanation"
+        )
+    try:
+        report = _decode(result.stdout)
+        if (
+            not _version_one(report)
+            or report.keys() != {"version", "plan_revision", "matches"}
+            or not _digest(report["plan_revision"])
+            or type(report["matches"]) is not list
+            or len(report["matches"]) != len(expected)
+        ):
+            raise ValueError
+        seen = set()
+        for match in report["matches"]:
+            if (
+                type(match) is not dict
+                or match.keys() != {"task", "worker", "online", "compatible", "reasons"}
+                or not _identifier(match["task"])
+                or not _native_key(match["worker"])
+                or type(match["online"]) is not bool
+                or type(match["compatible"]) is not bool
+            ):
+                raise ValueError
+            pair = (match["task"], match["worker"])
+            if pair in seen or expected.get(pair) is not match["online"]:
+                raise ValueError
+            seen.add(pair)
+            _check_explain_reasons(match["reasons"])
+            if match["compatible"] != (not match["reasons"]):
+                raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid explanation report") from None
+    return report
+
+
+def explain(source, *, placement, task=None, worker=None):
+    """Explain prospective worker placement for one task or one worker slot.
+
+    Pass a fresh run placement dict, without ``expected_revision``, and
+    exactly one of ``task`` or ``worker``. The version 1 report contains
+    ``plan_revision`` and ``matches``. Each match includes ``task``, ``worker``,
+    ``online``, ``compatible`` and ``reasons``. ``online`` is the configured
+    flag, not a live check or permission to dispatch. An offline worker can
+    still be compatible.
+
+    Only ordinary decorator-authored Python plans without assets are
+    supported. This does not require a backend, import the source, or run tasks.
+    """
+    if (task is None) == (worker is None):
+        raise ValueError("select exactly one of task or worker")
+    if task is not None and not _identifier(task):
+        raise ValueError("task must be an ASCII identifier up to 64 characters")
+    if worker is not None and not _native_key(worker):
+        raise ValueError("worker must be a valid placement slot")
+    _check_placement(placement, "explain")
+    plan = _execution_plan(source, allow_assets=False)
+    _check_restricted_execution_tasks(plan["tasks"])
+    profiles = placement["profiles"]
+    names = [entry["name"] for entry in plan["tasks"]]
+    if task is not None:
+        if task not in names:
+            raise ValueError("selected task is not in the plan")
+        selector = ["--task", task]
+        names = [task]
+    else:
+        if worker not in profiles:
+            raise ValueError("selected worker is not in placement profiles")
+        selector = ["--worker", worker]
+        profiles = {worker: profiles[worker]}
+    expected = {
+        (name, slot): profile.get("online", True)
+        for name in names
+        for slot, profile in profiles.items()
+    }
+    plan["placement"] = placement
+    result = _native((["explain", *_python_args(), *selector], _encode(plan)), capture=True)
+    return _explain_report(result, expected)
 
 
 def _check_repair(repair, selected):

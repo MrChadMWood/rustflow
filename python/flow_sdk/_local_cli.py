@@ -88,7 +88,7 @@ def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
         description=(
-            "Plan, run, resume, rerun, or inspect a local Python DAG, "
+            "Plan, explain placement, run, resume, rerun, or inspect a local Python DAG, "
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
             "or recover a local deployment."
         ),
@@ -107,6 +107,14 @@ def main(argv=None):
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     _add_yaml(plan)
     plan.add_argument("--json", action="store_true", help="show the YAML DAG plan as JSON")
+    explain = commands.add_parser(
+        "explain", help="explain prospective worker placement as JSON", allow_abbrev=False
+    )
+    explain.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+    explain.add_argument("--placement", metavar="FILE", required=True, help="fresh UTF-8 JSON placement")
+    selector = explain.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--task", metavar="NAME", action="append", help="show matches for this task")
+    selector.add_argument("--worker", metavar="SLOT", action="append", help="show matches for this worker")
     materialize = commands.add_parser(
         "materialize",
         help="materialize one to four assets from one producer",
@@ -416,6 +424,16 @@ def main(argv=None):
             else:
                 print(json.dumps(report, separators=(",", ":")))
             return 0
+        if options.command == "explain":
+            values = options.task if options.task is not None else options.worker
+            if len(values) != 1:
+                raise ValueError("select exactly one task or worker")
+            selection = {"task" if options.task is not None else "worker": values[0]}
+            report = local.explain(
+                options.source, placement=local._read_placement(options.placement), **selection
+            )
+            print(json.dumps(report, separators=(",", ":")))
+            return 0
         if options.command == "materialize":
             selection = {}
             if options.asset is not None:
@@ -549,7 +567,7 @@ def main(argv=None):
             message = "cannot resolve artifact restoration paths"
         else:
             message = "cannot read local source"
-            if options.command != "plan":
+            if options.command not in ("plan", "explain"):
                 message += " or resolve database path"
         print(f"flow: {message}", file=sys.stderr)
     return 2
