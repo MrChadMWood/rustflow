@@ -1,7 +1,7 @@
 //! Attempt-owned anonymous stages, never durable storage inodes. Native
 //! acceptance is separate from preparing or uploading bytes.
 
-use super::{Error, Result};
+use super::{Error, Result, admission::ProviderPermit};
 use flow_model::{artifact_ref::ArtifactRef, ordinary_object::ObjectFailure};
 use flow_store::native_artifacts::LocalArtifacts;
 use rustix::fs::{self, MemfdFlags, Mode, OFlags, SealFlags};
@@ -26,7 +26,7 @@ pub(super) enum InputResolver<'a> {
     Local(&'a LocalArtifacts),
     // There is no trusted deployment selector in this cut.
     #[allow(dead_code, reason = "private bridge; shared dispatch is not activated")]
-    Provider(&'a provider::ProviderObjects),
+    Provider(&'a provider::ProviderObjects, &'a ProviderPermit<'a>),
 }
 
 pub(super) struct StagedObject(File);
@@ -58,8 +58,8 @@ impl StagedObject {
         let stage = Self::new().map_err(|_| flow_model::Error("ARTIFACT_IO"))?;
         match resolver {
             InputResolver::Local(cas) => cas.copy_verified(reference, &stage.0, limit, deadline)?,
-            InputResolver::Provider(provider) => {
-                provider.copy_input(reference, &stage.0, limit, deadline)?;
+            InputResolver::Provider(provider, permit) => {
+                provider.copy_input(permit, reference, &stage.0, limit, deadline)?;
             }
         }
         fs::fcntl_add_seals(&stage.0, CONTENT_SEALS)

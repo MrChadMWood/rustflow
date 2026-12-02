@@ -30,6 +30,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "admission.rs"]
+#[allow(
+    dead_code,
+    reason = "private shared composition; no installed selector"
+)]
+mod admission;
 #[path = "child.rs"]
 mod child;
 #[path = "lease.rs"]
@@ -1923,7 +1929,7 @@ fn preflight_linked_objects(
         {
             continue;
         }
-        let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+        let mut remaining = admission::MAX_INPUT_STAGE_BYTES;
         let inputs: BTreeSet<_> = entry.task.inputs.values().collect();
         for producer in inputs {
             let Some(codec) = objects.outputs.get(producer) else {
@@ -2228,7 +2234,7 @@ where
             inline.insert(evidence.task.as_str(), value);
         }
     }
-    let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+    let mut remaining = admission::MAX_INPUT_STAGE_BYTES;
     for (producer, reference) in &references {
         timing.check()?;
         let codec = objects

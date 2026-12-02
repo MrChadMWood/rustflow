@@ -200,14 +200,59 @@ entry point. Before wiring it into the existing claim/exchange/finish loop:
   timeouts are not an end-to-end transport/ack budget. Failures after send or
   completion submission must leave the exact attempt to native fencing and
   recovery, not turn into an ordinary failure or another execution.
-- Aggregate admission must reserve task slots, FDs, shmem/stage bytes, provider
-  bootstraps, and SQL work plus control connections. The fixed buffer is not
-  the resource bound: charge both the cap and exact copy while they overlap
-  (and until any provider-held descriptor is released), plus the input source
-  and copy, retained aliases, and budget for unresolved provider children.
+- Wire the local admission envelope below into the existing ready/claim/execute
+  lifecycle, with deployment-owned limits and independent SQL/control
+  provisioning, before enabling shared execution.
 
 No remote PostgreSQL/TLS, real S3, replacement execution, public activation or
 separate executor is added.
+
+### Local admission envelope (internal only)
+
+`local_preview::admission` computes a conservative preclaim demand from the
+same task input bindings and object codec caps as ordinary staging. The
+existing ready loop must reserve the whole demand before attempting the
+native claim and drop it on a known claim refusal. Saturation is not a task
+failure, a claim, or authorization to run; a shape that cannot fit even in an
+empty lane is a configuration/eligibility refusal. Keep the local permit until
+the owned stages and any task-side/queued FD aliases are gone, not merely
+until a reply or an exchange error. The bounded cleanup observation described
+above may require retaining that permit. Native selected references still
+need the codec and aggregate 128 MiB input checks before staging.
+
+- Local stage bytes cover all distinct input copies plus the fixed-cap output.
+  Input aliases share bytes but charge independent descriptors at both ends
+  of `SCM_RIGHTS`; stage owners and output writer aliases count too.
+- Reserve one separately owned provider exchange for any staged input or
+  output, with enough bytes for the largest possible individual GET source
+  or exact PUT copy, and separate FD headroom. This overlaps the local
+  charge: GET source plus its private copy, fixed-cap output plus exact
+  upload copy. Fresh completion verification also needs a GET source;
+  metadata-only SQL replay does not start a provider exchange.
+- The bridge marks the provider permit pending before calling a transport.
+  Known local preparation refusal before transport entry spends no exchange.
+  Once entered, `NotSent`, authenticated refusal, valid reply, timeout and
+  socket closure are **not** evidence of resource cleanup. More work on the
+  permit is refused until the trusted owner confirms terminal cleanup of the
+  matching exchange, including queued descriptors and bootstrap/children, or
+  proves no such resources started. This is independent of operation outcome:
+  even confirmed cleanup does not resolve an unknown PUT or grant repeat.
+  The caller may hand the permit to its cleanup owner without holding a task
+  slot. Dropping an unconfirmed permit leaves the exact dispatched byte count
+  (possibly zero), FD envelope and exchange slot charged to this admission
+  instance with no timed refund. The current provider wire has no terminal
+  cleanup acknowledgment; wiring a trusted cleanup owner is required for
+  sequential GETs, PUT and completion GET on one attempt.
+- Control slots and their FD allowance are reserved separately and cannot be
+  borrowed by ordinary work. Deployment must size launcher, ordinary SQL and
+  provider bootstrap/SDK FD allowances for the actual topology, provision the
+  control SQL connections and execution lane, and account for baseline/idle
+  handles and ordinary discovery too. The counters measure managed stage
+  extents, not physical shmem pages, arbitrary task allocations/FDs, server
+  availability or total host resources. Use one owner per managed local
+  population and do not replace it after a failure unless earlier resources
+  are proven gone or otherwise bounded by provisioning. There is no durable or
+  cluster-wide quota, scheduler, fairness rule, or SQL progress guarantee here.
 
 ### Focused offline bridge checks
 
