@@ -11,6 +11,46 @@ authorize writes or dispatch. A previously attached handle is rejected once the
 current incarnation changes.
 There is no peer discovery, leader, inbound worker RPC or broker in this slice.
 
+## Absolute cutoffs for the native shared object plan
+
+`submit_shared_object_plan_with_deadlines` installs the full shared object
+plan and optional per-task absolute Unix-millisecond cutoffs atomically.
+The map can name object producers or inline scalar tasks within that graph.
+Missing keys mean no absolute cutoff; a positive timestamp in the past is a
+valid pin but disallows dispatch. `verify_shared_object_plan_with_deadlines`
+compares exact presence and value, even after the cutoff. The original
+submit/verify methods mean an empty map, not “ignore cutoffs.”
+
+Readiness is advisory. Admission and renewal use the PostgreSQL clock after
+lock acquisition, and the renewable lease cannot extend beyond the retained
+cutoff. At equality, fresh authority is stale. A queued task past cutoff is
+`DeadlineExpired` with no receipt. A previously dispatched task whose lease
+ends remains subject to the usual holding transition; expiry does not prove
+it stopped. Inline and verified versioned-object completion share the same
+acceptance transaction, with a database time check after the acceptance insert
+can have waited. A bounded receipt retains that decision time. Exact accepted
+replay precedes the live-fence check and does not read the object again.
+Database and artifact I/O errors are not evidence of stale authority; a lost
+response still requires lookup or exact replay. The reader's I/O budget is
+separate from both the renewable lease and the absolute cutoff.
+
+This is a native API only. The standalone scalar plan API is unchanged.
+There is no bounded composition with retry, configured placement, linked
+selection, private CAS, protected/materialization routes, or shared-object
+restore. Both PostgreSQL restore paths refuse the shared-object plan: native
+metadata validation alone cannot qualify recovery of the retained objects.
+
+For the opt-in regression, set `RUSTFLOW_TEST_POSTGRES_OBJECT_CUTOFF` to a
+connection config for a **fresh disposable PostgreSQL 16+ database** and run:
+
+```sh
+cargo test -p flow-store-postgres --test ordinary_object_postgres --locked \
+  shared_object_cutoff_caps_renewal_and_is_rechecked_after_acceptance_wait -- --ignored --exact
+```
+
+The test uses real SQL sessions and a local version-reader double, not an S3
+service or a public runner.
+
 ## Restore a native metadata cut
 
 This operator workflow requires a **trusted, current-format full dump of a

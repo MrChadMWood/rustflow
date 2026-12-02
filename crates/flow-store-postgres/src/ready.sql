@@ -1,6 +1,6 @@
 -- Bound queued candidates before checking their predecessor evidence.
 WITH candidates AS MATERIALIZED (
-    SELECT i.run, i.revision, i.task, i.predecessors, i.state, i.epoch, i.ordinary_retry_delay_ms
+    SELECT i.run, i.revision, i.task, i.predecessors, i.state, i.epoch, i.ordinary_retry_delay_ms, i.deadline_at_ms
     FROM flow_native_v1.invocation i
     WHERE i.state IN ('ready', 'retry_waiting') AND i.protected_binding IS NULL AND NOT i.once_only
       AND i.run <> 'local-materialization-v1'
@@ -14,6 +14,9 @@ SELECT i.run, i.revision, i.task,
       AND a.state = 'retry_scheduled'
       AND a.retry_eligible_ms - i.ordinary_retry_delay_ms = a.retry_recorded_ms
       AND a.retry_eligible_ms <= floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint
+ )) AND (i.deadline_at_ms IS NULL OR (
+    i.deadline_at_ms > floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint
+    AND EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan p WHERE p.revision = i.revision)
  )) AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.unnest(i.predecessors) p(task)
     WHERE NOT COALESCE((

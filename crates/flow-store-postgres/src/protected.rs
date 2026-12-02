@@ -176,6 +176,7 @@ impl PostgresTasks {
             if !invocation.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
+            ordinary_object::check_cutoff_route(tx, &self.deployment, &invocation)?;
             if materialization && invocation.epoch != 0 {
                 return Err(Error::Invariant);
             }
@@ -255,7 +256,7 @@ impl PostgresTasks {
             {
                 return Ok(None);
             }
-            let (attempt, lease_until_ms, _) = insert_claim(
+            let Some((attempt, lease_until_ms, _)) = insert_claim(
                 tx,
                 &invocation,
                 epoch,
@@ -263,7 +264,10 @@ impl PostgresTasks {
                 lease_ms,
                 policy.revision,
                 scoped,
-            )?;
+            )?
+            else {
+                return Ok(None);
+            };
             if once_only {
                 once::retain(tx, id, &self.deployment.namespace, &attempt)?;
             }
@@ -283,6 +287,8 @@ impl PostgresTasks {
     }
 }
 
+type InsertedClaim = (String, i64, Option<i64>);
+
 pub(super) fn insert_claim(
     tx: &mut Transaction<'_>,
     invocation: &LockedInvocation,
@@ -291,10 +297,14 @@ pub(super) fn insert_claim(
     lease_ms: u32,
     policy: Option<i64>,
     scoped: bool,
-) -> Result<(String, i64, Option<i64>), Error> {
+) -> Result<Option<InsertedClaim>, Error> {
     let id = &invocation.invocation.id;
     let [run, rev, task] = params(id);
-    let deadline = clock_ms(tx)? + i64::from(lease_ms);
+    let now = clock_ms(tx)?;
+    let deadline = cap_lease(now + i64::from(lease_ms), invocation.deadline_at_ms);
+    if deadline <= now {
+        return Ok(None);
+    }
     let gate = invocation
         .gated_dispatch
         .then_some(DispatchGate::Reserved.label());
@@ -308,7 +318,7 @@ pub(super) fn insert_claim(
         &[run, rev, task, &epoch])? != 1 {
         return Err(Error::Invariant);
     }
-    Ok((attempt, deadline, generation))
+    Ok(Some((attempt, deadline, generation)))
 }
 
 pub(super) fn validate_attempt_keys(

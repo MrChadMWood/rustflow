@@ -519,8 +519,17 @@ impl PostgresTasks {
                 consumption::record(tx, &completion.commit, confirmation, protected_consumption)?;
             }
             // Competing inserts may have waited on receipt or application keys.
-            if clock_ms(tx)? >= attempt.deadline {
+            let accepted_at = clock_ms(tx)?;
+            if accepted_at >= cap_lease(attempt.deadline, invocation.deadline_at_ms) {
                 return Err(Rejection::Stale.into());
+            }
+            if invocation.deadline_at_ms.is_some() {
+                // Preserve the post-wait database decision time, not the
+                // original fence check or the caller's artifact I/O time.
+                tx.execute(
+                    "UPDATE flow_native_v1.acceptance SET cutoff_accepted_at_ms = $2 WHERE commit_id = $1",
+                    &[&completion.commit, &accepted_at],
+                )?;
             }
             write_scope::finish(tx, completion)?;
             if let Some((capture, revision, _)) = prepared {
@@ -598,6 +607,9 @@ fn replay_completion(
     let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
         return Ok(None);
     };
+    if !row.try_get::<_, bool>("cutoff_valid")? {
+        return Err(Error::Invariant);
+    }
     let captured: bool = row.try_get(10)?;
     let retained: Option<&[u8]> = row.try_get(11)?;
     if retained != bundle

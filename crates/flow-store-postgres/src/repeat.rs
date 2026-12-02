@@ -91,7 +91,7 @@ impl PostgresTasks {
             if !consumption::still_pending(tx, intent)? { return Ok(None); }
             if tx.execute("UPDATE flow_native_v1.write_reservation SET released = true WHERE generation = $1 AND NOT released",
                 &[&hold.generation])? != 1 { return Err(Error::Invariant); }
-            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, policy, true)?;
+            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, policy, true)?.ok_or(Error::Invariant)?;
             let generation = generation.ok_or(Error::Invariant)?;
             if tx.execute("INSERT INTO flow_native_v1.deliberate_repeat_use VALUES ($1,$2,$3)",
                 &[&hold.attempt,&attempt,&generation])? != 1 { return Err(Error::Invariant); }

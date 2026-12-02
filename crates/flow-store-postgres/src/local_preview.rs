@@ -223,6 +223,17 @@ pub(super) fn insert_plan(
     tasks: &[PreviewSubmission<'_>],
     bindings: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), Error> {
+    insert_plan_with(tx, tasks, bindings, |task| {
+        placement::CompletionPin::PreviewRetry(task.retry)
+    })
+}
+
+pub(super) fn insert_plan_with(
+    tx: &mut Transaction<'_>,
+    tasks: &[PreviewSubmission<'_>],
+    bindings: &BTreeMap<String, Vec<u8>>,
+    pin: impl Fn(&PreviewSubmission<'_>) -> placement::CompletionPin<'static>,
+) -> Result<(), Error> {
     for task in tasks {
         if !placement::submit_bound_in(
             tx,
@@ -231,7 +242,7 @@ pub(super) fn insert_plan(
             task.predecessors,
             None,
             None,
-            Some(placement::CompletionPin::PreviewRetry(task.retry)),
+            Some(pin(task)),
         )? {
             return Err(Rejection::Conflict.into());
         }
@@ -431,6 +442,13 @@ pub(super) fn read_tasks_with_objects(
             }
         }
         let state = match (epoch, invocation, attempt, commit) {
+            (0, "ready", None, None)
+                if let Some(deadline_at_ms) =
+                    row.try_get::<_, Option<i64>>("deadline_at_ms")?
+                    && deadline_at_ms <= now =>
+            {
+                TaskState::DeadlineExpired { deadline_at_ms }
+            }
             (0, "ready", None, None) => TaskState::Queued,
             (0, "cancelled", None, None) => TaskState::Cancelled,
             (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
@@ -534,8 +552,10 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
     for task in tasks {
         for predecessor in &task.predecessors {
             let state = states.get(predecessor).ok_or(Error::Invariant)?;
-            if !matches!(task.state, TaskState::Queued | TaskState::Cancelled)
-                && !matches!(state, TaskState::Succeeded { .. })
+            if !matches!(
+                task.state,
+                TaskState::Queued | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
+            ) && !matches!(state, TaskState::Succeeded { .. })
             {
                 return Err(Error::Invariant);
             }

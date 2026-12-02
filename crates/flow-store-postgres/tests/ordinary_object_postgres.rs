@@ -417,3 +417,256 @@ fn shared_object_plan_is_atomic_and_accepts_only_exact_versioned_returns() {
         Err(Error::UnsupportedFormat)
     ));
 }
+
+fn server_ms(client: &mut Client) -> i64 {
+    client
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+            &[],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database; no S3 service required"]
+fn shared_object_cutoff_caps_renewal_and_is_rechecked_after_acceptance_wait() {
+    let config =
+        std::env::var("RUSTFLOW_TEST_POSTGRES_OBJECT_CUTOFF").expect("fresh fixture config");
+    let mut admin = connect(&config);
+    let admin_pid = pid(&mut admin);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&config)));
+    let mut peer_client = connect(&config);
+    peer_client
+        .batch_execute("SET lock_timeout = '9s'")
+        .unwrap();
+    let peer_pid = pid(&mut peer_client);
+    let mut peer = call(PostgresTasks::open_local_preview(peer_client));
+    let mut timeout_client = connect(&config);
+    timeout_client
+        .batch_execute("SET lock_timeout = '75ms'")
+        .unwrap();
+    let mut timed = call(PostgresTasks::open_local_preview(timeout_client));
+    let plan = ObjectPlan {
+        outputs: BTreeMap::from([(
+            "producer".into(),
+            ObjectCodec {
+                id: CodecId::Json,
+                version: 1,
+                max_bytes: CONTENT.len() as u64,
+                module: None,
+            },
+        )]),
+    };
+    let revision = blob_digest(b"fixture cutoff object graph");
+    let tasks = [
+        "producer",
+        "scalar",
+        "blocked",
+        "past",
+        "unbounded",
+        "waiting",
+    ]
+    .map(|name| Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: revision.clone(),
+            task: name.into(),
+        },
+        definition: revision.clone(),
+        inputs: blob_digest(name.as_bytes()),
+        output_contract: plan.digest(),
+        loss_policy: LossPolicy::Hold,
+    });
+    let producer_parent = ["producer".into()];
+    let blocked_parent = ["blocked".into()];
+    let submissions = std::array::from_fn::<_, 6, _>(|i| PreviewSubmission {
+        invocation: &tasks[i],
+        predecessors: match i {
+            1 => &producer_parent,
+            3 => &blocked_parent,
+            _ => &[],
+        },
+        retry: None,
+    });
+    let [producer, scalar, blocked, past, unbounded, waiting] = &tasks;
+    let worker = call(store.register_worker("cutoff-worker"));
+    let cutoff = server_ms(&mut admin) + 4_000;
+    let deadlines = BTreeMap::from([
+        ("producer".into(), cutoff),
+        ("scalar".into(), cutoff),
+        ("blocked".into(), cutoff),
+        ("past".into(), 1),
+        ("waiting".into(), cutoff),
+    ]);
+    call(store.submit_shared_object_plan_with_deadlines(&submissions, &plan, &deadlines));
+    let change_cutoff = admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET deadline_at_ms = NULL WHERE task = 'producer'",
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(change_cutoff.code().unwrap().code(), "RF001");
+    assert!(matches!(
+        peer.verify_shared_object_plan(&submissions, &plan),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let mut changed = deadlines.clone();
+    changed.insert("producer".into(), cutoff + 1);
+    assert!(matches!(
+        peer.verify_shared_object_plan_with_deadlines(&submissions, &plan, &changed),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let page = call(peer.ready(None, 16));
+    assert!(page.ready.contains(&producer.id));
+    assert!(page.ready.contains(&waiting.id));
+    assert!(!page.ready.contains(&past.id));
+    assert!(call(peer.claim(&past.id, &worker, 60_000)).is_none());
+
+    let admitted = call(store.claim(&producer.id, &worker, 60_000)).unwrap();
+    assert_eq!(admitted.lease_until_ms, cutoff);
+    let reference = ArtifactRef::s3(
+        NAMESPACE,
+        &blob_digest(CONTENT),
+        CONTENT.len() as u64,
+        BUCKET,
+        "cutoff-version",
+    )
+    .unwrap();
+    let reader = Reader {
+        reference: &reference,
+        calls: Cell::new(0),
+        version: "cutoff-version",
+        body: CONTENT,
+    };
+    let object = bundle(ReturnValue::Artifact(reference.clone()));
+    let object_cmd = Completion {
+        commit: "cutoff:producer".into(),
+        fence: admitted.fence,
+        outcome: object.outcome_digest(),
+        status: OutcomeStatus::Succeeded,
+    };
+    let receipt = call(store.complete_s3_bundle(
+        &object_cmd,
+        &object,
+        &reader,
+        CONTENT.len() as u64,
+        Instant::now() + Duration::from_secs(5),
+    ));
+    let short = call(peer.claim(&scalar.id, &worker, 1_000)).unwrap();
+    assert!(short.lease_until_ms < cutoff);
+    assert_eq!(call(peer.renew(&short.fence, 60_000)), cutoff);
+    let value = bundle(ReturnValue::Bool(false));
+    let scalar_cmd = Completion {
+        commit: "cutoff:scalar".into(),
+        fence: short.fence,
+        outcome: value.outcome_digest(),
+        status: OutcomeStatus::Succeeded,
+    };
+    let scalar_receipt = call(peer.complete_bundle(&scalar_cmd, &value));
+    let blocked_fence = call(store.claim(&blocked.id, &worker, 60_000))
+        .unwrap()
+        .fence;
+    let blocked_cmd = Completion {
+        commit: "cutoff:blocked".into(),
+        fence: blocked_fence,
+        outcome: value.outcome_digest(),
+        status: OutcomeStatus::Succeeded,
+    };
+
+    // Pause after the initial live-fence check (but before the final decision).
+    admin.batch_execute(
+        "CREATE FUNCTION flow_native_v1.fixture_pause_cutoff() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN PERFORM pg_advisory_xact_lock(321589); RETURN NEW; END; $$;
+         CREATE TRIGGER fixture_pause_cutoff BEFORE INSERT ON flow_native_v1.acceptance FOR EACH ROW
+         WHEN (NEW.commit_id = 'cutoff:blocked') EXECUTE FUNCTION flow_native_v1.fixture_pause_cutoff();
+         SELECT pg_advisory_lock(321589);",
+    ).unwrap();
+    assert!(matches!(
+        timed.complete_bundle(&blocked_cmd, &value),
+        Err(Error::Database(_))
+    ));
+    assert!(
+        server_ms(&mut admin) < cutoff,
+        "fixture must exercise a database error before cutoff"
+    );
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| peer.complete_bundle(&blocked_cmd, &value));
+        wait_for_blocker(&mut admin, peer_pid, admin_pid);
+        let bound = Instant::now() + Duration::from_secs(5);
+        while server_ms(&mut admin) < cutoff {
+            assert!(
+                Instant::now() < bound,
+                "PostgreSQL clock did not reach cutoff"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        admin
+            .batch_execute("SELECT pg_advisory_unlock(321589)")
+            .unwrap();
+        assert!(matches!(
+            waiter.join().unwrap(),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+    });
+    assert!(call(store.lookup(&blocked_cmd.commit)).is_none());
+    assert!(!call(store.pending_outcomes(16)).contains(&blocked_cmd.commit));
+    assert!(call(peer.claim(&waiting.id, &worker, 60_000)).is_none());
+    assert!(!call(peer.ready(None, 16)).ready.contains(&waiting.id));
+    assert!(call(peer.expired(16)).contains(&blocked.id));
+    assert!(matches!(
+        peer.renew(&blocked_cmd.fence, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        call(peer.recover_expired(&blocked.id)),
+        flow_model::native_task::Recovery::Held
+    );
+
+    assert_eq!(
+        call(peer.complete_s3_bundle(&object_cmd, &object, &reader, 0, Instant::now())),
+        receipt
+    );
+    assert_eq!(reader.calls.get(), 1);
+    assert_eq!(
+        call(peer.complete_bundle(&scalar_cmd, &value)),
+        scalar_receipt
+    );
+    assert!(matches!(
+        peer.complete_bundle(
+            &Completion {
+                commit: "cutoff:new".into(),
+                ..scalar_cmd
+            },
+            &value
+        ),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    call(peer.verify_shared_object_plan_with_deadlines(&submissions, &plan, &deadlines));
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut admin, store.deployment()),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(
+        call(peer.local_preview_snapshot())
+            .iter()
+            .any(|t| t.name == "past"
+                && matches!(t.state, TaskState::DeadlineExpired { deadline_at_ms: 1 }))
+    );
+
+    // Unbounded work still runs after all bounded work has stopped.
+    let live = call(store.claim(&unbounded.id, &worker, 60_000)).unwrap();
+    assert!(live.lease_until_ms > cutoff);
+    assert!(!call(peer.ready(None, 16)).ready.contains(&past.id));
+    assert!(call(peer.local_preview_has_work()));
+    call(store.complete_bundle(
+        &Completion {
+            commit: "cutoff:unbounded".into(),
+            fence: live.fence,
+            outcome: value.outcome_digest(),
+            status: OutcomeStatus::Succeeded,
+        },
+        &value,
+    ));
+    assert!(!call(peer.local_preview_has_work()));
+}
