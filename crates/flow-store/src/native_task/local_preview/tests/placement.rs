@@ -142,7 +142,7 @@ fn configured_preview_denies_incompatible_claims_and_keeps_old_fences_and_retry(
     let plan = [
         submission(&a),
         PreviewSubmission {
-            retry: Some(RetryPolicy { delay_ms: 1 }),
+            retry: Some(RetryPolicy::fixed(1)),
             ..submission(&b)
         },
         submission(&c),
@@ -329,7 +329,7 @@ fn configured_preview_rejects_missing_or_mismatched_binding_for_retry() {
         SqliteTaskStore::initialize(&scratch.path().join("tasks.db"), NAMESPACE).unwrap();
     let a = task("a");
     let plan = [PreviewSubmission {
-        retry: Some(RetryPolicy { delay_ms: 1 }),
+        retry: Some(RetryPolicy::fixed(1)),
         ..submission(&a)
     }];
     let (bindings, policy) = policy(&plan);
@@ -396,4 +396,30 @@ fn generic_native_placement_is_not_an_installed_preview() {
     assert!(store.cancel_local_preview_task("a").is_err());
     let admitted = store.claim(&a.id, &incarnation, 60_000).unwrap().unwrap();
     assert!(store.record_preview_retry(&admitted.fence).is_err());
+}
+
+#[test]
+fn extended_retry_cannot_install_or_add_placement() {
+    let scratch = Scratch::new("extended-retry-placement");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("tasks.db"), NAMESPACE).unwrap();
+    let a = task("a");
+    let plan = [PreviewSubmission {
+        retry: Some(RetryPolicy {
+            max_retries: 2,
+            ..RetryPolicy::fixed(1)
+        }),
+        ..submission(&a)
+    }];
+    let (bindings, profile) = policy(&plan);
+    assert!(matches!(
+        store.configure_local_preview(&plan, &bindings, None, &profile),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    store.submit_local_preview_plan(&plan).unwrap();
+    assert!(matches!(
+        store.activate_placement(None, &profile),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    store.verify_local_preview_plan(&plan).unwrap();
 }

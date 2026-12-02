@@ -27,7 +27,7 @@ fn linked_plan() -> PreviewRerun {
                 name: "b".into(),
                 source_inputs: blob_digest(b"b parent inputs"),
                 predecessors: vec![],
-                retry: Some(RetryPolicy { delay_ms: 10 }),
+                retry: Some(RetryPolicy::fixed(10)),
                 retained: [(
                     "a".into(),
                     PreviewRetained {

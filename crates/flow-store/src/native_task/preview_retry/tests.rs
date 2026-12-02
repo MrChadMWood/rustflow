@@ -97,7 +97,7 @@ fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work
                 .is_err()
         );
     }
-    plan[2].retry = Some(RetryPolicy { delay_ms: 1 });
+    plan[2].retry = Some(RetryPolicy::fixed(1));
     assert!(
         store
             .submit_local_preview_plan_with_control(&plan, Some(&report), &names)
@@ -254,7 +254,7 @@ fn all_done_does_not_admit_from_retry_wait_hold_cancel_or_blocked_work() {
             PreviewSubmission {
                 invocation: &parent,
                 predecessors: after_root,
-                retry: (barrier == "retry-wait").then_some(RetryPolicy { delay_ms: 60_000 }),
+                retry: (barrier == "retry-wait").then_some(RetryPolicy::fixed(60_000)),
             },
             PreviewSubmission {
                 invocation: &join,
@@ -322,7 +322,7 @@ fn cancelling_a_scheduled_retry_retains_evidence_without_arming_it() {
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
     let task = invocation("task");
     store
-        .submit_preview_retry(&task, &[], Some(RetryPolicy { delay_ms: 600 }))
+        .submit_preview_retry(&task, &[], Some(RetryPolicy::fixed(600)))
         .unwrap();
     let worker = store.register_worker("worker").unwrap();
     let first = claim(&mut store, &task, &worker);
@@ -381,7 +381,7 @@ fn delayed_retry_reopens_with_same_predecessor_and_fences_both_attempts() {
     let child = invocation("child");
     let downstream = invocation("downstream");
     let parent_keys = std::slice::from_ref(&parent.id.task);
-    let policy = Some(RetryPolicy { delay_ms: 1_200 });
+    let policy = Some(RetryPolicy::fixed(1_200));
     store.submit_preview_retry(&parent, &[], None).unwrap();
     store
         .submit_preview_retry(&child, parent_keys, policy)
@@ -531,7 +531,7 @@ fn failed_retry_transaction_leaves_live_claim_and_loss_cannot_classify() {
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
     let task = invocation("task");
     store
-        .submit_preview_retry(&task, &[], Some(RetryPolicy { delay_ms: 1 }))
+        .submit_preview_retry(&task, &[], Some(RetryPolicy::fixed(1)))
         .unwrap();
     let worker = store.register_worker("worker").unwrap();
     let first = claim(&mut store, &task, &worker);
@@ -585,7 +585,7 @@ fn inactive_restore_validates_schedule_and_activation_keeps_known_retry() {
     let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
     let task = invocation("task");
     store
-        .submit_preview_retry(&task, &[], Some(RetryPolicy { delay_ms: 60_000 }))
+        .submit_preview_retry(&task, &[], Some(RetryPolicy::fixed(60_000)))
         .unwrap();
     let worker = store.register_worker("worker").unwrap();
     let first = claim(&mut store, &task, &worker);
@@ -621,4 +621,201 @@ fn inactive_restore_validates_schedule_and_activation_keeps_known_retry() {
         Err(CommandError::Format)
     ));
     assert!(!rejected_path.exists());
+}
+
+#[test]
+fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
+    let scratch = Scratch::new("extended-retry");
+    let source = scratch.path().join("source.db");
+    let copy = scratch.path().join("copy.db");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let (task, join, ordinary) = (
+        invocation("task"),
+        invocation("join"),
+        invocation("ordinary"),
+    );
+    let parents = [task.id.task.clone()];
+    let joins = [join.id.task.clone()];
+    let policy = RetryPolicy {
+        delay_ms: 350,
+        max_retries: 3,
+        backoff: RetryBackoff::Exponential,
+    };
+    let plan = [
+        PreviewSubmission {
+            invocation: &task,
+            predecessors: &[],
+            retry: Some(policy),
+        },
+        PreviewSubmission {
+            invocation: &join,
+            predecessors: &parents,
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &ordinary,
+            predecessors: &parents,
+            retry: None,
+        },
+    ];
+    store
+        .submit_local_preview_plan_with_control(&plan, None, &joins)
+        .unwrap();
+    let mut worker = store.register_worker("worker").unwrap();
+    let mut fences = Vec::<Fence>::new();
+    let retained = |store: &SqliteTaskStore| {
+        let mut stmt = store.conn.prepare(
+            "SELECT epoch, failed_at_ms, eligible_at_ms FROM preview_retry_failure ORDER BY epoch",
+        ).unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    for (index, delay) in [350, 700, 1400].into_iter().enumerate() {
+        let attempt = claim(&mut store, &task, &worker);
+        assert_eq!(attempt.fence.epoch, index as i64 + 1);
+        assert!(store.record_preview_retry(&attempt.fence).unwrap());
+        assert!(matches!(
+            store.complete(&failed(&attempt.fence)),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
+        fences.push(attempt.fence);
+        let rows = retained(&store);
+        assert_eq!(rows.len(), index + 1);
+        let (epoch, failed_at, deadline) = rows[index];
+        assert_eq!(epoch, index as i64 + 1);
+        assert_eq!(deadline - failed_at, delay);
+        assert_eq!(eligible(&store, "task"), deadline);
+        assert!(
+            store
+                .claim(&task.id, &worker, MAX_LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+        if index == 1 {
+            store.deactivate().unwrap();
+            // The second epoch must validate independently of the first.
+            store.conn.execute("UPDATE preview_retry_failure SET eligible_at_ms = eligible_at_ms + 1 WHERE epoch = 2", []).unwrap();
+            let rejected = scratch.path().join("bad.db");
+            assert!(matches!(
+                SqliteTaskStore::restore_inactive(&source, &rejected),
+                Err(CommandError::Format)
+            ));
+            store.conn.execute("UPDATE preview_retry_failure SET eligible_at_ms = eligible_at_ms - 1 WHERE epoch = 2", []).unwrap();
+            let mut restored = SqliteTaskStore::restore_inactive(&source, &copy).unwrap();
+            assert_eq!(eligible(&restored, "task"), deadline);
+            assert_ne!(
+                restored.activate_restored().unwrap().incarnation,
+                fences[1].deployment.incarnation
+            );
+            store = SqliteTaskStore::open(&copy).unwrap();
+            worker = store.register_worker("restored").unwrap();
+        }
+        store
+            .verify_local_preview_plan_with_control(&plan, &joins)
+            .unwrap();
+        for changed in [
+            RetryPolicy {
+                max_retries: 2,
+                ..policy
+            },
+            RetryPolicy {
+                backoff: RetryBackoff::Fixed,
+                ..policy
+            },
+        ] {
+            let mut wrong = plan;
+            wrong[0].retry = Some(changed);
+            assert!(matches!(
+                store.verify_local_preview_plan_with_control(&wrong, &joins),
+                Err(CommandError::Rejected(Rejection::Conflict))
+            ));
+        }
+        assert!(
+            fences
+                .iter()
+                .all(|fence| store.record_preview_retry(fence).unwrap())
+        );
+        let mut wrong = fences[index].clone();
+        wrong.epoch = 4;
+        assert!(matches!(
+            store.record_preview_retry(&wrong),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
+        assert_eq!(retained(&store), rows);
+        let limit = Instant::now() + std::time::Duration::from_secs(5);
+        while now(&store.conn).unwrap() < deadline {
+            assert!(Instant::now() < limit);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            store.ready(None, MAX_TASKS).unwrap().ready,
+            [task.id.clone()]
+        );
+    }
+    let last = claim(&mut store, &task, &worker);
+    assert_eq!(last.fence.epoch, 4);
+    assert!(!store.record_preview_retry(&last.fence).unwrap());
+    assert!(store.ready(None, MAX_TASKS).unwrap().ready.is_empty());
+    store.complete(&failed(&last.fence)).unwrap();
+    assert_eq!(store.ready(None, MAX_TASKS).unwrap().ready, [join.id]);
+    assert!(
+        fences
+            .iter()
+            .all(|fence| store.record_preview_retry(fence).unwrap())
+    );
+    assert_eq!(retained(&store).len(), 3);
+}
+
+#[test]
+fn extended_retry_refuses_incremental_artifact_and_rerun_routes() {
+    let scratch = Scratch::new("extended-retry-exclusions");
+    let source = scratch.path().join("source.db");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let task = invocation("task");
+    let other = invocation("other");
+    let artifact = Invocation {
+        output_contract: artifact_output_contract(),
+        ..task.clone()
+    };
+    let policy = RetryPolicy {
+        max_retries: 2,
+        ..RetryPolicy::fixed(20)
+    };
+    let submitted = PreviewSubmission {
+        invocation: &task,
+        predecessors: &[],
+        retry: Some(policy),
+    };
+    assert!(
+        store
+            .submit_preview_retry(&task, &[], Some(policy))
+            .is_err()
+    );
+    assert!(
+        store
+            .submit_local_preview_plan(&[PreviewSubmission {
+                invocation: &artifact,
+                ..submitted
+            }])
+            .is_err()
+    );
+    store.submit_local_preview_plan(&[submitted]).unwrap();
+    assert!(store.submit_preview_retry(&other, &[], None).is_err());
+    let mut omitted = submitted;
+    omitted.retry = None;
+    for requested in [submitted, omitted] {
+        assert!(matches!(
+            store.prepare_local_preview_rerun(&[requested], &[task.id.task.clone()]),
+            Err(PreviewRerunError::Mismatch)
+        ));
+    }
 }

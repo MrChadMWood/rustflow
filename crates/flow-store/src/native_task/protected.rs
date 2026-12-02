@@ -141,6 +141,18 @@ impl SqliteTaskStore {
                 return Ok(None);
             }
             #[cfg(target_os = "linux")]
+            if retry.is_some_and(|policy| policy.is_extended())
+                && (all_done
+                    || deployment.namespace != local_preview::NAMESPACE
+                    || id.run != local_preview::RUN
+                    || invocation.definition != id.revision
+                    || invocation.output_contract != local_preview::output_contract()
+                    || placement.is_some()
+                    || !super::preview_retry::extended_route(tx)?)
+            {
+                return Err(CommandError::Format);
+            }
+            #[cfg(target_os = "linux")]
             if id.run == super::preview_materialization::RUN
                 && !super::preview_materialization::dag::check_claim(tx, deployment, id)?
             {
@@ -268,22 +280,22 @@ impl SqliteTaskStore {
             if let Some(retry) = retry
                 && epoch != 0
             {
-                if epoch != 1 || !matches!(route, ClaimRoute::Regular) {
+                if !matches!(route, ClaimRoute::Regular) {
                     return Err(CommandError::Format);
                 }
                 let Some((failed_at_ms, eligible_at_ms)) = tx
                     .query_row(
                         "SELECT f.failed_at_ms, f.eligible_at_ms
                      FROM preview_retry_failure f JOIN attempt a USING (run, revision, task, epoch)
-                     WHERE (f.run, f.revision, f.task) = (?1, ?2, ?3) AND a.state = 'retry_failed'",
-                        params![id.run, id.revision, id.task],
+                     WHERE (f.run, f.revision, f.task, f.epoch) = (?1, ?2, ?3, ?4) AND a.state = 'retry_failed'",
+                        params![id.run, id.revision, id.task, epoch],
                         |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)),
                     )
                     .optional()?
                 else {
                     return Err(CommandError::Format);
                 };
-                if retry.eligible_after(failed_at_ms) != Some(eligible_at_ms) {
+                if retry.eligible_for_retry(failed_at_ms, epoch) != Some(eligible_at_ms) {
                     return Err(CommandError::Format);
                 }
                 if eligible_at_ms > now(tx)? {

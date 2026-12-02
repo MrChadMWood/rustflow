@@ -42,6 +42,12 @@ impl SqliteTaskStore {
         let pin = run.request.catalog_cut()?.ok_or(Rejection::Invalid)?;
         require(run.request.is_valid())?;
         self.write(|tx, deployment| {
+            #[cfg(target_os = "linux")]
+            if deployment.namespace == super::super::local_preview::NAMESPACE
+                && super::super::preview_retry::has_extended_retry(tx)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
             if super::super::predecessors::control_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }

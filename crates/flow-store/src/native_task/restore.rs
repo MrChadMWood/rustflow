@@ -241,9 +241,15 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
             return Err(CommandError::Format);
         }
         super::preview_recovery::read_unconfigured_graph(conn)?;
+    } else if super::preview_retry::has_extended_retry(conn)? {
+        if namespace != super::local_preview::NAMESPACE {
+            return Err(CommandError::Format);
+        }
+        SqliteTaskStore::read_local_preview(conn)?;
+    } else {
+        super::preview_retry::validate_history(conn, &namespace)?;
     }
     super::worker_checkpoint::validate_history(conn, &namespace)?;
-    super::preview_retry::validate_history(conn, &namespace)?;
     super::preview_rerun_target::validate_history(conn)?;
     super::local_preview::environment::read(conn, &namespace)?;
     super::hold::validate_history(conn, &namespace)?;

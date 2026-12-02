@@ -63,7 +63,7 @@ fn scalar_copy_preserves_retry_schedule_receipt_and_hold_and_fences_old_authorit
         PreviewSubmission {
             invocation: &retry,
             predecessors: &keys,
-            retry: Some(RetryPolicy { delay_ms: 60_000 }),
+            retry: Some(RetryPolicy::fixed(60_000)),
         },
         PreviewSubmission {
             invocation: &running,

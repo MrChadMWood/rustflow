@@ -80,7 +80,7 @@ pub(super) fn all_done(
     let mut query = tx.prepare(
         "SELECT a.task, a.commit_id, a.digest, a.succeeded,
                 CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
-                a.bundle IS NOT NULL, t.id, t.worker, t.deployment, a.epoch
+                a.bundle IS NOT NULL, t.id, t.worker, t.deployment, a.epoch, i.retry_max
          FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
          JOIN attempt t USING (run, revision, task, epoch)
          WHERE a.run = ?1 AND a.revision = ?2 AND a.task IN (SELECT value FROM json_each(?3))
@@ -113,11 +113,13 @@ pub(super) fn all_done(
         }
         let commit: String = row.get(1)?;
         let outcome: String = row.get(2)?;
+        let max_retries = row.get::<_, Option<u8>>(10)?.unwrap_or(0);
         if !valid_key(&commit)
             || !valid_key(row.get_ref(6)?.as_str().map_err(|_| CommandError::Format)?)
             || !valid_key(row.get_ref(7)?.as_str().map_err(|_| CommandError::Format)?)
             || !valid_key(row.get_ref(8)?.as_str().map_err(|_| CommandError::Format)?)
-            || !matches!(row.get::<_, i64>(9)?, 1 | 2)
+            || max_retries > 3
+            || !(1..=i64::from(max_retries) + 1).contains(&row.get(9)?)
         {
             return Err(CommandError::Format);
         }

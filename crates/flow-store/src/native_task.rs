@@ -5,7 +5,7 @@ use flow_model::native_task::{
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
     Recovery, Rejection, TaskCommands, canonical_predecessors, valid_digest, valid_key,
 };
-use flow_model::ordinary_retry::RetryPolicy;
+use flow_model::ordinary_retry::{RetryBackoff, RetryPolicy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
@@ -67,7 +67,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 55;
+const FORMAT_VERSION: i32 = 56;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -383,15 +383,38 @@ struct StoredInvocation {
     all_done: bool,
 }
 
+fn read_retry_policy(row: &rusqlite::Row<'_>, offset: usize) -> Result<Option<RetryPolicy>> {
+    match (row.get(offset)?, row.get(offset + 1)?, row.get(offset + 2)?) {
+        (None, None, None) => Ok(None),
+        (Some(delay_ms), Some(max_retries), Some(exponential @ (0 | 1))) => {
+            let policy = RetryPolicy {
+                delay_ms,
+                max_retries,
+                backoff: if exponential == 1 {
+                    RetryBackoff::Exponential
+                } else {
+                    RetryBackoff::Fixed
+                },
+            };
+            if !policy.is_valid() {
+                return Err(CommandError::Format);
+            }
+            Ok(Some(policy))
+        }
+        _ => Err(CommandError::Format),
+    }
+}
+
 fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInvocation>> {
     let row = c
         .query_row(
-            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors, retry_delay_ms,
+            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors,
+                retry_delay_ms, retry_max, retry_exponential,
                 EXISTS (SELECT 1 FROM preview_all_done WHERE (run, revision, task) = (?1, ?2, ?3))
              FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task],
             |r| {
-                Ok(StoredInvocation {
+                Ok((StoredInvocation {
                     invocation: Invocation {
                         id: id.clone(),
                         definition: r.get(0)?,
@@ -407,18 +430,20 @@ fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInv
                     state: r.get(5)?,
                     placement: r.get(6)?,
                     predecessors: r.get(7)?,
-                    retry: r.get::<_, Option<u32>>(8)?.map(|delay_ms| RetryPolicy { delay_ms }),
-                    all_done: r.get(9)?,
-                })
+                    retry: None,
+                    all_done: r.get(11)?,
+                }, read_retry_policy(r, 8)))
             },
         )
         .optional()?;
-    if row.as_ref().is_some_and(|stored| {
-        !stored.invocation.is_valid() || stored.retry.is_some_and(|policy| !policy.is_valid())
-    }) {
-        return Err(CommandError::Format);
+    if let Some((mut stored, retry)) = row {
+        if !stored.invocation.is_valid() {
+            return Err(CommandError::Format);
+        }
+        stored.retry = retry?;
+        return Ok(Some(stored));
     }
-    Ok(row)
+    Ok(None)
 }
 
 fn lookup(c: &Connection, namespace: &str, commit: &str) -> Result<Option<Receipt>> {

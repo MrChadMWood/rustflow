@@ -225,7 +225,7 @@ fn exact_selected_plan_preserves_scalar_receipts_and_the_source() {
         keys(&["next"]),
         keys(&[]),
     ];
-    let retry = RetryPolicy { delay_ms: 20 };
+    let retry = RetryPolicy::fixed(20);
     let mut retries = [None; 7];
     retries[4] = Some(retry);
     let source = read_plan(&invocations, &predecessors, &retries);
@@ -456,7 +456,7 @@ fn expansion_rechecks_the_status_of_each_added_task() {
             keys(&[]),
             keys(&["fail", "unsafe"]),
         ];
-        let retries = [None, Some(RetryPolicy { delay_ms: 60_000 }), None, None];
+        let retries = [None, Some(RetryPolicy::fixed(60_000)), None, None];
         let source = read_plan(&invocations, &predecessors, &retries);
         store.submit_local_preview_plan(&source).unwrap();
         let worker = store.register_worker("worker").unwrap();
@@ -515,7 +515,7 @@ fn refuses_pending_and_unsettled_selection_without_treating_them_as_failure() {
         keys(&[]),
         keys(&["cancelled", "retry"]),
     ];
-    let retries = [None, Some(RetryPolicy { delay_ms: 60_000 }), None, None];
+    let retries = [None, Some(RetryPolicy::fixed(60_000)), None, None];
     let source = read_plan(&invocations, &predecessors, &retries);
     store.submit_local_preview_plan(&source).unwrap();
     assert_eq!(

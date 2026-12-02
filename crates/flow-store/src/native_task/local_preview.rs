@@ -164,7 +164,7 @@ impl SqliteTaskStore {
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
                         i.definition = i.revision AND i.output_contract IN (?2, ?3) AND
                         i.scope_count = 0 AND i.retry_safe = 0 AND
-                        i.epoch <= CASE WHEN i.retry_delay_ms IS NULL THEN 1 ELSE 2 END AND
+                        i.epoch <= coalesce(i.retry_max, 0) + 1 AND
                         (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
                         t.dispatch_gate IS NULL AND
                         NOT EXISTS (SELECT 1 FROM attempt x WHERE
@@ -174,7 +174,7 @@ impl SqliteTaskStore {
                             WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)) AND
                         NOT EXISTS (SELECT 1 FROM write_reservation w
                             WHERE (w.run, w.revision, w.task) = (i.run, i.revision, i.task)),
-                        i.epoch, i.retry_delay_ms, f.failed_at_ms, f.eligible_at_ms, i.inputs,
+                        i.epoch, i.retry_delay_ms, i.retry_max, i.retry_exponential, f.eligible_at_ms, i.inputs,
                         i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
                             WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
                         i.output_contract = ?3, i.placement, j.task IS NOT NULL,
@@ -184,7 +184,7 @@ impl SqliteTaskStore {
                             AND i.combined_plan IS NULL
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
-                 LEFT JOIN preview_retry_failure f USING (run, revision, task)
+                 LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
                  LEFT JOIN preview_all_done j USING (run, revision, task)
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
@@ -201,25 +201,28 @@ impl SqliteTaskStore {
                     || id.run != RUN
                     || !valid_digest(&id.revision)
                     || !valid_digest(
-                        row.get_ref(14)?
+                        row.get_ref(15)?
                             .as_str()
                             .map_err(|_| CommandError::Format)?,
                     )
                     || *revision.get_or_insert_with(|| id.revision.clone()) != id.revision
                     || !row.get::<_, bool>(9)?
-                    || row.get::<_, bool>(15)?
+                    || row.get::<_, bool>(16)?
                 {
                     return Err(CommandError::Format);
                 }
-                let artifacts: bool = row.get(16)?;
-                if control && (configured.is_some() || artifacts || !row.get::<_, bool>(19)?) {
+                let artifacts: bool = row.get(17)?;
+                let retry = read_retry_policy(row, 11)?;
+                if (control || retry.is_some_and(|policy| policy.is_extended()))
+                    && (configured.is_some() || artifacts || !row.get::<_, bool>(20)?)
+                {
                     return Err(CommandError::Format);
                 }
                 if let Some(installed) = &configured {
                     if artifacts || id.revision != installed.graph_revision {
                         return Err(CommandError::Format);
                     }
-                    let bytes: Vec<u8> = row.get(17)?;
+                    let bytes: Vec<u8> = row.get(18)?;
                     let binding: TaskPlacement =
                         serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
                     if binding.task != id.task
@@ -245,10 +248,7 @@ impl SqliteTaskStore {
                 let commit: Option<String> = row.get(7)?;
                 let bytes: Option<Vec<u8>> = row.get(8)?;
                 let epoch: i64 = row.get(10)?;
-                let retry = row
-                    .get::<_, Option<u32>>(11)?
-                    .map(|delay_ms| RetryPolicy { delay_ms });
-                let all_done: bool = row.get(18)?;
+                let all_done: bool = row.get(19)?;
                 if all_done
                     && (predecessors.is_empty()
                         || retry.is_some()
@@ -256,19 +256,7 @@ impl SqliteTaskStore {
                 {
                     return Err(CommandError::Format);
                 }
-                let failed_at: Option<i64> = row.get(12)?;
-                let eligible_at: Option<i64> = row.get(13)?;
-                if retry.is_some_and(|policy| !policy.is_valid())
-                    || (epoch == 0 && eligible_at.is_some())
-                    || (epoch == 2 && eligible_at.is_none())
-                    || failed_at.is_some_and(|failed_at| {
-                        eligible_at.is_none()
-                            || retry.and_then(|policy| policy.eligible_after(failed_at))
-                                != eligible_at
-                    })
-                {
-                    return Err(CommandError::Format);
-                }
+                let eligible_at: Option<i64> = row.get(14)?;
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
                     ("ready", None, None, None) if epoch == 0 => TaskState::Queued,
                     ("cancelled", None, None, None) if epoch == 0 => TaskState::Cancelled,
@@ -339,6 +327,7 @@ impl SqliteTaskStore {
                 return Err(CommandError::Format);
             }
         }
+        super::preview_retry::validate_history(tx, NAMESPACE)?;
         validate_closed_graph(&tasks)?;
         Ok((revision, tasks))
     }

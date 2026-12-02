@@ -175,7 +175,7 @@ fn atomic_plan_rolls_back_when_a_later_insert_aborts() {
         PreviewSubmission {
             invocation: &child,
             predecessors: std::slice::from_ref(&root.id.task),
-            retry: Some(RetryPolicy { delay_ms: 100 }),
+            retry: Some(RetryPolicy::fixed(100)),
         },
     ];
     store
@@ -240,7 +240,7 @@ fn atomic_plan_hides_partial_graph_and_serializes_competing_writers() {
         PreviewSubmission {
             invocation: &child,
             predecessors: std::slice::from_ref(&root.id.task),
-            retry: Some(RetryPolicy { delay_ms: 100 }),
+            retry: Some(RetryPolicy::fixed(100)),
         },
         PreviewSubmission {
             invocation: &independent,
@@ -607,7 +607,7 @@ fn named_cancel_keeps_scheduled_retry_evidence_after_eligibility() {
     let mut control = SqliteTaskStore::open(&path).unwrap();
     let target = task("target");
     worker_store
-        .submit_preview_retry(&target, &[], Some(RetryPolicy { delay_ms: 50 }))
+        .submit_preview_retry(&target, &[], Some(RetryPolicy::fixed(50)))
         .unwrap();
     let worker = worker_store.register_worker("worker").unwrap();
     let fence = worker_store

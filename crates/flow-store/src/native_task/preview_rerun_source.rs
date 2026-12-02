@@ -68,7 +68,10 @@ impl SqliteTaskStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(CommandError::from)?;
-        if placed || count as usize != source.len() {
+        if placed
+            || count as usize != source.len()
+            || super::preview_retry::has_extended_retry(&tx).map_err(PreviewRerunError::from)?
+        {
             return Err(PreviewRerunError::Mismatch);
         }
         for task in source {
@@ -117,7 +120,11 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
     include_upstream: bool,
     mut pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
 ) -> std::result::Result<PreviewRerun, E> {
-    if snapshots.iter().any(|task| task.all_done) {
+    if snapshots.iter().any(|task| task.all_done)
+        || source
+            .iter()
+            .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
+    {
         return Err(PreviewRerunError::Mismatch.into());
     }
     let states: BTreeMap<_, _> = snapshots

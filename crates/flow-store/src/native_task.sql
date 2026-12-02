@@ -90,8 +90,13 @@ CREATE TABLE invocation (
         AND protected_binding IS NOT NULL AND consumption_contract IS NULL AND required_outputs IS NULL
         AND gated_dispatch = 1 AND once_only = 0 AND epoch <= 1
     )),
-    retry_delay_ms INTEGER CHECK (retry_delay_ms IS NULL OR (
-        retry_delay_ms BETWEEN 1 AND 60000 AND retry_safe = 0 AND epoch <= 2
+    retry_max INTEGER,
+    retry_exponential INTEGER,
+    retry_delay_ms INTEGER CHECK ((retry_delay_ms IS NULL AND retry_max IS NULL AND retry_exponential IS NULL) OR (
+        retry_delay_ms IS NOT NULL AND retry_max IS NOT NULL AND retry_exponential IS NOT NULL
+        AND retry_delay_ms BETWEEN 1 AND 60000 AND retry_max BETWEEN 1 AND 3
+        AND retry_exponential IN (0, 1) AND retry_safe = 0 AND epoch <= retry_max + 1
+        AND ((retry_max = 1 AND retry_exponential = 0) OR placement IS NULL)
         AND scope_count = 0 AND gated_dispatch = 0
     )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
@@ -101,6 +106,7 @@ CREATE TABLE invocation (
 CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 'ready' AND protected_binding IS NULL AND once_only = 0;
 CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE state = 'ready' AND gated_recipe IS NOT NULL;
 CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHERE state = 'ready' AND once_only = 1 AND gated_dispatch = 1;
+CREATE INDEX invocation_extended_retry ON invocation (run, revision, task) WHERE retry_max > 1 OR retry_exponential = 1;
 
 -- A row opts this invocation into the bounded ordinary-preview all_done rule.
 -- Rules are installed after all invocations, in the fresh graph transaction.
@@ -197,10 +203,10 @@ CREATE TABLE preview_retry_failure (
     run TEXT NOT NULL,
     revision TEXT NOT NULL,
     task TEXT NOT NULL,
-    epoch INTEGER NOT NULL CHECK (epoch = 1),
+    epoch INTEGER NOT NULL CHECK (epoch BETWEEN 1 AND 3),
     failed_at_ms INTEGER NOT NULL CHECK (failed_at_ms > 0),
     eligible_at_ms INTEGER NOT NULL CHECK (eligible_at_ms > failed_at_ms),
-    PRIMARY KEY (run, revision, task),
+    PRIMARY KEY (run, revision, task, epoch),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT, WITHOUT ROWID;
 
