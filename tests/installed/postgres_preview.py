@@ -24,6 +24,7 @@ from local_preview import (
     check_report,
     require,
 )
+from preview_matrix import POSTGRES_IMAGE, check_postgres_version, expected_postgres_major
 
 DSN = "RUSTFLOW_POSTGRES_DSN"
 MIN_INT = -(2**63)
@@ -105,15 +106,20 @@ class Journey:
             )
 
     @contextmanager
-    def server(self, image, *, persistent=False):
+    def server(self, image, *, persistent=False, expected_major=None):
         # The server user can create the socket; the host's 0700 parent keeps it
         # private. Trust authentication is confined to this throwaway cluster.
         self.socket.mkdir()
         self.socket.chmod(0o777)
         cid = self.root / "container-id"
+        major = expected_postgres_major() if expected_major is None else expected_major
+        # The official 18+ images moved their volume up one level. Set PGDATA
+        # explicitly under the image's volume so tmpfs and restart cover it.
+        volume = "/var/lib/postgresql" if major >= 18 else "/var/lib/postgresql/data"
+        data = f"{volume}/rustflow"
         try:
             self.command(
-                "start disposable PG16",
+                f"start disposable PostgreSQL {major}",
                 [
                     *self.docker,
                     "run",
@@ -124,13 +130,15 @@ class Journey:
                     self.name,
                     "--cidfile",
                     cid,
-                    *([] if persistent else ["--tmpfs", "/var/lib/postgresql/data"]),
+                    *([] if persistent else ["--tmpfs", volume]),
+                    "--env",
+                    f"PGDATA={data}",
                     "--mount",
                     f"type=bind,src={self.socket},dst=/run/rustflow",
                     "--entrypoint=sh",
                     image,
                     "-ec",
-                    'chown postgres "$PGDATA"; '
+                    'install -d -m 0700 -o postgres -g postgres "$PGDATA"; '
                     'if [ ! -s "$PGDATA/PG_VERSION" ]; then '
                     'gosu postgres initdb --auth-local=trust --auth-host=reject -D "$PGDATA"; fi; '
                     'exec gosu postgres postgres -D "$PGDATA" '
@@ -140,12 +148,8 @@ class Journey:
             )
             self.wait_for_server()
             version = self.sql("postgres", "SHOW server_version_num").strip()
-            require(
-                version.isascii()
-                and version.isdecimal()
-                and int(version) // 10000 == 16,
-                "expected PostgreSQL 16",
-            )
+            check_postgres_version(version, major)
+            print(f"PostgreSQL fixture: image={image} expected_major={major} server_version_num={version}", flush=True)
             require(
                 not self.sql("postgres", "SHOW listen_addresses").strip(),
                 "test server is configured to listen on TCP",
@@ -154,7 +158,7 @@ class Journey:
             if cid.is_file():
                 # Keep startup failures diagnosable without retaining the cluster.
                 logs = self.command(
-                    "disposable PG16 logs",
+                    "disposable PostgreSQL logs",
                     [*self.docker, "logs", cid.read_text().strip()],
                     timeout=10,
                 )
@@ -185,8 +189,8 @@ class Journey:
         )
 
     def crash_and_reopen(self):
-        self.command("abruptly stop disposable PG16", [*self.docker, "kill", self.name])
-        self.command("reopen persistent PG16", [*self.docker, "start", self.name])
+        self.command("abruptly stop disposable PostgreSQL", [*self.docker, "kill", self.name])
+        self.command("reopen persistent PostgreSQL", [*self.docker, "start", self.name])
         self.wait_for_server()
 
     def admin(self, db, executable, *args):
@@ -434,7 +438,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="preview wheel outside this checkout")
     parser.add_argument(
-        "--image", default="postgres:16.4", help="cached PostgreSQL 16 Docker image"
+        "--image", default=POSTGRES_IMAGE, help="cached PostgreSQL Docker image"
     )
     args = parser.parse_args()
     wheel = args.wheel.resolve()

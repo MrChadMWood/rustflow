@@ -18,7 +18,8 @@ class QualificationTests(unittest.TestCase):
         self.root = Path(root)
         self.cut = "a" * 40
         self.gate = qualify.Gate(
-            SimpleNamespace(installed_jobs=2, commit=self.cut, tmp_dir=self.root),
+            SimpleNamespace(installed_jobs=2, commit=self.cut, tmp_dir=self.root,
+                            pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
             self.root,
             {},
         )
@@ -51,6 +52,31 @@ class QualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"ordinary_deadline\.py"):
                 qualify.preflight(self.gate.args, {})
             run.assert_not_called()
+
+    def test_postgres_fixture_checks_selected_major_and_mount_layout(self):
+        with patch.object(qualify.sys, "path", [str(qualify.INSTALLED), *qualify.sys.path]):
+            from postgres_preview import Journey
+
+        for major, version, volume in (
+            (16, "160004", "/var/lib/postgresql/data"),
+            (18, "180001", "/var/lib/postgresql"),
+        ):
+            with self.subTest(major=major):
+                root = self.root / str(major)
+                root.mkdir()
+                fixture = Journey(root, "docker")
+                with (
+                    patch.object(fixture, "command") as command,
+                    patch.object(fixture, "wait_for_server"),
+                    patch.object(fixture, "sql", side_effect=[version, ""]),
+                    fixture.server(f"postgres:{major}", expected_major=major) as found,
+                ):
+                    self.assertEqual(found, version)
+                    argv = command.call_args.args[1]
+                    self.assertEqual(argv[argv.index("--tmpfs") + 1], volume)
+                    self.assertIn(f"PGDATA={volume}/rustflow", argv)
+        with self.assertRaisesRegex(AssertionError, "expected PostgreSQL major 18"):
+            qualify.check_postgres_version("160004", 18)
 
     def test_installed_pool_cannot_exceed_measured_cap(self):
         args = [
@@ -114,6 +140,7 @@ class QualificationTests(unittest.TestCase):
         archive.write_bytes(b"tracked source")
         wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp313-none-linux_x86_64.whl"
         with zipfile.ZipFile(wheel, "w") as file:
+            file.writestr("preview.dist-info/METADATA", "Requires-Python: >=3.13\n\n")
             file.writestr(
                 "preview.dist-info/local-preview-source.json",
                 json.dumps(
@@ -146,6 +173,8 @@ class QualificationTests(unittest.TestCase):
                 cidfile.write_text(cidfile.name)
             if "port" in argv:
                 return SimpleNamespace(returncode=0, stdout="127.0.0.1:43120\n")
+            if "SHOW server_version_num" in argv:
+                return SimpleNamespace(returncode=0, stdout="160004\n")
             return SimpleNamespace(returncode=0)
 
         specs = dict(qualify.NATIVE)["native-minio"]

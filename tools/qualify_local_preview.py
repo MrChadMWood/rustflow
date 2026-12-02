@@ -15,11 +15,16 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from email.parser import BytesParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
-PG_IMAGE = "postgres:16.4"
+sys.path.insert(0, str(INSTALLED))
+try:
+    from preview_matrix import POSTGRES_IMAGE, POSTGRES_MAJOR, PYTHON_LANES, check_postgres_version
+finally:
+    sys.path.pop(0)
 MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
 
@@ -404,7 +409,7 @@ class Gate:
         ):
             fixture = Journey(Path(root), shutil.which("docker"))
             with timed(f"{phase}/server-ready"):
-                stack.enter_context(fixture.server(PG_IMAGE))
+                stack.enter_context(fixture.server(self.args.pg_image, expected_major=self.args.pg_major))
             with timed(f"{phase}/database-setup"):
                 for spec in checks:
                     for _, db in spec.databases:
@@ -477,7 +482,7 @@ class Gate:
                         "POSTGRES_PASSWORD=fixture-only",
                         "-p",
                         "127.0.0.1::5432",
-                        PG_IMAGE,
+                        self.args.pg_image,
                         "-c",
                         "fsync=on",
                         "-c",
@@ -507,6 +512,12 @@ class Gate:
                     docker("logs", pg, check=False)
                     raise ValueError(f"PostgreSQL not ready; see {log}")
                 address = port(pg, 5432)
+                version = docker(
+                    "exec", pg, "psql", "-XAt", "-U", "postgres", "-d", "postgres",
+                    "-c", "SHOW server_version_num", capture=True,
+                ).stdout.strip()
+                check_postgres_version(version, self.args.pg_major)
+                print(f"PostgreSQL fixture: image={self.args.pg_image} expected_major={self.args.pg_major} server_version_num={version}", flush=True)
 
             with timed(f"{phase}/minio-ready ({log})"):
                 minio = stack.enter_context(
@@ -600,6 +611,8 @@ class Gate:
     def installed(self, interpreter, lane, wheel):
         def run(spec):
             script, *args = spec.args
+            if "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
+                args.extend(("--image", self.args.pg_image))
             log = lane / f"{spec.name}.log"
             try:
                 with timed(f"{lane.name}/{spec.name} ({log})"):
@@ -665,6 +678,12 @@ class Gate:
                     if name.endswith(".dist-info/local-preview-source.json")
                 ]
                 provenance = json.loads(package.read(record))
+                metadata = BytesParser().parsebytes(
+                    package.read(record.rsplit("/", 1)[0] + "/METADATA")
+                )
+            require(metadata.get_all("Requires-Python") == [">=3.13"],
+                    "wheel metadata does not declare the Python target floor")
+            print(f"{lane.name}: Requires-Python={metadata['Requires-Python']}; wheel={wheel.name}", flush=True)
             require(
                 provenance["commit"] == self.args.commit
                 and provenance["source_archive"] == archive.name
@@ -772,12 +791,13 @@ def preflight(args, env):
                 (INSTALLED / spec.args[0]).is_file(),
                 f"cut lacks required installed journey: {spec.args[0]}",
             )
-    interpreters = (("3.13", args.python313), ("3.14", args.python314))
+    interpreters = tuple((minor, getattr(args, key)) for minor, key in PYTHON_LANES)
     for minor, interpreter in interpreters:
         require(
             interpreter and Path(interpreter).is_absolute(),
             f"provide an absolute CPython {minor} executable",
         )
+        print(f"Interpreter lane: expected CPython {minor}; observed:", flush=True)
         subprocess.run([interpreter, "-VV"], env=env, check=True)
         subprocess.run(
             [
@@ -821,6 +841,8 @@ def main(argv=None):
     )
     parser.add_argument("--python313", default=os.environ.get("RUSTFLOW_QUALIFY_PY313"))
     parser.add_argument("--python314", default=shutil.which("python3.14"))
+    parser.add_argument("--pg-image", default=POSTGRES_IMAGE, help="cached PostgreSQL fixture image")
+    parser.add_argument("--pg-major", type=int, default=POSTGRES_MAJOR, help="required server major")
     parser.add_argument(
         "--installed-jobs",
         choices=(1, 2),
@@ -838,6 +860,8 @@ def main(argv=None):
     # argparse does not check choices for string defaults passed via environment variables.
     if args.installed_jobs not in (1, 2):
         parser.error("--installed-jobs must be 1 or 2")
+    if args.pg_major < POSTGRES_MAJOR:
+        parser.error(f"--pg-major must be at least {POSTGRES_MAJOR}")
     try:
         with timed("preflight"):
             args.tmp_dir = outside(args.tmp_dir)
@@ -862,6 +886,7 @@ def main(argv=None):
                 CARGO_BUILD_JOBS="2",
                 CARGO_INCREMENTAL="0",
                 RUST_TEST_THREADS="2",
+                RUSTFLOW_QUALIFY_PG_MAJOR=str(args.pg_major),
             )
             interpreters = preflight(args, env)
         args.out_dir.mkdir(parents=True, exist_ok=True)

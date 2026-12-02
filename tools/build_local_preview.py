@@ -58,7 +58,7 @@ def platform_policy() -> tuple[str, str, str]:
             or minor not in (13, 14) or sysconfig.get_config_var("Py_GIL_DISABLED")):
         raise ValueError("preview builds require standard (GIL-enabled) CPython 3.13 or 3.14")
     # No Python extension/ABI dependency, but constrain the interpreter and platform.
-    return f"cp3{minor}-none-linux_x86_64", f">=3.{minor},<3.{minor + 1}", libc
+    return f"cp3{minor}-none-linux_x86_64", ">=3.13", libc
 
 
 def digest(data: bytes) -> str:

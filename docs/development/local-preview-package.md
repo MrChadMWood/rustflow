@@ -8,23 +8,32 @@ the wheel. The installed `flow` command is the preview Python CLI; it uses the
 native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
 `flow_sdk.local`; the other Python modules in the wheel are implementation detail.
 
-## Supported host and interpreter
+## Target floor and qualified preview
 
 - Native **x86-64 Linux with glibc**. Build and run on the same host, or on a
   matching host with compatible native system libraries. This is a
   `linux_x86_64` wheel, not `manylinux` or `musllinux`. The tag does not encode a
   minimum glibc or other system library version; pip's acceptance alone does
   not establish compatibility. No other architectures or OSes are covered.
-- Ordinary **GIL-enabled CPython 3.13 or 3.14** with venv and pip. Build with
+- The Python target minimum is **3.13** (`Requires-Python: >=3.13`). The
+  qualified interpreter combinations are ordinary **GIL-enabled CPython
+  3.13.15 and 3.14.7** with venv and pip on the Linux baseline above. Build with
   the same CPython minor version you intend to use for installation:
   `cp313-none-linux_x86_64` or `cp314-none-linux_x86_64`, respectively. There is
   no Python extension ABI dependency. Other implementations and free-threaded
-  builds are not qualified.
+  builds and newer minors are not qualified by this metadata floor.
 - The build requires Git, the repository's pinned Rust toolchain, a native C
   toolchain/linker, and locked Cargo dependency sources. Installation does not
   require Cargo, a compiler, a source tree on `PYTHONPATH`, or third-party Python
   packages. The builder does not alter the contributor-tool `pyproject.toml` or
   `uv.lock`.
+
+For distributable releases, prefer a product `pyproject.toml`/PEP 517 backend
+that reuses the provenance and license inventory, and build and verify the
+executable against an explicit native platform baseline before labeling it as
+portable. The current exact-Git-cut builder is for local qualification only;
+it does not establish a manylinux baseline. The process protocol does not need
+a Python extension or ABI3.
 
 ## Build and install
 

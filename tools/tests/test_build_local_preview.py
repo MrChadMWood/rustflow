@@ -132,6 +132,7 @@ class LocalPreviewPackage(unittest.TestCase):
             })
             self.assertIn(f"Tag: {tag}\n".encode(), package.read(f"{info}/WHEEL"))
             self.assertEqual(package.read(f"{info}/licenses/LICENSE"), b"fixture license\n")
+            self.assertIn(b"\nRequires-Python: >=3.13\n", package.read(f"{info}/METADATA"))
             source = json.loads(package.read(f"{info}/local-preview-source.json"))
             self.assertEqual(source["commit"], preview.git(repo, "rev-parse", "HEAD"))
             self.assertEqual(source["tree"], preview.git(repo, "rev-parse", "HEAD^{tree}"))

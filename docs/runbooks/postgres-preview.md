@@ -306,6 +306,18 @@ the credential check covers data handling, not password authentication.
 
 ## Limits
 
+The PostgreSQL target minimum is **16**. The qualified installed combination
+uses **PostgreSQL 16.4** through a local Unix socket, with GIL-enabled CPython
+3.13.15 or 3.14.7 on Linux x86-64/glibc. The cached Docker image is a fixture
+pin, not a deployment requirement. The `flow_native_v1` schema and version-1
+ordinary protocol are RustFlow contracts, not PostgreSQL version numbers.
+Use `--pg-image` and `--pg-major` together on the maintained qualification
+runner to test another server major. It verifies the running server version;
+a smoke run alone does not qualify that major. Full evidence must include
+schema initialization and reopen, claim and acceptance, replay, and restore.
+Investigate differences in index definition output rather than bypassing
+schema integrity checks.
+
 For [one opt-in ordinary retry and exact resume](ordinary-retry.md), reuse the
 original task source. This preview does not support cross-host workers, TCP or
 TLS, general continuation, or protected operations. For bounded scalar/control
