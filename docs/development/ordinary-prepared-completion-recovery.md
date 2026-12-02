@@ -50,9 +50,16 @@ it. An exact repeat checks **both** the record and digest and acknowledges
 metadata only, even at capacity. A different pair conflicts, and an absent key
 at capacity is refused. The publisher checks `fsync=on`, requests
 `synchronous_commit=on`, and returns `Fresh` only after its COMMIT is
-acknowledged. SQL/transport failure is unacknowledged, not inferred rollback;
-the dedicated publisher connection is discarded. Neither a discovery hit nor an
-exact repeat authorizes sending final acceptance. Only the original, still
+acknowledged through ReadyForQuery. Publication and discovery use the existing
+stock-driver Unix control transport: one absolute cutoff covers socket startup,
+authentication through ReadyForQuery, transaction SQL and COMMIT observation.
+The inventory decision uses the same parameterized SQL in the owned exchange
+and the manually held race transaction. Each owned inventory exchange has a
+dedicated connection, no background driver and no reuse after return. The
+server timeouts are additional limits, not the client deadline. SQL/transport
+failure is unacknowledged; local socket retirement proves neither rollback nor
+backend cleanup and does not refund a retained slot. Neither a discovery hit
+nor an exact repeat authorizes sending final acceptance. Only the original, still
 authorized caller could use a fresh publication acknowledgment as a necessary
 pre-send condition; the fixture does not grant or resume that authority.
 
@@ -83,10 +90,11 @@ match is not caller authentication, and a writer with unrestricted SQL access
 can bypass the adapter. Installed use still needs trusted endpoint provisioning
 and writer/reader authentication and privileges, including binding the original
 producer's publication to the exact live operation rather than letting a worker
-pre-pin an arbitrary commit key. The fixture's SQL statement/lock/idle limits
-are not a client wall-clock bound on startup, I/O, COMMIT or lost acknowledgment.
-Installed use needs a bounded owned exchange and refusal/retirement on ambiguous
-publication, cross-host availability or explicit refusal, and aggregate
+pre-pin an arbitrary commit key. The bounded owned exchange is Unix-only
+fixture plumbing, not a supported remote connection or an installed authority
+boundary. Installed use still needs cross-host availability with bounded
+authenticated startup and refusal/retirement on ambiguous publication (or
+explicit refusal of unsupported endpoints), and aggregate
 admission/retention and restore rules that do not collect unresolved records or
 versions. The serial table lock and 64-slot lifetime quota are fixture policies,
 not supported production sizing. No public path or native acceptance change is
@@ -95,28 +103,50 @@ fixture, a caller-private artifact root, a directory scan, or a supplied hash.
 
 ## Focused evidence
 
-The offline `prepared_ordinary` filter passed four CAS/record tests. The opt-in
-`postgres_inventory_race_reopen_and_native_receipt` test passed on disposable
-cached `postgres:16.4` (`16.4-1.pgdg120+2`, image ID
+Use disposable cached `postgres:16.4` (`16.4-1.pgdg120+2`, image ID
 `sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412`),
 with `--pull never --network none`, a private Unix socket, empty
-`listen_addresses`, `fsync=on`, and `synchronous_commit=on`:
+`listen_addresses`, `fsync=on`, and `synchronous_commit=on`. Use a **fresh**
+database per ignored test (`$fresh_socket_dir` below):
 
 ```sh
-cargo test -j 4 --offline --locked -p flow-cli --bin flow-local prepared_ordinary
+cargo test -j 2 --offline --locked -p flow-cli --bin flow-local prepared_ordinary
+cargo test -j 2 --offline --locked -p flow-store-postgres --features unix-control-test --lib owned_control
 RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
-  cargo test -j 4 --offline --locked -p flow-cli --bin flow-local \
+  cargo test -j 2 --offline --locked -p flow-cli --bin flow-local \
   postgres_inventory_race_reopen_and_native_receipt -- --ignored
+RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
+  cargo test -j 2 --offline --locked -p flow-cli --bin flow-local \
+  postgres_inventory_withheld_publication_ack_never_sends_acceptance -- --ignored
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
+  cargo test -j 2 --offline --locked -p flow-store-postgres --features unix-control-test --lib \
+  native_renewal_ack_then_retire_after_withheld_commit -- --ignored
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
+  cargo test -j 2 --offline --locked -p flow-store-postgres --features unix-control-test --lib \
+  exact_completion_ack_loss_and_lock_wait -- --ignored
 ```
 
-Both competing publishers were observed waiting on a real PostgreSQL lock.
-The reader missed the uncommitted pin, then reopened the winner; exact repeat
-acknowledged metadata and the differing version conflicted. A pin without a
-receipt was unresolved. After the original caller accepted, fresh connections
-replayed the exact receipt with no provider access. Lock timeouts returned
-errors rather than misses; digest, scope and native-evidence mismatches failed
-closed. The quota rejected a new pin but still allowed an exact repeat; the
-test ended with one native attempt, receipt and outbox row. The test uses a
-stub versioned reader for original acceptance and discards the returned receipt;
-it does not inject lost COMMIT I/O or qualify crash/power loss, installed
-authentication, cross-host recovery, restore activation or real provider I/O.
+Four CAS/record tests, the shared startup-without-ReadyForQuery test, and all
+four opt-in cases above passed. The PostgreSQL runs used separate disposable
+tmpfs-backed instances, limited to one CPU and 320 MiB each.
+
+The race observes both competing publishers waiting on a real PostgreSQL lock.
+The reader misses the uncommitted pin, then reopens the winner; exact repeat
+acknowledges metadata and the differing version conflicts. A pin without a
+receipt is unresolved. After the original caller accepts, fresh connections
+replay the exact receipt with no provider access. Lock timeouts are errors,
+not misses; digest, scope and native-evidence mismatches fail closed. The quota
+rejects a new pin but still allows an exact repeat; the test ends with one
+native attempt, receipt and outbox row. Original acceptance uses a stub
+versioned reader; its returned receipt is discarded, not faulted at COMMIT.
+
+The lost-publication-ACK case withholds the real inventory COMMIT and idle
+ReadyForQuery at a Unix relay. A fresh read-only connection sees the exact
+committed pin, but the producer returns unacknowledged at its 900 ms cutoff
+and the relay observes socket EOF before release. No late success is delivered.
+The guard never calls final acceptance, including on exact repeat; discovery
+miss/hit and native receipt miss do not reach a fresh write or provider port.
+The database retains one pin and one native attempt, with zero acceptance or
+outbox rows. This faults **publication**, not native acceptance, and does not
+qualify crash/power loss, installed authentication, cross-host recovery,
+restore activation, or real provider I/O.

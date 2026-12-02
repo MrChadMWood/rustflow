@@ -1,7 +1,10 @@
 //! Test-only inventory in the original deployment database. No installed selector.
 
 use super::*;
-use postgres::{Client, IsolationLevel, Transaction};
+use flow_store_postgres::owned_control::{FixtureMode, FixtureSql, fixture_transaction};
+use postgres::Client;
+use std::path::Path;
+use tokio_postgres::Config;
 
 const CAPACITY: i32 = 64;
 const SETTINGS: &str = "SET LOCAL statement_timeout = '5s';
@@ -34,7 +37,18 @@ impl From<postgres::Error> for InventoryError {
     }
 }
 
+impl From<PostgresError> for InventoryError {
+    fn from(_: PostgresError) -> Self {
+        Self::Unacknowledged
+    }
+}
+
 type Result<T> = std::result::Result<T, InventoryError>;
+
+struct Inventory<'a> {
+    socket: &'a Path,
+    config: &'a Config,
+}
 
 fn initialize(client: &mut Client) -> Result<()> {
     // Only a disposable test provisions this table. No native migration and
@@ -58,28 +72,29 @@ fn initialize(client: &mut Client) -> Result<()> {
 /// The producer gets an acknowledgment only after this transaction's COMMIT.
 /// A repeat acknowledges metadata, never a fresh acceptance send. This
 /// fixture has no acceptance send port or way to resume a producer.
-fn publish(mut client: Client, prepared: &PreparedOrdinary) -> Result<Publication> {
-    let mut tx = client
-        .build_transaction()
-        .isolation_level(IsolationLevel::ReadCommitted)
-        .start()?;
-    let publication = pin_in_transaction(&mut tx, prepared)?;
-    tx.commit()?;
-    Ok(publication)
-} // A dedicated connection is consumed, including on uncertainty.
+fn publish(
+    inventory: &Inventory<'_>,
+    prepared: &PreparedOrdinary,
+    until: Instant,
+) -> Result<Publication> {
+    fixture_transaction(
+        inventory.socket,
+        inventory.config,
+        FixtureMode::Publish,
+        until,
+        SETTINGS,
+        |tx| pin_in_transaction(tx, prepared),
+    )
+}
 
 // This helper also lets the race test hold the original insert before COMMIT.
-fn pin_in_transaction(
-    tx: &mut Transaction<'_>,
-    prepared: &PreparedOrdinary,
-) -> Result<Publication> {
+fn pin_in_transaction(tx: &mut dyn FixtureSql, prepared: &PreparedOrdinary) -> Result<Publication> {
     let record = prepared
         .canonical_bytes()
         .map_err(|_| InventoryError::InvalidRecord)?;
     let digest = identity::sha256_bytes(&record);
     let deployment = &prepared.completion.fence.deployment;
     let commit = &prepared.completion.commit;
-    tx.batch_execute(SETTINGS)?;
     tx.batch_execute("SET LOCAL synchronous_commit = 'on'")?;
     if !tx
         .query_one("SELECT current_setting('fsync') = 'on'", &[])?
@@ -132,9 +147,10 @@ fn pin_in_transaction(
 /// Discover by original scoped operation against the trusted DB, not a pin
 /// supplied by a caller. A miss might precede the publishing COMMIT.
 fn reopen(
-    client: &mut Client,
+    inventory: &Inventory<'_>,
     deployment: &Deployment,
     commit: &str,
+    until: Instant,
 ) -> Result<Option<PreparedOrdinary>> {
     if !valid_key(&deployment.namespace)
         || !valid_key(&deployment.incarnation)
@@ -142,12 +158,21 @@ fn reopen(
     {
         return Err(InventoryError::InvalidRecord);
     }
-    let mut tx = client
-        .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()?;
-    tx.batch_execute(SETTINGS)?;
+    fixture_transaction(
+        inventory.socket,
+        inventory.config,
+        FixtureMode::Discover,
+        until,
+        SETTINGS,
+        |tx| read_pin(tx, deployment, commit),
+    )
+}
+
+fn read_pin(
+    tx: &mut dyn FixtureSql,
+    deployment: &Deployment,
+    commit: &str,
+) -> Result<Option<PreparedOrdinary>> {
     if tx.query_opt(
         "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND namespace = $1 AND incarnation = $2",
         &[&deployment.namespace, &deployment.incarnation],
@@ -158,7 +183,6 @@ fn reopen(
         SELECT_PIN,
         &[&deployment.namespace, &deployment.incarnation, &commit],
     )?;
-    tx.commit()?;
     let Some(row) = pin else { return Ok(None) };
     let record: &[u8] = row.try_get(0)?;
     let digest: &[u8] = row.try_get(1)?;
@@ -176,13 +200,13 @@ fn reopen(
 /// or use the fresh acceptance port here. Pass the oracle error through as an
 /// error rather than treating it as a miss.
 fn resolve(
-    client: &mut Client,
+    inventory: &Inventory<'_>,
     deployment: &Deployment,
     commit: &str,
     owner: &mut Acceptance,
     until: Instant,
 ) -> Result<Option<Receipt>> {
-    match reopen(client, deployment, commit)? {
+    match reopen(inventory, deployment, commit, until)? {
         Some(prepared) => prepared
             .replay(owner, until)
             .map_err(InventoryError::Oracle),

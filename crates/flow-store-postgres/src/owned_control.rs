@@ -16,6 +16,8 @@ use tokio::{
 use tokio_postgres::{Config, Connection, NoTls, config::SslMode, tls::NoTlsStream};
 
 mod acceptance;
+#[cfg(feature = "unix-control-test")]
+pub use crate::transaction_sql::TransactionSql as FixtureSql;
 pub use acceptance::{Acceptance, CompletionDeadlines};
 
 struct Session {
@@ -67,30 +69,8 @@ impl Control {
         deployment: Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
-        validate(
-            valid_deployment(&deployment)
-                && config.get_user().is_some()
-                && config.get_dbname().is_some()
-                && config.get_ssl_mode() == SslMode::Disable,
-        )?;
-        let runtime = Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .map_err(|_| Error::ControlUnacknowledged)?;
-        let (client, connection) = within(&runtime, until, async {
-            let stream = UnixStream::connect(path)
-                .await
-                .map_err(|_| Error::ControlUnacknowledged)?;
-            // Includes startup/authentication through ReadyForQuery; no DNS,
-            // connector thread, internal socket clone, or driver task.
-            Ok(config.connect_raw(stream, NoTls).await?)
-        })?;
-        let mut session = Session {
-            runtime,
-            client,
-            connection,
-        };
+        validate(valid_deployment(&deployment))?;
+        let mut session = Session::connect(path, config, until)?;
         session.transaction(
             until,
             "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
@@ -130,7 +110,80 @@ impl Control {
     }
 }
 
+#[cfg(feature = "unix-control-test")]
+pub enum FixtureMode {
+    Publish,
+    Discover,
+}
+
+/// One dedicated fixture connection for a bounded side-table decision. The
+/// callback must use fixed SQL, propagate SQL errors, and do no blocking work
+/// outside of the exchange. It does not receive native task command authority.
+/// The connection is always retired (also on unwind), not pooled or detached.
+#[cfg(feature = "unix-control-test")]
+pub fn fixture_transaction<T, E: From<Error>>(
+    path: &Path,
+    config: &Config,
+    mode: FixtureMode,
+    until: Instant,
+    settings: &str,
+    decide: impl FnOnce(&mut dyn FixtureSql) -> Result<T, E>,
+) -> Result<T, E> {
+    let start = match mode {
+        FixtureMode::Publish => "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        FixtureMode::Discover => "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+    };
+    let mut session = Session::connect(path, config, until)?;
+    let mut exchange = session.begin(until, start, settings)?;
+    let value = decide(&mut exchange)?;
+    exchange.commit()?;
+    Ok(value)
+}
+
 impl Session {
+    fn connect(path: &Path, config: &Config, until: Instant) -> Result<Self, Error> {
+        validate(
+            config.get_user().is_some()
+                && config.get_dbname().is_some()
+                && config.get_ssl_mode() == SslMode::Disable,
+        )?;
+        let runtime = Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .map_err(|_| Error::ControlUnacknowledged)?;
+        let (client, connection) = within(&runtime, until, async {
+            let stream = UnixStream::connect(path)
+                .await
+                .map_err(|_| Error::ControlUnacknowledged)?;
+            // Includes startup/authentication through ReadyForQuery; no DNS,
+            // connector thread, internal socket clone, or driver task.
+            Ok(config.connect_raw(stream, NoTls).await?)
+        })?;
+        Ok(Self {
+            runtime,
+            client,
+            connection,
+        })
+    }
+
+    fn begin(
+        &mut self,
+        until: Instant,
+        start: &str,
+        settings: &str,
+    ) -> Result<Exchange<'_>, Error> {
+        // Stock async Transaction drops by queuing a rollback. Use explicit
+        // isolation/settings instead, with no drop exchange.
+        let mut exchange = Exchange {
+            session: self,
+            until,
+        };
+        exchange.batch(start)?;
+        exchange.batch(settings)?;
+        Ok(exchange)
+    }
+
     fn transaction<T>(
         &mut self,
         until: Instant,
@@ -138,18 +191,10 @@ impl Session {
         settings: &str,
         decide: impl FnOnce(&mut Exchange<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        // The stock async Transaction drops by queuing a rollback. Use the
-        // same explicit isolation/settings instead, with no drop exchange.
-        let mut exchange = Exchange {
-            session: self,
-            until,
-        };
-        exchange.batch(start)?;
-        exchange.batch(settings)?;
+        let mut exchange = self.begin(until, start, settings)?;
         match decide(&mut exchange) {
             Ok(value) => {
-                // batch_execute waits through the COMMIT's ReadyForQuery.
-                exchange.batch("COMMIT")?;
+                exchange.commit()?;
                 Ok(value)
             }
             Err(error @ (Error::Rejected(_) | Error::UnsupportedFormat)) => {
@@ -167,6 +212,11 @@ struct Exchange<'a> {
 }
 
 impl Exchange<'_> {
+    fn commit(&mut self) -> Result<(), Error> {
+        // Stock batch_execute waits through the COMMIT's ReadyForQuery.
+        self.batch("COMMIT")
+    }
+
     fn drive<T>(
         &mut self,
         request: impl AsyncFnOnce(&tokio_postgres::Client) -> Result<T, tokio_postgres::Error>,
@@ -204,6 +254,11 @@ impl Exchange<'_> {
 }
 
 impl TransactionSql for Exchange<'_> {
+    #[cfg(feature = "unix-control-test")]
+    fn batch_execute(&mut self, sql: &str) -> Result<(), Error> {
+        self.batch(sql)
+    }
+
     fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error> {
         self.drive(async |client: &tokio_postgres::Client| client.query(sql, params).await)
     }

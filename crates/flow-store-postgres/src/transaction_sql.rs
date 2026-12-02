@@ -3,7 +3,9 @@
 use super::*;
 
 /// Implement only for an adapter scoped to one open database transaction.
-pub(super) trait TransactionSql {
+pub trait TransactionSql {
+    #[cfg(all(unix, feature = "unix-control-test"))]
+    fn batch_execute(&mut self, sql: &str) -> Result<(), Error>;
     fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error>;
     fn query_opt(
         &mut self,
@@ -15,6 +17,11 @@ pub(super) trait TransactionSql {
 }
 
 impl TransactionSql for Transaction<'_> {
+    #[cfg(all(unix, feature = "unix-control-test"))]
+    fn batch_execute(&mut self, sql: &str) -> Result<(), Error> {
+        Ok(Transaction::batch_execute(self, sql)?)
+    }
+
     fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error> {
         Ok(Transaction::query(self, sql, params)?)
     }
