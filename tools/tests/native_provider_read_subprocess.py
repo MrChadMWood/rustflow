@@ -217,7 +217,7 @@ def queue_client(case, deadline):
     sequence = (1).to_bytes(8, "big")
     with socket.socket(fileno=0) as control:
         control.settimeout(role.remaining(deadline))
-        control.sendall(sequence + b"G")
+        control.sendall(sequence + b"G" + (int(deadline) * 1_000_000_000).to_bytes(8, "big"))
 
         def expect(kind):
             packet = b""

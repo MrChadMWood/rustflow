@@ -33,10 +33,14 @@ impl Window {
     }
 
     fn new(started: Instant, until_ms: i64, stop_at: Instant) -> Self {
+        Self::for_claim(started, until_ms, stop_at, LEASE_MS)
+    }
+
+    fn for_claim(started: Instant, until_ms: i64, stop_at: Instant, lease_ms: u32) -> Self {
         Self {
             // Sample before the command. Transaction/ack latency never counts
             // as additional authority in the local clock.
-            local: stop_at.min(started + Duration::from_millis(u64::from(LEASE_MS))),
+            local: stop_at.min(started + Duration::from_millis(u64::from(lease_ms))),
             until_ms,
             stop_at,
         }
@@ -64,6 +68,15 @@ impl Window {
         } else {
             Ok(())
         }
+    }
+
+    pub(super) fn io_deadline(self) -> Instant {
+        let now = Instant::now();
+        // The wall observation floors to milliseconds. Never use that last
+        // partial millisecond to authorize a provider exchange.
+        now + self
+            .remaining_at(now)
+            .saturating_sub(Duration::from_millis(1))
     }
 
     fn renew(self, control: &mut impl TaskCommands, claim: &Admission) -> Result<Self> {

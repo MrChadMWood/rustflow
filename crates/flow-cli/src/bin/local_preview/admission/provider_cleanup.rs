@@ -3,6 +3,7 @@
 use super::Refusal;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{FdFlags, fcntl_getfd};
+use rustix::time::{ClockId, clock_gettime};
 use std::{
     cell::Cell,
     io::{self, Read, Write},
@@ -64,16 +65,29 @@ impl CleanupOwner {
             Operation::Get => (b'G', &self.get),
             Operation::Put => (b'P', &self.put),
         };
-        if path != bound || deadline != self.deadline {
+        if path != bound || deadline > self.deadline {
             return Err(Refusal::Invalid);
         }
+        // Sample CLOCK_MONOTONIC first, then Instant, so the transmitted
+        // ceiling can be earlier but never later than the caller's deadline.
+        let sample = clock_gettime(ClockId::Monotonic);
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or(Refusal::Unavailable)?;
+        let cutoff = u64::try_from(
+            sample.tv_sec as u128 * 1_000_000_000 + sample.tv_nsec as u128 + remaining.as_nanos(),
+        )
+        .map_err(|_| Refusal::Invalid)?;
         let sequence = self
             .sequence
             .get()
             .checked_add(1)
             .ok_or(Refusal::Unavailable)?;
         self.sequence.set(sequence);
-        let request = frame(sequence, kind);
+        let mut request = [0; 17];
+        request[..9].copy_from_slice(&frame(sequence, kind));
+        request[9..].copy_from_slice(&cutoff.to_be_bytes());
         let mut remaining = request.as_slice();
         while !remaining.is_empty() {
             let n = self.io(PollFlags::OUT, deadline, || (&self.stream).write(remaining))?;
@@ -150,7 +164,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cleanup_requires_matching_terminal_and_original_cutoff() {
+    fn cleanup_accepts_earlier_exchange_cutoff_but_requires_matching_terminal() {
         let (caller, mut peer) = UnixStream::pair().unwrap();
         let get = Path::new("/get");
         let cutoff = Instant::now() + Duration::from_secs(2);
@@ -159,12 +173,17 @@ mod tests {
             owner.start(Operation::Get, get, cutoff + Duration::from_secs(1)),
             Err(Refusal::Invalid)
         );
+        assert_eq!(
+            owner.start(Operation::Get, get, Instant::now()),
+            Err(Refusal::Unavailable)
+        );
         peer.write_all(&frame(1, b'R')).unwrap();
-        assert_eq!(owner.start(Operation::Get, get, cutoff), Ok(1));
-        let mut start = [0; 9];
+        let short = cutoff - Duration::from_secs(1);
+        assert_eq!(owner.start(Operation::Get, get, short), Ok(1));
+        let mut start = [0; 17];
         peer.read_exact(&mut start).unwrap();
-        assert_eq!(start, frame(1, b'G'));
+        assert_eq!(start[..9], frame(1, b'G'));
         peer.write_all(&frame(2, b'T')).unwrap();
-        assert!(!owner.terminal(1, cutoff));
+        assert!(!owner.terminal(1, short));
     }
 }

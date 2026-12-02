@@ -143,8 +143,9 @@ impl ProviderObjects {
         &self,
         handoff: ProviderHandoff,
         permit: &mut ProviderPermit<'_>,
+        before: Option<Instant>,
     ) -> Result<Instant, Refusal> {
-        handoff.receive(permit, &self.get_path, &self.put_path)
+        handoff.receive(permit, &self.get_path, &self.put_path, before)
     }
 
     pub(in crate::runner) fn verify_return(
@@ -731,7 +732,7 @@ mod tests {
         let (local, permit) = pool.try_attempt(&demand).unwrap();
         let mut permit = permit.unwrap();
         let deadline = if let Some(handoff) = handoff {
-            provider.attach(handoff, &mut permit).unwrap()
+            provider.attach(handoff, &mut permit, None).unwrap()
         } else {
             let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
             let base = Instant::now();

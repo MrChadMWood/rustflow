@@ -147,6 +147,12 @@ fn accept_replacement(
         let relay =
             scope.spawn(|| relay::hold_commit(listener, &upstream, 3, held, closed, wait_release));
         let mut owner = attach(path);
+        assert!(matches!(
+            upload.complete_owned(&mut owner, completion, bundle, cutoff, Instant::now(),),
+            Err(Error::ControlUnacknowledged)
+        ));
+        assert!(observer.lookup(&completion.commit).unwrap().is_none());
+        println!("replacement-producer: expired acceptance budget refused before preflight or GET");
         let result = complete(&mut owner);
         assert!(
             matches!(result, Err(Error::ControlUnacknowledged)),
@@ -412,6 +418,7 @@ pub(super) fn replacement(
     const NAMES: [&str; 3] = ["produce", "consume", "missing"];
     const COMMITS: [&str; 3] = ["fixture:produced", "fixture:consumed", "fixture:missing"];
     const CAP: u64 = 96_000;
+    const FIRST_PRODUCER_LEASE_MS: u32 = 12_000;
     let index = match case {
         "replacement-producer" => 0,
         "replacement-consumer" => 1,
@@ -444,7 +451,7 @@ def check_role():
 def produce():
     check_role()
     import time
-    time.sleep(12)  # exercise the real renewal cadence during the Python body
+    time.sleep(12.2)  # entire first native lease elapses before body returns
     return {{"count": 41}}
 
 @task(inputs={{"value":"produce"}}, output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
@@ -541,8 +548,13 @@ def missing(value):
         .unwrap()
     });
     let started = Instant::now();
+    let first_lease_ms = if index == 0 {
+        FIRST_PRODUCER_LEASE_MS
+    } else {
+        child::LEASE_MS
+    };
     let claim = store
-        .claim(&entry.invocation.id, &worker, child::LEASE_MS)
+        .claim(&entry.invocation.id, &worker, first_lease_ms)
         .unwrap()
         .unwrap();
     let expected = |bytes: &[u8], version: &str| {
@@ -572,34 +584,18 @@ def missing(value):
     };
     let address = env::var("NATIVE_PROVIDER_FIXTURE_TASK_ADDRESS").unwrap();
     let exchange = child::DeploymentExchange::receive(&address);
-    let stage = |watch: Option<&crate::runner::lease::Watch>| {
-        provider_attempt::stage_with(
-            pool,
-            entry,
-            (&claim, started),
-            (Default::default(), inputs),
-            &objects,
-            (provider, handoff),
-            (child::Launch::DeploymentFixture(&exchange), || {
-                watch.is_none_or(|watch| watch.check().is_ok())
-            }),
-        )
-    };
-    let result = if let Some(control) = control {
-        let (result, window) = control
-            .supervise(&claim, started, |watch| Ok(stage(Some(watch))))
-            .unwrap();
-        let (until_ms, stop_at) = window.acknowledged_cutoffs();
-        assert!(until_ms > claim.lease_until_ms);
-        assert_eq!(Some(until_ms), native_cutoff);
-        assert_eq!(stop_at, provider_cutoff);
-        println!(
-            "{case}: timely renewal capped at original native cutoff; provider cutoff unchanged"
-        );
-        result
-    } else {
-        stage(None)
-    };
+    let authority = control.map_or(provider_attempt::Authority::Initial, |control| {
+        provider_attempt::Authority::Renewable(control, first_lease_ms)
+    });
+    let result = provider_attempt::stage_with(
+        pool,
+        entry,
+        (&claim, started),
+        (Default::default(), inputs),
+        &objects,
+        (provider, handoff),
+        (child::Launch::DeploymentFixture(&exchange), authority),
+    );
     assert!(observer.lookup(commit).unwrap().is_none());
     assert!(observer.lookup_bundle(commit).unwrap().is_none());
     let mut pending = observer.pending_outcomes(16).unwrap();
@@ -627,6 +623,23 @@ def missing(value):
     let provider_attempt::Staged::Uploaded(upload) = result.unwrap() else {
         panic!("expected ordinary object return");
     };
+    if let Some(cutoff) = native_cutoff {
+        let (until_ms, stop_at) = upload.window().unwrap().acknowledged_cutoffs();
+        let server_now: i64 = connect()
+            .query_one(
+                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        assert!(claim.lease_until_ms < server_now && server_now < until_ms);
+        assert_eq!(until_ms, cutoff);
+        assert_eq!(stop_at, provider_cutoff);
+        println!(
+            "{case}: initial={} < server_after_put={server_now} < renewed={until_ms}; original task and local cutoffs unchanged",
+            claim.lease_until_ms,
+        );
+    }
     assert_eq!(
         upload.reference(),
         &if index == 0 {

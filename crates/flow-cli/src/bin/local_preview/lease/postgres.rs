@@ -47,16 +47,36 @@ impl ReservedControl {
     }
 
     pub(in crate::runner) fn supervise<T>(
-        mut self,
+        self,
         claim: &Admission,
         started: Instant,
         prepare: impl FnOnce(&Watch) -> Result<T>,
     ) -> Result<(T, Window)> {
-        let initial = Window::new(
+        self.supervise_claim(claim, started, LEASE_MS, prepare)
+    }
+
+    pub(in crate::runner) fn initial_window(
+        &self,
+        claim: &Admission,
+        started: Instant,
+        lease_ms: u32,
+    ) -> Window {
+        Window::for_claim(
             started,
             claim.lease_until_ms,
             self.cutoff.min(started + SUPERVISION_LIMIT),
-        );
+            lease_ms,
+        )
+    }
+
+    pub(in crate::runner) fn supervise_claim<T>(
+        mut self,
+        claim: &Admission,
+        started: Instant,
+        first_lease_ms: u32,
+        prepare: impl FnOnce(&Watch) -> Result<T>,
+    ) -> Result<(T, Window)> {
+        let initial = self.initial_window(claim, started, first_lease_ms);
         // The shared loop joins after signalling stop. Only an in-flight
         // exchange can delay that join; it uses this absolute deadline and
         // retires locally without waiting for cleanup or a driver task.

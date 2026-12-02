@@ -6,6 +6,7 @@ use super::{
         Demand, LocalAdmission, Permit, ProviderPermit, Refusal, provider_handoff::ProviderHandoff,
     },
     check_claim, child,
+    lease::Window,
     object_io::{
         InputResolver,
         provider::{ProviderObjects, UploadFailure},
@@ -18,7 +19,18 @@ use flow_model::{
     native_task::{Admission, LossPolicy},
     ordinary_object::{ObjectFailure, ObjectPlan},
 };
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const PROVIDER_IO: Duration = Duration::from_secs(3);
+
+pub(super) enum Authority {
+    Initial,
+    #[cfg(test)]
+    Renewable(super::lease::postgres::ReservedControl, u32),
+}
 
 #[derive(Debug)]
 pub(super) enum Failure {
@@ -54,21 +66,25 @@ pub(super) struct UploadedReturn<'a> {
     deadline: Instant,
     claim: &'a Admission,
     claim_started: Instant,
+    window: Option<Window>,
 }
 
 impl UploadedReturn<'_> {
     fn check(&self) -> Result<(), Failure> {
         check(&self.permit, || {
-            live(self.claim, self.claim_started, self.deadline)
+            live(self.claim, self.claim_started, self.deadline, self.window)
         })
         .map_err(Failure::ChildOrAuthority)
     }
 
     pub(super) fn verify(self) -> Result<ArtifactRef, Failure> {
         self.check()?;
-        let verified =
-            self.provider
-                .verify_return(&self.permit, &self.reference, self.limit, self.deadline);
+        let verified = self.provider.verify_return(
+            &self.permit,
+            &self.reference,
+            self.limit,
+            io_deadline(self.deadline, self.window),
+        );
         confirmed(&self.permit)?;
         verified.map_err(|_| Failure::OutputUnverified)?;
         self.check()?;
@@ -81,6 +97,11 @@ impl UploadedReturn<'_> {
     }
 
     #[cfg(test)]
+    pub(super) fn window(&self) -> Option<Window> {
+        self.window
+    }
+
+    #[cfg(test)]
     pub(super) fn complete(
         &self,
         store: &mut flow_store_postgres::PostgresTasks,
@@ -90,6 +111,9 @@ impl UploadedReturn<'_> {
         deadline: Instant,
     ) -> Result<flow_model::native_task::Receipt, flow_store_postgres::Error> {
         self.check_envelope(completion, bundle)?;
+        if self.window.is_some() {
+            return Err(flow_store_postgres::Error::ControlUnacknowledged);
+        }
         // Replay remains metadata-only even once this attempt loses local
         // authority; an expired verification deadline prevents even a
         // zero-byte fresh GET.
@@ -121,6 +145,14 @@ impl UploadedReturn<'_> {
 
         self.check_envelope(completion, bundle)?;
         self.check().map_err(|_| PgError::ControlUnacknowledged)?;
+        let authority = self
+            .window
+            .map_or(self.deadline, |w| self.deadline.min(w.io_deadline()));
+        let preflight = preflight.min(authority);
+        let acceptance = acceptance.min(authority);
+        if Instant::now() >= preflight.min(acceptance) {
+            return Err(PgError::ControlUnacknowledged);
+        }
         let reader = self.provider.acceptance_reader(&self.permit, bundle)?;
         store.complete_s3_bundle(
             completion,
@@ -128,11 +160,9 @@ impl UploadedReturn<'_> {
             &reader,
             self.limit,
             CompletionDeadlines {
-                // The cleanup owner requires its exact attached deadline, not
-                // a second conversion of the deployment's monotonic cutoff.
-                artifact: self.deadline,
-                preflight: preflight.min(self.deadline),
-                acceptance: acceptance.min(self.deadline),
+                artifact: io_deadline(acceptance, self.window),
+                preflight,
+                acceptance,
             },
         )
     }
@@ -176,8 +206,8 @@ pub(super) fn prepare(
 
 /// Consumes the reservation and handoff once. Input identities must come from
 /// the ordinary caller's verified predecessor receipts for this acknowledged
-/// claim, not from the deployment channel. The deployment must preselect an
-/// absolute work cutoff inside that fence; no renewal is attempted here.
+/// claim, not from the deployment channel. This entry requires the fixed
+/// cutoff to fit inside the first acknowledged fence.
 pub(super) fn stage<'a>(
     pool: &'a LocalAdmission,
     entry: &Entry<'_>,
@@ -194,12 +224,14 @@ pub(super) fn stage<'a>(
         inputs,
         objects,
         provider,
-        (launch, || true),
+        (launch, Authority::Initial),
     )
 }
 
-/// An additional authority check can stop preparation earlier but cannot widen
-/// the original fixed provider budget, even after an acknowledged renewal.
+/// Renew only while the interruptible child exchange owns the task. In/out
+/// provider I/O runs under a single acknowledged window, with no concurrent
+/// renewal that could invalidate it mid-exchange. Native acceptance still
+/// fences independently against authoritative PostgreSQL state.
 pub(super) fn stage_with<'a>(
     pool: &'a LocalAdmission,
     entry: &Entry<'_>,
@@ -207,7 +239,7 @@ pub(super) fn stage_with<'a>(
     inputs: ResolvedInputs<'_>,
     objects: &ObjectPlan,
     (provider, handoff): (&'a ProviderObjects, ProviderHandoff),
-    (launch, authorized): (child::Launch<'_>, impl Fn() -> bool),
+    (launch, authority): (child::Launch<'_>, Authority),
 ) -> Result<Staged<'a>, Failure> {
     check_claim(entry, claim).map_err(Failure::ChildOrAuthority)?;
     if matches!(launch, child::Launch::Direct(_))
@@ -233,10 +265,23 @@ pub(super) fn stage_with<'a>(
     let demand = Demand::for_task(entry.task, objects).map_err(Failure::Admission)?;
     let (local, provider_permit) = pool.try_attempt(&demand).map_err(Failure::Admission)?;
     let mut provider_permit = provider_permit.ok_or(Failure::Admission(Refusal::Invalid))?;
+    let window = Cell::new(match &authority {
+        Authority::Initial => None,
+        #[cfg(test)]
+        Authority::Renewable(control, lease_ms) => {
+            Some(control.initial_window(claim, claim_started, *lease_ms))
+        }
+    });
     let deadline = provider
-        .attach(handoff, &mut provider_permit)
+        .attach(
+            handoff,
+            &mut provider_permit,
+            window
+                .get()
+                .map(|w| w.io_deadline().min(Instant::now() + PROVIDER_IO)),
+        )
         .map_err(Failure::Admission)?;
-    let live = || authorized() && live(claim, claim_started, deadline);
+    let live = || live(claim, claim_started, deadline, window.get());
     let check = || check(&provider_permit, live);
     let mut child_slot = ChildSlot {
         permit: Some(local),
@@ -248,11 +293,24 @@ pub(super) fn stage_with<'a>(
         inputs,
         Some(objects),
         Some(InputResolver::Provider(provider, &provider_permit)),
-        deadline,
+        io_deadline(deadline, window.get()),
         check,
         |request, descriptors| {
             child_slot.unconfirmed = true;
-            let reply = child::run_provider(launch, request, descriptors, live)?;
+            let reply = match authority {
+                Authority::Initial => child::run_provider(launch, request, descriptors, live)?,
+                #[cfg(test)]
+                Authority::Renewable(control, first_lease_ms) => {
+                    let (reply, confirmed) =
+                        control.supervise_claim(claim, claim_started, first_lease_ms, |watch| {
+                            child::run_provider(launch, request, descriptors, || {
+                                Instant::now() < deadline && watch.check().is_ok()
+                            })
+                        })?;
+                    window.set(Some(confirmed));
+                    reply
+                }
+            };
             child_slot.unconfirmed = false;
             Ok(reply)
         },
@@ -263,7 +321,11 @@ pub(super) fn stage_with<'a>(
         StagedReply::Object(stage, size, limit) => {
             let prefix = stage.freeze(limit, size).map_err(Failure::Stage)?;
             check().map_err(Failure::ChildOrAuthority)?;
-            let reference = provider.upload_once(&provider_permit, prefix, deadline);
+            let reference = provider.upload_once(
+                &provider_permit,
+                prefix,
+                io_deadline(deadline, window.get()),
+            );
             if matches!(
                 reference,
                 Err(UploadFailure::OutcomeUnknown | UploadFailure::InvalidAcknowledgedReference)
@@ -283,6 +345,7 @@ pub(super) fn stage_with<'a>(
                 deadline,
                 claim,
                 claim_started,
+                window: window.get(),
             })))
         }
         StagedReply::Other(AttemptReply::Succeeded(value @ WireValue::Scalar(_))) => {
@@ -294,9 +357,26 @@ pub(super) fn stage_with<'a>(
     }
 }
 
-fn live(claim: &Admission, claim_started: Instant, deadline: Instant) -> bool {
-    // Require the whole remaining budget to fit inside the confirmed lease.
+fn io_deadline(deadline: Instant, window: Option<Window>) -> Instant {
+    window.map_or(deadline, |window| {
+        deadline
+            .min(window.io_deadline())
+            .min(Instant::now() + PROVIDER_IO)
+    })
+}
+
+fn live(
+    claim: &Admission,
+    claim_started: Instant,
+    deadline: Instant,
+    window: Option<Window>,
+) -> bool {
     let now = Instant::now();
+    if let Some(window) = window {
+        return now < deadline && window.check().is_ok();
+    }
+    // Without supervision require the whole remaining budget to fit inside
+    // the first confirmed lease.
     now < deadline
         && deadline
             <= claim_started

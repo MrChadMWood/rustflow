@@ -41,18 +41,20 @@ impl ProviderHandoff {
         permit: &mut ProviderPermit<'_>,
         get: &Path,
         put: &Path,
+        before: Option<Instant>,
     ) -> Result<Instant, Refusal> {
         permit.check_attach()?;
         // The caller must not replace or refund a lost/invalid handoff. Before
         // any transport, charge its full capacity (no exchange size yet).
         permit.pending.set(Some(permit.peak.bytes));
         let deadline = cutoff(self.cutoff_ns)?;
+        let until = before.map_or(deadline, |cap| cap.min(deadline));
         check_socket(&self.rendezvous, SocketType::SEQPACKET)?;
         let mut frame = [0; 28];
         frame[..4].copy_from_slice(b"RFP1");
         frame[4..20].copy_from_slice(&self.ticket);
         frame[20..].copy_from_slice(&self.cutoff_ns.to_be_bytes());
-        let sent = socket_io(&self.rendezvous, PollFlags::OUT, deadline, || {
+        let sent = socket_io(&self.rendezvous, PollFlags::OUT, until, || {
             net::send(
                 &self.rendezvous,
                 &frame,
@@ -65,7 +67,7 @@ impl ProviderHandoff {
         let mut bytes = [0; 44];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut ancillary = RecvAncillaryBuffer::new(&mut space);
-        let message = socket_io(&self.rendezvous, PollFlags::IN, deadline, || {
+        let message = socket_io(&self.rendezvous, PollFlags::IN, until, || {
             net::recvmsg(
                 &self.rendezvous,
                 &mut [IoSliceMut::new(&mut bytes)],
@@ -80,7 +82,7 @@ impl ProviderHandoff {
                 .flags
                 .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
             || bytes[..28] != frame
-            || Instant::now() >= deadline
+            || Instant::now() >= until
         {
             return Err(Refusal::Unavailable);
         }
@@ -114,7 +116,7 @@ impl ProviderHandoff {
         }
         let owner = CleanupOwner::new(UnixStream::from(fd), get, put, deadline)
             .map_err(|_| Refusal::Invalid)?;
-        if Instant::now() >= deadline {
+        if Instant::now() >= until {
             return Err(Refusal::Unavailable);
         }
         permit.owner = Some(owner);
@@ -281,7 +283,7 @@ mod tests {
             };
             assert!(
                 handoff
-                    .receive(&mut provider, Path::new("/get"), Path::new("/put"))
+                    .receive(&mut provider, Path::new("/get"), Path::new("/put"), None)
                     .is_err(),
                 "{case}"
             );

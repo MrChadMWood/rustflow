@@ -15,6 +15,7 @@ from pathlib import Path
 from time import monotonic
 
 _FRAME = struct.Struct("!Qc")
+_START = struct.Struct("!QcQ")
 _HANDOFF = struct.Struct("!4s16sQ")
 _DIRECTORY = struct.Struct("!QQ")
 _OBSERVATION = 0.5
@@ -43,6 +44,14 @@ def _remaining(deadline):
     if (remaining := deadline - monotonic()) <= 0:
         raise TimeoutError("provider provisioning cutoff")
     return remaining
+
+
+def _cutoff(ns):
+    deadline = ns / 1_000_000_000
+    # Round down, comparing integers exactly (multiplication in float would
+    # round again).
+    n, d = deadline.as_integer_ratio()
+    return math.nextafter(deadline, -math.inf) if n * 1_000_000_000 > ns * d else deadline
 
 
 def _wait_event(fds, deadline):
@@ -128,12 +137,7 @@ class AttemptProviderOwner:
             ):
                 raise ProvisioningError("invalid private rendezvous")
             rendezvous.getpeername()  # reject an unconnected socket before waiting
-            deadline = cutoff_ns / 1_000_000_000
-            # Round the float ceiling down if the conversion rounded it up.
-            # Compare integers exactly (multiplying by 1e9 would round again).
-            n, d = deadline.as_integer_ratio()
-            if n * 1_000_000_000 > cutoff_ns * d:
-                deadline = math.nextafter(deadline, -math.inf)
+            deadline = _cutoff(cutoff_ns)
             request = _HANDOFF.pack(b"RFP1", ticket, cutoff_ns)
             rendezvous.settimeout(_remaining(deadline))
             packet, _, flags, _ = rendezvous.recvmsg(len(request))
@@ -213,10 +217,10 @@ class AttemptProviderOwner:
             sequence = 0
             while True:
                 frame = bytearray()
-                while len(frame) < _FRAME.size:
+                while len(frame) < _START.size:
                     try:
                         control.settimeout(_remaining(self._deadline))
-                        chunk = control.recv(_FRAME.size - len(frame))
+                        chunk = control.recv(_START.size - len(frame))
                     except TimeoutError:
                         if not frame:
                             return
@@ -226,18 +230,20 @@ class AttemptProviderOwner:
                     if not chunk:
                         raise ProvisioningError("truncated provider start")
                     frame.extend(chunk)
-                received, operation = _FRAME.unpack(frame)
+                received, operation, cutoff_ns = _START.unpack(frame)
                 sequence += 1
                 if received != sequence or operation not in (b"G", b"P"):
                     raise ProvisioningError("invalid provider start")
-                self._exchange(sequence, operation)
+                deadline = _cutoff(cutoff_ns)
+                if deadline > self._deadline or deadline <= monotonic():
+                    raise ProvisioningError("invalid provider exchange cutoff")
+                self._exchange(sequence, operation, deadline)
 
     def _reply(self, sequence, kind, deadline):
         self._control.settimeout(_remaining(deadline))
         self._control.sendall(_FRAME.pack(sequence, kind))
 
-    def _exchange(self, sequence, operation):
-        deadline = self._deadline
+    def _exchange(self, sequence, operation, deadline):
         terminal = deadline + _OBSERVATION
         path = self._directory / ("get" if operation == b"G" else "put")
         launch = self._launch

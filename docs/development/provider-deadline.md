@@ -80,13 +80,15 @@ task, provider bootstrap, or SDK child. The deployment owns the other end and
 must provision that end and its base control resources separately. Charge the
 caller's end and the full one-exchange topology in provider FD headroom.
 
-After charging the exchange, the caller sends a nine-byte control record
-(big-endian nonzero u64 sequence, then `G` or `P`). The deployment owner starts
-only the corresponding one-shot bootstrap for this attempt, under the provider
-role and the already selected absolute cutoff. It sends `R` with that sequence
-only when the matching protected endpoint is ready. It must prevent other
+After charging the exchange, the caller sends a 17-byte start record
+(big-endian nonzero u64 sequence, `G` or `P`, then a big-endian u64 absolute
+`CLOCK_MONOTONIC` cutoff in nanoseconds). The cutoff must be live and no later
+than the immutable attempt ceiling; the caller also bounds it by its confirmed
+authority for the exchange. The owner passes this earlier cutoff through bind,
+bootstrap and SDK supervision. It sends the nine-byte `R` record with that
+sequence only when the matching protected endpoint is ready. It must prevent other
 listeners, connections or path replacement from substituting for this
-exchange. Launch/readiness observation in the caller is bounded by the original
+exchange. Launch/readiness observation in the caller is bounded by the exchange
 deadline. The existing provider IPC still authenticates both data peers and
 handles the request exactly once; no control records or storage selectors go
 over that IPC.
@@ -101,7 +103,7 @@ unresolved charge. Closing the control stream is not evidence either.
 
 The caller closes its data socket and relinquishes the local PUT file or GET
 body before accepting the terminal record. Terminal observation is bounded by
-500 ms from observation start and by the original deadline plus 500 ms, with
+500 ms from observation start and by the exchange deadline plus 500 ms, with
 no extra provider work budget. Missing, truncated, late or mismatched records
 cannot clear the ticket or be replayed to advance it. Even a valid operation
 reply does not clear it. Conversely, a matching terminal record says nothing
@@ -116,9 +118,9 @@ composition for one admitted attempt. It creates a fresh control socket pair
 and claims a new attempt directory under a deployment-controlled local parent.
 The caller takes exactly one CLOEXEC endpoint; the owner keeps the other.
 Bind `CleanupOwner` to the two fixed socket paths and the same Linux monotonic
-cutoff, translated conservatively to `Instant`. A different deadline cannot
-start an exchange on that permit. The owner does not accept paths, deadlines,
-commands, auth, storage binding or credentials over the control channel. A
+cutoff, translated conservatively to `Instant`. An exchange can shorten but
+never extend that cutoff. The owner does not accept paths, executable commands,
+auth, storage binding or credentials over the control channel. A
 shared listener UID, readiness file, or provider data reply cannot substitute.
 
 The owner requires a dedicated, single-threaded Linux deployment process with
@@ -146,9 +148,9 @@ child-contained client factory, and exit zero only if that helper certifies
 supervision. Do not use ambient SDK profiles, credential chains, helpers or
 task data for provider config. The helper closes the sole listener on accept
 (disposing of the remaining queue and rights), then runs the one-shot
-supervisor with only the selected operation enabled and the unchanged work
-cutoff. The owner reaps the exact bootstrap via pidfd and unlinks its socket
-entry before sending a terminal record, no later than the work cutoff plus
+supervisor with only the selected operation enabled and the exchange cutoff.
+The owner reaps the exact bootstrap via pidfd and unlinks its socket
+entry before sending a terminal record, no later than the exchange cutoff plus
 500 ms. A launch, supervision or reap failure retires the owner without
 such a record. No numeric PID signal, replacement, or fallback follows.
 Leave the attempt directory reserved for deployment retirement; never adopt it
@@ -452,18 +454,30 @@ Use the command above with the exact test name
 `runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_postgres`.
 This case starts with an empty database and empty offline object store. A native
 worker submits the graph and runs its ordinary producer under the existing
-deployment-owned Python launch. The producer keeps its original 22-second
-fixture cutoff inside its first acknowledged lease and runs long enough for a
-real renewal on the reserved PostgreSQL control owner. Preparation checks the
-existing lease watch as well as the fixed cutoff; the watch can stop it earlier,
-not extend provider or task-launch permission. The renewed lease is acknowledged
-before acceptance and SQL confirms it was capped at the original persisted task
-deadline. This does not demonstrate provider work beyond the first lease.
+deployment-owned Python launch. The producer keeps its original local fixture
+cutoff (`floor(CLOCK_MONOTONIC) + 22 s`) and persisted native task cutoff (42 s
+from submission), but starts with a 12-second native lease. The role-separated
+body runs for more than 12 seconds, checking authority through the existing
+acknowledged lease watch in the caller. The reserved PostgreSQL owner renews at
+the ordinary 10-second cadence. The caller joins that owner before freezing or
+uploading the result. PostgreSQL's clock after the PUT must be beyond the first
+lease and below the acknowledged renewed lease, which is capped at the original
+persisted task deadline. The task launch and absolute local cutoff do not move.
+
+This composition does not renew through blocking provider I/O. Handoff and
+input staging fit the initial acknowledged window. Output copy/PUT and exact
+GET each have a separate three-second maximum in the renewable path, further
+clipped to the fixed local cutoff and the last confirmed window. The acceptance
+owner also has separate SQL deadlines clipped to that window, and native SQL
+rechecks the current fence. Protocol and supervisor deadlines bound local work
+and observation, not physical process exit or remote effects on revocation.
+Unconfirmed cleanup retains debt; unknown effects do not authorize repeat.
 
 One sealed PUT and one exact verifier GET precede PostgreSQL acceptance of
 `{"count":41}` at version `produced+1/=`. There is no seeded predecessor. The
-fixture withholds only the final acceptance connection's `COMMIT` response and
-`ReadyForQuery` after PostgreSQL commits. The caller reports unacknowledged, not
+fixture first refuses an expired acceptance budget without an extra GET or
+SQL decision. It then withholds the final acceptance connection's `COMMIT`
+response and `ReadyForQuery` after PostgreSQL commits. The caller reports unacknowledged, not
 success or rollback. The retired connection cannot be used again. An independent
 observer sees the receipt and bundle, and a separately reserved owner resolves
 the same in-memory completion and bundle from metadata alone. The fixture checks
