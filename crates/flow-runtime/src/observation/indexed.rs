@@ -15,6 +15,9 @@ pub fn register(
     directory: &Path,
     r: &wire::Registration,
 ) -> Result<Value, Error> {
+    if r.is_sealed_s3() {
+        return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+    }
     store.observation_invocation(|store, b| {
         let scope = ReadScope::granted(directory, b)?;
         store.indexed_register(intent, r, scope.root_witness()?, b)
@@ -41,11 +44,17 @@ fn step_admitted(
 ) -> Result<Value, Error> {
     let context = store.indexed_context(intent, catalog, b)?;
     if let Some(original) = context.get("original") {
+        if wire::SealedS3::matches_wire(&original["record"]["payload"]["data"]["file_witness"]) {
+            return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+        }
         return Ok(json!({"turn":original,"source_access":"NOT_REQUIRED"}));
     }
     let source = &context["source"];
     let sd = &source["record"]["payload"]["data"];
     let r = wire::Registration::parse(&sd["registration"], b.limits)?;
+    if r.is_sealed_s3() {
+        return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+    }
     let prior = &context["previous_source"]["record"]["payload"]["data"];
     if prior["progress"]["closed"] == true || !context["closed_generation"].is_null() {
         let turn = store.indexed_turn(

@@ -88,18 +88,61 @@ pub(super) fn is_kind(kind: &Value) -> bool {
     )
 }
 fn require_indexed(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
-    let workspace: String = c
-        .query_row(
-            "SELECT workspace_id FROM workspace_header WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(db_error)?;
+    let workspace = workspace_id(c)?;
     let genesis = file_outputs::read_fact(c, p, 1, "WORKSPACE_INITIALIZED", &workspace)?;
     if genesis["record_contracts"]["required_contracts"].get(wire::CAPABILITY)
         != Some(&object!(wire::CAPABILITY_VERSION))
     {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+    }
+    Ok(())
+}
+
+fn workspace_id(c: &Connection) -> Result<String, Error> {
+    c.query_row("SELECT workspace_id FROM workspace_header WHERE singleton=1", [], |r| r.get(0))
+        .map_err(db_error)
+}
+
+fn source_witness(r: &wire::Registration, root: &Value) -> Result<Option<wire::SealedS3>, Error> {
+    if r.is_sealed_s3() {
+        return wire::SealedS3::parse(root).map(Some);
+    }
+    root_witness(root)?;
+    if model::count(&root["mode"])? & 0o022 != 0 {
+        return Err(Error("UNSAFE_OBSERVATION_SOURCE"));
+    }
+    Ok(None)
+}
+
+fn capture_witness(witness: &Value) -> Result<(), Error> {
+    if wire::SealedS3::matches_wire(witness) {
+        wire::SealedS3::parse(witness).map(|_| ())
+    } else {
+        file_witness(witness)
+    }
+}
+
+fn segment_witness(
+    r: &wire::Registration,
+    root: &Value,
+    file: &Value,
+    segment: &Value,
+) -> Result<(), Error> {
+    if r.is_sealed_s3() {
+        if file != root {
+            return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+        }
+        let sealed = wire::SealedS3::parse(root)?;
+        if sealed.reference().byte_count() != model::count(&segment["byte_count"])?
+            || sealed.reference().blob_digest() != segment["source_digest"]
+        {
+            return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
+        }
+    } else {
+        file_witness(file)?;
+        if file["size"] != segment["byte_count"] || model::count(&file["mode"])? & 0o022 != 0 {
+            return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
+        }
     }
     Ok(())
 }
@@ -111,11 +154,9 @@ pub(super) fn validate_data(
     match kind {
         Some("IGENERATION") => {
             model::fields(d, &["registration", "root"])?;
-            wire::Registration::parse(&d["registration"], p.limits)?;
-            root_witness(&d["root"])?;
-            if d["registration"]["source"]["operational_profile_id"] != p.profile_id
-                || model::count(&d["root"]["mode"])? & 0o022 != 0
-            {
+            let r = wire::Registration::parse(&d["registration"], p.limits)?;
+            source_witness(&r, &d["root"])?;
+            if d["registration"]["source"]["operational_profile_id"] != p.profile_id {
                 return Err(Error("INVALID_OBSERVATION"));
             }
         }
@@ -148,7 +189,7 @@ pub(super) fn validate_data(
                 ],
             )?;
             valid_intent(model::text(&d["source_intent"])?)?;
-            file_witness(&d["head_witness"])?;
+            capture_witness(&d["head_witness"])?;
             let chain = d["chain"].as_array().ok_or(Error("INVALID_OBSERVATION"))?;
             if chain.len() > p.query_rows || (d["chain_ref"].is_null() && chain.is_empty()) {
                 return Err(Error("RESOURCE_LIMIT"));
@@ -249,7 +290,7 @@ pub(super) fn validate_data(
                 return Err(Error("INVALID_OBSERVATION"));
             }
             if d["status"] == "APPLIED" {
-                file_witness(&d["file_witness"])?;
+                capture_witness(&d["file_witness"])?;
                 model::digest(&d["input_cut"])?;
             }
         }
@@ -521,7 +562,14 @@ pub(super) fn validate_native(
     let mut projection_view = None;
     let mut discovery_view = None;
     match payload["kind"].as_str() {
-        Some("IGENERATION") => {}
+        Some("IGENERATION") => {
+            if wire::SealedS3::matches_wire(&d["root"]) {
+                let object = wire::SealedS3::parse(&d["root"])?;
+                if object.reference().workspace_id() != workspace_id(c)? {
+                    return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+                }
+            }
+        }
         Some("ICATALOG") => {
             for id in d["sources"].as_array().ok_or(Error("CORRUPT_STORE"))? {
                 source(c, p, model::text(id)?, birth, b)?;
@@ -595,6 +643,20 @@ pub(super) fn validate_native(
             }
             let s = source(c, p, model::text(&d["source_intent"])?, birth, b)?;
             let r = wire::Registration::parse(&data(&s)["registration"], p.limits)?;
+            if r.is_sealed_s3() {
+                let root = &data(&s)["root"];
+                let object = wire::SealedS3::parse(root)?;
+                let (head, manifest) = object.publication(&r, p.limits, b.object_bytes)?;
+                if d["head_witness"] != *root
+                    || d["head"] != head
+                    || d["chain"] != object!([manifest])
+                    || !d["chain_ref"].is_null()
+                {
+                    return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+                }
+            } else {
+                file_witness(&d["head_witness"])?;
+            }
             let expanded = if !d["chain_ref"].is_null() {
                 if d["chain"] != object!([]) {
                     return Err(Error("CORRUPT_STORE"));
@@ -791,6 +853,7 @@ pub(super) fn validate_native(
                     .ok_or(Error("CORRUPT_STORE"))?;
                 let raw = decode_capture(&d["capture_bytes"], b)?;
                 let r = wire::Registration::parse(registration, p.limits)?;
+                segment_witness(&r, &data(&s)["root"], &d["file_witness"], segment)?;
                 let (delta, occurrences) = project(
                     c,
                     p,
@@ -1307,10 +1370,6 @@ fn project(
         raw,
         file,
     } = input;
-    file_witness(file)?;
-    if file["size"] != segment["byte_count"] || model::count(&file["mode"])? & 0o022 != 0 {
-        return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
-    }
     let mut projection = object!([]);
     let mut occurrences = Vec::new();
     let mut loaded = std::collections::BTreeSet::new();
@@ -1521,6 +1580,7 @@ fn project(
                 || witness["source_digest"] != receipt["source_digest"]
                 || data(&old)["file_witness"] != *file
                 || bytes != raw
+                || (r.is_sealed_s3() && data(&old)["source_intent"] != *source)
             {
                 return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
             }
@@ -1555,10 +1615,14 @@ impl Store<'_> {
     ) -> Result<Value, Error> {
         read_operation::check_observation_budget(&self.connection, b)?;
         require_indexed(&self.connection, self.profile)?;
-        if r.value()["source"]["operational_profile_id"] != self.profile.profile_id
-            || model::count(&root["mode"])? & 0o022 != 0
-        {
+        if r.value()["source"]["operational_profile_id"] != self.profile.profile_id {
             return Err(Error("UNSAFE_OBSERVATION_SOURCE"));
+        }
+        if let Some(object) = source_witness(r, &root)? {
+            if object.reference().workspace_id() != workspace_id(&self.connection)? {
+                return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
+            }
+            object.publication(r, b.limits, b.object_bytes)?;
         }
         let key = object!([
             "indexed-generation",
@@ -1869,10 +1933,8 @@ impl Store<'_> {
                 .as_array()
                 .and_then(|a| a.get(index))
                 .ok_or(Error("INVALID_OBSERVATION"))?;
-            if file["size"] != segment["byte_count"] {
-                return Err(Error("OBSERVATION_SOURCE_CORRUPT"));
-            }
             let registration = wire::Registration::parse(registered, self.profile.limits)?;
+            segment_witness(&registration, &data(source_record)["root"], &file, segment)?;
             (delta, occurrences) = project(
                 &self.connection,
                 self.profile,

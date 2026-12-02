@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:rustflow:observation:indexed-publication-dev:1",
-  "title": "Local indexed publication wire, consumed by explicit indexed capability6",
+  "title": "Indexed observation publication wire, consumed by explicit indexed capability6",
   "description": "Development only. Native predicates additionally enforce UTF-8 byte limits, u64 overflow, pinned bundle bytes, canonical documents, full integrity, source containment, predecessor continuity and finite aggregate budgets. Schema URLs are passive data; native code never downloads schemas.",
   "oneOf": [
     { "$ref": "#/$defs/Registration" },
@@ -20,7 +20,7 @@
         "schema_version": { "const": 1 },
         "profile": { "enum": ["INDEXED_BATCHES/1", "SEALED_ATTEMPT/1"] },
         "source_id": { "$ref": "#/$defs/Text" },
-        "locator_scope": { "const": "direct-local-files" },
+        "locator_scope": { "enum": ["direct-local-files", "sealed-managed-s3/1"] },
         "source_policy_id": { "const": "immutable-generation/1" },
         "privacy_policy_id": { "const": "EXACT_NONSECRET_OBSERVATION_V1" },
         "operational_profile_id": { "$ref": "#/$defs/Text" },
@@ -42,11 +42,19 @@
         "event_schema_bundle_digest": { "$ref": "#/$defs/Digest" },
         "facet_schema_bundle_digest": { "$ref": "#/$defs/Digest" },
         "required_facets": { "type": "array", "maxItems": 1, "items": { "const": "rfStringFields" } },
-        "head_policy": { "const": "exclusive-owner-replace/1" },
+        "head_policy": { "enum": ["exclusive-owner-replace/1", "sealed-managed-s3/1"] },
         "framing": { "enum": ["u32be-envelope-event/1", "openlineage-2-0-2-json/1", "openlineage-2-0-2-jsonl/1", "openlineage-2-0-2-envelope/1"] }
       },
       "required": ["source", "wire", "producer_id", "generation_id", "head_locator", "producer_order_contract", "event_key_contract", "event_schema_bundle_digest", "facet_schema_bundle_digest", "required_facets", "head_policy", "framing"],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": { "properties": { "source": { "properties": { "locator_scope": { "const": "sealed-managed-s3/1" } } } } },
+      "then": { "properties": {
+        "source": { "properties": { "profile": { "const": "SEALED_ATTEMPT/1" } } },
+        "head_policy": { "const": "sealed-managed-s3/1" },
+        "head_locator": { "const": "sealed-object" },
+        "framing": { "not": { "const": "u32be-envelope-event/1" } }
+      } },
+      "else": { "properties": { "head_policy": { "const": "exclusive-owner-replace/1" } } }
     },
     "Head": {
       "type": "object",

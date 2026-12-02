@@ -1,6 +1,9 @@
 //! Explicit successor meanings. FILES_COMPAT registrations are never upgraded.
 use super::*;
 
+mod sealed_s3;
+pub use sealed_s3::SealedS3;
+
 pub const CAPABILITY: &str = "observation-indexed-projection-development";
 pub const CAPABILITY_VERSION: u64 = 6;
 pub const WIRE: &str = "rf-local-indexed-observation-dev/1";
@@ -11,6 +14,7 @@ const FRAMED_DEV: &str = "u32be-envelope-event/1";
 const FRAMED_STANDARD: &str = "openlineage-2-0-2-envelope/1";
 const STANDARD_JSON: &str = "openlineage-2-0-2-json/1";
 const STANDARD_JSONL: &str = "openlineage-2-0-2-jsonl/1";
+const SEALED_S3: &str = "sealed-managed-s3/1";
 pub fn standard_bundle_digest() -> String {
     identity::blob_digest(include_bytes!("event/openlineage-2-0-2-support.json"))
 }
@@ -61,7 +65,13 @@ impl Registration {
             || !["INDEXED_BATCHES/1", "SEALED_ATTEMPT/1"].contains(&text(&s["profile"])?)
             || s["privacy_policy_id"] != POLICY
             || s["source_policy_id"] != "immutable-generation/1"
-            || s["locator_scope"] != "direct-local-files"
+            || !(s["locator_scope"] == "direct-local-files"
+                && v["head_policy"] == "exclusive-owner-replace/1"
+                || s["locator_scope"] == SEALED_S3
+                    && s["profile"] == "SEALED_ATTEMPT/1"
+                    && v["head_policy"] == SEALED_S3
+                    && v["head_locator"] == "sealed-object"
+                    && v["framing"] != FRAMED_DEV)
             || if v["framing"] == FRAMED_DEV {
                 v["event_schema_bundle_digest"] != bundle_digest()
                     || v["facet_schema_bundle_digest"] != facet_bundle_digest()
@@ -70,7 +80,6 @@ impl Registration {
                 v["event_schema_bundle_digest"] != digest
                     || v["facet_schema_bundle_digest"] != digest
             }
-            || v["head_policy"] != "exclusive-owner-replace/1"
             || ![FRAMED_DEV, FRAMED_STANDARD, STANDARD_JSON, STANDARD_JSONL]
                 .contains(&text(&v["framing"])?)
             || v["producer_order_contract"] != ORDER
@@ -109,6 +118,9 @@ impl Registration {
     }
     pub fn value(&self) -> &Value {
         &self.0
+    }
+    pub fn is_sealed_s3(&self) -> bool {
+        self.0["source"]["locator_scope"] == SEALED_S3
     }
     pub fn id(&self, limits: Limits) -> Result<String, Error> {
         identity::content_id("scope", &self.0, limits)

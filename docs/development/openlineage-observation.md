@@ -101,8 +101,39 @@ truth; a supported whole-facet tombstone is represented as a deletion claim.
 No facet is used for readiness, publication, checks or native completion. Even
 `COMPLETE` remains an observation.
 
-This cut is local Linux/SQLite on the existing opt-in indexed observation
-workspace. It does not activate shared storage, add S3, tail a mutable file,
-provide the complete all-facet producer fixture matrix, or feed the native
-catalog/Parquet exporter. Those are separate release exits, not implied by
-local observation acceptance.
+The CLI cut is local Linux/SQLite on the existing opt-in indexed observation
+workspace. It does not tail a mutable file, provide the complete all-facet
+producer fixture matrix, or feed the native catalog/Parquet exporter.
+
+## Trusted in-process sealed S3 adapter
+
+`flow_runtime::observation::sealed_s3` uses the same journal and parser for one
+exact version per source registration. Use `SEALED_ATTEMPT/1` with both
+`locator_scope` and `head_policy` set to `sealed-managed-s3/1`, and `head_locator`
+set to `sealed-object`. This is not a live head: the trusted registration seals
+one existing managed S3 `ArtifactRef` and the expected record count. The
+journal's head and manifest encodings are derived from that seal, not fetched
+from the provider. The retained witness contains the exact artifact reference
+(workspace, bucket, provider version, expected byte count and digest, with the
+managed key derivable from workspace and digest). Use a fresh generation for a
+different object. All three standard-event framings use the existing parser.
+
+The runtime takes a deployment-owned `S3VersionReader`, not a URL, endpoint,
+credential, object key, or version supplied by a step request or an event. It
+uses the configured verifier for one bounded GET, checking workspace/bucket,
+provider-returned version, byte count and SHA-256 before projection. Missing,
+unverified or corrupt versions do not advance ingestion; they never fall back
+to latest. A committed intent and passive inspection resolve entirely from the
+local journal. This does not reauthorize native work or show that remote bytes
+remain available.
+
+**Installation boundary:** no production transport implements this reader on
+the installed observation route. Before activation, provision a trusted reader
+bound to the configured endpoint, partition, account/bucket owner and allowed
+managed keys/versions with authenticated, bounded I/O. The existing verifier's
+`ArtifactRef` contract is workspace-managed, so this cut does not read arbitrary
+third-party S3 keys or discover buckets/objects. Credentials and their binding
+stay outside retained observation records. The opt-in fixture
+`flow-runtime --test sealed_s3_observation` uses disposable loopback MinIO and
+does not qualify endpoint/owner enforcement, production credentials or shared
+workspace deployment.
