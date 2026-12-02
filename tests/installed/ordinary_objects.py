@@ -20,6 +20,7 @@ from zipfile import ZipFile
 
 from local_preview import ROOT, SENTINELS, command, db_snapshot, require
 from ordinary_rerun import check_effects, facts
+from ordinary_retry import now_ms, wait_until_eligible
 
 PROJECT = "rf_object_fixture"
 CUSTOM = {"id": "custom", "version": 1, "module": f"{PROJECT}.codec", "max_bytes": 1024}
@@ -51,6 +52,8 @@ class Point:
 CODEC = f"""\
 from pathlib import Path
 
+from flow_sdk.local import RetryTask
+
 from .model import Point, probe
 
 probe("codec-import")
@@ -60,7 +63,7 @@ def encode(point, stream, version):
     probe("encode")
     assert version == 1
     if Path("encode-fault").exists():
-        raise ValueError({SENTINELS[1]!r})
+        raise RetryTask({SENTINELS[1]!r})
     stream.write(f"point:{{point.x}}:{{point.y}}".encode("ascii"))
 
 
@@ -320,12 +323,12 @@ class Case:
     def invoke(self, label, argv, *, code=0):
         return json.loads(command(label, argv, self.cwd, self.env, code=code))
 
-    def stop(self):
+    def stop(self, mode="run"):
         return self.invoke(
             "bounded CLI run",
             [
                 self.flow,
-                "run",
+                mode,
                 self.source,
                 *self.storage,
                 "--workers",
@@ -454,6 +457,66 @@ def check_failed_output(case, stage, *, collision=None):
     case.inspect(failed)
 
 
+def enable_retry(case, policy):
+    text = case.source.read_text(encoding="utf-8").replace(
+        "from flow_sdk.local import task", "from flow_sdk.local import RetryTask, task"
+    )
+    text = text.replace(")\ndef producer():", f", retry={policy!r})\ndef producer():")
+    case.source.write_text(text, encoding="utf-8")
+    return text
+
+
+def check_retry(case):
+    policy = {"delay_ms": 2000, "max_retries": 2, "backoff": "exponential"}
+    source = enable_retry(case, policy)
+    started = now_ms()
+    stopped = case.stop()
+    waiting = rows(stopped)["producer"]
+    require(waiting.keys() == {"status", "eligible_at_ms"}, "retry accepted a result")
+    eligible = waiting["eligible_at_ms"]
+    require(
+        waiting["status"] == "retry_waiting" and type(eligible) is int
+        and started + policy["delay_ms"] <= eligible <= now_ms() + policy["delay_ms"],
+        "missing native eligibility timestamp",
+    )
+    check_nonresult(rows(stopped)["consumer"], "pending")
+    case.bodies(consumed=False)
+    case.inspect(stopped)
+    require(not list(case.cas.glob("*/blob-*")) and not case.probes(), "failed body staged an object")
+
+    for changed in (
+        source.replace("'delay_ms': 2000", "'delay_ms': 2001"),
+        source.replace("'max_bytes': 1024", "'max_bytes': 1025"),
+    ):
+        case.source.write_text(changed, encoding="utf-8")
+        command("changed exact pins", [case.flow, "resume", case.source, *case.storage],
+                case.cwd, case.env, code=2)
+        case.inspect(stopped)
+        case.bodies(consumed=False)
+    case.source.write_text(source, encoding="utf-8")
+    wait_until_eligible(eligible, max_delay_ms=policy["delay_ms"])
+
+    retried = case.stop("resume")
+    check_object(rows(retried)["producer"], CUSTOM, case.cas)
+    check_nonresult(rows(retried)["consumer"], "pending")
+    accepted = facts(case.db)[3]["producer"]
+    with sqlite3.connect(case.db) as con:
+        require(con.execute(
+            "SELECT epoch, eligible_at_ms - failed_at_ms, eligible_at_ms "
+            "FROM preview_retry_failure"
+        ).fetchall() == [(1, policy["delay_ms"], eligible)], "retry evidence changed on reopen")
+    case.input.write_text("must not be read again", encoding="utf-8")
+    finished = case.resume()
+    require(rows(finished)["producer"] == rows(retried)["producer"]
+            and facts(case.db)[3]["producer"] == accepted, "resume replaced the accepted retry result")
+    check_consumer(rows(finished)["consumer"])
+    probes = case.probes()
+    require(probes.get("encode") == probes.get("decode") == b"hit\n", "object was restaged")
+    require(case.resume() == finished and case.probes() == probes, "reopening repeated codec work")
+    check_effects(case.cwd, {"producer": 2, "consumer": 1})
+    case.inspect(finished)
+
+
 def check_journey(root, flow, python, env):
     def case(name, codec, produce, consume, payload="original"):
         return Case(root / name, flow, python, env, codec, produce, consume, payload)
@@ -464,6 +527,22 @@ def check_journey(root, flow, python, env):
         (case("custom", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME), CUSTOM),
     ]
     completed = [(journey, check_resume(journey, codec)) for journey, codec in cases]
+    check_retry(case(
+        "retry-custom", CUSTOM,
+        '    if Path("producer.effect").read_bytes() == b"producer\\n":\n'
+        '        raise RetryTask()\n' + CUSTOM_PRODUCE,
+        CUSTOM_CONSUME,
+    ))
+    unconfigured = case(
+        "unconfigured-retry", CUSTOM,
+        "    from flow_sdk.local import RetryTask\n    raise RetryTask()", CUSTOM_CONSUME,
+    )
+    failed = unconfigured.sdk_run(code=1)
+    producer = rows(failed)["producer"]
+    require(producer.keys() == {"status", "worker"} and producer["status"] == "failed",
+            "an undeclared retry was not an ordinary failure")
+    require(unconfigured.resume(code=1) == failed, "resume rearmed an undeclared retry")
+    unconfigured.bodies(consumed=False)
     sdk = case("sdk-custom", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
     sdk_report = sdk.sdk_run()
     tasks = rows(sdk_report)
@@ -489,6 +568,7 @@ def check_journey(root, flow, python, env):
         failure="decode",
     )
     broken = case("encode-failure", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    enable_retry(broken, {"delay_ms": 1})
     (broken.cwd / "encode-fault").touch()
     check_failed_output(broken, "encode")
     oversized = "x" * (CUSTOM["max_bytes"] + 1 - len(b"point:-7:"))
@@ -511,6 +591,7 @@ def check_journey(root, flow, python, env):
     )
 
     lost = case("unknown-exchange", "json", "    import os\n    os._exit(23)", JSON_CONSUME)
+    enable_retry(lost, {"delay_ms": 1})
     with lost.source.open("a", encoding="utf-8") as source:
         source.write('\n@task\ndef z_independent():\n    record("z_independent")\n    return 1\n')
     reply = command(
@@ -521,6 +602,14 @@ def check_journey(root, flow, python, env):
     lost.bodies(consumed=False)
     with sqlite3.connect(lost.db) as con:
         require(not con.execute("SELECT 1 FROM accepted").fetchall(), "unknown outcome accepted a receipt")
+    held = lost.resume(code=1)["tasks"]
+    check_nonresult(held["producer"], "held")
+    check_nonresult(held["consumer"], "blocked")
+    require(held["z_independent"].get("value") == 1, "hold blocked independent work")
+    check_effects(lost.cwd, {"producer": 1, "z_independent": 1})
+    with sqlite3.connect(lost.db) as con:
+        require(not con.execute("SELECT 1 FROM preview_retry_failure").fetchall(),
+                "unknown outcome gained a retry")
 
     # Also prove passive inspection works with neither code nor object data
     # available, not merely with the same decoders already installed.

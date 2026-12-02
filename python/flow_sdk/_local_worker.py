@@ -232,7 +232,8 @@ def _request(raw, stages=None):
         if artifacts or parameter is not None or materialization_assets is not None:
             raise ValueError("invalid route for object worker request")
         staging = _object_staging(object_io, inputs, name, tasks, stages)
-        return code, name, inputs, False, False, None, None, False, None, staging, stages
+        retry_enabled = "retry" in tasks[name]
+        return code, name, inputs, retry_enabled, False, None, None, False, None, staging, stages
     if object_io is not _NO_OBJECT_IO:
         raise ValueError("object worker request needs an object plan")
     if artifacts:

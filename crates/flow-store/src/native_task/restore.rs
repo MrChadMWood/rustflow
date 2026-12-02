@@ -253,7 +253,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
         }
         SqliteTaskStore::read_local_preview(conn)?;
     } else {
-        super::preview_retry::validate_history(conn, &namespace)?;
+        super::preview_retry::validate_history(conn, &namespace, None)?;
     }
     super::worker_checkpoint::validate_history(conn, &namespace)?;
     super::preview_rerun_target::validate_history(conn)?;

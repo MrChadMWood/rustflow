@@ -153,7 +153,7 @@ class ObjectTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     call()
             for option in (
-                "assets=[]", "assets=['ns:a']", "retry={'delay_ms': 1}",
+                "assets=[]", "assets=['ns:a']",
                 "after=['root'], trigger_rule='all_done'", "deadline_at_ms=1",
             ):
                 self.source.write_text(_SOURCE.replace("@task\ndef scalar", f"@task({option})\ndef scalar"))
@@ -164,6 +164,13 @@ class ObjectTests(unittest.TestCase):
                 local.resume_linked(self.source, self.db, artifact_root=self.root)
             with self.assertRaises(ValueError):
                 local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
+            self.source.write_text(_SOURCE.replace(
+                'output_codec="json"', 'output_codec="json", retry={"delay_ms": 1}',
+            ))
+            with self.assertRaisesRegex(ValueError, "linked output_codec"):
+                local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
+            with self.assertRaisesRegex(ValueError, "linked output_codec"):
+                local.resume_linked(self.source, self.db, artifact_root=self.root)
         self.source.write_text(_SOURCE)
         opts = {"command": "resume", "artifact_root": self.root}
         for maximum in (None, 1):
@@ -184,6 +191,24 @@ class ObjectTests(unittest.TestCase):
         self.source.write_text(_IMPORT + "@task\ndef root(): return False\n")
         with self.assertRaisesRegex(ValueError, "max_attempts"):
             local._run_request(self.source, self.db, 1, max_attempts=1, **opts)
+
+    def test_managed_task_classifies_only_its_declared_body_retry(self):
+        source = _SOURCE.replace(
+            _IMPORT, "from flow_sdk.local import RetryTask, task\n"
+        ).replace(
+            'output_codec="json"', 'output_codec="json", retry={"delay_ms": 1}'
+        ).replace(
+            'return {"items": [None, False, 1, 1.25, "é"]}', "raise RetryTask()"
+        )
+        with self.assertRaises(local.RetryTask):
+            self._execute(
+                source=source.replace(', retry={"delay_ms": 1}', ""),
+                object_io={"inputs": {}, "output": self._stage()},
+            )
+        self.assertEqual(
+            self._execute(source=source, object_io={"inputs": {}, "output": self._stage()}),
+            {"version": 1, "status": "retryable"},
+        )
 
     def test_worker_stages_large_objects_without_returning_bytes_on_the_pipe(self):
         expected = "🚀" * (256 * 1024)

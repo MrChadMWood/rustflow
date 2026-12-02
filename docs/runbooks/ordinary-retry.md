@@ -78,7 +78,7 @@ refusal.
 
 ### Use a bounded retry budget on ordinary SQLite
 
-For an unconfigured scalar SQLite run, opt into more retries with
+For an unconfigured SQLite scalar or managed-object run, opt into more retries with
 `retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"}`.
 `max_retries` counts retries **after** the initial attempt (one through three;
 default one). `backoff` is `"fixed"` (default) or `"exponential"`. The latter
@@ -87,9 +87,15 @@ store records each classified failure and its chosen eligibility time. Reopening
 or resuming early does not consume a retry or recalculate that time. Once the
 budget is exhausted, another `RetryTask` is a definitive failure.
 
-Non-default policies are refused on PostgreSQL, artifact-enabled, configured
-placement, materialization, and linked rerun routes. There is no jitter.
-Uncertain loss still does not authorize repetition.
+Managed-object plans use the same scheduler. A retry can take already accepted
+objects as arguments or accept a new managed return using the retained codec.
+A failed input read, decode, encode, size check, or output write is a stage
+failure even if codec code raised `RetryTask`. Object plans with any retry
+declaration cannot use linked rerun.
+
+Non-default policies are refused on PostgreSQL, legacy bytes-artifact,
+configured placement, materialization, and linked rerun routes. There is no
+jitter. Uncertain loss still does not authorize repetition.
 
 ### Set an absolute cutoff on a task
 

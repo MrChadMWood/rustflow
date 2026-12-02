@@ -142,7 +142,9 @@ impl SqliteTaskStore {
                 return Ok(None);
             }
             #[cfg(target_os = "linux")]
-            if let Some(plan) = super::ordinary_object::read(tx)? {
+            let objects = super::ordinary_object::read(tx)?;
+            #[cfg(target_os = "linux")]
+            if let Some(plan) = &objects {
                 if !matches!(route, ClaimRoute::Regular)
                     || protected.is_some()
                     || expected_consumption.is_some()
@@ -164,7 +166,8 @@ impl SqliteTaskStore {
                     || deployment.namespace != local_preview::NAMESPACE
                     || id.run != local_preview::RUN
                     || invocation.definition != id.revision
-                    || invocation.output_contract != local_preview::output_contract()
+                    || (objects.is_none()
+                        && invocation.output_contract != local_preview::output_contract())
                     || placement.is_some()
                     || !super::preview_retry::extended_route(tx)?)
             {

@@ -311,10 +311,7 @@ impl Plan {
                     || plan.has_all_done()
                     || plan.has_deadlines()
                     || plan.repair_source.is_some()
-                    || plan
-                        .tasks
-                        .iter()
-                        .any(|task| task.retry.is_some() || !task.assets.is_empty())))
+                    || plan.tasks.iter().any(|task| !task.assets.is_empty())))
             || (plan.has_deadlines()
                 && (materialization
                     || plan.artifacts

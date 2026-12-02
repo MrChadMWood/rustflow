@@ -50,8 +50,10 @@ pending work without recreating a producer. Verify structured and packaged objec
 handoff above the control-frame ceiling, accepted-input reuse after restart,
 size and stage failures and passive inspection. Known decode, input read,
 encode, size-limit and output write failures are fixed failure codes, not safe
-retries. Unknown child exchange or commit remains an uncertainty boundary.
-Shared or configured access, linked rerun, checkpoints, retries/deadlines,
+retries. An exact `RetryTask` from an opted-in body uses the existing native
+ordinary retry authority with the same retained codec plan; acceptance and
+unknown outcomes retain the same fences and holds. Linked JSON rerun does not
+support retry declarations. Shared or configured access, checkpoints, deadlines,
 named outputs, YAML choices, required scientific fixture qualification, and
 resource/asset composition remain release obligations, not implied support.
 

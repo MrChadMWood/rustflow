@@ -45,7 +45,7 @@ impl SqliteTaskStore {
                     task.predecessors,
                     None,
                     None,
-                    Some(placement::CompletionPin::FreshPreview(None)),
+                    Some(placement::CompletionPin::FreshPreview(task.retry)),
                 )?(tx, deployment)?;
             }
             tx.execute(
@@ -78,7 +78,7 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         for task in tasks {
-            verify_pins(&tx, task.invocation, task.predecessors, None, None)?;
+            verify_pins(&tx, task.invocation, task.predecessors, task.retry, None)?;
         }
         tx.commit()?;
         Ok(())
@@ -94,9 +94,7 @@ pub(super) fn validate_request(
     require(deployment.namespace == local_preview::NAMESPACE && objects.is_valid())?;
     let digest = objects.digest();
     require(tasks.iter().all(|task| {
-        task.invocation.id.run == local_preview::RUN
-            && task.invocation.output_contract == digest
-            && task.retry.is_none()
+        task.invocation.id.run == local_preview::RUN && task.invocation.output_contract == digest
     }))?;
     require(
         objects
@@ -222,7 +220,7 @@ impl RetainedPlan {
             || stored.invocation.output_contract != self.digest
             || stored.invocation.loss_policy != LossPolicy::Hold
             || stored.placement.is_some()
-            || stored.retry.is_some()
+            || (self.linked && stored.retry.is_some())
             || stored.all_done
             || stored.deadline_at_ms.is_some()
             || !preview_retry::ordinary_route(conn, id)?

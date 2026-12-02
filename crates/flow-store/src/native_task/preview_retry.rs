@@ -1,6 +1,6 @@
 //! Ordinary-preview binding and explicit failure classification, independent of loss recovery.
 
-use super::{local_preview::*, *};
+use super::{local_preview::*, ordinary_object::RetainedPlan, *};
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,7 +73,7 @@ impl SqliteTaskStore {
     }
 
     /// Create a complete ordinary graph with optional scalar all_done joins.
-    /// Extended retry policies require a fresh, unconfigured scalar graph.
+    /// On this route, extended retry policies require a fresh, unconfigured scalar graph.
     /// Join names form a set; each joins at least one parent and has no retry.
     /// The trusted caller must forbid data and asset bindings on join tasks.
     pub fn submit_local_preview_plan_with_control(
@@ -196,7 +196,11 @@ impl SqliteTaskStore {
         self.write(|tx, deployment| {
             let id = &fence.invocation;
             let stored = read_invocation(tx, id)?.ok_or(Rejection::Stale)?;
-            validate_ordinary_request(deployment, &stored.invocation, stored.retry)?;
+            let objects = ordinary_object::read(tx)?;
+            validate_ordinary_request(deployment, &stored.invocation, stored.retry, objects.as_ref())?;
+            if let Some(plan) = &objects {
+                plan.codec(tx, id)?;
+            }
             if !ordinary_route(tx, id)? {
                 return Err(Rejection::Conflict.into());
             }
@@ -271,7 +275,7 @@ fn validate_control_plan<'a>(
         }
     }
     for task in tasks {
-        validate_ordinary_request(deployment, task.invocation, task.retry)?;
+        validate_ordinary_request(deployment, task.invocation, task.retry, None)?;
     }
     Ok(joins)
 }
@@ -335,22 +339,33 @@ pub(super) fn validate_request(
     retry: Option<RetryPolicy>,
 ) -> Result<()> {
     require(!retry.is_some_and(|policy| policy.is_extended()))?;
-    validate_ordinary_request(deployment, invocation, retry)
+    validate_ordinary_request(deployment, invocation, retry, None)
 }
 
 fn validate_ordinary_request(
     deployment: &Deployment,
     invocation: &Invocation,
     retry: Option<RetryPolicy>,
+    objects: Option<&RetainedPlan>,
 ) -> Result<()> {
+    let contract_matches = match objects {
+        Some(plan) => {
+            !plan.linked
+                && plan.revision == invocation.id.revision
+                && plan.digest == invocation.output_contract
+        }
+        None => {
+            invocation.output_contract == output_contract()
+                || (invocation.output_contract == artifact_output_contract()
+                    && !retry.is_some_and(|policy| policy.is_extended()))
+        }
+    };
     require(
         deployment.namespace == NAMESPACE
             && invocation.is_valid()
             && invocation.id.run == RUN
             && invocation.definition == invocation.id.revision
-            && (invocation.output_contract == output_contract()
-                || (invocation.output_contract == artifact_output_contract()
-                    && !retry.is_some_and(|policy| policy.is_extended())))
+            && contract_matches
             && invocation.loss_policy == LossPolicy::Hold
             && retry.is_none_or(|policy| policy.is_valid()),
     )
@@ -385,7 +400,11 @@ pub(super) fn extended_route(tx: &Connection) -> Result<bool> {
     Ok(!placed && super::preview_rerun_target::read_link(tx)?.is_none())
 }
 
-pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+pub(super) fn validate_history(
+    conn: &Connection,
+    namespace: &str,
+    objects: Option<&RetainedPlan>,
+) -> Result<()> {
     let invalid: bool = conn.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM attempt a JOIN invocation i USING (run, revision, task)
@@ -452,7 +471,7 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
             loss_policy: LossPolicy::Hold,
         };
         let policy = read_retry_policy(row, 6)?.ok_or(CommandError::Format)?;
-        validate_ordinary_request(&deployment, &invocation, Some(policy))
+        validate_ordinary_request(&deployment, &invocation, Some(policy), objects)
             .map_err(|_| CommandError::Format)?;
         let predecessors: Vec<String> =
             serde_json::from_str(row.get_ref(9)?.as_str().map_err(|_| CommandError::Format)?)

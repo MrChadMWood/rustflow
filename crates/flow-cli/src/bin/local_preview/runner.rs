@@ -1018,7 +1018,9 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
-            if (plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines())
+            if (plan.has_all_done()
+                || (plan.has_extended_retry() && !plan.has_objects())
+                || plan.has_deadlines())
                 && (!matches!(backend, Backend::Sqlite(_))
                     || plan.placement.is_some()
                     || plan.artifacts
@@ -1404,10 +1406,14 @@ fn resume_linked(
 }
 
 fn supports_linked_objects(plan: &Plan) -> bool {
-    plan.tasks
-        .iter()
-        .filter_map(|task| task.output_codec.as_ref())
-        .all(|codec| codec.id == CodecId::Json)
+    !plan.has_objects()
+        || plan.tasks.iter().all(|task| {
+            task.retry.is_none()
+                && task
+                    .output_codec
+                    .as_ref()
+                    .is_none_or(|codec| codec.id == CodecId::Json)
+        })
 }
 
 fn continue_linked<S: PreviewStore + Send>(
@@ -2052,7 +2058,7 @@ where
             };
             let result = match prepared {
                 Ok((result, timing)) => {
-                    let retry = if matches!(&result, AttemptResult::Retryable) && !managed {
+                    let retry = if matches!(&result, AttemptResult::Retryable) {
                         timing.check().and_then(|()| {
                             store
                                 .record_preview_retry(&claim.fence)

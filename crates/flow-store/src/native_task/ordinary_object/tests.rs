@@ -69,9 +69,17 @@ fn object_descriptor_insert_and_invocations_commit_together() {
     let scratch = Scratch::new("ordinary-object-atomic-submit");
     let path = scratch.path().join("tasks.db");
     let mut store = SqliteTaskStore::initialize(&path, local_preview::NAMESPACE).unwrap();
-    let objects = plan(4);
+    let mut objects = plan(4);
+    *objects.outputs.get_mut("producer").unwrap() = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: 4,
+        module: None,
+    };
     let producer = task("producer", &objects);
-    let graph = [submission(&producer, &[])];
+    let mut graph = [submission(&producer, &[])];
+    let retry = RetryPolicy::fixed(60_000);
+    graph[0].retry = Some(retry);
     store
         .conn
         .execute_batch(
@@ -90,7 +98,48 @@ fn object_descriptor_insert_and_invocations_commit_together() {
         .execute_batch("DROP TRIGGER reject_plan")
         .unwrap();
     store.submit_local_object_plan(&graph, &objects).unwrap();
-    assert_eq!(store.ready(None, 64).unwrap().ready, [producer.id]);
+    assert_eq!(
+        store.ready(None, 64).unwrap().ready,
+        std::slice::from_ref(&producer.id)
+    );
+    let worker = store.register_worker("worker").unwrap();
+    let fence = store
+        .claim(&producer.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap()
+        .fence;
+    assert!(store.record_preview_retry(&fence).unwrap());
+    assert!(store.record_preview_retry(&fence).unwrap()); // exact acknowledgment replay
+    assert!(store.ready(None, 64).unwrap().ready.is_empty());
+    assert!(
+        store
+            .claim(&producer.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let read = SqliteTaskStore::open_read_only(&path).unwrap();
+    read.verify_local_object_plan(&graph, &objects).unwrap();
+    assert!(matches!(
+        read.prepare_local_preview_selection(
+            &graph,
+            &["producer".into()],
+            false,
+            false,
+            Some(&objects)
+        ),
+        Err(local_preview::PreviewRerunError::Mismatch)
+    ));
+    assert!(matches!(
+        read.local_preview_snapshot().unwrap()[0].state,
+        local_preview::TaskState::RetryWaiting { .. }
+    ));
+    for changed in [None, Some(RetryPolicy::fixed(1))] {
+        graph[0].retry = changed;
+        assert!(matches!(
+            read.verify_local_object_plan(&graph, &objects),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
 }
 
 #[test]
@@ -405,7 +454,7 @@ fn object_failure_is_fixed_passive_and_graph_is_closed() {
         .unwrap()
         .unwrap()
         .fence;
-    assert!(store.record_preview_retry(&root).is_err());
+    assert!(!store.record_preview_retry(&root).unwrap());
     let mut failure = Completion {
         fence: root,
         commit: "object-failure".into(),

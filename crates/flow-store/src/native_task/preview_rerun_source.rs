@@ -66,7 +66,9 @@ impl SqliteTaskStore {
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
         if let Some(objects) = objects {
-            if !PreviewRerun::supports_objects(objects) {
+            if !PreviewRerun::supports_objects(objects)
+                || source.iter().any(|task| task.retry.is_some())
+            {
                 return Err(PreviewRerunError::Mismatch);
             }
             super::ordinary_object::validate_request(&self.deployment, source, objects)

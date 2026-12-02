@@ -241,7 +241,7 @@ def task(
     (1–3, excluding the initial attempt) defaults to 1. Optional ``backoff``
     defaults to ``"fixed"``; ``"exponential"`` doubles the delay for each
     successive retry, starting with ``delay_ms``. Non-default values require
-    an ordinary unconfigured scalar SQLite run or resume.
+    an ordinary unconfigured scalar or managed-object SQLite run or resume.
 
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
@@ -273,7 +273,8 @@ def task(
     (default 16 MiB; from 1 byte to 64 MiB). Built-ins require version 1.
     For ``id="custom"``, name an importable ``module`` providing
     ``encode(value, file, version)`` and ``decode(file, version)``. Use pickle
-    and custom codecs only with trusted code and object stores.
+    and custom codecs only with trusted code and object stores. A task body
+    can opt into retry; codec and storage failures do not schedule retries.
     """
     if deadline_at_ms is not _DEADLINE_OMITTED and not _positive_i64(deadline_at_ms):
         raise ValueError(_DEADLINE_VALUE_ERROR)
@@ -666,11 +667,11 @@ def _plan(source, *, subset_parameter=None, allow_assets=True):
     if _has_objects(tasks.values()) and (
         has_asset_declaration
         or any(
-            not options.keys().isdisjoint(("trigger_rule", "retry", "deadline_at_ms", "subsettable"))
+            not options.keys().isdisjoint(("trigger_rule", "deadline_at_ms", "subsettable"))
             for options in tasks.values()
         )
     ):
-        raise ValueError("output_codec cannot share a plan with assets, all_done, retry or deadlines")
+        raise ValueError("output_codec cannot share a plan with assets, all_done or deadlines")
     if has_asset_declaration or any("trigger_rule" in options for options in tasks.values()):
         _reject_deadlines(
             tasks.values(), reason="plans with asset declarations or all_done are unsupported"
@@ -1259,7 +1260,7 @@ def _execution_request(
         if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
             raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
         attempt_args = ["--max-attempts", "1"]
-    if not unconfigured_scalar_sqlite:
+    if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(plan["tasks"])
     _reject_subsettable(plan["tasks"])
     if placement is not None:

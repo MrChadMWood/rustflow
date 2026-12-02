@@ -252,7 +252,7 @@ impl SqliteTaskStore {
                 let retry = read_retry_policy(row, 11)?;
                 if let Some(plan) = &objects
                     && (plan.revision != id.revision
-                        || retry.is_some()
+                        || (plan.linked && retry.is_some())
                         || !row.get::<_, bool>(20)?)
                 {
                     return Err(CommandError::Format);
@@ -445,7 +445,7 @@ impl SqliteTaskStore {
                 return Err(CommandError::Format);
             }
         }
-        super::preview_retry::validate_history(tx, NAMESPACE)?;
+        super::preview_retry::validate_history(tx, NAMESPACE, objects.as_ref())?;
         validate_closed_graph(&tasks)?;
         Ok((revision, tasks))
     }
