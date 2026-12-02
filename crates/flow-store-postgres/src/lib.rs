@@ -26,6 +26,7 @@ mod dispatch_gate;
 mod non_start;
 mod once;
 mod once_recovery;
+mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
 mod placement;
@@ -66,6 +67,9 @@ impl From<Rejection> for Error {
 
 impl From<postgres::Error> for Error {
     fn from(value: postgres::Error) -> Self {
+        if value.code().is_some_and(|code| code.code() == "RF001") {
+            return Rejection::Conflict.into();
+        }
         Self::Database(value)
     }
 }
@@ -115,6 +119,7 @@ impl PostgresTasks {
 
     fn initialize_schema(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<(), Error> {
         tx.batch_execute(include_str!("task_v1.sql"))?;
+        tx.batch_execute(include_str!("ordinary_object.sql"))?;
         tx.batch_execute(include_str!("outbox.sql"))?;
         tx.batch_execute(include_str!("trigger.sql"))?;
         tx.batch_execute(include_str!("trigger_delivery.sql"))?;
@@ -255,6 +260,14 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
     let current: bool = tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.deployment_incarnation') IS NOT NULL
+               AND to_regclass('flow_native_v1.preview_object_plan') IS NOT NULL
+               AND 2 = (SELECT count(*) FROM pg_catalog.pg_trigger
+                 WHERE NOT tgisinternal AND (tgenabled = 'A' OR
+                   (tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica')) AND (
+                   (tgrelid = to_regclass('flow_native_v1.invocation') AND tgname = 'close_object_graph'
+                    AND tgfoid = to_regprocedure('flow_native_v1.close_object_graph()'))
+                   OR (tgrelid = to_regclass('flow_native_v1.preview_object_plan') AND tgname = 'protect_object_plan'
+                    AND tgfoid = to_regprocedure('flow_native_v1.protect_object_plan()'))))
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                   WHERE attrelid = to_regclass('flow_native_v1.placement_head')
                     AND attname = 'installed_preview' AND NOT attisdropped)
