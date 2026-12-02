@@ -65,6 +65,35 @@ fn replacement_provision() {
         GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO rf_discovery;
         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO rf_discovery;")
         .unwrap();
+    if let Some(path) = env::var_os("RF_M201_TLS_PROVISION") {
+        tx.batch_execute("CREATE ROLE rf_renew; CREATE ROLE rf_accept; CREATE ROLE rf_oracle;
+            GRANT CONNECT ON DATABASE fenced_0 TO rf_renew, rf_accept, rf_oracle;
+            GRANT USAGE ON SCHEMA flow_native_v1 TO rf_renew, rf_accept, rf_oracle;
+            GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO rf_renew, rf_accept, rf_oracle;
+            GRANT UPDATE (singleton) ON flow_native_v1.deployment TO rf_oracle;
+            GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA flow_native_v1 TO rf_renew, rf_accept;
+            REVOKE INSERT, UPDATE, DELETE ON flow_native_v1.deployment, flow_native_v1.deployment_incarnation FROM rf_renew, rf_accept;
+            GRANT UPDATE (singleton) ON flow_native_v1.deployment TO rf_renew, rf_accept;
+            GRANT USAGE ON ALL SEQUENCES IN SCHEMA flow_native_v1 TO rf_native, rf_accept, rf_renew;").unwrap();
+        let passwords: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        tx.batch_execute("SET LOCAL password_encryption='scram-sha-256'; SET LOCAL log_min_error_statement=panic").unwrap();
+        for role in [
+            "rf_native",
+            "rf_renew",
+            "rf_accept",
+            "rf_discovery",
+            "rf_oracle",
+        ] {
+            let password = &passwords[role];
+            assert!(password.len() == 48 && password.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(
+                tx.batch_execute(&format!("ALTER ROLE {role} LOGIN PASSWORD '{password}'"))
+                    .is_ok(),
+                "TLS fixture identity provisioning refused"
+            );
+        }
+    }
     tx.commit().unwrap();
     let cluster: String = admin
         .query_one(

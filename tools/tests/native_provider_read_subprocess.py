@@ -146,7 +146,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
 
     role.check_namespace()
     ssh_mode = mode.startswith("replacement-ssh")
-    withhold_publication = mode in ("replacement-publication-lost", "replacement-ssh-lost")
+    withhold_publication = mode in ("replacement-publication-lost", "replacement-ssh-lost", "replacement-ssh-tls-lost")
     assignment_fault = mode.removeprefix("replacement-assignment-") if mode.startswith("replacement-assignment-") else ""
     if withhold_publication or assignment_fault or ssh_mode:
         mode = "replacement"
@@ -291,18 +291,34 @@ def queue_client(case, deadline):
 
 
 def run_replacement(role, test, pg, withhold_publication, assignment_fault, *, ssh=None):
+    from tools.tests import publication_tls_fixture
+
+    directory = os.environ.get("RF_M201_TLS_DIRECTORY")
+    with ExitStack() as stack:
+        tls = stack.enter_context(publication_tls_fixture.mapped(Path(directory), Path.cwd(), role.CALLER)) if directory else None
+        run_replacement_inner(role, test, pg, withhold_publication, assignment_fault, ssh, tls)
+
+
+def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault, ssh, tls):
     from tools.deployment_assignment import AssignmentError, AssignmentPlan, AssignmentStore
 
-    setup = subprocess.run(publisher_test("replacement_provision"), env=replacement_db_env(pg),
+    setup_env = replacement_db_env(pg)
+    if tls:
+        setup_env["RF_M201_TLS_PROVISION"] = str(Path(os.environ["RF_M201_TLS_DIRECTORY"]) / "credentials.json")
+    setup = subprocess.run(publisher_test("replacement_provision"), env=setup_env,
                            stdin=subprocess.DEVNULL, pass_fds=(pg[0],), check=True, timeout=8,
                            stdout=subprocess.PIPE, text=True)
     [identity] = [json.loads(line.removeprefix("ASSIGNMENT_DEPLOYMENT "))
                   for line in setup.stdout.splitlines() if line.startswith("ASSIGNMENT_DEPLOYMENT ")]
+    tls_env = {}
+    if tls:
+        tls_env = {"RF_M201_TLS_PRIVATE": str(tls[0]), "RF_M201_TLS_PORT": str(tls[1]),
+                   "RF_M201_TLS_DEPLOYMENT": json.dumps(identity)}
     if ssh is not None:
         [cluster] = [line.removeprefix("ASSIGNMENT_CLUSTER ") for line in setup.stdout.splitlines()
                      if line.startswith("ASSIGNMENT_CLUSTER ")]
         ssh = (*ssh, cluster)
-    plan = AssignmentPlan(identity["namespace"], identity["incarnation"], "mapped-replacement", 1,
+    plan = AssignmentPlan(identity["namespace"], identity["incarnation"], "mapped-replacement", 3 if tls else 1,
                           13, 256 * 1024**2, 256)
     assignments = AssignmentStore(Path.cwd() / "assignments", plan)
     assignments.initialize()
@@ -314,7 +330,7 @@ def run_replacement(role, test, pg, withhold_publication, assignment_fault, *, s
     newer = versions / "produced-v2"
     run_cleanup_case(role, test, producer, handoff=True, pg=pg,
                      withhold_publication=withhold_publication, assignment_slot=(assignments, 0),
-                     assignment_fault=assignment_fault, ssh=ssh)
+                     assignment_fault=assignment_fault, ssh=ssh, tls_env=tls_env, tls_relay=bool(tls))
     reopened = AssignmentStore(Path.cwd() / "assignments", plan)
     try:
         reopened.debit(0, cutoff_ns=monotonic_ns() + 1_000_000_000)
@@ -341,16 +357,38 @@ def run_replacement(role, test, pg, withhold_publication, assignment_fault, *, s
     print("producer exited and was reaped; removed its entire attempt directory", flush=True)
     # New caller, no provider or task rendezvous, no producer files or envelope.
     env = replacement_db_env(pg)
+    env.update(tls_env)
+    if tls:
+        env.pop("NATIVE_PROVIDER_FIXTURE_PG_FD")
+        from tools.tests.publication_tls_fixture import ROLES, credentials
+
+        recovery_uid = 32
+        assert recovery_uid not in (role.CALLER, role.PROVIDER, role.TASK, 31)
+        env["RF_M201_TLS_PRIVATE"] = str(credentials(Path(os.environ["RF_M201_TLS_DIRECTORY"]),
+                                                   Path.cwd() / "recovery-tls", recovery_uid, ROLES[3:]))
+    else:
+        recovery_uid = role.CALLER
     env["NATIVE_PROVIDER_FIXTURE_RECOVERY_COMMIT"] = commit
     if withhold_publication:
         env["NATIVE_PROVIDER_FIXTURE_WITHHOLD_PUBLICATION"] = "1"
-    subprocess.run(
-        [str(Path.cwd() / "client"), "--ignored", "--exact",
-         "runner::object_io::provider::attempt_fenced_fixture::replacement_receipt_caller",
-         "--nocapture"],
-        env=env, pass_fds=(pg[0],), user=role.CALLER, group=role.CALLER, extra_groups=(),
-        stdin=subprocess.DEVNULL, timeout=8, check=True,
-    )
+    def recover():
+        subprocess.run(
+            [str(Path.cwd() / "client"), "--ignored", "--exact",
+             "runner::object_io::provider::attempt_fenced_fixture::replacement_receipt_caller",
+             "--nocapture"],
+            env=env, pass_fds=() if tls else (pg[0],), user=recovery_uid, group=recovery_uid, extra_groups=(),
+            stdin=subprocess.DEVNULL, timeout=8, check=True,
+        )
+    if tls:
+        recovery = AssignmentStore(Path.cwd() / "recovery-assignment", AssignmentPlan(
+            plan.namespace, plan.incarnation, "mapped-metadata-recovery", 1, 2, 1, 32,
+        ))
+        recovery.initialize()
+        grant = recovery.debit(0, cutoff_ns=monotonic_ns() + 8_000_000_000)
+        env["RF_M201_TLS_CALLER_STARTS"] = str(grant.sql_starts)
+        grant.start_caller(recover)
+    else:
+        recover()
     if withhold_publication:
         role.check(set(versions.iterdir()) == {exact}, "lost publication entered another PUT")
         return
@@ -358,9 +396,11 @@ def run_replacement(role, test, pg, withhold_publication, assignment_fault, *, s
     # identical bytes. Checking just the digest cannot distinguish it.
     newer.write_bytes(exact.read_bytes())
     os.chown(newer, role.PROVIDER, role.PROVIDER)
-    run_cleanup_case(role, test, consumer, handoff=True, pg=pg, ssh=ssh)
+    run_cleanup_case(role, test, consumer, handoff=True, pg=pg, ssh=ssh, tls_env=tls_env, tls_relay=bool(tls),
+                     assignment_slot=(assignments, 1) if tls else None)
     exact.unlink()
-    run_cleanup_case(role, test, missing, handoff=True, pg=pg, ssh=ssh)
+    run_cleanup_case(role, test, missing, handoff=True, pg=pg, ssh=ssh, tls_env=tls_env, tls_relay=bool(tls),
+                     assignment_slot=(assignments, 2) if tls else None)
     role.check(set(versions.iterdir()) == {newer, versions / "consumed-v1"},
                "unexpected offline object versions")
 
@@ -414,7 +454,7 @@ def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fd
 
 
 def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False,
-                     assignment_slot=None, assignment_fault="", ssh=None):
+                     assignment_slot=None, assignment_fault="", ssh=None, tls_env=None, tls_relay=False):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -486,6 +526,8 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             "for mode in (os.X_OK, os.W_OK))"
         )
         paths = [f"/proc/self/cwd/{case}/endpoint"]
+        if tls_env:
+            paths.append(tls_env["RF_M201_TLS_PRIVATE"])
         if assignment:
             paths.append("/proc/self/cwd/assignments")
         subprocess.run(
@@ -514,6 +556,9 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
         publisher_port = None
         if replacement:
             env.update(replacement_db_env(pg))
+            env.update(tls_env or {})
+            if tls_env and case != "replacement-producer":
+                env["RF_M201_TLS_CALLER_STARTS"] = str(assignment.sql_starts)
             if assignment_fault:
                 env["NATIVE_PROVIDER_FIXTURE_ASSIGNMENT_FAULT"] = assignment_fault
         if case == "replacement-producer":
@@ -663,7 +708,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             # The enclosing fixture owns the one daemon independently. Keep
             # checking for unaccounted per-attempt children, including zombies.
             _, server, _ = ssh
-            role.check(server.poll() is None and len(Path("/proc/thread-self/children").read_text().split()) == 1,
+            role.check(server.poll() is None and len(Path("/proc/thread-self/children").read_text().split()) == 1 + tls_relay,
                        "owner left a child beyond the separately supervised SSH fixture server")
         else:
             try:

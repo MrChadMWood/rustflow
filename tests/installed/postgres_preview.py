@@ -106,7 +106,7 @@ class Journey:
             )
 
     @contextmanager
-    def server(self, image, *, persistent=False, expected_major=None):
+    def server(self, image, *, persistent=False, expected_major=None, namespace_loopback=False):
         # The server user can create the socket; the host's 0700 parent keeps it
         # private. Trust authentication is confined to this throwaway cluster.
         self.socket.mkdir()
@@ -142,7 +142,8 @@ class Journey:
                     'if [ ! -s "$PGDATA/PG_VERSION" ]; then '
                     'gosu postgres initdb --auth-local=trust --auth-host=reject -D "$PGDATA"; fi; '
                     'exec gosu postgres postgres -D "$PGDATA" '
-                    "-c listen_addresses= -c unix_socket_directories=/run/rustflow",
+                    f"-c listen_addresses={'127.0.0.1' if namespace_loopback else ''} "
+                    "-c unix_socket_directories=/run/rustflow",
                 ],
                 timeout=45,
             )
@@ -151,8 +152,9 @@ class Journey:
             check_postgres_version(version, major)
             print(f"PostgreSQL fixture: image={image} expected_major={major} server_version_num={version}", flush=True)
             require(
-                not self.sql("postgres", "SHOW listen_addresses").strip(),
-                "test server is configured to listen on TCP",
+                self.sql("postgres", "SHOW listen_addresses").strip()
+                == ("127.0.0.1" if namespace_loopback else ""),
+                "unexpected PostgreSQL listen scope",
             )
         except (AssertionError, subprocess.TimeoutExpired) as error:
             if cid.is_file():

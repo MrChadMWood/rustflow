@@ -55,12 +55,14 @@ def main(binary, workspace, mode="fenced"):
                  "claim-commit-lost": 1, "claim-commit-deadline": 1, "replacement": 1,
                  "replacement-publication-lost": 1, "replacement-assignment-mismatch": 1,
                  "replacement-assignment-ambiguous": 1, "replacement-ssh": 1,
-                 "replacement-ssh-lost": 1}[mode]
+                 "replacement-ssh-lost": 1, "replacement-ssh-tls": 1,
+                 "replacement-ssh-tls-lost": 1}[mode]
     with TemporaryDirectory(prefix="rf-fenced-") as directory:
         journey = Journey(Path(directory).resolve(), Path(docker).resolve())
         namespace = ("unshare", "--user", "--map-root-user", "--map-auto", "--net")
         ssh = mode.startswith("replacement-ssh")
-        with journey.server(POSTGRES_IMAGE, expected_major=16) as version:
+        tls = mode.startswith("replacement-ssh-tls")
+        with journey.server(POSTGRES_IMAGE, expected_major=16, namespace_loopback=tls) as version:
             if version != "160004":
                 raise RuntimeError(f"expected PostgreSQL 16.4, got {version}")
             for index in range(databases):
@@ -71,6 +73,10 @@ def main(binary, workspace, mode="fenced"):
                     "--memory-swap=320m", journey.name,
                 ], timeout=5)
                 peer_auth(journey, namespace, ssh)
+            if tls:
+                from tools.tests.publication_tls_fixture import configure
+
+                tls_directory = configure(journey)
             # Keep the host's 0700 parent intact. Pass just the directory FD
             # across unshare, then only to the native caller (not the provider).
             fd = os.open(journey.socket, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -82,7 +88,9 @@ def main(binary, workspace, mode="fenced"):
                         binary, mode, workspace, str(fd),
                     ],
                     cwd=root, pass_fds=(fd,), check=True, timeout=55,
-                    env={**os.environ, **({"RF_M201_SSH_SOCKET": str(journey.socket)} if ssh else {})},
+                    env={**os.environ, **({"RF_M201_SSH_SOCKET": str(journey.socket)} if ssh else {}),
+                         **({"RF_M201_TLS_DIRECTORY": str(tls_directory)}
+                            if tls else {})},
                 )
             finally:
                 os.close(fd)

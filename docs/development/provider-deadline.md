@@ -370,13 +370,41 @@ disposable inventory schema/grants, Unix native sessions and an offline object
 provider. No production SSH/root policy, live versioned storage, or installed
 shared-dispatch journey is implied.
 
-The remaining caller join is the managed launcher's delivery of the exact
-acknowledged native scope and one-use allowances to the DB host, and the
-caller's use of retained `ProvisionedTls` for native submission/claim/renewal,
-acceptance and discovery with their separate startup permits. There is no
-caller transport selector, automated host provisioning or inventory schema
-installer in this slice. Do not substitute the ignored fixture program or
-choose a fallback based on connection failure.
+The same installed owner is also composed with the retained authenticated
+PostgreSQL TLS path:
+
+```sh
+RF_M201_INSTALLED_OWNER="$fixture/install/bin/flow-publication-owner" \
+  cargo test --offline --locked -p flow-cli --features remote-pg-inventory-test \
+  --bin flow-local -- --ignored --exact \
+  runner::object_io::provider::attempt_fenced_fixture::installed_publication_owner_tls_postgres --nocapture
+```
+
+This fixture needs already provisioned OpenSSL and socat. Its disposable PG
+16.4 container has no network interface beyond loopback. Fixture-only byte
+relays join the worker loopback to the container loopback through a private
+Unix socket without terminating TLS or publishing a host TCP port. The worker
+uses a pinned DER root, certificate DNS name and distinct fixture SCRAM
+identities. The original and replacement claims, producer renewal, final
+acceptance, discovery and replay consume the pre-debited startup allowances
+through the retained TLS owners with no socket fallback. The separately
+mapped metadata-only replay UID receives only discovery/oracle credentials
+and no Unix socket descriptor. The installed forced
+command still uses separate bounded local peer starts for allocation,
+publication and retirement. The mapped task cannot traverse the worker's
+credential directory, and the task launch descriptor check stays in force.
+
+The positive case runs past the initial lease, accepts after a fresh reply,
+replays the receipt without the producer, and reads the exact version on a
+replacement worker. On withheld SSH reply the committed pin remains
+discoverable, but no final-acceptance startup, verification GET or repeat is
+authorized. The fixture still uses separate Unix sessions for bootstrap,
+submission, registration and SQL assertions, and an offline object provider.
+The remaining installed join is operator delivery of the durable exact scope
+and allowances to the DB host, configured routing and bounded TLS equivalents
+of those native bootstrap/inspection operations, and live object storage on
+independently provisioned hosts. No public selector, host provisioning,
+inventory installer, or connection-failure fallback is enabled here.
 
 #### Dedicated SQL epoch maintenance (internal)
 

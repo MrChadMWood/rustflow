@@ -57,7 +57,57 @@ const SQL_BUDGET: Duration = Duration::from_millis(900);
 // starts. `take` is called before a one-start adapter; no API refunds it.
 struct SqlStarts(std::cell::Cell<u8>);
 
+#[cfg(feature = "remote-pg-inventory-test")]
+struct FixtureTls {
+    address: std::net::SocketAddr,
+    deployment: Deployment,
+    ca: Vec<u8>,
+    passwords: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(feature = "remote-pg-inventory-test")]
+impl FixtureTls {
+    fn load() -> Option<Self> {
+        let private = PathBuf::from(env::var_os("RF_M201_TLS_PRIVATE")?);
+        Some(Self {
+            address: (
+                std::net::Ipv4Addr::LOCALHOST,
+                env::var("RF_M201_TLS_PORT")
+                    .unwrap()
+                    .parse::<u16>()
+                    .unwrap(),
+            )
+                .into(),
+            deployment: serde_json::from_str(&env::var("RF_M201_TLS_DEPLOYMENT").unwrap()).unwrap(),
+            ca: std::fs::read(private.join("ca.der")).unwrap(),
+            passwords: serde_json::from_slice(
+                &std::fs::read(private.join("credentials.json")).unwrap(),
+            )
+            .unwrap(),
+        })
+    }
+
+    fn endpoint<'a>(
+        &'a self,
+        role: &'a str,
+    ) -> flow_store_postgres::owned_control::ProvisionedTls<'a> {
+        flow_store_postgres::owned_control::ProvisionedTls {
+            address: self.address,
+            server_name: "db.fixture.invalid",
+            ca_der: &self.ca,
+            database: "fenced_0",
+            role,
+            password: self.passwords[role].as_bytes(),
+        }
+    }
+}
+
 impl SqlStarts {
+    #[cfg(feature = "remote-pg-inventory-test")]
+    fn allowance(&self) -> flow_store_postgres::owned_control::StartupAllowance {
+        self.take().expect("pre-debited TLS startup");
+        flow_store_postgres::owned_control::StartupAllowance::provisioned_once()
+    }
     fn new(count: u8) -> Self {
         Self(std::cell::Cell::new(count))
     }
@@ -108,6 +158,16 @@ fn installed_publication_owner_postgres() {
     run_fixture("replacement-ssh-lost");
 }
 
+#[cfg(feature = "remote-pg-inventory-test")]
+#[test]
+#[ignore = "requires an isolated installed publication owner, TLS PostgreSQL and offline provider fixture"]
+fn installed_publication_owner_tls_postgres() {
+    let path = env::var_os("RF_M201_INSTALLED_OWNER").expect("set isolated installed owner");
+    assert!(Path::new(&path).is_absolute() && Path::new(&path).is_file());
+    run_fixture("replacement-ssh-tls");
+    run_fixture("replacement-ssh-tls-lost");
+}
+
 #[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_replacement_publication_lost_postgres() {
@@ -128,16 +188,53 @@ fn publication_lost() -> bool {
 #[test]
 #[ignore = "subprocess of the role-separated replacement fixture"]
 fn replacement_receipt_caller() {
-    assert_eq!(rustix::process::geteuid().as_raw(), 2);
-    assert_eq!(rustix::process::getegid().as_raw(), 2);
+    let uid = if env::var_os("RF_M201_TLS_PRIVATE").is_some() {
+        32
+    } else {
+        2
+    };
+    assert_eq!(rustix::process::geteuid().as_raw(), uid);
+    assert_eq!(rustix::process::getegid().as_raw(), uid);
     assert!(File::open("/run/rfpg/client").is_err());
     assert!(!Path::new("replacement-producer").try_exists().unwrap());
     assert_eq!(
         Path::new("shared-versions").read_dir().unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
     );
-    let (dir, config) = pg_endpoint();
     let assigned_commit = env::var("NATIVE_PROVIDER_FIXTURE_RECOVERY_COMMIT").unwrap();
+    #[cfg(feature = "remote-pg-inventory-test")]
+    if let Some(tls) = FixtureTls::load() {
+        assert!(env::var_os("NATIVE_PROVIDER_FIXTURE_PG_FD").is_none());
+        assert!(File::open("native-tls/credentials.json").is_err());
+        let starts = SqlStarts::new(
+            env::var("RF_M201_TLS_CALLER_STARTS")
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        let until = Instant::now() + Duration::from_secs(3);
+        let prepared = inventory::reopen(
+            flow_store_postgres::owned_control::FixtureEndpoint::Tls(
+                &tls.endpoint("rf_discovery"),
+                &mut starts.allowance(),
+            ),
+            &tls.deployment,
+            &assigned_commit,
+            until,
+        )
+        .unwrap()
+        .expect("committed prepared envelope");
+        let mut owner = Acceptance::attach_tls(
+            &tls.endpoint("rf_oracle"),
+            &mut starts.allowance(),
+            tls.deployment.clone(),
+            until,
+        )
+        .unwrap();
+        check_replacement_replay(&prepared, &mut owner, until);
+        return;
+    }
+    let (dir, config) = pg_endpoint();
     let starts = SqlStarts::new(3);
     let config = publisher_owner::with_user(config, "rf_discovery");
     starts.take().unwrap();
@@ -181,6 +278,12 @@ fn replacement_receipt_caller() {
     )
     .unwrap()
     .expect("committed prepared envelope");
+    starts.take().unwrap();
+    let mut owner = Acceptance::attach(&upstream, &config, deployment.clone(), until).unwrap();
+    check_replacement_replay(&prepared, &mut owner, until);
+}
+
+fn check_replacement_replay(prepared: &PreparedOrdinary, owner: &mut Acceptance, until: Instant) {
     let (completion, bundle) = prepared.envelope();
     assert_eq!(completion.fence.invocation.task, "produce");
     assert_eq!(completion.fence.epoch, 1);
@@ -188,9 +291,7 @@ fn replacement_receipt_caller() {
     assert_eq!(reference.blob_digest(), blob_digest(PRODUCED));
     assert_eq!(reference.byte_count(), PRODUCED.len() as u64);
     assert_eq!(reference.s3_object().unwrap().version_id, "produced+1/=");
-    starts.take().unwrap();
-    let mut owner = Acceptance::attach(&upstream, &config, deployment.clone(), until).unwrap();
-    let receipt = prepared.replay(&mut owner, until).unwrap();
+    let receipt = prepared.replay(owner, until).unwrap();
     if publication_lost() {
         assert!(receipt.is_none());
         println!("fresh receipt caller: exact pin found, native receipt unresolved");
@@ -316,6 +417,25 @@ fn accept_replacement(
     withhold: bool,
     starts: &SqlStarts,
 ) -> Result<Receipt, Error> {
+    #[cfg(feature = "remote-pg-inventory-test")]
+    if let Some(tls) = FixtureTls::load() {
+        assert_eq!(observer.deployment(), &tls.deployment);
+        pool.try_control(CONTROL_FDS).unwrap().retain();
+        let mut owner = Acceptance::attach_tls(
+            &tls.endpoint("rf_accept"),
+            &mut starts.allowance(),
+            tls.deployment.clone(),
+            cutoff.min(Instant::now() + SQL_BUDGET),
+        )?;
+        let now = Instant::now();
+        return upload.complete_owned(
+            &mut owner,
+            completion,
+            bundle,
+            cutoff.min(now + SQL_BUDGET),
+            cutoff.min(now + Duration::from_secs(3)),
+        );
+    }
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
     starts.take().expect("assigned acceptance startup");
@@ -749,7 +869,14 @@ pub(super) fn replacement(
                 "fixture:missing"
             }
             .to_owned(),
-            5,
+            if env::var_os("RF_M201_TLS_PRIVATE").is_some() {
+                env::var("RF_M201_TLS_CALLER_STARTS")
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            } else {
+                5
+            },
         )
     };
     let starts = SqlStarts::new(allowance);
@@ -890,7 +1017,26 @@ def missing(value):
     let worker = store.register_worker(case).unwrap();
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
+    #[cfg(feature = "remote-pg-inventory-test")]
+    let tls = FixtureTls::load();
+    #[cfg(feature = "remote-pg-inventory-test")]
+    if let Some(tls) = &tls {
+        assert_eq!(store.deployment(), &tls.deployment);
+    }
+    let uses_tls = env::var_os("RF_M201_TLS_PRIVATE").is_some();
+    assert!(!uses_tls || cfg!(feature = "remote-pg-inventory-test"));
     let control = native_cutoff.map(|_| {
+        #[cfg(feature = "remote-pg-inventory-test")]
+        if let Some(tls) = &tls {
+            return ReservedControl::attach_tls(
+                pool,
+                &tls.endpoint("rf_renew"),
+                &mut starts.allowance(),
+                tls.deployment.clone(),
+                provider_cutoff,
+            )
+            .unwrap();
+        }
         starts.take().expect("assigned renewal owner startup");
         ReservedControl::attach(
             pool,
@@ -908,6 +1054,18 @@ def missing(value):
     };
     let try_claim = || {
         provider_attempt::claim_with(pool, entry, &objects, |id| {
+            #[cfg(feature = "remote-pg-inventory-test")]
+            if let Some(tls) = &tls {
+                return flow_store_postgres::owned_control::claim_ordinary_once_tls(
+                    &tls.endpoint("rf_native"),
+                    &mut starts.allowance(),
+                    &tls.deployment,
+                    id,
+                    &worker,
+                    first_lease_ms,
+                    provider_cutoff.min(Instant::now() + SQL_BUDGET),
+                );
+            }
             starts.take().ok_or(Error::ControlUnacknowledged)?;
             claim_ordinary_once(
                 &upstream,
@@ -1055,6 +1213,7 @@ def missing(value):
         // connection as the deployment owner or the publisher login.
         pool.try_control(CONTROL_FDS).unwrap().retain();
         let publication = publisher_owner::publish(publisher.unwrap(), &upload, &prepared);
+        let before_acceptance = starts.0.get();
         let result = inventory::send_after_fresh(publication, || {
             accept_replacement(
                 pool,
@@ -1068,10 +1227,14 @@ def missing(value):
         });
         let accepted = !publication_lost();
         if accepted {
-            assert!(
-                matches!(result, Ok(Some(Err(Error::ControlUnacknowledged)))),
-                "{result:?}"
-            );
+            if uses_tls {
+                assert!(matches!(result, Ok(Some(Ok(_)))), "{result:?}");
+            } else {
+                assert!(
+                    matches!(result, Ok(Some(Err(Error::ControlUnacknowledged)))),
+                    "{result:?}"
+                );
+            }
             // Observation only. This caller does not replay on a new owner.
             let (completion, bundle) = prepared.envelope();
             assert_eq!(
@@ -1085,12 +1248,21 @@ def missing(value):
             assert_eq!(observer.pending_outcomes(16).unwrap(), [commit]);
             // Renewal, publication and acceptance each keep their charge.
             assert!(pool.try_control(CONTROL_FDS).is_err());
-            println!("{case}: native acceptance committed without final ACK");
+            if uses_tls {
+                println!("{case}: installed publisher reply authorized bounded TLS acceptance");
+            } else {
+                println!("{case}: native acceptance committed without final ACK");
+            }
         } else {
             assert!(matches!(
                 result,
                 Err(inventory::InventoryError::Unacknowledged)
             ));
+            assert_eq!(
+                starts.0.get(),
+                before_acceptance,
+                "unknown publication acquired a final SQL start"
+            );
             // Acceptance owner was never acquired. This is local accounting,
             // not a refund based on the retired publication connection.
             let _unused_acceptance = pool.try_control(CONTROL_FDS).unwrap();

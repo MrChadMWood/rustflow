@@ -29,6 +29,29 @@ impl ReservedControl {
         deployment: Deployment,
         cutoff: Instant,
     ) -> Result<Self> {
+        Self::attach_with(pool, cutoff, |until| {
+            Control::attach(path, config, deployment, until)
+        })
+    }
+
+    #[cfg(feature = "remote-pg-inventory-test")]
+    pub(in crate::runner) fn attach_tls(
+        pool: &LocalAdmission,
+        endpoint: &flow_store_postgres::owned_control::ProvisionedTls<'_>,
+        allowance: &mut flow_store_postgres::owned_control::StartupAllowance,
+        deployment: Deployment,
+        cutoff: Instant,
+    ) -> Result<Self> {
+        Self::attach_with(pool, cutoff, |until| {
+            Control::attach_tls(endpoint, allowance, deployment, until)
+        })
+    }
+
+    fn attach_with(
+        pool: &LocalAdmission,
+        cutoff: Instant,
+        attach: impl FnOnce(Instant) -> std::result::Result<Control, PgError>,
+    ) -> Result<Self> {
         let now = Instant::now();
         let until = cutoff.min(now + EXCHANGE_BUDGET);
         if now >= until {
@@ -41,8 +64,7 @@ impl ReservedControl {
         // server cleanup. This one-shot fixture never returns the charge to
         // the pool. No reconnect, automatic repeat or rollback claim.
         permit.retain();
-        let control =
-            Control::attach(path, config, deployment, until).map_err(|_| Error::LeaseLost)?;
+        let control = attach(until).map_err(|_| Error::LeaseLost)?;
         Ok(Self { control, cutoff })
     }
 
