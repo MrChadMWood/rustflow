@@ -450,6 +450,31 @@ def check_preflight(journey, site_packages, parent):
             "example:result",
         )
 
+    # A direct native frame may not omit or extend the cutoff in source.
+    native = site_packages / "flow_sdk/_bin/flow-local"
+    dag = with_import_probe(PREAMBLE + ROOT_TASK)
+    for fields in ({}, {"deadline_at_ms": 2**63 - 1}):
+        frame = json.dumps({
+            "version": 1,
+            "source": dag,
+            "tasks": [{"name": "work", "inputs": {}, **fields}],
+        })
+        result = subprocess.run(
+            [native, "run", *storage, "--python", journey.flow.with_name("python"),
+             "--workers", "1"],
+            input=frame, cwd=cwd, env=env, text=True, capture_output=True,
+            timeout=15, check=False,
+        )
+        require(
+            result.returncode == 2 and not result.stdout
+            and result.stderr == "flow-local: invalid version-1 ordinary DAG request\n",
+            "native deadline mismatch was not refused",
+        )
+        require(
+            set(cwd.iterdir()) == {source, placement, cas} and snapshot() is None,
+            "native deadline mismatch left effects",
+        )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
