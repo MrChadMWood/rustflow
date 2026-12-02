@@ -104,23 +104,31 @@ if mode == 'cancel':
 """
 
 
-def bootstrap(args: list[str]) -> int:
-    stage, control, uid, gid, task_uid, task_gid = map(int, args[:6])
-    mode, caller_stage, *fixtures = args[6:]
+def require_mapped_init(uid: int, gid: int, task_uid: int, task_gid: int) -> None:
     require(os.getpid() == 1 and os.getresuid() == (0, 0, 0), "not mapped init")
     for kind, owner, task in (("uid", uid, task_uid), ("gid", gid, task_gid)):
         fields = Path(f"/proc/self/{kind}_map").read_text(encoding="ascii").split()
         mapped = list(map(int, fields))
         require(mapped == [0, owner, 1, 1, task, 1], f"wrong {kind} map")
-    require(stat.S_ISSOCK(os.fstat(control).st_mode), "missing mock control socket")
-    require(os.pread(stage, len(PAYLOAD) + 1, 0) == PAYLOAD, "missing bootstrap data")
-    for fd in (stage, control):
-        os.set_inheritable(fd, False)
+
+
+def set_no_new_privs() -> None:
     # Only after the normal mapping tools have run. No task exec may gain
     # credentials from a set-ID or file-capability executable.
     libc = ctypes.CDLL(None, use_errno=True)
     result = libc.prctl(PR_SET_NO_NEW_PRIVS, *(ctypes.c_ulong(n) for n in (1, 0, 0, 0)))
     require(result == 0, "PR_SET_NO_NEW_PRIVS failed")
+
+
+def bootstrap(args: list[str]) -> int:
+    stage, control, uid, gid, task_uid, task_gid = map(int, args[:6])
+    mode, caller_stage, *fixtures = args[6:]
+    require_mapped_init(uid, gid, task_uid, task_gid)
+    require(stat.S_ISSOCK(os.fstat(control).st_mode), "missing mock control socket")
+    require(os.pread(stage, len(PAYLOAD) + 1, 0) == PAYLOAD, "missing bootstrap data")
+    for fd in (stage, control):
+        os.set_inheritable(fd, False)
+    set_no_new_privs()
     return subprocess.call(
         [sys.executable, "-I", "-S", "-c", TASK, str(stage), str(SEALS),
          str(len(PAYLOAD)), hashlib.sha256(PAYLOAD).hexdigest(), mode, caller_stage, *fixtures],
@@ -128,6 +136,39 @@ def bootstrap(args: list[str]) -> int:
         close_fds=True, pass_fds=(stage,), env=TASK_ENV, cwd="/",
         stdin=subprocess.DEVNULL,
     )
+
+
+def bootstrap_stdio(args: list[str]) -> int:
+    # Fixed developer fixture. The path is used only in the child exec, not
+    # to set the trusted interpreter, environment, import path or directory.
+    role, python, sentinel, mode, *ids = args
+    require(sys.flags.isolated and sys.flags.no_site and "site" not in sys.modules,
+            "bootstrap must run isolated and without site")
+    require(sys.prefix == sys.base_prefix and os.getcwd() == "/", "untrusted startup location")
+    require(Path(python).is_absolute(), "task interpreter must be an absolute path")
+    require(os.get_inheritable(int(sentinel)) and os.pread(int(sentinel), 9, 0) == b"sentinel",
+            "ambient sentinel did not reach the trusted bootstrap")
+    identity = {}
+    if role == "mapped":
+        require_mapped_init(*map(int, ids))
+        set_no_new_privs()
+        identity = {"user": 1, "group": 1, "extra_groups": ()}
+    else:
+        require(role == "caller" and not ids, "unknown probe role")
+    try:
+        status = subprocess.call(
+            [python, "-I", "-m", "flow_launch_probe_body", sentinel, mode],
+            close_fds=True, env=TASK_ENV, cwd="/", **identity,
+        )
+    except OSError:
+        return 125  # exec failure, not a successful exchange; don't retry
+    return status if status >= 0 else 128 - status
+
+
+def namespace_command(unshare: str, task_uid: int, task_gid: int) -> list[str]:
+    return [unshare, "--map-user=0", "--map-group=0",
+            f"--map-users=1:{task_uid}:1", f"--map-groups=1:{task_gid}:1",
+            "--pid", "--fork", "--kill-child=KILL", "--"]
 
 
 def probe(unshare: str, task_uid: int, task_gid: int, mode: str) -> None:
@@ -154,9 +195,7 @@ def probe(unshare: str, task_uid: int, task_gid: int, mode: str) -> None:
             caller, control = socket.socketpair()
             with caller, control:
                 child = subprocess.Popen(
-                    [unshare, "--map-user=0", "--map-group=0",
-                     f"--map-users=1:{task_uid}:1", f"--map-groups=1:{task_gid}:1",
-                     "--pid", "--fork", "--kill-child=KILL", "--",
+                    [*namespace_command(unshare, task_uid, task_gid),
                      sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--bootstrap",
                      str(stage), str(control.fileno()), str(uid), str(gid),
                      str(task_uid), str(task_gid), mode, caller_stage, *map(str, fixtures)],
@@ -188,6 +227,8 @@ def probe(unshare: str, task_uid: int, task_gid: int, mode: str) -> None:
 def main() -> int:
     if sys.argv[1:2] == ["--bootstrap"]:
         return bootstrap(sys.argv[2:])
+    if sys.argv[1:2] == ["--bootstrap-stdio"]:
+        return bootstrap_stdio(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task-uid", type=int, required=True, help="allocated subordinate UID")
     parser.add_argument("--task-gid", type=int, required=True, help="allocated subordinate GID")

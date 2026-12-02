@@ -10,22 +10,53 @@ an inheritable FD supplied to the runner by its parent. Checking
 allowlist. Checking from `_local_worker.main` is too late: interpreter startup
 and site hooks already ran.
 
-## Launcher decision needed
+## Launcher primitive demonstrated, not wired
 
 The launcher must map the request endpoint to FD 0, the reply pipe to FD 1 and
-null stderr to FD 2, then exclude all other FDs **before Python starts**.
+null stderr to FD 2, then exclude all other FDs **before the task interpreter starts**.
 Parent ends, launch/error channels, and provider/DB/credential handles must
 not survive task exec. Create channels and stages close-on-exec; never toggle
 that bit in the runner or rely on a lock around only ordinary worker spawns.
-An approved spawn file-actions implementation with a final close-from action
-after stdio mapping, or a trusted bootstrap from the
-[role-launch work](ordinary-python-environment.md#r32-m2-01-provisioned-linux-callertask-role-probe)
-with this stdio contract, could supply that primitive. It also needs bounded
-launch/exec-error handling and an owned child identity for the existing
-deadline, process-group cleanup and reap contract. `CommandExt::pre_exec` is
-unsafe; the workspace forbids unsafe code, and locked `rustix` has no safe
-close-from spawn action. No helper, new dependency, lint exception or role
-change is assumed here.
+`CommandExt::pre_exec` is unsafe, and locked `rustix` has no safe close-from
+spawn action. A local alternative that does not change the Rust unsafe policy:
+use `Command` to map stdio to a **separately provisioned, trusted absolute
+CPython** running fixed trusted bootstrap code under `-I -S`. Start it in a
+trusted directory with a fixed environment. Neither the executable, loader,
+stdlib, bootstrap code, nor their path components can be controlled by the
+task. `-I -S` excludes environment/import-path customization and automatic
+site execution; it does not make an arbitrary interpreter installation trusted.
+Do not run this code in the task's interpreter, interpolate task arguments into
+code, add task paths to bootstrap imports, source shell settings, or run venv
+activation. The selected task interpreter path is an opaque absolute argument
+for the final child exec, not a file the bootstrap imports or interprets.
+
+The bootstrap starts a child with `subprocess` and explicit `close_fds=True`,
+no `pass_fds`, inherited prepared stdio, a fixed cwd/env, and no `preexec_fn`.
+CPython closes non-stdio descriptors before the task exec; nothing requires
+enumerating or toggling descriptors in the multithreaded Rust parent. The
+original `-I -m …` task invocation retains **site enabled**, so its normal venv
+packages and startup hooks are reached only after exclusion. This is a launcher
+primitive for `child::exchange`, not a new runner or a fallback dispatcher.
+
+For distinct task UIDs, the bootstrap can be the trusted PID 1 of the existing
+[mapped-role fixture](ordinary-python-environment.md#r32-m2-01-provisioned-linux-callertask-role-probe),
+which sets `no_new_privs` and supplies `user`, `group` and empty `extra_groups`
+to `subprocess` before exec. The same-UID control pair alone proves **no** new
+authority boundary. FDs can still reach the trusted launcher and any earlier
+trusted mapping helpers; this proof only excludes them at the task exec. Do
+not use inheritance to hand provider/DB resources to the launcher. Production
+resources still need CLOEXEC, private access, and explicit ownership/closure
+on the trusted side. In particular, a trusted wrapper must not keep unwanted
+copies of protocol endpoints that prevent EOF.
+
+Before wiring this into source, provision the trusted installation and bootstrap
+independently of task environment resolution. Integrate bounded launch/exec
+error and exit-status handling, an owned wrapper/init identity, teardown and
+reap confirmation under the existing exchange deadline, and an owner-loss
+contract. A `subprocess` wrapper is not an in-place exec: blindly substituting
+it would change which PID the runner waits on. Process-group signaling alone
+cannot supervise a distinct-UID or detached descendant. Do not silently fall
+back to direct task exec if trusted launch fails.
 
 ## Proposed private protocol and staging
 
@@ -93,9 +124,42 @@ and truncation outside the fixed extent, refusal to freeze a live writable
 map, and successful freeze against an open writer after unmapping. This is
 primitive evidence only, not execution through the installed runner or codec.
 
-With the chosen launcher, invert the sentinel oracle by checking absence at
-interpreter startup. Race parallel attempts with an unrelated spawn and verify
-no other attempt's payload or control reaches it. Cover malformed ancillary
+```sh
+TMPDIR=/tmp/opencode python3 -B tools/probe_exec_allowlist.py \
+  --trusted-python /usr/bin/python3.14 --task-uid 100000 --task-gid 100000
+TMPDIR=/tmp/opencode python3 -B tools/probe_provider_role_launch.py \
+  --task-uid 100000 --task-gid 100000
+```
+
+On Linux `6.18.48-gentoo-dist-bin`, util-linux `2.42.2`, CPython `3.14.7`, and
+rustc `1.98.1`, on base `90f053092f41258b10f4a4ab3a46618abbc0f00d` plus this
+probe change:
+
+- A standalone `rustc -F unsafe-code` harness uses `Command` with remapped
+  stdio and a cleared environment plus a fixed locale. A fresh venv's `.pth`
+  hook read the exact inheritable sentinel in the direct negative control. In
+  the trusted-bootstrap launch the sentinel still reached the bootstrap, but
+  the **same hook** saw only `0,1,2`; the task module ran after it and received
+  the exact stdin request. A missing task interpreter returned 125 with no
+  hook/body and no fallback.
+- The Python harness also ran the stdio-only bootstrap through the existing
+  `unshare` mapping topology. The hook checked all real/effective/saved UID
+  and GID values, no supplementary groups, zero inheritable/permitted/effective/
+  ambient capabilities, and `NoNewPrivs: 1`. In both normal-exit and
+  cancellation fixtures the task confirmed a `setsid` descendant before
+  `READY`; the harness observed wrapper status and stdout EOF within the
+  8-second post-readiness wait. Cancellation killed the same-UID `unshare`
+  wrapper, not the mapped task. The original sealed-stage role probe also
+  passed exit and cancellation unchanged. Use already-allocated subordinate
+  IDs and a scratch parent traversable by the mapped task.
+
+These checks use synthetic data and do not exercise production `exchange`,
+namespace teardown under runner loss, task/resource containment, network or
+other OS configurations. They do not qualify cross-attempt isolation or the
+installed shared path.
+
+When wiring the launcher, race parallel attempts with an unrelated spawn and
+verify no other attempt's payload or control reaches it. Cover malformed ancillary
 records and cleanup, repeated bindings, zero/exact/over-cap outputs, custom
 codec seek/truncate/re-extension, mapping freeze failure, lost exchange and a
 stale returning worker. Run installed handoff/resume, scalar, legacy bytes and
