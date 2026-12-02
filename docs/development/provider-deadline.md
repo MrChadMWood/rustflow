@@ -481,6 +481,31 @@ the installed replacement does not use the older fixture's direct acceptance
 step. The SDK task receives the existing bounded frame and stage descriptors,
 not trust configuration or provider/SQL control descriptors.
 
+**Retained decoder join (R32-M3-02):** `check_claim` compares the full
+acknowledged invocation to the graph built from the authenticated grant,
+including its revision and `ObjectPlan` output-contract digest.
+`resolve_claimed_input` then matches the predecessor's exact envelope and
+native replay acknowledgment to that claim. `StagedObject::input` reads the
+exact version, verifies length and digest and seals the copied bytes before
+`stage_and_exchange` opens read-only descriptors for the child. This successful
+stage is evidence for the existing operator-mediated read path; the decoder
+join must not issue a second GET or infer that the child has provider access.
+
+The missing input to `ordinary_object_reuse::assess` is the actual launch's
+decoder capability. `DeploymentExchange::receive_connected` authenticates the
+operator peer but receives only marker `T` and four request, reply, lifetime
+and status descriptors. Neither that handoff nor the grant binds those
+descriptors to an immutable installed decoder identity/capability. The fixture
+chooses an interpreter and `flow_sdk._local_worker` in its launcher, but the
+receiver cannot verify that choice from a peer role, fixture startup flag, or
+the `ObjectCodec` fields carried in its own request. The request binds the
+source the caller sends; it is not independent evidence of what the endpoint
+runs. The task-launch owner must establish strict JSON v1 support through a
+trusted binding of the actual one-shot launch endpoints to the provisioned
+decoder and selected plan before the caller sends the frame and descriptors.
+No new compatibility decision is wired at this cut; existing internal
+behavior and public shared refusal are unchanged.
+
 The cut remains an internal operator integration: no public dispatch selector,
 production bootstrap/SSH account installer or cross-host qualification. The
 disposable fixture stages the qualified SDK wheel in a new venv and uses
