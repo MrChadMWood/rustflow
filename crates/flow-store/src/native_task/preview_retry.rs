@@ -356,7 +356,7 @@ fn validate_ordinary_request(
     )
 }
 
-fn ordinary_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
+pub(super) fn ordinary_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT scope_count = 0 AND gated_dispatch = 0 AND once_only = 0
                 AND required_outputs IS NULL AND capture_contract IS NULL

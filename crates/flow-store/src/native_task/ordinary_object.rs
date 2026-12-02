@@ -1,0 +1,179 @@
+//! Immutable SQLite pins for the unconfigured ordinary object-return preview.
+
+use super::{local_preview, preview_retry::verify_pins, *};
+use flow_model::{
+    ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan},
+    preview_submission::{PreviewSubmission, validate_preview_plan},
+    result_bundle::ResultBundle,
+};
+
+const MAX_PLAN_BYTES: usize = 65_536;
+
+pub(super) struct RetainedPlan {
+    pub revision: String,
+    pub digest: String,
+    pub objects: ObjectPlan,
+    bytes: Vec<u8>,
+}
+
+impl SqliteTaskStore {
+    /// Install one fresh ordinary graph and its complete object descriptor map.
+    /// No task can dispatch before both are committed.
+    pub fn submit_local_object_plan(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+    ) -> Result<()> {
+        let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        self.write(|tx, deployment| {
+            local_preview::require_fresh(tx)?;
+            for task in tasks {
+                Self::prepare_bound_submission(
+                    task.invocation,
+                    None,
+                    task.predecessors,
+                    None,
+                    None,
+                    Some(placement::CompletionPin::FreshPreview(None)),
+                )?(tx, deployment)?;
+            }
+            tx.execute(
+                "INSERT INTO preview_object_plan VALUES (1, ?1, ?2, ?3)",
+                params![tasks[0].invocation.id.revision, digest, bytes],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Verify exact graph and descriptor pins in one active snapshot. This does
+    /// not register, requeue, read object bytes, or grant a fence.
+    pub fn verify_local_object_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+    ) -> Result<()> {
+        let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let retained = read(&tx)?.ok_or(Rejection::Conflict)?;
+        if retained.revision != tasks[0].invocation.id.revision
+            || retained.digest != digest
+            || retained.bytes != bytes
+            || Self::read_local_preview(&tx)?.1.len() != tasks.len()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        for task in tasks {
+            verify_pins(&tx, task.invocation, task.predecessors, None, None)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn validate_request(
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+    objects: &ObjectPlan,
+) -> Result<(String, Vec<u8>)> {
+    validate_preview_plan(tasks)?;
+    require(deployment.namespace == local_preview::NAMESPACE && objects.is_valid())?;
+    let digest = objects.digest();
+    require(tasks.iter().all(|task| {
+        task.invocation.id.run == local_preview::RUN
+            && task.invocation.output_contract == digest
+            && task.retry.is_none()
+    }))?;
+    require(
+        objects
+            .outputs
+            .keys()
+            .all(|name| tasks.iter().any(|task| task.invocation.id.task == *name)),
+    )?;
+    let bytes = serde_json::to_vec(objects).map_err(|_| Rejection::Invalid)?;
+    require(bytes.len() <= MAX_PLAN_BYTES)?;
+    Ok((digest, bytes))
+}
+
+pub(super) fn read(conn: &Connection) -> Result<Option<RetainedPlan>> {
+    let row = conn
+        .query_row(
+            "SELECT revision, digest, CASE WHEN length(plan) <= ?1 THEN plan END,
+                (SELECT namespace FROM deployment WHERE singleton = 1)
+             FROM preview_object_plan WHERE singleton = 1",
+            [MAX_PLAN_BYTES],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((revision, digest, bytes, namespace)) = row else {
+        return Ok(None);
+    };
+    let bytes = bytes.ok_or(CommandError::Format)?;
+    let objects: ObjectPlan = serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
+    if namespace != local_preview::NAMESPACE
+        || !valid_digest(&revision)
+        || !objects.is_valid()
+        || objects.digest() != digest
+        || serde_json::to_vec(&objects).map_err(|_| CommandError::Format)? != bytes
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(Some(RetainedPlan {
+        revision,
+        digest,
+        objects,
+        bytes,
+    }))
+}
+
+pub(super) fn matches_success(bundle: &ResultBundle, codec: Option<&ObjectCodec>) -> bool {
+    bundle.workspace() == local_preview::NAMESPACE
+        && bundle.canonical_bytes().len() <= 512
+        && match codec {
+            None => bundle.is_inline_ordinary(),
+            Some(codec) => super::bundle::artifact_return(bundle).is_some_and(|reference| {
+                reference.workspace_id() == local_preview::NAMESPACE
+                    && reference.byte_count() <= codec.max_bytes
+            }),
+        }
+}
+
+pub(super) fn matches_failure(digest: &str) -> bool {
+    digest == local_preview::failed_outcome() || ObjectFailure::from_digest(digest).is_some()
+}
+
+impl RetainedPlan {
+    // Used by the native writer and local CAS preflight. Shape and size are
+    // pinned by the stored descriptor, not by the caller's I/O budget.
+    pub(super) fn codec<'a>(
+        &'a self,
+        conn: &Connection,
+        id: &InvocationId,
+    ) -> Result<Option<&'a ObjectCodec>> {
+        let stored = read_invocation(conn, id)?.ok_or(Rejection::Stale)?;
+        if id.run != local_preview::RUN
+            || id.revision != self.revision
+            || stored.invocation.definition != self.revision
+            || stored.invocation.output_contract != self.digest
+            || stored.invocation.loss_policy != LossPolicy::Hold
+            || stored.placement.is_some()
+            || stored.retry.is_some()
+            || stored.all_done
+            || stored.deadline_at_ms.is_some()
+            || !preview_retry::ordinary_route(conn, id)?
+        {
+            return Err(CommandError::Format);
+        }
+        Ok(self.objects.outputs.get(&id.task))
+    }
+}
+
+#[cfg(test)]
+mod tests;

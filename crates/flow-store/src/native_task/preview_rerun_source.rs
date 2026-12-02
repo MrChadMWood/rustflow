@@ -70,6 +70,7 @@ impl SqliteTaskStore {
             .map_err(CommandError::from)?;
         if placed
             || count as usize != source.len()
+            || predecessors::object_graph(&tx).map_err(PreviewRerunError::from)?
             || predecessors::deadline_graph(&tx).map_err(PreviewRerunError::from)?
             || super::preview_retry::has_extended_retry(&tx).map_err(PreviewRerunError::from)?
         {
@@ -121,10 +122,15 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
     include_upstream: bool,
     mut pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
 ) -> std::result::Result<PreviewRerun, E> {
-    if snapshots.iter().any(|task| task.all_done)
-        || source
-            .iter()
-            .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
+    if snapshots.iter().any(|task| {
+        task.all_done
+            || matches!(
+                task.state,
+                TaskState::ObjectSucceeded { .. } | TaskState::ObjectFailed { .. }
+            )
+    }) || source
+        .iter()
+        .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
     {
         return Err(PreviewRerunError::Mismatch.into());
     }

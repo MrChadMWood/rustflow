@@ -11,6 +11,7 @@ pub use super::preview_revision::{
 use super::*;
 use flow_model::{
     artifact_ref::ArtifactRef,
+    ordinary_object::{ObjectCodec, ObjectFailure},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use serde_json::Value;
@@ -95,6 +96,15 @@ pub enum TaskState {
         worker: String,
         bundle: ResultBundle,
     },
+    ObjectSucceeded {
+        worker: String,
+        bundle: ResultBundle,
+        codec: ObjectCodec,
+    },
+    ObjectFailed {
+        worker: String,
+        stage: ObjectFailure,
+    },
 }
 
 impl SqliteTaskStore {
@@ -159,6 +169,15 @@ impl SqliteTaskStore {
         let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
         let control = predecessors::control_graph(tx)?;
         let deadlines = predecessors::deadline_graph(tx)?;
+        let objects = ordinary_object::read(tx)?;
+        if objects.is_some()
+            && (control
+                || deadlines
+                || configured.is_some()
+                || super::preview_rerun_target::read_link(tx)?.is_some())
+        {
+            return Err(CommandError::Format);
+        }
         if deadlines
             && (control
                 || configured.is_some()
@@ -194,7 +213,9 @@ impl SqliteTaskStore {
                             AND i.consumption_contract IS NULL AND i.protected_binding IS NULL
                             AND i.protected_consumption IS NULL AND i.gated_recipe IS NULL
                             AND i.combined_plan IS NULL,
-                        i.deadline_at_ms
+                        i.deadline_at_ms,
+                        a.bundle IS NOT NULL,
+                        a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
@@ -203,8 +224,12 @@ impl SqliteTaskStore {
             )?;
             let mut rows = stmt.query(params![
                 MAX_TASKS + 1,
-                contract,
-                artifact_contract,
+                objects
+                    .as_ref()
+                    .map_or(contract.as_str(), |plan| plan.digest.as_str()),
+                objects
+                    .as_ref()
+                    .map_or(artifact_contract.as_str(), |plan| plan.digest.as_str()),
                 configured.is_some()
             ])?;
             while let Some(row) = rows.next()? {
@@ -224,8 +249,15 @@ impl SqliteTaskStore {
                 {
                     return Err(CommandError::Format);
                 }
-                let artifacts: bool = row.get(17)?;
+                let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
+                if let Some(plan) = &objects
+                    && (plan.revision != id.revision
+                        || retry.is_some()
+                        || !row.get::<_, bool>(20)?)
+                {
+                    return Err(CommandError::Format);
+                }
                 if (control || deadlines || retry.is_some_and(|policy| policy.is_extended()))
                     && (configured.is_some() || artifacts || !row.get::<_, bool>(20)?)
                 {
@@ -261,6 +293,9 @@ impl SqliteTaskStore {
                 let commit: Option<String> = row.get(7)?;
                 let bytes: Option<Vec<u8>> = row.get(8)?;
                 let epoch: i64 = row.get(10)?;
+                let codec = objects
+                    .as_ref()
+                    .and_then(|plan| plan.objects.outputs.get(&id.task));
                 let all_done: bool = row.get(19)?;
                 if all_done
                     && (predecessors.is_empty()
@@ -293,6 +328,12 @@ impl SqliteTaskStore {
                     | ("held" | "cancel_held", Some("held"), None, None)
                     | ("cancel_held", Some("retry_failed"), None, None) => TaskState::Held,
                     ("accepted", Some("accepted"), Some(commit), bytes) if valid_key(&commit) => {
+                        if objects.is_some()
+                            && (bytes.is_some() != row.get::<_, bool>(22)?
+                                || !row.get::<_, bool>(23)?)
+                        {
+                            return Err(CommandError::Format);
+                        }
                         let receipt = lookup(tx, NAMESPACE, &commit)?
                             .ok_or(CommandError::Format)?
                             .completion;
@@ -306,6 +347,11 @@ impl SqliteTaskStore {
                             {
                                 TaskState::Failed { worker }
                             }
+                            (OutcomeStatus::Failed, None) if objects.is_some() => {
+                                let stage = ObjectFailure::from_digest(&receipt.outcome)
+                                    .ok_or(CommandError::Format)?;
+                                TaskState::ObjectFailed { worker, stage }
+                            }
                             (OutcomeStatus::Succeeded, Some(bytes)) => {
                                 let bundle = bundle::decode_retained_bundle(
                                     &bytes,
@@ -313,12 +359,23 @@ impl SqliteTaskStore {
                                     &receipt.outcome,
                                     NAMESPACE,
                                 )?;
-                                if !(bundle.is_inline_ordinary()
+                                if objects.is_some() {
+                                    if !ordinary_object::matches_success(&bundle, codec) {
+                                        return Err(CommandError::Format);
+                                    }
+                                } else if !(bundle.is_inline_ordinary()
                                     || artifacts && preview_artifact(&bundle).is_some())
                                 {
                                     return Err(CommandError::Format);
                                 }
-                                TaskState::Succeeded { worker, bundle }
+                                match codec {
+                                    Some(codec) => TaskState::ObjectSucceeded {
+                                        worker,
+                                        bundle,
+                                        codec: codec.clone(),
+                                    },
+                                    None => TaskState::Succeeded { worker, bundle },
+                                }
                             }
                             _ => return Err(CommandError::Format),
                         }
@@ -332,6 +389,16 @@ impl SqliteTaskStore {
                     state,
                 });
             }
+        }
+        if let Some(plan) = &objects
+            && (tasks.is_empty()
+                || !plan
+                    .objects
+                    .outputs
+                    .keys()
+                    .all(|name| tasks.iter().any(|task| task.name == *name)))
+        {
+            return Err(CommandError::Format);
         }
         if configured.is_some_and(|installed| {
             usize::try_from(installed.task_count).ok() != Some(tasks.len())
@@ -402,6 +469,7 @@ pub(super) fn require_fresh(tx: &Connection) -> Result<()> {
              OR EXISTS (SELECT 1 FROM deployment WHERE preview_rerun_digest IS NOT NULL)
              OR EXISTS (SELECT 1 FROM preview_placement)
              OR EXISTS (SELECT 1 FROM preview_environment)
+             OR EXISTS (SELECT 1 FROM preview_object_plan)
              OR EXISTS (SELECT 1 FROM placement_policy)
              OR EXISTS (SELECT 1 FROM worker)
              OR EXISTS (SELECT 1 FROM trigger_evaluation)

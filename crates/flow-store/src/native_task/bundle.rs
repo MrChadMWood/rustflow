@@ -8,7 +8,9 @@ use flow_model::native_task::EmptyCapture;
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use rusqlite::{OptionalExtension, params};
 
-fn artifact_return(bundle: &ResultBundle) -> Option<&flow_model::artifact_ref::ArtifactRef> {
+pub(super) fn artifact_return(
+    bundle: &ResultBundle,
+) -> Option<&flow_model::artifact_ref::ArtifactRef> {
     match bundle.proposal() {
         ProposedOutcome::Succeeded {
             returned: Some(ReturnValue::Artifact(reference)),
@@ -102,6 +104,15 @@ impl SqliteTaskStore {
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
             return self.complete_with(completion, Some(bundle), None, None, true);
         }
+        let byte_limit = if let Some(plan) = super::ordinary_object::read(&self.conn)? {
+            let codec = plan
+                .codec(&self.conn, &completion.fence.invocation)?
+                .ok_or(Rejection::Invalid)?;
+            require(super::ordinary_object::matches_success(bundle, Some(codec)))?;
+            byte_limit.min(codec.max_bytes)
+        } else {
+            byte_limit
+        };
         artifacts
             .verify_durable(reference, byte_limit, deadline)
             .map_err(CommandError::Artifact)?;
@@ -231,6 +242,13 @@ impl SqliteTaskStore {
             }
             bundle
         };
+        #[cfg(target_os = "linux")]
+        if let Some(plan) = super::ordinary_object::read(conn)? {
+            let codec = plan.codec(conn, &id)?;
+            if !uncaptured || !super::ordinary_object::matches_success(&bundle, codec) {
+                return Err(CommandError::Format);
+            }
+        }
         Ok(Some(bundle))
     }
 
@@ -296,7 +314,21 @@ impl SqliteTaskStore {
             let fence = &completion.fence;
             let lease = active_deadline(tx, deployment, fence, now(tx)?)?;
             #[cfg(target_os = "linux")]
-            if super::predecessors::closed_preview_graph(tx)? {
+            let objects = super::ordinary_object::read(tx)?;
+            #[cfg(target_os = "linux")]
+            if let Some(plan) = &objects {
+                let codec = plan.codec(tx, &completion.fence.invocation)?;
+                require(capture.is_none() && confirmation.is_none() && match completion.status {
+                    OutcomeStatus::Failed => bundle.is_none()
+                        && super::ordinary_object::matches_failure(&completion.outcome),
+                    OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| {
+                        (codec.is_none() || local_artifact)
+                            && super::ordinary_object::matches_success(bundle, codec)
+                    }),
+                })?;
+            }
+            #[cfg(target_os = "linux")]
+            if super::predecessors::control_graph(tx)? || super::predecessors::deadline_graph(tx)? {
                 require(capture.is_none() && confirmation.is_none() && match completion.status {
                     OutcomeStatus::Failed => bundle.is_none()
                         && completion.outcome == super::local_preview::failed_outcome(),
@@ -314,7 +346,8 @@ impl SqliteTaskStore {
                 })?;
             }
             #[cfg(target_os = "linux")]
-            if deployment.namespace == super::local_preview::NAMESPACE
+            if objects.is_none()
+                && deployment.namespace == super::local_preview::NAMESPACE
                 && fence.invocation.run == super::local_preview::RUN
                 && let Some(bundle) = bundle
                 && artifact_return(bundle).is_some()

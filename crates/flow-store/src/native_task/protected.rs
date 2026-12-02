@@ -141,6 +141,16 @@ impl SqliteTaskStore {
             if state != "ready" {
                 return Ok(None);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(plan) = super::ordinary_object::read(tx)? {
+                if !matches!(route, ClaimRoute::Regular)
+                    || protected.is_some()
+                    || expected_consumption.is_some()
+                {
+                    return Ok(None);
+                }
+                plan.codec(tx, id)?;
+            }
             if deadline_at_ms.is_some()
                 && (!matches!(route, ClaimRoute::Regular)
                     || protected.is_some()

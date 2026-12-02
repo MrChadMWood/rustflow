@@ -114,6 +114,37 @@ CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHE
 CREATE INDEX invocation_extended_retry ON invocation (run, revision, task) WHERE retry_max > 1 OR retry_exponential = 1;
 CREATE INDEX invocation_deadline ON invocation (run, revision, task) WHERE deadline_at_ms IS NOT NULL;
 
+-- The full ordinary object descriptor map is installed after all invocations,
+-- within the same transaction. It closes the graph to incremental submission.
+CREATE TABLE preview_object_plan (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    revision TEXT NOT NULL CHECK (length(revision) = 71),
+    digest TEXT NOT NULL CHECK (length(digest) = 71),
+    plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 65536)
+) STRICT;
+
+CREATE TRIGGER preview_object_plan_no_update BEFORE UPDATE ON preview_object_plan
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary object plan is immutable');
+END;
+
+CREATE TRIGGER preview_object_plan_no_replace BEFORE INSERT ON preview_object_plan
+WHEN EXISTS (SELECT 1 FROM preview_object_plan)
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary object plan is immutable');
+END;
+
+CREATE TRIGGER preview_object_plan_no_delete BEFORE DELETE ON preview_object_plan
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary object plan is immutable');
+END;
+
+CREATE TRIGGER preview_object_plan_closed BEFORE INSERT ON invocation
+WHEN EXISTS (SELECT 1 FROM preview_object_plan)
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary object graph is closed');
+END;
+
 -- Cutoffs are installed only after inserting every invocation in the fresh plan.
 CREATE TRIGGER preview_deadline_closed BEFORE INSERT ON invocation
 WHEN EXISTS (SELECT 1 FROM invocation WHERE deadline_at_ms IS NOT NULL)

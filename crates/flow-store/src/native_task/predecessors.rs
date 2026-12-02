@@ -19,7 +19,15 @@ pub(super) fn deadline_graph(conn: &Connection) -> Result<bool> {
 }
 
 pub(super) fn closed_preview_graph(conn: &Connection) -> Result<bool> {
-    Ok(control_graph(conn)? || deadline_graph(conn)?)
+    Ok(control_graph(conn)? || deadline_graph(conn)? || object_graph(conn)?)
+}
+
+pub(super) fn object_graph(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM preview_object_plan)",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 impl SqliteTaskStore {

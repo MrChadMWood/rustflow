@@ -26,7 +26,7 @@ impl SqliteTaskStore {
     /// metadata, and publish without replacing an existing destination.
     /// The destination's parent must be trusted and already provisioned.
     /// Installed configured and dedicated materialization previews do not
-    /// support restore.
+    /// support restore, nor do ordinary object previews.
     pub fn restore_inactive(source: &Path, destination: &Path) -> Result<Self> {
         let mut source = Self::open(source)?;
         let snapshot = source
@@ -40,6 +40,7 @@ impl SqliteTaskStore {
         if active
             || super::preview_placement::installed(&snapshot)?.is_some()
             || super::preview_materialization::exists(&snapshot)?
+            || predecessors::object_graph(&snapshot)?
         {
             return Err(Rejection::Conflict.into());
         }
@@ -74,6 +75,7 @@ impl SqliteTaskStore {
         if active != Some(false)
             || super::preview_placement::installed(&tx)?.is_some()
             || super::preview_materialization::exists(&tx)?
+            || predecessors::object_graph(&tx)?
         {
             return Err(Rejection::Conflict.into());
         }
@@ -204,6 +206,9 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
+    if predecessors::object_graph(conn)? {
+        return Err(Rejection::Conflict.into());
+    }
     let check: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
     let mut foreign = conn.prepare("PRAGMA foreign_key_check")?;
     if check != "ok" || foreign.query([])?.next()?.is_some() {

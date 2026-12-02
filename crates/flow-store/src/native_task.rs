@@ -35,6 +35,8 @@ mod non_start;
 mod once;
 mod once_provenance;
 mod once_recovery;
+#[cfg(target_os = "linux")]
+mod ordinary_object;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -67,7 +69,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 57;
+const FORMAT_VERSION: i32 = 58;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -202,6 +204,10 @@ impl SqliteTaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_active(&tx, &self.deployment)?;
+        #[cfg(not(target_os = "linux"))]
+        if predecessors::object_graph(&tx)? {
+            return Err(Rejection::Conflict.into());
+        }
         let value = command(&tx, &self.deployment)?;
         tx.commit()?;
         Ok(value)
