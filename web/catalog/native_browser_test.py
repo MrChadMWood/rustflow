@@ -1,4 +1,4 @@
-"""Source-build SQLite acceptance -> static export -> engine-stopped browser."""
+"""Native acceptance and passive OpenLineage capture -> engine-stopped browser."""
 
 import json
 import os
@@ -13,10 +13,46 @@ from browser_test import server
 from playwright.sync_api import expect, sync_playwright
 
 
+def observation_fixture(source_root, flow, cleanup):
+    # Use the observation owner's actual ingestion/provisioning fixture, then
+    # inspect it solely through the bounded native catalog path.
+    sys.path[:0] = [str(source_root / "python"), str(source_root / "tools" / "tests")]
+    import test_standard_observation_journey as obs
+
+    obs.FLOW = str(flow)
+    journey = obs.StandardObservationJourney()
+    cleanup.callback(journey.doCleanups)
+    journey.setUp()
+    reg = journey.register("jsonl")
+    x = {"namespace": "sales", "name": "Daily"}  # same logical spelling as native key
+    y = obs.named("y")
+    facet = dict(_producer="urn:test:emitter", _schemaURL=obs.FACET+"1-0-0/LineageFacet.json#/$defs/LineageJobFacet",
+                 entries=[dict(target, type="DATASET", inputs=[dict(obs.named(source), type="DATASET")])
+                          for source, target in [("a", x), ("b", y)]])
+    custom = dict(_producer="urn:test:emitter", _schemaURL="https://never-fetch.invalid/v1", flag="raw-facet-marker")
+    raw = obs.event("JobEvent", job=obs.named("build", facets={"lineage": facet, "custom": custom}),
+                    inputs=[obs.named("a"), obs.named("b")], outputs=[x, y])
+    head = obs.publish_openlineage_segment(journey.source, reg, raw+b"\n", locator="paths.jsonl")
+    applied = journey.step(4)["turn"]["record"]["payload"]["data"]
+    assert applied["status"] == "APPLIED"
+    obs.publish_openlineage_segment(journey.source, reg, b"{\n", locator="poison.jsonl", previous_head=head)
+    assert journey.step(5)["turn"]["record"]["payload"]["data"]["status"] == "POISON"
+    journey.source.rename(journey.root / "offline")
+    expected = journey.lineage_snapshot()
+    assert expected["applied_progress"]["receipt"]["intent_id"] == obs.intent(4)
+    assert expected["latest_source_turn"]["receipt"]["intent_id"] == obs.intent(5)
+    assert expected["applied_progress"]["progress"] == applied["progress"]
+    return ["--observation", str(journey.root / "store"), str(journey.profile), obs.intent(3), obs.intent(2),
+            "--candidate-profile"], expected
+
+
 def main():
     flow, flow_local = (Path(arg).resolve() for arg in sys.argv[1:])
     source_root = Path(__file__).resolve().parents[2]
-    with tempfile.TemporaryDirectory(prefix="rf-static-native-") as temp:
+    from contextlib import ExitStack
+
+    with ExitStack() as cleanup:
+        temp = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="rf-static-native-"))
         work = Path(temp)
         environment = work / "venv"
         venv.create(environment, with_pip=False, symlinks=True)
@@ -53,7 +89,7 @@ def main():
         old_root = root_path.read_bytes()
         root = json.loads(old_root)
         assert root["mode"] == "export" and root["native"]["cut_kind"] == "selected-native-sha256"
-        assert not root["archives"] and root["coverage"]["observed_watermark"] is None
+        assert not root["archives"] and root["observation"] is None
         refused = subprocess.run(export + ["sales:missing", "--json"], capture_output=True, timeout=10)
         assert refused.returncode and b"CATALOG_SELECTION_UNAVAILABLE" in refused.stdout
         assert root_path.read_bytes() == old_root
@@ -67,11 +103,23 @@ def main():
         assert root_path.read_bytes() == old_root
         css.write_bytes(original_css)
 
-        subprocess.run(export + ["sales:Daily", "--json"], check=True, capture_output=True, timeout=10)
+        options, expected = observation_fixture(source_root, flow, cleanup)
+        bad_scope = options[:-2] + ["command:r128:" + "f"*32, options[-1]]
+        rejected = subprocess.run(export + ["sales:Daily", *bad_scope, "--json"], capture_output=True, timeout=10)
+        assert rejected.returncode and b"OBSERVATION_SCOPE_MISMATCH" in rejected.stdout
+        assert root_path.read_bytes() == old_root
+        subprocess.run(export + ["sales:Daily", *options, "--json"], check=True, capture_output=True, timeout=10)
         newer = json.loads(root_path.read_bytes())
         assert newer["generation"] != root["generation"] and newer["native"] == root["native"]
+        assert not newer["archives"] and newer["coverage"]["observed_watermark"] is None
+        for field in ("as_of_cut", "applied_progress", "latest_source_turn"):
+            assert newer["observation"][field] == expected[field]
         assert (docroot / "generations" / root["generation"]).is_dir()
-        assert all(b"not-in-the-catalog" not in p.read_bytes() for p in docroot.rglob("*.json"))
+        for path in docroot.rglob("*.json"):
+            raw = path.read_bytes()
+            assert all(marker not in raw for marker in (b"not-in-the-catalog", b"raw-facet-marker", b"never-fetch", b"paths.jsonl"))
+        observation_store = Path(options[1])
+        observation_store.rename(observation_store.with_name("offline-store"))
 
         # No execution/inspection process or source DB/CAS is available to HTTP.
         db.rename(work / "disconnected.sqlite")
@@ -87,8 +135,13 @@ def main():
                 summary = page.locator("#snapshot")
                 detail = page.locator("#detail")
                 expect(state).to_have_text("Page 1 of 1")
-                expect(summary).to_contain_text("Native: partial; archive: unknown; observed: unknown")
+                expect(summary).to_contain_text("Native: partial; archive: unknown; observed: partial")
                 expect(summary).to_contain_text(newer["native"]["read_cut"])
+                expect(summary).to_contain_text(f'{expected["workspace_id"]} / {expected["incarnation"]} / {expected["as_of_cut"]}')
+                expect(summary).to_contain_text(expected["applied_progress"]["applied_input_cut"])
+                expect(summary).to_contain_text(expected["applied_progress"]["receipt"]["intent_id"])
+                expect(summary).to_contain_text('POISON / ' + expected["latest_source_turn"]["receipt"]["intent_id"])
+                expect(summary).to_contain_text("No shared snapshot")
                 expect(summary).to_contain_text("Static export")
                 page.get_by_label("Exact ID").fill("sales:Daily")
                 page.get_by_role("button", name="Find").click()
@@ -106,10 +159,34 @@ def main():
                 expect(detail).to_contain_text("overall run state not evaluated")
                 expect(detail.get_by_role("button")).to_have_count(0)
                 expect(detail.locator("h3 + p").last).to_have_text("Unknown")
-                assert all(method == "GET" and target.startswith(url) for method, target in requests)
+
+                page.get_by_label("Collection").select_option("observed")
+                page.get_by_label("Exact ID").fill("")
+                page.get_by_role("button", name="Find").click()
+                expect(state).to_have_text("Page 1 of 1")
+                expect(page.locator("#results button")).to_have_count(4)
+                for target, source in [('"sales","Daily"', "a"), ('"warehouse","y"', "b")]:
+                    if not target.startswith('"sales"'):
+                        page.get_by_role("button", name="Find").click()
+                        expect(state).to_have_text("Page 1 of 1")
+                    page.get_by_role("button", name=target, exact=False).click()
+                    expect(detail).to_contain_text("Observed endpoint only; no native binding")
+                    expect(detail).to_contain_text("OpenLineage JobEvent / EXPLICIT_LINEAGE")
+                    expect(detail).to_contain_text(expected["edge_claims"][0]["occurrences"][0])
+                    upstream = detail.get_by_role("button", name="Inspect ol:", exact=False)
+                    expect(upstream).to_have_count(1)
+                    upstream.click()
+                    expect(detail).to_contain_text(f'["DATASET","warehouse","{source}",null,null]')
+                    expect(detail.get_by_role("button")).to_have_count(0)
+                allowed = {"", "catalog-v1.json", "catalog.js", "source.js", "catalog.css"}
+                members = f'generations/{newer["generation"]}/pages/'
+                assert sum(target == url+"catalog-v1.json" for _, target in requests) == 1
+                assert all(method == "GET" and target.startswith(url)
+                           and (target.removeprefix(url) in allowed or target.removeprefix(url).startswith(members))
+                           for method, target in requests)
             finally:
                 browser.close()
-    print("Native catalog: accepted SQLite run and named materialization browsed without engine, DB or CAS")
+    print("Static catalog: native acceptance and two independent OpenLineage paths, GET-only with all sources offline")
 
 
 if __name__ == "__main__":

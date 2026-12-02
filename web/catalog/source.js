@@ -1,7 +1,7 @@
 // Static GET adapter. Root is trusted as the publisher's pointer, not a signature.
 const FORMAT = "rustflow.static-catalog/1";
 const LIMIT = 65536;
-const KINDS = ["asset", "run"];
+const KINDS = ["asset", "run", "observed"];
 const generation = s => typeof s === "string" && s.length > 0 && s.length <= 48 && !/[^a-z0-9-]/.test(s);
 export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-zA-Z0-9_.:/-]/.test(s);
 const text = s => typeof s === "string" && s.trim().length > 0 && s.length <= 2048;
@@ -11,6 +11,11 @@ const list = (v, max, test) => Array.isArray(v) && v.length <= max && v.every(te
 const shape = (v, ...keys) => v !== null && typeof v === "object" && !Array.isArray(v)
     && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 const hex = s => s.length === 64 && !/[^0-9a-f]/.test(s);
+const digest = s => typeof s === "string" && s.startsWith("sha256:") && hex(s.slice(7));
+const decimal = s => typeof s === "string" && s.length > 0 && s.length <= 20
+    && !/[^0-9]/.test(s) && (s === "0" || s[0] !== "0") && (s.length < 20 || s <= "18446744073709551615");
+const receipt = v => shape(v, "intent_id", "record_id", "committed_sequence")
+    && entityId(v.intent_id) && entityId(v.record_id) && decimal(v.committed_sequence);
 const check = (ok, message = "Invalid catalog data") => { if (!ok) throw new Error(message); };
 
 function reference(v, gen, directory, cap) {
@@ -55,15 +60,12 @@ async function readJson(url, ref = null) {
 }
 
 function rootSchema(v) {
-    check(shape(v, "format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes")
+    check(shape(v, "format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation")
         && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
     const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
     check(shape(n, "workspace", "incarnation", "read_cut", "cut_kind") && entityId(n.workspace) && entityId(n.incarnation)
         && typeof n.read_cut === "string");
-    check(n.cut_kind === "selected-native-sha256" ? hex(n.read_cut)
-        : n.cut_kind === "sequence" && n.read_cut.length <= 20 && n.read_cut.length > 0
-            && !/[^0-9]/.test(n.read_cut) && (n.read_cut === "0" || n.read_cut[0] !== "0")
-            && (n.read_cut.length < 20 || n.read_cut <= "18446744073709551615"));
+    check(n.cut_kind === "selected-native-sha256" ? hex(n.read_cut) : n.cut_kind === "sequence" && decimal(n.read_cut));
     check(shape(f, "captured_at", "stale_after_seconds") && uint(f.captured_at) && f.captured_at <= 253402300799
         && nullable(n => uint(n) && n > 0, f.stale_after_seconds));
     const coverage = x => ["complete", "partial", "unknown"].includes(x);
@@ -77,6 +79,23 @@ function rootSchema(v) {
         check(list(i[kind], 32, p => shape(p, "first", "last", "ref") && entityId(p.first) && entityId(p.last)
             && p.first <= p.last && reference(p.ref, gen, "pages", LIMIT)));
         check(i[kind].every((p, k, a) => k === 0 || a[k - 1].last < p.first), "Overlapping catalog ranges");
+    }
+    const o = v.observation;
+    if (o === null) check(i.observed.length === 0);
+    else {
+        check(shape(o, "scope", "as_of_cut", "applied_progress", "latest_source_turn") && decimal(o.as_of_cut)
+            && shape(o.scope, "workspace_id", "incarnation", "catalog_intent", "source_intent", "source_id", "source_registration_record_id")
+            && Object.values(o.scope).every(text) && c.observed === "partial" && c.observed_watermark === null);
+        const a = o.applied_progress;
+        const latest = o.latest_source_turn;
+        check(nullable(t => shape(t, "receipt", "status") && receipt(t.receipt) && text(t.status), latest));
+        if (a === null) check(i.observed.length === 0);
+        else {
+            check(shape(a, "receipt", "applied_input_cut", "progress") && receipt(a.receipt) && digest(a.applied_input_cut)
+                && shape(a.progress, "manifest_digest", "publication_sequence", "next_segment", "closed")
+                && digest(a.progress.manifest_digest) && decimal(a.progress.publication_sequence)
+                && decimal(a.progress.next_segment) && typeof a.progress.closed === "boolean");
+        }
     }
     return v;
 }
@@ -115,11 +134,12 @@ export async function openCatalog() {
         },
         async detail(kind, id, ref) {
             const v = await page(ref, "detail", kind);
-            check(shape(v, "id", "label", "source_url", kind === "asset" ? "partitions" : "attempts", "status", "lineage")
+            check(shape(v, "id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage")
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
-            check(kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
-                : nullable(a => list(a, 64, attempt), v.attempts));
+            check(kind === "run" ? nullable(a => list(a, 64, attempt), v.attempts)
+                : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
+                : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
             return v;
         },
     });

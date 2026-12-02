@@ -79,7 +79,8 @@ def stage(directory, generation, read_cut):
         freshness=dict(captured_at=1796040000, stale_after_seconds=1),
         coverage=dict(native="partial", archive="partial", observed="unknown", archive_watermark="fixture-batch:3",
                       observed_watermark=None, note="Illustrative rows only; no production history or freshness claim."),
-        archives=[archive], indexes=dict(asset=[range_("asset", served, raw), range_("asset", cleaned)], run=[range_("run", run)]),
+        observation=None, archives=[archive],
+        indexes=dict(asset=[range_("asset", served, raw), range_("asset", cleaned)], run=[range_("run", run)], observed=[]),
     )
 
 

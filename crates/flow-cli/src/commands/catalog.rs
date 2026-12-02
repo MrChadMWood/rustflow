@@ -12,10 +12,15 @@ use std::{
 };
 
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
+mod observed;
 
 pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
-    let [verb, db, destination, run, assets @ ..] = args else {
+    let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let (assets, observation) = match rest.iter().position(|a| a == "--observation") {
+        Some(i) => (&rest[..i], Some(&rest[i + 1..])),
+        None => (rest, None),
     };
     if verb != "export-sqlite" || assets.len() > 4 {
         return Err(Error("INVALID_ARGUMENTS"));
@@ -38,6 +43,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let read = store
         .read_accepted_catalog_run(run, &assets)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+    let observation = observation.map(observed::capture).transpose()?;
     let mut nonce = [0; 16];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut nonce))
@@ -95,16 +101,25 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         PageKind::RunIndex,
         vec![json!({"id":run,"label":run,"detail":detail})],
     )?;
+    let (observation_cut, observed_ranges) = match observation {
+        Some(capture) => capture.seal(&mut pages, &generation)?,
+        None => (Value::Null, Vec::new()),
+    };
+    let combined = !observation_cut.is_null();
     let root = json!({"format":FORMAT,"mode":"export","generation":generation,
         "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
                   "read_cut":cut,"cut_kind":"selected-native-sha256"},
         "freshness":{"captured_at":read.captured_at,"stale_after_seconds":null},
-        "coverage":{"native":"partial","archive":"unknown","observed":"unknown","archive_watermark":null,
-                    "observed_watermark":null,"note":"One selected SQLite run's accepted tasks and explicitly selected unpartitioned materializations. No archive or observation join; lineage, checks and schemas not evaluated."},
-        "archives":[],"indexes":{"asset":asset_ranges,"run":run_ranges}});
+        "coverage":{"native":"partial","archive":"unknown","observed":if combined {"partial"} else {"unknown"},"archive_watermark":null,
+                    "observed_watermark":null,"note":if combined {
+                        "One selected SQLite run and one registered observation source, captured independently. No shared snapshot, cross-source identity join, or archive join. Native lineage, checks and schemas not evaluated."
+                    } else {"One selected SQLite run's accepted tasks and explicitly selected unpartitioned materializations. No archive or observation join; lineage, checks and schemas not evaluated."}},
+        "observation":observation_cut,
+        "archives":[],"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
     publish(Path::new(destination), &generation, &pages, &root)?;
     Ok(Success {
-        data: json!({"generation":generation,"native":root["native"],"coverage":"native-only"}),
+        data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
+            "coverage":if combined {"independent-native-and-observation"} else {"native-only"}}),
         outcomes: command::no_domain_outcomes(),
     })
 }

@@ -25,6 +25,30 @@ inferred. Archive and observation coverage are unknown. This is not a warehouse
 query or a general indexed catalog for PostgreSQL, inactive restores, or past
 as-of reads.
 
+To include the passive lineage of one registered indexed observation source,
+append the following to `export-sqlite` (using the same observation workspace
+and profile as the existing `flow observation indexed-lineage-snapshot`):
+
+```text
+--observation OBS_WORKSPACE PROFILE CATALOG_INTENT SOURCE_INTENT --candidate-profile
+```
+
+The resulting generation carries **two independent source cuts**, not a
+coherent database snapshot. The observation cut identifies the workspace,
+incarnation and read sequence. The exact applied receipt, input cut and source
+progress are distinct from the latest diagnostic turn, which might be poison.
+Observation coverage is partial; no applied turn is shown as unknown rather
+than a guessed watermark. An invalid source/capture aborts before root turnover.
+
+Choose **Observed endpoints** to follow the captured upstream claims. Each
+node uses a digest of the exact registered source scope plus endpoint kind,
+namespace, name, field and run ID. Display labels do not define identity, there
+are no native/observed edges or implicit aliases, and the browser does not
+turn producer identifiers into links. The adapter uses the authenticated
+allowlisted claim projection, not event input/output cross products or raw
+facets. It refuses over 64 distinct endpoints, 128 occurrence-edge pairs,
+64 pairs per endpoint, or the existing byte caps rather than truncating.
+
 The source uses one read-only transaction, pins the loaded active deployment
 as its first read, then traverses the accepted run prefix and exact invocation
 attempt keys. For named preview assets it reuses the existing materialization
@@ -69,7 +93,7 @@ and identity-bearing (including its namespace); not a display label or URL.
 - `catalog-v1.json` is the sole mutable pointer. Its fields are `format`
   (`rustflow.static-catalog/1`), `generation` (1–48 `[a-z0-9-]` characters,
   never reused), `mode` (`fixture` or `export`), `native`, `freshness`,
-  `coverage`, `archives`, and `indexes`.
+  `coverage`, `archives`, `indexes`, and `observation`.
   - `native`: `{workspace: ID, incarnation: ID, read_cut: string, cut_kind}`.
     For `sequence`, the cut is a canonical unsigned decimal 64-bit counter in
     that incarnation (synthetic in the fixture). `selected-native-sha256` is
@@ -92,7 +116,16 @@ and identity-bearing (including its namespace); not a display label or URL.
     acceptance inputs pinned at capture, not inferred from a directory
     listing. The browser displays the refs and does not fetch them. Their
     contents and the identity of their data objects belong to M5-03.
-  - `indexes`: `{asset: [range], run: [range]}` with at most 32 ranges per
+  - `observation`: `null` or `{scope, as_of_cut, applied_progress,
+    latest_source_turn}`. Scope has `workspace_id`, `incarnation`,
+    `catalog_intent`, `source_intent`, `source_id`, and
+    `source_registration_record_id`. The read sequence is an unsigned decimal
+    string. Nullable `applied_progress` contains `receipt`, `applied_input_cut`,
+    and `progress` (`manifest_digest`, decimal `publication_sequence`, decimal
+    `next_segment`, and boolean `closed`). Nullable `latest_source_turn` holds
+    `receipt` and `status`, diagnostic only. Receipts hold `intent_id`,
+    `record_id`, and decimal `committed_sequence`.
+  - `indexes`: `{asset: [range], run: [range], observed: [range]}` with at most 32 ranges per
     kind. A range is `{first: ID, last: ID, ref}`; bounds are inclusive,
     distinct between ranges, and sorted in ASCII ID order. An exact lookup
     can select zero or one index page. A miss is only a miss in this scope.
@@ -103,13 +136,14 @@ and identity-bearing (including its namespace); not a display label or URL.
   cover exact representation bytes after HTTP content decoding. The root and
   each page are limited to 65,536 bytes; the browser only retrieves pages.
 - Every page envelope is `{format, generation, type, kind, data}`.
-  `format` and `generation` must match the root; `kind` is `asset` or `run`;
+  `format` and `generation` must match the root; `kind` is `asset`, `run`, or `observed`;
   `type` is `index` or `detail`. The reader also checks the requested ID or
   range; matching the generation alone is insufficient.
   - Index `data`: 1–64 strictly sorted `{id, label, detail: ref}` rows,
     matching range endpoints. Each entity appears once per collection.
   - Detail `data`: `{id, label, status, source_url, lineage, partitions}` for
-    assets, replacing `partitions` with `attempts` for runs. `status` and
+    assets, replacing `partitions` with `attempts` for runs. Observed details
+    use the asset shape with null partitions and source URL. `status` and
     `source_url` are text or `null`. Assets list up to 64 `{key, version,
     schema, checks}` objects, or `null`; `version`/`schema` are nullable
     text, `checks` is up to 32 text results or `null`. Runs list up to 64
@@ -121,8 +155,9 @@ and identity-bearing (including its namespace); not a display label or URL.
     `source` attributes the claim. `evidence_id`, `at` (source time), and
     `mapping` are nullable text. `confidence` is `reported`, `verified`,
     `unknown` or `conflicting` under that source's semantics. `target` is a
-    namespaced asset ID or `null`. Resolve that ID through the pinned asset
-    index, not a direct ref from edge to detail (which cannot represent cycles
+    namespaced asset ID, an observation-scoped endpoint ID, or `null`. Resolve
+    it through the pinned index for that evidence collection, not a direct ref
+    from edge to detail (which cannot represent cycles
     with content-addressed files). Keep incompatible claims
     separate and attributed. A supplied binding is not proof of a read;
     neither external observations nor catalog edges confer native authority.
@@ -208,5 +243,6 @@ M5 task.
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_LOCAL`
   with prepared Playwright and a non-tmpfs `TMPDIR`. Uses a private source-built
   SDK setup (not an installed-wheel qualification). Exercises a real accepted
-  run and materialization, failed export without root turnover, and static
-  lookup after removing access to the source database and CAS.
+  run and materialization, real passive OpenLineage with two explicit paths,
+  independent cuts and applied progress behind a poison turn, invalid scope
+  without root turnover, and GET-only lookup with sources disconnected.

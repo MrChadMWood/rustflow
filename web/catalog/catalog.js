@@ -45,20 +45,30 @@ async function start() {
         return;
     }
     const {root} = catalog;
-    const {native, coverage, freshness} = root;
+    const {native, observation, coverage, freshness} = root;
     const summary = el("snapshot");
     field(summary, "Generation", root.generation);
     field(summary, "Source", root.mode === "fixture" ? "Synthetic fixture — not an engine export" : "Static export");
     field(summary, "Native cut", `${native.workspace} / ${native.incarnation} / ${native.read_cut} (${native.cut_kind})`);
-    field(summary, "Captured at", new Date(freshness.captured_at * 1000).toISOString());
+    field(summary, "Native capture time", new Date(freshness.captured_at * 1000).toISOString());
     const age = Math.floor(Date.now() / 1000) - freshness.captured_at;
-    field(summary, "Freshness", age < 0 ? "Unknown (capture time is ahead of browser clock)"
+    field(summary, "Native freshness", age < 0 ? "Unknown (capture time is ahead of browser clock)"
         : freshness.stale_after_seconds === null ? `${age}s old; staleness policy unknown`
         : `${age}s old at view open; ${age >= freshness.stale_after_seconds ? "stale" : "within age policy"}`);
     field(summary, "Coverage", `Native: ${coverage.native}; archive: ${coverage.archive}; observed: ${coverage.observed}`);
     field(summary, "Archive watermark", coverage.archive_watermark);
     field(summary, "Observed watermark", coverage.observed_watermark);
     field(summary, "Scope and limitations", coverage.note);
+    if (observation) {
+        const {scope, as_of_cut, applied_progress: applied, latest_source_turn: latest} = observation;
+        field(summary, "Observation cut (independent)", `${scope.workspace_id} / ${scope.incarnation} / ${as_of_cut}`);
+        field(summary, "Observation registration", `${scope.catalog_intent} / ${scope.source_intent} / ${scope.source_id} / ${scope.source_registration_record_id}`);
+        field(summary, "Applied observation receipt", applied ? `${applied.receipt.intent_id} / ${applied.receipt.record_id} / ${applied.receipt.committed_sequence}` : null);
+        field(summary, "Applied observation input cut", applied?.applied_input_cut);
+        field(summary, "Applied source progress", applied ? `${applied.progress.manifest_digest}; publication ${applied.progress.publication_sequence}; next segment ${applied.progress.next_segment}; closed ${applied.progress.closed}` : null);
+        field(summary, "Latest source turn (diagnostic only)", latest ? `${latest.status} / ${latest.receipt.intent_id}` : null);
+        el("observed-option").hidden = el("observed-option").disabled = false;
+    }
     for (const ref of root.archives) add(el("manifests"), "li", `${ref.path} — sha256:${ref.sha256} — ${ref.size} bytes (reference only)`);
     if (!root.archives.length) add(el("manifests"), "li", "No manifest references pinned.");
 
@@ -83,7 +93,7 @@ async function start() {
             field(info, "Schema", p.schema);
             field(info, "Checks", p.checks === null ? null : p.checks.join("; ") || "None reported");
         });
-        else list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
+        else if (kind === "run") list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
         list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
             const fields = add(li, "dl", "");
@@ -94,14 +104,15 @@ async function start() {
             field(fields, "Time", e.at);
             field(fields, "Confidence", e.confidence);
             field(fields, "Partition mapping", e.mapping);
+            const upstreamKind = kind === "observed" ? "observed" : "asset";
             if (e.target === null) add(li, "p", "Target identity is unknown.");
-            else if (rangeFor("asset", e.target) < 0) add(li, "p", "Target not in snapshot index.");
-            else if (trail.some(entry => entry.kind === "asset" && entry.id === e.target)) add(li, "p", "Already on this lineage path.");
+            else if (rangeFor(upstreamKind, e.target) < 0) add(li, "p", "Target not in snapshot index.");
+            else if (trail.some(entry => entry.kind === upstreamKind && entry.id === e.target)) add(li, "p", "Already on this lineage path.");
             else if (trail.length >= 16) add(li, "p", "View depth limit reached.");
             else button(li, `Inspect ${e.target}`, () => action(async () => {
-                const rows = await catalog.discovery("asset", rangeFor("asset", e.target));
+                const rows = await catalog.discovery(upstreamKind, rangeFor(upstreamKind, e.target));
                 const target = rows.find(row => row.id === e.target);
-                if (target) await show("asset", target.id, target.detail, trail);
+                if (target) await show(upstreamKind, target.id, target.detail, trail);
                 else status("Target not in snapshot index.");
             }));
         });
