@@ -54,7 +54,7 @@ impl SqliteTaskStore {
                 || super::preview_materialization::closed(tx)?
                 || (deployment.namespace == super::local_preview::NAMESPACE
                     && super::preview_retry::has_extended_retry(tx)?);
-            if installed || predecessors::control_graph(tx)? {
+            if installed || predecessors::closed_preview_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             activate_in_transaction(tx, deployment, expected_revision, snapshot)
@@ -195,7 +195,7 @@ impl SqliteTaskStore {
             {
                 return Err(Rejection::Conflict.into());
             }
-            if predecessors::control_graph(tx)? {
+            if predecessors::closed_preview_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             if let Some(writes) = writes {

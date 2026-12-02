@@ -73,6 +73,12 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub retry: Option<RetryPolicy>,
+    #[serde(
+        default,
+        deserialize_with = "present_deadline",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub deadline_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -83,6 +89,16 @@ pub struct Task {
 #[serde(rename_all = "snake_case")]
 pub enum TriggerRule {
     AllDone,
+}
+
+fn present_deadline<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<i64>, D::Error> {
+    let deadline = i64::deserialize(d)?;
+    if deadline <= 0 {
+        return Err(serde::de::Error::custom(
+            "expected positive Unix milliseconds",
+        ));
+    }
+    Ok(Some(deadline))
 }
 
 fn present_trigger_rule<'de, D: Deserializer<'de>>(
@@ -270,6 +286,12 @@ impl Plan {
             || plan.tasks.is_empty()
             || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
+            || (plan.has_deadlines()
+                && (materialization
+                    || plan.artifacts
+                    || plan.placement.is_some()
+                    || plan.has_all_done()
+                    || plan.tasks.iter().any(|task| !task.assets.is_empty())))
             || (!materialization
                 && (plan.completed_empty
                     || plan.empty_asset.is_some()
@@ -308,6 +330,10 @@ impl Plan {
 
     pub fn has_all_done(&self) -> bool {
         self.tasks.iter().any(|task| task.trigger_rule.is_some())
+    }
+
+    pub fn has_deadlines(&self) -> bool {
+        self.tasks.iter().any(|task| task.deadline_at_ms.is_some())
     }
 
     pub fn has_extended_retry(&self) -> bool {
@@ -884,6 +910,31 @@ mod tests {
         assert_eq!(digest(r#"["gate","data"]"#), digest(r#"["data","gate"]"#));
         assert_ne!(digest(r#"["data","gate"]"#), digest(r#"["gate"]"#));
         assert_ne!(digest(r#"["gate"]"#), digest("[]"));
+    }
+
+    #[test]
+    fn absolute_deadline_is_an_exact_positive_integer_execution_pin() {
+        let task = r#"{"name":"root","inputs":{}}"#;
+        let baseline = read_tasks(task).unwrap().digest().unwrap();
+        let prefix = task.strip_suffix('}').unwrap();
+        let pin = |deadline: &str| format!(r#"{prefix},"deadline_at_ms":{deadline}}}"#);
+        let read = |deadline: &str| read_tasks(&pin(deadline));
+        let absolute = "1800000000000";
+        let plan = read(absolute).unwrap();
+        assert!(plan.has_deadlines());
+        assert_ne!(plan.digest().unwrap(), baseline);
+        assert_ne!(plan.digest().unwrap(), read("1").unwrap().digest().unwrap());
+        assert!(read("9223372036854775807").is_ok());
+        for invalid in ["0", "-1", "true", "null", "1.0", "9223372036854775808"] {
+            assert!(read(invalid).is_err(), "{invalid}");
+        }
+        let with_deadline = pin(absolute);
+        for unsupported in [
+            r#"{"name":"join","inputs":{},"after":["root"],"trigger_rule":"all_done"}"#,
+            r#"{"name":"publish","inputs":{},"assets":["ns:key"]}"#,
+        ] {
+            assert!(read_tasks(&format!("{with_deadline},{unsupported}")).is_err());
+        }
     }
 
     #[test]

@@ -70,6 +70,7 @@ impl SqliteTaskStore {
             .map_err(CommandError::from)?;
         if placed
             || count as usize != source.len()
+            || predecessors::deadline_graph(&tx).map_err(PreviewRerunError::from)?
             || super::preview_retry::has_extended_retry(&tx).map_err(PreviewRerunError::from)?
         {
             return Err(PreviewRerunError::Mismatch);

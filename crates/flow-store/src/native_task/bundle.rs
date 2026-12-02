@@ -2,7 +2,7 @@
 
 use super::{
     CommandError, Completion, OutcomeStatus, Receipt, Rejection, Result, SqliteTaskStore,
-    active_deadline, lookup, now, require, valid_digest, valid_fence, valid_key,
+    active_deadline, cap_lease, lookup, now, require, valid_digest, valid_fence, valid_key,
 };
 use flow_model::native_task::EmptyCapture;
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
@@ -294,9 +294,9 @@ impl SqliteTaskStore {
                 };
             }
             let fence = &completion.fence;
-            active_deadline(tx, deployment, fence, now(tx)?)?;
+            let lease = active_deadline(tx, deployment, fence, now(tx)?)?;
             #[cfg(target_os = "linux")]
-            if super::predecessors::control_graph(tx)? {
+            if super::predecessors::closed_preview_graph(tx)? {
                 require(capture.is_none() && confirmation.is_none() && match completion.status {
                     OutcomeStatus::Failed => bundle.is_none()
                         && completion.outcome == super::local_preview::failed_outcome(),
@@ -359,13 +359,22 @@ impl SqliteTaskStore {
             super::checkpoint::validate_advance(tx, completion, capture, batch_digest.as_deref())?;
             super::write_scope::finish(tx, completion)?;
             let id = &fence.invocation;
+            let cutoff_accepted_at_ms = if lease.cutoff.is_some() {
+                let at = now(tx)?;
+                if cap_lease(lease.expires_at_ms, lease.cutoff) <= at {
+                    return Err(Rejection::Stale.into());
+                }
+                Some(at)
+            } else {
+                None
+            };
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             tx.execute(
-                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled, consumption)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled, consumption, cutoff_accepted_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![completion.commit, id.run, id.revision, id.task, fence.epoch,
-                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed],
+                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed, cutoff_accepted_at_ms],
             )?;
             if let Some(confirmation) = confirmation {
                 super::consumption::record(tx, &completion.commit, confirmation)?;

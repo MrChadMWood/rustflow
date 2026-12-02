@@ -10,6 +10,18 @@ pub(super) fn control_graph(conn: &Connection) -> Result<bool> {
     )
 }
 
+pub(super) fn deadline_graph(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM invocation WHERE deadline_at_ms IS NOT NULL)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn closed_preview_graph(conn: &Connection) -> Result<bool> {
+    Ok(control_graph(conn)? || deadline_graph(conn)?)
+}
+
 impl SqliteTaskStore {
     /// Submit after already registered tasks in the same run and revision.
     /// The complete edge set is immutable, including on a submit replay.

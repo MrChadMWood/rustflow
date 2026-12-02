@@ -5,6 +5,8 @@ use flow_model::native_task::Cancellation;
 use flow_model::result_bundle::{ProposedOutcome, ReturnValue};
 use std::{sync::Barrier, thread, time::Instant};
 
+mod deadline;
+
 fn invocation(task: &str) -> Invocation {
     let revision = blob_digest(b"preview test graph");
     Invocation {

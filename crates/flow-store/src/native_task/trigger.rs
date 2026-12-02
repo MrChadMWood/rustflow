@@ -52,7 +52,7 @@ impl SqliteTaskStore {
             if super::preview_materialization::closed(tx)? {
                 return Err(Rejection::Conflict.into());
             }
-            if super::predecessors::control_graph(tx)? {
+            if super::predecessors::closed_preview_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             // BEGIN IMMEDIATE serializes the read/compare/write across connections.

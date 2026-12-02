@@ -1646,9 +1646,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --extended",
-        "covers": "The one-retry default and a three-retry exponential SQLite policy retain each original eligibility time and budget across runner shutdown, early reopen and exact-source resume. Exhaustion is definitive; accepted scalar inputs stay fixed and uncertain worker loss stays held.",
-        "limitations": "Installed Linux CPython preview; the extended journey is ordinary unconfigured scalar SQLite only. PostgreSQL over a local Unix socket qualifies only the one-retry default. Explicit RetryTask classification only; no jitter, absolute task deadlines, mutable asset input references or cross-host qualification.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --extended && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl",
+        "covers": "The one-retry default and a three-retry exponential SQLite policy retain each original eligibility time and budget across runner shutdown, early reopen and exact-source resume. A pinned absolute task deadline prevents a waiting retry from dispatching past the cutoff without resetting its schedule. Exhaustion is definitive; accepted scalar inputs stay fixed and uncertain worker loss stays held.",
+        "limitations": "Installed Linux CPython preview; extended policies and deadlines are exercised on ordinary unconfigured scalar SQLite only. PostgreSQL over a local Unix socket qualifies only the one-retry default. No jitter, run-wide or remote deadline, mutable asset input references or cross-host qualification.",
         "inputs": "An exact source-built preview wheel; the PostgreSQL fixture requires a cached PostgreSQL 16 image and a disposable Unix-socket server."
       }
     },

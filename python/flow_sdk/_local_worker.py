@@ -17,6 +17,7 @@ from .local import (
     _mixed_producer,
     _plan,
     _reject_all_done,
+    _reject_deadlines,
     _reject_extended_retry,
     _reject_subsettable,
     _scalar,
@@ -61,6 +62,7 @@ def _request(raw):
         ):
             raise ValueError("invalid mixed worker request")
         code, tasks = _plan(message["source"])
+        _reject_deadlines(tasks.values())
         empty_asset = message["empty_asset"]
         producer = _mixed_producer(_task_entries(tasks), empty_asset)
         if (
@@ -80,6 +82,7 @@ def _request(raw):
         ):
             raise ValueError("invalid completed-empty worker request")
         code, tasks = _plan(message["source"])
+        _reject_deadlines(tasks.values())
         producer = _completed_empty_producer(_task_entries(tasks))
         if message["task"] != producer["name"]:
             raise ValueError("completed-empty worker request does not match local plan")
@@ -122,6 +125,7 @@ def _request(raw):
     parameter = "requested_assets" if pair else "requested_asset" if singular else None
     code, tasks = _plan(message["source"], subset_parameter=parameter)
     if artifacts:
+        _reject_deadlines(tasks.values())
         _reject_all_done(tasks.values())
         _reject_extended_retry(tasks.values())
     if parameter is not None:

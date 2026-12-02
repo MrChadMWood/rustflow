@@ -88,9 +88,38 @@ or resuming early does not consume a retry or recalculate that time. Once the
 budget is exhausted, another `RetryTask` is a definitive failure.
 
 Non-default policies are refused on PostgreSQL, artifact-enabled, configured
-placement, materialization, and linked rerun routes. This policy does not add
-jitter or an overall task deadline. Worker exchange and lease limits remain
-separate. Uncertain loss still does not authorize repetition.
+placement, materialization, and linked rerun routes. There is no jitter.
+Uncertain loss still does not authorize repetition.
+
+### Set an absolute cutoff on a task
+
+On an ordinary, unconfigured scalar SQLite DAG you can add
+`deadline_at_ms` to `@task`, independently of `retry`:
+
+```python
+@task(deadline_at_ms=1_800_000_000_000, retry={"delay_ms": 250})
+def finish():
+    return 42
+```
+
+Replace the example integer with your cutoff in Unix epoch milliseconds. Use
+a positive signed 64-bit integer literal. The same cutoff applies to the
+initial attempt and every retry. Use exact source on resume; restarting does
+not renew the cutoff or move a stored retry eligibility time. The cutoff uses
+the local store's wall clock, not elapsed time since a worker started.
+
+At or after the cutoff no new attempt may claim the task, and a late result
+cannot be accepted. `flow inspect` reports `deadline_expired` with the original
+`deadline_at_ms` for unclaimed work, including a waiting retry. This is not a
+failure receipt, and required-success descendants stay blocked. A task that
+was already dispatched but has no accepted result stays held; the cutoff does
+not prove the absence of external effects. A result accepted before the cutoff
+remains accepted. The Linux worker exchange may stop earlier to leave time
+for acceptance, and its existing process-group limits still apply.
+
+Deadline-bearing plans cannot use PostgreSQL, configured placement, artifact
+mode, declared assets, `all_done`, materialization or linked rerun. This does
+not add a run-wide deadline, remote cancellation, or a relative task timeout.
 
 ## Verify the exact wheel
 

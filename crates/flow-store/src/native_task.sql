@@ -92,6 +92,11 @@ CREATE TABLE invocation (
     )),
     retry_max INTEGER,
     retry_exponential INTEGER,
+    deadline_at_ms INTEGER CHECK (deadline_at_ms IS NULL OR (
+        deadline_at_ms > 0 AND run = 'local-preview-v1' AND definition = revision
+        AND placement IS NULL AND retry_safe = 0 AND scope_count = 0
+        AND gated_dispatch = 0 AND once_only = 0
+    )),
     retry_delay_ms INTEGER CHECK ((retry_delay_ms IS NULL AND retry_max IS NULL AND retry_exponential IS NULL) OR (
         retry_delay_ms IS NOT NULL AND retry_max IS NOT NULL AND retry_exponential IS NOT NULL
         AND retry_delay_ms BETWEEN 1 AND 60000 AND retry_max BETWEEN 1 AND 3
@@ -107,6 +112,14 @@ CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 
 CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE state = 'ready' AND gated_recipe IS NOT NULL;
 CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHERE state = 'ready' AND once_only = 1 AND gated_dispatch = 1;
 CREATE INDEX invocation_extended_retry ON invocation (run, revision, task) WHERE retry_max > 1 OR retry_exponential = 1;
+CREATE INDEX invocation_deadline ON invocation (run, revision, task) WHERE deadline_at_ms IS NOT NULL;
+
+-- Cutoffs are installed only after inserting every invocation in the fresh plan.
+CREATE TRIGGER preview_deadline_closed BEFORE INSERT ON invocation
+WHEN EXISTS (SELECT 1 FROM invocation WHERE deadline_at_ms IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary deadline graph is closed');
+END;
 
 -- A row opts this invocation into the bounded ordinary-preview all_done rule.
 -- Rules are installed after all invocations, in the fresh graph transaction.
@@ -387,6 +400,7 @@ CREATE TABLE accepted (
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1)),
     consumption TEXT CHECK (consumption IS NULL OR (succeeded = 1 AND captured = 0 AND length(consumption) BETWEEN 1 AND 196608)),
     reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled = 0 OR (reconciled = 1 AND consumption IS NOT NULL)),
+    cutoff_accepted_at_ms INTEGER CHECK (cutoff_accepted_at_ms IS NULL OR cutoff_accepted_at_ms > 0),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;

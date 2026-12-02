@@ -133,11 +133,19 @@ impl SqliteTaskStore {
                 predecessors,
                 retry,
                 all_done,
+                deadline_at_ms,
             }) = read_invocation(tx, id)?
             else {
                 return Ok(None);
             };
             if state != "ready" {
+                return Ok(None);
+            }
+            if deadline_at_ms.is_some()
+                && (!matches!(route, ClaimRoute::Regular)
+                    || protected.is_some()
+                    || expected_consumption.is_some())
+            {
                 return Ok(None);
             }
             #[cfg(target_os = "linux")]
@@ -277,7 +285,7 @@ impl SqliteTaskStore {
                     return Ok(None);
                 }
             }
-            if let Some(retry) = retry
+            let retry_eligible_at_ms = if let Some(retry) = retry
                 && epoch != 0
             {
                 if !matches!(route, ClaimRoute::Regular) {
@@ -298,19 +306,25 @@ impl SqliteTaskStore {
                 if retry.eligible_for_retry(failed_at_ms, epoch) != Some(eligible_at_ms) {
                     return Err(CommandError::Format);
                 }
-                if eligible_at_ms > now(tx)? {
-                    return Ok(None);
-                }
+                Some(eligible_at_ms)
+            } else {
+                None
+            };
+            let at = now(tx)?;
+            if deadline_at_ms.is_some_and(|deadline| deadline <= at)
+                || retry_eligible_at_ms.is_some_and(|eligible| eligible > at)
+            {
+                return Ok(None);
             }
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
             let gate = gated.then_some(DispatchGate::Reserved.label());
-            let (fence, lease_until_ms) = begin_attempt(
+            let (fence, lease_until_ms) = begin_attempt_until(
                 tx,
                 deployment,
                 id,
                 epoch,
                 worker_incarnation,
-                lease_ms,
+                cap_lease(at + i64::from(lease_ms), deadline_at_ms),
                 placement_revision,
                 gate,
             )?;
@@ -347,7 +361,29 @@ pub(super) fn begin_attempt(
     placement_revision: Option<i64>,
     gate: Option<&str>,
 ) -> Result<(Fence, i64)> {
-    let lease_until_ms = now(conn)? + i64::from(lease_ms);
+    begin_attempt_until(
+        conn,
+        deployment,
+        id,
+        epoch,
+        worker,
+        now(conn)? + i64::from(lease_ms),
+        placement_revision,
+        gate,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_attempt_until(
+    conn: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    epoch: i64,
+    worker: &str,
+    lease_until_ms: i64,
+    placement_revision: Option<i64>,
+    gate: Option<&str>,
+) -> Result<(Fence, i64)> {
     let attempt = conn.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)
         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch', ?9) RETURNING id",
         params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker, lease_until_ms, placement_revision, gate], |r| r.get(0))?;

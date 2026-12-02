@@ -15,7 +15,7 @@ impl SqliteTaskStore {
             if super::super::preview_materialization::closed(tx)? {
                 return Err(Rejection::Conflict.into());
             }
-            if super::super::predecessors::control_graph(tx)? {
+            if super::super::predecessors::closed_preview_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             tx.execute(
@@ -48,7 +48,7 @@ impl SqliteTaskStore {
             {
                 return Err(Rejection::Conflict.into());
             }
-            if super::super::predecessors::control_graph(tx)? {
+            if super::super::predecessors::closed_preview_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }
             let expected = trigger_run_id(&deployment.namespace, &run.trigger, &run.request.key).ok_or(Rejection::Invalid)?;
