@@ -1,12 +1,14 @@
-"""Verify one classified ordinary retry across installed processes and stores."""
+"""Verify classified ordinary retries across installed processes and stores."""
 
 import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from time import sleep, time_ns
 
@@ -16,9 +18,10 @@ from postgres_preview import Journey
 # Leave time for fresh subprocesses and PostgreSQL snapshots before eligibility.
 EARLY_DELAY_MS = 5000
 SHORT_DELAY_MS = 250
+EXPONENTIAL_DELAY_MS = 2500
+EXPONENTIAL_RETRIES = 3
 
-RECOVER = (
-    """\
+RECOVER_SOURCE = """\
 from pathlib import Path
 
 from flow_sdk.local import RetryTask
@@ -45,11 +48,11 @@ def empty():
 @task
 def number():
     record("number")
-    return 9223372036854775807
+    return %s
 
 
 @task(inputs={"flag": "flag", "empty": "empty", "number": "number"},
-      retry={"delay_ms": %d})
+      retry=%r)
 def recover(flag, empty, number):
     if flag is not False or empty is not None or type(number) is not int:
         raise AssertionError("wrong predecessor types or values")
@@ -57,39 +60,39 @@ def recover(flag, empty, number):
         raise AssertionError("wrong predecessor integer")
     first = not Path("recover.effect").exists()
     record("recover")
-    if first:
+    if %s:
         raise RetryTask()
     return 42
 """
-    % EARLY_DELAY_MS
+RECOVER = RECOVER_SOURCE % (
+    "9223372036854775807",
+    {"delay_ms": EARLY_DELAY_MS},
+    "first",
 )
 
-EXHAUST = (
-    """\
+FAILURE_SOURCE = """\
 from pathlib import Path
 
 from flow_sdk.local import RetryTask
 from flow_sdk.local import task
 
 
-@task(retry={"delay_ms": %d})
+@task%s
 def exhaust():
     with Path("attempts").open("ab") as effects:
         effects.write(b"attempt\\n")
-    raise RetryTask()
+    raise %s
 """
-    % SHORT_DELAY_MS
-)
+EXHAUST = FAILURE_SOURCE % (f"(retry={{'delay_ms': {SHORT_DELAY_MS}}})", "RetryTask()")
 
-LOST = (
-    """\
+LOST_SOURCE = """\
 import os
 from pathlib import Path
 
 from flow_sdk.local import task
 
 
-@task(retry={"delay_ms": %d})
+@task(retry=%r)
 def lost():
     with Path("lost.effect").open("ab") as effect:
         effect.write(b"lost\\n")
@@ -97,8 +100,7 @@ def lost():
         os.fsync(effect.fileno())
     os._exit(23)
 """
-    % SHORT_DELAY_MS
-)
+LOST = LOST_SOURCE % {"delay_ms": SHORT_DELAY_MS}
 
 SDK_RESUME = """\
 import json
@@ -121,10 +123,10 @@ def now_ms():
     return time_ns() // 1_000_000
 
 
-def wait_until_eligible(deadline):
+def wait_until_eligible(deadline, *, max_delay_ms=EARLY_DELAY_MS):
     # The stored timestamp, not the process's exit time, decides eligibility.
     remaining_ms = deadline - now_ms()
-    require(remaining_ms <= EARLY_DELAY_MS, "retry deadline too far in the future")
+    require(remaining_ms <= max_delay_ms, "retry deadline too far in the future")
     sleep((max(0, remaining_ms) + 75) / 1000)
     require(now_ms() >= deadline, "local clock moved before retry deadline")
 
@@ -270,45 +272,207 @@ def check_loss(cwd, source, flow, storage, invoke, snapshot):
     require(marker.read_bytes() == b"lost\n", "held task executed again")
 
 
-def check_unclassified(cwd, source, flow, storage, invoke, snapshot):
+def check_terminal_failure(cwd, source, flow, storage, invoke, snapshot):
     expected = {"exhaust": ("failed", NO_VALUE)}
     run = [flow, "run", source, *storage]
     resume = [flow, "resume", source, *storage]
-    failed = check_report(invoke("unclassified first failure", run, code=1), expected)
+    failed = check_report(invoke("first non-retryable failure", run, code=1), expected)
     sleep((SHORT_DELAY_MS + 75) / 1000)
     require(
-        check_report(invoke("unclassified failure resume", resume, code=1), expected)
+        check_report(invoke("non-retryable failure resume", resume, code=1), expected)
         == failed,
-        "unclassified failure changed after its configured delay",
+        "first failure did not stay terminal after reopening",
     )
-    require(
-        (cwd / "attempts").read_bytes() == b"attempt\n", "unclassified failure retried"
-    )
+    require((cwd / "attempts").read_bytes() == b"attempt\n", "terminal failure retried")
     retained = snapshot()
     require(
         check_report(
-            invoke("unclassified failure inspect", [flow, "inspect", *storage]),
+            invoke("terminal failure inspect", [flow, "inspect", *storage]),
             expected,
         )
         == failed,
-        "unclassified terminal failure was not retained",
+        "terminal failure was not retained",
+    )
+    require(snapshot() == retained, "terminal failure inspection wrote to the store")
+
+
+def exponential_policy(delay_ms):
+    return {
+        "delay_ms": delay_ms,
+        "max_retries": EXPONENTIAL_RETRIES,
+        "backoff": "exponential",
+    }
+
+
+EXPONENTIAL = RECOVER_SOURCE % (
+    'int(Path("number.seed").read_text(encoding="utf-8"))',
+    exponential_policy(EXPONENTIAL_DELAY_MS),
+    "True",
+)
+
+
+def sqlite_retry_state(db):
+    # The public report shows only the current eligibility time. Read the
+    # failure anchor and all prior chosen intervals without patching the store.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        return tuple(
+            conn.execute(query).fetchall()
+            for query in (
+                "SELECT run, revision, task, definition, inputs, predecessors "
+                "FROM invocation ORDER BY task",
+                "SELECT task, epoch, commit_id, digest, bundle FROM accepted "
+                "WHERE task != 'recover' ORDER BY task",
+                "SELECT epoch, state, id FROM attempt "
+                "WHERE task = 'recover' ORDER BY epoch",
+                "SELECT epoch, failed_at_ms, eligible_at_ms FROM preview_retry_failure "
+                "WHERE task = 'recover' ORDER BY epoch",
+            )
+        )
+
+
+def check_exponential(cwd, source, flow, storage, invoke, snapshot):
+    _, db = storage
+    run = [flow, "run", source, *storage, "--workers", "2"]
+    resume = [flow, "resume", source, *storage, "--workers", "2"]
+    sdk = [flow.with_name("python"), "-I", "-c", SDK_RESUME, source, *storage]
+    inspect = [flow, "inspect", *storage]
+    accepted = {
+        "flag": ("succeeded", False),
+        "empty": ("succeeded", None),
+        "number": ("succeeded", 2**63 - 1),
+    }
+
+    def effects(attempts):
+        expected = {name: f"{name}\n" for name in accepted}
+        expected["recover"] = "recover\n" * attempts
+        require(
+            {path.stem: path.read_text() for path in cwd.glob("*.effect")} == expected,
+            f"expected one execution per producer and {attempts} exact-input attempts",
+        )
+
+    seed = cwd / "number.seed"
+    seed.write_text(str(2**63 - 1), encoding="utf-8")
+    started_at = now_ms()
+    stdout = invoke("initial exponential failure", run, code=1)
+    pins, receipts, _, _ = sqlite_retry_state(db)
+    require(len(pins) == 4 and len(receipts) == 3, "missing plan or input receipts")
+    # A fresh execution of the same numbered producer would now return 7.
+    # Retrying must use its original accepted receipt, not execute it again.
+    seed.write_text("7", encoding="utf-8")
+
+    previous_attempts, previous_failures = [], []
+    for epoch in range(1, EXPONENTIAL_RETRIES + 1):
+        delay_ms = EXPONENTIAL_DELAY_MS * 2 ** (epoch - 1)
+        deadline = pending(stdout, "recover", accepted, started_at, delay_ms)
+        pending_report = json.loads(stdout)
+        effects(epoch)
+        state = sqlite_retry_state(db)
+        actual_pins, actual_receipts, attempts, failures = state
+        require(
+            (actual_pins, actual_receipts) == (pins, receipts), "retry changed pins"
+        )
+        require(
+            attempts[:-1] == previous_attempts
+            and len(attempts) == epoch
+            and attempts[-1][:2] == (epoch, "retry_failed"),
+            f"epoch {epoch}: missing or changed classified attempts: {attempts}",
+        )
+        require(
+            failures[:-1] == previous_failures
+            and len(failures) == epoch
+            and failures[-1] == (epoch, deadline - delay_ms, deadline),
+            f"epoch {epoch}: expected immutable history and {delay_ms}ms chosen delay: {failures}",
+        )
+        previous_attempts, previous_failures = attempts, failures
+
+        retained = snapshot()
+        source.unlink()
+        require(
+            json.loads(invoke("source-free retry inspect", inspect)) == pending_report,
+            f"epoch {epoch}: inspect changed pending eligibility",
+        )
+        require(snapshot() == retained, "pending inspection wrote to the store")
+        source.write_text(EXPONENTIAL, encoding="utf-8")
+        require(now_ms() < deadline, f"epoch {epoch}: setup consumed early window")
+        reopen = sdk if epoch == 2 else resume
+        require(
+            json.loads(invoke("early exponential resume", reopen, code=1))
+            == pending_report,
+            f"epoch {epoch}: early resume changed pending report",
+        )
+        require(now_ms() < deadline, f"epoch {epoch}: early resume crossed eligibility")
+        require(sqlite_retry_state(db) == state, "early resume changed retry history")
+        effects(epoch)
+
+        wait_until_eligible(deadline, max_delay_ms=delay_ms)
+        if epoch == 1:
+            # Reject changed bytes even with the same graph, policy and task names.
+            retained = snapshot()
+            source.write_text(
+                EXPONENTIAL.replace('record("recover")', 'record("changed")'),
+                encoding="utf-8",
+            )
+            invoke("eligible exponential resume with changed source", resume, code=2)
+            require(snapshot() == retained, "changed source modified durable state")
+            effects(epoch)
+            source.write_text(EXPONENTIAL, encoding="utf-8")
+
+        started_at = now_ms()
+        stdout = invoke(f"eligible exponential retry {epoch}", reopen, code=1)
+
+    expected = {**accepted, "recover": ("failed", NO_VALUE)}
+    terminal = check_report(stdout, expected)
+    effects(EXPONENTIAL_RETRIES + 1)
+    state = sqlite_retry_state(db)
+    actual_pins, actual_receipts, attempts, failures = state
+    require(
+        (actual_pins, actual_receipts) == (pins, receipts), "exhaustion changed pins"
     )
     require(
-        snapshot() == retained, "unclassified failure inspection wrote to the store"
+        failures == previous_failures
+        and attempts[:-1] == previous_attempts
+        and len(attempts) == EXPONENTIAL_RETRIES + 1
+        and attempts[-1][:2] == (EXPONENTIAL_RETRIES + 1, "accepted"),
+        "expected one initial attempt plus three retries, with no fourth schedule",
     )
+    require(
+        check_report(
+            invoke("resume after exponential exhaustion", resume, code=1), expected
+        )
+        == terminal,
+        "resume changed terminal report",
+    )
+    retained = snapshot()
+    require(
+        check_report(invoke("inspect exhausted retries", inspect), expected)
+        == terminal,
+        "inspect changed terminal report",
+    )
+    require(snapshot() == retained, "terminal inspection wrote to the store")
+    require(sqlite_retry_state(db) == state, "terminal reopen changed retry history")
+    effects(EXPONENTIAL_RETRIES + 1)
 
 
-def check_cases(root, flow, configure):
-    for name, dag, check in (
-        ("recover", RECOVER, check_recovery),
-        ("exhaust", EXHAUST, check_exhaustion),
-        ("lost", LOST, check_loss),
-        (
-            "unclassified",
-            EXHAUST.replace("raise RetryTask()", "raise ValueError()"),
-            check_unclassified,
-        ),
-    ):
+DEFAULT_CASES = (
+    ("recover", RECOVER, check_recovery),
+    ("exhaust", EXHAUST, check_exhaustion),
+    ("lost", LOST, check_loss),
+    (
+        "unclassified",
+        EXHAUST.replace("raise RetryTask()", "raise ValueError()"),
+        check_terminal_failure,
+    ),
+)
+
+EXTENDED_CASES = (
+    ("exponential", EXPONENTIAL, check_exponential),
+    ("without_opt_in", FAILURE_SOURCE % ("", "RetryTask()"), check_terminal_failure),
+    ("exponential_loss", LOST_SOURCE % exponential_policy(SHORT_DELAY_MS), check_loss),
+)
+
+
+def check_cases(root, flow, configure, cases=DEFAULT_CASES):
+    for name, dag, check in cases:
         cwd = root / name
         cwd.mkdir()
         source = cwd / "dag.py"
@@ -347,7 +511,7 @@ def install_sqlite_venv(root, wheel):
     return bin_dir / "flow", env
 
 
-def check_sqlite(root, wheel):
+def check_sqlite(root, wheel, *, extended=False):
     flow, env = install_sqlite_venv(root, wheel)
 
     def configure(cwd):
@@ -358,7 +522,7 @@ def check_sqlite(root, wheel):
 
         return ["--db", db], invoke, lambda: db_snapshot(db, ignore_empty_wal=True)
 
-    check_cases(root, flow, configure)
+    check_cases(root, flow, configure, EXTENDED_CASES if extended else DEFAULT_CASES)
 
 
 def check_postgres(root, wheel, image):
@@ -388,8 +552,12 @@ def check_postgres(root, wheel, image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    parser.add_argument(
-        "--postgres", action="store_true", help="use disposable socket-only PG16"
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--postgres", action="store_true", help="use socket-only PG16")
+    mode.add_argument(
+        "--extended",
+        action="store_true",
+        help="test three exponential retries (SQLite only)",
     )
     parser.add_argument(
         "--image", default="postgres:16.4", help="cached PG16 image for --postgres"
@@ -402,6 +570,8 @@ def main():
         parser.error("provide an existing .whl file outside this checkout")
 
     backend = "PostgreSQL" if args.postgres else "SQLite"
+    if args.extended:
+        backend += ", extended"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-retry-") as temp:
             root = Path(temp).resolve()
@@ -409,7 +579,7 @@ def main():
             if args.postgres:
                 check_postgres(root, wheel, args.image)
             else:
-                check_sqlite(root, wheel)
+                check_sqlite(root, wheel, extended=args.extended)
     except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
         print(f"FAIL installed ordinary retry ({backend}): {error}", file=sys.stderr)
         return 1
