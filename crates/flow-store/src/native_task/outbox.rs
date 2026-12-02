@@ -101,7 +101,11 @@ impl HistoryOutbox for SqliteTaskStore {
     }
 }
 
-fn load_batch(conn: &Connection, namespace: &str, id: &str) -> Result<Option<OutcomeBatch>> {
+pub(super) fn load_batch(
+    conn: &Connection,
+    namespace: &str,
+    id: &str,
+) -> Result<Option<OutcomeBatch>> {
     let Some((incarnation, hash, size)) = conn
         .query_row(
             "SELECT incarnation, manifest_hash, manifest_size FROM history_batch WHERE id = ?1",

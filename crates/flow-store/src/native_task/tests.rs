@@ -293,6 +293,65 @@ fn catalog_read_keeps_the_transaction_cut_across_concurrent_acceptance() {
     assert_eq!(fresh.tasks[1].receipt.completion, accepted[1]);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn catalog_archive_ack_visibility_stays_at_native_read_cut() {
+    use crate::native_history::{HistoryArchive, HistoryOutbox};
+    let scratch = Scratch::new("catalog-archive-cut");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let worker = writer.register_worker("worker").unwrap();
+    let i = submit(&mut writer, "a", LossPolicy::Hold);
+    let claim = writer.claim(&i.id, &worker, 60_000).unwrap().unwrap();
+    writer.complete(&completion(claim, "a")).unwrap();
+    let reserved = writer.reserve_history(1).unwrap().unwrap();
+    let archive = HistoryArchive::open(scratch.path()).unwrap();
+    let published = archive.publish(&reserved).unwrap();
+    let ids = [reserved.batch_id.clone()];
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let tx = reader.conn.unchecked_transaction().unwrap();
+    require_active(&tx, &reader.deployment).unwrap();
+    let mut pinned = reader
+        .read_accepted_catalog_at(&tx, "one-run", &[], 0)
+        .unwrap();
+    // Exact bytes already exist on disk; ACK is a distinct SQL commit.
+    writer.acknowledge_history(&published).unwrap();
+    assert!(
+        reader
+            .read_catalog_batches_at(&tx, &mut pinned, &ids)
+            .is_err()
+    );
+    assert!(pinned.archives.is_empty());
+    tx.commit().unwrap();
+    let fresh = reader
+        .read_accepted_catalog_run_with_batches("one-run", &[], &ids)
+        .unwrap();
+    assert_eq!(fresh.archives, [published.batch().clone()]);
+    assert!(
+        !archive
+            .read_acknowledged_manifest(&fresh.archives[0])
+            .unwrap()
+            .is_empty()
+    );
+
+    // A wholly valid, acknowledged batch belonging to another run is not
+    // evidence for this selection.
+    let mut other = i;
+    other.id.run = "other-run".into();
+    writer.submit(&other).unwrap();
+    let claim = writer.claim(&other.id, &worker, 60_000).unwrap().unwrap();
+    writer.complete(&completion(claim, "b")).unwrap();
+    let foreign = writer.reserve_history(1).unwrap().unwrap();
+    writer
+        .acknowledge_history(&archive.publish(&foreign).unwrap())
+        .unwrap();
+    assert!(
+        reader
+            .read_accepted_catalog_run_with_batches("one-run", &[], &[foreign.batch_id])
+            .is_err()
+    );
+}
+
 #[test]
 fn pinned_inputs_and_durable_bounded_discovery() {
     let scratch = Scratch::new("native-discovery");

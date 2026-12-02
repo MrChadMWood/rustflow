@@ -2,7 +2,10 @@
 use super::Success;
 use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
 use flow_model::{Error, command, identity};
-use flow_store::native_task::SqliteTaskStore;
+use flow_store::{
+    native_history::HistoryArchive,
+    native_task::{MAX_CATALOG_BATCHES, SqliteTaskStore},
+};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -14,6 +17,25 @@ use std::{
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 mod observed;
 
+#[cfg(test)]
+#[test]
+#[ignore = "explicit disposable archive export fixture for the static browser integration"]
+fn catalog_archive_browser_fixture() {
+    use flow_store::native_history::HistoryOutbox;
+    let mut store =
+        SqliteTaskStore::open(Path::new(&std::env::var_os("CATALOG_TEST_DB").unwrap())).unwrap();
+    let archive = HistoryArchive::open(Path::new(
+        &std::env::var_os("CATALOG_TEST_ARCHIVE").unwrap(),
+    ))
+    .unwrap();
+    let batch = store.reserve_history(1).unwrap().unwrap();
+    let durable = archive.publish(&batch).unwrap();
+    if std::env::var_os("CATALOG_TEST_ACK").is_some() {
+        store.acknowledge_history(&durable).unwrap();
+    }
+    println!("CATALOG_FIXTURE_BATCH {}", batch.batch_id);
+}
+
 pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
@@ -21,6 +43,18 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let (assets, observation) = match rest.iter().position(|a| a == "--observation") {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
+    };
+    let (assets, archive_root, ids) = match assets.iter().position(|a| a == "--archive") {
+        Some(i) => {
+            let [dir, ids @ ..] = &assets[i + 1..] else {
+                return Err(Error("INVALID_ARGUMENTS"));
+            };
+            if ids.is_empty() || ids.len() > MAX_CATALOG_BATCHES {
+                return Err(Error("INVALID_ARGUMENTS"));
+            }
+            (&assets[..i], Some(Path::new(dir)), ids)
+        }
+        None => (assets, None, &[][..]),
     };
     if verb != "export-sqlite" || assets.len() > 4 {
         return Err(Error("INVALID_ARGUMENTS"));
@@ -38,10 +72,23 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     if assets.windows(2).any(|w| w[0] == w[1]) {
         return Err(Error("INVALID_ARGUMENTS"));
     }
+    let mut batches = ids
+        .iter()
+        .map(|s| {
+            s.to_str()
+                .filter(|id| flow_model::native_task::valid_digest(id))
+                .map(str::to_owned)
+                .ok_or(Error("INVALID_ARGUMENTS"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    batches.sort_unstable();
+    if batches.windows(2).any(|w| w[0] == w[1]) {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
     let store = SqliteTaskStore::open_read_only(Path::new(db))
         .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
     let read = store
-        .read_accepted_catalog_run(run, &assets)
+        .read_accepted_catalog_run_with_batches(run, &assets, &batches)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
     let observation = observation.map(observed::capture).transpose()?;
     let mut nonce = [0; 16];
@@ -49,6 +96,20 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         .and_then(|mut f| f.read_exact(&mut nonce))
         .map_err(|_| Error("ENTROPY_FAILED"))?;
     let generation = format!("native-{}", identity::hex(&nonce));
+    let mut manifests = Vec::new();
+    if let Some(dir) = archive_root {
+        let error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
+        let archive = HistoryArchive::open(dir).map_err(|_| error)?;
+        for batch in &read.archives {
+            let bytes = archive
+                .read_acknowledged_manifest(batch)
+                .map_err(|_| error)?;
+            let reference =
+                catalog::member_reference(&generation, MemberKind::ArchiveManifest, &bytes)?;
+            manifests.push((bytes, reference));
+        }
+    }
+    let member_count: usize = read.archives.iter().map(|batch| batch.events.len()).sum();
     let mut pages = Vec::new();
     let mut asset_rows = Vec::new();
     let mut attempts = Vec::new();
@@ -76,7 +137,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         read.deployment,
         run_detail,
         receipts,
-        read.assets
+        read.assets,
+        read.archives
+            .iter()
+            .map(|b| (&b.batch_id, &b.manifest))
+            .collect::<Vec<_>>()
     ]))
     .map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
     let digest = identity::blob_digest(&selected);
@@ -106,20 +171,40 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         None => (Value::Null, Vec::new()),
     };
     let combined = !observation_cut.is_null();
+    let archived = !manifests.is_empty();
+    let note = format!(
+        "One selected SQLite run's accepted tasks and explicitly selected unpartitioned materializations. Native lineage, checks and schemas not evaluated. {} {}",
+        if archived {
+            format!(
+                "Selected SQL-acknowledged archive manifests cover {member_count} accepted outcomes at the same native read cut; no completeness or archive watermark claimed."
+            )
+        } else {
+            "No archive join.".into()
+        },
+        if combined {
+            "Observation source captured independently: no shared observation snapshot or cross-source identity join."
+        } else {
+            "No observation join."
+        }
+    );
     let root = json!({"format":FORMAT,"mode":"export","generation":generation,
         "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
                   "read_cut":cut,"cut_kind":"selected-native-sha256"},
         "freshness":{"captured_at":read.captured_at,"stale_after_seconds":null},
-        "coverage":{"native":"partial","archive":"unknown","observed":if combined {"partial"} else {"unknown"},"archive_watermark":null,
-                    "observed_watermark":null,"note":if combined {
-                        "One selected SQLite run and one registered observation source, captured independently. No shared snapshot, cross-source identity join, or archive join. Native lineage, checks and schemas not evaluated."
-                    } else {"One selected SQLite run's accepted tasks and explicitly selected unpartitioned materializations. No archive or observation join; lineage, checks and schemas not evaluated."}},
+        "coverage":{"native":"partial","archive":if archived {"partial"} else {"unknown"},"observed":if combined {"partial"} else {"unknown"},"archive_watermark":null,
+                    "observed_watermark":null,"note":note},
         "observation":observation_cut,
-        "archives":[],"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
-    publish(Path::new(destination), &generation, &pages, &root)?;
+        "archives":manifests.iter().map(|(_, r)| r).collect::<Vec<_>>(),"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
+    publish(
+        Path::new(destination),
+        &generation,
+        &pages,
+        &manifests,
+        &root,
+    )?;
     Ok(Success {
         data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
-            "coverage":if combined {"independent-native-and-observation"} else {"native-only"}}),
+            "coverage":root["coverage"]}),
         outcomes: command::no_domain_outcomes(),
     })
 }
@@ -161,7 +246,13 @@ fn sync_dir(path: &Path) -> Result<(), Error> {
     File::open(path).and_then(|f| f.sync_all()).map_err(|_| IO)
 }
 
-fn publish(destination: &Path, generation: &str, pages: &Pages, root: &Value) -> Result<(), Error> {
+fn publish(
+    destination: &Path,
+    generation: &str,
+    pages: &Pages,
+    manifests: &[(Vec<u8>, Value)],
+    root: &Value,
+) -> Result<(), Error> {
     // Destination must be an existing trusted dedicated directory. No writers
     // outside the exporter may modify paths served by the static host.
     if !fs::symlink_metadata(destination).map_err(|_| IO)?.is_dir() {
@@ -192,6 +283,22 @@ fn publish(destination: &Path, generation: &str, pages: &Pages, root: &Value) ->
             *kind,
             reference,
         )?;
+    }
+    if !manifests.is_empty() {
+        let directory = generation_dir.join("manifests");
+        fs::create_dir(&directory).map_err(|_| IO)?;
+        for (bytes, reference) in manifests {
+            let relative =
+                catalog::member_path(generation, MemberKind::ArchiveManifest, reference)?;
+            let path = destination.join(relative);
+            create_file(&path, bytes)?;
+            let staged =
+                flow_inspect::header::read_bounded(File::open(path).map_err(|_| IO)?, bytes.len())?;
+            if staged != *bytes {
+                return Err(IO);
+            }
+        }
+        sync_dir(&directory)?;
     }
     for (name, bytes) in [
         (

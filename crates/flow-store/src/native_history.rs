@@ -149,6 +149,28 @@ impl HistoryArchive {
         self.recover(batch, &path)?.ok_or_else(invalid)
     }
 
+    /// Read exact bytes from a previously SQL-acknowledged batch. This neither
+    /// recovers nor publishes anything. Check the referenced Parquet identity
+    /// too, but return only manifest bytes for the static metadata export.
+    pub fn read_acknowledged_manifest(&self, batch: &OutcomeBatch) -> io::Result<Vec<u8>> {
+        let pin = batch
+            .manifest
+            .as_ref()
+            .filter(|_| batch.is_valid())
+            .ok_or_else(invalid)?;
+        let (_, bytes) = self.read_file(&pin.path, pin.size)?.ok_or_else(invalid)?;
+        let manifest = BatchManifest::decode_pinned(pin, &bytes)
+            .filter(|m| m.matches(batch))
+            .ok_or_else(invalid)?;
+        let (_, parquet) = self
+            .read_file(&manifest.parquet.path, manifest.parquet.size)?
+            .ok_or_else(invalid)?;
+        if self::pin(&manifest.parquet.path, &parquet) != manifest.parquet {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    }
+
     fn recover(&self, batch: &OutcomeBatch, path: &str) -> io::Result<Option<DurableBatch>> {
         let Some((_, bytes)) = self.read_sync(path, MAX_MANIFEST_BYTES)? else {
             return Ok(None);
@@ -177,6 +199,14 @@ impl HistoryArchive {
     }
 
     fn read_sync(&self, name: &str, max: u64) -> io::Result<Option<(File, Vec<u8>)>> {
+        let result = self.read_file(name, max)?;
+        if let Some((file, _)) = &result {
+            file.sync_all()?;
+        }
+        Ok(result)
+    }
+
+    fn read_file(&self, name: &str, max: u64) -> io::Result<Option<(File, Vec<u8>)>> {
         let file: File = match fs::openat(
             &self.0,
             name,
@@ -196,7 +226,6 @@ impl HistoryArchive {
         if bytes.len() as u64 != meta.len() {
             return Err(invalid());
         }
-        file.sync_all()?;
         Ok(Some((file, bytes)))
     }
 

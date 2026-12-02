@@ -1,5 +1,6 @@
 """Native acceptance and passive OpenLineage capture -> engine-stopped browser."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -47,7 +48,7 @@ def observation_fixture(source_root, flow, cleanup):
 
 
 def main():
-    flow, flow_local = (Path(arg).resolve() for arg in sys.argv[1:])
+    flow, flow_local, *helpers = (Path(arg).resolve() for arg in sys.argv[1:])
     source_root = Path(__file__).resolve().parents[2]
     from contextlib import ExitStack
 
@@ -114,6 +115,57 @@ def main():
         assert not newer["archives"] and newer["coverage"]["observed_watermark"] is None
         for field in ("as_of_cut", "applied_progress", "latest_source_turn"):
             assert newer["observation"][field] == expected[field]
+        if helpers:
+            [helper] = helpers
+            archive = work / "archive"
+            archive.mkdir()
+            fixture_env = dict(os.environ, CATALOG_TEST_DB=str(db), CATALOG_TEST_ARCHIVE=str(archive))
+            fixture_env.pop("CATALOG_TEST_ACK", None)
+
+            def history(ack):
+                env = fixture_env | ({"CATALOG_TEST_ACK": "1"} if ack else {})
+                output = subprocess.check_output([helper, "--ignored", "--exact",
+                    "commands::catalog::catalog_archive_browser_fixture", "--nocapture"], env=env, text=True, timeout=15)
+                return output.split("CATALOG_FIXTURE_BATCH ", 1)[1].splitlines()[0]
+
+            batch = history(False)
+            bundle_args = [*export, "sales:Daily", "--archive", str(archive), batch, *options, "--json"]
+            previous = root_path.read_bytes()
+
+            def refused_archive(code):
+                failed = subprocess.run(bundle_args, capture_output=True, timeout=10)
+                assert failed.returncode and code in failed.stdout, (failed.stdout, failed.stderr)
+                assert root_path.read_bytes() == previous
+
+            refused_archive(b"CATALOG_SELECTION_UNAVAILABLE")
+            assert history(True) == batch
+            manifest = archive / f"batch-{batch.removeprefix('sha256:')}.json"
+            manifest_bytes = manifest.read_bytes()
+            decoded = json.loads(manifest_bytes)
+            assert decoded["member_ids"] == [accepted["materialization"]["commit"]]
+            manifest.rename(work / "missing-manifest")
+            refused_archive(b"CATALOG_ARCHIVE_UNAVAILABLE")
+            manifest.write_bytes(manifest_bytes[:-1]+b" ")
+            refused_archive(b"CATALOG_ARCHIVE_UNAVAILABLE")
+            manifest.write_bytes(manifest_bytes)
+            parquet = archive / decoded["parquet"]["path"]
+            parquet.rename(work / "missing-parquet")
+            refused_archive(b"CATALOG_ARCHIVE_UNAVAILABLE")
+            (work / "missing-parquet").rename(parquet)
+            parquet_bytes = parquet.read_bytes()
+            parquet.write_bytes(bytes([parquet_bytes[0] ^ 1]) + parquet_bytes[1:])
+            refused_archive(b"CATALOG_ARCHIVE_UNAVAILABLE")
+            parquet.write_bytes(parquet_bytes)
+            subprocess.run(bundle_args, check=True, capture_output=True, timeout=10)
+            joined = json.loads(root_path.read_bytes())
+            assert joined["native"]["read_cut"] != newer["native"]["read_cut"]
+            assert joined["observation"] == newer["observation"]
+            newer = joined
+            [reference] = newer["archives"]
+            assert reference["sha256"] == hashlib.sha256(manifest_bytes).hexdigest()
+            assert reference["size"] == len(manifest_bytes)
+            assert (docroot / reference["path"]).read_bytes() == manifest_bytes
+            archive.rename(work / "offline-archive")
         assert (docroot / "generations" / root["generation"]).is_dir()
         for path in docroot.rglob("*.json"):
             raw = path.read_bytes()
@@ -135,13 +187,17 @@ def main():
                 summary = page.locator("#snapshot")
                 detail = page.locator("#detail")
                 expect(state).to_have_text("Page 1 of 1")
-                expect(summary).to_contain_text("Native: partial; archive: unknown; observed: partial")
+                expect(summary).to_contain_text(f"Native: partial; archive: {'partial' if helpers else 'unknown'}; observed: partial")
                 expect(summary).to_contain_text(newer["native"]["read_cut"])
                 expect(summary).to_contain_text(f'{expected["workspace_id"]} / {expected["incarnation"]} / {expected["as_of_cut"]}')
                 expect(summary).to_contain_text(expected["applied_progress"]["applied_input_cut"])
                 expect(summary).to_contain_text(expected["applied_progress"]["receipt"]["intent_id"])
                 expect(summary).to_contain_text('POISON / ' + expected["latest_source_turn"]["receipt"]["intent_id"])
-                expect(summary).to_contain_text("No shared snapshot")
+                expect(summary).to_contain_text("no shared observation snapshot")
+                if helpers:
+                    page.get_by_text("Accepted archive manifest references").click()
+                    expect(page.locator("#manifests")).to_contain_text(reference["sha256"])
+                    expect(summary).to_contain_text("same native read cut")
                 expect(summary).to_contain_text("Static export")
                 page.get_by_label("Exact ID").fill("sales:Daily")
                 page.get_by_role("button", name="Find").click()
@@ -184,9 +240,15 @@ def main():
                 assert all(method == "GET" and target.startswith(url)
                            and (target.removeprefix(url) in allowed or target.removeprefix(url).startswith(members))
                            for method, target in requests)
+                if helpers:
+                    # Operator point read of the exact pinned member: the UI
+                    # does not download history files or manifests by default.
+                    response = page.request.get(url + reference["path"])
+                    assert response.ok and response.body() == manifest_bytes
             finally:
                 browser.close()
-    print("Static catalog: native acceptance and two independent OpenLineage paths, GET-only with all sources offline")
+    print("Static catalog: native acceptance and two OpenLineage paths, GET-only with all sources offline"
+          + ("; selected acknowledged archive bytes verified" if helpers else ""))
 
 
 if __name__ == "__main__":

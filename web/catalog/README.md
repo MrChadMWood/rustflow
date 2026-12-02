@@ -21,9 +21,40 @@ unpartitioned asset keys with accepted materializations. A wrong or unaccepted
 asset (including completed-empty) refuses; a run-only export can omit assets.
 The run page describes accepted tasks, not the overall execution state. No
 lineage, schema, checks, current availability, or logical data change is
-inferred. Archive and observation coverage are unknown. This is not a warehouse
+inferred. Archive and observation coverage are unknown by default. This is not a warehouse
 query or a general indexed catalog for PostgreSQL, inactive restores, or past
 as-of reads.
+
+### Opt in to acknowledged native history
+
+Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after
+the asset keys and before any `--observation` option. The directory must be
+the trusted, append-only history root for this database. Select one to eight
+distinct batch IDs known to the operator; the CLI does not list the archive
+or infer a range from IDs, timestamps or file modification times.
+
+In the same SQLite read transaction as native task/materialization selection,
+the CLI reads each batch's SQL ACK and exact membership. A selected batch must
+contain only receipts in the selected run, matching by commit, invocation,
+attempt epoch, outcome status and digest, with no repeated member. Mixed-run
+batches, reserved-only batches (even if their files already exist), and unknown
+batches refuse. Coverage is **partial** even if the selected batches happen to
+cover every accepted outcome visible for the run; there is no archive watermark.
+The native selection digest also binds the selected batch IDs and manifest pins.
+
+After the transaction, the exporter checks each manifest's exact size, hash
+and decoded membership against the captured SQL pin. It verifies the referenced
+Parquet object's size and hash in the archive, but it neither decodes nor copies
+those rows. It stages only the exact manifest bytes at the v1 generation path;
+the browser displays manifest references and does not download them or the
+Parquet files. A missing, corrupt or mismatched object leaves the previous root
+unchanged. No outcome is inserted a second time. This is not hot/cold history
+querying or completeness proof.
+
+This relies on the archive's existing no-reclamation contract: do not remove or
+rewrite manifest, data or SQL membership while exporting or retaining catalog
+generations. No compaction, retention leases, writer changes or new registry are
+enabled. The optional observation cut still comes from a separate workspace read.
 
 To include the passive lineage of one registered indexed observation source,
 append the following to `export-sqlite` (using the same observation workspace
@@ -210,7 +241,8 @@ window for already-open views and document when retirement is allowed. If the
 handoff fails, leave the old root intact; hash paths are immutable. The fixture
 uses a local root rename for demonstration, not a crash-safe publisher protocol.
 
-The selected-native exporter does not claim the full capture interface above.
+The selected-native exporter, including its opt-in exact batch selection, does
+not claim the full capture interface above.
 Its native task DB does not yet expose a global cut covering ordinary accepted
 tasks, archive membership and observation ingestion. The existing reservation
 high-water mark cannot substitute for that cut. Separately, at `0e906608`,
@@ -246,3 +278,12 @@ M5 task.
   run and materialization, real passive OpenLineage with two explicit paths,
   independent cuts and applied progress behind a poison turn, invalid scope
   without root turnover, and GET-only lookup with sources disconnected.
+- For the selected archive join, run
+  `cargo test --offline --locked -p flow-store --lib catalog_archive_ack_visibility_stays_at_native_read_cut`.
+  Build the dedicated browser fixture helper with
+  `cargo test --offline --locked -p flow-cli --bin flow --no-run`; pass the
+  printed `deps/flow-…` test executable as the third argument to
+  `native_browser_test.py`. This adds unacknowledged, missing and corrupt pin
+  refusals (root unchanged) and an exact manifest GET from the final static
+  generation. The helper uses the existing trusted writer only to prepare the
+  disposable database and archive; the export path is read-only.

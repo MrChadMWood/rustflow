@@ -1,5 +1,8 @@
 //! An exact, bounded accepted-run selection, not an execution-state catalogue.
 use super::*;
+use flow_model::native_history::OutcomeBatch;
+
+pub const MAX_CATALOG_BATCHES: usize = 8;
 
 pub struct CatalogAcceptedTask {
     pub receipt: Receipt,
@@ -13,6 +16,7 @@ pub struct CatalogAcceptedRun {
     /// Exact named preview materializations requested by the caller. No object
     /// bytes, locations, completed-empty evidence or declared-only assets.
     pub assets: Vec<(String, String)>,
+    pub archives: Vec<OutcomeBatch>,
 }
 
 impl SqliteTaskStore {
@@ -24,10 +28,27 @@ impl SqliteTaskStore {
         run: &str,
         assets: &[String],
     ) -> Result<CatalogAcceptedRun> {
+        self.read_accepted_catalog_run_with_batches(run, assets, &[])
+    }
+
+    /// Explicit same-run batches only. Never use the batch IDs as a cursor or
+    /// infer completeness from their presence. The caller must verify the
+    /// external bytes against these SQL pins before publishing them.
+    pub fn read_accepted_catalog_run_with_batches(
+        &self,
+        run: &str,
+        assets: &[String],
+        batches: &[String],
+    ) -> Result<CatalogAcceptedRun> {
         require(
             valid_key(run)
                 && assets.len() <= 4
                 && (assets.is_empty() || run == preview_materialization::RUN),
+        )?;
+        require(
+            batches.len() <= MAX_CATALOG_BATCHES
+                && batches.iter().all(|id| valid_digest(id))
+                && batches.windows(2).all(|ids| ids[0] < ids[1]),
         )?;
         require(
             assets
@@ -42,9 +63,48 @@ impl SqliteTaskStore {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| CommandError::Format)?
             .as_secs();
-        let selection = self.read_accepted_catalog_at(&tx, run, assets, captured_at)?;
+        let mut selection = self.read_accepted_catalog_at(&tx, run, assets, captured_at)?;
+        self.read_catalog_batches_at(&tx, &mut selection, batches)?;
         tx.commit()?;
         Ok(selection)
+    }
+
+    pub(super) fn read_catalog_batches_at(
+        &self,
+        tx: &Connection,
+        selection: &mut CatalogAcceptedRun,
+        ids: &[String],
+    ) -> Result<()> {
+        let receipts: std::collections::BTreeMap<_, _> = selection
+            .tasks
+            .iter()
+            .map(|task| {
+                let c = &task.receipt.completion;
+                (c.commit.as_str(), c)
+            })
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut batches = Vec::new();
+        for id in ids {
+            let batch = outbox::load_batch(tx, &selection.deployment.namespace, id)?
+                .ok_or(Rejection::Conflict)?;
+            require(batch.manifest.is_some())?;
+            for e in &batch.events {
+                let c = receipts
+                    .get(e.event_id.as_str())
+                    .ok_or(Rejection::Conflict)?;
+                require(
+                    e.invocation == c.fence.invocation
+                        && e.epoch == c.fence.epoch
+                        && e.succeeded == (c.status == OutcomeStatus::Succeeded)
+                        && e.outcome_digest == c.outcome
+                        && seen.insert(e.event_id.clone()),
+                )?;
+            }
+            batches.push(batch);
+        }
+        selection.archives = batches;
+        Ok(())
     }
 
     pub(super) fn read_accepted_catalog_at(
@@ -117,6 +177,7 @@ impl SqliteTaskStore {
             captured_at,
             tasks,
             assets: named,
+            archives: Vec::new(),
         })
     }
 }

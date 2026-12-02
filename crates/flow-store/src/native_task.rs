@@ -13,7 +13,7 @@ mod bundle;
 #[cfg(target_os = "linux")]
 mod catalog_read;
 #[cfg(target_os = "linux")]
-pub use catalog_read::{CatalogAcceptedRun, CatalogAcceptedTask};
+pub use catalog_read::{CatalogAcceptedRun, CatalogAcceptedTask, MAX_CATALOG_BATCHES};
 mod checkpoint;
 mod consumption;
 pub use consumption::CombinedConsumptionHold;
