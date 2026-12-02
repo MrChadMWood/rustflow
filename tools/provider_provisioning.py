@@ -8,12 +8,15 @@ import signal
 import socket
 import struct
 import sys
+from array import array
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
 _FRAME = struct.Struct("!Qc")
+_HANDOFF = struct.Struct("!4s16sQ")
+_DIRECTORY = struct.Struct("!QQ")
 _OBSERVATION = 0.5
 _PR_SET_PDEATHSIG = 1
 _PR_SET_NO_NEW_PRIVS = 38
@@ -111,6 +114,47 @@ def _start_bootstrap(launch, operation, listener, ready, gate, parent, prctl, de
 
 class AttemptProviderOwner:
     """One private channel, one protected directory, at most one active exchange."""
+
+    @classmethod
+    def provision_for_caller(cls, rendezvous, directory, launch, *, ticket, cutoff_ns):
+        """Spend one preassigned rendezvous, only after the live caller admits it."""
+        with rendezvous:
+            if (
+                rendezvous.family != socket.AF_UNIX
+                or rendezvous.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_SEQPACKET
+                or rendezvous.get_inheritable()
+                or len(ticket) != 16
+                or not 0 < cutoff_ns < 2**64
+            ):
+                raise ProvisioningError("invalid private rendezvous")
+            rendezvous.getpeername()  # reject an unconnected socket before waiting
+            deadline = cutoff_ns / 1_000_000_000
+            # Round the float ceiling down if the conversion rounded it up.
+            # Compare integers exactly (multiplying by 1e9 would round again).
+            n, d = deadline.as_integer_ratio()
+            if n * 1_000_000_000 > cutoff_ns * d:
+                deadline = math.nextafter(deadline, -math.inf)
+            request = _HANDOFF.pack(b"RFP1", ticket, cutoff_ns)
+            rendezvous.settimeout(_remaining(deadline))
+            packet, _, flags, _ = rendezvous.recvmsg(len(request))
+            if packet != request or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+                raise ProvisioningError("mismatched caller handoff")
+            owner, caller = cls.provision(directory, launch, deadline=deadline)
+            try:
+                with caller:
+                    stat = directory.stat(follow_symlinks=False)
+                    response = request + _DIRECTORY.pack(stat.st_dev, stat.st_ino)
+                    rendezvous.settimeout(_remaining(deadline))
+                    if rendezvous.sendmsg(
+                        [response], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [caller.fileno()]))],
+                        socket.MSG_NOSIGNAL,
+                    ) != len(response):
+                        raise ProvisioningError("incomplete caller handoff")
+                _remaining(deadline)
+            except BaseException:
+                owner.close()
+                raise
+        return owner
 
     @classmethod
     def provision(cls, directory: Path, launch: ProviderLaunch, *, deadline: float):

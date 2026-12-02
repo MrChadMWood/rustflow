@@ -154,13 +154,85 @@ such a record. No numeric PID signal, replacement, or fallback follows.
 Leave the attempt directory reserved for deployment retirement; never adopt it
 as a new attempt.
 
-There is **no installed provisioning route**. The existing ordinary task
-launcher maps a task role; it does not bootstrap this dedicated deployment
-owner or hand an owner-created capability into an already running trusted
-shared caller. Installed integration still needs that launch/handoff under
-the actual deployment confinement, explicit credential provisioning and
-aggregate accounting. This seam does not install a scheduler, activate shared
-dispatch, or change native acceptance.
+### Live private handoff and ordinary preparation
+
+`AttemptProviderOwner.provision_for_caller` and the internal Rust
+`ProviderHandoff` consume the opposite ends of an **already connected**
+CLOEXEC Unix seqpacket rendezvous. Deployment exclusively provisions this pair
+for one selected attempt and supplies the same unique 16-byte ticket, absolute
+Linux `CLOCK_MONOTONIC` cutoff in nanoseconds, and fixed data endpoints on both
+sides independently. Require the same PID/UID/time namespaces, no aliases of
+either rendezvous end, and no access by tasks. Possession of the rendezvous
+authorizes this one exchange; the ticket is for correlation, not authentication.
+There is no discovery, listener, environment-based FD adoption, or activation
+in the internal implementation.
+
+After reserving capacity the running caller sends one packet (`RFP1`, ticket,
+big-endian u64 cutoff). Only a timely exact packet without rights allows the
+Python owner to provision. It echoes the packet with the provisioned directory's
+device and inode (two big-endian u64s) and the sole caller control endpoint in
+`SCM_RIGHTS`, closes its local copy, and consumes the rendezvous.
+Rust receives with `MSG_CMSG_CLOEXEC` and requires an intact exact packet and
+one connected Unix stream FD. It checks the directory identity against the
+already configured paths, never using the reply to find an endpoint. Malformed,
+late, duplicated rights in the frame,
+or lost transfers dispose of received/queued rights and leave the full
+provider reservation charged; there is no reconnect or second handoff. Each
+side converts the original cutoff conservatively (never extends it). Reserve
+both rendezvous ends and the overlap of receive and control ownership in
+deployment accounting, as well as the peak per-exchange topology and any
+unresolved owner process. Only data IPC, not this handoff, uses the protected
+GET/PUT socket names.
+
+The private native `provider_attempt::prepare` shares the ordinary staging,
+descriptor request and reply path with local execution. It requires the
+ordinary caller's acknowledged `Hold` fence and exact resolved predecessors,
+charges one local and one provider permit, and requires the fixed cutoff to
+fit in the last confirmed lease (also capped from before claim). It uses the
+trusted task launcher only: verified input stages, one child exchange, one
+sealed output PUT, then exact-version GET verification using that same owner
+capability. Unconfirmed cleanup blocks further operations and success; a child
+exchange error conservatively retains the local slot because the child API
+does not return a cleanup receipt on error. An unknown PUT stays unknown even
+if local cleanup is confirmed. A verified result is provisional; this helper
+does not issue SQL, decide retry, or substitute for the existing fenced fresh
+acceptance verifier.
+
+There is **no installed provisioning or shared dispatch route**. The mapped
+offline fixture below can start a real owner (UID/GID 0), provider (1), native
+caller (2), and independent task probe (3). It cannot compose the current
+ordinary `TrustedLaunch` under that same caller: from UID/GID 2 in the outer
+user namespace, the nested map of child UID 1 to outer UID 3 fails in
+`newuidmap` with `uid range [1-2) -> [3-4) not allowed`. The provider owner
+has authority to drop to the three outer roles; the running caller does not
+inherit that mapping authority. Do not substitute direct execution, retain
+privilege, or weaken caller/provider access checks. Deployment needs a task
+launcher with the required mapping authority and unchanged ownership semantics.
+Separately, the synchronous PostgreSQL worker connector bounds its connect
+wait and configures server statement/lock timeouts; neither provides a bounded
+client-side observation of a renewal or completion acknowledgement. The fixed
+preparer does not call or supervise PostgreSQL. Wiring shared dispatch needs
+bounded store transport/reconciliation, explicit credential provisioning and
+deployment resource accounting; do not enable `ORDINARY_RENEWAL` on this evidence.
+
+### Offline live-handoff fixture
+
+Use the same isolated variables as below and run the exact ignored test
+`runner::object_io::provider::tests::handoff_provider_roles`. Only the fixture
+establishes the rendezvous via an explicitly named abstract socket in a fresh
+network namespace, checking kernel credentials on both ends; the native
+caller's stdin is `/dev/null`. No owner control FD exists at caller startup.
+Under Linux 6.18.48 / CPython 3.14.7 / offline Botocore 1.44.10 the fixture
+observed exact retained GET, one sealed PUT, and exact verification GET; a
+blocked submitted PUT retained uncertainty and a post-reply SDK cleanup
+failure prevented verification and refund. The caller checked its FD inventory
+on return, the bootstrap checked its exact inherited descriptors, and a
+separate task-role process with no inherited capability could not traverse the
+endpoint. The real ordinary preparation path reached exact input staging, then
+refused the mapped child, kept its local slot, and did not enter PUT. The
+successful GET/PUT/GET stage test did not run a task body or SQL. An unprivileged
+Rust test also exercises wrong ticket/cutoff/directory, missing/multiple/wrong rights,
+late and lost handoffs, with fail-closed accounting and rights-disposal checks.
 
 ### Offline ordinary bridge fixture
 

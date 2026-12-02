@@ -26,7 +26,7 @@ use std::{
 };
 
 pub const LEASE_MS: u32 = 35_000;
-const LEASE_MARGIN_MS: u32 = 5_000;
+pub(super) const LEASE_MARGIN_MS: u32 = 5_000;
 const TICK: Duration = Duration::from_millis(5);
 const PIPE_LIMIT: Duration = Duration::from_secs(5);
 const CHILD_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -162,6 +162,27 @@ pub(super) fn run_renewed(
         request,
         stages,
         || Instant::now() < supervised_until && lease.check().is_ok(),
+        Some(PIPE_LIMIT),
+    )
+}
+
+/// Fixed provider work cutoff. Never permits direct task execution under the
+/// trusted caller's identity, or substitutes a refreshed transport deadline.
+pub(super) fn run_provider(
+    provisioned: &TrustedLaunch<'_>,
+    task_python: &Path,
+    request: &Request<'_>,
+    stages: Vec<OwnedFd>,
+    live: impl Fn() -> bool,
+) -> Result<AttemptReply> {
+    run_with(
+        Launch::Trusted {
+            provisioned,
+            task_python,
+        },
+        request,
+        stages,
+        live,
         Some(PIPE_LIMIT),
     )
 }

@@ -6,10 +6,11 @@ import select
 import signal
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 from array import array
-from contextlib import ExitStack, chdir
+from contextlib import ExitStack, chdir, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -142,6 +143,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             "upload-stage-refused", "upload-stage-unknown", "upload-stage-wrong-peer",
         ),
         "cleanup": ("cleanup-sequential", "cleanup-unknown", "cleanup-unconfirmed", "cleanup-queued"),
+        "handoff": ("cleanup-sequential", "cleanup-unknown", "cleanup-unconfirmed", "cleanup-child-refused"),
     }[mode]
     supervised = mode in ("supervised", "fenced")
     test = {
@@ -151,6 +153,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "fenced": "fenced_native_caller",
         "stage": "runner::object_io::provider::tests::stage_native_caller",
         "cleanup": "runner::object_io::provider::tests::cleanup_native_caller",
+        "handoff": "runner::object_io::provider::tests::cleanup_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
     with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=".") as directory:
@@ -167,18 +170,18 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             shutil.copyfile(source, dest)
             os.chown(dest, 0, role.FIXTURE_GID)
             dest.chmod(permissions)
-        if supervised or mode == "cleanup":
+        if supervised or mode in ("cleanup", "handoff"):
             stage_supervised(scratch, fixture.parents[1], role)
-        if mode == "cleanup":
+        if mode in ("cleanup", "handoff"):
             # The trusted fixture code is public; only the provider data and
             # caller-specific socket directory need restricted traversal.
             scratch.chmod(0o755)
             for name in ("client", "role_support.py", "fixture.py"):
                 (scratch / name).chmod(0o555 if name == "client" else 0o444)
         for index, case in enumerate(cases):
-            if mode == "cleanup":
+            if mode in ("cleanup", "handoff"):
                 with chdir(scratch):
-                    run_cleanup_case(role, test, case)
+                    run_cleanup_case(role, test, case, handoff=mode == "handoff")
             else:
                 run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
 
@@ -222,7 +225,7 @@ def queue_client(case, deadline):
             role.check(observed.recv(1) == b"", "terminal acknowledged with a retained right")
 
 
-def run_cleanup_case(role, test, case):
+def run_cleanup_case(role, test, case, *, handoff=False):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -238,7 +241,7 @@ def run_cleanup_case(role, test, case):
         os.chown(gate, role.CALLER, role.CALLER)
     # Linux monotonic epoch, exactly representable in both languages at this
     # precision. Includes caller startup, bind, exec, accept and SDK work.
-    cutoff = monotonic_ns() // 1_000_000_000 + (2 if case == "cleanup-unknown" else 8)
+    cutoff = monotonic_ns() // 1_000_000_000 + (3 if case == "cleanup-unknown" else 8)
     setup = (
         "import os, sys, traceback\n"
         "sys.path.insert(0, '/proc/self/cwd')\n"
@@ -258,26 +261,43 @@ def run_cleanup_case(role, test, case):
         (sys.executable, "-I", "-S", "-B", "-c", setup, case),
         role.PROVIDER, role.PROVIDER, role.CALLER, role.CALLER, role.TASK, role.TASK,
     )
+    def probe_task():
+        # A separate real task role receives no capability and cannot traverse
+        # the directory. This probe is not the ordinary attempt child.
+        task = (
+            "import os,sys; assert os.getresuid() == os.getresgid() == (3,)*3; "
+            "assert not os.getgroups(); "
+            "assert {fd for fd in os.listdir('/proc/self/fd') "
+            "if os.path.islink('/proc/self/fd/'+fd)} == {'0','1','2'}; "
+            "assert not os.access(sys.argv[1], os.X_OK)"
+        )
+        subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", task, f"/proc/self/cwd/{case}/endpoint"],
+            user=role.TASK, group=role.TASK, extra_groups=(), stdin=subprocess.DEVNULL,
+            env={}, check=True, timeout=role.remaining(cutoff),
+        )
+
     with ExitStack() as cleanup:
         cleanup.callback(os.chown, data, 0, 0)
-        owner, caller = AttemptProviderOwner.provision(endpoint, launch, deadline=float(cutoff))
-        cleanup.callback(owner.close)
-        with caller:
-            # The task is a different real role and receives no endpoints.
-            # Prove it cannot traverse the protected directory while both
-            # control FDs are live in the deployment.
-            task = (
-                "import os,sys; assert os.getresuid() == os.getresgid() == (3,)*3; "
-                "assert not os.getgroups(); "
-                "assert {fd for fd in os.listdir('/proc/self/fd') "
-                "if os.path.islink('/proc/self/fd/'+fd)} == {'0','1','2'}; "
-                "assert not os.access(sys.argv[1], os.X_OK)"
-            )
-            subprocess.run(
-                [sys.executable, "-I", "-S", "-B", "-c", task, f"/proc/self/cwd/{case}/endpoint"],
-                user=role.TASK, group=role.TASK, extra_groups=(), stdin=subprocess.DEVNULL,
-                env={}, check=True, timeout=role.remaining(cutoff),
-            )
+        env = {"NATIVE_PROVIDER_FIXTURE_CASE": case, "NATIVE_PROVIDER_FIXTURE_CUTOFF": str(cutoff)}
+        if handoff:
+            # Fixture only: an explicit abstract address in this disposable net
+            # namespace establishes the connected CLOEXEC rendezvous without
+            # raw FD adoption or inherited stdio. Check both kernel peers.
+            listener = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
+            address = f"rustflow-handoff-{os.urandom(16).hex()}"
+            listener.bind("\0" + address)
+            listener.listen(1)
+            env["NATIVE_PROVIDER_FIXTURE_RENDEZVOUS"] = address
+            env["NATIVE_PROVIDER_FIXTURE_BOOTSTRAP"] = sys.executable
+            env["NATIVE_PROVIDER_FIXTURE_UNSHARE"] = shutil.which("unshare")
+            caller = None
+        else:
+            owner, caller = AttemptProviderOwner.provision(endpoint, launch, deadline=float(cutoff))
+            cleanup.callback(owner.close)
+        with caller if caller is not None else nullcontext():
+            if not handoff:
+                probe_task()
             argv = ["/proc/self/cwd/client", "--ignored", "--exact", test, "--nocapture"]
             if case == "cleanup-queued":
                 argv = [sys.executable, "-I", "-S", "-B", "-c",
@@ -286,8 +306,9 @@ def run_cleanup_case(role, test, case):
                         case, str(cutoff)]
             native = subprocess.Popen(
                 argv,
-                user=role.CALLER, group=role.CALLER, extra_groups=(), stdin=caller,
-                env={"NATIVE_PROVIDER_FIXTURE_CASE": case, "NATIVE_PROVIDER_FIXTURE_CUTOFF": str(cutoff)},
+                user=role.CALLER, group=role.CALLER, extra_groups=(),
+                stdin=subprocess.DEVNULL if handoff else caller,
+                env=env,
             )
         with ExitStack() as process:
             pidfd = os.pidfd_open(native.pid)
@@ -302,6 +323,22 @@ def run_cleanup_case(role, test, case):
                     native.wait(timeout=2)
 
             process.callback(stop)
+            if handoff:
+                # No attempt control channel existed at exec. The owner can
+                # only create it after the running caller sends its ticket.
+                listener.settimeout(role.remaining(cutoff))
+                rendezvous, _ = listener.accept()
+                listener.close()
+                cleanup.enter_context(rendezvous)
+                peer = struct.Struct("=iII")
+                role.check(peer.unpack(rendezvous.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, peer.size))
+                           == (native.pid, role.CALLER, role.CALLER), "wrong private rendezvous peer")
+                owner = AttemptProviderOwner.provision_for_caller(
+                    rendezvous, endpoint, launch,
+                    ticket=b"role-handoff-001", cutoff_ns=cutoff * 1_000_000_000,
+                )
+                cleanup.callback(owner.close)
+                probe_task()
             try:
                 owner.serve()
             except ProvisioningError as error:
@@ -325,6 +362,12 @@ def run_cleanup_case(role, test, case):
             print("PASS native provider cleanup-queued: discarded queued SCM_RIGHTS before terminal",
                   flush=True)
             return
+        if case == "cleanup-child-refused":
+            role.check((data / "get.trace").read_text().splitlines() == ["factory", "GET", "exact-version"],
+                       "ordinary attempt did not stage the exact retained input")
+            role.check(not (data / "put.trace").exists(), "refused child entered PUT")
+            print("PASS handoff: exact input staged, mapped ordinary child refused, no PUT", flush=True)
+            return
         role.check(
             (data / "put.trace").read_text().splitlines() == ["factory", "versioning", "PUT", "submitted"],
             "expected exactly one submitted PUT",
@@ -335,7 +378,8 @@ def run_cleanup_case(role, test, case):
                        "expected two independently owned exact GETs")
         else:
             role.check(not get.exists(), "unexpected verification or retry after failure")
-    print(f"PASS native provider {case}: owned bootstrap, no extra exchange", flush=True)
+    print(f"PASS native provider {case}: {'live handoff' if handoff else 'startup control'}, "
+          "owned bootstrap, no extra exchange", flush=True)
 
 
 def run_case(scratch, role, test, case, supervised, workspace, pg_fd, index):

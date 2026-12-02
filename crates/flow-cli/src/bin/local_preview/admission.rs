@@ -8,6 +8,8 @@ use std::{cell::Cell, collections::BTreeSet, path::Path, sync::Mutex, time::Inst
 #[path = "admission/provider_cleanup.rs"]
 mod provider_cleanup;
 pub(super) use provider_cleanup::{CleanupOwner, Operation};
+#[path = "admission/provider_handoff.rs"]
+pub(super) mod provider_handoff;
 
 pub(super) const MAX_INPUT_STAGE_BYTES: u64 = 2 * MAX_OBJECT_BYTES;
 
@@ -269,6 +271,13 @@ pub(super) struct Permit<'a> {
     usage: Usage,
 }
 
+impl Permit<'_> {
+    // Unconfirmed child exchange: retain the entire local stage reservation.
+    pub(super) fn retain(mut self) {
+        self.usage = Usage::default();
+    }
+}
+
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         self.lane.release(self.usage);
@@ -293,13 +302,18 @@ impl ProviderPermit<'_> {
     /// channel must be exclusive to this attempt and its bound data endpoints.
     #[allow(dead_code, reason = "no installed deployment owner")]
     pub(super) fn attach_owner(&mut self, owner: CleanupOwner) -> Result<(), Refusal> {
+        self.check_attach()?;
+        self.owner = Some(owner);
+        Ok(())
+    }
+
+    fn check_attach(&self) -> Result<(), Refusal> {
         self.check_ready(0)?;
         // At least one caller control FD in addition to the transport floor.
         // The deployment must provision the larger real topology separately.
         if self.owner.is_some() || self.uploaded.get() || self.peak.fds < 5 {
             return Err(Refusal::Invalid);
         }
-        self.owner = Some(owner);
         Ok(())
     }
 

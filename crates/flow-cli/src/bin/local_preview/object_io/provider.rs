@@ -1,6 +1,7 @@
 //! Internal shared-object stage bridge. No deployment or dispatch selector.
 
 use super::{CONTENT_SEALS, FrozenPrefix, StagedObject};
+use crate::runner::admission::provider_handoff::ProviderHandoff;
 use crate::runner::admission::{Operation, ProviderExchange, ProviderPermit, Refusal};
 use flow_model::{
     Error,
@@ -132,6 +133,27 @@ impl ProviderObjects {
         let reader = self.reader(permit, reference)?;
         read_configured_s3_version_into(&reader, reference, limit, deadline, sink)?;
         Ok(())
+    }
+
+    pub(in crate::runner) fn attach(
+        &self,
+        handoff: ProviderHandoff,
+        permit: &mut ProviderPermit<'_>,
+    ) -> Result<Instant, Refusal> {
+        handoff.receive(permit, &self.get_path, &self.put_path)
+    }
+
+    pub(in crate::runner) fn verify_return(
+        &self,
+        permit: &ProviderPermit<'_>,
+        reference: &ArtifactRef,
+        limit: u64,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let reader = self.reader(permit, reference)?;
+        flow_store::artifact_verification::verify_configured_s3_version(
+            &reader, reference, limit, deadline,
+        )
     }
 
     /// Bind the artifact *from* the exact ordinary completion envelope. No
@@ -489,6 +511,12 @@ mod tests {
         role_fixture("cleanup");
     }
 
+    #[test]
+    #[ignore = "requires mapped Linux roles and offline Botocore fixture packages"]
+    fn handoff_provider_roles() {
+        role_fixture("handoff");
+    }
+
     fn role_fixture(mode: &str) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let status = Command::new("unshare")
@@ -508,7 +536,19 @@ mod tests {
     fn cleanup_native_caller() {
         use crate::runner::admission::CleanupOwner;
         use flow_store::artifact_verification::verify_configured_s3_version;
+        use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
         use std::os::unix::net::UnixStream;
+
+        let fds = || -> std::collections::BTreeSet<_> {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|entry| {
+                    let path = entry.ok()?.path();
+                    let link = path.read_link().ok()?;
+                    (!link.ends_with("fd")).then(|| (path.file_name().unwrap().to_owned(), link))
+                })
+                .collect()
+        };
 
         const BUCKET: &str = "provider-read-fixture";
         const WORKSPACE: &str = "workspace:r128:abababababababababababababababab";
@@ -530,30 +570,65 @@ mod tests {
         .unwrap();
         let bytes = b"provider fixture\0".repeat(5000);
         let size = bytes.len() as u64;
-        let (pool, demand) = admission(size, 1);
-        let (local, permit) = pool.try_attempt(&demand).unwrap();
-        let mut permit = permit.unwrap();
-        let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
-        let base = Instant::now();
-        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         let cutoff = env::var("NATIVE_PROVIDER_FIXTURE_CUTOFF")
             .unwrap()
             .parse::<u64>()
             .unwrap();
-        // Convert the owner's absolute Linux monotonic cutoff, rounding down
-        // by the time taken between the two clock samples, never extending it.
-        let remaining = Duration::from_secs(cutoff)
-            - Duration::new(
-                now.tv_sec.try_into().unwrap(),
-                now.tv_nsec.try_into().unwrap(),
-            );
-        let deadline = base + remaining;
-        permit
-            .attach_owner(CleanupOwner::new(control, &get, &put, deadline).unwrap())
-            .unwrap();
-
+        let baseline = fds();
+        let handoff = env::var("NATIVE_PROVIDER_FIXTURE_RENDEZVOUS")
+            .ok()
+            .map(|address| {
+                assert_eq!(
+                    std::fs::read_link("/proc/self/fd/0").unwrap(),
+                    Path::new("/dev/null")
+                );
+                let rendezvous = net::socket_with(
+                    AddressFamily::UNIX,
+                    SocketType::SEQPACKET,
+                    SocketFlags::CLOEXEC,
+                    None,
+                )
+                .unwrap();
+                net::connect(
+                    &rendezvous,
+                    &SocketAddrUnix::new_abstract_name(address.as_bytes()).unwrap(),
+                )
+                .unwrap();
+                let peer = net::sockopt::socket_peercred(&rendezvous).unwrap();
+                assert_eq!((peer.uid.as_raw(), peer.gid.as_raw()), (0, 0));
+                ProviderHandoff {
+                    rendezvous,
+                    ticket: *b"role-handoff-001",
+                    cutoff_ns: cutoff * 1_000_000_000,
+                }
+            });
         let reference = |version| {
             ArtifactRef::s3(WORKSPACE, &blob_digest(&bytes), size, BUCKET, version).unwrap()
+        };
+        if case == "cleanup-child-refused" {
+            refused_child(&provider, handoff.unwrap(), reference("retained-v1"), size);
+            assert_eq!(fds(), baseline);
+            return;
+        }
+        let (pool, demand) = admission(size, 1);
+        let (local, permit) = pool.try_attempt(&demand).unwrap();
+        let mut permit = permit.unwrap();
+        let deadline = if let Some(handoff) = handoff {
+            provider.attach(handoff, &mut permit).unwrap()
+        } else {
+            let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
+            let base = Instant::now();
+            let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+            let remaining = Duration::from_secs(cutoff)
+                - Duration::new(
+                    now.tv_sec.try_into().unwrap(),
+                    now.tv_nsec.try_into().unwrap(),
+                );
+            let deadline = base + remaining;
+            permit
+                .attach_owner(CleanupOwner::new(control, &get, &put, deadline).unwrap())
+                .unwrap();
+            deadline
         };
         if case == "cleanup-sequential" {
             let input = reference("retained-v1");
@@ -599,6 +674,7 @@ mod tests {
             Err(UploadFailure::Admission(Refusal::Unavailable))
         );
         drop((local, permit));
+        assert_eq!(fds(), baseline);
         if case == "cleanup-unconfirmed" {
             assert!(matches!(pool.try_attempt(&demand), Err(Refusal::Saturated)));
         } else {
@@ -606,6 +682,95 @@ mod tests {
             // changing its outcome or allowing this attempt to continue.
             assert!(pool.try_attempt(&demand).is_ok());
         }
+    }
+
+    fn refused_child(
+        provider: &ProviderObjects,
+        handoff: ProviderHandoff,
+        input: ArtifactRef,
+        size: u64,
+    ) {
+        use crate::runner::{Entry, Error as RunnerError, child::TrustedLaunch, provider_attempt};
+        use flow_model::native_task::{
+            Admission, Deployment, Fence, Invocation, InvocationId, LossPolicy, PredecessorEvidence,
+        };
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "name": "out", "inputs": {"value": "retained"},
+            "output_codec": {"id": "json", "version": 1, "max_bytes": size},
+        }))
+        .unwrap();
+        let codec = task.output_codec.clone().unwrap();
+        let objects = ObjectPlan {
+            outputs: [
+                (task.name.clone(), codec.clone()),
+                ("retained".into(), codec),
+            ]
+            .into(),
+        };
+        let invocation = Invocation {
+            id: InvocationId {
+                run: "run".into(),
+                revision: "revision".into(),
+                task: task.name.clone(),
+            },
+            definition: blob_digest(b"fixture"),
+            inputs: blob_digest(b"input"),
+            output_contract: objects.digest(),
+            loss_policy: LossPolicy::Hold,
+        };
+        let claim = Admission {
+            fence: Fence {
+                deployment: Deployment {
+                    namespace: "fixture".into(),
+                    incarnation: "incarnation".into(),
+                },
+                invocation: invocation.id.clone(),
+                worker_incarnation: "worker".into(),
+                attempt: "attempt".into(),
+                epoch: 1,
+            },
+            invocation: invocation.clone(),
+            lease_until_ms: (SystemTime::now().duration_since(UNIX_EPOCH).unwrap()
+                + Duration::from_secs(30))
+            .as_millis() as i64,
+            predecessors: vec![PredecessorEvidence {
+                task: "retained".into(),
+                commit: "pinned".into(),
+                outcome: blob_digest(b"pinned"),
+            }],
+        };
+        let entry = Entry {
+            task: &task,
+            source: "def out(value):\n    return value\n",
+            invocation,
+            predecessors: vec!["retained".into()],
+            retained: Default::default(),
+            retained_objects: Default::default(),
+        };
+        let (pool, _) = admission(2 * size, 1);
+        let unshare =
+            std::path::PathBuf::from(env::var_os("NATIVE_PROVIDER_FIXTURE_UNSHARE").unwrap());
+        let bootstrap =
+            std::path::PathBuf::from(env::var_os("NATIVE_PROVIDER_FIXTURE_BOOTSTRAP").unwrap());
+        let launch = TrustedLaunch::provision(&unshare, &bootstrap, 3, 3).unwrap();
+        let result = provider_attempt::prepare(
+            &pool,
+            &entry,
+            (&claim, Instant::now()),
+            (Default::default(), [("retained", input)].into()),
+            &objects,
+            (provider, handoff),
+            (&launch, Path::new("/usr/bin/false")),
+        );
+        assert!(matches!(
+            result,
+            Err(provider_attempt::Failure::ChildOrAuthority(
+                RunnerError::Child
+            ))
+        ));
+        let demand = Demand::for_task(&task, &objects).unwrap();
+        assert!(matches!(pool.try_attempt(&demand), Err(Refusal::Saturated)));
     }
 
     #[test]
