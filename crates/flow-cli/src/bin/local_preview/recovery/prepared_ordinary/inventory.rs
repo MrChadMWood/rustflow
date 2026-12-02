@@ -112,6 +112,52 @@ pub(in crate::runner) fn allocate_original_publisher<'a>(
     prepared: &PreparedOrdinary,
     until: Instant,
 ) -> Result<()> {
+    allocate_publisher(
+        owner.into(),
+        publisher_login,
+        admission,
+        confirmed_until_ms,
+        stable_commit,
+        prepared,
+        until,
+        None,
+    )
+}
+
+#[cfg(feature = "operator-publication-owner")]
+pub(in crate::runner) fn allocate_cluster_publisher(
+    owner: PeerStartup<'_>,
+    publisher_login: &str,
+    admission: &Admission,
+    confirmed_until_ms: i64,
+    stable_commit: &str,
+    prepared: &PreparedOrdinary,
+    until: Instant,
+    cluster: &str,
+) -> Result<()> {
+    allocate_publisher(
+        owner,
+        publisher_login,
+        admission,
+        confirmed_until_ms,
+        stable_commit,
+        prepared,
+        until,
+        Some(cluster),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn allocate_publisher(
+    owner: PeerStartup<'_>,
+    publisher_login: &str,
+    admission: &Admission,
+    confirmed_until_ms: i64,
+    stable_commit: &str,
+    prepared: &PreparedOrdinary,
+    until: Instant,
+    cluster: Option<&str>,
+) -> Result<()> {
     // PostgreSQL truncates identifiers past 63 bytes. Accept only exact ASCII
     // fixture names and quote them even though the grammar is restricted.
     let name = publisher_login.as_bytes();
@@ -131,12 +177,21 @@ pub(in crate::runner) fn allocate_original_publisher<'a>(
     let digest = identity::sha256_bytes(&record);
     let deployment = &admission.fence.deployment;
     fixture_allocate_original_ordinary(
-        owner.into(),
+        owner,
         admission,
         confirmed_until_ms,
         until,
         |tx, expires| {
             durable(tx)?;
+            if let Some(expected) = cluster {
+                let row = tx.query_one(
+                    "SELECT system_identifier::text FROM pg_control_system()",
+                    &[],
+                )?;
+                if row.try_get::<_, &str>(0)? != expected {
+                    return Err(InventoryError::WrongDeployment);
+                }
+            }
             // Plain CREATE, never adopt or re-enable a preexisting role. All
             // role/catalog mutations and the binding share the same COMMIT.
             let role = format!("\"{publisher_login}\"");
@@ -413,9 +468,10 @@ fn resolve<'a>(
     }
 }
 
+#[cfg(test)]
 #[path = "inventory_tests.rs"]
 mod tests;
 
-#[cfg(feature = "remote-pg-inventory-test")]
+#[cfg(all(test, feature = "remote-pg-inventory-test"))]
 #[path = "inventory_tls_tests.rs"]
 mod tls_tests;

@@ -321,17 +321,62 @@ pin, role tombstone and original attempt but opens neither verification GET
 nor native acceptance. Fresh delivery reaches the existing acceptance and
 replacement tests; the provider transport is still offline.
 
-This uses mapped namespace root for the disposable issuer command and a
-distinct mapped publisher. It is not a production SSH account policy, a
-packaged executable, a cross-host setup, or a qualification against live
-versioned storage. The remaining install/delivery join is an operator-managed
-endpoint that durably installs the exact acknowledged scope, constrained
-forced key and one-use allowances on its DB host, plus an installed mediator
-entry under the distinct local peer authorities. It must also consume the
-transport sibling's configured TLS path for native claim and acceptance; the
-mapped replacement fixture still uses Unix native sessions. Do not invoke
-the ignored Rust test binary, rely on mapped root SSH or infer authorization
-from this fixture in an installed deployment.
+#### Separately installed publication owner
+
+The opt-in Linux binary `flow-publication-owner` is a fixed, operator-only
+forced-command entry. Install only that binary under a trusted absolute path
+on the DB host. It is not a `flow` subcommand, SDK route, daemon, installer
+for SSH, or native dispatch switch. Do not mark it setuid or assign it new
+capabilities. The operator must already own the scoped peer identities and
+have permission to drop the publisher subprocess to its dedicated UID/GID.
+The production launch policy for those principals is outside this fixture.
+
+Set the preassigned forced command to the absolute installed binary followed
+by `--assigned` and the absolute operator-owned scope file. No remote command
+override, ambient descriptor inheritance, task access, or untrusted path
+ancestors are permitted. The private scope JSON has `version: 1`, the wire
+`scope` (cluster system identifier, database, namespace, incarnation, attempt,
+commit), the exact native `fence`, `socket_dir`, `port`, the private `spend_dir`,
+`issuer_uid`, `publisher_uid`, `publisher_gid`, `issuer_role`, `publisher_role`,
+`retirement_role`, `reserved_starts: 3`, and `budget_ms` (1–5000). The file
+must be issuer-owned and private; the issuer-only spend directory is `0700`.
+Provision both and the current pinned cluster/network identity before enabling
+the single forced key. The same `ssh-spent` marker cannot be reused; never
+replace the directory to retry. The issuer checks PostgreSQL's system
+identifier within the guarded allocation transaction before role DDL. The
+publisher receives only its restricted Unix peer role, validated envelope,
+single reserved start and a directory FD. Existing bounded allocation,
+publication and exact retirement account for all three physical dial sites.
+Only fresh publication with acknowledged retirement can emit the fresh SSH
+reply. A loss does not establish rollback, remote cleanup, or capacity refund.
+
+Focused clean install into a fresh, searchable private fixture prefix:
+
+```sh
+cargo install --offline --locked --debug --path crates/flow-cli \
+  --bin flow-publication-owner --features operator-publication-owner --root "$fixture/install"
+RF_M201_INSTALLED_OWNER="$fixture/install/bin/flow-publication-owner" \
+  cargo test --offline --locked -p flow-cli --bin flow-local -- --ignored --exact \
+  runner::object_io::provider::attempt_fenced_fixture::installed_publication_owner_postgres --nocapture
+```
+
+Use the mapped fixture's provisioned CPython and Botocore inputs and isolated
+tmp/build directories as below. The owner is installed separately, not loaded
+from source or selected inside the Rust fixture binary. The fixture invokes
+the installed path as a forced command, checks wrong-fence and spent-scope
+refusal, and discards the installed command's reply after real peer publication
+for the loss case. These tests still use mapped namespace root for the issuer,
+disposable inventory schema/grants, Unix native sessions and an offline object
+provider. No production SSH/root policy, live versioned storage, or installed
+shared-dispatch journey is implied.
+
+The remaining caller join is the managed launcher's delivery of the exact
+acknowledged native scope and one-use allowances to the DB host, and the
+caller's use of retained `ProvisionedTls` for native submission/claim/renewal,
+acceptance and discovery with their separate startup permits. There is no
+caller transport selector, automated host provisioning or inventory schema
+installer in this slice. Do not substitute the ignored fixture program or
+choose a fallback based on connection failure.
 
 #### Dedicated SQL epoch maintenance (internal)
 

@@ -166,5 +166,6 @@ impl PreparedOrdinary {
     }
 }
 
+#[cfg(test)]
 #[path = "prepared_ordinary/tests.rs"]
 mod tests;

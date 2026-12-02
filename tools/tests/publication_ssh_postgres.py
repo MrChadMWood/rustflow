@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -66,7 +67,8 @@ MaxSessions 1
     # None of these deployment inputs or private files is available to UID 2
     # or the task. The path never comes from the caller or SSH wire.
     (root / "service").write_text(json.dumps({"port": port, "socket": pg_socket,
-                                              "binary": str(binary), "lose": lose_reply}))
+                                              "binary": str(binary), "lose": lose_reply,
+                                              "installed": os.environ.get("RF_M201_INSTALLED_OWNER")}))
     with (root / "log").open("w+") as log:
         server = subprocess.Popen([shutil.which("sshd"), "-D", "-e", "-f", config], stderr=log)
         try:
@@ -103,6 +105,23 @@ def start_broker(root, scope, service_identity, delegate, port, *, starts, cutof
     fence = scope["fence"]
     bound = Scope(service_identity, "fenced_0", **fence["deployment"],
                   attempt=fence["attempt"], commit=scope["commit"])
+    service = json.loads((root / "service").read_text())
+    forced_command = f"{sys.executable} -I -S -B {root / 'entry.py'} forced"
+    if service["installed"]:
+        import shlex
+
+        executable = Path(service["installed"])
+        assert executable.is_absolute() and executable.is_file()
+        config = {"version": 1, "scope": asdict(bound), "fence": fence,
+                  "socket_dir": service["socket"], "spend_dir": str(root / "spend"), "port": 5432,
+                  "issuer_uid": 0, "publisher_uid": 31, "publisher_gid": 31,
+                  "issuer_role": "postgres", "retirement_role": "postgres", "publisher_role": "rf_publisher",
+                  "reserved_starts": starts, "budget_ms": 2500}
+        installed_scope(root / "owner-scope", config)
+        probe_installed_scope(executable, root, config)
+        forced_command = f"{shlex.quote(str(executable))} --assigned {root / 'owner-scope'}"
+        if service["lose"]:
+            forced_command += " >/dev/null"  # withhold the packaged owner's reply after its real commit
     with (root / "assignment").open("x") as assigned:
         assigned.write(json.dumps({"scope": asdict(bound), "fence": fence, "starts": starts}))
         assigned.flush()
@@ -112,7 +131,7 @@ def start_broker(root, scope, service_identity, delegate, port, *, starts, cutof
         os.fsync(directory)
         # Enable this credential only after the exact scope file is durable.
         with (root / "authorized").open("x") as keys:
-            keys.write(f'restrict,command="{sys.executable} -I -S -B {root / "entry.py"} forced" '
+            keys.write(f'restrict,command="{forced_command}" '
                        + (root / "client.pub").read_text())
             keys.flush()
             os.fsync(keys.fileno())
@@ -121,6 +140,35 @@ def start_broker(root, scope, service_identity, delegate, port, *, starts, cutof
         os.close(directory)
     return subprocess.Popen([sys.executable, "-I", "-S", "-B", root / "entry.py", "broker"],
                             stdin=port, cwd=delegate, env={"RF_LOCAL_CUTOFF": str(cutoff)})
+
+
+def installed_scope(path, config):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o400)
+    with os.fdopen(fd, "w") as output:
+        output.write(json.dumps(config))
+        output.flush()
+        os.fsync(output.fileno())
+
+
+def probe_installed_scope(executable, root, config):
+    # Independent disposable negative assignment: an incorrect claimed fence
+    # must spend/refuse without needing a usable SQL socket or privilege.
+    directory = root / "negative-spend"
+    directory.mkdir(mode=0o700)
+    binding = {**config, "spend_dir": str(directory), "socket_dir": str(root / "no-such-db")}
+    path = root / "negative-assignment"
+    installed_scope(path, binding)
+    data = json.dumps({"scope": config["scope"], "admission": {
+        "fence": {**config["fence"], "epoch": config["fence"]["epoch"] + 1},
+        "invocation": {"id": config["fence"]["invocation"], "definition": "fixture", "inputs": "fixture",
+                       "output_contract": "fixture", "loss_policy": "Hold"},
+        "lease_until_ms": 12345, "predecessors": [],
+    }, "confirmed_until_ms": 12345, "record": "{}"}).encode()
+    for _ in range(2):
+        refusal = subprocess.run([executable, "--assigned", path], input=struct.pack("!I", len(data)) + data,
+                                 env={}, cwd="/", capture_output=True, timeout=3)
+        assert refusal.returncode == 2 and not refusal.stdout
+    assert (directory / "ssh-spent").read_text() == config["scope"]["commit"]
 
 
 def inputs():

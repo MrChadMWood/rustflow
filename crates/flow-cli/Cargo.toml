@@ -11,6 +11,11 @@ license.workspace = true
 name = "flow"
 path = "src/main.rs"
 
+[[bin]]
+name = "flow-publication-owner"
+path = "src/bin/flow-publication-owner.rs"
+required-features = ["operator-publication-owner"]
+
 [dependencies]
 flow-model = { path = "../flow-model" }
 flow-core = { path = "../flow-core" }
@@ -32,10 +37,12 @@ tokio-postgres = "=0.7.18"
 [features]
 # Enables an explicit disposable transport fixture, not a shipped selector.
 remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
+operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }
 serde.workspace = true
+tokio-postgres = { version = "=0.7.18", optional = true }
 
 [lints]
 workspace = true

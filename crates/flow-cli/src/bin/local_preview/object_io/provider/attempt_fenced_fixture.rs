@@ -99,6 +99,16 @@ fn deployment_owned_replacement_ssh_postgres() {
 }
 
 #[test]
+#[ignore = "requires a separately installed operator-only publication owner and the disposable SSH/PostgreSQL fixture"]
+fn installed_publication_owner_postgres() {
+    let path =
+        env::var_os("RF_M201_INSTALLED_OWNER").expect("set the isolated installed binary path");
+    assert!(Path::new(&path).is_absolute() && Path::new(&path).is_file());
+    run_fixture("replacement-ssh");
+    run_fixture("replacement-ssh-lost");
+}
+
+#[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_replacement_publication_lost_postgres() {
     run_fixture("replacement-publication-lost");
