@@ -67,7 +67,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 56;
+const FORMAT_VERSION: i32 = 57;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -345,7 +345,7 @@ fn valid_fence(fence: &Fence) -> bool {
 
 fn now(tx: &Connection) -> Result<i64> {
     Ok(tx.query_row(
-        "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+        "SELECT CAST(round(unixepoch('subsec') * 1000) AS INTEGER)",
         [],
         |r| r.get(0),
     )?)
@@ -381,6 +381,7 @@ struct StoredInvocation {
     predecessors: String,
     retry: Option<RetryPolicy>,
     all_done: bool,
+    deadline_at_ms: Option<i64>,
 }
 
 fn read_retry_policy(row: &rusqlite::Row<'_>, offset: usize) -> Result<Option<RetryPolicy>> {
@@ -410,7 +411,8 @@ fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInv
         .query_row(
             "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors,
                 retry_delay_ms, retry_max, retry_exponential,
-                EXISTS (SELECT 1 FROM preview_all_done WHERE (run, revision, task) = (?1, ?2, ?3))
+                EXISTS (SELECT 1 FROM preview_all_done WHERE (run, revision, task) = (?1, ?2, ?3)),
+                deadline_at_ms
              FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task],
             |r| {
@@ -432,6 +434,7 @@ fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInv
                     predecessors: r.get(7)?,
                     retry: None,
                     all_done: r.get(11)?,
+                    deadline_at_ms: r.get(12)?,
                 }, read_retry_policy(r, 8)))
             },
         )
@@ -464,21 +467,31 @@ fn lookup(c: &Connection, namespace: &str, commit: &str) -> Result<Option<Receip
     Ok(receipt)
 }
 
+struct ActiveLease {
+    expires_at_ms: i64,
+    cutoff: Option<i64>,
+}
+
+fn cap_lease(lease_until_ms: i64, cutoff: Option<i64>) -> i64 {
+    cutoff.map_or(lease_until_ms, |cutoff| lease_until_ms.min(cutoff))
+}
+
 fn active_deadline(
     tx: &Connection,
     deployment: &Deployment,
     fence: &Fence,
     at: i64,
-) -> Result<i64> {
+) -> Result<ActiveLease> {
     if &fence.deployment != deployment {
         return Err(Rejection::Stale.into());
     }
     let id = &fence.invocation;
     tx.query_row(
-        "SELECT a.deadline FROM attempt a JOIN invocation i USING (run, revision, task, epoch)
+        "SELECT a.deadline, i.deadline_at_ms FROM attempt a JOIN invocation i USING (run, revision, task, epoch)
         WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) AND a.epoch = ?4
         AND a.id = ?5 AND a.worker = ?6 AND a.deployment = ?7 AND a.deadline > ?8
-        AND a.state = 'dispatch' AND i.state = 'claimed'",
+        AND a.state = 'dispatch' AND i.state = 'claimed'
+        AND (i.deadline_at_ms IS NULL OR i.deadline_at_ms > ?8)",
         params![
             id.run,
             id.revision,
@@ -489,7 +502,7 @@ fn active_deadline(
             deployment.incarnation,
             at
         ],
-        |r| r.get(0),
+        |r| Ok(ActiveLease { expires_at_ms: r.get(0)?, cutoff: r.get(1)? }),
     )
     .optional()?
     .ok_or_else(|| Rejection::Stale.into())
@@ -548,8 +561,11 @@ impl TaskCommands for SqliteTaskStore {
         require(valid_fence(fence) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
         self.write(|tx, deployment| {
             let at = now(tx)?;
-            let deadline =
-                active_deadline(tx, deployment, fence, at)?.max(at + i64::from(lease_ms));
+            let lease = active_deadline(tx, deployment, fence, at)?;
+            let deadline = cap_lease(
+                lease.expires_at_ms.max(at + i64::from(lease_ms)),
+                lease.cutoff,
+            );
             tx.execute(
                 "UPDATE attempt SET deadline = ?2 WHERE id = ?1",
                 params![fence.attempt, deadline],

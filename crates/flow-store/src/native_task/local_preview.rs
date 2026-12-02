@@ -82,6 +82,10 @@ pub enum TaskState {
     RetryWaiting {
         eligible_at_ms: i64,
     },
+    /// Unclaimed work lost admission at its absolute cutoff. No receipt exists.
+    DeadlineExpired {
+        deadline_at_ms: i64,
+    },
     InFlight,
     Held,
     Failed {
@@ -154,6 +158,14 @@ impl SqliteTaskStore {
         let artifact_contract = artifact_output_contract();
         let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
         let control = predecessors::control_graph(tx)?;
+        let deadlines = predecessors::deadline_graph(tx)?;
+        if deadlines
+            && (control
+                || configured.is_some()
+                || super::preview_rerun_target::read_link(tx)?.is_some())
+        {
+            return Err(CommandError::Format);
+        }
         let mut revision = None;
         let mut artifact_mode = None;
         let mut tasks = Vec::new();
@@ -181,7 +193,8 @@ impl SqliteTaskStore {
                         i.once_only = 0 AND i.required_outputs IS NULL AND i.capture_contract IS NULL
                             AND i.consumption_contract IS NULL AND i.protected_binding IS NULL
                             AND i.protected_consumption IS NULL AND i.gated_recipe IS NULL
-                            AND i.combined_plan IS NULL
+                            AND i.combined_plan IS NULL,
+                        i.deadline_at_ms
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
@@ -213,7 +226,7 @@ impl SqliteTaskStore {
                 }
                 let artifacts: bool = row.get(17)?;
                 let retry = read_retry_policy(row, 11)?;
-                if (control || retry.is_some_and(|policy| policy.is_extended()))
+                if (control || deadlines || retry.is_some_and(|policy| policy.is_extended()))
                     && (configured.is_some() || artifacts || !row.get::<_, bool>(20)?)
                 {
                     return Err(CommandError::Format);
@@ -257,13 +270,23 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 let eligible_at: Option<i64> = row.get(14)?;
+                let deadline_at_ms: Option<i64> = row.get(21)?;
+                let expired = deadline_at_ms.filter(|deadline| *deadline <= at);
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
-                    ("ready", None, None, None) if epoch == 0 => TaskState::Queued,
+                    ("ready", None, None, None) if epoch == 0 => expired
+                        .map_or(TaskState::Queued, |deadline_at_ms| {
+                            TaskState::DeadlineExpired { deadline_at_ms }
+                        }),
                     ("cancelled", None, None, None) if epoch == 0 => TaskState::Cancelled,
-                    ("ready", Some("retry_failed"), None, None) => TaskState::RetryWaiting {
-                        eligible_at_ms: eligible_at.ok_or(CommandError::Format)?,
-                    },
-                    ("claimed", Some("dispatch"), None, None) if row.get::<_, i64>(6)? > at => {
+                    ("ready", Some("retry_failed"), None, None) => expired.map_or(
+                        TaskState::RetryWaiting {
+                            eligible_at_ms: eligible_at.ok_or(CommandError::Format)?,
+                        },
+                        |deadline_at_ms| TaskState::DeadlineExpired { deadline_at_ms },
+                    ),
+                    ("claimed", Some("dispatch"), None, None)
+                        if expired.is_none() && row.get::<_, i64>(6)? > at =>
+                    {
                         TaskState::InFlight
                     }
                     ("claimed", Some("dispatch"), None, None)
@@ -324,6 +347,23 @@ impl SqliteTaskStore {
             if tasks.iter().filter(|task| task.all_done).count() != count as usize
                 || super::preview_rerun_target::read_link(tx)?.is_some()
             {
+                return Err(CommandError::Format);
+            }
+        }
+        if deadlines {
+            let invalid: bool = tx.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM attempt a JOIN invocation i USING (run, revision, task)
+                    WHERE i.deadline_at_ms IS NOT NULL AND a.deadline > i.deadline_at_ms
+                    UNION ALL SELECT 1 FROM accepted c JOIN attempt a USING (run, revision, task, epoch)
+                    JOIN invocation i USING (run, revision, task)
+                    WHERE (c.cutoff_accepted_at_ms IS NULL) != (i.deadline_at_ms IS NULL)
+                       OR c.cutoff_accepted_at_ms >= a.deadline
+                )",
+                [],
+                |r| r.get(0),
+            )?;
+            if invalid {
                 return Err(CommandError::Format);
             }
         }

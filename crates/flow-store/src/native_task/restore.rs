@@ -230,13 +230,14 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
             LEFT JOIN source_capture c USING (commit_id)
             WHERE (c.commit_id IS NOT NULL AND (c.batch_digest IS NOT NULL) != (a.bundle IS NOT NULL))
                OR (a.succeeded = 1 AND (i.capture_contract IS NOT NULL) != (c.batch_digest IS NOT NULL))
+               OR (a.cutoff_accepted_at_ms IS NULL) != (i.deadline_at_ms IS NULL)
     )", [], |r| r.get(0))?;
     if bad {
         return Err(CommandError::Format);
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
-    if predecessors::control_graph(conn)? {
+    if predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {
             return Err(CommandError::Format);
         }

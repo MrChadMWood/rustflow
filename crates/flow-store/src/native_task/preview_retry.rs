@@ -2,7 +2,7 @@
 
 use super::{local_preview::*, *};
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl SqliteTaskStore {
     /// Compare the complete retained graph in one read-only snapshot.
@@ -17,7 +17,18 @@ impl SqliteTaskStore {
         tasks: &[PreviewSubmission<'_>],
         all_done: &[String],
     ) -> Result<()> {
+        self.verify_local_preview_plan_with_deadlines(tasks, all_done, &BTreeMap::new())
+    }
+
+    /// Verify the complete retained plan, including exact deadline presence and value.
+    pub fn verify_local_preview_plan_with_deadlines(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        all_done: &[String],
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<()> {
         let joins = validate_control_plan(&self.deployment, tasks, all_done)?;
+        validate_deadline_plan(tasks, all_done, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let placed: bool =
@@ -38,6 +49,7 @@ impl SqliteTaskStore {
                 task.retry,
                 None,
                 joins.contains(task.invocation.id.task.as_str()),
+                deadlines.get(&task.invocation.id.task).copied(),
             )?;
         }
         tx.commit()?;
@@ -70,10 +82,32 @@ impl SqliteTaskStore {
         environment: Option<&PreviewEnvironment>,
         all_done: &[String],
     ) -> Result<()> {
+        self.submit_local_preview_plan_with_deadlines(
+            tasks,
+            environment,
+            all_done,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Create an ordinary plan with optional absolute Unix-ms cutoffs. Cutoffs
+    /// require a fresh unconfigured scalar graph without all_done rules.
+    /// SQLite's transaction clock decides admission and acceptance: at equality
+    /// the cutoff has passed. A cutoff does not shorten retained retry backoff,
+    /// retract accepted results, or attest that a dispatched body has stopped.
+    pub fn submit_local_preview_plan_with_deadlines(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+        all_done: &[String],
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<()> {
         let joins = validate_control_plan(&self.deployment, tasks, all_done)?;
+        validate_deadline_plan(tasks, all_done, deadlines)?;
         self.write(|tx, deployment| {
             if environment.is_some()
                 || !joins.is_empty()
+                || !deadlines.is_empty()
                 || tasks.iter().any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
             {
                 require_fresh(tx)?;
@@ -102,6 +136,14 @@ impl SqliteTaskStore {
                     "INSERT INTO preview_all_done (run, revision, task) VALUES (?1, ?2, ?3)",
                     params![RUN, tasks[0].invocation.id.revision, task],
                 )?;
+            }
+            for (task, deadline) in deadlines {
+                if tx.execute(
+                    "UPDATE invocation SET deadline_at_ms = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
+                    params![RUN, tasks[0].invocation.id.revision, task, deadline],
+                )? != 1 {
+                    return Err(CommandError::Format);
+                }
             }
             if let Some(environment) = environment {
                 environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
@@ -234,6 +276,25 @@ fn validate_control_plan<'a>(
     Ok(joins)
 }
 
+fn validate_deadline_plan(
+    tasks: &[PreviewSubmission<'_>],
+    all_done: &[String],
+    deadlines: &BTreeMap<String, i64>,
+) -> Result<()> {
+    if deadlines.is_empty() {
+        return Ok(());
+    }
+    require(all_done.is_empty() && deadlines.len() <= tasks.len())?;
+    require(
+        tasks
+            .iter()
+            .all(|task| task.invocation.output_contract == output_contract()),
+    )?;
+    require(deadlines.iter().all(|(key, deadline)| {
+        *deadline > 0 && tasks.iter().any(|task| task.invocation.id.task == *key)
+    }))
+}
+
 pub(super) fn verify_pins(
     tx: &Connection,
     invocation: &Invocation,
@@ -241,7 +302,7 @@ pub(super) fn verify_pins(
     retry: Option<RetryPolicy>,
     placement: Option<&[u8]>,
 ) -> Result<()> {
-    verify_pins_inner(tx, invocation, predecessors, retry, placement, false)
+    verify_pins_inner(tx, invocation, predecessors, retry, placement, false, None)
 }
 
 fn verify_pins_inner(
@@ -251,6 +312,7 @@ fn verify_pins_inner(
     retry: Option<RetryPolicy>,
     placement: Option<&[u8]>,
     all_done: bool,
+    deadline_at_ms: Option<i64>,
 ) -> Result<()> {
     let keys = serde_json::to_string(predecessors).map_err(|_| Rejection::Invalid)?;
     let stored = read_invocation(tx, &invocation.id)?.ok_or(Rejection::Stale)?;
@@ -259,6 +321,7 @@ fn verify_pins_inner(
         || stored.retry != retry
         || stored.placement.as_deref() != placement
         || stored.all_done != all_done
+        || stored.deadline_at_ms != deadline_at_ms
         || !ordinary_route(tx, &invocation.id)?
     {
         return Err(Rejection::Conflict.into());
