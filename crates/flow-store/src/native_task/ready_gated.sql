@@ -16,5 +16,5 @@ SELECT i.run, i.revision, i.task,
     ) AND NOT EXISTS (
         SELECT 1 FROM deliberate_repeat d
         WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task)
-    )
+    ), NULL
 FROM candidates i ORDER BY i.run, i.revision, i.task

@@ -1,6 +1,14 @@
-//! Same-revision required-success gates over immutable acceptance records.
+//! Same-revision control gates over immutable acceptance records.
 
 use super::*;
+
+pub(super) fn control_graph(conn: &Connection) -> Result<bool> {
+    Ok(
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM preview_all_done)", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
 
 impl SqliteTaskStore {
     /// Submit after already registered tasks in the same run and revision.
@@ -53,4 +61,100 @@ pub(super) fn successful(
         return Err(CommandError::Format);
     }
     Ok(Some(rows))
+}
+
+/// Only a current, accepted ordinary scalar receipt can count as a completed
+/// parent here. Negative terminal-looking states do not substitute for it.
+#[cfg(target_os = "linux")]
+pub(super) fn all_done(
+    tx: &Connection,
+    id: &InvocationId,
+    keys: &str,
+) -> Result<Option<Vec<PredecessorEvidence>>> {
+    use flow_model::control::{ControlDecision, ControlRule, ParentState, evaluate};
+
+    let tasks: Vec<String> = serde_json::from_str(keys).map_err(|_| CommandError::Format)?;
+    if tasks.is_empty() || canonical_predecessors(id, &tasks).as_deref() != Some(&tasks) {
+        return Err(CommandError::Format);
+    }
+    let mut query = tx.prepare(
+        "SELECT a.task, a.commit_id, a.digest, a.succeeded,
+                CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
+                a.bundle IS NOT NULL, t.id, t.worker, t.deployment, a.epoch
+         FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
+         JOIN attempt t USING (run, revision, task, epoch)
+         WHERE a.run = ?1 AND a.revision = ?2 AND a.task IN (SELECT value FROM json_each(?3))
+           AND i.state = 'accepted' AND t.state = 'accepted' AND i.definition = i.revision
+           AND i.output_contract = ?4 AND i.placement IS NULL AND i.retry_safe = 0
+           AND i.scope_count = 0 AND i.gated_dispatch = 0
+           AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+           AND a.reconciled = 0 AND a.captured = 0 AND a.consumption IS NULL
+         ORDER BY a.task",
+    )?;
+    let mut rows = query.query(params![
+        id.run,
+        id.revision,
+        keys,
+        local_preview::output_contract()
+    ])?;
+    let mut evidence = Vec::with_capacity(tasks.len());
+    let mut states = Vec::with_capacity(tasks.len());
+    let mut parents = tasks.iter().peekable();
+    while let Some(row) = rows.next()? {
+        let task: String = row.get(0)?;
+        while parents
+            .next_if(|key| key.as_str() < task.as_str())
+            .is_some()
+        {
+            states.push(ParentState::Waiting);
+        }
+        if parents.next() != Some(&task) {
+            return Err(CommandError::Format);
+        }
+        let commit: String = row.get(1)?;
+        let outcome: String = row.get(2)?;
+        if !valid_key(&commit)
+            || !valid_key(row.get_ref(6)?.as_str().map_err(|_| CommandError::Format)?)
+            || !valid_key(row.get_ref(7)?.as_str().map_err(|_| CommandError::Format)?)
+            || !valid_key(row.get_ref(8)?.as_str().map_err(|_| CommandError::Format)?)
+            || !matches!(row.get::<_, i64>(9)?, 1 | 2)
+        {
+            return Err(CommandError::Format);
+        }
+        let state = match (row.get::<_, bool>(3)?, row.get::<_, bool>(5)?) {
+            (true, true)
+                if bundle::decode_retained_bundle(
+                    row.get_ref(4)?
+                        .as_blob()
+                        .map_err(|_| CommandError::Format)?,
+                    true,
+                    &outcome,
+                    local_preview::NAMESPACE,
+                )?
+                .is_inline_ordinary() =>
+            {
+                ParentState::Succeeded
+            }
+            (false, false) if outcome == local_preview::failed_outcome() => ParentState::Failed,
+            _ => return Err(CommandError::Format),
+        };
+        states.push(state);
+        evidence.push(PredecessorEvidence {
+            task,
+            commit,
+            outcome,
+        });
+    }
+    states.extend(parents.map(|_| ParentState::Waiting));
+    let decision = evaluate(ControlRule::AllDone, &states).map_err(|_| CommandError::Format)?;
+    Ok((decision == ControlDecision::Satisfied).then_some(evidence))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn all_done(
+    _: &Connection,
+    _: &InvocationId,
+    _: &str,
+) -> Result<Option<Vec<PredecessorEvidence>>> {
+    Err(CommandError::Format)
 }

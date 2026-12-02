@@ -13,7 +13,7 @@ use super::{
 };
 use crate::native_artifacts::LocalArtifacts;
 use flow_model::artifact_ref::ArtifactRef;
-use std::{collections::BTreeSet, time::Instant};
+use std::time::Instant;
 
 impl SqliteTaskStore {
     /// Read the current attached authority and active flag for a supported
@@ -204,26 +204,7 @@ pub(super) fn read_unconfigured_graph(
     if invalid {
         return Err(CommandError::Format);
     }
-    let (revision, tasks) = SqliteTaskStore::read_local_preview(conn)?;
-    // Check that every predecessor exists and precedes its consumer in some
-    // topological ordering, regardless of the order of row keys.
-    let mut visited = BTreeSet::new();
-    while visited.len() < tasks.len() {
-        let before = visited.len();
-        for task in &tasks {
-            if task
-                .predecessors
-                .iter()
-                .all(|key| visited.contains(key.as_str()))
-            {
-                visited.insert(task.name.as_str());
-            }
-        }
-        if visited.len() == before {
-            return Err(CommandError::Format);
-        }
-    }
-    Ok((revision, tasks))
+    SqliteTaskStore::read_local_preview(conn)
 }
 
 #[cfg(test)]

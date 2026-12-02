@@ -71,6 +71,8 @@ pub fn preview_value_artifact(value: &Value) -> Option<ArtifactRef> {
 pub struct TaskSnapshot {
     pub name: String,
     pub predecessors: Vec<String>,
+    /// Whether every parent needs a definitive ordinary receipt, not success alone.
+    pub all_done: bool,
     pub state: TaskState,
 }
 
@@ -151,6 +153,7 @@ impl SqliteTaskStore {
         let contract = output_contract();
         let artifact_contract = artifact_output_contract();
         let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
+        let control = predecessors::control_graph(tx)?;
         let mut revision = None;
         let mut artifact_mode = None;
         let mut tasks = Vec::new();
@@ -174,10 +177,15 @@ impl SqliteTaskStore {
                         i.epoch, i.retry_delay_ms, f.failed_at_ms, f.eligible_at_ms, i.inputs,
                         i.epoch = 0 AND EXISTS (SELECT 1 FROM attempt x
                             WHERE (x.run, x.revision, x.task) = (i.run, i.revision, i.task)),
-                        i.output_contract = ?3, i.placement
+                        i.output_contract = ?3, i.placement, j.task IS NOT NULL,
+                        i.once_only = 0 AND i.required_outputs IS NULL AND i.capture_contract IS NULL
+                            AND i.consumption_contract IS NULL AND i.protected_binding IS NULL
+                            AND i.protected_consumption IS NULL AND i.gated_recipe IS NULL
+                            AND i.combined_plan IS NULL
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task)
+                 LEFT JOIN preview_all_done j USING (run, revision, task)
                  ORDER BY i.run, i.revision, i.task LIMIT ?1",
             )?;
             let mut rows = stmt.query(params![
@@ -204,6 +212,9 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 let artifacts: bool = row.get(16)?;
+                if control && (configured.is_some() || artifacts || !row.get::<_, bool>(19)?) {
+                    return Err(CommandError::Format);
+                }
                 if let Some(installed) = &configured {
                     if artifacts || id.revision != installed.graph_revision {
                         return Err(CommandError::Format);
@@ -237,6 +248,14 @@ impl SqliteTaskStore {
                 let retry = row
                     .get::<_, Option<u32>>(11)?
                     .map(|delay_ms| RetryPolicy { delay_ms });
+                let all_done: bool = row.get(18)?;
+                if all_done
+                    && (predecessors.is_empty()
+                        || retry.is_some()
+                        || (epoch > 0 && predecessors::all_done(tx, &id, &keys)?.is_none()))
+                {
+                    return Err(CommandError::Format);
+                }
                 let failed_at: Option<i64> = row.get(12)?;
                 let eligible_at: Option<i64> = row.get(13)?;
                 if retry.is_some_and(|policy| !policy.is_valid())
@@ -298,6 +317,7 @@ impl SqliteTaskStore {
                 tasks.push(TaskSnapshot {
                     name: id.task,
                     predecessors,
+                    all_done,
                     state,
                 });
             }
@@ -307,8 +327,43 @@ impl SqliteTaskStore {
         }) {
             return Err(CommandError::Format);
         }
+        if control {
+            let count: usize = tx.query_row(
+                "SELECT count(*) FROM (SELECT 1 FROM preview_all_done LIMIT ?1)",
+                [MAX_TASKS + 1],
+                |r| r.get(0),
+            )?;
+            if tasks.iter().filter(|task| task.all_done).count() != count
+                || super::preview_rerun_target::read_link(tx)?.is_some()
+            {
+                return Err(CommandError::Format);
+            }
+        }
+        validate_closed_graph(&tasks)?;
         Ok((revision, tasks))
     }
+}
+
+fn validate_closed_graph(tasks: &[TaskSnapshot]) -> Result<()> {
+    // Row order is by key, not topological order. Reject missing parents and
+    // cycles without consulting source or treating blocked work as failed.
+    let mut visited = std::collections::BTreeSet::new();
+    while visited.len() < tasks.len() {
+        let before = visited.len();
+        for task in tasks {
+            if task
+                .predecessors
+                .iter()
+                .all(|key| visited.contains(key.as_str()))
+            {
+                visited.insert(task.name.as_str());
+            }
+        }
+        if visited.len() == before {
+            return Err(CommandError::Format);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn require_fresh(tx: &Connection) -> Result<()> {

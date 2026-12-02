@@ -50,6 +50,272 @@ fn eligible(store: &SqliteTaskStore, name: &str) -> i64 {
 }
 
 #[test]
+fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work() {
+    let scratch = Scratch::new("preview-control-restore");
+    let source = scratch.path().join("source.db");
+    let copy = scratch.path().join("copy.db");
+    let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+    let (a, b, join, ordinary) = (
+        invocation("a"),
+        invocation("b"),
+        invocation("join"),
+        invocation("ordinary"),
+    );
+    let parents = [a.id.task.clone(), b.id.task.clone()];
+    let names = [join.id.task.clone()];
+    let mut plan = [
+        PreviewSubmission {
+            invocation: &a,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &b,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &join,
+            predecessors: &parents,
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &ordinary,
+            predecessors: &parents,
+            retry: None,
+        },
+    ];
+    let report = PreviewEnvironment::parse(r#"{"version":1,"python":{"implementation":"CPython","version":"3.13.1"},"platform":{"system":"Linux","machine":"x86_64"},"distribution":{"name":"rustflow-local-preview","version":"unknown"}}"#).unwrap();
+    for bad_names in [
+        vec!["a".into()],
+        vec!["missing".into()],
+        vec!["join".into(), "join".into()],
+    ] {
+        assert!(
+            store
+                .submit_local_preview_plan_with_control(&plan, Some(&report), &bad_names)
+                .is_err()
+        );
+    }
+    plan[2].retry = Some(RetryPolicy { delay_ms: 1 });
+    assert!(
+        store
+            .submit_local_preview_plan_with_control(&plan, Some(&report), &names)
+            .is_err()
+    );
+    plan[2].retry = None;
+    store
+        .submit_local_preview_plan_with_control(&plan, Some(&report), &names)
+        .unwrap();
+    store
+        .verify_local_preview_plan_with_control(&plan, &names)
+        .unwrap();
+    assert!(store.verify_local_preview_plan(&plan).is_err());
+    assert!(
+        store
+            .verify_local_preview_plan_with_control(&plan, &["ordinary".into()])
+            .is_err()
+    );
+    assert!(store.verify_preview_retry(&join, &parents, None).is_err());
+    assert!(store.submit_after(&join, None, &parents).is_err());
+    assert!(store.submit(&invocation("extra")).is_err());
+    assert!(matches!(
+        store.activate_placement(None, &PolicySnapshot::default()),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(
+        store
+            .prepare_local_preview_rerun_with_selection(&plan, &["a".into()], false, false)
+            .is_err()
+    );
+
+    let worker = store.register_worker("worker").unwrap();
+    let a_failure = failed(&claim(&mut store, &a, &worker).fence);
+    assert!(
+        store
+            .complete(&Completion {
+                outcome: blob_digest(b"not the ordinary failure"),
+                ..a_failure.clone()
+            })
+            .is_err()
+    );
+    assert!(store.complete(&a_failure).is_ok());
+    assert!(
+        store
+            .claim(&join.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let value = flow_model::result_bundle::ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Null),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let b_success = Completion {
+        fence: claim(&mut store, &b, &worker).fence,
+        commit: "b-success".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: value.outcome_digest(),
+    };
+    store.complete_bundle(&b_success, &value).unwrap();
+    assert_eq!(
+        store.ready(None, MAX_TASKS).unwrap().ready,
+        [join.id.clone()]
+    );
+    assert!(store.local_preview_has_work().unwrap());
+    let admission = claim(&mut store, &join, &worker);
+    assert_eq!(
+        admission.predecessors,
+        [
+            PredecessorEvidence {
+                task: "a".into(),
+                commit: a_failure.commit,
+                outcome: a_failure.outcome
+            },
+            PredecessorEvidence {
+                task: "b".into(),
+                commit: b_success.commit,
+                outcome: b_success.outcome
+            },
+        ]
+    );
+    let join_failure = failed(&admission.fence);
+    store.complete(&join_failure).unwrap();
+    assert!(!store.local_preview_has_work().unwrap());
+    assert!(
+        store
+            .claim(&ordinary.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+
+    let old = store.deployment().incarnation.clone();
+    store.deactivate_local_preview(&old).unwrap();
+    SqliteTaskStore::copy_local_preview(&source, &copy, &old, None).unwrap();
+    let mut restored = SqliteTaskStore::open(&copy).unwrap();
+    assert_eq!(restored.local_preview_environment().unwrap(), Some(report));
+    let snapshot = restored.local_preview_snapshot().unwrap();
+    assert!(snapshot[2].all_done && matches!(snapshot[2].state, TaskState::Failed { .. }));
+    assert!(!snapshot[3].all_done && matches!(snapshot[3].state, TaskState::Queued));
+    // A retained control pin cannot be attributed to a now-open graph.
+    restored
+        .conn
+        .execute(
+            "UPDATE invocation SET predecessors = '[\"missing\"]' WHERE task = 'join'",
+            [],
+        )
+        .unwrap();
+    assert!(restored.local_preview_environment().is_err());
+    assert!(restored.activate_local_preview_restore(&old, None).is_err());
+    restored
+        .conn
+        .execute(
+            "UPDATE invocation SET predecessors = '[\"a\",\"b\"]' WHERE task = 'join'",
+            [],
+        )
+        .unwrap();
+    restored.activate_local_preview_restore(&old, None).unwrap();
+    let resumed = SqliteTaskStore::open(&copy).unwrap();
+    resumed
+        .verify_local_preview_plan_with_control(&plan, &names)
+        .unwrap();
+    assert_eq!(
+        resumed
+            .lookup(&join_failure.commit)
+            .unwrap()
+            .unwrap()
+            .completion,
+        join_failure
+    );
+}
+
+#[test]
+fn all_done_does_not_admit_from_retry_wait_hold_cancel_or_blocked_work() {
+    let scratch = Scratch::new("preview-control-barriers");
+    for barrier in ["retry-wait", "held", "cancelled", "blocked"] {
+        let path = scratch.path().join(barrier);
+        let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+        let (root, parent, join) = (invocation("root"), invocation("parent"), invocation("join"));
+        let after_root = if barrier == "blocked" {
+            std::slice::from_ref(&root.id.task)
+        } else {
+            &[]
+        };
+        let plan = [
+            PreviewSubmission {
+                invocation: &root,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &parent,
+                predecessors: after_root,
+                retry: (barrier == "retry-wait").then_some(RetryPolicy { delay_ms: 60_000 }),
+            },
+            PreviewSubmission {
+                invocation: &join,
+                predecessors: std::slice::from_ref(&parent.id.task),
+                retry: None,
+            },
+        ];
+        store
+            .submit_local_preview_plan_with_control(&plan, None, &["join".into()])
+            .unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        let root_failure = failed(&claim(&mut store, &root, &worker).fence);
+        store.complete(&root_failure).unwrap();
+        match barrier {
+            "retry-wait" => {
+                let fence = claim(&mut store, &parent, &worker).fence;
+                assert!(store.record_preview_retry(&fence).unwrap());
+                assert!(store.lookup(&failed(&fence).commit).unwrap().is_none());
+            }
+            "held" => {
+                let fence = claim(&mut store, &parent, &worker).fence;
+                store
+                    .conn
+                    .execute(
+                        "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+                        [&fence.attempt],
+                    )
+                    .unwrap();
+                assert_eq!(store.recover_expired(&parent.id).unwrap(), Recovery::Held);
+            }
+            "cancelled" => assert_eq!(
+                store.cancel(&parent.id).unwrap(),
+                Cancellation::CancelledBeforeDispatch
+            ),
+            "blocked" => assert!(
+                store
+                    .claim(&parent.id, &worker, MAX_LEASE_MS)
+                    .unwrap()
+                    .is_none()
+            ),
+            _ => unreachable!(),
+        }
+        assert!(
+            !store
+                .ready(None, MAX_TASKS)
+                .unwrap()
+                .ready
+                .contains(&join.id),
+            "{barrier}"
+        );
+        assert!(
+            store
+                .claim(&join.id, &worker, MAX_LEASE_MS)
+                .unwrap()
+                .is_none(),
+            "{barrier}"
+        );
+    }
+}
+
+#[test]
 fn cancelling_a_scheduled_retry_retains_evidence_without_arming_it() {
     let scratch = Scratch::new("preview-cancelled-retry");
     let path = scratch.path().join("tasks.db");

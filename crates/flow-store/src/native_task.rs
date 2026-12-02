@@ -67,7 +67,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 54;
+const FORMAT_VERSION: i32 = 55;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -259,7 +259,11 @@ fn ready_page(
     });
     let mut stmt = conn.prepare(sql)?;
     let candidates = stmt.query_map(params![run, revision, task, limit], |row| {
-        Ok((read_id(row)?, row.get::<_, bool>(3)?))
+        Ok((
+            read_id(row)?,
+            row.get::<_, bool>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
     })?;
     let mut page = ReadyPage {
         ready: vec![],
@@ -267,7 +271,7 @@ fn ready_page(
         next: None,
     };
     for candidate in candidates {
-        let (id, eligible) = candidate?;
+        let (id, eligible, all_done_keys) = candidate?;
         if !id.is_valid() {
             return Err(CommandError::Format);
         }
@@ -275,7 +279,12 @@ fn ready_page(
         if page.scanned == limit {
             page.next = Some(id.clone());
         }
-        if eligible {
+        if eligible
+            && match all_done_keys {
+                Some(keys) => predecessors::all_done(conn, &id, &keys)?.is_some(),
+                None => true,
+            }
+        {
             page.ready.push(id);
         }
     }
@@ -371,13 +380,15 @@ struct StoredInvocation {
     placement: Option<Vec<u8>>,
     predecessors: String,
     retry: Option<RetryPolicy>,
+    all_done: bool,
 }
 
 fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInvocation>> {
     let row = c
         .query_row(
-            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors, retry_delay_ms FROM invocation
-         WHERE (run, revision, task) = (?1, ?2, ?3)",
+            "SELECT definition, inputs, output_contract, retry_safe, epoch, state, placement, predecessors, retry_delay_ms,
+                EXISTS (SELECT 1 FROM preview_all_done WHERE (run, revision, task) = (?1, ?2, ?3))
+             FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
             params![id.run, id.revision, id.task],
             |r| {
                 Ok(StoredInvocation {
@@ -397,6 +408,7 @@ fn read_invocation(c: &Connection, id: &InvocationId) -> Result<Option<StoredInv
                     placement: r.get(6)?,
                     predecessors: r.get(7)?,
                     retry: r.get::<_, Option<u32>>(8)?.map(|delay_ms| RetryPolicy { delay_ms }),
+                    all_done: r.get(9)?,
                 })
             },
         )

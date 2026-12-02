@@ -8,7 +8,8 @@ SELECT EXISTS (
         OR i.consumption_contract IS NOT NULL OR i.protected_binding IS NOT NULL
         OR i.protected_consumption IS NOT NULL OR i.gated_recipe IS NOT NULL
         OR i.once_only != 0 OR i.combined_plan IS NOT NULL
-        OR (i.epoch > 0 AND EXISTS (
+        OR (i.epoch > 0 AND NOT EXISTS (SELECT 1 FROM preview_all_done j
+                WHERE (j.run, j.revision, j.task) = (i.run, i.revision, i.task)) AND EXISTS (
             SELECT 1 FROM json_each(i.predecessors) p WHERE NOT EXISTS (
                 SELECT 1 FROM accepted a WHERE (a.run, a.revision, a.task) =
                     (i.run, i.revision, p.value) AND a.succeeded = 1)))

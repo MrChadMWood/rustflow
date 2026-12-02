@@ -296,6 +296,16 @@ impl SqliteTaskStore {
             let fence = &completion.fence;
             active_deadline(tx, deployment, fence, now(tx)?)?;
             #[cfg(target_os = "linux")]
+            if super::predecessors::control_graph(tx)? {
+                require(capture.is_none() && confirmation.is_none() && match completion.status {
+                    OutcomeStatus::Failed => bundle.is_none()
+                        && completion.outcome == super::local_preview::failed_outcome(),
+                    OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| {
+                        bundle.is_inline_ordinary() && bundle.canonical_bytes().len() <= 512
+                    }),
+                })?;
+            }
+            #[cfg(target_os = "linux")]
             if fence.invocation.run == super::preview_materialization::RUN {
                 let role = super::preview_materialization::dag::role(tx, &fence.invocation)?;
                 require(capture.is_none() && confirmation.is_none() && match completion.status {

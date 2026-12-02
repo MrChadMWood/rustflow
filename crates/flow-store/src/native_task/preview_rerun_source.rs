@@ -117,6 +117,9 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
     include_upstream: bool,
     mut pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
 ) -> std::result::Result<PreviewRerun, E> {
+    if snapshots.iter().any(|task| task.all_done) {
+        return Err(PreviewRerunError::Mismatch.into());
+    }
     let states: BTreeMap<_, _> = snapshots
         .iter()
         .map(|task| (task.name.as_str(), &task.state))

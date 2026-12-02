@@ -2,14 +2,22 @@
 
 use super::{local_preview::*, *};
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
+use std::collections::BTreeSet;
 
 impl SqliteTaskStore {
     /// Compare the complete retained graph in one read-only snapshot.
     pub fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
-        validate_preview_plan(tasks)?;
-        for task in tasks {
-            validate_request(&self.deployment, task.invocation, task.retry)?;
-        }
+        self.verify_local_preview_plan_with_control(tasks, &[])
+    }
+
+    /// Compare every retained invocation, predecessor set, retry policy and
+    /// control rule in one snapshot. Omitting a retained rule is a mismatch.
+    pub fn verify_local_preview_plan_with_control(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        all_done: &[String],
+    ) -> Result<()> {
+        let joins = validate_control_plan(&self.deployment, tasks, all_done)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let placed: bool =
@@ -23,7 +31,14 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         for task in tasks {
-            verify_pins(&tx, task.invocation, task.predecessors, task.retry, None)?;
+            verify_pins_inner(
+                &tx,
+                task.invocation,
+                task.predecessors,
+                task.retry,
+                None,
+                joins.contains(task.invocation.id.task.as_str()),
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -32,7 +47,7 @@ impl SqliteTaskStore {
     /// Register a complete ordinary preview graph in one native transaction.
     /// This is creation only; resume verifies retained pins instead of submitting.
     pub fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
-        self.submit_local_preview_plan_inner(tasks, None)
+        self.submit_local_preview_plan_with_control(tasks, None, &[])
     }
 
     /// Atomically retain validated launch diagnostics with a fresh ordinary plan.
@@ -42,20 +57,21 @@ impl SqliteTaskStore {
         tasks: &[PreviewSubmission<'_>],
         environment: &PreviewEnvironment,
     ) -> Result<()> {
-        self.submit_local_preview_plan_inner(tasks, Some(environment))
+        self.submit_local_preview_plan_with_control(tasks, Some(environment), &[])
     }
 
-    fn submit_local_preview_plan_inner(
+    /// Create a complete ordinary scalar graph with optional all_done joins.
+    /// Join names form a set; each joins at least one parent and has no retry.
+    /// The trusted caller must forbid data and asset bindings on join tasks.
+    pub fn submit_local_preview_plan_with_control(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
         environment: Option<&PreviewEnvironment>,
+        all_done: &[String],
     ) -> Result<()> {
-        validate_preview_plan(tasks)?;
-        for task in tasks {
-            validate_request(&self.deployment, task.invocation, task.retry)?;
-        }
+        let joins = validate_control_plan(&self.deployment, tasks, all_done)?;
         self.write(|tx, deployment| {
-            if environment.is_some() {
+            if environment.is_some() || !joins.is_empty() {
                 require_fresh(tx)?;
             } else {
                 let occupied: bool = tx.query_row(
@@ -76,6 +92,12 @@ impl SqliteTaskStore {
                     None,
                     task.retry.map(placement::CompletionPin::PreviewRetry),
                 )?(tx, deployment)?;
+            }
+            for task in joins {
+                tx.execute(
+                    "INSERT INTO preview_all_done (run, revision, task) VALUES (?1, ?2, ?3)",
+                    params![RUN, tasks[0].invocation.id.revision, task],
+                )?;
             }
             if let Some(environment) = environment {
                 environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
@@ -177,6 +199,31 @@ impl SqliteTaskStore {
     }
 }
 
+fn validate_control_plan<'a>(
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+    all_done: &'a [String],
+) -> Result<BTreeSet<&'a str>> {
+    validate_preview_plan(tasks)?;
+    require(all_done.len() <= tasks.len())?;
+    let joins: BTreeSet<_> = all_done.iter().map(String::as_str).collect();
+    require(joins.len() == all_done.len())?;
+    if !joins.is_empty() {
+        require(tasks[0].invocation.output_contract == output_contract())?;
+        for join in &joins {
+            require(tasks.iter().any(|task| {
+                task.invocation.id.task == *join
+                    && !task.predecessors.is_empty()
+                    && task.retry.is_none()
+            }))?;
+        }
+    }
+    for task in tasks {
+        validate_request(deployment, task.invocation, task.retry)?;
+    }
+    Ok(joins)
+}
+
 pub(super) fn verify_pins(
     tx: &Connection,
     invocation: &Invocation,
@@ -184,12 +231,24 @@ pub(super) fn verify_pins(
     retry: Option<RetryPolicy>,
     placement: Option<&[u8]>,
 ) -> Result<()> {
+    verify_pins_inner(tx, invocation, predecessors, retry, placement, false)
+}
+
+fn verify_pins_inner(
+    tx: &Connection,
+    invocation: &Invocation,
+    predecessors: &[String],
+    retry: Option<RetryPolicy>,
+    placement: Option<&[u8]>,
+    all_done: bool,
+) -> Result<()> {
     let keys = serde_json::to_string(predecessors).map_err(|_| Rejection::Invalid)?;
     let stored = read_invocation(tx, &invocation.id)?.ok_or(Rejection::Stale)?;
     if &stored.invocation != invocation
         || stored.predecessors != keys
         || stored.retry != retry
         || stored.placement.as_deref() != placement
+        || stored.all_done != all_done
         || !ordinary_route(tx, &invocation.id)?
     {
         return Err(Rejection::Conflict.into());

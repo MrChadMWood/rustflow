@@ -15,6 +15,9 @@ impl SqliteTaskStore {
             if super::super::preview_materialization::closed(tx)? {
                 return Err(Rejection::Conflict.into());
             }
+            if super::super::predecessors::control_graph(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
             tx.execute(
                 "INSERT INTO catalog_task_cut VALUES (?1, ?2, ?3, ?4, ?5)
                 ON CONFLICT (digest) DO NOTHING",
@@ -39,6 +42,9 @@ impl SqliteTaskStore {
         let pin = run.request.catalog_cut()?.ok_or(Rejection::Invalid)?;
         require(run.request.is_valid())?;
         self.write(|tx, deployment| {
+            if super::super::predecessors::control_graph(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
             let expected = trigger_run_id(&deployment.namespace, &run.trigger, &run.request.key).ok_or(Rejection::Invalid)?;
             let binding = read_binding(tx, &run.trigger, &run.request.key)?.ok_or(Rejection::Stale)?;
             let stored = binding.run_id.ok_or(Rejection::Stale)?;

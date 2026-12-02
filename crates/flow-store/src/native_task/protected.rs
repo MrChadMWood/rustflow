@@ -132,6 +132,7 @@ impl SqliteTaskStore {
                 placement,
                 predecessors,
                 retry,
+                all_done,
             }) = read_invocation(tx, id)?
             else {
                 return Ok(None);
@@ -217,7 +218,31 @@ impl SqliteTaskStore {
                     _ => return Ok(None),
                 }
             };
-            let Some(predecessors) = predecessors::successful(tx, id, &predecessors)? else {
+            let evidence = if all_done {
+                if !matches!(route, ClaimRoute::Regular)
+                    || protected.is_some()
+                    || expected_consumption.is_some()
+                    || retry.is_some()
+                    || epoch != 0
+                    || placement.is_some()
+                    || placement::head(tx)?.is_some()
+                {
+                    return Err(CommandError::Format);
+                }
+                #[cfg(target_os = "linux")]
+                if deployment.namespace != local_preview::NAMESPACE
+                    || id.run != local_preview::RUN
+                    || invocation.definition != id.revision
+                    || invocation.output_contract != local_preview::output_contract()
+                    || invocation.loss_policy != LossPolicy::Hold
+                {
+                    return Err(CommandError::Format);
+                }
+                predecessors::all_done(tx, id, &predecessors)?
+            } else {
+                predecessors::successful(tx, id, &predecessors)?
+            };
+            let Some(predecessors) = evidence else {
                 return Ok(None);
             };
             let placement_revision = placement::check_claim(

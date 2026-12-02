@@ -102,6 +102,32 @@ CREATE INDEX invocation_ready ON invocation (run, revision, task) WHERE state = 
 CREATE INDEX invocation_gated_ready ON invocation (run, revision, task) WHERE state = 'ready' AND gated_recipe IS NOT NULL;
 CREATE INDEX invocation_gated_once_ready ON invocation (run, revision, task) WHERE state = 'ready' AND once_only = 1 AND gated_dispatch = 1;
 
+-- A row opts this invocation into the bounded ordinary-preview all_done rule.
+-- Rules are installed after all invocations, in the fresh graph transaction.
+CREATE TABLE preview_all_done (
+    run TEXT NOT NULL CHECK (run = 'local-preview-v1'),
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    PRIMARY KEY (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER preview_all_done_closed BEFORE INSERT ON invocation
+WHEN EXISTS (SELECT 1 FROM preview_all_done)
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary control graph is closed');
+END;
+
+CREATE TRIGGER preview_all_done_no_update BEFORE UPDATE ON preview_all_done
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary control pins are immutable');
+END;
+
+CREATE TRIGGER preview_all_done_no_delete BEFORE DELETE ON preview_all_done
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary control pins are immutable');
+END;
+
 -- The dedicated DAG is installed last in the graph submission transaction.
 -- Its canonical plan independently pins the ordinary invocations and edges.
 CREATE TABLE preview_materialization_dag (
