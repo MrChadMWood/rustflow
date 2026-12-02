@@ -1,11 +1,11 @@
 use flow_model::{Error, artifact_ref::ArtifactRef, identity::blob_digest};
 use flow_store::artifact_verification::{
     S3ReadIdentity, S3VersionRead, S3VersionReadError, S3VersionReader, read_configured_s3_version,
-    verify_configured_s3_version, verify_content, verify_s3_read,
+    read_configured_s3_version_into, verify_configured_s3_version, verify_content, verify_s3_read,
 };
 use std::{
     cell::Cell,
-    io::{self, Read},
+    io::{self, Read, Write},
     time::{Duration, Instant},
 };
 
@@ -144,16 +144,16 @@ fn s3_requires_the_pinned_object_even_if_versions_contain_identical_bytes() {
     );
 }
 
-struct ConfiguredReader<'a> {
+struct ConfiguredReader<'a, R> {
     reference: &'a ArtifactRef,
     gets: Cell<usize>,
     deadline: Instant,
     workspace: &'a str,
-    result: Result<(Option<&'a str>, &'a [u8]), S3VersionReadError>,
+    result: Result<(Option<&'a str>, R), S3VersionReadError>,
 }
 
-impl<'a> S3VersionReader for ConfiguredReader<'a> {
-    type Body = &'a [u8];
+impl<R: Read + Clone> S3VersionReader for ConfiguredReader<'_, R> {
+    type Body = R;
 
     fn workspace(&self) -> &str {
         self.workspace
@@ -177,7 +177,7 @@ impl<'a> S3VersionReader for ConfiguredReader<'a> {
             (self.reference.byte_count(), self.deadline)
         );
         self.gets.set(self.gets.get() + 1);
-        self.result.map(|(version, body)| S3VersionRead {
+        self.result.clone().map(|(version, body)| S3VersionRead {
             returned_version_id: version.map(String::from),
             body,
         })
@@ -239,7 +239,7 @@ fn configured_verify_and_read_share_one_exact_get_and_reject_the_same_failures()
         gets: Cell::new(0),
         deadline: deadline(),
         workspace: "wrong",
-        result: Ok((Some("pin"), b"good")),
+        result: Ok((Some("pin"), &b"good"[..])),
     };
     assert_eq!(
         read_configured_s3_version(&reader, &reference, 4, reader.deadline),
@@ -255,6 +255,264 @@ fn configured_verify_and_read_share_one_exact_get_and_reject_the_same_failures()
         Err(Error("ARTIFACT_DEADLINE"))
     );
     assert_eq!(reader.gets.get(), 0);
+}
+
+#[derive(Clone)]
+struct CountedBody<'a> {
+    unread: &'a [u8],
+    reads: &'a Cell<usize>,
+    consumed: &'a Cell<usize>,
+}
+
+impl Read for CountedBody<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reads.set(self.reads.get() + 1);
+        let count = self.unread.read(buffer)?;
+        self.consumed.set(self.consumed.get() + count);
+        Ok(count)
+    }
+}
+
+#[derive(Default)]
+struct StageProbe {
+    writes: Cell<usize>,
+    written: Cell<usize>,
+    flushes: Cell<usize>,
+    dropped: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum SinkMode {
+    Accept,
+    RefuseWrite,
+    ZeroWrite,
+    RefuseFlush,
+    ExpireOnWrite(Instant),
+}
+
+struct PrivateStage<'a> {
+    bytes: Vec<u8>,
+    probe: &'a StageProbe,
+    mode: SinkMode,
+}
+
+impl Write for PrivateStage<'_> {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        self.probe.writes.set(self.probe.writes.get() + 1);
+        match self.mode {
+            SinkMode::RefuseWrite => return Err(io::ErrorKind::PermissionDenied.into()),
+            SinkMode::ZeroWrite => return Ok(0),
+            SinkMode::ExpireOnWrite(deadline) => {
+                while Instant::now() < deadline {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            SinkMode::Accept | SinkMode::RefuseFlush => {}
+        }
+        // Exercise partial writes without limiting the verifier's stream reads.
+        let count = chunk.len().min(4096);
+        self.bytes.extend_from_slice(&chunk[..count]);
+        self.probe.written.set(self.bytes.len());
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.probe.flushes.set(self.probe.flushes.get() + 1);
+        match self.mode {
+            SinkMode::RefuseFlush => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Drop for PrivateStage<'_> {
+    fn drop(&mut self) {
+        self.probe.dropped.set(true);
+    }
+}
+
+#[test]
+fn configured_s3_sink_returns_the_verified_stage_after_one_get() {
+    let payload = vec![0x42; 70_000];
+    for bytes in [&payload[..], &[][..]] {
+        let size = bytes.len() as u64;
+        let reference = ArtifactRef::s3(
+            WORKSPACE,
+            &blob_digest(bytes),
+            size,
+            "managed-bucket",
+            "pin",
+        )
+        .unwrap();
+        let reader = ConfiguredReader {
+            reference: &reference,
+            gets: Cell::new(0),
+            deadline: deadline(),
+            workspace: WORKSPACE,
+            result: Ok((Some("pin"), bytes)),
+        };
+        let probe = StageProbe::default();
+        let stage = PrivateStage {
+            bytes: Vec::new(),
+            probe: &probe,
+            mode: SinkMode::Accept,
+        };
+        let verified_stage =
+            read_configured_s3_version_into(&reader, &reference, size, reader.deadline, stage)
+                .unwrap();
+        assert_eq!(verified_stage.bytes.as_slice(), bytes);
+        assert_eq!(reader.gets.get(), 1);
+        assert_eq!(probe.flushes.get(), 1);
+        assert!(!probe.dropped.get());
+    }
+}
+
+#[test]
+fn configured_s3_sink_discards_failed_stages_without_a_second_get() {
+    let reference =
+        ArtifactRef::s3(WORKSPACE, &blob_digest(b"good"), 4, "managed-bucket", "pin").unwrap();
+    // (reads, bytes read, bytes written, flushes) distinguish failures before
+    // staging, partial or unverified staging, and failure to flush the sink.
+    for (version, bytes, mode, code, activity) in [
+        (
+            "other",
+            &b"good"[..],
+            SinkMode::Accept,
+            "ARTIFACT_OBJECT_MISMATCH",
+            (0, 0, 0, 0),
+        ),
+        (
+            "pin",
+            b"evil",
+            SinkMode::Accept,
+            "ARTIFACT_DIGEST_MISMATCH",
+            (2, 4, 4, 0),
+        ),
+        (
+            "pin",
+            b"goo",
+            SinkMode::Accept,
+            "ARTIFACT_LENGTH_MISMATCH",
+            (2, 3, 3, 0),
+        ),
+        (
+            "pin",
+            b"good!!!",
+            SinkMode::Accept,
+            "ARTIFACT_LENGTH_MISMATCH",
+            (1, 5, 0, 0),
+        ),
+        (
+            "pin",
+            b"good",
+            SinkMode::RefuseWrite,
+            "ARTIFACT_IO",
+            (1, 4, 0, 0),
+        ),
+        (
+            "pin",
+            b"good",
+            SinkMode::ZeroWrite,
+            "ARTIFACT_IO",
+            (1, 4, 0, 0),
+        ),
+        (
+            "pin",
+            b"good",
+            SinkMode::RefuseFlush,
+            "ARTIFACT_IO",
+            (2, 4, 4, 1),
+        ),
+    ] {
+        let reads = Cell::new(0);
+        let consumed = Cell::new(0);
+        let reader = ConfiguredReader {
+            reference: &reference,
+            gets: Cell::new(0),
+            deadline: deadline(),
+            workspace: WORKSPACE,
+            result: Ok((
+                Some(version),
+                CountedBody {
+                    unread: bytes,
+                    reads: &reads,
+                    consumed: &consumed,
+                },
+            )),
+        };
+        let probe = StageProbe::default();
+        let stage = PrivateStage {
+            bytes: Vec::new(),
+            probe: &probe,
+            mode,
+        };
+        let result =
+            read_configured_s3_version_into(&reader, &reference, 4, reader.deadline, stage);
+        assert_eq!(result.err(), Some(Error(code)), "{code}");
+        assert_eq!(reader.gets.get(), 1);
+        assert_eq!(
+            (
+                reads.get(),
+                consumed.get(),
+                probe.written.get(),
+                probe.flushes.get(),
+            ),
+            activity,
+            "{code}"
+        );
+        assert!(probe.dropped.get());
+    }
+}
+
+#[test]
+fn configured_s3_sink_enforces_preflight_and_write_deadlines() {
+    let reference =
+        ArtifactRef::s3(WORKSPACE, &blob_digest(b"good"), 4, "managed-bucket", "pin").unwrap();
+    let reads = Cell::new(0);
+    let consumed = Cell::new(0);
+    let reader = ConfiguredReader {
+        reference: &reference,
+        gets: Cell::new(0),
+        deadline: Instant::now() + Duration::from_millis(500),
+        workspace: WORKSPACE,
+        result: Ok((
+            Some("pin"),
+            CountedBody {
+                unread: b"good",
+                reads: &reads,
+                consumed: &consumed,
+            },
+        )),
+    };
+    let probe = StageProbe::default();
+    let stage = || PrivateStage {
+        bytes: Vec::new(),
+        probe: &probe,
+        mode: SinkMode::ExpireOnWrite(reader.deadline),
+    };
+    assert_eq!(
+        read_configured_s3_version_into(&reader, &reference, 3, reader.deadline, stage()).err(),
+        Some(Error("RESOURCE_LIMIT"))
+    );
+    assert_eq!(
+        read_configured_s3_version_into(&reader, &reference, 4, Instant::now(), stage()).err(),
+        Some(Error("ARTIFACT_DEADLINE"))
+    );
+    assert_eq!(reader.gets.get(), 0);
+    assert_eq!(reads.get(), 0);
+    assert_eq!(probe.writes.get(), 0);
+    probe.dropped.set(false);
+
+    assert_eq!(
+        read_configured_s3_version_into(&reader, &reference, 4, reader.deadline, stage()).err(),
+        Some(Error("ARTIFACT_DEADLINE"))
+    );
+    assert_eq!(reader.gets.get(), 1);
+    assert_eq!(reads.get(), 1);
+    assert_eq!(probe.writes.get(), 1);
+    assert_eq!(probe.flushes.get(), 0);
+    assert!(probe.dropped.get());
 }
 
 #[test]
