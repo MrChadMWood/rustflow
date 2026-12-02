@@ -758,7 +758,7 @@ fn extended_retry_keeps_each_schedule_through_restore_and_exhaustion() {
         }
         assert_eq!(
             store.ready(None, MAX_TASKS).unwrap().ready,
-            [task.id.clone()]
+            std::slice::from_ref(&task.id)
         );
     }
     let last = claim(&mut store, &task, &worker);
@@ -814,7 +814,7 @@ fn extended_retry_refuses_incremental_artifact_and_rerun_routes() {
     omitted.retry = None;
     for requested in [submitted, omitted] {
         assert!(matches!(
-            store.prepare_local_preview_rerun(&[requested], &[task.id.task.clone()]),
+            store.prepare_local_preview_rerun(&[requested], std::slice::from_ref(&task.id.task)),
             Err(PreviewRerunError::Mismatch)
         ));
     }
