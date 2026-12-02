@@ -1,0 +1,359 @@
+"""Compare ordinary Python and YAML plans and runs from a composed wheel."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import nullcontext
+from pathlib import Path
+
+from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
+from postgres_preview import DSN, Journey
+
+TASKS = '''\
+from pathlib import Path
+
+
+def record(name):
+    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+
+
+def join(flag_value, empty_value, number):
+    record("join")
+    if flag_value is not False or empty_value is not None or type(number) is not int:
+        raise AssertionError("ordinary scalar input changed")
+    if not Path("gate.effect").is_file():
+        raise AssertionError("control-only predecessor was skipped")
+    return number + 1
+
+
+def gate():
+    record("gate")
+    if Path("fail_gate").exists():
+        raise RuntimeError("intentional task failure")
+    return 0
+
+
+def number():
+    record("number")
+    return 41
+
+
+def empty():
+    record("empty")
+    return None
+
+
+def flag():
+    record("flag")
+    return False
+'''
+
+PYTHON = ("from flow_sdk.local import task\n" + TASKS).replace(
+    "def join(",
+    '@task(inputs={"flag_value": "flag", "empty_value": "empty", "number": "number"}, '
+    'after=["gate"])\ndef join(',
+)
+for _name in ("gate", "number", "empty", "flag"):
+    PYTHON = PYTHON.replace(f"def {_name}(", f"@task\ndef {_name}(")
+
+BINDING = "number: {task: number, output: result}"
+YAML = f"""\
+schema_version: 1
+dag_id: ordinary_scalars
+producers:
+  join:
+    callable: tasks.join
+    after: [gate]
+    inputs:
+      flag_value: {{task: flag, output: result}}
+      empty_value: {{task: empty, output: result}}
+      {BINDING}
+  flag:
+    callable: tasks.flag
+  empty:
+    callable: tasks.empty
+  gate:
+    callable: tasks.gate
+  number:
+    callable: tasks.number
+"""
+
+PLAN = {
+    "version": 1,
+    "tasks": [
+        {"name": "empty", "inputs": {}},
+        {"name": "flag", "inputs": {}},
+        {"name": "gate", "inputs": {}},
+        {
+            "name": "join",
+            "inputs": {"flag_value": "flag", "empty_value": "empty", "number": "number"},
+            "after": ["gate"],
+        },
+        {"name": "number", "inputs": {}},
+    ],
+}
+
+SUCCESS = {
+    "empty": ("succeeded", None),
+    "flag": ("succeeded", False),
+    "gate": ("succeeded", 0),
+    "join": ("succeeded", 42),
+    "number": ("succeeded", 41),
+}
+
+SDK = """\
+import json
+import sys
+from pathlib import Path
+from flow_sdk import local
+
+if sys.prefix == sys.base_prefix or not Path(local.__file__).resolve().is_relative_to(sys.prefix):
+    raise RuntimeError("SDK did not import from the acceptance venv")
+action, source, manifest, *storage = sys.argv[1:]
+if action == "plan":
+    report = local.plan(source, yaml=manifest)
+else:
+    backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
+    report = local.run(source, yaml=manifest, workers=2, **backend)
+print(json.dumps(report))
+"""
+
+
+class Case:
+    def __init__(self, journey, name, *, postgres=False):
+        self.journey = journey
+        self.cwd = journey.root / name
+        self.cwd.mkdir()
+        self.source = self.cwd / "tasks.py"
+        self.manifest = self.cwd / "dag.yaml"
+        self.db = self.cwd / "run.sqlite"
+        self.pg = f"ordinary_yaml_{name}" if postgres else None
+        self.env = journey.env
+        self.storage = ["--db", self.db]
+        if self.pg:
+            journey.sql("postgres", f"CREATE DATABASE {self.pg}")
+            self.env = journey.flow_env(self.pg)
+            self.storage = ["--postgres"]
+
+    def cli(self, label, *argv, code=0, error=None):
+        return self.journey.command(
+            label,
+            [self.journey.flow, *argv],
+            cwd=self.cwd,
+            env=self.env,
+            code=code,
+            error=error,
+        )
+
+    def sdk(self, action, *storage):
+        return self.journey.command(
+            f"SDK YAML {action}",
+            [
+                self.journey.flow.with_name("python"), "-I", "-c", SDK,
+                action, self.source, self.manifest, *storage,
+            ],
+            cwd=self.cwd,
+            env=self.env,
+        )
+
+    def snapshot(self):
+        if self.pg:
+            return self.journey.snapshot(self.pg)
+        if not self.db.exists():
+            require(not list(self.cwd.glob("run.sqlite*")), "unexpected SQLite sidecar")
+            return None
+        return db_snapshot(self.db, ignore_empty_wal=True)
+
+
+def check_plan(journey):
+    case = Case(journey, "plan")
+    raw = case.cwd / "python_dag.py"
+    raw.write_text(PYTHON, encoding="utf-8")
+    case.source.write_text(TASKS, encoding="utf-8")
+    case.manifest.write_text(YAML, encoding="utf-8")
+    # Planning needs neither a provisioned database nor a task worker.
+    case.env = {**case.env, DSN: "host=/nonexistent/rustflow-yaml-socket"}
+    for route, args in (
+        ("CLI Python", ("plan", raw)),
+        ("CLI YAML", ("plan", case.source, "--yaml", case.manifest, "--json")),
+        ("SDK YAML", None),
+    ):
+        report = case.sdk("plan") if args is None else case.cli(f"{route} plan", *args)
+        plan = json.loads(report)
+        require(plan == PLAN and type(plan["version"]) is int, f"{route}: wrong plan")
+        require(
+            set(case.cwd.iterdir()) == {raw, case.source, case.manifest},
+            f"{route}: plan executed a body or left local state",
+        )
+
+
+def check_preflight(journey, postgres):
+    case = Case(journey, "preflight", postgres=postgres)
+    case.source.write_text(TASKS, encoding="utf-8")
+    untouched = case.snapshot()
+    relation = "partition_mapping:sha256:" + "a" * 64
+    for name, manifest, diagnostic in (
+        (
+            "mapped input",
+            YAML.replace(BINDING, BINDING[:-1] + f", mapping_relation_id: '{relation}'}}"),
+            "YAML line 10, column 46: YAML_UNKNOWN_FIELD",
+        ),
+        (
+            "non-default output",
+            YAML.replace(BINDING, "number: {task: number, output: other}"),
+            "YAML line 10, column 38: UNSUPPORTED_YAML_IMPLEMENTATION",
+        ),
+        (
+            "task group",
+            YAML + "groups: {batch: [number, join]}\n",
+            "YAML line 19, column 1: YAML_UNKNOWN_FIELD",
+        ),
+        (
+            "producer collision",
+            YAML + "  number:\n    callable: tasks.number\n",
+            "YAML line 19, column 3: YAML_DUPLICATE_KEY (first at line 17, column 3)",
+        ),
+        # join consumes number, and number waits for join: mixed data/control cycle.
+        (
+            "cycle",
+            YAML + "    after: [join]\n",
+            "YAML line 4, column 3: YAML_CONTROL_CYCLE",
+        ),
+        (
+            "custom package",
+            YAML.replace("callable: tasks.flag", "callable: custom.flag"),
+            "YAML line 12, column 15: YAML_INVALID_CALLABLE",
+        ),
+    ):
+        require(manifest != YAML, f"{name}: fixture mutation did not apply")
+        case.manifest.write_text(manifest, encoding="utf-8")
+        for action, options in (("plan", ["--json"]), ("run", case.storage)):
+            output = case.cli(
+                f"{name} {action}", action, case.source,
+                "--yaml", case.manifest, *options, code=2, error=diagnostic,
+            )
+            require(not output, f"{name} {action}: emitted a plan or run report")
+            require(case.snapshot() == untouched, f"{name} {action}: changed store")
+            require(
+                set(case.cwd.iterdir()) == {case.source, case.manifest},
+                f"{name} {action}: executed a body or left local state",
+            )
+
+    case.manifest.write_text(YAML, encoding="utf-8")
+    artifacts = case.cwd / "artifacts"
+    artifacts.mkdir(mode=0o700)
+    placement = case.cwd / "placement.json"
+    placement.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
+    for flag, value in (("--artifact-root", artifacts), ("--placement", placement)):
+        case.cli(
+            f"YAML does not allow {flag}", "run", case.source, "--yaml", case.manifest,
+            *case.storage, flag, value, code=2,
+        )
+        require(case.snapshot() == untouched, f"{flag}: changed store")
+        require(not list(artifacts.iterdir()), f"{flag}: initialized artifact store")
+        require(
+            set(case.cwd.iterdir()) == {case.source, case.manifest, artifacts, placement},
+            f"{flag}: executed a body or left local state",
+        )
+
+    for action in ("resume", "resume-linked", "rerun", "materialize"):
+        help_text = case.cli(f"{action} help", action, "--help")
+        require("--yaml" not in help_text, f"{action} advertises YAML")
+
+
+def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
+    case = Case(journey, name, postgres=postgres)
+    case.source.write_text(TASKS if yaml else PYTHON, encoding="utf-8")
+    yaml_args = []
+    if yaml:
+        case.manifest.write_text(YAML, encoding="utf-8")
+        yaml_args = ["--yaml", case.manifest]
+    expected = SUCCESS.copy()
+    if fail:
+        (case.cwd / "fail_gate").touch()
+        expected.update(gate=("failed", NO_VALUE), join=("blocked", NO_VALUE))
+    if sdk:
+        output = case.sdk("run", *case.storage)
+    else:
+        output = case.cli(
+            name, "run", case.source, *yaml_args, *case.storage,
+            "--workers", "2", code=int(fail),
+        )
+    check_report(output, expected)
+
+    def effects():
+        return {
+            path.stem: path.read_text(encoding="utf-8")
+            for path in case.cwd.glob("*.effect")
+        }
+
+    wanted = {task: f"{task}\n" for task in expected if task != "join" or not fail}
+    require(effects() == wanted, f"{name}: wrong task effects")
+    retained = case.snapshot()
+    case.source.unlink()
+    if yaml:
+        case.manifest.unlink()
+    # Deliberately inspect from another working directory in a new process.
+    reopened = journey.command(
+        f"{name}: source-free inspect",
+        [journey.flow, "inspect", *case.storage],
+        cwd=journey.root,
+        env=case.env,
+    )
+    check_report(reopened, expected)
+    require(json.loads(reopened) == json.loads(output), f"{name}: report changed")
+    require(case.snapshot() == retained, f"{name}: inspect changed store")
+    require(effects() == wanted, f"{name}: inspect executed a body")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    parser.add_argument(
+        "--postgres", action="store_true", help="use the socket-only PostgreSQL fixture"
+    )
+    parser.add_argument(
+        "--image", default="postgres:16.4", help="cached image for the PostgreSQL fixture"
+    )
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+
+    backend = "PostgreSQL" if args.postgres else "SQLite"
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-yaml-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            docker = shutil.which("docker") if args.postgres else None
+            if args.postgres:
+                require(docker is not None, "the PostgreSQL fixture needs Docker")
+                require(
+                    len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                    "set TMPDIR to a shorter path for Unix sockets",
+                )
+            journey = Journey(root, docker)
+            journey.install(wheel)
+            check_plan(journey)
+            with journey.server(args.image) if args.postgres else nullcontext():
+                check_preflight(journey, args.postgres)
+                check_run(journey, args.postgres, "python")
+                check_run(journey, args.postgres, "yaml_cli", yaml=True)
+                check_run(journey, args.postgres, "yaml_sdk", yaml=True, sdk=True)
+                check_run(journey, args.postgres, "yaml_failure", yaml=True, fail=True)
+    except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"FAIL installed ordinary YAML ({backend}): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed ordinary YAML ({backend}): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
