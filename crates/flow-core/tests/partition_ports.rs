@@ -324,7 +324,11 @@ fn independent_hourly_and_unpartitioned_inputs_feed_multiple_daily_outputs() {
             .then(|| evidence("accepted", 1)))
     };
     let planned = plan(&batch, &declared, CUT, 64, &mut { history }).unwrap();
-    assert_eq!(planned.cut(), CUT);
+    assert_eq!(planned.basis(), PortPlanBasis::AtCut(CUT));
+    assert_eq!(
+        plan_new_submission(&batch, &declared, CUT.namespace, 64).unwrap_err(),
+        Error("PORT_MAPPING_REQUIRES_CUT")
+    );
     assert_eq!(planned.batch()[0].outputs[0].slices, daily_slices);
     assert_eq!(planned.batch()[0].outputs[1].slices, audit_slice);
     assert!(planned.batch()[0].outputs[2].slices.is_empty());
@@ -523,6 +527,19 @@ fn concrete_cycles_refuse_but_an_earlier_slice_of_the_same_task_is_valid() {
         )])
     );
     let pins = SubmissionPins::prepare(&accepted, LIMITS).unwrap();
+    let new_submission = plan_new_submission(&acyclic, &declared, CUT.namespace, 10).unwrap();
+    let new_pins = SubmissionPins::prepare(&new_submission, LIMITS).unwrap();
+    let new_body = flow_model::json::parse(new_pins.canonical_bytes(), LIMITS).unwrap();
+    assert!(new_body.get("cut").is_none());
+    assert_eq!(new_body["format"], "rustflow/new-submission-port-pins/v1");
+    let exact =
+        &new_body["invocations"][1]["asset_inputs"][0]["selection"]["slices"][0]["evidence"];
+    assert_eq!(*exact, json!({"state":"planned","pin":first_invocation}));
+    assert_ne!(new_pins.digest(), pins.digest());
+    assert_eq!(
+        plan_new_submission(&acyclic[..1], &declared, CUT.namespace, 10).unwrap_err(),
+        Error("PORT_DEPENDENCY_OUTSIDE_SUBMISSION")
+    );
     let reversed = [
         InvocationPorts {
             invocation: &first_invocation,
@@ -622,6 +639,10 @@ fn concrete_cycles_refuse_but_an_earlier_slice_of_the_same_task_is_valid() {
     ];
     assert_eq!(
         plan(&cyclic, &declared, CUT, 12, &mut unused).unwrap_err(),
+        Error("PARTITION_PORT_CYCLE")
+    );
+    assert_eq!(
+        plan_new_submission(&cyclic, &declared, CUT.namespace, 12).unwrap_err(),
         Error("PARTITION_PORT_CYCLE")
     );
 }

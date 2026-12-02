@@ -49,17 +49,42 @@ not decode an `Accepted` assertion into evidence. `bind_inputs` combines the
 plan digest with the invocation ID and the existing input digest; it does not
 overwrite the native ordinary output contract.
 
+`plan_new_submission` is the cut-free preparation path: every nonempty input
+must match an exact output on a producer in the same new batch. It refuses
+mapped inputs (even empty mappings) and dependencies outside the batch, and
+cannot call a history reader. Its separately versioned canonical pins omit the
+cut entirely. An explicitly empty exact list remains `NoDependencies`; it is
+not a way to encode a missing required slice.
+
 **Native persistence is not enabled.** SQLite and PostgreSQL currently retain
 an opaque `Invocation.inputs` digest and use task-success predecessor edges.
 `materializations(commit)` exposes accepted binding/coordinate projections,
 not an authenticated `(namespace, cut, producer port, slice)` lookup. Do not
 submit these pins through a regular command and mistake storage of the digest
-for enforcement. The coordinated integration needs to:
+for enforcement.
+
+For planned-only submission, the missing decision is which existing trusted
+registration path supplies the binding from a native executable definition
+and task ID to its declared asset port and exact slice, and from that slice
+to its native output `(binding, coordinate)` and stable write scope. The
+workspace SQLite registry authenticates `ProducerBinding` and `AssetBinding`
+against workflow admission; it is not the `SqliteTaskStore` registration or
+transaction backing native claims, and `PostgresTasks` has no corresponding
+registry lookup. Native output contracts validate opaque IDs and stable scope
+keys; neither matching them transactionally nor hashing the port plan proves
+their association with the registry. The planned-only route needs a shared
+way to import or resolve those existing authenticated declarations into one
+immutable native submission, not a second caller-defined binding authority.
+Only then can claims use existing accepted bundles for in-batch producers
+without any historical acceptance cut.
+
+Once that bridge is agreed, the coordinated integration needs to:
 
 1. Extend the shared native plan submission to atomically retain the canonical
    pins with the invocation rows, verify their input-digest joins, and verify
    exact replay. Authenticate port declarations, domains, mappings and TIME
-   bindings from the retained definitions and registries at that same cut.
+   bindings from retained definitions and registries (at the same cut for
+   historical planning, rather than supplying a synthetic cut for new work).
 2. Join the native accepted receipt and exact output slot back to its retained
    producer port/slice, with visibility in the authoritative native acceptance
    order used for the cut. Reuse the native receipt and history authority; an
