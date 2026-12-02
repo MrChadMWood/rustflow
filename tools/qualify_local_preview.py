@@ -261,6 +261,7 @@ JOURNEYS = (
                     "ordinary_artifact_recompute",
                     "ordinary_artifact_restore",
                     "ordinary_artifact",
+                    "ordinary_linked_json",
                     "ordinary_linked_resume",
                     "ordinary_repair",
                     "ordinary_rerun",

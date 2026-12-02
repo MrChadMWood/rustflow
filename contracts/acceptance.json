@@ -324,7 +324,12 @@
         "R32-M3-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl",
+        "covers": "Reject missing or same-length corrupt retained JSON before creating a linked target, and reject missing or corrupt target-local inputs before continuing their consumers. Refusals preserve receipts and do not run tasks; a missing input used only by definitively blocked work does not stop an independent task.",
+        "limitations": "Exact-source ordinary Python JSON on local SQLite and private managed storage only; no shared storage, other codecs, repair, or implicit recomputation.",
+        "inputs": "Matching Linux x86_64 CPython 3.13 or 3.14 preview wheel and fresh private local storage."
+      }
     },
     {
       "acceptance_id": "R32-S04",
