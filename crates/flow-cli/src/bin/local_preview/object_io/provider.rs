@@ -934,17 +934,13 @@ def out(value):
             use super::attempt_fenced_fixture::FencedAttempt;
 
             assert!(matches!(launch, child::Launch::DeploymentFixture(_)));
-            let mut attempt = FencedAttempt::claim(&entry, &objects, &input);
-            let claim = attempt.claim.clone();
+            let (mut attempt, reserved) = FencedAttempt::claim(&pool, &entry, &objects, &input);
             let value = provider_attempt::stage(
-                &pool,
-                &entry,
-                (&claim, attempt.started),
+                reserved,
                 (
                     Default::default(),
                     [("retained", attempt.input.clone())].into(),
                 ),
-                &objects,
                 (provider, handoff),
                 launch,
             )
@@ -958,12 +954,12 @@ def out(value):
             assert!(pool.try_attempt(&demand).is_ok());
             return;
         }
+        let attempt = provider_attempt::claim_with(&pool, &entry, &objects, |_| Ok(Some(claim)))
+            .unwrap()
+            .unwrap();
         let result = provider_attempt::prepare(
-            &pool,
-            &entry,
-            (&claim, Instant::now()),
+            attempt,
             (Default::default(), [("retained", input)].into()),
-            &objects,
             (provider, handoff),
             launch,
         );

@@ -217,7 +217,17 @@ separate executor is added.
 `local_preview::admission` computes a conservative preclaim demand from the
 same task input bindings and object codec caps as ordinary staging. The
 existing ready loop must reserve the whole demand before attempting the
-native claim and drop it on a known claim refusal. Saturation is not a task
+native claim and drop it on a known claim refusal. The role-separated fixture
+now does this through `provider_attempt::claim_with`: the immutable entry and
+codec plan stay bound to the acknowledged claim and the same reservation
+through ordinary preparation. It does not select work or bound the synchronous
+claim. An acknowledged miss or typed native refusal releases the charge. An
+unacknowledged claim or a mismatched acknowledgment grants no execution and
+retains the task slot and ordinary attempt FD allowance in this admission
+instance. Stages, aliases and provider exchanges were never entered, so their
+charges are released. There is no automatic claim retry or capacity recovery.
+
+Saturation is not a task
 failure, a claim, or authorization to run; a shape that cannot fit even in an
 empty lane is a configuration/eligibility refusal. Keep the local permit until
 the owned stages and any task-side/queued FD aliases are gone, not merely

@@ -1,4 +1,4 @@
-//! One internal ordinary preparation, without selecting work or writing SQL.
+//! One internal ordinary claim-to-preparation handoff, without selecting work.
 
 use super::{
     Entry, Error, ResolvedInputs, StagedReply,
@@ -16,9 +16,10 @@ use super::{
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
-    native_task::{Admission, LossPolicy},
+    native_task::{Admission, InvocationId, LossPolicy},
     ordinary_object::{ObjectFailure, ObjectPlan},
 };
+use flow_store_postgres::Error as PgError;
 use std::{
     cell::Cell,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -30,6 +31,97 @@ pub(super) enum Authority {
     Initial,
     #[cfg(test)]
     Renewable(super::lease::postgres::ReservedControl, u32),
+}
+
+#[derive(Debug)]
+pub(super) enum ClaimFailure {
+    Admission(Refusal),
+    Rejected(PgError),
+    Unacknowledged(PgError),
+    Mismatched(Error),
+}
+
+/// The exact entry and codec plan used to size the lane stay borrowed through
+/// handoff. Staging receives neither a replacement shape nor a different fence.
+#[must_use]
+pub(super) struct ClaimedAttempt<'pool, 'plan> {
+    entry: &'plan Entry<'plan>,
+    objects: &'plan ObjectPlan,
+    claim: Admission,
+    started: Instant,
+    local: Permit<'pool>,
+    provider: ProviderPermit<'pool>,
+}
+
+impl ClaimedAttempt<'_, '_> {
+    pub(super) fn admission(&self) -> &Admission {
+        &self.claim
+    }
+
+    pub(super) fn started(&self) -> Instant {
+        self.started
+    }
+}
+
+/// Call the trusted ordinary native claim once, for the supplied exact ID,
+/// only after local admission. Native claim is synchronous here, not bounded
+/// by the provider/child deadline. No selection, retry, or fallback.
+pub(super) fn claim_with<'pool, 'plan>(
+    pool: &'pool LocalAdmission,
+    entry: &'plan Entry<'plan>,
+    objects: &'plan ObjectPlan,
+    claim: impl FnOnce(&InvocationId) -> Result<Option<Admission>, PgError>,
+) -> Result<Option<ClaimedAttempt<'pool, 'plan>>, ClaimFailure> {
+    if entry.task.name != entry.invocation.id.task
+        || entry.invocation.loss_policy != LossPolicy::Hold
+        || entry.invocation.output_contract != objects.digest()
+    {
+        return Err(ClaimFailure::Admission(Refusal::Invalid));
+    }
+    let demand = Demand::for_task(entry.task, objects).map_err(ClaimFailure::Admission)?;
+    let (local, provider) = pool.try_attempt(&demand).map_err(ClaimFailure::Admission)?;
+    let provider = provider.ok_or(ClaimFailure::Admission(Refusal::Invalid))?;
+    let mut in_flight = ClaimCharge {
+        pool,
+        local: Some(local),
+    };
+    let started = Instant::now();
+    let claim = match claim(&entry.invocation.id) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => {
+            drop(in_flight.local.take());
+            return Ok(None);
+        }
+        // The synchronous store returns a domain/placement refusal without
+        // committing the claim. Other errors provide no such evidence here.
+        Err(error @ (PgError::Rejected(_) | PgError::PlacementDenied(_))) => {
+            drop(in_flight.local.take());
+            return Err(ClaimFailure::Rejected(error));
+        }
+        Err(error) => return Err(ClaimFailure::Unacknowledged(error)),
+    };
+    check_claim(entry, &claim).map_err(ClaimFailure::Mismatched)?;
+    Ok(Some(ClaimedAttempt {
+        entry,
+        objects,
+        claim,
+        started,
+        local: in_flight.local.take().expect("live claim charge"),
+        provider,
+    }))
+}
+
+struct ClaimCharge<'a> {
+    pool: &'a LocalAdmission,
+    local: Option<Permit<'a>>,
+}
+
+impl Drop for ClaimCharge<'_> {
+    fn drop(&mut self) {
+        if let Some(local) = self.local.take() {
+            self.pool.retain_claim_debt(local);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -64,7 +156,7 @@ pub(super) struct UploadedReturn<'a> {
     reference: ArtifactRef,
     limit: u64,
     deadline: Instant,
-    claim: &'a Admission,
+    claim: Admission,
     claim_started: Instant,
     window: Option<Window>,
 }
@@ -72,7 +164,7 @@ pub(super) struct UploadedReturn<'a> {
 impl UploadedReturn<'_> {
     fn check(&self) -> Result<(), Failure> {
         check(&self.permit, || {
-            live(self.claim, self.claim_started, self.deadline, self.window)
+            live(&self.claim, self.claim_started, self.deadline, self.window)
         })
         .map_err(Failure::ChildOrAuthority)
     }
@@ -190,15 +282,12 @@ impl UploadedReturn<'_> {
 }
 
 pub(super) fn prepare(
-    pool: &LocalAdmission,
-    entry: &Entry<'_>,
-    authority: (&Admission, Instant),
+    attempt: ClaimedAttempt<'_, '_>,
     inputs: ResolvedInputs<'_>,
-    objects: &ObjectPlan,
     provider: (&ProviderObjects, ProviderHandoff),
     launch: child::Launch<'_>,
 ) -> Result<Prepared, Failure> {
-    match stage(pool, entry, authority, inputs, objects, provider, launch)? {
+    match stage(attempt, inputs, provider, launch)? {
         Staged::Value(value) => Ok(Prepared::Value(value)),
         Staged::Uploaded(upload) => upload.verify().map(Prepared::Provisional),
     }
@@ -209,23 +298,12 @@ pub(super) fn prepare(
 /// claim, not from the deployment channel. This entry requires the fixed
 /// cutoff to fit inside the first acknowledged fence.
 pub(super) fn stage<'a>(
-    pool: &'a LocalAdmission,
-    entry: &Entry<'_>,
-    authority: (&'a Admission, Instant),
+    attempt: ClaimedAttempt<'a, '_>,
     inputs: ResolvedInputs<'_>,
-    objects: &ObjectPlan,
     provider: (&'a ProviderObjects, ProviderHandoff),
     launch: child::Launch<'_>,
 ) -> Result<Staged<'a>, Failure> {
-    stage_with(
-        pool,
-        entry,
-        authority,
-        inputs,
-        objects,
-        provider,
-        (launch, Authority::Initial),
-    )
+    stage_with(attempt, inputs, provider, (launch, Authority::Initial))
 }
 
 /// Renew only while the interruptible child exchange owns the task. In/out
@@ -233,19 +311,20 @@ pub(super) fn stage<'a>(
 /// renewal that could invalidate it mid-exchange. Native acceptance still
 /// fences independently against authoritative PostgreSQL state.
 pub(super) fn stage_with<'a>(
-    pool: &'a LocalAdmission,
-    entry: &Entry<'_>,
-    (claim, claim_started): (&'a Admission, Instant),
+    attempt: ClaimedAttempt<'a, '_>,
     inputs: ResolvedInputs<'_>,
-    objects: &ObjectPlan,
     (provider, handoff): (&'a ProviderObjects, ProviderHandoff),
     (launch, authority): (child::Launch<'_>, Authority),
 ) -> Result<Staged<'a>, Failure> {
-    check_claim(entry, claim).map_err(Failure::ChildOrAuthority)?;
-    if matches!(launch, child::Launch::Direct(_))
-        || entry.invocation.loss_policy != LossPolicy::Hold
-        || entry.invocation.output_contract != objects.digest()
-    {
+    let ClaimedAttempt {
+        entry,
+        objects,
+        claim,
+        started: claim_started,
+        local,
+        provider: mut provider_permit,
+    } = attempt;
+    if matches!(launch, child::Launch::Direct(_)) {
         return Err(Failure::Admission(Refusal::Invalid));
     }
     // Do not accept unused / mismatched bindings or undercharge a staged edge.
@@ -262,14 +341,11 @@ pub(super) fn stage_with<'a>(
     {
         return Err(Failure::Admission(Refusal::Invalid));
     }
-    let demand = Demand::for_task(entry.task, objects).map_err(Failure::Admission)?;
-    let (local, provider_permit) = pool.try_attempt(&demand).map_err(Failure::Admission)?;
-    let mut provider_permit = provider_permit.ok_or(Failure::Admission(Refusal::Invalid))?;
-    let window = Cell::new(match &authority {
+    let window: Cell<Option<Window>> = Cell::new(match &authority {
         Authority::Initial => None,
         #[cfg(test)]
         Authority::Renewable(control, lease_ms) => {
-            Some(control.initial_window(claim, claim_started, *lease_ms))
+            Some(control.initial_window(&claim, claim_started, *lease_ms))
         }
     });
     let deadline = provider
@@ -281,7 +357,7 @@ pub(super) fn stage_with<'a>(
                 .map(|w| w.io_deadline().min(Instant::now() + PROVIDER_IO)),
         )
         .map_err(Failure::Admission)?;
-    let live = || live(claim, claim_started, deadline, window.get());
+    let live = || live(&claim, claim_started, deadline, window.get());
     let check = || check(&provider_permit, live);
     let mut child_slot = ChildSlot {
         permit: Some(local),
@@ -301,12 +377,16 @@ pub(super) fn stage_with<'a>(
                 Authority::Initial => child::run_provider(launch, request, descriptors, live)?,
                 #[cfg(test)]
                 Authority::Renewable(control, first_lease_ms) => {
-                    let (reply, confirmed) =
-                        control.supervise_claim(claim, claim_started, first_lease_ms, |watch| {
+                    let (reply, confirmed) = control.supervise_claim(
+                        &claim,
+                        claim_started,
+                        first_lease_ms,
+                        |watch| {
                             child::run_provider(launch, request, descriptors, || {
                                 Instant::now() < deadline && watch.check().is_ok()
                             })
-                        })?;
+                        },
+                    )?;
                     window.set(Some(confirmed));
                     reply
                 }
@@ -418,5 +498,170 @@ impl Drop for ChildSlot<'_> {
         {
             permit.retain();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::{admission::Limits, wire::Task};
+    use flow_model::{
+        identity::blob_digest,
+        native_task::{Deployment, Fence, Invocation, Rejection},
+    };
+
+    fn configured() -> (Task, ObjectPlan) {
+        let task: Task = serde_json::from_str(
+            r#"{"name":"out","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":8}}"#,
+        )
+        .unwrap();
+        let objects = ObjectPlan {
+            outputs: [(task.name.clone(), task.output_codec.clone().unwrap())].into(),
+        };
+        (task, objects)
+    }
+
+    fn entry<'a>(task: &'a Task, plan: &ObjectPlan) -> Entry<'a> {
+        let digest = blob_digest(b"fixture");
+        Entry {
+            task,
+            source: "",
+            invocation: Invocation {
+                id: InvocationId {
+                    run: "fixture".into(),
+                    revision: digest.clone(),
+                    task: task.name.clone(),
+                },
+                definition: digest.clone(),
+                inputs: digest,
+                output_contract: plan.digest(),
+                loss_policy: LossPolicy::Hold,
+            },
+            predecessors: vec![],
+            retained: Default::default(),
+            retained_objects: Default::default(),
+        }
+    }
+
+    fn acknowledged(entry: &Entry<'_>) -> Admission {
+        Admission {
+            fence: Fence {
+                deployment: Deployment {
+                    namespace: "fixture".into(),
+                    incarnation: "test".into(),
+                },
+                invocation: entry.invocation.id.clone(),
+                worker_incarnation: "worker".into(),
+                attempt: "one".into(),
+                epoch: 1,
+            },
+            invocation: entry.invocation.clone(),
+            lease_until_ms: i64::MAX,
+            predecessors: vec![],
+        }
+    }
+
+    fn pool(tasks: u64, fds: u64) -> LocalAdmission {
+        LocalAdmission::new(Limits {
+            tasks,
+            stage_bytes: 16, // one local 8-byte stage plus one provider copy
+            fds,
+            providers: 1,
+            control_slots: 1,
+            control_fds: 3,
+            attempt_fds: 5,
+            provider_fds: 5,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn preclaim_refuses_bad_shape_without_calling_claim() {
+        let (task, plan) = configured();
+        let mut entry = entry(&task, &plan);
+        let pool = pool(1, 16);
+        let wrong = ObjectPlan {
+            outputs: Default::default(),
+        };
+        assert!(matches!(
+            claim_with(&pool, &entry, &wrong, |_| panic!("invalid entry")),
+            Err(ClaimFailure::Admission(Refusal::Invalid))
+        ));
+        entry.invocation.id.task = "other".into();
+        assert!(matches!(
+            claim_with(&pool, &entry, &plan, |_| panic!("wrong task")),
+            Err(ClaimFailure::Admission(Refusal::Invalid))
+        ));
+    }
+
+    #[test]
+    fn preclaim_holds_single_charge_and_refunds_known_no_claim() {
+        let (task, plan) = configured();
+        let entry = entry(&task, &plan);
+        let pool = pool(1, 16);
+        let assert_occupied = || {
+            assert!(matches!(
+                claim_with(&pool, &entry, &plan, |_| panic!("saturated")),
+                Err(ClaimFailure::Admission(Refusal::Saturated))
+            ));
+        };
+        assert!(
+            claim_with(&pool, &entry, &plan, |id| {
+                assert_eq!(*id, entry.invocation.id);
+                assert_occupied();
+                Ok(None)
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert!(matches!(
+            claim_with(&pool, &entry, &plan, |_| Err(Rejection::Inactive.into())),
+            Err(ClaimFailure::Rejected(PgError::Rejected(
+                Rejection::Inactive
+            )))
+        ));
+        let attempt = claim_with(&pool, &entry, &plan, |_| Ok(Some(acknowledged(&entry))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(attempt.admission().fence.attempt, "one");
+        assert_occupied();
+        drop(attempt);
+        assert!(claim_with(&pool, &entry, &plan, |_| Ok(None)).is_ok());
+    }
+
+    #[test]
+    fn preclaim_uncertainty_retains_only_task_and_sql_headroom() {
+        let (task, plan) = configured();
+        let entry = entry(&task, &plan);
+        for (fds, can_fit) in [(20, false), (21, true)] {
+            let pool = pool(2, fds);
+            assert!(matches!(
+                claim_with(&pool, &entry, &plan, |_| Err(
+                    PgError::ControlUnacknowledged
+                )),
+                Err(ClaimFailure::Unacknowledged(PgError::ControlUnacknowledged))
+            ));
+            // With one more FD of headroom, all the same stage bytes and the
+            // only provider slot are reusable, but the original task slot isn't.
+            assert_eq!(
+                claim_with(&pool, &entry, &plan, |_| Ok(None)).is_ok(),
+                can_fit
+            );
+            assert!(pool.try_control(3).is_ok());
+        }
+
+        let pool = pool(1, 21);
+        let mut wrong = acknowledged(&entry);
+        wrong.fence.invocation.run = "other".into();
+        assert!(matches!(
+            claim_with(&pool, &entry, &plan, |_| Ok(Some(wrong))),
+            Err(ClaimFailure::Mismatched(Error::Native))
+        ));
+        assert!(matches!(
+            claim_with(&pool, &entry, &plan, |_| panic!(
+                "unknown charge was not refunded"
+            )),
+            Err(ClaimFailure::Admission(Refusal::Saturated))
+        ));
     }
 }

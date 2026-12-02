@@ -3,19 +3,19 @@
 use super::{S3VersionRead, S3VersionReadError, S3VersionReader};
 use crate::runner::{
     Entry,
-    admission::LocalAdmission,
+    admission::{Demand, LocalAdmission, Refusal},
     child,
     lease::postgres::{CONTROL_FDS, ReservedControl},
     object_reference, predecessor_bundle,
-    provider_attempt::UploadedReturn,
+    provider_attempt::{self, ClaimFailure, ClaimedAttempt, UploadedReturn},
     verify_predecessor,
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_task::{
-        Admission, Cancellation, Completion, Deployment, OutcomeStatus, Receipt, Rejection,
-        TaskCommands,
+        Admission, Cancellation, Completion, Deployment, InvocationId, OutcomeStatus, Receipt,
+        Rejection, TaskCommands,
     },
     ordinary_object::ObjectPlan,
     preview_submission::PreviewSubmission,
@@ -241,7 +241,12 @@ pub(super) struct FencedAttempt {
 }
 
 impl FencedAttempt {
-    pub(super) fn claim(entry: &Entry<'_>, objects: &ObjectPlan, retained: &ArtifactRef) -> Self {
+    pub(super) fn claim<'pool, 'plan>(
+        pool: &'pool LocalAdmission,
+        entry: &'plan Entry<'plan>,
+        objects: &'plan ObjectPlan,
+        retained: &ArtifactRef,
+    ) -> (Self, ClaimedAttempt<'pool, 'plan>) {
         let mut client = connect();
         let server = client
             .query_one(
@@ -274,6 +279,15 @@ impl FencedAttempt {
             )
             .unwrap();
         let worker = store.register_worker("fixture-worker").unwrap();
+        // The consumer cannot claim before its predecessor has succeeded.
+        assert!(
+            provider_attempt::claim_with(pool, entry, objects, |id| {
+                store.claim(id, &worker, child::LEASE_MS)
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert_unclaimed(&entry.invocation.id);
         let seed = store
             .claim(&seed.id, &worker, child::LEASE_MS)
             .unwrap()
@@ -288,11 +302,14 @@ impl FencedAttempt {
                 Instant::now() + Duration::from_secs(3),
             )
             .unwrap();
-        let started = Instant::now();
-        let claim = store
-            .claim(&entry.invocation.id, &worker, child::LEASE_MS)
-            .unwrap()
-            .unwrap();
+        // The previous acknowledged miss refunded this one-slot lane.
+        let attempt = provider_attempt::claim_with(pool, entry, objects, |id| {
+            store.claim(id, &worker, child::LEASE_MS)
+        })
+        .unwrap()
+        .unwrap();
+        let started = attempt.started();
+        let claim = attempt.admission().clone();
         let [evidence] = claim.predecessors.as_slice() else {
             panic!("expected exactly one native predecessor")
         };
@@ -300,13 +317,16 @@ impl FencedAttempt {
         let bundle = predecessor_bundle(&observer, evidence).unwrap();
         let input = object_reference(&bundle).unwrap().clone();
         assert_eq!(input, *retained);
-        Self {
-            store,
-            observer,
-            claim,
-            started,
-            input,
-        }
+        (
+            Self {
+                store,
+                observer,
+                claim,
+                started,
+                input,
+            },
+            attempt,
+        )
     }
 
     fn assert_unaccepted(&self) {
@@ -374,6 +394,20 @@ impl FencedAttempt {
     }
 }
 
+fn assert_unclaimed(id: &InvocationId) {
+    let row = connect()
+        .query_one(
+            "SELECT state, epoch, (SELECT count(*) FROM flow_native_v1.attempt
+         WHERE run = $1 AND revision = $2 AND task = $3)
+         FROM flow_native_v1.invocation WHERE run = $1 AND revision = $2 AND task = $3",
+            &[&id.run, &id.revision, &id.task],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "ready");
+    assert_eq!(row.get::<_, i64>(1), 0);
+    assert_eq!(row.get::<_, i64>(2), 0);
+}
+
 fn envelope(
     claim: &Admission,
     reference: &ArtifactRef,
@@ -405,9 +439,9 @@ pub(super) fn replacement(
     handoff: crate::runner::admission::provider_handoff::ProviderHandoff,
     pool: &LocalAdmission,
 ) {
-    use crate::runner::{provider_attempt, wire::Task};
+    use crate::runner::wire::Task;
     use flow_model::{
-        native_task::{Invocation, InvocationId, LossPolicy},
+        native_task::{Invocation, LossPolicy},
         ordinary_object::ObjectFailure,
     };
     use flow_store::native_task::local_preview::RUN;
@@ -547,16 +581,30 @@ def missing(value):
         )
         .unwrap()
     });
-    let started = Instant::now();
     let first_lease_ms = if index == 0 {
         FIRST_PRODUCER_LEASE_MS
     } else {
         child::LEASE_MS
     };
-    let claim = store
-        .claim(&entry.invocation.id, &worker, first_lease_ms)
-        .unwrap()
-        .unwrap();
+    let mut try_claim = || {
+        provider_attempt::claim_with(pool, entry, &objects, |id| {
+            store.claim(id, &worker, first_lease_ms)
+        })
+    };
+    if index == 1 {
+        let demand = Demand::for_task(entry.task, &objects).unwrap();
+        let occupied = pool.try_attempt(&demand).unwrap();
+        assert!(matches!(
+            try_claim(),
+            Err(ClaimFailure::Admission(Refusal::Saturated))
+        ));
+        assert_unclaimed(&entry.invocation.id);
+        assert!(observer.lookup(commit).unwrap().is_none());
+        drop(occupied);
+        println!("{case}: preclaim saturation; native invocation still ready, epoch 0, no attempt");
+    }
+    let attempt = try_claim().unwrap().unwrap();
+    let claim = attempt.admission().clone();
     let expected = |bytes: &[u8], version: &str| {
         ArtifactRef::s3(
             NAMESPACE,
@@ -588,11 +636,8 @@ def missing(value):
         provider_attempt::Authority::Renewable(control, first_lease_ms)
     });
     let result = provider_attempt::stage_with(
-        pool,
-        entry,
-        (&claim, started),
+        attempt,
         (Default::default(), inputs),
-        &objects,
         (provider, handoff),
         (child::Launch::DeploymentFixture(&exchange), authority),
     );

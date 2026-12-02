@@ -424,8 +424,10 @@ CARGO_INCREMENTAL=0 cargo test --offline --locked -j 2 -p flow-cli --bin flow-lo
 
 Setup seeds the retained predecessor through native acceptance using an exact
 in-memory reader over the same bytes preloaded in the offline provider; it
-does not run a producer. The consumer gets its input reference from the real
-claim and retained SQL receipt and bundle. The actual ordinary preparation
+does not run a producer. Before seed acceptance, the consumer's real claim
+returns no admission and leaves no attempt. The one-slot reservation can then
+be taken again for the successful claim. The consumer gets its input reference
+from the real claim and retained SQL receipt and bundle. The ordinary preparation
 does one exact `retained-v1` GET, runs the Python task, then submits one sealed
 provisional PUT with the task's `{"count":42}` return. A separate SQL session
 sees no consumer acceptance at this point. The original provider reservation
@@ -489,8 +491,12 @@ The fixture waits for the producer worker to exit and reaps it, checks its
 caller-private marker, and removes the entire producer attempt directory. It
 then execs a fresh worker in its own directory with a new worker incarnation,
 fresh provider rendezvous and task launch. The new worker opens (does not
-initialize or resubmit to) the same socket-only PostgreSQL 16.4 database. It
-resolves the input solely from the acknowledged claim and verified producer
+initialize or resubmit to) the same socket-only PostgreSQL 16.4 database.
+While its ordinary lane is occupied, local saturation refuses the consumer
+before native claim; an independent SQL connection sees it still ready at epoch
+zero with no attempt row. After the occupied capacity is released, the worker
+claims and prepares using one reservation. It resolves the input solely from
+the acknowledged claim and verified producer
 receipt/bundle. The GET selects the accepted version and digest even though
 another version of the same key contains identical bytes. The ordinary Python
 consumer checks it received a `dict` with integer `41` and returns

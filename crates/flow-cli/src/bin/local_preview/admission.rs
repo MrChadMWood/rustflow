@@ -212,6 +212,22 @@ impl LocalAdmission {
         ))
     }
 
+    /// Claim may have committed or its SQL work may still be live. Retain
+    /// the task slot and ordinary attempt FD headroom, not the stage/alias
+    /// charges: neither staging nor launch was entered. There is no refund
+    /// based on a timeout, connection drop, or a subsequent ready read.
+    pub(super) fn retain_claim_debt(&self, mut permit: Permit<'_>) {
+        assert!(std::ptr::eq(permit.lane, &self.ordinary));
+        permit.usage = permit
+            .usage
+            .checked_sub(Usage {
+                slots: 1,
+                fds: self.attempt_fds,
+                ..Usage::default()
+            })
+            .expect("live ordinary attempt reservation");
+    }
+
     /// Separate lane; ordinary reservations cannot borrow from it.
     pub(super) fn try_control(&self, fds: u64) -> Result<Permit<'_>, Refusal> {
         if fds == 0 {
