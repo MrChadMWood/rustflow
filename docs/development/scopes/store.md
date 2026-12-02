@@ -121,7 +121,10 @@ TLS identities. Discovery needs no native attachment; the separate receipt
 oracle uses the established native read and `UPDATE (singleton)` row-lock
 grants. These are distinct routes, not alternatives on connection failure.
 
-**Startup accounting seam.** After reserving a physical start, the trusted
+**Finite fixture/preview startup accounting.** The one-use allowances and
+operator lifetime server-run debit/fenced stop-start policy are for the finite
+fixture/preview, not prerequisites for general initial-release or microbatch
+work. After reserving a physical start, the trusted
 launcher/caller imports exactly one non-renewable `StartupAllowance` with
 `provisioned_once()`. Pass it by mutable reference to TLS claim or attachment
 (renewal, acceptance, or receipt owner), inside `FixtureEndpoint::Tls` for
@@ -152,6 +155,102 @@ discovery sees the pin but cannot authorize acceptance, and retirement keeps
 the role tombstone and original attempt. This is not an accounting refund,
 an S3 journey or a cross-host assignment test.
 
+**Sizing the retained fixtures.** These are source counts, not measured peak
+concurrency or production settings:
+
+- The TLS fixture sets `max_connections=4`, `reserved_connections=1`, and
+  `superuser_reserved_connections=1`: two ordinary slots, one extra slot
+  accessible to the reserved role, and a final superuser slot. It holds two
+  ordinary sessions, refuses a third ordinary startup, and then renews using
+  `fixture_control` while an admin observes. It has no separately protected
+  discovery/oracle slot, so this is not evidence that recovery stays available
+  at ordinary saturation. The joined inventory test avoids that saturation.
+- In the retained deployment cut `c63432b4`, `run_replacement` in
+  `tools/tests/native_provider_read_subprocess.py` debits one producer slot of
+  13 starts, 256 MiB of staging and 256 FDs. The mapped replacement server is
+  PostgreSQL 16.4, capped at one CPU and 320 MiB; its harness does not set or
+  verify the three TLS fixture connection limits. In the mapped caller's
+  `attempt_fenced_fixture.rs`, ten producer-side starts are: plan/registration,
+  observer, renewal owner, claim, acceptance, and five fixture probes (one
+  SQL ACL/version/cutoff session, two denied logins, post-PUT clock, and final
+  state). The operator side reserves exactly three more for allocation,
+  publication and retirement (`publication_owner/runner.rs` also requires
+  three). A fault relay's upstream is the physical PostgreSQL connection it
+  represents, not another serving operation; its frontend socket/FD still
+  counts locally. Lost publication does not start acceptance.
+- Core producer operations therefore use six starts as implemented: claim,
+  renewal owner, allocation, publication, retirement, acceptance. Add two
+  if retaining the separate plan/registration and observer owners, for eight
+  before diagnostic probes. Preflight, the exact-version verification step,
+  and final acceptance do not require separate SQL sessions. Independent
+  recovery uses two more starts for discovery and exact native replay, plus
+  one if it opens the mapped fixture's extra identity/ACL observer. Exact
+  retirement after issuer loss needs its own separately reserved operation;
+  it must not borrow the original ticket. The mapped successful continuation
+  also budgets five starts for the consumer (including a saturation probe)
+  and spends three for the missing-version refusal (no acceptance); the
+  mapped provisioning subprocess uses two. Do not treat these as a cluster
+  session limit or count unrelated fixture setup/health as free.
+- The mapped producer's launcher cutoff is at most 22 seconds from launch;
+  its first lease is 12 seconds, and its durable task cutoff is server time
+  plus 42 seconds sampled before submission. `lease.rs` schedules the first
+  renewal at claim-start plus 10 seconds and schedules each later wake at
+  least 10 seconds after the preceding wake. With one send per wake, at most
+  two fit strictly before the fixture's local cutoff (at most one if no more
+  than 20 seconds remain from claim start). The 12.2-second task crosses the
+  first lease on the positive path. Each renewal requests 35 seconds, clipped
+  by the native task cutoff. The owned exchange uses at most 900 ms or the prior
+  confirmed window if shorter. A late or failed ACK stops authority; there
+  is no renewal redial. Those sends share one startup. In the same supervision
+  loop, a 720-second ceiling at this cadence could permit at most 71 sends
+  strictly before cutoff, not 71 additional startups. Neither ceiling
+  prescribes general task duration or cadence.
+
+**Candidate for repeated finite work (not implemented or qualified).** Bound
+*outstanding* connecting, live and unresolved owners across hosts, including
+authentication, local FDs, pending handshakes and backend work. Separately
+budget durable attempts, pins, role bindings, possible object versions and
+bytes, SQL history/WAL and retention. PostgreSQL's `max_connections` and
+reserved-role admission bands are useful backstops, not host FD budgets,
+per-operation reservations, or proof of recovery: reserved-role users can
+compete for the same reserve and superusers can use ordinary capacity. Set
+disjoint deployment allotments: for `M` total slots, `R` reserved and `S`
+superuser-reserved, leave room for all ordinary-lane occupants within
+`M - R - S`, fit the control and any reserved recovery allotments together
+within `R`, and retain an operator/admin allowance within `S`. Count any
+privileged sessions admitted early against the actual occupancy; there is no
+hard partition by role once connected. Test that ordinary starts, including
+stalled authentication, cannot starve control, recovery or operator/admin
+operations. Take replica/maintenance/background resource needs into account
+separately. Do not widen a serving role's grants to use the admin lane.
+
+A bounded persistent owner can reuse an already charged connection only for
+its same trusted role/binding, after a fully acknowledged command boundary
+and explicit idle protocol state (no in-flight requests, unconsumed responses,
+open/failed transaction or residual session state that crosses owners).
+Existing bounded renewal already reuses its single owned session; that is not
+a general reusable pool. Audit any wider reuse against the locked driver's
+protocol API; merely receiving rows or a command completion is insufficient.
+On ambiguity, retire the local owner and hold the outstanding debit until
+positive evidence for that specific owner and backend/start, or a fenced
+maintenance barrier. No synthetic rollback or replay: activity absence,
+socket closure, receipt miss, and revoked login are not cleanup, rollback,
+or permission to retry. Positive cleanup releases only the resource it
+proves finished, never durable outcome or retention debt.
+
+**Next bounded measurement.** Compose the pre-debited guarded TLS native
+caller and scoped discovery/replay with the existing assigned DB-host mediator
+without changing the finite profile. Then, as a separate evaluation, exercise
+repeated ordinary operations on a fixed number of owned sessions and record
+physical starts, peak concurrent local/pending/backend owners, completed idle
+boundaries and held debits alongside renewal ACK latency and recovery/admin
+progress. Inject a pre-auth stall and a lost transaction ACK while ordinary
+capacity is full; require no reconnect/reuse of either ambiguous owner and
+test progress in the separately reserved lanes. Demonstrate any proposed
+replacement debit release with positive owner/backend evidence (or the
+existing fenced stop/start), not a sample of `pg_stat_activity`. This is a
+measurement target, not a new mechanism or an activation decision.
+
 The remaining host-to-host join needs a launcher-provisioned private,
 authenticated one-shot request/reply channel between the original trusted
 native caller and its preassigned database-host publication owner. Bind both
@@ -163,8 +262,11 @@ local deadlines; a sender's monotonic timestamp is not a receiver's clock.
 Only a fresh, timely authenticated publication response permits one acceptance
 send; repeat, loss or expiry does not. No task inherits the channel or obtains
 SQL role/credential authority. The existing connected Unix port assumes one
-host; the fixture's local subprocess is not a replacement for remote port
-delivery, and this increment adds no service or remote listener.
+host; the TLS fixture's local subprocess is not a replacement for remote port
+delivery. The retained deployment cut has a separate assigned OpenSSH
+forced-command fixture; production provisioning and its guarded TLS caller
+composition remain distinct from this transport fixture. No new service or
+remote listener is selected here.
 
 ### Linked local preview asset selection
 
