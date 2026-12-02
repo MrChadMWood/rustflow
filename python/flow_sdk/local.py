@@ -214,6 +214,13 @@ def task(
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
+    To opt in to retrying an exact ``RetryTask`` failure, use a literal ``retry``
+    dict with integer ``delay_ms`` (1–60000). Optional integer ``max_retries``
+    (1–3, excluding the initial attempt) defaults to 1. Optional ``backoff``
+    defaults to ``"fixed"``; ``"exponential"`` doubles the delay for each
+    successive retry, starting with ``delay_ms``. Non-default values require
+    an ordinary unconfigured scalar SQLite run or resume.
+
     By default, all upstream tasks must succeed. In an unconfigured scalar
     SQLite run or resume, use ``trigger_rule="all_done"`` with a nonempty
     ``after`` list to wait for each named parent to commit success or
@@ -371,19 +378,37 @@ def _task_inputs(mapping):
 
 
 def _task_retry(mapping):
-    if len(mapping.keys) == 1:
-        key, value = mapping.keys[0], mapping.values[0]
-        if (
-            isinstance(key, ast.Constant)
-            and key.value == "delay_ms"
-            and isinstance(value, ast.Constant)
-            and type(value.value) is int
-            and 1 <= value.value <= 60_000
-        ):
-            return {"delay_ms": value.value}
-    raise _declaration_error(
-        mapping, "retry requires only an integer delay_ms from 1 to 60000"
+    diagnostic = (
+        'retry requires integer delay_ms from 1 to 60000; optional fields are '
+        'integer max_retries from 1 to 3 and backoff "fixed" or "exponential"'
     )
+    fields = {}
+    for key, value in zip(mapping.keys, mapping.values):
+        if (
+            not isinstance(key, ast.Constant)
+            or key.value not in ("delay_ms", "max_retries", "backoff")
+            or key.value in fields
+            or not isinstance(value, ast.Constant)
+        ):
+            raise _declaration_error(mapping, diagnostic)
+        fields[key.value] = value.value
+
+    delay = fields.get("delay_ms")
+    count = fields.get("max_retries", 1)
+    backoff = fields.get("backoff", "fixed")
+    if (
+        type(delay) is not int or not 1 <= delay <= 60_000
+        or type(count) is not int or not 1 <= count <= 3
+        or backoff not in ("fixed", "exponential")
+    ):
+        raise _declaration_error(mapping, diagnostic)
+
+    policy = {"delay_ms": delay}
+    if count != 1:
+        policy["max_retries"] = count
+    if backoff != "fixed":
+        policy["backoff"] = backoff
+    return policy
 
 
 def _parameters(node):
@@ -765,6 +790,12 @@ def _reject_all_done(tasks):
         raise ValueError("all_done execution requires unconfigured scalar SQLite run or resume")
 
 
+def _reject_extended_retry(tasks):
+    # The parser omits default-valued fields; only delay_ms is present for the baseline.
+    if any(len(entry.get("retry", ())) > 1 for entry in tasks):
+        raise ValueError("extended retry requires unconfigured scalar SQLite run or resume")
+
+
 def _subset_producer(tasks, asset):
     # The entries must come from the static parser, not an untrusted frame.
     if not _asset_key(asset):
@@ -880,7 +911,7 @@ def _execution_request(
     repair_source=None,
     artifact_root=None,
     placement=None,
-    allow_all_done=False,
+    unconfigured_scalar_sqlite=False,
 ):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
@@ -889,8 +920,9 @@ def _execution_request(
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source)
-    if not allow_all_done:
+    if not unconfigured_scalar_sqlite:
         _reject_all_done(plan["tasks"])
+        _reject_extended_retry(plan["tasks"])
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
@@ -926,7 +958,7 @@ def _run_request(
         workers,
         artifact_root=artifact_root,
         placement=placement,
-        allow_all_done=(
+        unconfigured_scalar_sqlite=(
             command in ("run", "resume")
             and not postgres
             and artifact_root is None
@@ -1762,6 +1794,7 @@ def preview_materialization(source, *, asset=None, assets=None):
     _, tasks = _plan(_read_source(source), subset_parameter=parameter)
     entries = _task_entries(tasks)
     _reject_all_done(entries)
+    _reject_extended_retry(entries)
     if parameter == "requested_assets":
         entry = _subset_pair_producer(entries, selected)
         impacted = selected.copy()
@@ -1882,6 +1915,7 @@ def materialize(
         backend.extend(["--artifact-root", root])
     plan = _execution_plan(source, subset_parameter=parameter)
     _reject_all_done(plan["tasks"])
+    _reject_extended_retry(plan["tasks"])
     ordinary, prerequisites = None, ()
     if empty_asset is not None:
         entry = _mixed_producer(plan["tasks"], empty_asset)

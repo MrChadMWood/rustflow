@@ -18,6 +18,7 @@ from .local import (
     _mixed_producer,
     _plan,
     _reject_all_done,
+    _reject_extended_retry,
     _reject_subsettable,
     _subset_pair_producer,
     _subset_producer,
@@ -126,6 +127,7 @@ def _verify(raw):
         _, tasks = _plan(message["original"], subset_parameter=subset_parameter)
         if parameter is not None:
             _reject_all_done(tasks.values())
+            _reject_extended_retry(tasks.values())
         if parameter == "requested_assets":
             _subset_pair_producer(_task_entries(tasks), message[parameter])
         elif parameter == "requested_asset":
@@ -162,6 +164,8 @@ def _verify(raw):
     repaired_code, repaired_tasks = _plan(repaired)
     _reject_all_done(original_tasks.values())
     _reject_all_done(repaired_tasks.values())
+    _reject_extended_retry(original_tasks.values())
+    _reject_extended_retry(repaired_tasks.values())
     _reject_subsettable(original_tasks.values())
     _reject_subsettable(repaired_tasks.values())
     if not names <= original_tasks.keys() or original_tasks != repaired_tasks:

@@ -17,6 +17,7 @@ from .local import (
     _mixed_producer,
     _plan,
     _reject_all_done,
+    _reject_extended_retry,
     _reject_subsettable,
     _scalar,
     _subset_pair_producer,
@@ -122,6 +123,7 @@ def _request(raw):
     code, tasks = _plan(message["source"], subset_parameter=parameter)
     if artifacts:
         _reject_all_done(tasks.values())
+        _reject_extended_retry(tasks.values())
     if parameter is not None:
         entries = _task_entries(tasks)
         producer = (

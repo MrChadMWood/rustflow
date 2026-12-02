@@ -13,6 +13,7 @@ from flow_sdk import _local_worker, local
 
 _IMPORT = "from flow_sdk.local import task, RetryTask\n"
 _ROOT = _IMPORT + "@task\ndef root(): return False\n"
+_RETRY_ROOT = _ROOT.replace("@task", '@task(retry={POLICY}, assets=["ns:output"])')
 _MIXED = _IMPORT + textwrap.dedent("""\
     @task(after=["z_control", "data"], inputs={"value": "data"}, retry={"delay_ms": 25})
     def join(*, value):
@@ -116,6 +117,90 @@ class LocalPlanSDK(unittest.TestCase):
                     + b',"tasks":[{"name":"root","inputs":{}},'
                     b'{"name":"a","inputs":{"x":"root"},"retry":{"delay_ms":250}}]}',
                 )
+
+    def test_retry_policy_is_canonical_in_plan_and_execution_frames(self):
+        cases = (
+            ('"backoff":"fixed", "max_retries":1', {"delay_ms": 25}),
+            ('"backoff":"fixed", "max_retries":2', {"delay_ms": 25, "max_retries": 2}),
+            (
+                '"backoff":"exponential", "max_retries":1',
+                {"delay_ms": 25, "backoff": "exponential"},
+            ),
+            (
+                '"backoff":"exponential", "max_retries":3',
+                {"delay_ms": 25, "max_retries": 3, "backoff": "exponential"},
+            ),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "dag.py"
+            for extras, policy in cases:
+                source = _RETRY_ROOT.replace("POLICY", f'{extras}, "delay_ms":25')
+                path.write_text(source, encoding="utf-8")
+                expected = [
+                    {"name": "root", "inputs": {}, "retry": policy, "assets": ["ns:output"]}
+                ]
+                with self.subTest(policy=policy):
+                    self.assertEqual(local.plan(path), {"version": 1, "tasks": expected})
+                    for command in ("run", "resume"):
+                        _, frame = local._run_request(path, "db", 2, command=command)
+                        self.assertEqual(
+                            json.loads(frame), {"version": 1, "source": source, "tasks": expected}
+                        )
+                        self.assertIn(local._encode(policy), frame)
+                        if len(policy) == 1:
+                            _, pg_frame = local._run_request(
+                                path, None, 2, postgres=True, command=command
+                            )
+                            self.assertEqual(pg_frame, frame)
+
+    def test_extended_retry_refuses_excluded_execution_routes_before_native_launch(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(local, "_native") as native:
+            path = Path(folder) / "dag.py"
+            db = Path(folder) / "db"
+            target = Path(folder) / "target"
+            cases = [
+                (local.materialize, (path, db), {"artifact_root": folder}),
+                (local.materialize, (path, db), {"completed_empty": True}),
+                (local.preview_materialization, (path,), {"asset": "ns:output"}),
+                (local.rerun, (path, db, ["root"]), {"dry_run": True}),
+                (local.rerun, (path, db, ["root"], target), {}),
+                (local.rerun, (path,), {"tasks": ["root"], "postgres": True, "dry_run": True}),
+                (local.resume_linked, (path, db), {}),
+                (local.resume_linked, (path,), {"postgres": True}),
+            ]
+            for operation in (local.run, local.resume):
+                placement = {"profiles": {"local": {}}}
+                if operation is local.resume:
+                    placement["expected_revision"] = 1
+                cases.extend((
+                    (operation, (path,), {"postgres": True}),
+                    (operation, (path, db), {"artifact_root": folder}),
+                    (operation, (path, db), {"placement": placement}),
+                ))
+            for extended in ('"backoff":"exponential"', '"max_retries":2'):
+                path.write_text(
+                    _RETRY_ROOT.replace("POLICY", f'"delay_ms":25, {extended}'),
+                    encoding="utf-8",
+                )
+                for operation, args, kwargs in cases:
+                    with self.subTest(command=operation.__name__, kwargs=kwargs, extended=extended):
+                        with self.assertRaisesRegex(ValueError, "extended retry requires"):
+                            operation(*args, **kwargs)
+            native.assert_not_called()
+            self.assertFalse(db.exists())
+            self.assertFalse(target.exists())
+
+    def test_artifact_worker_refuses_extended_retry_elsewhere_in_the_plan(self):
+        source = _RETRY_ROOT + "\n@task\ndef other(): return None\n"
+        frame = {"version": 1, "task": "other", "inputs": {}, "artifacts": True}
+        defaults = source.replace("POLICY", '"delay_ms":25, "max_retries":1, "backoff":"fixed"')
+        ordinary = _local_worker._request(local._encode({**frame, "source": defaults}))
+        self.assertEqual(
+            _local_worker._execute(*ordinary), {"version": 1, "status": "succeeded", "value": None}
+        )
+        extended = defaults.replace('"fixed"', '"exponential"')
+        with self.assertRaisesRegex(ValueError, "extended retry requires"):
+            _local_worker._request(local._encode({**frame, "source": extended}))
 
     def test_all_done_plan_and_sqlite_requests_pin_the_rule_only_on_the_join(self):
         with tempfile.TemporaryDirectory() as folder:

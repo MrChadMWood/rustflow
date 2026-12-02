@@ -133,6 +133,18 @@ class LocalPlanning(unittest.TestCase):
                 '{"delay_ms": 1, "delay_ms": 2}',
                 '{"delay_ms": 1, "jitter": 1}',
                 '{"delay_ms": 1, "backoff": 1}',
+                '{"delay_ms": 1, "backoff": "linear"}',
+                '{"delay_ms": 1, "backoff": "Fixed"}',
+                '{"delay_ms": 1, "backoff": "expon" + "ential"}',
+                '{"delay_ms": 1, "backoff": "fixed", "backoff": "fixed"}',
+                '{"delay_ms": 1, "max_retries": True}',
+                '{"delay_ms": 1, "max_retries": 1.0}',
+                '{"delay_ms": 1, "max_retries": "2"}',
+                '{"delay_ms": 1, "max_retries": 0}',
+                '{"delay_ms": 1, "max_retries": 4}',
+                '{"delay_ms": 1, "max_retries": 1+1}',
+                '{"delay_ms": 1, "max_retries": 1, "max_retries": 2}',
+                '{"max_retries": 2, "backoff": "exponential"}',
                 '{"delay_ms": 1, "retries": 1}',
                 '{**{"delay_ms": 1}}',
                 f'{{"delay_ms": {effect}}}',
@@ -2201,15 +2213,19 @@ class LocalWorker(unittest.TestCase):
     def test_worker_retries_only_exact_explicit_opted_in_task_failure(self):
         imported = "from flow_sdk.local import task, RetryTask\n"
         policy = '@task(retry={"delay_ms": 250})\n'
+        extended = '@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})\n'
         for decorator, statement, status in (
             (policy, "raise RetryTask('secret')", "retryable"),
+            (extended, "raise RetryTask('secret')", "retryable"),
             ("@task\n", "raise RetryTask('secret')", "failed"),
             (policy, "raise RuntimeError('secret') from RetryTask('secret')", "failed"),
             (policy, "raise type('Derived', (RetryTask,), {})('secret')", "failed"),
+            (extended, "raise type('Derived', (RetryTask,), {})('secret')", "failed"),
             (policy, "raise type('RetryTask', (Exception,), {})('secret')", "failed"),
             (policy, "return RetryTask('secret')", "failed"),
             (policy, "import no_such_local_retry_module", "failed"),
             (policy, "raise SystemExit('secret')", None),
+            (extended, "raise SystemExit('secret')", None),
             (policy, "raise KeyboardInterrupt('secret')", None),
         ):
             with self.subTest(decorator=decorator, statement=statement):

@@ -223,6 +223,45 @@ class LocalRepair(unittest.TestCase):
         self.refuse(frame(["ns:first", "ns:forged"]))
         self.refuse(frame(["ns:first"]))
 
+    def test_static_retry_policy_must_match_the_exact_normalized_declaration(self):
+        source = (
+            "from math import missing_name\n"
+            "from flow_sdk.local import task\n"
+            '@task(retry={"backoff": "exponential", "delay_ms": 25, "max_retries": 3})\n'
+            "def B():\n    return None\n"
+        )
+        task = {"name": "B", "inputs": {}}
+        policy = {"delay_ms": 25, "max_retries": 3, "backoff": "exponential"}
+
+        def frame(entry, original=source):
+            return json.dumps({"version": 1, "original": original, "tasks": [entry]}).encode()
+
+        self.accept(frame({**task, "retry": policy}))
+        self.refuse(frame(task))
+        for mismatched in (
+            {"delay_ms": 25},
+            {"delay_ms": 25, "max_retries": 3},
+            {"delay_ms": 25, "backoff": "exponential"},
+            {**policy, "backoff": "fixed"},
+            {**policy, "max_retries": 2},
+            {**policy, "max_retries": 3.0},
+            {**policy, "delay_ms": 26},
+        ):
+            with self.subTest(policy=mismatched):
+                self.refuse(frame({**task, "retry": mismatched}))
+
+        defaults = source.replace('"exponential"', '"fixed"').replace(
+            '"max_retries": 3', '"max_retries": 1'
+        )
+        self.accept(frame({**task, "retry": {"delay_ms": 25}}, defaults))
+        self.refuse(frame({
+            **task, "retry": {"delay_ms": 25, "max_retries": 1, "backoff": "fixed"},
+        }, defaults))
+        self.refuse(request(
+            original=source, repaired=source.replace("return None", "return False"),
+            tasks=[{**task, "retry": policy}],
+        ))
+
     def test_static_all_done_must_match_source_and_cannot_be_repaired(self):
         source = dedent('''\
             from flow_sdk.local import task
