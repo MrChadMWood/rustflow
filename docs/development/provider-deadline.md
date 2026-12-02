@@ -132,3 +132,48 @@ The original native read and upload role fixtures (nine scenarios) and the 41
 Python regressions also passed locally. This is a development-only result:
 no installed dispatch or role provisioning, live S3, cross-host storage,
 database path, or fenced acceptance was exercised.
+
+### Native provider and PostgreSQL fenced completion (opt-in)
+
+This companion test keeps the same native client, supervised provider and
+offline Botocore transport, but sends the provisional version to the ordinary
+managed-object path in `PostgresTasks::complete_s3_bundle`. The Rust caller
+claims a real attempt from a pinned shared `ObjectPlan`; it does not verify
+the bytes separately or manufacture acceptance evidence. The store's existing
+exact verifier consumes the provider read and the native transition checks the
+fence before accepting the result.
+
+From the checkout root, with the same offline helper dependencies as above,
+plus local Docker and an already cached `postgres:16.4` image:
+
+```sh
+NATIVE_PROVIDER_FIXTURE_PYTHON=/usr/bin/python3.14 \
+NATIVE_PROVIDER_FIXTURE_DEPS="$PWD/target/m201-provider-fenced/python" \
+CARGO_TARGET_DIR=target/m201-provider-fenced/rust CARGO_PROFILE_TEST_DEBUG=0 \
+CARGO_INCREMENTAL=0 cargo test --offline --locked -j 2 -p flow-store-postgres \
+  --test provider_fenced_postgres -- --ignored --exact \
+  supervised_provider_fenced_postgres --nocapture
+```
+
+The existing disposable fixture starts PostgreSQL with `--pull=never`,
+`--network=none`, no TCP listener, and local trust confined to a private host
+directory. It verifies version `160004` and uses a fresh database per case. Of
+the role subprocesses, only the native caller (UID 2) receives a directory FD
+for the fixture socket. The provider (UID 1) gets neither that FD nor a database
+setting.
+The task UID (3) is separately mapped but no task body runs. Use a short
+temporary directory path for the fixture's Unix socket.
+
+| Case | Provider evidence | PostgreSQL evidence |
+| --- | --- | --- |
+| Intact | One PUT produced a provisional token and one GET selected that exact token. | A second session sees no receipt, bundle or outbox event after PUT, then sees the exact accepted receipt and bundle after completion. Replay with zero bytes and an expired deadline returns that same receipt without another provider exchange. |
+| Corrupt or missing | One GET selected the PUT version; the offline transport returned same-length corrupted bytes or `404 NoSuchVersion`. | The existing verifier reports `ARTIFACT_DIGEST_MISMATCH` or `ARTIFACT_UNAVAILABLE`; there is no accepted receipt, bundle or outbox event. |
+| Stale fence | The exact GET reads intact bytes. | A separate SQL session cancels the claimed attempt after PUT. Completion reports `Stale`; there is no accepted receipt, bundle or outbox event. |
+| Unknown PUT | The transport consumes the bytes but does not reply. The supervisor times out and reaps its child; the caller sees `OutcomeUnknown`. No GET, retry or delete is observed. | The fixture does not submit a completion or schedule retry; the invocation is still in flight and there is no accepted receipt, bundle, outbox event or ready work. |
+
+All five cases passed locally with Rust 1.98.1, CPython 3.14.7, Botocore
+1.44.10, and PostgreSQL 16.4. Only the SQL side uses a real service. The
+provider trace is evidence of the request, bytes and supervision, not of live
+S3 durability. This is not installed activation, trusted deployment
+provisioning, scheduler recovery, TLS, cross-host qualification, or a full
+M2-01/M2-02 exit.

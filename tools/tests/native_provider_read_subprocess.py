@@ -101,7 +101,13 @@ def listener(case, deadline):
     role.check(set(os.listdir("/proc/self/fd")) == fd_baseline, "listener leaked an fd")
 
 
-def main(binary, mode="read"):
+SUPERVISED_CASES = (
+    "supervised-verified", "supervised-corrupt", "supervised-missing", "supervised-blocked",
+)
+FENCED_CASES = (*SUPERVISED_CASES, "supervised-stale")
+
+
+def main(binary, mode="read", workspace=None, pg_fd=None):
     from tools.tests import provider_upload_ipc_subprocess as role
 
     role.check_namespace()
@@ -112,12 +118,17 @@ def main(binary, mode="read"):
             "upload-verified", "upload-corrupt", "upload-rejected", "upload-unknown",
             "upload-wrong-peer",
         ),
-        "supervised": (
-            "supervised-verified", "supervised-corrupt", "supervised-missing", "supervised-blocked",
-        ),
+        "supervised": SUPERVISED_CASES,
+        "fenced": FENCED_CASES,
     }[mode]
-    supervised = mode == "supervised"
-    test = "provider_native_role" if mode == "read" else "provider_native_upload_role"
+    supervised = mode in ("supervised", "fenced")
+    test = {
+        "read": "provider_native_role",
+        "upload": "provider_native_upload_role",
+        "supervised": "provider_native_upload_role",
+        "fenced": "fenced_native_caller",
+    }[mode]
+    pg_fd = None if pg_fd is None else int(pg_fd)
     with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=".") as directory:
         scratch = Path(directory)
         os.chown(scratch, 0, role.FIXTURE_GID)
@@ -134,24 +145,24 @@ def main(binary, mode="read"):
             dest.chmod(permissions)
         if supervised:
             stage_supervised(scratch, fixture.parents[1], role)
-        for case in cases:
-            run_case(scratch, role, test, case, supervised)
+        for index, case in enumerate(cases):
+            run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
 
 
-def run_case(scratch, role, test, case, supervised):
+def run_case(scratch, role, test, case, supervised, workspace, pg_fd, index):
     uid = role.TASK if case.endswith("wrong-peer") else role.PROVIDER
     cwd = scratch / case
     cwd.mkdir()
     endpoint = cwd / "endpoint"
     endpoint.mkdir(mode=0o750)
     os.chown(endpoint, uid, role.FIXTURE_GID)
-    deadline = monotonic() + (12 if supervised else role.EXCHANGE_SECONDS)
+    deadline = monotonic() + (20 if pg_fd is not None else 12 if supervised else role.EXCHANGE_SECONDS)
     path_setup = "import sys; sys.path.insert(0, '/proc/self/cwd'); "
     if supervised:
         bootstrap = (
             path_setup + "sys.path.append('/proc/self/cwd/deps'); "
             "from tools.tests.native_provider_supervised import listener; "
-            "listener(sys.argv[1], sys.argv[3], float(sys.argv[2]))"
+            "listener(sys.argv[1], sys.argv[3], float(sys.argv[2]), sys.argv[4] or None)"
         )
         steps = ("put",) if case == "supervised-blocked" else ("put", "get")
     else:
@@ -163,14 +174,17 @@ def run_case(scratch, role, test, case, supervised):
     }
     if len(steps) == 2:
         env["NATIVE_PROVIDER_FIXTURE_READ_ENDPOINT"] = f"/proc/self/cwd/{case}/endpoint/get"
+    if pg_fd is not None:
+        env["NATIVE_PROVIDER_FIXTURE_PG_FD"] = str(pg_fd)
+        env["NATIVE_PROVIDER_FIXTURE_PG_DB"] = f"fenced_{index}"
 
     with ExitStack() as cleanup:
         cleanup.callback(os.chown, endpoint, 0, role.FIXTURE_GID)
 
-        def spawn(argv, uid, env):
+        def spawn(argv, uid, env, *, pass_fds=()):
             child = subprocess.Popen(
                 argv, cwd=scratch, user=uid, group=role.FIXTURE_GID,
-                extra_groups=(), stdin=subprocess.DEVNULL, env=env, close_fds=True,
+                extra_groups=(), stdin=subprocess.DEVNULL, env=env, pass_fds=pass_fds,
             )
 
             def stop():
@@ -183,10 +197,10 @@ def run_case(scratch, role, test, case, supervised):
 
         providers = []
         for step in steps:
-            provider = spawn(
-                [sys.executable, "-I", "-S", "-B", "-c", bootstrap, case, str(deadline), step],
-                uid, {},
-            )
+            provider = spawn([
+                sys.executable, "-I", "-S", "-B", "-c", bootstrap,
+                case, str(deadline), step, workspace or "",
+            ], uid, {})
             providers.append(provider)
             ready = endpoint / (f"{step}.ready" if supervised else "ready")
             while not ready.exists():
@@ -194,7 +208,7 @@ def run_case(scratch, role, test, case, supervised):
                 sleep(min(0.01, role.remaining(deadline)))
         native = spawn(
             ["/proc/self/cwd/client", "--ignored", "--exact", test, "--nocapture"],
-            role.CALLER, env,
+            role.CALLER, env, pass_fds=() if pg_fd is None else (pg_fd,),
         )
         role.check(native.wait(timeout=role.remaining(deadline)) == 0, f"native {case} failed")
         if supervised:

@@ -5,6 +5,7 @@ import select
 import signal
 import socket
 from base64 import b64encode
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from traceback import print_exc
@@ -30,8 +31,9 @@ BINDING = StorageBinding(
 VERSIONING = b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
 
 
-def listener(case, step, deadline):
+def listener(case, step, deadline, workspace=None):
     role.check(os.getresuid() == (role.PROVIDER,) * 3, "wrong supervised listener UID")
+    binding = BINDING if workspace is None else replace(BINDING, workspace_id=workspace)
     baseline = set(os.listdir("/proc/self/fd"))
     endpoint = Path(case) / "endpoint"
     path = endpoint / step
@@ -50,14 +52,15 @@ def listener(case, step, deadline):
         role.check(url.hostname == "s3.example.invalid", "wrong offline endpoint")
         role.check("Authorization" not in request.headers, "unexpected credentials")
         role.check(
-            request.headers["x-amz-expected-bucket-owner"] == BINDING.expected_owner.encode(),
+            request.headers["x-amz-expected-bucket-owner"] == binding.expected_owner.encode(),
             "wrong expected owner",
         )
-        bucket = f"/{BINDING.bucket}"
+        bucket = f"/{binding.bucket}"
         if step == "put" and event == "versioning":
             role.check(request.method == "GET" and url.path == bucket, "wrong versioning request")
             return AWSResponse(request.url, 200, {}, Body(VERSIONING))
-        key = f"rustflow/artifacts/{'ab' * 16}/blob-{role.DIGEST.hexdigest()}"
+        namespace = binding.workspace_id.removeprefix("workspace:r128:")
+        key = f"rustflow/artifacts/{namespace}/blob-{role.DIGEST.hexdigest()}"
         role.check(url.path == f"{bucket}/{key}", "wrong object key")
         headers = {"x-amz-version-id": role.VERSION}
         if step == "put" and event == "PUT":
@@ -120,7 +123,7 @@ def listener(case, step, deadline):
             status = serve_s3_once_supervised(
                 conn,
                 ipc.DeploymentRoles(role.PROVIDER, role.CALLER, role.TASK),
-                BINDING,
+                binding,
                 make_client,
                 deadline=min(deadline, monotonic() + (2 if blocked else 5)),
             )

@@ -56,7 +56,7 @@ impl ProviderReadEndpoint {
         let object = reference
             .s3_object()
             .ok_or(Error("ARTIFACT_BACKEND_MISMATCH"))?;
-        if !self.0.matches(reference.workspace_id(), &object.bucket) {
+        if !self.0.matches(reference.workspace_id(), object.bucket) {
             return Err(Error("ARTIFACT_STORAGE_MISMATCH"));
         }
         if reference.byte_count() > MAX_BYTES {

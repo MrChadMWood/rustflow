@@ -136,7 +136,7 @@ pub(super) fn request_header(
     }
     let mut packet = [0; REQUEST_HEADER];
     packet[..4].copy_from_slice(magic);
-    for (pair, byte) in hex.chunks_exact(2).zip(&mut packet[4..36]) {
+    for (pair, byte) in hex.as_chunks::<2>().0.iter().zip(&mut packet[4..36]) {
         *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     packet[36..].copy_from_slice(&count.to_be_bytes());
