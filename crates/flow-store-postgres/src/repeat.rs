@@ -159,7 +159,7 @@ fn risk(risk: RepeatRisk) -> &'static str {
 }
 
 pub(super) fn is_selected_replacement(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<bool, Error> {
     Ok(tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.deliberate_repeat WHERE (run,revision,task) = ($1,$2,$3))", &params(id))?.try_get(0)?)

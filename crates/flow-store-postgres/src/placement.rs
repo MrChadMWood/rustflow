@@ -283,7 +283,10 @@ pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Op
     Ok(lock_head_state(tx, activation)?.revision)
 }
 
-pub(super) fn lock_head_state(tx: &mut impl TransactionSql, activation: bool) -> Result<Head, Error> {
+pub(super) fn lock_head_state(
+    tx: &mut impl TransactionSql,
+    activation: bool,
+) -> Result<Head, Error> {
     // In READ COMMITTED the locking read returns the latest row after a wait.
     // Do not join the snapshot here: it may have committed while this statement waited.
     query_head(
@@ -297,7 +300,7 @@ pub(super) fn lock_head_state(tx: &mut impl TransactionSql, activation: bool) ->
 }
 
 pub(super) fn registered_slot(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     incarnation: &str,
 ) -> Result<String, Error> {
@@ -312,7 +315,7 @@ pub(super) fn registered_slot(
 }
 
 pub(super) fn check_claim(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     revision: i64,
     invocation: &LockedInvocation,
     incarnation: &str,

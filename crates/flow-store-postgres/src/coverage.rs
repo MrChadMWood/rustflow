@@ -180,7 +180,7 @@ fn standalone(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, E
 }
 
 pub(super) fn validate_pin(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     namespace: &str,
 ) -> Result<(), Error> {

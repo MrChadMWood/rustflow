@@ -345,7 +345,7 @@ pub(super) fn retained_intent(
 }
 
 pub(super) fn read_protected_pins(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     namespace: &str,
 ) -> Result<(String, Option<ProtectedConsumptionIntent>), Error> {
@@ -363,7 +363,7 @@ pub(super) fn read_protected_pins(
 }
 
 pub(super) fn still_pending(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     intent: &ProtectedConsumptionIntent,
 ) -> Result<bool, Error> {
     let scope = intent.scope_digest();

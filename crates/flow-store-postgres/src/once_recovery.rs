@@ -126,7 +126,7 @@ impl PostgresTasks {
 }
 
 pub(super) fn is_selected_replacement(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<bool, Error> {
     Ok(tx

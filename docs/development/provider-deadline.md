@@ -468,34 +468,42 @@ observes no task launch connection, provider handoff ticket, GET or PUT.
 The observer is only a test oracle: it does not supply dispatch authority or
 establish when the backend has cleaned up.
 
-This test injects a disconnect, **not** a caller-owned SQL deadline. Setting
-server-side lock or statement timeouts does not bound startup, reads or the
-wait for a `COMMIT` acknowledgment. Native `claim_inner` still needs a shared
-refactor before bounded dispatch can be tested:
+That variant injects a disconnect. For a caller-owned SQL deadline, use the
+same command with
+`runner::object_io::provider::attempt_fenced_fixture::deadline_owned_native_claim_commit_postgres`.
+The relay waits for the deadline owner to close its socket after withholding
+the real PostgreSQL `COMMIT` response and idle `ReadyForQuery`; it does not
+disconnect the caller to make the call return. An independent session sees
+the committed attempt while the response is held. The same no-handoff,
+no-launch, no-retry and debt assertions apply. The claim owner opens its own
+connection only after the ordinary preclaim reservation and does not borrow
+renewal or acceptance capacity. The preceding mapped miss still uses the
+synchronous session.
 
-1. Split request/route validation and the transaction decision from the
-   synchronous `PostgresTasks::command` wrapper. Both wrappers must use the
-   same active-deployment lock and entire claim decision via `TransactionSql`:
-   placement/worker, invocation/cutoff/route and pins, predecessors, scope and
-   coverage, consumption/retry, key reservation, attempt/lease insertion and
-   once retention. Widen the reachable helpers rather than copying an ordinary
-   subset of SQL. In particular, share the protected-key savepoint contract:
-   on a partial key conflict, roll back **all** newly inserted keys inside the
-   transaction before returning no claim. The existing owned `Exchange` has no
-   equivalent to `Transaction::savepoint`; a plain insert or separate
-   transaction does not preserve that behavior.
-2. Extract the Unix `Session` startup/attach and transaction driver from
-   renewal/acceptance ownership. Give a separate one-shot claim owner the
-   ordinary preclaim reservation, not a renewal or acceptance slot. Preserve
-   `READ COMMITTED`, write settings and lock order. Use one absolute deadline
-   from connect/startup through final `ReadyForQuery`; expose `Some` or `None`
-   only after acknowledged commit, and any domain/placement rejection only
-   after acknowledged rollback (or before an exchange). Retire on an unknown
-   outcome and retain task/SQL debt; do not infer cleanup from disconnection.
-3. Exercise startup, lock and lost-commit deadlines through that owner and
-   compare both known-miss and unknown outcomes with independent observation.
-   Neither a committed row found later nor a timeout authorizes the body,
-   provider work or retry. Supported capacity recovery remains separate.
+Both wrappers use the entire native `ClaimRequest` decision via
+`TransactionSql`, not ordinary-only SQL: active deployment, placement/worker,
+invocation/cutoff/route and pins, predecessor evidence, scope and coverage,
+consumption/retry, protected keys, attempt/lease insertion and once retention.
+The same savepoint rolls back **all** newly inserted keys on a partial key
+conflict before returning no claim. Lock order and the database clock still
+govern admission and the lease.
+
+The Unix-only, opt-in one-shot owner shares startup and transaction framing
+with renewal/acceptance, using one absolute deadline from connect through
+final `ReadyForQuery`. It preserves `READ COMMITTED` and native write settings.
+It exposes an admission or a database miss only after acknowledged commit,
+and a database domain/placement rejection only after acknowledged rollback.
+Pure request/route checks can return before any exchange. An unknown outcome
+retires the local owner; neither a timeout nor an independently observed row
+authorizes dispatch or retry. Even an acknowledged decision is not an
+acknowledgment of backend exit.
+
+The store tests `owned_control::tests::native_claim_startup_without_ready_retires_socket`
+and `owned_control::tests::native_claim_acknowledges_decisions_and_bounds_lock_wait`
+cover withheld startup readiness, a real invocation-lock wait, and separate
+acknowledged miss, rejection, and admission. The one-shot owner is not used
+by the public runner, and this does not enable shared dispatch, remote TLS,
+or capacity recovery.
 
 ### Fresh worker consumes an accepted ordinary return (opt-in)
 

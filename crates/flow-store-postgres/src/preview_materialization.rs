@@ -660,7 +660,7 @@ pub(super) fn verify_mixed_request(
 /// Under the invocation lock, capture the committed predecessor evidence and
 /// verify both exact scalar receipts before a two-input producer can reserve.
 pub(super) fn claim_predecessors(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
     head: &placement::Head,

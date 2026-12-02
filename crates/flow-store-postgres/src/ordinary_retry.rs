@@ -160,7 +160,7 @@ struct Scheduled {
 }
 
 fn scheduled(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
 ) -> Result<Option<Scheduled>, Error> {
     let Some(policy) = invocation.retry else {
@@ -189,7 +189,7 @@ fn scheduled(
 // Called with the invocation locked; reads the immutable audit and uses a
 // fresh database clock, never the time of an earlier discovery page.
 pub(super) fn claimable(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
     deployment: &Deployment,
     placement: &placement::Head,

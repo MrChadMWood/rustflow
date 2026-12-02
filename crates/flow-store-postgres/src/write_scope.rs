@@ -30,7 +30,10 @@ fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
     keys
 }
 
-pub(super) fn declaration(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<Vec<Row>, Error> {
+pub(super) fn declaration(
+    tx: &mut impl TransactionSql,
+    id: &InvocationId,
+) -> Result<Vec<Row>, Error> {
     let rows = tx.query(
         "SELECT kind,name,slice FROM flow_native_v1.declared_write
         WHERE (run,revision,task) = ($1,$2,$3) ORDER BY kind,name,slice LIMIT 257",
@@ -82,7 +85,7 @@ pub(super) fn declare(
 }
 
 pub(super) fn check_claim(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     transfer: Option<i64>,
 ) -> Result<Option<bool>, Error> {
@@ -95,7 +98,7 @@ pub(super) fn check_claim(
     Ok((!reservations_block(tx, id, transfer)?).then_some(true))
 }
 
-pub(super) fn lock_anchors(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+pub(super) fn lock_anchors(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
     let rows = declaration(tx, id)?;
     if rows.is_empty() {
         return Ok(false);
@@ -122,7 +125,7 @@ pub(super) fn lock_anchors(tx: &mut Transaction<'_>, id: &InvocationId) -> Resul
 /// Use a fresh READ COMMITTED statement after locking anchors. Skipping a
 /// reservation never skips guard validation, which each caller does separately.
 pub(super) fn reservations_block(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     transfer: Option<i64>,
 ) -> Result<bool, Error> {
@@ -135,7 +138,7 @@ pub(super) fn reservations_block(
 }
 
 pub(super) fn reserve(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     epoch: i64,
 ) -> Result<i64, Error> {

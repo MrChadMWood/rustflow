@@ -904,7 +904,10 @@ def out(value):
             retained_objects: Default::default(),
         };
         let (pool, _) = admission(2 * cap, 1);
-        if case == "cleanup-task-fenced-claim-lost" {
+        if matches!(
+            case,
+            "cleanup-task-fenced-claim-lost" | "cleanup-task-fenced-claim-deadline"
+        ) {
             // Keep the provider rendezvous live, but never spend its ticket or
             // enter the deployment's task launch exchange without a grant.
             super::attempt_fenced_fixture::lose_claim_commit(
@@ -913,6 +916,7 @@ def out(value):
                 &objects,
                 &input,
                 &root.join("private"),
+                case.ends_with("-deadline"),
             );
             drop(handoff);
             return;

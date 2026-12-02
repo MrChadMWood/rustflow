@@ -22,10 +22,15 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::NAMESPACE;
-use flow_store_postgres::{Error, PostgresTasks, owned_control::Acceptance};
+use flow_store_postgres::{
+    Error, PostgresTasks,
+    owned_control::{Acceptance, claim_ordinary_once},
+};
 use postgres::{Client, Config, NoTls};
 use std::{
     env,
+    fs::File,
+    os::fd::AsRawFd,
     os::unix::net::UnixListener,
     path::{Path, PathBuf},
     process::Command,
@@ -53,6 +58,12 @@ fn deployment_owned_attempt_fenced_postgres() {
 #[ignore = "requires cached postgres:16.4 and Linux mapped roles"]
 fn lost_native_claim_commit_postgres() {
     run_fixture("claim-commit-lost");
+}
+
+#[test]
+#[ignore = "requires cached postgres:16.4 and Linux mapped roles"]
+fn deadline_owned_native_claim_commit_postgres() {
+    run_fixture("claim-commit-deadline");
 }
 
 #[test]
@@ -410,18 +421,26 @@ pub(super) fn lose_claim_commit(
     objects: &ObjectPlan,
     retained: &ArtifactRef,
     private: &Path,
+    deadline_owned: bool,
 ) {
     let (store, observer, worker) = seed_predecessor(pool, entry, objects, retained);
     let id = &entry.invocation.id;
-    assert_eq!(observer.ready(None, 16).unwrap().ready, [id.clone()]);
+    assert_eq!(
+        observer.ready(None, 16).unwrap().ready,
+        std::slice::from_ref(id)
+    );
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
-    let socket = private.join(".s.PGSQL.5432");
+    // Keep the path presented to sockaddr_un short, even for a long TMPDIR.
+    let private = File::open(private).unwrap();
+    let dir = PathBuf::from(format!("/proc/self/fd/{}", private.as_raw_fd()));
+    let socket = dir.join(".s.PGSQL.5432");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     thread::scope(|scope| {
-        let (closed, _wait_closed) = mpsc::sync_channel(1);
-        let relay = scope.spawn(|| {
+        let (closed, wait_closed) = mpsc::sync_channel(1);
+        let observed_worker = &worker;
+        let relay = scope.spawn(move || {
             // The attach snapshot is first, the ordinary claim is second.
             relay::at_commit(listener, &upstream, 2, closed, |_, _| {
                 // Observe the committed attempt independently while the reply
@@ -436,18 +455,46 @@ pub(super) fn lose_claim_commit(
                 assert_eq!(row.get::<_, i64>(1), 1);
                 assert_eq!(row.get::<_, &str>(2), "active");
                 assert_eq!(row.get::<_, i64>(3), 1);
-                assert_eq!(row.get::<_, &str>(4), worker);
+                assert_eq!(row.get::<_, &str>(4), observed_worker);
+                if deadline_owned {
+                    // Keep both sockets open until the deadline owner retires
+                    // its end. The fault is a withheld reply, not a disconnect.
+                    assert!(matches!(wait_closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
+                    assert!(wait_closed.recv_timeout(Duration::from_secs(4)).unwrap());
+                }
             });
         });
-        let mut claimant =
-            PostgresTasks::attach(connect_via(private, config), store.deployment().clone())
-                .unwrap();
-        let result = provider_attempt::claim_with(pool, entry, objects, |id| {
-            claimant.claim(id, &worker, child::LEASE_MS)
-        });
-        assert!(
-            matches!(result, Err(ClaimFailure::Unacknowledged(Error::Database(ref e))) if e.is_closed())
-        );
+        if deadline_owned {
+            let budget = Duration::from_millis(900);
+            let start = Instant::now();
+            // Connect, attach, and decide only after the independent ordinary
+            // attempt reservation, using one absolute cutoff across all three.
+            let result = provider_attempt::claim_with(pool, entry, objects, |id| {
+                claim_ordinary_once(
+                    &socket,
+                    &config,
+                    store.deployment(),
+                    id,
+                    &worker,
+                    child::LEASE_MS,
+                    start + budget,
+                )
+            });
+            assert!(matches!(
+                result,
+                Err(ClaimFailure::Unacknowledged(Error::ControlUnacknowledged))
+            ));
+            assert!((budget..Duration::from_secs(3)).contains(&start.elapsed()));
+        } else {
+            let result = provider_attempt::claim_with(pool, entry, objects, |id| {
+                let mut claimant =
+                    PostgresTasks::attach(connect_via(&dir, config), store.deployment().clone())?;
+                claimant.claim(id, &worker, child::LEASE_MS)
+            });
+            assert!(
+                matches!(result, Err(ClaimFailure::Unacknowledged(Error::Database(ref e))) if e.is_closed())
+            );
+        }
         relay.join().unwrap();
     });
     std::fs::remove_file(socket).unwrap();

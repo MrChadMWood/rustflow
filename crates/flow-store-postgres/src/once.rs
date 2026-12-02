@@ -168,14 +168,14 @@ impl flow_model::once_admission::GatedOncePlanning for PostgresTasks {
     }
 }
 
-pub(super) fn blocks_claim(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+pub(super) fn blocks_claim(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
     Ok(tx.query_one("SELECT EXISTS(SELECT 1 FROM flow_native_v1.declared_write d
         JOIN flow_native_v1.once_guard g ON g.asset = d.name AND (g.slice = d.slice OR g.slice = '' OR d.slice = '')
         WHERE (d.run,d.revision,d.task) = ($1,$2,$3) AND d.kind = 'asset')", &params(id))?.try_get(0)?)
 }
 
 fn admission(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     namespace: &str,
 ) -> Result<OnceAdmission, Error> {
@@ -198,7 +198,7 @@ fn admission(
 }
 
 pub(super) fn retain(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     namespace: &str,
     attempt: &str,

@@ -1,6 +1,7 @@
 //! Native control owner exposed only to Unix evidence tests.
 
 use super::*;
+use postgres::{Statement, ToStatement};
 use std::{
     future::{Future, poll_fn},
     path::Path,
@@ -67,39 +68,7 @@ impl Control {
         deployment: Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
-        validate(
-            valid_deployment(&deployment)
-                && config.get_user().is_some()
-                && config.get_dbname().is_some()
-                && config.get_ssl_mode() == SslMode::Disable,
-        )?;
-        let runtime = Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .map_err(|_| Error::ControlUnacknowledged)?;
-        let (client, connection) = within(&runtime, until, async {
-            let stream = UnixStream::connect(path)
-                .await
-                .map_err(|_| Error::ControlUnacknowledged)?;
-            // Includes startup/authentication through ReadyForQuery; no DNS,
-            // connector thread, internal socket clone, or driver task.
-            Ok(config.connect_raw(stream, NoTls).await?)
-        })?;
-        let mut session = Session {
-            runtime,
-            client,
-            connection,
-        };
-        session.transaction(
-            until,
-            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-            READ_SETTINGS,
-            |tx| {
-                inspect_deployment(tx, &deployment)?;
-                verify_attach_format(tx)
-            },
-        )?;
+        let session = Session::attach(path, config, &deployment, until)?;
         Ok(Self {
             deployment,
             session: Some(session),
@@ -130,7 +99,79 @@ impl Control {
     }
 }
 
+/// Fixture only. Uses a fresh connection for one ordinary claim, from attach
+/// through final acknowledgment. The caller must reserve its task and SQL/FD
+/// capacity before calling. A decision ACK does not acknowledge backend exit;
+/// an unacknowledged exchange also leaves the task outcome unknown.
+pub fn claim_ordinary_once(
+    path: &Path,
+    config: &Config,
+    deployment: &Deployment,
+    id: &InvocationId,
+    worker: &str,
+    lease_ms: u32,
+    until: Instant,
+) -> Result<Option<Admission>, Error> {
+    let Some(request) =
+        protected::ClaimRequest::new(id, worker, lease_ms, protected::ClaimRoute::Ordinary)?
+    else {
+        return Ok(None);
+    };
+    let mut session = Session::attach(path, config, deployment, until)?;
+    session.transaction(
+        until,
+        "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        WRITE_SETTINGS,
+        |tx| {
+            lock_active_deployment(tx, deployment)?;
+            request.decide(tx, deployment)
+        },
+    )
+}
+
 impl Session {
+    fn attach(
+        path: &Path,
+        config: &Config,
+        deployment: &Deployment,
+        until: Instant,
+    ) -> Result<Self, Error> {
+        validate(
+            valid_deployment(deployment)
+                && config.get_user().is_some()
+                && config.get_dbname().is_some()
+                && config.get_ssl_mode() == SslMode::Disable,
+        )?;
+        let runtime = Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .map_err(|_| Error::ControlUnacknowledged)?;
+        let (client, connection) = within(&runtime, until, async {
+            let stream = UnixStream::connect(path)
+                .await
+                .map_err(|_| Error::ControlUnacknowledged)?;
+            // Includes startup/authentication through ReadyForQuery; no DNS,
+            // connector thread, internal socket clone, or driver task.
+            Ok(config.connect_raw(stream, NoTls).await?)
+        })?;
+        let mut session = Session {
+            runtime,
+            client,
+            connection,
+        };
+        session.transaction(
+            until,
+            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            READ_SETTINGS,
+            |tx| {
+                inspect_deployment(tx, deployment)?;
+                verify_attach_format(tx)
+            },
+        )?;
+        Ok(session)
+    }
+
     fn transaction<T>(
         &mut self,
         until: Instant,
@@ -152,7 +193,9 @@ impl Session {
                 exchange.batch("COMMIT")?;
                 Ok(value)
             }
-            Err(error @ (Error::Rejected(_) | Error::UnsupportedFormat)) => {
+            Err(
+                error @ (Error::Rejected(_) | Error::PlacementDenied(_) | Error::UnsupportedFormat),
+            ) => {
                 exchange.batch("ROLLBACK")?;
                 Err(error)
             }
@@ -217,8 +260,18 @@ impl TransactionSql for Exchange<'_> {
     fn query_one(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Row, Error> {
         self.drive(async |client: &tokio_postgres::Client| client.query_one(sql, params).await)
     }
-    fn execute(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Error> {
+    fn prepare(&mut self, sql: &str) -> Result<Statement, Error> {
+        self.drive(async |client: &tokio_postgres::Client| client.prepare(sql).await)
+    }
+    fn execute(
+        &mut self,
+        sql: &(impl ToStatement + ?Sized),
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, Error> {
         self.drive(async |client: &tokio_postgres::Client| client.execute(sql, params).await)
+    }
+    fn batch_execute(&mut self, sql: &str) -> Result<(), Error> {
+        self.batch(sql)
     }
 }
 

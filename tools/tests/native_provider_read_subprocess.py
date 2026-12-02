@@ -124,6 +124,7 @@ SUPERVISED_CASES = (
 FENCED_CASES = (*SUPERVISED_CASES, "supervised-stale")
 ATTEMPT_FENCED_CASES = ("cleanup-task-fenced", "cleanup-task-fenced-stale")
 CLAIM_LOST_CASE = "cleanup-task-fenced-claim-lost"
+CLAIM_DEADLINE_CASE = "cleanup-task-fenced-claim-deadline"
 REPLACEMENT_CASES = ("replacement-producer", "replacement-consumer", "replacement-missing")
 
 
@@ -150,6 +151,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
                     "cleanup-task-aborted"),
         "attempt-fenced": ATTEMPT_FENCED_CASES,
         "claim-commit-lost": (CLAIM_LOST_CASE,),
+        "claim-commit-deadline": (CLAIM_DEADLINE_CASE,),
         "replacement": REPLACEMENT_CASES,
     }[mode]
     supervised = mode in ("supervised", "fenced")
@@ -163,10 +165,11 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "handoff": "runner::object_io::provider::tests::cleanup_native_caller",
         "attempt-fenced": "runner::object_io::provider::tests::cleanup_native_caller",
         "claim-commit-lost": "runner::object_io::provider::tests::cleanup_native_caller",
+        "claim-commit-deadline": "runner::object_io::provider::tests::cleanup_native_caller",
         "replacement": "runner::object_io::provider::tests::cleanup_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
-    attempt_fenced = mode in ("attempt-fenced", "claim-commit-lost")
+    attempt_fenced = mode in ("attempt-fenced", "claim-commit-lost", "claim-commit-deadline")
     handoff = attempt_fenced or mode in ("handoff", "replacement")
     cleanup_mode = handoff or mode == "cleanup"
     if attempt_fenced or mode == "replacement":
@@ -283,7 +286,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
     data = base / "data"
     data.mkdir(mode=0o700, parents=True)
     replacement = case in REPLACEMENT_CASES
-    claim_lost = case == CLAIM_LOST_CASE
+    claim_lost = case in (CLAIM_LOST_CASE, CLAIM_DEADLINE_CASE)
     deployed_task = replacement or case.startswith("cleanup-task")
     if replacement or claim_lost:
         private = base / "private"
