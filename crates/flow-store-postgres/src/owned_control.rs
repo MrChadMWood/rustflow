@@ -195,6 +195,44 @@ pub fn fixture_transaction<T, E: From<Error>>(
     Ok(value)
 }
 
+/// Deployment-owner provisioning only, after an acknowledged ordinary claim.
+/// Run the side-table bind under the native locks, without renewing, claiming
+/// or accepting. Never pass admissions reconstructed from untrusted requests.
+#[cfg(feature = "unix-control-test")]
+pub fn fixture_bind_original_ordinary<E: From<Error>>(
+    path: &Path,
+    config: &Config,
+    admission: &Admission,
+    until: Instant,
+    bind: impl FnOnce(&mut dyn FixtureSql, i64) -> Result<(), E>,
+) -> Result<(), E> {
+    let fence = &admission.fence;
+    validate(valid_fence(fence) && admission.invocation.id == fence.invocation)?;
+    let mut session = Session::attach(path, config, &fence.deployment, until)?;
+    let mut tx = session.begin(
+        until,
+        "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        WRITE_SETTINGS,
+    )?;
+    lock_active_deployment(&mut tx, &fence.deployment)?;
+    let invocation = lock_invocation(&mut tx, &fence.invocation)?;
+    let live = invocation
+        .as_ref()
+        .ok_or(Error::Rejected(Rejection::Stale))?;
+    if !live.ordinary || live.invocation != admission.invocation {
+        return Err(Error::Rejected(Rejection::Stale).into());
+    }
+    ordinary_object::check_cutoff_route(&mut tx, &fence.deployment, live)?;
+    let (attempt, now) = active_fence(&mut tx, invocation.as_ref(), fence)?;
+    let expires = admission.lease_until_ms.min(attempt.deadline);
+    if now >= expires {
+        return Err(Error::Rejected(Rejection::Stale).into());
+    }
+    bind(&mut tx, expires)?;
+    tx.commit()?;
+    Ok(())
+}
+
 impl Session {
     fn attach(
         path: &Path,

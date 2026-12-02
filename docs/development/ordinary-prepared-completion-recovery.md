@@ -71,6 +71,58 @@ cross-checks the record against the requested key. No pin is unresolved (the
 original publication could still be in flight); mismatch, invalid records and
 SQL errors fail closed and are not treated as misses.
 
+## Deployment-owned publication binding (internal contract)
+
+The role-bound adapter is exercised on Unix PostgreSQL but is not selected by
+installed commands. `bind_original` takes a deployment-owned endpoint and a
+dedicated, pre-provisioned publisher login. The trusted original control owner
+supplies the *acknowledged* native `Admission`, its already-chosen stable commit
+key, and the exact envelope it prepares after obtaining the provisional version.
+None of these authority inputs comes from a task, provider request, recovery
+selector, or caller-supplied pin. An issuer cannot use a deserialized admission
+as proof of a fresh claim response.
+
+Binding compares the full fence and stable commit with the canonical envelope.
+Under existing native deployment, invocation and attempt locks it rechecks the
+ordinary route, original invocation and exact live fence (including the worker
+incarnation). It neither claims nor renews. In that transaction it inserts the
+immutable binding of the role OID **and** name to the original deployment,
+attempt, commit key and SHA-256 of the exact envelope. One role, one scoped
+attempt and one scoped commit can participate only once. It checks `fsync`,
+requires synchronous COMMIT acknowledgment, and uses one absolute deadline
+through startup, native checks and COMMIT. An uncertain bind stops the original
+send path even if the binding was retained; do not automatically bind again.
+
+The deployment provisions the role and authentication before use. Give the
+publisher only schema `USAGE` and `EXECUTE` on `publish(bytea)`, not table,
+schema-creation, helper-function, native, or role-grant privileges. The protected
+function uses `session_user` to find the authorization, not a role, key, fence
+or label supplied by the client. It checks length and the exact granted digest,
+then shares the same bounded inventory decision as the privileged older fixture.
+Neither task nor provider receives the publisher connection or credential. The
+issuer rejects privileged or member roles; the deployment must also keep the
+login dedicated and not broaden role grants, reassign credentials or reuse role
+identities. The tested publisher uses synchronous COMMIT on a one-shot owned
+connection, and no local or private-path CAS is involved.
+
+The binding expires no later than the acknowledged lease used for issuance.
+Publication checks the active deployment and checks that expiry *after* waiting
+for the inventory lock. Cancellation after issuance does not revoke the already
+authorized **metadata bytes** inside that window; it still removes native
+completion authority, which inventory cannot confer. Only an original caller
+with its own still-confirmed window could use a fresh publication ACK before
+calling native acceptance. A timed-out/restarted caller must not publish again
+or take a fresh send path. No public API can mint or spend these bindings.
+
+In this dedicated single-deployment database, give an independently authenticated
+trusted recovery reader only schema `USAGE` and `SELECT` on `deployment` (a
+two-column identity view) and `pin`. Those reads expose this deployment's stored
+envelopes, so do not grant them to tasks, providers, or a reader restricted to
+another tenant. The reader can discover from the scoped commit key in a bounded
+read-only snapshot with no native table privileges. Native receipt replay is a
+**separate** authority with its existing constraints; the inventory reader role
+does not itself attach a native receipt owner.
+
 ## Native replay, not acceptance
 
 On an exact reopen, `replay()` supplies `&Completion` and `&ResultBundle`
@@ -85,21 +137,23 @@ task or attempt cutoff or reactivate an old fence.
 
 ## Blockers to installed wiring
 
-The fixture trusts connections to a disposable database. A deployment row
-match is not caller authentication, and a writer with unrestricted SQL access
-can bypass the adapter. Installed use still needs trusted endpoint provisioning
-and writer/reader authentication and privileges, including binding the original
-producer's publication to the exact live operation rather than letting a worker
-pre-pin an arbitrary commit key. The bounded owned exchange is Unix-only
-fixture plumbing, not a supported remote connection or an installed authority
-boundary. Installed use still needs cross-host availability with bounded
-authenticated startup and refusal/retirement on ambiguous publication (or
-explicit refusal of unsupported endpoints), and aggregate
-admission/retention and restore rules that do not collect unresolved records or
-versions. The serial table lock and 64-slot lifetime quota are fixture policies,
-not supported production sizing. No public path or native acceptance change is
-introduced. Do not send installed final acceptance on the strength of this
-fixture, a caller-private artifact root, a directory scan, or a supplied hash.
+The older combined replacement fixture still trusts its disposable database
+connections; it does not select the role-bound adapter. A deployment row match
+is not authentication, and a writer with unrestricted SQL access can bypass the
+adapter. Installed wiring needs a deployment-owned **publisher provisioner**:
+it must supply the authenticated dedicated publisher endpoint/login to the
+trusted control owner, reserve issuance capacity, bind from that owner's exact
+acknowledged operation and envelope before send, and keep issuer and publisher
+authority out of task/provider environments. The test has no production login
+allocation, credential delivery/revocation or confirmed-renewal binding policy.
+The bounded Unix exchange does not qualify remote TLS/authentication; installed
+use must bound supported remote startup/exchanges or explicitly refuse those
+endpoints. Aggregate admission, retention and restore must not collect unresolved
+records or versions. The serial table lock and 64-slot lifetime quota are
+fixture policies, not supported production sizing. No native acceptance change
+or public activation is introduced. Do not send installed final acceptance on
+the strength of these fixtures, a caller-private artifact root, a directory
+scan, or a supplied hash.
 
 ## Focused evidence
 
@@ -132,6 +186,41 @@ RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
 Four CAS/record tests, the shared startup-without-ReadyForQuery test, and the
 opt-in cases above passed. The PostgreSQL runs used separate disposable
 tmpfs-backed instances, limited to one CPU and 320 MiB each.
+
+For the role-bound cases use a fresh instance per case, with the `postgres`
+deployment owner authenticated by peer mapping from the test runner's kernel
+UID and all other logins authenticated by SCRAM (not `trust`):
+
+```text
+local all postgres peer map=inventory_admin
+local all all      scram-sha-256
+```
+
+The server must resolve the runner UID to the system user in the
+`pg_ident.conf` entry `inventory_admin RUNNER_SYSTEM_USER postgres`. With the
+cached container, map the host UID in its passwd database if necessary, and
+reload both auth files before any tests. The scoped fixture uses random login
+secrets held in the Rust test process, not task artifacts or argv. Its SQL
+setup is skipped by normal tests. Run separately against each fresh socket:
+
+```sh
+case=postgres_inventory_operation_bound_roles # or postgres_inventory_operation_bound_roles_lost_ack
+RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
+  cargo test -j 2 --offline --locked -p flow-cli --bin flow-local \
+  "runner::recovery::prepared_ordinary::inventory::tests::$case" -- --ignored --exact
+```
+
+These cases verify a real acknowledged claim, refusal of worker substitution
+and rebinding, rejection of commit/deployment/version changes with the real
+publisher login, refusal to impersonate it at startup, and denial for the
+read-only, task, provider and unbound logins at the relevant SQL boundaries.
+The read-only role sees the original bytes after publication. In the ACK-loss
+case it sees them while the real COMMIT and idle ReadyForQuery are withheld;
+the publisher retires at its cutoff before relay release and never sends
+acceptance. Exact repeat supplies no send authority. There is one attempt,
+one binding and one pin, with no native acceptance or outbox row in either
+case. The real native cancellation check refuses further grants under the old
+fence without erasing discovery. Neither role-bound case performs provider I/O.
 
 The race observes both competing publishers waiting on a real PostgreSQL lock.
 The reader misses the uncommitted pin, then reopens the winner; exact repeat

@@ -1,7 +1,10 @@
 //! Test-only inventory in the original deployment database. No installed selector.
 
 use super::*;
-use flow_store_postgres::owned_control::{FixtureMode, FixtureSql, fixture_transaction};
+use flow_model::native_task::Admission;
+use flow_store_postgres::owned_control::{
+    FixtureMode, FixtureSql, fixture_bind_original_ordinary, fixture_transaction,
+};
 use postgres::Client;
 use std::path::Path;
 use tokio_postgres::Config;
@@ -22,6 +25,7 @@ pub(in crate::runner) enum Publication {
 pub(in crate::runner) enum InventoryError {
     Unacknowledged,
     InvalidRecord,
+    Denied,
     WrongDeployment,
     Conflict,
     Full,
@@ -38,8 +42,11 @@ impl From<postgres::Error> for InventoryError {
 }
 
 impl From<PostgresError> for InventoryError {
-    fn from(_: PostgresError) -> Self {
-        Self::Unacknowledged
+    fn from(error: PostgresError) -> Self {
+        match error {
+            PostgresError::Rejected(flow_model::native_task::Rejection::Stale) => Self::Denied,
+            _ => Self::Unacknowledged,
+        }
     }
 }
 
@@ -63,10 +70,79 @@ pub(in crate::runner) fn initialize(client: &mut Client) -> Result<()> {
             record bytea NOT NULL CHECK (octet_length(record) BETWEEN 1 AND {max_record}),
             digest bytea NOT NULL CHECK (octet_length(digest) = 32),
             PRIMARY KEY (namespace, incarnation, commit_key)
-        );"#,
+        );
+        {}"#,
+        include_str!("inventory.sql"),
         max_record = WIRE.bytes,
     ))?;
     Ok(())
+}
+
+/// Deployment-owner inputs only. The original control owner keeps the
+/// acknowledged admission and its stable commit outside task/provider data.
+/// Its pre-provisioned publisher login is dedicated to this one operation.
+pub(in crate::runner) fn bind_original(
+    owner: &Inventory<'_>,
+    publisher_login: &str,
+    admission: &Admission,
+    stable_commit: &str,
+    prepared: &PreparedOrdinary,
+    until: Instant,
+) -> Result<()> {
+    if prepared.completion.fence != admission.fence || prepared.completion.commit != stable_commit {
+        return Err(InventoryError::Denied);
+    }
+    let record = prepared
+        .canonical_bytes()
+        .map_err(|_| InventoryError::InvalidRecord)?;
+    let digest = identity::sha256_bytes(&record);
+    let deployment = &admission.fence.deployment;
+    fixture_bind_original_ordinary(
+        owner.socket,
+        owner.config,
+        admission,
+        until,
+        |tx, expires| {
+            durable(tx)?;
+            let inserted = tx.execute(
+            "INSERT INTO flow_prepared_ordinary_test.publisher
+                (role_oid, role_name, namespace, incarnation, attempt, commit_key, digest, expires_ms)
+             SELECT r.oid, r.rolname, $2, $3, $4, $5, $6, $7 FROM pg_catalog.pg_roles r
+             WHERE r.rolname::text = $1 AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole
+               AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = r.oid OR roleid = r.oid)",
+            &[&publisher_login, &deployment.namespace, &deployment.incarnation, &admission.fence.attempt, &stable_commit, &&digest[..], &expires],
+        )?;
+            if inserted != 1 {
+                return Err(InventoryError::Denied);
+            }
+            Ok(())
+        },
+    )
+}
+
+/// The publisher only sends canonical bytes. The authenticated login selects
+/// the immutable owner binding; SQL takes no role or operation selector.
+pub(in crate::runner) fn publish_bound(
+    publisher: &Inventory<'_>,
+    prepared: &PreparedOrdinary,
+    until: Instant,
+) -> Result<Publication> {
+    let record = prepared
+        .canonical_bytes()
+        .map_err(|_| InventoryError::InvalidRecord)?;
+    fixture_transaction(
+        publisher.socket,
+        publisher.config,
+        FixtureMode::Publish,
+        until,
+        SETTINGS,
+        |tx| {
+            tx.batch_execute("SET LOCAL synchronous_commit = 'on'")?;
+            let row = tx.query_one("SELECT flow_prepared_ordinary_test.publish($1)", &[&record])?;
+            publication(row.try_get(0)?)
+        },
+    )
 }
 
 /// The producer gets an acknowledgment only after this transaction's COMMIT.
@@ -108,52 +184,41 @@ fn pin_in_transaction(tx: &mut dyn FixtureSql, prepared: &PreparedOrdinary) -> R
     let deployment = &prepared.completion.fence.deployment;
     let commit = &prepared.completion.commit;
     tx.batch_execute("SET LOCAL synchronous_commit = 'on'")?;
+    let row = tx.query_one(
+        "SELECT flow_prepared_ordinary_test.pin_exact($1, $2, $3, $4, $5, NULL)",
+        &[
+            &deployment.namespace,
+            &deployment.incarnation,
+            &commit,
+            &record,
+            &&digest[..],
+        ],
+    )?;
+    publication(row.try_get(0)?)
+}
+
+fn publication(decision: &str) -> Result<Publication> {
+    match decision {
+        "fresh" => Ok(Publication::Fresh),
+        "repeat" => Ok(Publication::ExactRepeat),
+        "denied" => Err(InventoryError::Denied),
+        "conflict" => Err(InventoryError::Conflict),
+        "wrong-deployment" => Err(InventoryError::WrongDeployment),
+        "full" => Err(InventoryError::Full),
+        "durability-disabled" => Err(InventoryError::DurabilityDisabled),
+        _ => Err(InventoryError::Unacknowledged),
+    }
+}
+
+fn durable(tx: &mut dyn FixtureSql) -> Result<()> {
+    tx.batch_execute("SET LOCAL synchronous_commit = 'on'")?;
     if !tx
         .query_one("SELECT current_setting('fsync') = 'on'", &[])?
         .get::<_, bool>(0)
     {
         return Err(InventoryError::DurabilityDisabled);
     }
-    if tx
-        .query_opt(
-            "SELECT 1 FROM flow_native_v1.deployment
-         WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE",
-            &[&deployment.namespace, &deployment.incarnation],
-        )?
-        .is_none()
-    {
-        return Err(InventoryError::WrongDeployment);
-    }
-    // Serialize publishers, not readers. A new READ COMMITTED statement after
-    // acquiring this lock sees the preceding winner and its occupied slot.
-    tx.batch_execute("LOCK TABLE flow_prepared_ordinary_test.pin IN SHARE ROW EXCLUSIVE MODE")?;
-    if let Some(row) = tx.query_opt(
-        SELECT_PIN,
-        &[&deployment.namespace, &deployment.incarnation, &commit],
-    )? {
-        let stored: &[u8] = row.try_get(0)?;
-        let stored_digest: &[u8] = row.try_get(1)?;
-        return if stored == record && stored_digest == digest {
-            Ok(Publication::ExactRepeat)
-        } else {
-            Err(InventoryError::Conflict)
-        };
-    }
-    let slot: i32 = tx
-        .query_one(
-            "SELECT COALESCE(max(slot), 0) + 1 FROM flow_prepared_ordinary_test.pin",
-            &[],
-        )?
-        .get(0);
-    if slot > CAPACITY {
-        return Err(InventoryError::Full);
-    }
-    tx.execute(
-        "INSERT INTO flow_prepared_ordinary_test.pin
-         (slot, namespace, incarnation, commit_key, record, digest) VALUES ($1, $2, $3, $4, $5, $6)",
-        &[&slot, &deployment.namespace, &deployment.incarnation, &commit, &record, &&digest[..]],
-    )?;
-    Ok(Publication::Fresh)
+    Ok(())
 }
 
 /// Discover by original scoped operation against the trusted DB, not a pin
@@ -186,7 +251,7 @@ fn read_pin(
     commit: &str,
 ) -> Result<Option<PreparedOrdinary>> {
     if tx.query_opt(
-        "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND namespace = $1 AND incarnation = $2",
+        "SELECT 1 FROM flow_prepared_ordinary_test.deployment WHERE namespace = $1 AND incarnation = $2",
         &[&deployment.namespace, &deployment.incarnation],
     )?.is_none() {
         return Err(InventoryError::WrongDeployment);

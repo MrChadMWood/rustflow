@@ -1,7 +1,8 @@
 use super::*;
 use flow_model::{
     native_task::{
-        Fence, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection, TaskCommands,
+        Cancellation, Fence, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection,
+        TaskCommands,
     },
     ordinary_object::{CodecId, ObjectCodec, ObjectPlan},
     preview_submission::PreviewSubmission,
@@ -88,6 +89,11 @@ fn config(application: &str) -> Config {
 }
 
 fn setup(dir: &Path) -> (Client, PostgresTasks, Fence) {
+    let (admin, work, admission) = setup_admission(dir);
+    (admin, work, admission.fence)
+}
+
+fn setup_admission(dir: &Path) -> (Client, PostgresTasks, Admission) {
     let mut admin = connect(dir, "inventory-operator");
     let mut work = PostgresTasks::initialize_local_preview(connect(dir, "native-fixture")).unwrap();
     initialize(&mut admin).unwrap();
@@ -125,7 +131,7 @@ fn setup(dir: &Path) -> (Client, PostgresTasks, Fence) {
     )
     .unwrap();
     let worker = work.register_worker("inventory-fixture").unwrap();
-    let fence = claim_ordinary_once(
+    let admission = claim_ordinary_once(
         &dir.join(".s.PGSQL.5432"),
         &config("inventory-claim"),
         work.deployment(),
@@ -135,9 +141,8 @@ fn setup(dir: &Path) -> (Client, PostgresTasks, Fence) {
         Instant::now() + Duration::from_secs(3),
     )
     .unwrap()
-    .unwrap()
-    .fence;
-    (admin, work, fence)
+    .unwrap();
+    (admin, work, admission)
 }
 
 fn make(fence: &Fence, version: &str) -> PreparedOrdinary {
@@ -170,6 +175,280 @@ fn make(fence: &Fence, version: &str) -> PreparedOrdinary {
         bundle,
     )
     .unwrap()
+}
+
+fn login(admin: &mut Client, role: &str, grants: &str) -> Config {
+    // Fixed test role names, random disposable SCRAM secrets kept in process
+    // memory only. Admin is a peer-authenticated deployment account.
+    let secret: String = admin
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .unwrap()
+        .get(0);
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {role} LOGIN PASSWORD '{secret}'; {grants}"
+        ))
+        .unwrap();
+    let mut login = config(role);
+    login.user(role).password(secret);
+    login
+}
+
+fn acl_client(dir: &Path, config: &Config) -> Client {
+    let mut config = postgres::Config::from(config.clone());
+    config
+        .host_path(dir)
+        .connect_timeout(Duration::from_secs(2));
+    config.connect(NoTls).unwrap()
+}
+
+#[test]
+#[ignore = "requires fresh PostgreSQL with peer admin and SCRAM for every other local login"]
+fn postgres_inventory_operation_bound_roles() {
+    bound_roles(false);
+}
+
+#[test]
+#[ignore = "requires fresh PostgreSQL with peer admin and SCRAM for every other local login"]
+fn postgres_inventory_operation_bound_roles_lost_ack() {
+    bound_roles(true);
+}
+
+fn bound_roles(lose_ack: bool) {
+    let dir = socket_dir();
+    let (mut admin, mut work, admission) = setup_admission(&dir);
+    let fence = &admission.fence;
+    let original = make(fence, "original");
+    let stable_commit = "inventory:original"; // chosen by the original control owner
+    let socket = dir.join(".s.PGSQL.5432");
+    let until = || Instant::now() + Duration::from_secs(4);
+    let owner_config = config("inventory-deployment-owner");
+    let owner = Inventory {
+        socket: &socket,
+        config: &owner_config,
+    };
+    let publication_acl = |role: &str| {
+        format!(
+            "GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO {role};
+        GRANT EXECUTE ON FUNCTION flow_prepared_ordinary_test.publish(bytea) TO {role}"
+        )
+    };
+    let writer = login(&mut admin, "inv_writer", &publication_acl("inv_writer"));
+    let blank = login(&mut admin, "inv_unbound", &publication_acl("inv_unbound"));
+    let reader = login(&mut admin, "inv_reader", "GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO inv_reader;
+        GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO inv_reader");
+    let task = login(&mut admin, "inv_task", "");
+    let provider = login(&mut admin, "inv_provider", "");
+    let author = Inventory {
+        socket: &socket,
+        config: &writer,
+    };
+    let discovery = Inventory {
+        socket: &socket,
+        config: &reader,
+    };
+    let observe = || reopen(&discovery, &fence.deployment, stable_commit, until()).unwrap();
+    let mut other_op = make(fence, "original");
+    other_op.completion.commit = "another-operation".into();
+    let bind = |login, admission, commit, prepared| {
+        bind_original(&owner, login, admission, commit, prepared, until())
+    };
+    assert!(matches!(
+        bind("inv_writer", &admission, stable_commit, &other_op),
+        Err(InventoryError::Denied)
+    ));
+    let mut false_admission = admission.clone();
+    false_admission.fence.worker_incarnation = work.register_worker("different-worker").unwrap();
+    let false_prepared = make(&false_admission.fence, "original");
+    assert!(matches!(
+        bind(
+            "inv_writer",
+            &false_admission,
+            stable_commit,
+            &false_prepared
+        ),
+        Err(InventoryError::Denied)
+    ));
+    assert!(observe().is_none());
+    assert!(matches!(
+        publish_bound(&author, &original, until()),
+        Err(InventoryError::Denied)
+    ));
+    bind("inv_writer", &admission, stable_commit, &original).unwrap();
+    assert_eq!(
+        admin
+            .query_one(
+                "SELECT expires_ms FROM flow_prepared_ordinary_test.publisher",
+                &[]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        admission.lease_until_ms
+    );
+    assert!(bind("inv_writer", &admission, "another-operation", &other_op).is_err());
+    assert!(bind("inv_unbound", &admission, stable_commit, &original).is_err());
+    assert!(bind("inv_unbound", &admission, "another-operation", &other_op).is_err());
+    let bytes = original.canonical_bytes().unwrap();
+    let privilege = |err: postgres::Error| {
+        assert_eq!(
+            err.code(),
+            Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+        )
+    };
+    for candidate in [&writer, &reader, &task, &provider, &blank] {
+        let mut raw = acl_client(&dir, candidate);
+        for sql in [
+            "SELECT * FROM flow_prepared_ordinary_test.publisher",
+            "INSERT INTO flow_prepared_ordinary_test.publisher DEFAULT VALUES",
+            "UPDATE flow_prepared_ordinary_test.publisher SET expires_ms = 9223372036854775807",
+            "INSERT INTO flow_prepared_ordinary_test.pin DEFAULT VALUES",
+            "UPDATE flow_prepared_ordinary_test.pin SET record = ''::bytea",
+            "DELETE FROM flow_prepared_ordinary_test.pin",
+            "SELECT * FROM flow_native_v1.attempt",
+            "SELECT * FROM flow_native_v1.acceptance",
+            "SELECT flow_prepared_ordinary_test.pin_exact(NULL, NULL, NULL, NULL, NULL, NULL)",
+        ] {
+            privilege(raw.simple_query(sql).expect_err("role escaped its ACL"));
+        }
+        privilege(
+            raw.simple_query("SET SESSION AUTHORIZATION postgres")
+                .err()
+                .unwrap(),
+        );
+        if candidate.get_user() != writer.get_user() {
+            privilege(raw.simple_query("SET ROLE inv_writer").err().unwrap());
+        }
+        if candidate.get_user() != reader.get_user() {
+            privilege(
+                raw.simple_query("SELECT * FROM flow_prepared_ordinary_test.pin")
+                    .err()
+                    .unwrap(),
+            );
+        }
+    }
+    for candidate in [&task, &provider, &reader] {
+        privilege(
+            acl_client(&dir, candidate)
+                .query_one("SELECT flow_prepared_ordinary_test.publish($1)", &[&bytes])
+                .unwrap_err(),
+        );
+    }
+    // Merely having EXECUTE is insufficient and caller-supplied session labels
+    // do not change the authenticated role supplying the binding.
+    let mut raw_unbound = acl_client(&dir, &blank);
+    raw_unbound
+        .simple_query("SET application_name = 'inv_writer'")
+        .unwrap();
+    assert_eq!(
+        raw_unbound
+            .query_one("SELECT flow_prepared_ordinary_test.publish($1)", &[&bytes])
+            .unwrap()
+            .get::<_, &str>(0),
+        "denied"
+    );
+    for other in [
+        &other_op,
+        &false_prepared,
+        &make(fence, "substituted-version"),
+    ] {
+        assert!(matches!(
+            publish_bound(&author, other, until()),
+            Err(InventoryError::Denied)
+        ));
+    }
+    let mut different_deployment = fence.clone();
+    different_deployment.deployment.incarnation = "other-incarnation".into();
+    assert!(matches!(
+        publish_bound(&author, &make(&different_deployment, "original"), until()),
+        Err(InventoryError::Denied)
+    ));
+    assert!(observe().is_none());
+    assert!(work.lookup(stable_commit).unwrap().is_none());
+    // Actual startup authentication, not only SET ROLE or an application name.
+    let mut impersonate = blank.clone();
+    impersonate.user("inv_writer");
+    assert!(matches!(
+        publish_bound(
+            &Inventory {
+                socket: &socket,
+                config: &impersonate
+            },
+            &original,
+            until()
+        ),
+        Err(InventoryError::Unacknowledged)
+    ));
+
+    if lose_ack {
+        let proxy = dir.join("bound-publication-relay");
+        let listener = UnixListener::bind(&proxy).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (held, wait_held) = mpsc::sync_channel(1);
+        let (closed, wait_closed) = mpsc::sync_channel(1);
+        let (release, wait_release) = mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let upstream = &socket;
+            let relayer = scope.spawn(move || {
+                relay::hold_commit(listener, upstream, 1, held, closed, wait_release)
+            });
+            let caller = scope.spawn(|| {
+                let start = Instant::now();
+                let publication = publish_bound(
+                    &Inventory {
+                        socket: &proxy,
+                        config: &writer,
+                    },
+                    &original,
+                    start + Duration::from_millis(900),
+                );
+                assert!(
+                    (Duration::from_millis(900)..Duration::from_secs(3)).contains(&start.elapsed())
+                );
+                assert!(matches!(
+                    send_after_fresh(publication, || panic!(
+                        "sent acceptance on unknown publication"
+                    )),
+                    Err(InventoryError::Unacknowledged)
+                ));
+            });
+            wait_held.recv_timeout(Duration::from_secs(4)).unwrap();
+            assert_eq!(observe().as_ref(), Some(&original));
+            assert!(work.lookup(stable_commit).unwrap().is_none());
+            caller.join().unwrap();
+            assert!(wait_closed.recv_timeout(Duration::from_secs(4)).unwrap());
+            release.send(()).unwrap();
+            relayer.join().unwrap();
+        });
+        std::fs::remove_file(&proxy).unwrap();
+    } else {
+        assert_eq!(
+            publish_bound(&author, &original, until()).unwrap(),
+            Publication::Fresh
+        );
+    }
+    assert_eq!(observe().as_ref(), Some(&original));
+    let repeat = publish_bound(&author, &original, until());
+    assert!(matches!(repeat, Ok(Publication::ExactRepeat)));
+    send_after_fresh(repeat, || panic!("repeat is not permission to send")).unwrap();
+    let row = admin.query_one("SELECT (SELECT count(*) FROM flow_prepared_ordinary_test.publisher),
+         (SELECT count(*) FROM flow_prepared_ordinary_test.pin), (SELECT count(*) FROM flow_native_v1.attempt),
+         (SELECT count(*) FROM flow_native_v1.acceptance), (SELECT count(*) FROM flow_native_v1.outcome_outbox)", &[]).unwrap();
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|i| row.get::<_, i64>(i)),
+        [1, 1, 1, 0, 0]
+    );
+
+    // Compare with real native cancellation: the read-only pin remains, but
+    // the issuer cannot mint another grant under the old fence.
+    assert_eq!(
+        work.cancel(&fence.invocation).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    assert!(matches!(
+        bind("inv_unbound", &admission, "another-operation", &other_op),
+        Err(InventoryError::Denied)
+    ));
+    assert_eq!(observe().as_ref(), Some(&original));
 }
 
 #[test]
