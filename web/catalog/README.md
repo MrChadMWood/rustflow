@@ -25,8 +25,8 @@ inferred. Archive and observation coverage are unknown. This is not a warehouse
 query or a general indexed catalog for PostgreSQL, inactive restores, or past
 as-of reads.
 
-The PostgreSQL library has a separate passive counterpart, not wired into the
-CLI or browser export: `PostgresTasks::read_accepted_catalog_run` takes a
+The PostgreSQL library has a passive counterpart, not wired into the public
+CLI: `PostgresTasks::read_accepted_catalog_run` takes a
 caller-opened `Client`, the expected active deployment identity, an exact run
 ID, and up to four named accepted preview assets. It returns the same selected
 read model as SQLite. Accepted lookup uses the run prefix and exact commit ID;
@@ -37,8 +37,36 @@ these rows. Missing evidence and selections beyond 64 accepted tasks or 64
 total attempts refuse, rather than truncate. Use an appropriately scoped
 read role and caller-configured connection and statement timeouts. This does
 not return artifact references or bytes, evaluate run health, or provide a
-global cut, history watermark, or execution authority. No database schema,
-writer or PostgreSQL export is enabled by this entry point.
+global cut, history watermark, or execution authority. No database schema or
+writer is enabled by this entry point.
+
+An internal fixture passes that PostgreSQL read result to the **same** catalog
+projection, sealing and local publication code as the SQLite CLI. It closes
+the reader before export, emits native-only v1 pages, and leaves archive and
+observation coverage unknown. The read-result digest uses a PostgreSQL domain
+tag; it is not a snapshot token or a watermark. No PostgreSQL public export
+command, connection configuration or credential path is added.
+
+To check the complete fixture, use a fresh `catalog_static` database in an
+isolated PostgreSQL 16.4 instance listening on a private Unix socket. Set
+`CATALOG_PG_SOCKET` to that socket directory, `CATALOG_PG_CAS` to an empty
+private local CAS directory, and `CATALOG_PG_OUTPUT` to `HTTP_ROOT/catalog`
+(an existing empty directory dedicated to serving the export). The fixture
+uses the disposable `postgres` role to set up acceptance and a SELECT-only
+role to read it. Do not point it at an existing deployment.
+
+```sh
+cargo test --offline --locked -p flow-cli --bin flow \
+  commands::catalog::postgres_fixture::postgres_static_generation \
+  -- --ignored --exact --nocapture > fixture.log
+# Stop the disposable PostgreSQL instance before starting the browser check.
+python3 -B web/catalog/postgres_browser_test.py HTTP_ROOT fixture.log
+```
+
+With prepared Playwright/Chromium, the browser test verifies exact run and
+asset lookup, accepted attempt identity, unknown lineage, and GET-only access
+to the pinned generation on the stock static HTTP handler. Keep private
+fixture inputs and logs outside the served directory.
 
 Focused PostgreSQL check (two disposable empty databases named
 `catalog_tasks` and `catalog_assets` on an isolated 16.4 Unix-socket fixture,

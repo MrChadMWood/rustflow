@@ -2,7 +2,7 @@
 use super::Success;
 use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
 use flow_model::{Error, command, identity};
-use flow_store::native_task::SqliteTaskStore;
+use flow_store::native_task::{CatalogAcceptedRun, SqliteTaskStore};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -13,6 +13,33 @@ use std::{
 
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 mod observed;
+#[cfg(test)]
+mod postgres_fixture;
+
+#[derive(Clone, Copy)]
+enum NativeBackend {
+    Sqlite,
+    #[cfg(test)]
+    Postgres,
+}
+
+impl NativeBackend {
+    fn selection_domain(self) -> &'static str {
+        match self {
+            Self::Sqlite => "rustflow.sqlite-accepted-catalog/1",
+            #[cfg(test)]
+            Self::Postgres => "rustflow.postgres-accepted-catalog/1",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sqlite => "SQLite",
+            #[cfg(test)]
+            Self::Postgres => "PostgreSQL",
+        }
+    }
+}
 
 pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
@@ -44,6 +71,24 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         .read_accepted_catalog_run(run, &assets)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
     let observation = observation.map(observed::capture).transpose()?;
+    export_selected(
+        NativeBackend::Sqlite,
+        Path::new(destination),
+        run,
+        read,
+        observation,
+    )
+}
+
+// The authenticated store read has already committed its read transaction.
+// No backend connection or storage authority enters projection/publication.
+fn export_selected(
+    backend: NativeBackend,
+    destination: &Path,
+    run: &str,
+    read: CatalogAcceptedRun,
+    observation: Option<observed::Capture>,
+) -> Result<Success, Error> {
     let mut nonce = [0; 16];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut nonce))
@@ -72,7 +117,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let run_detail = json!({"id":run,"label":run,"status":"Retained accepted tasks only; overall run state not evaluated",
         "source_url":null,"attempts":attempts,"lineage":null});
     let selected = serde_json::to_vec(&json!([
-        "rustflow.sqlite-accepted-catalog/1",
+        backend.selection_domain(),
         read.deployment,
         run_detail,
         receipts,
@@ -106,17 +151,18 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         None => (Value::Null, Vec::new()),
     };
     let combined = !observation_cut.is_null();
+    let source = backend.label();
     let root = json!({"format":FORMAT,"mode":"export","generation":generation,
         "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
                   "read_cut":cut,"cut_kind":"selected-native-sha256"},
         "freshness":{"captured_at":read.captured_at,"stale_after_seconds":null},
         "coverage":{"native":"partial","archive":"unknown","observed":if combined {"partial"} else {"unknown"},"archive_watermark":null,
                     "observed_watermark":null,"note":if combined {
-                        "One selected SQLite run and one registered observation source, captured independently. No shared snapshot, cross-source identity join, or archive join. Native lineage, checks and schemas not evaluated."
-                    } else {"One selected SQLite run's accepted tasks and explicitly selected unpartitioned materializations. No archive or observation join; lineage, checks and schemas not evaluated."}},
+                        format!("One selected {source} run and one registered observation source, captured independently. No shared snapshot, cross-source identity join, or archive join. Native lineage, checks and schemas not evaluated.")
+                    } else {format!("One selected {source} run's accepted tasks and explicitly selected unpartitioned materializations. No archive or observation join; lineage, checks and schemas not evaluated.")}},
         "observation":observation_cut,
         "archives":[],"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
-    publish(Path::new(destination), &generation, &pages, &root)?;
+    publish(destination, &generation, &pages, &root)?;
     Ok(Success {
         data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
             "coverage":if combined {"independent-native-and-observation"} else {"native-only"}}),
