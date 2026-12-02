@@ -439,27 +439,52 @@ yields an artifact reference for ordinary staging. A pin with no receipt or a
 replay error never falls back to the Unix observer or to latest object bytes.
 The observer still serves fixture setup and independent assertions.
 
-The rest of the mapped caller is not installable as an operator worker yet:
+The separate Linux `flow-shared-worker` binary (`operator-shared-worker`
+feature) runs one operator-preselected invocation, not submission,
+registration, discovery of ready work or a scheduler. The operator bootstraps
+the exact retained ordinary plan and worker registration independently. Start
+the worker with `--assigned-stdio OPERATOR_UID OPERATOR_GID` and only the
+exclusive connected Unix seqpacket on stdin. The worker checks the explicit
+kernel peer and receives one bounded JSON grant and exactly three CLOEXEC
+rights: connected task and provider seqpacket endpoints, then the mediated
+publication datagram endpoint. Nothing in task source can select the port,
+role, TLS identity, grant, plan or resource allotment. The launcher must
+durably debit before provisioning and never redeliver a grant on reopen.
 
-- The bounded TLS claim accepts an exact invocation and registered worker
-  incarnation, not submission or registration. The operator entry needs those
-  from independently provisioned, exact retained plan and worker records (or
-  bounded equivalents of the bootstrap operations). The fixture uses a Unix
-  test session for submission and registration.
-- `DeploymentExchange::receive` still assumes a test-only mapped rendezvous
-  and UID 0. The installed launcher must hand the caller exclusive connected
-  provider, task request/reply/lifetime/status, and mediated publication
-  capabilities associated with the **same** durable debit, task and cutoff. The
-  SDK worker can consume staged descriptors; it does not provision them. A
-  graph-provided address or ambient inherited FD is not launch authority.
-- The replacement accepts its own output directly as a fixture step. An
-  installed path needs a fresh role, forced key, exact bound scope and debit
-  for **every** producing assignment, including the replacement, and requires
-  a fresh mediator ACK before acceptance. Do not share the fixture publisher's
-  retired role or bypass prepared publication for a downstream output.
+Scope is one strict JSON return with at most one staged predecessor. The
+grant pins plan bytes/digest, invocation, deployment and worker incarnation,
+the stable assigned key, cutoff, trusted roles and paths, bounded stage/FD
+headroom and pre-debited starts. Renewal, claim and acceptance each consume
+one startup; an input additionally consumes inventory and native replay
+starts. A missing or mismatched grant, insufficient allowance, stale claim,
+unknown publication or bad predecessor is not a fresh acceptance.
 
-These are the remaining joins for a preselected operator attempt, not a new
-scheduler or public dispatch selector.
+The worker returns the exact acknowledged fence over its preconnected private
+publisher port before entering staging. Both producing assignments must have
+independent debits, scopes, forced keys and roles. The worker accepts only a
+fresh authored-envelope publication ACK before opening native acceptance;
+the installed replacement does not use the older fixture's direct acceptance
+step. The SDK task receives the existing bounded frame and stage descriptors,
+not trust configuration or provider/SQL control descriptors.
+
+The cut remains an internal operator integration: no public dispatch selector,
+production bootstrap/SSH account installer or cross-host qualification. The
+disposable fixture stages the qualified SDK wheel in a new venv and uses
+local setup for the exact plan and registrations, then exercises both installed
+programs against PostgreSQL and HTTPS versioned storage.
+
+Install `flow-shared-worker` with `cargo install --offline --locked --debug
+--path crates/flow-cli --bin flow-shared-worker --features operator-shared-worker
+--root "$fixture/install"`. With the provisioned fixture inputs above, set
+`RF_M201_INSTALLED_WORKER`, `RF_M201_INSTALLED_OWNER` and
+`RF_M201_INSTALLED_SDK` to the installed binaries and the qualified SDK wheel
+respectively, then run:
+
+```sh
+cargo test --offline --locked -p flow-cli --features remote-pg-inventory-test \
+  --bin flow-local -- --ignored --exact \
+  runner::object_io::provider::attempt_fenced_fixture::installed_shared_worker_postgres --nocapture
+```
 
 #### Dedicated SQL epoch maintenance (internal)
 

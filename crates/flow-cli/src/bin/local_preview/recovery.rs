@@ -12,7 +12,7 @@ use std::{
 use store::{Backend, SocketEndpoint};
 
 // Like owned_control::Acceptance, this boundary has no installed selector.
-#[cfg(test)]
+#[cfg(any(test, feature = "operator-shared-worker"))]
 #[path = "recovery/prepared_ordinary.rs"]
 pub(super) mod prepared_ordinary;
 

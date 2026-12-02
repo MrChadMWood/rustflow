@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "operator-shared-worker"))]
 #[path = "lease/postgres.rs"]
 pub(super) mod postgres;
 
@@ -27,7 +27,7 @@ pub(super) struct Window {
 }
 
 impl Window {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     pub(super) fn acknowledged_cutoffs(self) -> (i64, Instant) {
         (self.until_ms, self.stop_at)
     }

@@ -16,15 +16,19 @@ from time import monotonic
 from venv import EnvBuilder
 
 
-def stage_task(scratch, root):
+def stage_task(scratch, root, wheel=None):
     path = scratch / "task-env"
-    EnvBuilder(with_pip=False).create(path)
+    EnvBuilder(with_pip=bool(wheel)).create(path)
     python = path / "bin/python"
     packages = Path(subprocess.check_output([
         python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
     ], text=True).strip())
-    shutil.copytree(root / "python/flow_sdk", packages / "flow_sdk",
-                    ignore=shutil.ignore_patterns("__pycache__"))
+    if wheel:
+        subprocess.run([python, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps", wheel],
+                       cwd="/", check=True, timeout=15)
+    else:
+        shutil.copytree(root / "python/flow_sdk", packages / "flow_sdk",
+                        ignore=shutil.ignore_patterns("__pycache__"))
     for source, name in (
         (root / "crates/flow-cli/src/bin/local_preview/trusted_launch.py", "trusted_launch.py"),
         (Path(__file__), "task_launcher.py"),

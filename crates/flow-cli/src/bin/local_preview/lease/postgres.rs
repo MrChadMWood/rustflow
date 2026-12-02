@@ -34,7 +34,10 @@ impl ReservedControl {
         })
     }
 
-    #[cfg(feature = "remote-pg-inventory-test")]
+    #[cfg(any(
+        feature = "remote-pg-inventory-test",
+        feature = "operator-shared-worker"
+    ))]
     pub(in crate::runner) fn attach_tls(
         pool: &LocalAdmission,
         endpoint: &flow_store_postgres::owned_control::ProvisionedTls<'_>,
@@ -121,5 +124,6 @@ impl ReservedControl {
     }
 }
 
+#[cfg(test)]
 #[path = "postgres/tests.rs"]
 mod tests;

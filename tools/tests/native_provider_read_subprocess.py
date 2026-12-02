@@ -216,7 +216,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         if handoff:
             from tools.tests import native_task_launch_fixture as task_launch
 
-            task_launch.stage_task(scratch, fixture.parents[2])
+            task_launch.stage_task(scratch, fixture.parents[2], os.environ.get("RF_M201_INSTALLED_SDK"))
         if cleanup_mode:
             # The trusted fixture code is public; only the provider data and
             # caller-specific socket directory need restricted traversal.
@@ -333,6 +333,12 @@ def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault
                           13, 256 * 1024**2, 256)
     assignments = AssignmentStore(Path.cwd() / "assignments", plan)
     assignments.initialize()
+    if os.environ.get("RF_M201_INSTALLED_WORKER"):
+        from tools.tests.installed_shared_worker import journey
+
+        assert ssh and tls and live and not withhold_publication and not assignment_fault
+        journey(role, pg, identity, ssh[2], assignments, ssh[0], tls, live[0])
+        return
     versions = Path("shared-versions")
     versions.mkdir(mode=0o700)
     os.chown(versions, role.PROVIDER, role.PROVIDER)

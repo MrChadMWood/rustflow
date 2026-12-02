@@ -39,10 +39,10 @@ const STAGE_ARG: &str = "--attempt-descriptors";
 mod trusted_launch;
 pub(super) use trusted_launch::TrustedLaunch;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "operator-shared-worker"))]
 #[path = "deployment_exchange_fixture.rs"]
 mod deployment_exchange_fixture;
-#[cfg(test)]
+#[cfg(any(test, feature = "operator-shared-worker"))]
 pub(super) use deployment_exchange_fixture::DeploymentExchange;
 
 #[derive(Clone, Copy)]
@@ -53,7 +53,7 @@ pub(super) enum Launch<'a> {
         provisioned: &'a TrustedLaunch<'a>,
         task_python: &'a Path,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     DeploymentFixture(&'a DeploymentExchange),
 }
 
@@ -432,7 +432,7 @@ fn exchange(
             let (command, owner) = provisioned.command(task_python, module, socket_mode)?;
             (command, Ownership::Trusted(owner))
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "operator-shared-worker"))]
         Launch::DeploymentFixture(endpoints) => {
             if !socket_mode || module != "flow_sdk._local_worker" {
                 return Err(Error::Child);

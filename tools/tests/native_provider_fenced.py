@@ -35,6 +35,7 @@ def peer_auth(journey, namespace, ssh):
         name() { getent passwd "$1" | cut -d: -f1; }
         printf 'rf_peer root postgres\nrf_peer %s postgres\nrf_peer %s rf_publisher\nrf_peer %s rf_native\nrf_peer %s rf_discovery\n' \
             "$(name "$1")" "$(name "$3")" "$(name "$2")" "$(name "$2")" > "$PGDATA/pg_ident.conf"
+        printf 'rf_peer %s rf_replacement\n' "$(name "$3")" >> "$PGDATA/pg_ident.conf"
         printf 'local all all peer map=rf_peer\n' > "$PGDATA/pg_hba.conf"
         gosu postgres pg_ctl -D "$PGDATA" reload
         ''', "roles", str(owner), str(caller), str(publisher),

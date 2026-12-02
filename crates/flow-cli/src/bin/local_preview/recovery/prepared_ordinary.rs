@@ -169,7 +169,10 @@ impl PreparedOrdinary {
 /// Give the shared ordinary consumer an input only when the authenticated
 /// inventory and native replay agree with the exact acknowledged claim edge.
 /// A pin alone may describe a provisional upload whose ACK was lost.
-#[cfg(all(test, feature = "remote-pg-inventory-test"))]
+#[cfg(any(
+    all(test, feature = "remote-pg-inventory-test"),
+    feature = "operator-shared-worker"
+))]
 pub(in crate::runner) fn resolve_claimed_input<'a>(
     prepared: &'a PreparedOrdinary,
     claim: &flow_model::native_task::Admission,

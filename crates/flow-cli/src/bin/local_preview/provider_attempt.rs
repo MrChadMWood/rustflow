@@ -29,7 +29,7 @@ const PROVIDER_IO: Duration = Duration::from_secs(3);
 
 pub(super) enum Authority {
     Initial,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     Renewable(super::lease::postgres::ReservedControl, u32),
 }
 
@@ -183,7 +183,7 @@ impl UploadedReturn<'_> {
         Ok(self.reference)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     pub(super) fn reference(&self) -> &ArtifactRef {
         &self.reference
     }
@@ -193,7 +193,7 @@ impl UploadedReturn<'_> {
         self.window
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     pub(super) fn publication_authority(&self) -> Option<(&Admission, Window)> {
         self.check().ok()?;
         self.window.map(|window| (&self.claim, window))
@@ -230,7 +230,7 @@ impl UploadedReturn<'_> {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     pub(super) fn complete_owned(
         &self,
         store: &mut flow_store_postgres::owned_control::Acceptance,
@@ -265,7 +265,7 @@ impl UploadedReturn<'_> {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     fn check_envelope(
         &self,
         completion: &flow_model::native_task::Completion,
@@ -349,7 +349,7 @@ pub(super) fn stage_with<'a>(
     }
     let window: Cell<Option<Window>> = Cell::new(match &authority {
         Authority::Initial => None,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "operator-shared-worker"))]
         Authority::Renewable(control, lease_ms) => {
             Some(control.initial_window(&claim, claim_started, *lease_ms))
         }
@@ -381,7 +381,7 @@ pub(super) fn stage_with<'a>(
             child_slot.unconfirmed = true;
             let reply = match authority {
                 Authority::Initial => child::run_provider(launch, request, descriptors, live)?,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "operator-shared-worker"))]
                 Authority::Renewable(control, first_lease_ms) => {
                     let (reply, confirmed) = control.supervise_claim(
                         &claim,

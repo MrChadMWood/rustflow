@@ -331,6 +331,50 @@ fn run_fixture(mode: &str) {
     assert!(status.success());
 }
 
+#[cfg(feature = "remote-pg-inventory-test")]
+#[test]
+#[ignore = "requires clean-installed shared worker, owner, and SDK wheel"]
+fn installed_shared_worker_postgres() {
+    for key in [
+        "RF_M201_INSTALLED_WORKER",
+        "RF_M201_INSTALLED_OWNER",
+        "RF_M201_INSTALLED_SDK",
+    ] {
+        assert!(Path::new(&env::var_os(key).unwrap()).is_file());
+    }
+    run_fixture("replacement-ssh-tls-https");
+}
+
+#[test]
+#[ignore = "operator bootstrap for the disposable installed shared worker fixture"]
+fn provision_installed_shared_worker_plan() {
+    let plan = crate::runner::wire::Plan::read(
+        File::open(env::var_os("RF_OPERATOR_PLAN").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let graph = crate::runner::Graph::new(&plan).unwrap();
+    let (dir, config) = pg_endpoint();
+    let mut store = PostgresTasks::open_local_preview(connect_via(
+        &dir,
+        publisher_owner::with_user(config, "postgres"),
+    ))
+    .unwrap();
+    store
+        .submit_shared_object_plan_with_deadlines(
+            &graph.submissions(),
+            graph.objects.as_ref().unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+    for entry in &graph.entries {
+        let worker = store.register_worker(&entry.task.name).unwrap();
+        println!(
+            "WORKER_ASSIGNMENT {}",
+            serde_json::json!({"invocation": entry.invocation.id, "worker": worker})
+        );
+    }
+}
+
 fn pg_endpoint() -> (PathBuf, tokio_postgres::Config) {
     let fd = env::var("NATIVE_PROVIDER_FIXTURE_PG_FD")
         .unwrap()

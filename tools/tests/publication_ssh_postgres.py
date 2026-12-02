@@ -39,7 +39,7 @@ def endpoint(binary, pg_socket, lose_reply):
     entry = root / "entry.py"
     entry.write_text(f"import sys\nsys.path.insert(0, {str(repository)!r})\n"
                      "from tools.tests.publication_ssh_postgres import forced, broker\n"
-                     "raise SystemExit(forced() if sys.argv[1] == 'forced' else broker())\n")
+                     "raise SystemExit(forced() if sys.argv[1] == 'forced' else broker(*sys.argv[2:]))\n")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -99,13 +99,18 @@ MaxSessions 1
 ROOT = Path("/run/rfpg")
 
 
-def start_broker(root, scope, service_identity, delegate, port, *, starts, cutoff):
+def start_broker(root, scope, service_identity, delegate, port, *, starts, cutoff, publisher_role=None):
     # The operator's scope is already durable in the launch store. Provision
     # the separately trusted endpoint before it can accept any request.
     fence = scope["fence"]
     bound = Scope(service_identity, "fenced_0", **fence["deployment"],
                   attempt=fence["attempt"], commit=scope["commit"])
     service = json.loads((root / "service").read_text())
+    label = publisher_role or "client"
+    if publisher_role:
+        assert service["installed"] and publisher_role in ("rf_publisher", "rf_replacement")
+        command("ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", root / label)
+        (root / f"spend-{label}").mkdir(mode=0o700)
     forced_command = f"{sys.executable} -I -S -B {root / 'entry.py'} forced"
     if service["installed"]:
         import shlex
@@ -113,16 +118,19 @@ def start_broker(root, scope, service_identity, delegate, port, *, starts, cutof
         executable = Path(service["installed"])
         assert executable.is_absolute() and executable.is_file()
         config = {"version": 1, "scope": asdict(bound), "fence": fence,
-                  "socket_dir": service["socket"], "spend_dir": str(root / "spend"), "port": 5432,
+                  "socket_dir": service["socket"], "spend_dir": str(root / (f"spend-{label}" if publisher_role else "spend")), "port": 5432,
                   "issuer_uid": 0, "publisher_uid": 31, "publisher_gid": 31,
-                  "issuer_role": "postgres", "retirement_role": "postgres", "publisher_role": "rf_publisher",
+                  "issuer_role": "postgres", "retirement_role": "postgres", "publisher_role": publisher_role or "rf_publisher",
                   "reserved_starts": starts, "budget_ms": 2500}
-        installed_scope(root / "owner-scope", config)
-        probe_installed_scope(executable, root, config)
-        forced_command = f"{shlex.quote(str(executable))} --assigned {root / 'owner-scope'}"
+        assigned = root / f"owner-scope-{label}"
+        installed_scope(assigned, config)
+        if publisher_role is None:
+            probe_installed_scope(executable, root, config)
+        forced_command = f"{shlex.quote(str(executable))} --assigned {assigned}"
         if service["lose"]:
             forced_command += " >/dev/null"  # withhold the packaged owner's reply after its real commit
-    with (root / "assignment").open("x") as assigned:
+    assignment = root / (f"assignment-{label}" if publisher_role else "assignment")
+    with assignment.open("x") as assigned:
         assigned.write(json.dumps({"scope": asdict(bound), "fence": fence, "starts": starts}))
         assigned.flush()
         os.fsync(assigned.fileno())
@@ -130,15 +138,15 @@ def start_broker(root, scope, service_identity, delegate, port, *, starts, cutof
     try:
         os.fsync(directory)
         # Enable this credential only after the exact scope file is durable.
-        with (root / "authorized").open("x") as keys:
+        with (root / "authorized").open("a" if publisher_role else "x") as keys:
             keys.write(f'restrict,command="{forced_command}" '
-                       + (root / "client.pub").read_text())
+                       + (root / f"{label}.pub").read_text())
             keys.flush()
             os.fsync(keys.fileno())
         os.fsync(directory)
     finally:
         os.close(directory)
-    return subprocess.Popen([sys.executable, "-I", "-S", "-B", root / "entry.py", "broker"],
+    return subprocess.Popen([sys.executable, "-I", "-S", "-B", root / "entry.py", "broker", str(assignment), label],
                             stdin=port, cwd=delegate, env={"RF_LOCAL_CUTOFF": str(cutoff)})
 
 
@@ -171,14 +179,14 @@ def probe_installed_scope(executable, root, config):
     assert (directory / "ssh-spent").read_text() == config["scope"]["commit"]
 
 
-def inputs():
+def inputs(assigned=None):
     service = json.loads((ROOT / "service").read_text())
-    assignment = json.loads((ROOT / "assignment").read_text())
+    assignment = json.loads(Path(assigned or ROOT / "assignment").read_text())
     return service, Scope(**assignment["scope"]), assignment["fence"], assignment["starts"]
 
 
-def broker():
-    service, scope, fence, _ = inputs()
+def broker(assigned=None, label="client"):
+    service, scope, fence, _ = inputs(assigned)
     until = float(os.environ["RF_LOCAL_CUTOFF"])
     with socket.socket(fileno=0) as caller:
         caller.settimeout(max(0, until - monotonic()))
@@ -190,7 +198,7 @@ def broker():
         if data["admission"]["fence"] != fence:
             return 19
         ssh = SshEndpoint(Path(shutil.which("ssh")), "127.0.0.1", service["port"], "root",
-                          ROOT / "client", ROOT / "known")
+                          ROOT / label, ROOT / "known")
         # Interpret native caller's monotonic value only on this (caller) host.
         until = min(until, _cutoff(data["cutoff_ns"]))
         try:

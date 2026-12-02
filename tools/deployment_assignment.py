@@ -243,6 +243,27 @@ class LaunchAssignment:
         # still checks the original cutoff; the caller has that same cutoff.
         return caller
 
+    def start_preselected(self, *, plan_digest, invocation, worker, start):
+        """Sync the exact operator selection before releasing the caller."""
+        if (not isinstance(invocation, dict) or set(invocation) != {"run", "revision", "task"}
+                or not all(_key(value) for value in invocation.values()) or not _key(worker)
+                or not isinstance(plan_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", plan_digest)):
+            raise AssignmentError("invalid preselected invocation")
+        with self._store._admission():
+            self._take("caller", caller_required=False)
+            with self._store._open() as directory:
+                self._store._check_plan(directory)
+                if self._store._check_debit(directory, self.slot) != self.cutoff_ns:
+                    raise AssignmentError("launch debit mismatch")
+                self._store._write(directory, self._store._slot(self.slot) + "-selection", _encode({
+                    "commit": self.commit, "cutoff_ns": self.cutoff_ns, "plan": plan_digest,
+                    "invocation": invocation, "worker": worker,
+                }))
+            _live(self.cutoff_ns)
+            caller = start()
+            self._spent.add("caller-started")
+        return caller
+
     def start_task_launcher(self, start):
         """Start the preassigned PID-namespace launcher, never a direct task."""
         with self._store._admission():

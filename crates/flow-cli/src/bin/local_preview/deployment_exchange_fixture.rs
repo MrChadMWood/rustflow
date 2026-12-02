@@ -2,9 +2,10 @@
 
 use super::{Error, RequestWriter, Result, exchange_frames, nonblock};
 use rustix::net::{
-    self, AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
-    SocketAddrUnix, SocketFlags, SocketType, sockopt,
+    self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, sockopt,
 };
+#[cfg(test)]
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::{
     fs::File,
     io::{self, IoSliceMut, Read},
@@ -17,6 +18,7 @@ use std::{
 pub(in crate::runner) struct DeploymentExchange(Mutex<Option<[OwnedFd; 4]>>);
 
 impl DeploymentExchange {
+    #[cfg(test)]
     pub(in crate::runner) fn receive(address: &str) -> Self {
         let endpoint = net::socket_with(
             AddressFamily::UNIX,
@@ -30,14 +32,21 @@ impl DeploymentExchange {
             &SocketAddrUnix::new_abstract_name(address.as_bytes()).unwrap(),
         )
         .unwrap();
-        let peer = sockopt::socket_peercred(&endpoint).unwrap();
-        assert_eq!((peer.uid.as_raw(), peer.gid.as_raw()), (0, 0));
-        sockopt::set_socket_timeout(
-            &endpoint,
-            sockopt::Timeout::Recv,
-            Some(Duration::from_secs(3)),
-        )
-        .unwrap();
+        Self::receive_connected(endpoint, 0, 0, Duration::from_secs(3)).unwrap()
+    }
+
+    pub(in crate::runner) fn receive_connected(
+        endpoint: OwnedFd,
+        uid: u32,
+        gid: u32,
+        budget: Duration,
+    ) -> Result<Self> {
+        let peer = sockopt::socket_peercred(&endpoint).map_err(|_| Error::Child)?;
+        if (peer.uid.as_raw(), peer.gid.as_raw()) != (uid, gid) || budget.is_zero() {
+            return Err(Error::Child);
+        }
+        sockopt::set_socket_timeout(&endpoint, sockopt::Timeout::Recv, Some(budget))
+            .map_err(|_| Error::Child)?;
         let mut marker = [0];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut rights = RecvAncillaryBuffer::new(&mut space);
@@ -47,19 +56,26 @@ impl DeploymentExchange {
             &mut rights,
             RecvFlags::CMSG_CLOEXEC,
         )
-        .unwrap();
-        assert_eq!((msg.bytes, marker), (1, *b"T"));
-        assert!(
-            !msg.flags
+        .map_err(|_| Error::Child)?;
+        if (msg.bytes, marker) != (1, *b"T")
+            || msg
+                .flags
                 .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
-        );
+        {
+            return Err(Error::Child);
+        }
         let mut messages = rights.drain();
         let Some(RecvAncillaryMessage::ScmRights(fds)) = messages.next() else {
-            panic!("missing ordinary exchange endpoints");
+            return Err(Error::Child);
         };
-        let fds = fds.collect::<Vec<_>>().try_into().unwrap();
-        assert!(messages.next().is_none());
-        Self(Mutex::new(Some(fds)))
+        let fds = fds
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| Error::Child)?;
+        if messages.next().is_some() {
+            return Err(Error::Child);
+        }
+        Ok(Self(Mutex::new(Some(fds))))
     }
 
     pub(super) fn exchange(

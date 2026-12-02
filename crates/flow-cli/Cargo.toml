@@ -16,6 +16,11 @@ name = "flow-publication-owner"
 path = "src/bin/flow-publication-owner.rs"
 required-features = ["operator-publication-owner"]
 
+[[bin]]
+name = "flow-shared-worker"
+path = "src/bin/flow-shared-worker.rs"
+required-features = ["operator-shared-worker"]
+
 [dependencies]
 flow-model = { path = "../flow-model" }
 flow-core = { path = "../flow-core" }
@@ -38,6 +43,7 @@ tokio-postgres = "=0.7.18"
 # Enables an explicit disposable transport fixture, not a shipped selector.
 remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
 operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
+operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }

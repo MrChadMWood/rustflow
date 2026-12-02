@@ -44,6 +44,9 @@ mod lease;
 mod materialize;
 #[path = "object_io.rs"]
 mod object_io;
+#[cfg(feature = "operator-shared-worker")]
+#[path = "operator_worker.rs"]
+pub(crate) mod operator_worker;
 #[path = "placement.rs"]
 mod placement;
 #[path = "provider_attempt.rs"]
@@ -79,7 +82,7 @@ enum Error {
     CancelUnknown,
     Child,
     LeaseLost,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     LeaseRenewalStale,
     CompletionStale,
     CompletionUnknown,
@@ -123,7 +126,7 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::LeaseLost => "local worker authority could not be confirmed; inspect the retained task state",
-            #[cfg(test)]
+            #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::LeaseRenewalStale => "local worker renewal refused by the native fence",
             Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
