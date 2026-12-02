@@ -1,6 +1,8 @@
 """Private one-request subprocess for the Linux local preview."""
 
+import array
 import os
+import socket
 import sys
 
 from . import _local_object
@@ -8,6 +10,7 @@ from .local import (
     COMPLETED_EMPTY,
     RetryTask,
     _ARTIFACT_LIMIT,
+    _INPUT_LIMIT,
     _MATERIALIZATION_ASSET_LIMIT,
     _WIRE_LIMIT,
     _completed_empty_producer,
@@ -33,6 +36,66 @@ from .local import (
 # The coordinator owns artifact storage. Object bytes stay off the protocol pipe.
 _HEX_DIGITS = frozenset("0123456789abcdef")
 _NO_OBJECT_IO = object()
+_STAGE_ARG = "--attempt-descriptors"
+_MAX_STAGE_FDS = _INPUT_LIMIT + 1
+_INT_BYTES = array.array("i").itemsize
+
+
+class _Stages:
+    """Own received FDs until they are handed to an individual codec stream."""
+
+    def __init__(self):
+        self.fds = []
+
+    def close(self):
+        for slot, fd in enumerate(self.fds):
+            if fd is not None:
+                self.fds[slot] = None
+                os.close(fd)
+
+    def open(self, slot, *, output=False):
+        fd = self.fds[slot]
+        # The caller uses an owning context even if codec code closes its view.
+        return os.fdopen(fd, "r+b" if output else "rb", buffering=0 if output else -1,
+                         closefd=False)
+
+    def drop(self, slot):
+        fd, self.fds[slot] = self.fds[slot], None
+        os.close(fd)
+
+    def _receive(self, endpoint, count, *, marker=False):
+        chunk, ancillary, flags, _ = endpoint.recvmsg(
+            count, socket.CMSG_SPACE(_INT_BYTES * _MAX_STAGE_FDS), socket.MSG_CMSG_CLOEXEC,
+        )
+        valid = not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+        for level, kind, payload in ancillary:
+            if (level, kind) != (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                valid = False
+                continue
+            remainder = len(payload) % _INT_BYTES
+            rights = array.array("i")
+            rights.frombytes(payload[:len(payload) - remainder])
+            self.fds.extend(rights)  # include all delivered rights in error cleanup
+            valid &= not remainder
+        if marker:
+            valid &= chunk == b"S" and len(ancillary) == 1 and 1 <= len(self.fds) <= _MAX_STAGE_FDS
+        else:
+            valid &= not ancillary
+        if not valid:
+            raise ValueError("invalid object descriptor frame")
+        return chunk
+
+    def read(self, endpoint):
+        if endpoint.family != socket.AF_UNIX or endpoint.type != socket.SOCK_STREAM:
+            raise ValueError("invalid object request endpoint")
+        self._receive(endpoint, 1, marker=True)
+        raw = bytearray()
+        while len(raw) <= _WIRE_LIMIT:
+            chunk = self._receive(endpoint, min(64 * 1024, _WIRE_LIMIT + 1 - len(raw)))
+            if not chunk:
+                break
+            raw.extend(chunk)
+        return raw
 
 
 def _input_value(value, artifacts):
@@ -50,7 +113,7 @@ def _input_value(value, artifacts):
     raise ValueError("invalid worker input value")
 
 
-def _object_staging(message, inputs, name, tasks):
+def _object_staging(message, inputs, name, tasks, stages):
     options = tasks.get(name)
     if options is None:
         raise ValueError("worker task does not match local plan")
@@ -66,21 +129,28 @@ def _object_staging(message, inputs, name, tasks):
     handles = message["inputs"]
     if (
         type(handles) is not dict or handles.keys() != expected_inputs.keys()
+        or len(handles) > _INPUT_LIMIT
+        or len(stages.fds) != len(handles) + (expected_output is not None)
         or inputs.keys() & handles.keys()
         or (inputs.keys() | handles.keys()) != options["inputs"].keys()
     ):
         raise ValueError("object inputs do not match local plan")
-    for parameter, expected in expected_inputs.items():
-        _local_object.handle(handles[parameter], expected)
+    for slot, parameter in enumerate(sorted(expected_inputs)):
+        _local_object.handle(handles[parameter], expected_inputs[parameter], slot, stages.fds[slot])
     if expected_output is not None:
-        _local_object.handle(message["output"], expected_output)
+        slot = len(handles)
+        _local_object.handle(message["output"], expected_output, slot, stages.fds[slot], output=True)
     return message
 
 
-def _request(raw):
+def _request(raw, stages=None):
     message = _decode(raw)
     if not _version_one(message):
         raise ValueError("invalid worker request")
+    if stages is None:
+        stages = _Stages()
+    if stages.fds and "object_io" not in message:
+        raise ValueError("unexpected object descriptors")
     if "empty_asset" in message:
         if (
             message.keys() != {
@@ -161,8 +231,8 @@ def _request(raw):
     if _has_objects(tasks.values()):
         if artifacts or parameter is not None or materialization_assets is not None:
             raise ValueError("invalid route for object worker request")
-        staging = _object_staging(object_io, inputs, name, tasks)
-        return code, name, inputs, False, False, None, None, False, None, staging
+        staging = _object_staging(object_io, inputs, name, tasks, stages)
+        return code, name, inputs, False, False, None, None, False, None, staging, stages
     if object_io is not _NO_OBJECT_IO:
         raise ValueError("object worker request needs an object plan")
     if artifacts:
@@ -217,13 +287,21 @@ def _execute(
     completed_empty=False,
     empty_asset=None,
     object_io=None,
+    stages=None,
 ):
     if object_io is not None:
         try:
-            decoded = {
-                parameter: _local_object.decode(staged)
-                for parameter, staged in object_io["inputs"].items()
-            }
+            decoded = {}
+            for parameter, staged in sorted(object_io["inputs"].items()):
+                slot = staged["slot"]
+                try:
+                    try:
+                        file = stages.open(slot)
+                    except OSError as exc:
+                        raise _local_object.InputReadError from exc
+                    decoded[parameter] = _local_object.decode(staged, file)
+                finally:
+                    stages.drop(slot)
         except _local_object.InputReadError:
             return {"version": 1, "status": "object_failed", "stage": "input_read"}
         except Exception:
@@ -249,10 +327,17 @@ def _execute(
             return {"version": 1, "status": "retryable"}
         raise
     if object_io is not None and "output" in object_io:
-        failure = _local_object.encode(object_io["output"], value)
-        if failure is not None:
-            return {"version": 1, "status": "object_failed", "stage": failure}
-        return {"version": 1, "status": "object"}
+        staged = object_io["output"]
+        slot = staged["slot"]
+        try:
+            result = _local_object.encode(staged, stages.open(slot, output=True), value)
+        except OSError:
+            result = "output_write"
+        finally:
+            stages.drop(slot)
+        if type(result) is str:
+            return {"version": 1, "status": "object_failed", "stage": result}
+        return {"version": 1, "status": "object", "size": result}
     if completed_empty:
         status = "completed_empty" if value is COMPLETED_EMPTY else "failed"
         return {"version": 1, "status": status}
@@ -305,6 +390,7 @@ def _execute(
 
 
 def main():
+    stages = _Stages()
     try:
         # os.dup is close-on-exec; application output and its subprocesses see
         # /dev/null as stdout and stderr, not the protocol pipe.
@@ -314,14 +400,34 @@ def main():
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        request = _request(sys.stdin.buffer.read(_WIRE_LIMIT + 1))
+        if sys.argv[1:] == [_STAGE_ARG]:
+            with socket.socket(fileno=0) as endpoint:
+                raw = stages.read(endpoint)
+        elif not sys.argv[1:]:
+            raw = sys.stdin.buffer.read(_WIRE_LIMIT + 1)
+        else:
+            raise ValueError("invalid worker argument")
+        null = os.open(os.devnull, os.O_RDONLY)
+        if null == 0:
+            # The socket context closed fd 0; open reused it.
+            os.set_inheritable(0, True)
+        else:
+            try:
+                os.dup2(null, 0)
+            finally:
+                os.close(null)
+        request = _request(raw, stages)
     except BaseException:
         # No user code ran. An invalid/missing protocol response is not a task
         # outcome; the native side decides how to record an ambiguous attempt.
+        stages.close()
         os._exit(2)
 
     try:
-        response = _execute(*request)
+        try:
+            response = _execute(*request)
+        finally:
+            stages.close()
     except Exception:
         response = {"version": 1, "status": "failed"}
     except BaseException:

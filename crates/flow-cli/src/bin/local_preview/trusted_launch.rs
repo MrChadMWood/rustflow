@@ -42,7 +42,12 @@ impl<'a> TrustedLaunch<'a> {
         })
     }
 
-    pub(super) fn command(&self, python: &Path, module: &str) -> Result<(Command, PipeWriter)> {
+    pub(super) fn command(
+        &self,
+        python: &Path,
+        module: &str,
+        socket_mode: bool,
+    ) -> Result<(Command, PipeWriter)> {
         let uid = getuid();
         let gid = getgid();
         if uid.is_root()
@@ -69,6 +74,7 @@ impl<'a> TrustedLaunch<'a> {
             )
             .arg(python)
             .arg(module)
+            .args(socket_mode.then_some(super::STAGE_ARG))
             .env("PATH", "/usr/bin:/bin") // provisioned newuidmap/newgidmap for unshare
             .env("LC_ALL", "C")
             .current_dir("/")

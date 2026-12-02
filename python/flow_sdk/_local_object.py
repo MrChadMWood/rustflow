@@ -3,6 +3,7 @@
 from importlib import import_module
 import json
 import math
+import operator
 import os
 import pickle
 import re
@@ -12,7 +13,6 @@ DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 MAX_BYTES = 64 * 1024 * 1024
 _CODEC_ERROR = "invalid output_codec descriptor"
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*")
-_HANDLE = re.compile(r"/proc/[1-9][0-9]*/fd/(?:0|[1-9][0-9]*)")
 
 
 def descriptor(value, *, normalized=False):
@@ -43,14 +43,32 @@ def descriptor(value, *, normalized=False):
     return result
 
 
-def handle(value, expected):
+def handle(value, expected, slot, fd, *, output=False):
+    import fcntl  # Linux worker only, not needed for static authoring
+
+    seals = fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
+    if not output:
+        seals |= fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SEAL
+    fields = {"slot", "codec"} if output else {"slot", "codec", "size"}
     if (
-        type(value) is not dict or value.keys() != {"path", "codec"}
-        or type(value["path"]) is not str or not _HANDLE.fullmatch(value["path"])
+        type(value) is not dict or value.keys() != fields
+        or type(value["slot"]) is not int or value["slot"] != slot
         or descriptor(value["codec"], normalized=True) != expected
     ):
         raise ValueError("object handle does not match local plan")
-    return value
+    size = expected["max_bytes"] if output else value["size"]
+    if type(size) is not int or not 0 <= size <= expected["max_bytes"]:
+        raise ValueError("invalid object extent")
+    info = os.fstat(fd)
+    access = fcntl.fcntl(fd, fcntl.F_GETFL)
+    if (
+        not stat.S_ISREG(info.st_mode) or info.st_size != size
+        or access & (os.O_ACCMODE | os.O_PATH | os.O_APPEND)
+        != (os.O_RDWR if output else os.O_RDONLY)
+        or fcntl.fcntl(fd, fcntl.F_GET_SEALS) != seals
+        or os.get_inheritable(fd)
+    ):
+        raise ValueError("invalid object descriptor")
 
 
 def _invalid_json(*_):
@@ -149,6 +167,7 @@ class _BoundedOutput:
     def __init__(self, file, limit):
         self._file = file
         self._limit = limit
+        self._length = 0
         self.exceeded = False
         self.write_failed = False
 
@@ -159,25 +178,40 @@ class _BoundedOutput:
 
     def write(self, data):
         with memoryview(data) as view:
-            self._check(self.tell() + view.nbytes)
+            offset = self.tell()
+            self._check(offset + view.nbytes)
             try:
+                if view.nbytes:
+                    self._zero(self._length, offset)
                 written = self._file.write(view)
                 if written != view.nbytes:
                     raise OSError("short object write")
             except OSError:
                 self.write_failed = True
                 raise
+            if written:
+                self._length = max(self._length, offset + written)
             return written
+
+    def _zero(self, start, end):
+        if start >= end:
+            return
+        zero = memoryview(bytes(min(end - start, 64 * 1024)))
+        while start < end:
+            chunk = zero[:end - start]
+            if os.pwrite(self._file.fileno(), chunk, start) != len(chunk):
+                raise OSError("short object zero")
+            start += len(chunk)
 
     def tell(self):
         return self._file.tell()
 
     def seek(self, offset, whence=os.SEEK_SET):
+        offset = operator.index(offset)
         if whence == os.SEEK_CUR:
             offset += self.tell()
         elif whence == os.SEEK_END:
-            self.flush()
-            offset += os.fstat(self._file.fileno()).st_size
+            offset += self._length
         elif whence != os.SEEK_SET:
             raise ValueError("invalid seek origin")
         self._check(offset)
@@ -188,10 +222,14 @@ class _BoundedOutput:
             raise
 
     def truncate(self, size=None):
-        size = self.tell() if size is None else size
+        size = self.tell() if size is None else operator.index(size)
         self._check(size)
         try:
-            return self._file.truncate(size)
+            if size < 0:
+                raise OSError("negative object extent")
+            self._zero(min(size, self._length), max(size, self._length))
+            self._length = size
+            return size
         except OSError:
             self.write_failed = True
             raise
@@ -211,14 +249,7 @@ class _BoundedOutput:
 
 
 class InputReadError(Exception):
-    """The validated runner-owned input could not be opened or read."""
-
-
-def _input_file(staged):
-    try:
-        return open(staged["path"], "rb")
-    except OSError as exc:
-        raise InputReadError from exc
+    """The validated runner-owned input could not be read."""
 
 
 def _input_read(file, count):
@@ -228,15 +259,9 @@ def _input_read(file, count):
         raise InputReadError from exc
 
 
-def decode(staged):
+def decode(staged, file):
     codec = staged["codec"]
-    with _input_file(staged) as file:
-        try:
-            info = os.fstat(file.fileno())
-        except OSError as exc:
-            raise InputReadError from exc
-        if not stat.S_ISREG(info.st_mode) or info.st_size > codec["max_bytes"]:
-            raise InputReadError
+    with file:
         if codec["id"] == "json":
             raw = _input_read(file, codec["max_bytes"] + 1)
             if len(raw) > codec["max_bytes"]:
@@ -261,14 +286,11 @@ def decode(staged):
         return import_module(codec["module"]).decode(file, codec["version"])
 
 
-def encode(staged, value):
-    """Encode into an existing, empty scratch file. Return a fixed failure stage."""
+def encode(staged, file, value):
+    """Write into fixed capacity. Return the logical extent or a fixed stage."""
     codec = staged["codec"]
     try:
-        with open(staged["path"], "r+b") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size != 0:
-                return "output_write"
+        with file:
             limit = codec["max_bytes"]
             bounded = _BoundedOutput(file, limit)
             try:
@@ -281,7 +303,6 @@ def encode(staged, value):
                 else:
                     import_module(codec["module"]).encode(value, bounded, codec["version"])
                 bounded.flush()
-                bounded._check(os.fstat(file.fileno()).st_size)
             except Exception:
                 if bounded.exceeded:
                     return "size_limit"
@@ -292,4 +313,4 @@ def encode(staged, value):
                 return "output_write"
     except OSError:
         return "output_write"
-    return None
+    return bounded._length

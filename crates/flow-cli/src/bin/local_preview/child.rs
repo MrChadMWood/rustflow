@@ -1,4 +1,4 @@
-//! One EOF-delimited JSON frame in each direction, on private child pipes.
+//! One EOF-delimited JSON frame in each direction, with optional owned stages.
 
 use super::{
     Error, Result,
@@ -8,13 +8,19 @@ use super::{
 };
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
+    net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg},
     process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use std::{
-    io::{self, PipeWriter, Read, Write},
-    os::{fd::AsFd, unix::process::CommandExt},
+    io::{self, IoSlice, PipeWriter, Read, Write},
+    mem::MaybeUninit,
+    net::Shutdown,
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -25,6 +31,9 @@ const TICK: Duration = Duration::from_millis(5);
 const PIPE_LIMIT: Duration = Duration::from_secs(5);
 const CHILD_LIMIT: Duration = Duration::from_secs(10 * 60);
 const REAP_GRACE: Duration = Duration::from_millis(100);
+pub(super) const MAX_STAGE_INPUTS: usize = 64;
+const MAX_STAGE_FDS: usize = MAX_STAGE_INPUTS + 1;
+const STAGE_ARG: &str = "--attempt-descriptors";
 
 #[path = "trusted_launch.rs"]
 mod trusted_launch;
@@ -119,6 +128,7 @@ pub fn run(
     run_launched(
         Launch::Direct(python),
         request,
+        Vec::new(),
         claim_started,
         lease_until_ms,
     )
@@ -127,6 +137,7 @@ pub fn run(
 pub(super) fn run_launched(
     launch: Launch<'_>,
     request: &Request<'_>,
+    stages: Vec<OwnedFd>,
     claim_started: Instant,
     lease_until_ms: i64,
 ) -> Result<AttemptReply> {
@@ -136,18 +147,20 @@ pub(super) fn run_launched(
             .saturating_sub(i64::from(LEASE_MARGIN_MS))
             .max(0),
     };
-    run_with(launch, request, || deadline.live(), None)
+    run_with(launch, request, stages, || deadline.live(), None)
 }
 
 pub(super) fn run_renewed(
     launch: Launch<'_>,
     request: &Request<'_>,
+    stages: Vec<OwnedFd>,
     lease: &super::lease::Watch,
 ) -> Result<AttemptReply> {
     let supervised_until = Instant::now() + CHILD_LIMIT;
     run_with(
         launch,
         request,
+        stages,
         || Instant::now() < supervised_until && lease.check().is_ok(),
         Some(PIPE_LIMIT),
     )
@@ -156,17 +169,25 @@ pub(super) fn run_renewed(
 fn run_with(
     launch: Launch<'_>,
     request: &Request<'_>,
+    stages: Vec<OwnedFd>,
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
 ) -> Result<AttemptReply> {
-    // The existing object paths belong to same-UID direct launch. Never send
-    // a path-bearing attempt over the mapped-role boundary.
-    if matches!(launch, Launch::Trusted { .. })
-        && request
-            .object_io
-            .as_ref()
-            .is_some_and(|io| !io.inputs.is_empty() || io.output.is_some())
-    {
+    let dense = match &request.object_io {
+        None => stages.is_empty(),
+        Some(io) => {
+            io.inputs.len() <= MAX_STAGE_INPUTS
+                && stages.len() == io.inputs.len() + usize::from(io.output.is_some())
+                && io.inputs.values().enumerate().all(|(slot, file)| {
+                    file.slot == slot && file.size.is_some_and(|size| size <= file.codec.max_bytes)
+                })
+                && io
+                    .output
+                    .as_ref()
+                    .is_none_or(|file| file.slot == io.inputs.len() && file.size.is_none())
+        }
+    };
+    if !dense {
         return Err(Error::Child);
     }
     let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
@@ -177,16 +198,21 @@ fn run_with(
         launch,
         "flow_sdk._local_worker",
         &frame,
+        stages,
         live,
         pipe_limit,
     )?)? {
-        reply @ AttemptReply::Object
-            if request
+        AttemptReply::Object(size) => {
+            let output = request
                 .object_io
                 .as_ref()
-                .is_some_and(|io| io.output.is_some()) =>
-        {
-            Ok(reply)
+                .and_then(|io| io.output.as_ref())
+                .ok_or(Error::Child)?;
+            Ok(if size > output.codec.max_bytes {
+                AttemptReply::ObjectFailed(flow_model::ordinary_object::ObjectFailure::SizeLimit)
+            } else {
+                AttemptReply::Object(size)
+            })
         }
         reply @ AttemptReply::ObjectFailed(stage)
             if request.object_io.as_ref().is_some_and(|io| match stage {
@@ -197,7 +223,7 @@ fn run_with(
         {
             Ok(reply)
         }
-        AttemptReply::Object | AttemptReply::ObjectFailed(_) => Err(Error::Child),
+        AttemptReply::ObjectFailed(_) => Err(Error::Child),
         AttemptReply::Succeeded(_)
             if request
                 .object_io
@@ -288,6 +314,7 @@ fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
         Launch::Direct(python),
         "flow_sdk._local_repair",
         &frame,
+        Vec::new(),
         || deadline.live(),
         None,
     ) {
@@ -296,22 +323,64 @@ fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
     }
 }
 
+enum RequestWriter {
+    Pipe(ChildStdin),
+    Socket(UnixStream),
+}
+
+impl RequestWriter {
+    fn stream(&mut self) -> &mut dyn Write {
+        match self {
+            Self::Pipe(pipe) => pipe,
+            Self::Socket(socket) => socket,
+        }
+    }
+
+    fn send_stages(&self, stages: &[OwnedFd]) -> io::Result<usize> {
+        let Self::Socket(socket) = self else {
+            return Err(io::Error::other("missing stage socket"));
+        };
+        let fds: Vec<_> = stages.iter().map(AsFd::as_fd).collect();
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_STAGE_FDS))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        if !ancillary.push(SendAncillaryMessage::ScmRights(&fds)) {
+            return Err(io::Error::other("stage control capacity"));
+        }
+        Ok(sendmsg(
+            socket,
+            &[IoSlice::new(b"S")],
+            &mut ancillary,
+            SendFlags::NOSIGNAL,
+        )?)
+    }
+
+    fn finish(&self) -> Result<()> {
+        if let Self::Socket(socket) = self {
+            socket.shutdown(Shutdown::Write).map_err(|_| Error::Child)?;
+        }
+        Ok(())
+    }
+}
+
 fn exchange(
     launch: Launch<'_>,
     module: &str,
     frame: &[u8],
+    mut stages: Vec<OwnedFd>,
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
 ) -> Result<Vec<u8>> {
-    if frame.len() > MAX_REQUEST_BYTES || !live() {
+    if frame.len() > MAX_REQUEST_BYTES || stages.len() > MAX_STAGE_FDS || !live() {
         return Err(Error::Child);
     }
     let write_until = pipe_limit.map(|limit| Instant::now() + limit);
+    let socket_mode = !stages.is_empty();
     let (mut command, ownership) = match launch {
         Launch::Direct(python) => {
             let mut command = Command::new(python);
             command
                 .args(["-I", "-m", module])
+                .args(socket_mode.then_some(STAGE_ARG))
                 .env_clear()
                 .stderr(Stdio::null());
             (command, Ownership::Direct)
@@ -320,12 +389,20 @@ fn exchange(
             provisioned,
             task_python,
         } => {
-            let (command, owner) = provisioned.command(task_python, module)?;
+            let (command, owner) = provisioned.command(task_python, module, socket_mode)?;
             (command, Ownership::Trusted(owner))
         }
     };
+    let socket = if socket_mode {
+        let (parent, worker) = UnixStream::pair().map_err(|_| Error::Child)?;
+        nonblock(&parent)?;
+        command.stdin(Stdio::from(OwnedFd::from(worker)));
+        Some(parent)
+    } else {
+        command.stdin(Stdio::piped());
+        None
+    };
     let child = command
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0)
         .spawn()
@@ -338,9 +415,14 @@ fn exchange(
         ownership: Some(ownership),
         reaped: false,
     };
-    let mut stdin = child.child.stdin.take();
+    let mut stdin = Some(if let Some(socket) = socket {
+        RequestWriter::Socket(socket)
+    } else {
+        let pipe = child.child.stdin.take().ok_or(Error::Child)?;
+        nonblock(&pipe)?;
+        RequestWriter::Pipe(pipe)
+    });
     let mut stdout = child.child.stdout.take();
-    nonblock(stdin.as_ref().ok_or(Error::Child)?)?;
     nonblock(stdout.as_ref().ok_or(Error::Child)?)?;
     let mut todo = frame;
     let mut reply = Vec::new();
@@ -354,21 +436,40 @@ fn exchange(
     while live() && transport_live(stdin.is_some(), read_until) {
         let mut progressed = false;
         if let Some(write) = stdin.as_mut() {
-            match write.write(todo) {
-                Ok(0) => return Err(Error::Child),
-                Ok(n) => {
-                    todo = &todo[n..];
-                    if todo.is_empty() {
-                        stdin = None; // EOF ends the request frame
+            if !stages.is_empty() {
+                match write.send_stages(&stages) {
+                    Ok(1) => {
+                        stages.clear(); // never resend the marker after a successful send
+                        progressed = true;
                     }
-                    progressed = true;
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    _ => return Err(Error::Child),
                 }
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(_) => return Err(Error::Child),
+            } else if todo.is_empty() {
+                write.finish()?;
+                stdin = None;
+            } else {
+                match write.stream().write(todo) {
+                    Ok(0) => return Err(Error::Child),
+                    Ok(n) => {
+                        todo = &todo[n..];
+                        if todo.is_empty() {
+                            write.finish()?;
+                            stdin = None; // EOF ends the request frame
+                        }
+                        progressed = true;
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(_) => return Err(Error::Child),
+                }
             }
         }
         if let Some(read) = stdout.as_mut() {
@@ -456,7 +557,24 @@ mod tests {
             started.elapsed() < Duration::from_secs(8)
                 && !(mode.starts_with("cancel") && release.exists())
         };
-        if matches!(mode.as_str(), "worker" | "path-request") {
+        if mode == "descriptors" {
+            thread::scope(|scope| {
+                let a = scope.spawn(|| mapped_stages(launch, &release, 17));
+                let b = scope.spawn(|| mapped_stages(launch, &release, 42));
+                let reply = exchange(
+                    launch,
+                    "flow_exchange_fixture",
+                    b"fixture request\0\xff\n",
+                    Vec::new(),
+                    live,
+                    Some(PIPE_LIMIT),
+                )
+                .unwrap();
+                assert_eq!(reply, br#"{"version":1,"status":"succeeded","value":42}"#);
+                a.join().unwrap();
+                b.join().unwrap();
+            });
+        } else if matches!(mode.as_str(), "worker" | "missing-stages") {
             let codec = flow_model::ordinary_object::ObjectCodec {
                 id: flow_model::ordinary_object::CodecId::Json,
                 version: 1,
@@ -470,10 +588,11 @@ mod tests {
                     source: "from flow_sdk.local import task\n\n@task\ndef demo():\n    return 42\n",
                     task: "demo",
                     inputs: BTreeMap::new(),
-                    object_io: (mode == "path-request").then(|| super::super::wire::ObjectIo {
+                    object_io: (mode == "missing-stages").then(|| super::super::wire::ObjectIo {
                         inputs: BTreeMap::new(),
                         output: Some(super::super::wire::ObjectFile {
-                            path: "/proc/1/fd/3".into(),
+                            slot: 0,
+                            size: None,
                             codec: &codec,
                         }),
                     }),
@@ -484,10 +603,11 @@ mod tests {
                     completed_empty: false,
                     empty_asset: None,
                 },
+                Vec::new(),
                 live,
                 Some(PIPE_LIMIT),
             );
-            if mode == "path-request" {
+            if mode == "missing-stages" {
                 assert!(matches!(reply, Err(Error::Child)));
             } else {
                 assert!(matches!(
@@ -502,6 +622,7 @@ mod tests {
                 launch,
                 "flow_exchange_fixture",
                 b"fixture request\0\xff\n",
+                Vec::new(),
                 live,
                 Some(PIPE_LIMIT),
             );
@@ -521,6 +642,100 @@ mod tests {
                 _ => panic!("owner loss fixture must be killed by probe"),
             }
         }
+    }
+
+    fn mapped_stages(launch: Launch<'_>, release: &Path, value: u8) {
+        use crate::runner::{
+            object_io::StagedObject,
+            wire::{ObjectFile, ObjectIo},
+        };
+        use flow_model::ordinary_object::{CodecId, ObjectCodec};
+        use flow_store::native_artifacts::LocalArtifacts;
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let root = release.with_file_name(format!("cas-{value}"));
+        fs::create_dir(&root).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let cas =
+            LocalArtifacts::initialize(&root, "workspace:r128:0123456789abcdef0123456789abcdef")
+                .unwrap();
+        let reference = cas.install(&[value][..], 1, deadline).unwrap();
+        let input = StagedObject::input(&cas, &reference, 8, deadline).unwrap();
+        let output = StagedObject::output(8).unwrap();
+        let codec = ObjectCodec {
+            id: CodecId::Custom,
+            version: 7,
+            max_bytes: 8,
+            module: Some("flow_stage_codec".into()),
+        };
+        let source = r#"from flow_sdk.local import task
+
+@task(output_codec={'id':'custom','version':7,'module':'flow_stage_codec','max_bytes':8})
+def producer():
+    raise AssertionError('not this attempt')
+
+@task(inputs={'b':'producer','a':'producer'}, output_codec={'id':'custom','version':7,'module':'flow_stage_codec','max_bytes':8})
+def consumer(b, a):
+    import os, stat
+    assert stat.S_ISCHR(os.fstat(0).st_mode) and not os.read(0, 1)
+    assert a == b
+    return a
+"#;
+        let request = Request {
+            version: 1,
+            source,
+            task: "consumer",
+            inputs: BTreeMap::new(),
+            object_io: Some(ObjectIo {
+                inputs: BTreeMap::from([
+                    (
+                        "a",
+                        ObjectFile {
+                            slot: 0,
+                            size: Some(1),
+                            codec: &codec,
+                        },
+                    ),
+                    (
+                        "b",
+                        ObjectFile {
+                            slot: 1,
+                            size: Some(1),
+                            codec: &codec,
+                        },
+                    ),
+                ]),
+                output: Some(ObjectFile {
+                    slot: 2,
+                    size: None,
+                    codec: &codec,
+                }),
+            }),
+            artifacts: false,
+            materialization_assets: &[],
+            requested_asset: None,
+            requested_assets: None,
+            completed_empty: false,
+            empty_asset: None,
+        };
+        let reply = run_with(
+            launch,
+            &request,
+            vec![
+                input.reader().unwrap(),
+                input.reader().unwrap(),
+                output.writer().unwrap(),
+            ],
+            || Instant::now() < deadline,
+            Some(PIPE_LIMIT),
+        );
+        assert!(matches!(reply, Ok(AttemptReply::Object(6))), "{reply:?}");
+        let reference = output.install(&cas, 8, 6, deadline).unwrap();
+        assert_eq!(
+            cas.read_verified(&reference, 8, deadline).unwrap(),
+            &[value, 0, 0, 0, 0, 255]
+        );
     }
 
     #[test]
@@ -543,6 +758,7 @@ mod tests {
             Launch::Direct(&path),
             "unused",
             b"request",
+            Vec::new(),
             {
                 let until = Instant::now() + Duration::from_secs(3);
                 move || Instant::now() < until

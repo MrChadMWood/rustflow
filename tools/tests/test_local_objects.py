@@ -1,9 +1,12 @@
 """Local object authoring, bounded codec semantics, and exact private frames."""
 
+import array
+import fcntl
 import json
 import os
 from pathlib import Path
 import pickle
+import socket
 import subprocess
 import sys
 import tempfile
@@ -29,7 +32,17 @@ def echo(flag, obj):
     return flag is False and obj == {"items": [None, False, 1, 1.25, "é"]}
 """
 _JSON = {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024}
-_OBJECT = {"version": 1, "status": "object"}
+_EXTENT_SEALS = fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
+_CONTENT_SEALS = _EXTENT_SEALS | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SEAL
+
+
+def _object(size):
+    return {"version": 1, "status": "object", "size": size}
+
+
+class _Stage(dict):
+    def read(self, size):
+        return os.pread(self.fd, size, 0)
 
 
 def _failure(stage):
@@ -45,17 +58,34 @@ class ObjectTests(unittest.TestCase):
         self.root = self.folder / "cas"
         self.root.mkdir(mode=0o700)
 
-    def _stage(self, codec=_JSON, *, data=b""):
-        file = self.enterContext(tempfile.TemporaryFile())
-        file.write(data)
-        file.flush()
-        return {"path": f"/proc/{os.getpid()}/fd/{file.fileno()}", "codec": codec}
+    def _stage(self, codec=_JSON, *, data=None):
+        fd = os.memfd_create("ordinary-test", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+        self.addCleanup(os.close, fd)
+        stage = _Stage(slot=0, codec=codec)
+        if data is None:
+            os.ftruncate(fd, codec["max_bytes"])
+            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _EXTENT_SEALS)
+        else:
+            os.write(fd, data)
+            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _CONTENT_SEALS)
+            fd = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY)
+            self.addCleanup(os.close, fd)
+            stage["size"] = len(data)
+        stage.fd = fd
+        return stage
 
     def _frame(self, **fields):
         return {"version": 1, "source": _SOURCE, "task": "root", "inputs": {}, **fields}
 
     def _execute(self, **fields):
-        return _local_worker._execute(*_local_worker._request(local._encode(self._frame(**fields))))
+        obj = fields["object_io"]
+        handles = list(obj["inputs"].values()) + ([obj["output"]] if "output" in obj else [])
+        stages = _local_worker._Stages()
+        stages.fds = [os.dup(handle.fd) for handle in handles]
+        try:
+            return _local_worker._execute(*_local_worker._request(local._encode(self._frame(**fields)), stages))
+        finally:
+            stages.close()
 
     def test_declarations_are_normalized_and_static_verifier_binds_exact_fields(self):
         tasks = local.plan(self.source)["tasks"]
@@ -112,8 +142,6 @@ class ObjectTests(unittest.TestCase):
                 lambda: local.run(self.source, self.db),
                 lambda: local.run(self.source, postgres=True, artifact_root=self.root),
                 lambda: local.resume(self.source, self.db),
-                lambda: local.resume_linked(self.source, self.db, artifact_root=self.root),
-                lambda: local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root),
                 lambda: local.materialize(self.source, self.db, artifact_root=self.root),
                 lambda: local.preview_materialization(self.source, asset="ns:a"),
                 lambda: local.run(self.source, self.db, placement={}),
@@ -130,6 +158,11 @@ class ObjectTests(unittest.TestCase):
                 self.source.write_text(_SOURCE.replace("@task\ndef scalar", f"@task({option})\ndef scalar"))
                 with self.subTest(option=option), self.assertRaisesRegex(ValueError, "cannot share"):
                     local.run(self.source, self.db, artifact_root=self.root)
+            self.source.write_text(_SOURCE.replace('output_codec="json"', 'output_codec="pickle"'))
+            with self.assertRaises(ValueError):
+                local.resume_linked(self.source, self.db, artifact_root=self.root)
+            with self.assertRaises(ValueError):
+                local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
         self.source.write_text(_SOURCE)
         opts = {"command": "resume", "artifact_root": self.root}
         for maximum in (None, 1):
@@ -156,18 +189,29 @@ class ObjectTests(unittest.TestCase):
         output = self._stage()
         source = _SOURCE.replace('return {"items": [None, False, 1, 1.25, "é"]}',
                                  'return "🚀" * (256 * 1024)')
-        worker = subprocess.run(
-            [sys.executable, "-B", "-m", "flow_sdk._local_worker"],
+        sender, receiver = socket.socketpair()
+        with sender, receiver, subprocess.Popen(
+            [sys.executable, "-B", "-m", "flow_sdk._local_worker", "--attempt-descriptors"],
             cwd=Path(_local_worker.__file__).resolve().parent.parent,
-            input=local._encode(self._frame(source=source, object_io={"inputs": {}, "output": output})),
-            capture_output=True, timeout=10, check=True,
-        )
-        self.assertEqual((json.loads(worker.stdout), worker.stderr), (_OBJECT, b""))
-        self.assertEqual(_local_object.decode(output), expected)
+            stdin=receiver, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as worker:
+            receiver.close()
+            sender.sendmsg([b"S"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [output.fd]))])
+            sender.sendall(local._encode(self._frame(source=source, object_io={
+                "inputs": {}, "output": output,
+            })))
+            sender.shutdown(socket.SHUT_WR)
+            stdout, stderr = worker.communicate(timeout=10)
+            self.assertEqual(worker.returncode, 0)
+        size = len(expected.encode()) + 2
+        self.assertEqual((json.loads(stdout), stderr), (_object(size), b""))
+        self.assertEqual(json.loads(output.read(size)), expected)
         output = self._stage()
-        self.assertEqual(self._execute(object_io={"inputs": {}, "output": output}), _OBJECT)
+        reply = self._execute(object_io={"inputs": {}, "output": output})
+        payload = output.read(reply["size"])
+        self.assertEqual(reply, _object(len(payload)))
         self.assertEqual(self._execute(task="echo", inputs={"flag": False}, object_io={
-            "inputs": {"obj": output},
+            "inputs": {"obj": self._stage(data=payload)},
         }), {"version": 1, "status": "succeeded", "value": True})
 
     def test_worker_rejects_forged_routes_handles_and_parameter_partitions(self):
@@ -176,6 +220,8 @@ class ObjectTests(unittest.TestCase):
         for fields in (
             {}, {"object_io": None}, {"object_io": {"inputs": {}}},
             {"object_io": {"inputs": {}, "output": {**output, "path": "/tmp/user-path"}}},
+            {"object_io": {"inputs": {}, "output": {**output, "slot": True}}},
+            {"object_io": {"inputs": {}, "output": {**output, "slot": 1}}},
             {"object_io": {"inputs": {}, "output": {**output, "codec": {**_JSON, "id": "pickle"}}}},
             {"object_io": {"inputs": {}, "output": {**output, "codec": {"id": "json"}}}},
             {"object_io": {"inputs": {}, "output": output}, "artifacts": True},
@@ -187,8 +233,102 @@ class ObjectTests(unittest.TestCase):
             {"task": "echo", "inputs": {}, "object_io": {"inputs": {"obj": stage}}},
             {"task": "echo", "inputs": {"flag": {"bytes_hex": "ff"}}, "object_io": {"inputs": {"obj": stage}}},
         ):
-            with self.subTest(fields=fields), self.assertRaises(ValueError):
-                _local_worker._request(local._encode(self._frame(**fields)))
+            stages = _local_worker._Stages()
+            io = fields.get("object_io") or {}
+            if "output" in io or io.get("inputs"):
+                stages.fds = [os.dup(output.fd if "output" in io else stage.fd)]
+            try:
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    _local_worker._request(local._encode(self._frame(**fields)), stages)
+            finally:
+                stages.close()
+
+    def test_received_rights_are_closed_on_each_rejection_phase(self):
+        output = self._stage()
+        frame = local._encode(self._frame(object_io={"inputs": {}, "output": output}))
+        def rights(fds):
+            return [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))]
+
+        for marker, fds, late, raw in (
+            (b"X", [output.fd], [], frame),             # wrong marker
+            (b"S", [], [], frame),                      # unaccompanied marker
+            (b"S", [output.fd] * 70, [], frame),        # MSG_CTRUNC
+            (b"S", [output.fd], [output.fd], frame),    # rights on JSON
+            (b"S", [output.fd], [], b"{"),             # bad JSON
+            (b"S", [output.fd] * 2, [], frame),         # unused descriptor
+        ):
+            with self.subTest(marker=marker, count=len(fds), late=late, raw=raw):
+                baseline = set(os.listdir("/proc/self/fd"))
+                sender, receiver = socket.socketpair()
+                stages = _local_worker._Stages()
+                with sender, receiver:
+                    sender.sendmsg([marker], rights(fds) if fds else [])
+                    sender.sendmsg([raw], rights(late) if late else [])
+                    sender.shutdown(socket.SHUT_WR)
+                    try:
+                        with self.assertRaises(ValueError):
+                            _local_worker._request(stages.read(receiver), stages)
+                        self.assertTrue(all(not os.get_inheritable(fd) for fd in stages.fds))
+                    finally:
+                        stages.close()
+                self.assertEqual(set(os.listdir("/proc/self/fd")), baseline)
+
+        sender, receiver = socket.socketpair()
+        with sender, receiver:
+            receiver.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+            sender.sendmsg([b"S"], rights([output.fd]))
+            stages = _local_worker._Stages()
+            try:
+                with self.assertRaises(ValueError):
+                    stages.read(receiver)  # credentials are not part of the protocol
+            finally:
+                stages.close()
+
+    def test_exact_descriptor_access_extent_type_and_seals(self):
+        output = self._stage({**_JSON, "max_bytes": 8})
+        source = _SOURCE.replace('output_codec="json"', f'output_codec={output["codec"]!r}')
+        frame = local._encode(self._frame(source=source, object_io={"inputs": {}, "output": output}))
+        with tempfile.TemporaryFile() as missing_seals:
+            missing_seals.truncate(8)
+            wrong_size = self._stage({**_JSON, "max_bytes": 9})
+            readonly = os.open(f"/proc/self/fd/{output.fd}", os.O_RDONLY)
+            self.addCleanup(os.close, readonly)
+            pipe, writer = os.pipe()
+            self.addCleanup(os.close, pipe)
+            self.addCleanup(os.close, writer)
+            for fd in (wrong_size.fd, readonly, missing_seals.fileno(), pipe):
+                stages = _local_worker._Stages()
+                stages.fds = [os.dup(fd)]
+                try:
+                    with self.subTest(fd=fd), self.assertRaises((ValueError, OSError)):
+                        _local_worker._request(frame, stages)
+                finally:
+                    stages.close()
+
+        inp = self._stage(data=b"[]")
+        writable = os.open(f"/proc/self/fd/{inp.fd}", os.O_RDWR)
+        self.addCleanup(os.close, writable)
+        for wire, fd in (({**inp, "size": True}, inp.fd), ({**inp, "size": 1}, inp.fd), (inp, writable)):
+            stages = _local_worker._Stages()
+            stages.fds = [os.dup(fd)]
+            try:
+                with self.subTest(wire=wire, fd=fd), self.assertRaises(ValueError):
+                    _local_worker._request(local._encode(self._frame(
+                        task="echo", inputs={"flag": False}, object_io={"inputs": {"obj": wire}},
+                    )), stages)
+            finally:
+                stages.close()
+
+        alias_source = _SOURCE.replace('"flag": "scalar"', '"flag": "root"')
+        stages = _local_worker._Stages()
+        stages.fds = [os.dup(inp.fd), os.dup(inp.fd)]
+        try:
+            with self.assertRaises(ValueError):
+                _local_worker._request(local._encode(self._frame(
+                    source=alias_source, task="echo", object_io={"inputs": {"flag": inp, "obj": inp}},
+                )), stages)
+        finally:
+            stages.close()
 
     def test_json_has_no_fallback_and_decode_failure_does_not_execute_the_body(self):
         for expr in ("b'bytes'", "(1, 2)", "{1: 'x'}", "{True}", "float('inf')", "float('nan')",
@@ -209,10 +349,11 @@ class ObjectTests(unittest.TestCase):
                 ), _failure("decode"))
 
     def test_unavailable_worker_input_is_not_a_decoder_failure(self):
-        stage = {"path": "/proc/1/fd/2147483647", "codec": _JSON}
-        self.assertEqual(self._execute(
-            task="echo", inputs={"flag": False}, object_io={"inputs": {"obj": stage}},
-        ), _failure("input_read"))
+        stage = self._stage(data=b"[]")
+        with patch.object(_local_worker._Stages, "open", side_effect=OSError):
+            self.assertEqual(self._execute(
+                task="echo", inputs={"flag": False}, object_io={"inputs": {"obj": stage}},
+            ), _failure("input_read"))
 
     def test_pickle_protocol_five_and_importable_class(self):
         codec = {**_JSON, "id": "pickle"}
@@ -231,12 +372,13 @@ def echo(obj):
         output = self._stage(codec)
         with patch.object(sys, "path", [str(self.folder), *sys.path]):
             try:
-                self.assertEqual(self._execute(source=source, object_io={
+                reply = self._execute(source=source, object_io={
                     "inputs": {}, "output": output,
-                }), _OBJECT)
-                self.assertTrue(Path(output["path"]).read_bytes().startswith(b"\x80\x05"))
+                })
+                payload = output.read(reply["size"])
+                self.assertTrue(payload.startswith(b"\x80\x05"))
                 self.assertEqual(self._execute(source=source, task="echo", object_io={
-                    "inputs": {"obj": output},
+                    "inputs": {"obj": self._stage(codec, data=payload)},
                 }), {"version": 1, "status": "succeeded", "value": True})
             finally:
                 sys.modules.pop("object_fixture", None)
@@ -266,9 +408,9 @@ def echo(obj):
         )) as importer:
             self.assertEqual(self._execute(source=source, object_io={
                 "inputs": {}, "output": output,
-            }), _OBJECT)
+            }), _object(4))
             self.assertEqual(self._execute(source=source, task="echo", inputs={"flag": False}, object_io={
-                "inputs": {"obj": output},
+                "inputs": {"obj": self._stage(codec, data=output.read(4))},
             }), {"version": 1, "status": "succeeded", "value": True})
             self.assertEqual([call.args for call in importer.call_args_list], [("fixture.codec",)] * 2)
 
@@ -285,23 +427,41 @@ def echo(obj):
                 self.assertEqual(self._execute(source=source, object_io={
                     "inputs": {}, "output": stage,
                 }), _failure("size_limit"))
-            self.assertEqual(Path(stage["path"]).read_bytes(), b"ok")
+            self.assertEqual(stage.read(4), b"ok\0\0")
         with patch.object(_local_object, "import_module", side_effect=RuntimeError("private")):
             self.assertEqual(self._execute(source=source, object_io={
                 "inputs": {}, "output": self._stage(codec),
             }), _failure("encode"))
 
-    def test_exact_byte_limit_and_scratch_not_overwritten(self):
-        for limit, data, expected in ((4, b"", _OBJECT), (3, b"", _failure("size_limit")),
-                                      (4, b"existing", _failure("output_write"))):
+    def test_exact_byte_limit_and_size_limit(self):
+        for limit, expected in ((4, _object(4)), (3, _failure("size_limit"))):
             codec = {**_JSON, "max_bytes": limit}
             source = _IMPORT + f"@task(output_codec={codec!r})\ndef root(): return 'é'\n"
-            stage = self._stage(codec, data=data)
+            stage = self._stage(codec)
             self.assertEqual(self._execute(source=source, object_io={
                 "inputs": {}, "output": stage,
             }), expected)
-            actual = Path(stage["path"]).read_bytes()
-            self.assertEqual(actual, b'"\xc3\xa9"' if expected == _OBJECT else data)
+            self.assertEqual(stage.read(limit), b'"\xc3\xa9"' if limit == 4 else bytes(limit))
+
+    def test_logical_empty_output_and_short_write_classification(self):
+        codec = {"id": "custom", "module": "fixture.codec", "version": 1, "max_bytes": 4}
+        source = _SOURCE.replace('"json"', repr(codec), 1)
+
+        def encode(_, stream, _version):
+            stream.write(b"abcd")
+            stream.truncate(0)
+            stream.seek(4)
+            stream.write(b"")
+            self.assertEqual(stream.seek(0, os.SEEK_END), 0)
+
+        output = self._stage(codec)
+        with patch.object(_local_object, "import_module", return_value=SimpleNamespace(encode=encode)):
+            self.assertEqual(self._execute(source=source, object_io={"inputs": {}, "output": output}), _object(0))
+            self.assertEqual(output.read(4), bytes(4))
+            with patch.object(_local_object.os, "pwrite", return_value=0):
+                self.assertEqual(self._execute(source=source, object_io={
+                    "inputs": {}, "output": self._stage(codec),
+                }), _failure("output_write"))
 
     def test_passive_report_validates_fixed_rows_and_bounded_artifact_reference(self):
         artifact = {

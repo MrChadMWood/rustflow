@@ -34,7 +34,8 @@ for fd in map(int, os.listdir('/proc/self/fd')):
         fds.append(fd)
 with open('/proc/self/status', encoding='ascii') as stream:
     status = dict(line.split(':', 1) for line in stream)
-with (root / 'site.json').open('w', encoding='ascii') as stream:
+host_pid = Path('/proc/self/stat').read_text().split()[0]
+with (root / (f'site-{host_pid}.json' if mode == 'descriptors' else 'site.json')).open('w', encoding='ascii') as stream:
     json.dump(dict(fds=sorted(fds), uid=os.getresuid(), gid=os.getresgid(),
                    groups=os.getgroups(), nnp=int(status['NoNewPrivs']),
                    caps=[int(status[key], 16) for key in ('CapInh', 'CapPrm', 'CapEff', 'CapAmb')],
@@ -78,6 +79,28 @@ if mode in ('exit', 'cancel', 'cancel-stopped-init', 'owner-loss'):
         sys.exit(4)
 os.write(1, b'{"version":1,"status":"succeeded","value":42}')
 sys.exit(4 if mode == 'nonzero' else 0)
+"""
+
+CODEC = """
+import fcntl, os, stat
+
+def decode(file, version):
+    assert version == 7 and not os.get_inheritable(file.fileno())
+    assert fcntl.fcntl(file.fileno(), fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+    assert stat.S_ISCHR(os.fstat(0).st_mode)
+    data = file.read()
+    assert len(data) == 1
+    return data
+
+def encode(value, file, version):
+    assert version == 7 and file.tell() == 0
+    assert file.seek(0, os.SEEK_END) == 0
+    assert file.write(value + b'garbage') == 8
+    assert file.truncate(1) == 1 and file.tell() == 8
+    assert file.truncate(4) == 4
+    assert file.seek(1, os.SEEK_END) == 5
+    assert file.write(bytes([255])) == 1
+    file.flush()
 """
 
 
@@ -156,10 +179,11 @@ def exercise(args, venv, scratch, site, sentinel, mode):
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=LIMIT)
-    report = root / "site.json"
-    if mode.startswith("missing-") or mode == "path-request":
-        require(not report.exists(), f"{mode}: task started despite failed exec")
-    else:
+    reports = sorted(root.glob("site*.json"))
+    expected_count = 0 if mode.startswith("missing-") else (3 if mode == "descriptors" else 1)
+    require(len(reports) == expected_count, f"{mode}: unexpected startup count {reports}")
+    stdio0 = []
+    for report in reports:
         data = json.loads(report.read_text())
         require(data["sentinel"] == (mode == "direct"), f"wrong ambient sentinel: {data}")
         if mode != "direct":
@@ -167,8 +191,12 @@ def exercise(args, venv, scratch, site, sentinel, mode):
                     and not data["groups"] and data["caps"] == [0] * 4 and data["nnp"] == 1
                     and data["cwd"] == "/" and data["env"] == {"LC_ALL": "C"}
                     and data["prefix"] == str(venv)
-                    and data["stdio"] == [stat.S_IFIFO, stat.S_IFIFO, stat.S_IFCHR],
+                    and data["stdio"][1:] == [stat.S_IFIFO, stat.S_IFCHR],
                     f"wrong task startup context: {data}")
+            stdio0.append(data["stdio"][0])
+    if stdio0:
+        require(sorted(stdio0) == sorted([stat.S_IFIFO] + [stat.S_IFSOCK] * (expected_count - 1)),
+                f"{mode}: wrong stdin types {stdio0}")
     print(f"PASS ordinary exchange: {mode}", flush=True)
 
 
@@ -193,11 +221,12 @@ def main():
                         ignore=shutil.ignore_patterns("__pycache__"))
         (site / "flow_launch.pth").write_text("import flow_launch_hook\n")
         (site / "flow_exchange_fixture.py").write_text(BODY)
+        (site / "flow_stage_codec.py").write_text(CODEC)
         with os.fdopen(os.memfd_create("flow-ambient-test", os.MFD_CLOEXEC), "wb") as stream:
             stream.write(b"sentinel")
             sentinel = fcntl.fcntl(stream.fileno(), fcntl.F_DUPFD_CLOEXEC, 128)
         try:
-            for mode in ("direct", "exit", "worker", "path-request", "missing-task", "missing-bootstrap",
+            for mode in ("direct", "exit", "worker", "descriptors", "missing-stages", "missing-task", "missing-bootstrap",
                          "nonzero", "cancel", "cancel-stopped-init", "owner-loss"):
                 exercise(args, venv, root, site, sentinel, mode)
         finally:

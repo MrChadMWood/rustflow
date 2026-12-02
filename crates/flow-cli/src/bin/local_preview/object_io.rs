@@ -1,27 +1,27 @@
-//! Anonymous object exchange with a trusted same-user Linux worker. The worker
-//! must be able to open the runner's `/proc/<pid>/fd` entries from its PID/mount
-//! namespaces and under host procfs/ptrace policy. This is not a sandbox.
-//!
-//! The byte limit bounds input copies and output admission, not what a worker
-//! can write before reporting completion. Stages consume memory/swap as they
-//! grow, and are not durable. Only the existing CAS installer makes bytes
-//! durable; downstream native acceptance is a separate operation.
+//! Attempt-owned anonymous stages, never CAS inodes. Only the existing CAS
+//! installer makes bytes durable; native acceptance remains separate.
 
 use super::{Error, Result};
 use flow_model::{artifact_ref::ArtifactRef, ordinary_object::ObjectFailure};
 use flow_store::native_artifacts::LocalArtifacts;
-use rustix::fs::{self, MemfdFlags, Mode, SealFlags};
-use std::{fs::File, io::Seek, os::fd::AsRawFd, time::Instant};
+use rustix::fs::{self, MemfdFlags, Mode, OFlags, SealFlags};
+use std::{
+    fs::File,
+    io::{self, Read},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::fs::FileExt,
+    },
+    time::Instant,
+};
 
-const CONTENT_SEALS: SealFlags = SealFlags::WRITE
-    .union(SealFlags::GROW)
-    .union(SealFlags::SHRINK)
-    .union(SealFlags::SEAL);
+const EXTENT_SEALS: SealFlags = SealFlags::GROW.union(SealFlags::SHRINK);
+const CONTENT_SEALS: SealFlags = SealFlags::WRITE.union(EXTENT_SEALS).union(SealFlags::SEAL);
 
 pub(super) struct StagedObject(File);
 
 impl StagedObject {
-    pub(super) fn output() -> Result<Self> {
+    fn new() -> Result<Self> {
         let file = fs::memfd_create(
             "rustflow-ordinary-object",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
@@ -31,13 +31,20 @@ impl StagedObject {
         Ok(Self(file.into()))
     }
 
+    pub(super) fn output(limit: u64) -> Result<Self> {
+        let stage = Self::new()?;
+        stage.0.set_len(limit).map_err(|_| Error::Artifact)?;
+        fs::fcntl_add_seals(&stage.0, EXTENT_SEALS).map_err(|_| Error::Artifact)?;
+        Ok(stage)
+    }
+
     pub(super) fn input(
         cas: &LocalArtifacts,
         reference: &ArtifactRef,
         limit: u64,
         deadline: Instant,
     ) -> Result<Self> {
-        let stage = Self::output()?;
+        let stage = Self::new()?;
         cas.copy_verified(reference, &stage.0, limit, deadline)
             .map_err(|_| Error::Artifact)?;
         fs::fcntl_add_seals(&stage.0, CONTENT_SEALS).map_err(|_| Error::Artifact)?;
@@ -47,34 +54,75 @@ impl StagedObject {
         Ok(stage)
     }
 
-    /// Runner-generated handle to this stage (never to a CAS inode). Keep
-    /// `self` alive throughout the exchange; the path is neither a persistent
-    /// reference nor an inherited descriptor, and must not be accepted back.
-    pub(super) fn worker_path(&self) -> String {
-        format!("/proc/{}/fd/{}", std::process::id(), self.0.as_raw_fd())
+    /// Reopen only in the runner, to downgrade access and give each binding
+    /// an independent cursor (dup or another rights message would share it).
+    pub(super) fn reader(&self) -> Result<OwnedFd> {
+        fs::open(
+            format!("/proc/self/fd/{}", self.0.as_raw_fd()),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| Error::Artifact)
+    }
+
+    pub(super) fn writer(&self) -> Result<OwnedFd> {
+        rustix::io::fcntl_dupfd_cloexec(&self.0, 0).map_err(|_| Error::Artifact)
     }
 
     pub(super) fn install(
-        mut self,
+        self,
         cas: &LocalArtifacts,
         limit: u64,
+        size: u64,
         deadline: Instant,
     ) -> std::result::Result<ArtifactRef, ObjectFailure> {
+        if size > limit {
+            return Err(ObjectFailure::SizeLimit);
+        }
         // Freeze the inode before measuring or reading it, including against
         // descriptors the worker (or a descendant) might still have open.
         fs::fcntl_add_seals(&self.0, CONTENT_SEALS).map_err(|_| ObjectFailure::OutputWrite)?;
-        if self
-            .0
-            .metadata()
-            .map_err(|_| ObjectFailure::OutputWrite)?
-            .len()
-            > limit
+        if fs::fcntl_get_seals(&self.0).map_err(|_| ObjectFailure::OutputWrite)? != CONTENT_SEALS
+            || self
+                .0
+                .metadata()
+                .map_err(|_| ObjectFailure::OutputWrite)?
+                .len()
+                != limit
         {
-            return Err(ObjectFailure::SizeLimit);
+            return Err(ObjectFailure::OutputWrite);
         }
-        self.0.rewind().map_err(|_| ObjectFailure::OutputWrite)?;
-        cas.install(self.0, limit, deadline)
-            .map_err(|_| ObjectFailure::OutputWrite)
+        cas.install(
+            Prefix {
+                file: self.0,
+                offset: 0,
+                size,
+            },
+            size,
+            deadline,
+        )
+        .map_err(|_| ObjectFailure::OutputWrite)
+    }
+}
+
+struct Prefix {
+    file: File,
+    offset: u64,
+    size: u64,
+}
+
+impl Read for Prefix {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let want = (self.size - self.offset).min(buf.len() as u64) as usize;
+        if want == 0 {
+            return Ok(0);
+        }
+        let count = self.file.read_at(&mut buf[..want], self.offset)?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.offset += count as u64;
+        Ok(count)
     }
 }
 
@@ -82,11 +130,11 @@ impl StagedObject {
 mod tests {
     use super::*;
     use std::{
-        fs::{DirBuilder, OpenOptions, Permissions},
-        io::{self, Write},
+        fs::{DirBuilder, Permissions},
+        io::{self, BufRead, BufReader, Seek, Write},
         os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
         path::PathBuf,
-        process::Command,
+        process::{Command, Stdio},
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
@@ -130,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn input_is_an_exact_sealed_copy_readable_from_a_child() {
+    fn input_is_an_exact_read_only_sealed_copy_with_independent_cursors() {
         let scratch = Scratch::new();
         let cas = scratch.cas();
         let payload = (0..131_078).map(|i| (i % 251) as u8).collect::<Vec<_>>();
@@ -143,17 +191,25 @@ mod tests {
                 .contains(rustix::io::FdFlags::CLOEXEC)
         );
         assert_eq!(fs::fcntl_get_seals(&input.0).unwrap(), CONTENT_SEALS);
-        let path = input.worker_path();
-        let stage_meta = std::fs::metadata(&path).unwrap();
+        let mut reader = File::from(input.reader().unwrap());
+        let mut alias = File::from(input.reader().unwrap());
+        let stage_meta = reader.metadata().unwrap();
         let blob_meta = std::fs::metadata(scratch.blob(&reference)).unwrap();
         assert_ne!(
             (stage_meta.dev(), stage_meta.ino()),
             (blob_meta.dev(), blob_meta.ino())
         );
-        let opened = Command::new("cat").arg(&path).output().unwrap();
-        assert!(opened.status.success());
-        assert_eq!(opened.stdout, payload);
-        assert!(File::create(&path).is_err());
+        assert_eq!(
+            fs::fcntl_getfl(&reader).unwrap() & OFlags::ACCMODE,
+            OFlags::RDONLY
+        );
+        assert!(reader.write_all(b"!").is_err());
+        let mut actual = Vec::new();
+        reader.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, payload);
+        actual.clear();
+        alias.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, payload);
 
         // Requesting an oversized or same-length corrupted CAS object never
         // returns a stage that the caller could pass to a worker.
@@ -199,36 +255,62 @@ mod tests {
     fn output_is_frozen_before_install_and_failures_never_install_oversized_bytes() {
         let scratch = Scratch::new();
         let cas = scratch.cas();
-        let oversized = StagedObject::output().unwrap();
-        File::create(oversized.worker_path())
-            .unwrap()
-            .set_len(1024)
-            .unwrap();
+        let oversized = StagedObject::output(8).unwrap();
+        let worker = File::from(oversized.writer().unwrap());
+        assert!(worker.set_len(1024).is_err());
+        assert!(worker.set_len(0).is_err());
+        assert!(worker.write_at(b"!", 8).is_err());
         assert!(matches!(
-            oversized.install(&cas, 8, deadline()),
+            oversized.install(&cas, 8, 9, deadline()),
             Err(ObjectFailure::SizeLimit)
         ));
         assert_eq!(std::fs::read_dir(scratch.0.join(WS)).unwrap().count(), 0);
 
-        let expired = StagedObject::output().unwrap();
+        let expired = StagedObject::output(8).unwrap();
         assert!(matches!(
-            expired.install(&cas, 8, Instant::now()),
+            expired.install(&cas, 8, 0, Instant::now()),
             Err(ObjectFailure::OutputWrite)
         ));
         assert_eq!(std::fs::read_dir(scratch.0.join(WS)).unwrap().count(), 0);
 
-        let output = StagedObject::output().unwrap();
-        let mut worker = OpenOptions::new()
-            .write(true)
-            .open(output.worker_path())
-            .unwrap();
+        let output = StagedObject::output(16).unwrap();
+        let mut worker = File::from(output.writer().unwrap());
         worker.write_all(b"\0\xffoutput").unwrap();
-        let reference = output.install(&cas, 8, deadline()).unwrap();
+        worker.write_all(b"discard").unwrap();
+        let cursor = worker.stream_position().unwrap();
+        let reference = output.install(&cas, 16, 8, deadline()).unwrap();
+        assert_eq!(worker.stream_position().unwrap(), cursor);
         assert!(worker.write_all(b"!").is_err());
         assert!(worker.set_len(0).is_err());
         assert_eq!(
             cas.read_verified(&reference, 8, deadline()).unwrap(),
             b"\0\xffoutput"
         );
+
+        let empty = StagedObject::output(8)
+            .unwrap()
+            .install(&cas, 8, 0, deadline())
+            .unwrap();
+        assert_eq!(cas.read_verified(&empty, 8, deadline()).unwrap(), b"");
+    }
+
+    #[test]
+    fn live_writable_mapping_prevents_install() {
+        let scratch = Scratch::new();
+        let cas = scratch.cas();
+        let output = StagedObject::output(8).unwrap();
+        let mut holder = Command::new("python3")
+            .args(["-I", "-S", "-c", "import mmap, time; view = mmap.mmap(0, 8); print('ready', flush=True); time.sleep(5)"])
+            .stdin(Stdio::from(output.writer().unwrap())).stdout(Stdio::piped())
+            .spawn().unwrap();
+        let mut ready = String::new();
+        let result = BufReader::new(holder.stdout.take().unwrap()).read_line(&mut ready);
+        let install = output.install(&cas, 8, 1, deadline());
+        let _ = holder.kill();
+        holder.wait().unwrap();
+        result.unwrap();
+        assert_eq!(ready, "ready\n");
+        assert_eq!(install, Err(ObjectFailure::OutputWrite));
+        assert_eq!(std::fs::read_dir(scratch.0.join(WS)).unwrap().count(), 0);
     }
 }

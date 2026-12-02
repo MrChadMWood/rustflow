@@ -55,15 +55,14 @@ reachability and protected/remote execution are outside this slice.
 This is a developer launch proof, not an installed feature or an alternative
 execution path. It does not touch native uploads, stores, or acceptance.
 The [ordinary exchange successor](ordinary-attempt-descriptors.md#trusted-launch-in-the-ordinary-exchange-internal-only)
-now uses this topology internally for FD-free requests, without public activation.
+uses this topology internally with or without stages, without public activation.
 
-**Why a different handoff is needed.** The local Rust preview's `child::exchange`
-clears the environment, starts Python with private request/reply pipes, and
-uses a process group for cleanup. `object_io::StagedObject` keeps a `0600`,
-close-on-exec memfd in the runner. Its verified input copy is sealed; the worker
-opens `/proc/<runner-pid>/fd/<n>` by path (also used for writable output staging).
-That is a trusted same-UID design and depends on procfs and ptrace/DAC policy.
-Changing the child UID alone is not compatible with that path contract. In
+**Why the probe was needed.** Direct ordinary launch still clears the environment
+and uses a process group for cleanup; that does not enforce an exec-time FD
+allowlist. The former stage handoff opened `/proc/<runner-pid>/fd/<n>` in the
+worker and depended on same-UID procfs and ptrace/DAC policy. The
+[current exchange](ordinary-attempt-descriptors.md#private-protocol-and-staging)
+instead passes only private attempt stages by `SCM_RIGHTS` after launch. In
 `flow_runtime::supervisor` the existing native gate already pins an executable
 through a trusted bootstrap and uses PID-namespace teardown, but its single-ID
 mapping is not a role split, and the Python target's stdin is a clone of the
@@ -85,7 +84,7 @@ endpoints. A production bootstrap would take only a deployment-owned launch
 spec and the attempt's bounded, verified data, not task-selected identities,
 credentials, executable setup, or open paths. For a sealed input, reopen the
 sealed copy *as the trusted runner* for a read-only open file description;
-inherit that descriptor through the trusted bootstrap. The task must consume
+pass that descriptor over private socket stdin, not by exec inheritance. The task must consume
 the descriptor directly, not reopen it through `/proc/self/fd`. Keep the gate
 socket entirely on the trusted side, including across stdio remapping. Before
 task exec require all real/effective/saved IDs to be the task IDs, no
@@ -94,8 +93,8 @@ environment, cwd, stdio and FD allowlists. Interpreter startup/imports belong
 after this transition. Production must also protect any *named* control endpoint
 and provider/credential files (including aliases and parent directories), and
 must not turn the task result channel into a credential/provider RPC interface.
-Writable/result bytes would need a separate bounded attempt-only handoff and
-validation; they do not get a pathname to CAS or any provider/client handle.
+Result bytes use a distinct fixed-capacity stage on the same attempt exchange;
+they do not get a pathname to CAS or any provider/client handle.
 
 Do not depend on the outer runner's process-group signal across UIDs: a runner
 may lack permission to signal the task UID, and descendants can leave the

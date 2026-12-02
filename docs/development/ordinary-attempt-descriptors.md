@@ -1,10 +1,10 @@
 # R32-M2-01: attempt descriptors in the ordinary worker exchange
 
-**Descriptor design, not enabled.** The installed runner still uses direct
-launch and the same-UID procfs handoff. An internal mapped-role launcher now
-uses the ordinary exchange for FD-free requests. Replacing the pathname with
-a descriptor does not require a second execution route, but direct launch
-cannot enforce an FD allowlist at interpreter exec. `local_preview/child.rs` uses `Command` for safe stdio
+The ordinary Linux runner passes attempt-owned stage descriptors on its existing
+worker exchange. Installed callers still use direct same-UID launch; the
+mapped-role launcher uses the same exchange internally but has no public selector.
+Direct launch cannot enforce an FD allowlist at interpreter exec.
+`local_preview/child.rs` uses `Command` for safe stdio
 remapping and process-group setup. `env_clear()` neither closes nor excludes
 an inheritable FD supplied to the runner by its parent. Checking
 `/proc/self/fd` from the multithreaded parent is not an atomic exec-time
@@ -57,13 +57,14 @@ helpers, the base CPython installation, and their path components, and own the
 two nonoverlapping subordinate IDs. Path validation alone is not a trust check.
 The bootstrap is embedded in the binary and checks mapped PID 1 and the exact
 UID/GID maps. Public callers still choose `Direct`; static verification and
-materialization remain direct. Trusted mode refuses any request with existing
-object stage paths, and never retries by launching directly.
+materialization remain direct and use pipes. There is no path-based object
+fallback, and trusted mode never retries by launching directly.
 
 - **Caller:** Rust owns the spawned `unshare` child identity and the sole
   close-on-exec writer of a private pipe. The read end occupies launcher FD 2,
   not task stderr. Stdin/stdout still carry the existing EOF-framed request
-  and reply. The task gets null stderr. Success requires a complete frame,
+  and reply; staged requests start with the rights marker on socket stdin.
+  The task gets null stderr. Success requires a complete frame,
   reply EOF, successful wrapper exit and the same exchange liveness checks.
 - **Wrapper and init:** `unshare --pid --fork --kill-child=KILL` owns and waits
   for its init. PID 1 closes its own stdin/stdout after the task exec handshake;
@@ -84,7 +85,7 @@ object stage paths, and never retries by launching directly.
   or evidence that external effects stopped. No network, mount, resource or
   cross-attempt isolation is supplied.
 
-## Proposed private protocol and staging
+## Private protocol and staging
 
 1. **Runner:** Derive the allowlist from the claim's selected stages, not raw
    integers supplied in a request. Keep `copy_verified` and the 128 MiB budget
@@ -95,7 +96,7 @@ object stage paths, and never retries by launching directly.
    offsets. Allow at most 64 input bindings and one output. The output is a
    separate read/write memfd sized to the codec cap and pre-sealed with
    `F_SEAL_GROW | F_SEAL_SHRINK`, but not `F_SEAL_SEAL` yet.
-2. **`child::exchange`:** When there are payload FDs, remap a private Unix
+2. **`child::exchange`:** When there are payload FDs, remap a private CLOEXEC Unix
    socketpair endpoint to stdin using owned `Stdio`. The runner sends one
    marker byte with a single bounded `SCM_RIGHTS` vector, then the existing
    bounded JSON frame, then half-closes for EOF. JSON object entries carry
@@ -114,7 +115,8 @@ object stage paths, and never retries by launching directly.
 3. **Python worker:** Consume the marker with `recvmsg` and
    `MSG_CMSG_CLOEXEC` before reading the frame. Reject truncation, unexpected
    ancillary records, unused, repeated or out-of-range slots, and mismatches
-   with the exact source plan. Validate type, extent, seals and access mode;
+   with the exact source plan. Reject ancillary data in the JSON phase as well.
+   Validate type, extent, seals and access mode;
    close received FDs on rejection. Use descriptors directly, never reopen a
    proc pathname. Close the request endpoint and replace stdin with null before
    decoder/task code. Close input FDs after decode and output after encode.
@@ -130,13 +132,19 @@ object stage paths, and never retries by launching directly.
    successful child exit and the existing liveness check, add and verify
    `F_SEAL_WRITE | F_SEAL_SEAL` before reading. If a live writable map blocks
    the seal, fail `output_write`; never publish mutable bytes. Read exactly the
-   bounded prefix via positional reads or a separate runner read description,
-   not the worker's shared cursor. Install and verify in CAS and finish through
+   bounded prefix via positional reads, not the worker's shared cursor.
+   Install and verify in CAS and finish through
    the same native fence. Preserve fixed failure stages, uncertain exchange
    behavior and stale-result rejection. This is a per-stage cap, not an overall
    task resource bound, sandbox, or proof of same-UID isolation.
 
-## Local evidence and next checks
+The native runner and SDK worker must come from the same private-protocol cut.
+The runner still uses its own procfs for independent read-only input
+descriptions; the worker does not need access to the runner's process FD
+directory. Mapped launch still depends on provisioned Linux roles; this change
+adds no provider, PostgreSQL, UID-mode activation, or overall containment.
+
+## Local evidence
 
 ```sh
 TMPDIR=/tmp/opencode python3 -B tools/probe_attempt_descriptor_primitives.py
@@ -184,7 +192,7 @@ namespace teardown under runner loss, task/resource containment, network or
 other OS configurations. They do not qualify cross-attempt isolation or the
 installed shared path.
 
-The integrated FD-free exchange was checked separately on the same Linux,
+The integrated FD-free exchange was previously checked separately on the same Linux,
 util-linux, CPython and Rust versions:
 
 ```sh
@@ -211,12 +219,11 @@ The offline `flow-local` unit run passed (47 regular cases); the direct SQLite
 regression `workers_overlap_and_feed_exact_accepted_values_then_reopen` also
 passed.
 
-Next use the same launch choice for a private, attempt-scoped stage transport
-once its caller owns the descriptors and provisions the launch policy. When
-wiring that transport, race parallel attempts with an unrelated spawn and
-verify no other attempt's payload or control reaches it. Cover malformed ancillary
-records and cleanup, repeated bindings, zero/exact/over-cap outputs, custom
-codec seek/truncate/re-extension, mapping freeze failure, lost exchange and a
-stale returning worker. Run installed handoff/resume, scalar, legacy bytes and
-materialization cases against the same build. No provider, UID-mode activation,
-sandbox or service is needed for these checks.
+On the descriptor cut, the same probe runs two mapped attempts with distinct
+payloads and an unrelated pipe-only exchange concurrently. Each staged attempt
+uses the installed worker and custom codec, decodes two aliases independently,
+checks null stdin before decoding and in the body, and installs the exact
+logical prefix after seek, truncation and re-extension. A site hook reports
+only 0–2 at each trusted interpreter startup while the direct negative control
+still sees the deliberately inheritable sentinel. A missing stage vector is
+refused before spawn. The probe does not qualify public mapped execution.

@@ -13,13 +13,15 @@ PR_SET_NO_NEW_PRIVS = 38
 
 def bootstrap():
     uid, gid, task_uid, task_gid = map(int, sys.argv[1:5])
-    python, module = sys.argv[5:]
+    python, module, *transport = sys.argv[5:]
     if not (
         sys.implementation.name == "cpython"
         and sys.flags.isolated and sys.flags.no_site and "site" not in sys.modules
         and sys.prefix == sys.base_prefix and os.getcwd() == "/"
         and os.getpid() == 1 and os.getresuid() == os.getresgid() == (0, 0, 0)
         and os.path.isabs(python) and stat.S_ISFIFO(os.fstat(2).st_mode)
+        and (not transport or transport == ["--attempt-descriptors"])
+        and (stat.S_ISSOCK if transport else stat.S_ISFIFO)(os.fstat(0).st_mode)
     ):
         return 125
     for kind, caller, task in (("uid", uid, task_uid), ("gid", gid, task_gid)):
@@ -45,7 +47,7 @@ def bootstrap():
 
     threading.Thread(target=watch_owner, daemon=True).start()
     task = subprocess.Popen(
-        [python, "-I", "-m", module], close_fds=True, pass_fds=(),
+        [python, "-I", "-m", module, *transport], close_fds=True, pass_fds=(),
         user=1, group=1, extra_groups=(), cwd="/", env={"LC_ALL": "C"},
         stderr=subprocess.DEVNULL,
     )

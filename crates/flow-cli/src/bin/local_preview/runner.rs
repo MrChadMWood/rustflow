@@ -2251,15 +2251,24 @@ where
     timing.check()?;
     let mut inputs = BTreeMap::new();
     let mut files = BTreeMap::new();
+    let mut descriptors = Vec::new();
     for (name, upstream) in &entry.task.inputs {
         if let Some((stage, codec)) = stages.get(upstream.as_str()) {
+            if descriptors.len() == child::MAX_STAGE_INPUTS {
+                return Err(Error::Native);
+            }
+            let Ok(fd) = stage.reader() else {
+                return Ok(AttemptResult::Failed(Some(ObjectFailure::InputRead)));
+            };
             files.insert(
                 name.as_str(),
                 wire::ObjectFile {
-                    path: stage.worker_path(),
+                    slot: descriptors.len(),
+                    size: Some(references[upstream.as_str()].byte_count()),
                     codec,
                 },
             );
+            descriptors.push(fd);
         } else {
             inputs.insert(
                 name.as_str(),
@@ -2267,10 +2276,16 @@ where
             );
         }
     }
+    drop(stages); // the independent read-only descriptions now own the copies
+    let output_slot = descriptors.len();
     let output = if let Some(codec) = &entry.task.output_codec {
-        let Ok(stage) = StagedObject::output() else {
+        let Ok(stage) = StagedObject::output(codec.max_bytes) else {
             return Ok(AttemptResult::Failed(Some(ObjectFailure::OutputWrite)));
         };
+        let Ok(fd) = stage.writer() else {
+            return Ok(AttemptResult::Failed(Some(ObjectFailure::OutputWrite)));
+        };
+        descriptors.push(fd);
         Some((stage, codec))
     } else {
         None
@@ -2282,8 +2297,9 @@ where
         inputs,
         object_io: objects.map(|_| wire::ObjectIo {
             inputs: files,
-            output: output.as_ref().map(|(stage, codec)| wire::ObjectFile {
-                path: stage.worker_path(),
+            output: output.as_ref().map(|(_, codec)| wire::ObjectFile {
+                slot: output_slot,
+                size: None,
                 codec,
             }),
         }),
@@ -2296,17 +2312,17 @@ where
     };
     let reply = match timing {
         Preparation::Legacy(started) => {
-            child::run_launched(launch, &request, started, claim.lease_until_ms)
+            child::run_launched(launch, &request, descriptors, started, claim.lease_until_ms)
         }
-        Preparation::Renewing(watch) => child::run_renewed(launch, &request, watch),
+        Preparation::Renewing(watch) => child::run_renewed(launch, &request, descriptors, watch),
     }?;
     timing.check()?;
     let deadline = timing.staging_deadline();
     match reply {
-        AttemptReply::Object => {
+        AttemptReply::Object(size) => {
             let (stage, codec) = output.ok_or(Error::Child)?;
             Ok(
-                match stage.install(cas.ok_or(Error::Artifact)?, codec.max_bytes, deadline) {
+                match stage.install(cas.ok_or(Error::Artifact)?, codec.max_bytes, size, deadline) {
                     Ok(reference) => AttemptResult::Finished(
                         ReturnValue::Artifact(reference),
                         Some(codec.max_bytes),

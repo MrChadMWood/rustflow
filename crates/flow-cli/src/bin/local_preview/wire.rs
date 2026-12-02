@@ -610,7 +610,9 @@ pub struct ObjectIo<'a> {
 
 #[derive(Serialize)]
 pub struct ObjectFile<'a> {
-    pub path: String,
+    pub slot: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     pub codec: &'a ObjectCodec,
 }
 
@@ -621,6 +623,8 @@ struct Reply {
     status: Status,
     #[serde(default, deserialize_with = "present_failure")]
     stage: Option<ObjectFailure>,
+    #[serde(default, deserialize_with = "present_size")]
+    size: Option<u64>,
     #[serde(default, deserialize_with = "present_value")]
     value: Option<WireValue>,
     #[serde(default, deserialize_with = "present_outputs")]
@@ -635,6 +639,10 @@ fn present_failure<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<ObjectFailure>, D::Error> {
     ObjectFailure::deserialize(d).map(Some)
+}
+
+fn present_size<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<u64>, D::Error> {
+    u64::deserialize(d).map(Some)
 }
 
 type OutputBytes = BTreeMap<String, Vec<u8>>;
@@ -677,7 +685,7 @@ fn present_outputs<'de, D: Deserializer<'de>>(
     d.deserialize_map(Outputs).map(Some)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     Succeeded,
@@ -698,7 +706,7 @@ fn present_value<'de, D: Deserializer<'de>>(
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttemptReply {
     Succeeded(WireValue),
-    Object,
+    Object(u64),
     ObjectFailed(ObjectFailure),
     CompletedEmpty,
     Mixed {
@@ -717,6 +725,23 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| Error::Child)?;
+    match (reply.status, reply.size) {
+        (Status::Object, Some(size)) => {
+            return if reply.version == 1
+                && reply.stage.is_none()
+                && reply.value.is_none()
+                && reply.outputs.is_none()
+                && reply.asset.is_none()
+                && reply.empty_asset.is_none()
+            {
+                Ok(AttemptReply::Object(size))
+            } else {
+                Err(Error::Child)
+            };
+        }
+        (Status::Object, None) | (_, Some(_)) => return Err(Error::Child),
+        _ => {}
+    }
     if matches!(reply.status, Status::ObjectFailed) || reply.stage.is_some() {
         return match (
             reply.version,
@@ -759,7 +784,6 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     match (reply.version, reply.status, reply.value, reply.outputs) {
-        (1, Status::Object, None, None) => Ok(AttemptReply::Object),
         (1, Status::Succeeded, Some(value), None) => Ok(AttemptReply::Succeeded(value)),
         (1, Status::Succeeded, None, Some(outputs)) => Ok(AttemptReply::Materialized(outputs)),
         (1, Status::CompletedEmpty, None, None) => Ok(AttemptReply::CompletedEmpty),
@@ -802,10 +826,10 @@ mod tests {
     }
 
     #[test]
-    fn object_reply_carries_only_a_fixed_failure_or_a_payload_free_success() {
+    fn object_reply_carries_only_a_fixed_failure_or_a_logical_size() {
         assert_eq!(
-            parse_reply(br#"{"version":1,"status":"object"}"#).unwrap(),
-            AttemptReply::Object
+            parse_reply(br#"{"version":1,"status":"object","size":0}"#).unwrap(),
+            AttemptReply::Object(0)
         );
         assert_eq!(
             parse_reply(br#"{"version":1,"status":"object_failed","stage":"decode"}"#).unwrap(),
@@ -817,7 +841,13 @@ mod tests {
         );
         for bad in [
             br#"{"version":1,"status":"object","path":"/tmp/file"}"#.as_slice(),
-            br#"{"version":1,"status":"object","value":null}"#,
+            br#"{"version":1,"status":"object","size":0,"value":null}"#,
+            br#"{"version":1,"status":"object"}"#,
+            br#"{"version":1,"status":"object","size":null}"#,
+            br#"{"version":1,"status":"object","size":true}"#,
+            br#"{"version":1,"status":"object","size":-1}"#,
+            br#"{"version":1,"status":"object","size":0,"size":1}"#,
+            br#"{"version":1,"status":"succeeded","value":1,"size":0}"#,
             br#"{"version":1,"status":"object_failed","stage":"unrecognized"}"#,
             br#"{"version":1,"status":"object_failed","stage":null}"#,
         ] {
