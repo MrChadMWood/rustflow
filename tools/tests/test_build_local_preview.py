@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import os
+import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -17,6 +19,8 @@ from pathlib import Path
 from unittest import mock
 
 from tools import build_local_preview as preview
+
+PROJECT = Path(__file__).resolve().parents[2] / "packaging/local-preview"
 
 
 class LocalPreviewPackage(unittest.TestCase):
@@ -49,6 +53,34 @@ class LocalPreviewPackage(unittest.TestCase):
         binary.write_bytes(data)
         with self.assertRaisesRegex(ValueError, "Linux x86_64 ELF"):
             preview.checked_binary(binary)
+
+    def test_pep517_refuses_unsupported_modes_and_settings(self):
+        hooks = runpy.run_path(str(PROJECT / "preview_backend.py"))
+        with self.assertRaisesRegex(NotImplementedError, "wheel-only"):
+            hooks["build_sdist"](str(self.root))
+        self.assertNotIn("build_editable", hooks)
+        self.assertNotIn("prepare_metadata_for_build_wheel", hooks)
+        with self.assertRaisesRegex(ValueError, "precomputed metadata"):
+            hooks["build_wheel"](str(self.root), metadata_directory=str(self.root))
+        for settings in (None, {"unexpected": "option"}, {"preview-out-dir": "relative"},
+                         {"preview-out-dir": ["/one", "/two"]}):
+            with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "preview-out-dir"):
+                hooks["build_wheel"](str(self.root), settings)
+
+    def test_pep517_rejects_copied_or_uncommitted_adapter(self):
+        repo = self.root / "repo"
+        project = repo / "packaging/local-preview"
+        shutil.copytree(PROJECT, project)
+        hooks = runpy.run_path(str(project / "preview_backend.py"))
+        settings = {"preview-out-dir": str(self.root / "retained")}
+        with self.assertRaisesRegex(ValueError, "complete committed RustFlow Git checkout"):
+            hooks["build_wheel"](str(self.root), settings)
+        preview.git(repo, "init", "-q")
+        preview.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "source cut")
+        with self.assertRaisesRegex(ValueError, "complete committed RustFlow Git checkout"):
+            hooks["build_wheel"](str(self.root), settings)
+        self.assertFalse((self.root / "retained").exists())
 
     def test_registry_license_inventory_requires_locked_crate_bytes(self):
         repo = self.root / "source"
@@ -102,12 +134,19 @@ class LocalPreviewPackage(unittest.TestCase):
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
             ),
-            ".gitignore": "/ignored.py\n",
+            ".gitignore": "/ignored.py\n__pycache__/\n",
         }
         for name, body in [*fixture.items(), *((name, "fixture license\n") for name in preview.REPO_NOTICES)]:
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body)
+        project = repo / "packaging/local-preview"
+        project.mkdir(parents=True)
+        for name in ("pyproject.toml", "preview_backend.py"):
+            shutil.copyfile(PROJECT / name, project / name)
+        builder = repo / "tools/build_local_preview.py"
+        builder.parent.mkdir()
+        shutil.copyfile(Path(preview.__file__).resolve(), builder)
         env = {
             k: v for k, v in os.environ.items()
             if not k.startswith(("CARGO_", "RUST")) or k == "RUSTUP_HOME"
@@ -121,8 +160,34 @@ class LocalPreviewPackage(unittest.TestCase):
         preview.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test",
                     "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic source")
         out = self.root / "out"
+        wheelhouse = self.root / "wheelhouse"
+        hooks = runpy.run_path(str(project / "preview_backend.py"))
+        for destination, retained in ((repo, out), (self.root, repo)):
+            with self.assertRaisesRegex(ValueError, "outside the source checkout"):
+                hooks["build_wheel"](str(destination), {"preview-out-dir": str(retained)})
+        run_dir = self.root / "unrelated"
+        run_dir.mkdir()
+        clean_env = {k: v for k, v in env.items() if not k.startswith(("PYTHON", "PIP_"))}
+
+        def run(*args):
+            return subprocess.check_output(args, cwd=run_dir, env=clean_env, text=True)
+
+        run(Path(sys.executable).resolve(), "-m", "venv", "env")
+        python = run_dir / "env/bin/python"
+        command = (python, "-m", "pip", "--isolated", "wheel", "--no-index", "--no-deps",
+                   "--no-build-isolation", "--no-cache-dir", f"--config-settings=preview-out-dir={out}",
+                   "--wheel-dir", wheelhouse, project)
+        dirty = repo / "untracked.py"
+        dirty.touch()
+        refused = subprocess.run(command, cwd=run_dir, env=clean_env, capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("source checkout must be clean", refused.stderr)
+        self.assertFalse(out.exists())
+        dirty.unlink()
+        run(*command)
+        wheel, = wheelhouse.iterdir()
+        self.assertEqual(wheel.read_bytes(), (out / wheel.name).read_bytes())
         with mock.patch.dict(os.environ, env, clear=True):
-            wheel = preview.build(repo, out, offline=True, jobs=1)
             with self.assertRaisesRegex(ValueError, "output already exists"):
                 preview.build(repo, out, offline=True, jobs=1)
 
@@ -137,6 +202,8 @@ class LocalPreviewPackage(unittest.TestCase):
             source = json.loads(package.read(f"{info}/local-preview-source.json"))
             self.assertEqual(source["commit"], preview.git(repo, "rev-parse", "HEAD"))
             self.assertEqual(source["tree"], preview.git(repo, "rev-parse", "HEAD^{tree}"))
+            self.assertEqual(source["wheel_tag"], tag)
+            self.assertEqual(source["cargo_lock_sha256"], hashlib.sha256((repo / "Cargo.lock").read_bytes()).hexdigest())
             self.assertEqual(source["native_sha256"], hashlib.sha256(package.read(preview.NATIVE)).hexdigest())
             record = list(csv.reader(io.StringIO(package.read(f"{info}/RECORD").decode())))
             self.assertEqual({name for name, _, _ in record}, set(package.namelist()))
@@ -151,15 +218,6 @@ class LocalPreviewPackage(unittest.TestCase):
             self.assertNotIn("ignored.py", archive.getnames())
             self.assertIn("python/flow_sdk/client.py", archive.getnames())  # source, not the wheel
 
-        run_dir = self.root / "unrelated"
-        run_dir.mkdir()
-        clean_env = {k: v for k, v in env.items() if not k.startswith(("PYTHON", "PIP_"))}
-
-        def run(*args):
-            return subprocess.check_output(args, cwd=run_dir, env=clean_env, text=True)
-
-        run(Path(sys.executable).resolve(), "-m", "venv", "env")
-        python = run_dir / "env/bin/python"
         run(python, "-m", "pip", "--isolated", "install", "--no-index", "--no-deps", wheel)
         native = Path(run(python, "-c", "from flow_sdk import local; from pathlib import Path; "
                           "print(Path(local.__file__).parent / '_bin/flow-local')").strip())

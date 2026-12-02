@@ -28,12 +28,10 @@ native executable at `flow_sdk/_bin/flow-local`. The supported authoring API is
   packages. The builder does not alter the contributor-tool `pyproject.toml` or
   `uv.lock`.
 
-For distributable releases, prefer a product `pyproject.toml`/PEP 517 backend
-that reuses the provenance and license inventory, and build and verify the
-executable against an explicit native platform baseline before labeling it as
-portable. The current exact-Git-cut builder is for local qualification only;
-it does not establish a manylinux baseline. The process protocol does not need
-a Python extension or ABI3.
+For a distributable release, build and verify the executable against an explicit
+native platform baseline before labeling it portable. Neither local build entry
+point establishes a manylinux baseline. The process protocol does not need a
+Python extension or ABI3.
 
 ## Build and install
 
@@ -75,6 +73,34 @@ operations, retry beyond one explicitly classified ordinary failure, remote cont
 selection, automation, asset publication and cross-host PostgreSQL are not part
 of this artifact's supported interface.
 
+## Optional PEP 517 wheel frontend
+
+From the root of a trusted, clean Git checkout at the intended commit, use pip
+with the same CPython minor version you intend to run. The nested project is
+separate from the root contributor-tools project; it does not change `uv`
+behavior. Both output directories must be outside the checkout:
+
+```sh
+out=$(mktemp -d)
+wheelhouse=$(mktemp -d)
+python3 -m pip --isolated wheel --no-index --no-deps --no-build-isolation --no-cache-dir \
+  --config-settings="preview-out-dir=$out" --wheel-dir "$wheelhouse" ./packaging/local-preview
+```
+
+The adapter invokes `tools/build_local_preview.py` with `--offline --jobs 2`.
+Provision the pinned Rust toolchain and locked Cargo inputs locally first. The
+required, single absolute `preview-out-dir` retains the authoritative wheel and
+its exact source archive even if pip deletes its build scratch directory. Pip's
+wheelhouse receives only a byte-for-byte copy of the wheel. Keep the pair in
+`$out`, and use a fresh pair of output directories for each invocation. For more
+control over the build, use the direct builder above.
+
+Use only a complete local Git checkout; keep `HEAD` and the worktree unchanged
+during the build. This entry point does not support building from an sdist,
+source archive, copied subdirectory, uncommitted source, or via an editable or
+separate metadata build. This is local-only, not a publication path or added
+platform qualification.
+
 ## Source identity and verification
 
 For the complete composed-cut check on both interpreters, use the maintained
@@ -103,9 +129,10 @@ Run the focused packaging controls with:
 python3 -B -m unittest -v tools.tests.test_build_local_preview
 ```
 
-The installation control compiles a tiny stand-in Rust program and launches it
-through the pip-installed entry point in a fresh venv, checking that pip preserves
-execute permission. This verifies mechanics only; the real integrated G1 preview
-must separately be built, installed outside its checkout, and exercised with the
-actual `flow-local` executable and the supported DAG journey on each advertised
-backend.
+The frontend control exercises `pip wheel` against a synthetic committed checkout
+using the real packaging builder and a tiny stand-in Rust program. It checks
+dirty-source refusal, companion archive retention and digests, wheel contents,
+and executable permissions by launching the pip-installed entry point in a fresh
+venv. This verifies packaging mechanics only; the real integrated G1 preview must
+separately be built, installed outside its checkout, and exercised with the actual
+`flow-local` executable and the supported DAG journey on each advertised backend.
