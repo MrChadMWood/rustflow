@@ -1,0 +1,145 @@
+"""Offline S3 transport and one fresh pidfd bootstrap per native exchange."""
+
+import os
+import select
+import signal
+import socket
+from base64 import b64encode
+from pathlib import Path
+from time import monotonic
+from traceback import print_exc
+from urllib.parse import parse_qs, urlsplit
+
+from botocore.awsrequest import AWSResponse
+
+import role_support as role
+from tools import provider_upload_ipc as ipc
+from tools.s3_provider import StorageBinding
+from tools.s3_provider_supervisor import SupervisionStatus, serve_s3_once_supervised
+from tools.tests.s3_provider_offline import BINDING as OFFLINE_BINDING
+from tools.tests.s3_provider_offline import Body, offline_client
+
+BINDING = StorageBinding(
+    "workspace:r128:" + "ab" * 16,
+    "provider-read-fixture",
+    OFFLINE_BINDING.expected_owner,
+    OFFLINE_BINDING.region,
+    OFFLINE_BINDING.partition,
+    len(role.DATA),
+)
+VERSIONING = b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
+
+
+def listener(case, step, deadline):
+    role.check(os.getresuid() == (role.PROVIDER,) * 3, "wrong supervised listener UID")
+    baseline = set(os.listdir("/proc/self/fd"))
+    endpoint = Path(case) / "endpoint"
+    path = endpoint / step
+    trace = path.with_suffix(".trace")
+    stored = endpoint / "fake-s3-object"
+    blocked = case == "supervised-blocked"
+
+    def record(value):
+        with trace.open("a", encoding="ascii") as log:
+            log.write(value + "\n")
+
+    def send(request):
+        url = urlsplit(request.url)
+        event = "versioning" if url.query == "versioning" else request.method
+        record(event)
+        role.check(url.hostname == "s3.example.invalid", "wrong offline endpoint")
+        role.check("Authorization" not in request.headers, "unexpected credentials")
+        role.check(
+            request.headers["x-amz-expected-bucket-owner"] == BINDING.expected_owner.encode(),
+            "wrong expected owner",
+        )
+        bucket = f"/{BINDING.bucket}"
+        if step == "put" and event == "versioning":
+            role.check(request.method == "GET" and url.path == bucket, "wrong versioning request")
+            return AWSResponse(request.url, 200, {}, Body(VERSIONING))
+        key = f"rustflow/artifacts/{'ab' * 16}/blob-{role.DIGEST.hexdigest()}"
+        role.check(url.path == f"{bucket}/{key}", "wrong object key")
+        headers = {"x-amz-version-id": role.VERSION}
+        if step == "put" and event == "PUT":
+            role.check(not url.query, "unexpected PUT query")
+            role.check(
+                request.headers["x-amz-checksum-sha256"] == b64encode(role.DIGEST.digest()),
+                "wrong upload checksum",
+            )
+            role.check(
+                request.headers["Content-Length"] == str(len(role.DATA)).encode(),
+                "wrong upload length",
+            )
+            data = b"".join(iter(lambda: request.body.read(65536), b""))
+            role.check(data == role.DATA, "PUT did not submit the native stage")
+            # Carry submitted bytes across independent SDK clients/bootstraps.
+            # This is only disposable fake storage, not a durability oracle.
+            with stored.open("xb") as body:
+                body.write(data)
+            record("submitted")
+            if blocked:
+                while True:
+                    signal.pause()
+            return AWSResponse(request.url, 200, headers, Body(b""))
+        role.check(step == "get" and event == "GET", "unexpected S3 operation")
+        role.check(
+            parse_qs(url.query, strict_parsing=True) == {"versionId": [role.VERSION]},
+            "GET did not select the exact PUT version",
+        )
+        record("exact-version")
+        data = stored.read_bytes()
+        role.check(data == role.DATA, "GET did not find the submitted body")
+        if case == "supervised-missing":
+            return AWSResponse(
+                request.url, 404, {}, Body(b"<Error><Code>NoSuchVersion</Code></Error>")
+            )
+        if case == "supervised-corrupt":
+            data = b"!" + data[1:]
+        headers["Content-Length"] = str(len(data))
+        return AWSResponse(request.url, 200, headers, Body(data))
+
+    def make_client():
+        record("factory")
+        try:
+            client = offline_client()
+        except Exception:
+            print_exc()  # fake, empty-environment factory; no credentials to disclose
+            raise
+        client._endpoint.http_session.send = send
+        return client
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+        server.bind(str(path))
+        path.chmod(0o660)
+        server.listen(1)
+        path.with_suffix(".ready").touch()
+        server.settimeout(role.remaining(deadline))
+        conn, _ = server.accept()
+        with conn:
+            role.check_peer(conn, role.CALLER)
+            status = serve_s3_once_supervised(
+                conn,
+                ipc.DeploymentRoles(role.PROVIDER, role.CALLER, role.TASK),
+                BINDING,
+                make_client,
+                deadline=min(deadline, monotonic() + (2 if blocked else 5)),
+            )
+        expected = SupervisionStatus.DEADLINE if blocked else SupervisionStatus.EXITED
+        role.check(status is expected, f"{step}: got {status.name}, expected {expected.name}")
+        try:
+            os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        else:
+            raise RuntimeError("supervisor left a child")
+        events = ["versioning", "PUT", "submitted"] if step == "put" else ["GET", "exact-version"]
+        role.check(trace.read_text().splitlines() == ["factory", *events], f"wrong {step} trace")
+
+        # Keep the pathname live until the native caller exits, so a second
+        # connection cannot slip by as a failed connect to a closed listener.
+        while not (endpoint / "caller-done").exists():
+            pending, _, _ = select.select([server], [], [], min(0.01, role.remaining(deadline)))
+            role.check(not pending, f"native caller repeated {step}")
+        role.check(not select.select([server], [], [], 0)[0], f"native caller repeated {step}")
+    role.check(set(os.listdir("/proc/self/fd")) == baseline, "supervised listener leaked an fd")
+    print(f"  {step}: {status.name}, one exchange, {', '.join(events)}", flush=True)

@@ -86,3 +86,49 @@ progress. It also tests kernel wrong-peer refusal, injected pidfd refusal and
 a withheld terminal observation; success paths substitute peer UID lookup.
 The check does not qualify real DNS/TLS or hard kernel hangs, installed
 role separation, cross-host access, or fenced SQL acceptance.
+
+### Native caller interoperability (opt-in)
+
+The native role fixture also has a `provider_python_supervised_roles` mode. It
+requires Linux user and network namespaces, subordinate UID/GID mappings,
+trusted `/proc`, and an already provisioned Botocore 1.44.10 package directory
+(including dependencies and SDK service data). The launcher stages the package
+directory once and starts the provider with an empty environment. Use a helper
+interpreter which exposes `os.memfd_create`, `os.pidfd_open`, `os.P_PIDFD`,
+`signal.pidfd_send_signal`, and the `fcntl` memfd seal constants. The helper
+interpreter is independent of the task interpreter. CPython 3.14.7 passed the
+coordinator's 41 Python regressions and this fixture's local run. The cached
+CPython 3.13.15 exposes pidfd/memfd creation but lacks `F_GET_SEALS`,
+`F_ADD_SEALS`, and the required `F_SEAL_*` constants. There is no compatibility
+workaround or change to the Python 3.13+ task support direction.
+
+From this checkout, with the helper packages provisioned offline under the
+isolated target (the local run copied the packages from the wheel cache):
+
+```sh
+NATIVE_PROVIDER_FIXTURE_PYTHON=/usr/bin/python3.14 \
+NATIVE_PROVIDER_FIXTURE_DEPS="$PWD/target/m201-supervised-provider/python" \
+CARGO_TARGET_DIR=target/m201-supervised-provider/rust CARGO_PROFILE_TEST_DEBUG=0 \
+cargo test --offline --locked -p flow-runtime --test provider_read_ipc -- \
+  --ignored --exact provider_python_supervised_roles --nocapture
+```
+
+This passed with Rust 1.98.1 from a fresh isolated build (no retained gate
+binary). All exchanges used kernel peer credentials: caller UID 2, provider
+UID 1, and separately mapped task UID 3 in the same user namespace. Every PUT
+and exact GET had a fresh, one-shot Python bootstrap running the unchanged
+pidfd supervisor and prebound Botocore bridge. An unsigned in-memory HTTP
+transport retained only fake PUT bytes in scratch storage between bootstraps;
+there were no real credentials or external network requests.
+
+| Scenario | Observed result |
+| --- | --- |
+| Intact | Native PUT returned provisional `fixture+1/=`; Botocore's GET selected that exact token and the native verifier returned the original bytes. |
+| Same-length corruption | GET selected the exact token and native verification failed with `ARTIFACT_DIGEST_MISMATCH`. |
+| Missing exact version | One exact GET returned `404 NoSuchVersion`; native verification failed with `ARTIFACT_UNAVAILABLE`, without falling back to latest. |
+| Blocked PUT | The in-memory transport consumed and stored the submitted bytes but never replied. At the provider's two-second deadline, the pidfd supervisor reported `DEADLINE` and no child remained; native returned `OutcomeUnknown` before its own deadline. The listener remained open through caller exit and observed no second connection; the transport trace contained one PUT and no retry or delete. |
+
+The original native read and upload role fixtures (nine scenarios) and the 41
+Python regressions also passed locally. This is a development-only result:
+no installed dispatch or role provisioning, live S3, cross-host storage,
+database path, or fenced acceptance was exercised.

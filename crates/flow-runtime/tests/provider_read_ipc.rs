@@ -45,18 +45,24 @@ fn provider_python_upload_roles() {
     check_python_roles("upload");
 }
 
+#[test]
+#[ignore = "requires Linux user/network namespaces and a provisioned Botocore helper"]
+fn provider_python_supervised_roles() {
+    check_python_roles("supervised");
+}
+
 fn check_python_roles(mode: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = Command::new("unshare")
-        .args([
-            "--user",
-            "--map-root-user",
-            "--map-auto",
-            "python3",
-            "-B",
-            "-m",
-            "tools.tests.native_provider_read_subprocess",
-        ])
+    let mut command = Command::new("unshare");
+    command.args(["--user", "--map-root-user", "--map-auto"]);
+    if mode == "supervised" {
+        command.arg("--net");
+        command.arg(std::env::var_os("NATIVE_PROVIDER_FIXTURE_PYTHON").unwrap_or("python3".into()));
+    } else {
+        command.arg("python3");
+    }
+    let status = command
+        .args(["-B", "-m", "tools.tests.native_provider_read_subprocess"])
         .arg(std::env::current_exe().unwrap())
         .arg(mode)
         .current_dir(root)
@@ -66,13 +72,19 @@ fn check_python_roles(mode: &str) {
 }
 
 #[test]
-#[ignore = "spawned with fixture role credentials by provider_python_upload_roles"]
+#[ignore = "spawned with fixture role credentials by the upload and supervised fixtures"]
 fn provider_native_upload_role() {
     use ProviderUploadOutcome::*;
     let endpoint = std::env::var("NATIVE_PROVIDER_FIXTURE_ENDPOINT").unwrap();
     let scenario = std::env::var("NATIVE_PROVIDER_FIXTURE_CASE").unwrap();
     let path = Path::new(&endpoint);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let read_endpoint = std::env::var_os("NATIVE_PROVIDER_FIXTURE_READ_ENDPOINT");
+    let seconds = if scenario.starts_with("supervised-") {
+        8
+    } else {
+        3
+    };
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     let data = b"provider fixture\0".repeat(5000);
     let digest = blob_digest(&data);
     let wrong_digest = blob_digest(b"not the staged bytes");
@@ -151,20 +163,35 @@ fn provider_native_upload_role() {
     match scenario.as_str() {
         "upload-rejected" => assert_eq!(outcome, Rejected),
         "upload-unknown" => assert_eq!(outcome, OutcomeUnknown),
+        "supervised-blocked" => {
+            assert_eq!(outcome, OutcomeUnknown);
+            assert!(
+                Instant::now() < deadline,
+                "caller timed out before provider closed"
+            );
+        }
         "upload-wrong-peer" => assert_eq!(outcome, NotSent),
-        "upload-verified" | "upload-corrupt" => {
+        "upload-verified"
+        | "upload-corrupt"
+        | "supervised-verified"
+        | "supervised-corrupt"
+        | "supervised-missing" => {
             let ProvisionalVersion(actual) = outcome else {
                 panic!("expected provisional version, got {outcome:?}");
             };
             assert_eq!(actual, VERSION);
             let reference = ArtifactRef::s3(WORKSPACE, &digest, count, BUCKET, &actual).unwrap();
-            let read = ProviderReadEndpoint::new(path, roles(), WORKSPACE, BUCKET).unwrap();
+            let read_path = read_endpoint.as_deref().map(Path::new).unwrap_or(path);
+            assert_eq!(read_path != path, scenario.starts_with("supervised-"));
+            let read = ProviderReadEndpoint::new(read_path, roles(), WORKSPACE, BUCKET).unwrap();
             let reader = read.bind(&reference).unwrap();
             let result = read_configured_s3_version(&reader, &reference, count + 17, deadline);
-            if scenario == "upload-verified" {
-                assert_eq!(result.unwrap(), data);
-            } else {
-                assert_eq!(result.unwrap_err(), Error("ARTIFACT_DIGEST_MISMATCH"));
+            match scenario.as_str() {
+                "upload-verified" | "supervised-verified" => assert_eq!(result.unwrap(), data),
+                "supervised-missing" => {
+                    assert_eq!(result.unwrap_err(), Error("ARTIFACT_UNAVAILABLE"));
+                }
+                _ => assert_eq!(result.unwrap_err(), Error("ARTIFACT_DIGEST_MISMATCH")),
             }
         }
         _ => panic!("unknown fixture case"),

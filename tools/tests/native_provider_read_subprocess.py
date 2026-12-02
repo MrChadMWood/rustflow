@@ -12,6 +12,31 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 
+def stage_supervised(scratch, tools, role):
+    import fcntl
+    import signal
+
+    for module, names in (
+        (fcntl, "F_ADD_SEALS F_GET_SEALS F_SEAL_WRITE F_SEAL_GROW F_SEAL_SHRINK F_SEAL_SEAL"),
+        (os, "memfd_create pidfd_open P_PIDFD"),
+        (signal, "pidfd_send_signal"),
+    ):
+        missing = [name for name in names.split() if not hasattr(module, name)]
+        role.check(not missing, f"helper {sys.version.split()[0]} lacks {module.__name__}: {missing}")
+    deps = os.environ.get("NATIVE_PROVIDER_FIXTURE_DEPS")
+    role.check(deps and Path(deps).is_dir(), "set NATIVE_PROVIDER_FIXTURE_DEPS to a trusted Botocore package directory")
+    shutil.copytree(deps, scratch / "deps")
+    for name in (
+        "provider_upload_ipc.py", "s3_provider.py", "s3_provider_ipc.py",
+        "s3_provider_supervisor.py", "tests/s3_provider_offline.py",
+        "tests/native_provider_supervised.py",
+    ):
+        dest = scratch / "tools" / name
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(tools / name, dest)
+        dest.chmod(0o444)
+
+
 def listener(case, deadline):
     import provider_upload_ipc as ipc
     import role_support as role
@@ -41,13 +66,14 @@ def listener(case, deadline):
             data = b"!" + data[1:]
         return ipc.ProviderRead(role.VERSION, io.BytesIO(data))
 
-    path = "endpoint/socket"
+    endpoint = Path(case) / "endpoint"
+    path = str(endpoint / "socket")
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
         server.settimeout(role.remaining(deadline))
         server.bind(path)
         os.chmod(path, 0o660)
         server.listen(1)
-        Path("endpoint/ready").touch()
+        (endpoint / "ready").touch()
         for _ in range(2 if verify_upload else 1):
             server.settimeout(role.remaining(deadline))
             conn, _ = server.accept()
@@ -86,66 +112,96 @@ def main(binary, mode="read"):
             "upload-verified", "upload-corrupt", "upload-rejected", "upload-unknown",
             "upload-wrong-peer",
         ),
+        "supervised": (
+            "supervised-verified", "supervised-corrupt", "supervised-missing", "supervised-blocked",
+        ),
     }[mode]
-    test = "provider_native_upload_role" if mode == "upload" else "provider_native_role"
-    for case in cases:
-        uid = role.TASK if case.endswith("wrong-peer") else role.PROVIDER
-        with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=".") as directory:
-            scratch = Path(directory)
-            os.chown(scratch, 0, role.FIXTURE_GID)
-            scratch.chmod(0o750)
-            for source, name, mode in (
-                (fixture, "fixture.py", 0o440),
-                (Path(role.__file__), "role_support.py", 0o440),
-                (fixture.parents[1] / "provider_upload_ipc.py", "provider_upload_ipc.py", 0o440),
-                (binary, "client", 0o550),
-            ):
-                dest = scratch / name
-                shutil.copyfile(source, dest)
-                os.chown(dest, 0, role.FIXTURE_GID)
-                dest.chmod(mode)
-            endpoint = scratch / "endpoint"
-            endpoint.mkdir(mode=0o750)
-            os.chown(endpoint, uid, role.FIXTURE_GID)
-            deadline = monotonic() + role.EXCHANGE_SECONDS
-            bootstrap = (
-                "import sys; sys.path.insert(0, '/proc/self/cwd'); "
-                "from fixture import listener; listener(sys.argv[1], float(sys.argv[2]))"
+    supervised = mode == "supervised"
+    test = "provider_native_role" if mode == "read" else "provider_native_upload_role"
+    with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=".") as directory:
+        scratch = Path(directory)
+        os.chown(scratch, 0, role.FIXTURE_GID)
+        scratch.chmod(0o750)
+        for source, name, permissions in (
+            (fixture, "fixture.py", 0o440),
+            (Path(role.__file__), "role_support.py", 0o440),
+            (fixture.parents[1] / "provider_upload_ipc.py", "provider_upload_ipc.py", 0o440),
+            (binary, "client", 0o550),
+        ):
+            dest = scratch / name
+            shutil.copyfile(source, dest)
+            os.chown(dest, 0, role.FIXTURE_GID)
+            dest.chmod(permissions)
+        if supervised:
+            stage_supervised(scratch, fixture.parents[1], role)
+        for case in cases:
+            run_case(scratch, role, test, case, supervised)
+
+
+def run_case(scratch, role, test, case, supervised):
+    uid = role.TASK if case.endswith("wrong-peer") else role.PROVIDER
+    cwd = scratch / case
+    cwd.mkdir()
+    endpoint = cwd / "endpoint"
+    endpoint.mkdir(mode=0o750)
+    os.chown(endpoint, uid, role.FIXTURE_GID)
+    deadline = monotonic() + (12 if supervised else role.EXCHANGE_SECONDS)
+    path_setup = "import sys; sys.path.insert(0, '/proc/self/cwd'); "
+    if supervised:
+        bootstrap = (
+            path_setup + "sys.path.append('/proc/self/cwd/deps'); "
+            "from tools.tests.native_provider_supervised import listener; "
+            "listener(sys.argv[1], sys.argv[3], float(sys.argv[2]))"
+        )
+        steps = ("put",) if case == "supervised-blocked" else ("put", "get")
+    else:
+        bootstrap = path_setup + "from fixture import listener; listener(sys.argv[1], float(sys.argv[2]))"
+        steps = ("socket",)
+    env = {
+        "NATIVE_PROVIDER_FIXTURE_CASE": case,
+        "NATIVE_PROVIDER_FIXTURE_ENDPOINT": f"/proc/self/cwd/{case}/endpoint/{steps[0]}",
+    }
+    if len(steps) == 2:
+        env["NATIVE_PROVIDER_FIXTURE_READ_ENDPOINT"] = f"/proc/self/cwd/{case}/endpoint/get"
+
+    with ExitStack() as cleanup:
+        cleanup.callback(os.chown, endpoint, 0, role.FIXTURE_GID)
+
+        def spawn(argv, uid, env):
+            child = subprocess.Popen(
+                argv, cwd=scratch, user=uid, group=role.FIXTURE_GID,
+                extra_groups=(), stdin=subprocess.DEVNULL, env=env, close_fds=True,
             )
-            with ExitStack() as cleanup:
-                cleanup.callback(os.chown, endpoint, 0, role.FIXTURE_GID)
 
-                def spawn(argv, uid, env):
-                    child = subprocess.Popen(
-                        argv, cwd=scratch, user=uid, group=role.FIXTURE_GID,
-                        extra_groups=(), stdin=subprocess.DEVNULL, env=env, close_fds=True,
-                    )
+            def stop():
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=2)
 
-                    def stop():
-                        if child.poll() is None:
-                            child.kill()
-                        child.wait(timeout=2)
+            cleanup.callback(stop)
+            return child
 
-                    cleanup.callback(stop)
-                    return child
-
-                provider = spawn(
-                    [sys.executable, "-I", "-S", "-B", "-c", bootstrap, case, str(deadline)],
-                    uid,
-                    {},
-                )
-                while not (endpoint / "ready").exists():
-                    role.check(provider.poll() is None, "listener exited before readiness")
-                    sleep(min(0.01, role.remaining(deadline)))
-                native = spawn(
-                    ["/proc/self/cwd/client", "--ignored", "--exact", test],
-                    role.CALLER,
-                    {"NATIVE_PROVIDER_FIXTURE_CASE": case,
-                     "NATIVE_PROVIDER_FIXTURE_ENDPOINT": "/proc/self/cwd/endpoint/socket"},
-                )
-                for child in (native, provider):
-                    role.check(child.wait(timeout=role.remaining(deadline)) == 0, f"{case} failed")
-        print(f"PASS native provider {case}: caller UID {role.CALLER}, listener UID {uid}")
+        providers = []
+        for step in steps:
+            provider = spawn(
+                [sys.executable, "-I", "-S", "-B", "-c", bootstrap, case, str(deadline), step],
+                uid, {},
+            )
+            providers.append(provider)
+            ready = endpoint / (f"{step}.ready" if supervised else "ready")
+            while not ready.exists():
+                role.check(provider.poll() is None, f"{step} listener exited before readiness")
+                sleep(min(0.01, role.remaining(deadline)))
+        native = spawn(
+            ["/proc/self/cwd/client", "--ignored", "--exact", test, "--nocapture"],
+            role.CALLER, env,
+        )
+        role.check(native.wait(timeout=role.remaining(deadline)) == 0, f"native {case} failed")
+        if supervised:
+            (endpoint / "caller-done").touch()
+        for provider in providers:
+            role.check(provider.wait(timeout=role.remaining(deadline)) == 0, f"provider {case} failed")
+    print(f"PASS native provider {case}: caller UID {role.CALLER}, listener UID {uid}", flush=True)
 
 
 if __name__ == "__main__":
