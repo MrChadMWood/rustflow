@@ -1,0 +1,570 @@
+"""Exercise ordinary object passing with a composed wheel and local SQLite.
+
+This covers only the default Python return and argument paths, not scientific
+packages, PostgreSQL/shared storage, configured placements, checkpoint re-entry,
+named outputs, YAML, or assets/materializations.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile
+
+from local_preview import ROOT, SENTINELS, command, db_snapshot, require
+from ordinary_rerun import check_effects, facts
+
+PROJECT = "rf_object_fixture"
+CUSTOM = {"id": "custom", "version": 1, "module": f"{PROJECT}.codec", "max_bytes": 1024}
+PIP = ("-I", "-m", "pip", "--isolated", "--disable-pip-version-check")
+
+PROBE = """\
+def probe(name):
+    with Path(name + ".probe").open("ab") as marker:
+        marker.write(b"hit\\n")
+"""
+
+MODEL = f"""\
+from pathlib import Path
+
+{PROBE}
+probe("model-import")
+
+
+class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+    def __repr__(self):
+        probe("repr")
+        return {SENTINELS[0]!r}
+"""
+
+CODEC = f"""\
+from pathlib import Path
+
+from .model import Point, probe
+
+probe("codec-import")
+
+
+def encode(point, stream, version):
+    probe("encode")
+    assert version == 1
+    if Path("encode-fault").exists():
+        raise ValueError({SENTINELS[1]!r})
+    stream.write(f"point:{{point.x}}:{{point.y}}".encode("ascii"))
+
+
+def decode(stream, version):
+    probe("decode")
+    assert version == 1
+    if Path("decode-fault").exists():
+        raise ValueError({SENTINELS[2]!r})
+    prefix, x, y = stream.read().decode("ascii").split(":")
+    if prefix != "point":
+        raise ValueError("unexpected encoding")
+    return Point(int(x), y)
+"""
+
+DAG = """\
+from pathlib import Path
+
+from flow_sdk.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+
+
+@task(output_codec={codec!r})
+def producer():
+    record("producer")
+    payload = Path("input.txt").read_text(encoding="utf-8")
+{produce}
+
+
+@task(inputs={{"value": "producer"}})
+def consumer(value):
+    record("consumer")
+{consume}
+    return 42
+"""
+
+PAYLOAD = "caf\u00e9\x00\U0001f680" * (128 * 1024)
+JSON_PRODUCE = """\
+    return {"nested": [None, False, {"integer": 9007199254740993, "float": 1.25}],
+            "payload": payload, "unicode": "☃"}"""
+JSON_CONSUME = '''\
+    assert type(value) is dict and value.keys() == {"nested", "payload", "unicode"}
+    seq = value["nested"]
+    assert type(seq) is list and len(seq) == 3
+    assert seq[0] is None and seq[1] is False
+    assert type(seq[2]) is dict and seq[2] == {"integer": 9007199254740993, "float": 1.25}
+    assert type(seq[2]["integer"]) is int and type(seq[2]["float"]) is float
+    assert type(value["payload"]) is str and value["payload"] == "café\\x00🚀" * (128 * 1024)
+    assert type(value["unicode"]) is str and value["unicode"] == "☃"'''
+PICKLE_PRODUCE = f"""\
+    from {PROJECT}.model import Point
+    return (Point(-7, payload), {{"values": [None, False, b"\\x00\\xff"], 4: {{1, 9}}}})"""
+PICKLE_CONSUME = f"""\
+    from {PROJECT}.model import Point
+    assert type(value) is tuple and len(value) == 2
+    point, other = value
+    assert type(point) is Point and type(point.x) is int and point.x == -7
+    assert type(point.y) is str and point.y == "original"
+    assert type(other) is dict and other.keys() == {{"values", 4}}
+    seq = other["values"]
+    assert type(seq) is list and len(seq) == 3
+    assert seq[0] is None and seq[1] is False and type(seq[2]) is bytes and seq[2] == b"\\x00\\xff"
+    assert type(other[4]) is set and other[4] == {{1, 9}}"""
+CUSTOM_PRODUCE = f"""\
+    from {PROJECT}.model import Point
+    return Point(-7, payload)"""
+CUSTOM_CONSUME = f'''\
+    from {PROJECT}.model import Point
+    assert type(value) is Point and type(value.x) is int and value.x == -7
+    assert type(value.y) is str and value.y == "original"'''
+
+SDK = """\
+import json
+import sys
+
+from flow_sdk.local import LocalRunIncomplete, inspect, run
+
+mode, db, *args = sys.argv[1:]
+try:
+    if mode == "inspect":
+        report = inspect(db)
+    else:
+        assert mode == "run"
+        source, cas = args
+        report = run(source, db, workers=1, artifact_root=cas)
+except LocalRunIncomplete as exc:
+    print(json.dumps(exc.report))
+    sys.exit(1)
+print(json.dumps(report))
+"""
+
+
+def fixture_wheel(root):
+    """Build a tiny pure-Python wheel with no build dependencies or network."""
+    wheel = root / f"{PROJECT}-1.0-py3-none-any.whl"
+    dist = f"{PROJECT}-1.0.dist-info"
+    files = {
+        f"{PROJECT}/__init__.py": "",
+        f"{PROJECT}/model.py": MODEL,
+        f"{PROJECT}/codec.py": CODEC,
+        f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: {PROJECT}\nVersion: 1.0\n",
+        f"{dist}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    record = f"{dist}/RECORD"
+    with ZipFile(wheel, "w") as archive:
+        entries = []
+        for name, text in files.items():
+            data = text.encode("utf-8")
+            archive.writestr(name, data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(
+                b"="
+            )
+            entries.append(f"{name},sha256={digest.decode('ascii')},{len(data)}\n")
+        archive.writestr(record, "".join(entries) + f"{record},,\n")
+    return wheel
+
+
+def install(root, wheel, env):
+    venv = root / "venv"
+    command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
+    bin_dir = venv / "bin"
+    env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
+    python = bin_dir / "python"
+    command(
+        "install composed wheel",
+        [python, *PIP, "install", "--no-index", wheel],
+        root,
+        env,
+    )
+    fixture = fixture_wheel(root)
+    command(
+        "offline fixture install",
+        [python, *PIP, "install", "--no-index", fixture],
+        root,
+        env,
+    )
+    fixture.unlink()
+    return bin_dir / "flow", python
+
+
+def rows(report):
+    require(
+        report.keys() == {"version", "tasks"}
+        and type(report["version"]) is int
+        and report["version"] == 1
+        and report["tasks"].keys() == {"producer", "consumer"},
+        "expected only the ordinary producer and consumer in a v1 report",
+    )
+    return report["tasks"]
+
+
+def check_consumer(row):
+    require(
+        row.keys() == {"status", "value", "worker"}
+        and row["status"] == "succeeded"
+        and type(row["value"]) is int
+        and row["value"] == 42
+        and isinstance(row["worker"], str)
+        and bool(row["worker"]),
+        "consumer did not verify the exact decoded value",
+    )
+
+
+def check_nonresult(row, status):
+    require(
+        row == {"status": status},
+        f"expected {status} without an accepted result",
+    )
+
+
+def check_failure(row, stage):
+    require(
+        row.keys() == {"status", "worker", "stage"}
+        and row["status"] == "failed"
+        and row["stage"] == stage
+        and isinstance(row["worker"], str),
+        f"expected fixed {stage} failure and no accepted result, got {row.keys()}",
+    )
+
+
+def check_object(row, codec, cas):
+    require(
+        row.keys() == {"status", "worker", "object"}
+        and row["status"] == "succeeded"
+        and isinstance(row["worker"], str)
+        and bool(row["worker"]),
+        "producer must report an object, not a value or plain artifact",
+    )
+    result = row["object"]
+    require(result.keys() == {"artifact", "codec"}, "invalid object reference")
+    recorded = result["codec"]
+    expected = (
+        CUSTOM
+        if codec == CUSTOM
+        else {
+            "id": codec,
+            "version": 1,
+            "max_bytes": 16 * 1024 * 1024,
+        }
+    )
+    require(
+        recorded == expected and type(recorded["version"]) is int,
+        "incorrect codec declaration in accepted object reference",
+    )
+    ref = result["artifact"]
+    workspace = ref["workspace_id"]
+    digest = ref["blob_digest"]
+    require(
+        re.fullmatch(r"workspace:r128:[0-9a-f]{32}", workspace)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
+        "malformed local object locator",
+    )
+    blob = cas / workspace / f"blob-{digest.removeprefix('sha256:')}"
+    data = blob.read_bytes()
+    require(
+        ref
+        == {
+            "format": "artifact-ref-v1",
+            "backend": "local",
+            "workspace_id": workspace,
+            "blob_digest": f"sha256:{hashlib.sha256(data).hexdigest()}",
+            "byte_count": str(len(data)),
+        }
+        and data,
+        "object reference does not pin the actual encoded bytes",
+    )
+    if codec == "json":
+        require(len(data) > 512 * 1024, "JSON object did not exceed 512 KiB")
+    if codec == CUSTOM:
+        require(
+            data == b"point:-7:original",
+            "custom encoder did not supply the stored bytes",
+        )
+    return blob
+
+
+class Case:
+    def __init__(
+        self, cwd, flow, python, env, codec, produce, consume, payload="original"
+    ):
+        self.cwd, self.flow, self.python, self.env = cwd, flow, python, env
+        cwd.mkdir()
+        self.source = cwd / "dag.py"
+        self.source.write_text(
+            DAG.format(codec=codec, produce=produce, consume=consume), encoding="utf-8"
+        )
+        self.input = cwd / "input.txt"
+        self.input.write_text(payload, encoding="utf-8")
+        self.db = cwd / "run.sqlite"
+        self.cas = cwd / "cas"
+        self.cas.mkdir(mode=0o700)
+        self.storage = ["--db", self.db, "--artifact-root", self.cas]
+
+    def invoke(self, label, argv, *, code=0):
+        return json.loads(command(label, argv, self.cwd, self.env, code=code))
+
+    def stop(self):
+        return self.invoke(
+            "bounded CLI run",
+            [
+                self.flow,
+                "run",
+                self.source,
+                *self.storage,
+                "--workers",
+                "1",
+                "--max-attempts",
+                "1",
+            ],
+            code=1,
+        )
+
+    def resume(self, *, code=0):
+        return self.invoke(
+            "fresh CLI resume",
+            [self.flow, "resume", self.source, *self.storage, "--workers", "1"],
+            code=code,
+        )
+
+    def sdk_run(self, *, code=0):
+        return self.invoke(
+            "SDK run",
+            [self.python, "-I", "-c", SDK, "run", self.db, self.source, self.cas],
+            code=code,
+        )
+
+    def inspect(self, expected):
+        before = db_snapshot(self.db, ignore_empty_wal=True)
+        probes = self.probes()
+        cli = [self.flow, "inspect", "--db", self.db]
+        sdk_args = [self.python, "-I", "-c", SDK, "inspect", self.db]
+        for args in (cli, sdk_args):
+            require(
+                self.invoke("metadata-only inspect", args) == expected,
+                "inspect changed report",
+            )
+        require(
+            db_snapshot(self.db, ignore_empty_wal=True) == before,
+            "inspect changed store",
+        )
+        require(
+            self.probes() == probes,
+            "inspect imported a fixture module or ran its codec/repr",
+        )
+
+    def probes(self):
+        return {path.stem: path.read_bytes() for path in self.cwd.glob("*.probe")}
+
+    def bodies(self, *, consumed):
+        check_effects(
+            self.cwd, {"producer": 1, **({"consumer": 1} if consumed else {})}
+        )
+        require("repr" not in self.probes(), "runner or inspector invoked repr")
+
+
+def check_resume(case, codec, *, failure=None):
+    stopped = case.stop()
+    first = rows(stopped)
+    blob = check_object(first["producer"], codec, case.cas)
+    check_nonresult(first["consumer"], "pending")
+    case.bodies(consumed=False)
+    case.inspect(stopped)
+    identity, run, revision, receipts = facts(case.db)
+    require(
+        receipts.keys() == {"producer"}, "clean stop did not retain just the producer"
+    )
+
+    # A fresh producer would return different data (and leave a second effect).
+    # Keep the task definition unchanged so only the accepted reference can work.
+    case.input.write_text("different if recomputed", encoding="utf-8")
+    if failure == "input_read":
+        blob.unlink()
+    elif failure == "decode":
+        (case.cwd / "decode-fault").touch()
+    finished = case.resume(code=1 if failure else 0)
+    final = rows(finished)
+    require(
+        final["producer"] == first["producer"], "resume replaced the producer object"
+    )
+    end_identity, end_run, end_revision, end_receipts = facts(case.db)
+    require(
+        (end_identity, end_run, end_revision, end_receipts.get("producer"))
+        == (identity, run, revision, receipts["producer"]),
+        "resume changed the accepted producer receipt",
+    )
+    case.bodies(consumed=not failure)
+    if failure:
+        check_failure(final["consumer"], failure)
+        require(
+            end_receipts.keys() == {"producer"},
+            "failed consumer got an accepted result",
+        )
+        if failure == "decode":
+            require(
+                case.probes().get("decode") == b"hit\n",
+                "decode failure never called the decoder",
+            )
+    else:
+        check_consumer(final["consumer"])
+        require(
+            end_receipts.keys() == {"producer", "consumer"},
+            "consumer result was not accepted",
+        )
+    case.inspect(finished)
+    return finished
+
+
+def check_failed_output(case, stage, *, collision=None):
+    failed = case.sdk_run(code=1)
+    tasks = rows(failed)
+    check_failure(tasks["producer"], stage)
+    check_nonresult(tasks["consumer"], "blocked")
+    case.bodies(consumed=False)
+    require(
+        case.probes().get("encode") == b"hit\n",
+        "failure never called the custom encoder",
+    )
+    require(
+        "decode" not in case.probes(),
+        "failed output was passed to a decoder",
+    )
+    _, _, _, receipts = facts(case.db)
+    require(not receipts, "failed output got an accepted result")
+    require(
+        set(case.cas.glob("*/blob-*")) == ({collision} if collision else set()),
+        "failed output installed a CAS blob",
+    )
+    case.inspect(failed)
+
+
+def check_journey(root, flow, python, env):
+    def case(name, codec, produce, consume, payload="original"):
+        return Case(root / name, flow, python, env, codec, produce, consume, payload)
+
+    cases = [
+        (case("json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD), "json"),
+        (case("pickle", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME), "pickle"),
+        (case("custom", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME), CUSTOM),
+    ]
+    completed = [(journey, check_resume(journey, codec)) for journey, codec in cases]
+    sdk = case("sdk-custom", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    sdk_report = sdk.sdk_run()
+    tasks = rows(sdk_report)
+    sdk_blob = check_object(tasks["producer"], CUSTOM, sdk.cas)
+    check_consumer(tasks["consumer"])
+    sdk.bodies(consumed=True)
+    completed.append((sdk, sdk_report))
+    for custom in (cases[-1][0], sdk):
+        probes = custom.probes()
+        require(
+            probes.get("encode") == probes.get("decode") == b"hit\n"
+            and {"model-import", "codec-import"} <= probes.keys(),
+            "custom journey did not exercise the separately installed codec and model",
+        )
+    check_resume(
+        case("missing-input", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD),
+        "json",
+        failure="input_read",
+    )
+    check_resume(
+        case("decode-failure", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME),
+        CUSTOM,
+        failure="decode",
+    )
+    broken = case("encode-failure", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    (broken.cwd / "encode-fault").touch()
+    check_failed_output(broken, "encode")
+    oversized = "x" * (CUSTOM["max_bytes"] + 1 - len(b"point:-7:"))
+    check_failed_output(
+        case("size-limit", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME, oversized),
+        "size_limit",
+    )
+    # Reuse the expected CAS filename from a public success, but place wrong
+    # bytes there before a fresh run asks for the same output. This reaches the
+    # output installation boundary without relying on OS users or disk quotas.
+    write_fault = case("write-failure", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    collision = write_fault.cas / sdk_blob.relative_to(sdk.cas)
+    collision.parent.mkdir(mode=0o700)
+    wrong_bytes = b"x" * sdk_blob.stat().st_size
+    collision.write_bytes(wrong_bytes)
+    collision.chmod(0o400)
+    check_failed_output(write_fault, "output_write", collision=collision)
+    require(
+        collision.read_bytes() == wrong_bytes, "installer replaced a conflicting blob"
+    )
+
+    # Also prove passive inspection works with neither code nor object data
+    # available, not merely with the same decoders already installed.
+    command("uninstall fixture", [python, *PIP, "uninstall", "-y", PROJECT], root, env)
+    command(
+        "verify fixture is absent",
+        [
+            python,
+            "-I",
+            "-c",
+            f"from importlib.util import find_spec; assert find_spec({PROJECT!r}) is None",
+        ],
+        root,
+        env,
+    )
+    for journey, report in completed:
+        journey.source.unlink()
+        journey.cas.rename(journey.cwd / "unavailable-cas")
+        journey.inspect(report)
+        require(not journey.cas.exists(), "inspect recreated the unavailable CAS")
+        journey.bodies(consumed=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
+    wheel = parser.parse_args().wheel.resolve()
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        parser.error("use a Linux CPython interpreter compatible with the wheel")
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing .whl file outside this checkout")
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-objects-") as temp:
+            root = Path(temp).resolve()
+            require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            env = {
+                "PATH": os.defpath,
+                "HOME": str(root),
+                "TMPDIR": str(root),
+                "LANG": "C.UTF-8",
+            }
+            flow, python = install(root, wheel, env)
+            check_journey(root, flow, python, env)
+    except (
+        AssertionError,
+        KeyError,
+        OSError,
+        sqlite3.Error,
+        subprocess.TimeoutExpired,
+        ValueError,
+    ) as error:
+        print(f"FAIL installed ordinary objects (SQLite): {error}", file=sys.stderr)
+        return 1
+    print(f"PASS installed ordinary objects (SQLite): {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
