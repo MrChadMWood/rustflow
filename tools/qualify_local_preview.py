@@ -119,6 +119,11 @@ NATIVE = (
                 "local_preview_postgres local_preview_activation_preserves_retry_receipt_and_hold",
                 databases=(("PREVIEW_RESTORE", "preview_recovery"),),
             ),
+            pg_test(
+                "preview-retry-reopen-replay-restore",
+                "local_preview_postgres ordinary_retry_exact_restart_fences_and_restore",
+                databases=(("PREVIEW_RETRY", "preview_retry"),),
+            ),
         ),
     ),
     (
