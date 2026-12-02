@@ -132,6 +132,9 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
     from tools.tests import provider_upload_ipc_subprocess as role
 
     role.check_namespace()
+    withhold_publication = mode == "replacement-publication-lost"
+    if withhold_publication:
+        mode = "replacement"
     fixture = Path(__file__).resolve()
     cases = {
         "read": ("verified", "corrupt", "missing", "wrong-peer"),
@@ -206,7 +209,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
                 (scratch / name).chmod(0o555 if name == "client" else 0o444)
         if mode == "replacement":
             with chdir(scratch):
-                run_replacement(role, test, (pg_fd, "fenced_0", workspace))
+                run_replacement(role, test, (pg_fd, "fenced_0", workspace), withhold_publication)
             return
         for index, case in enumerate(cases):
             if cleanup_mode:
@@ -256,18 +259,33 @@ def queue_client(case, deadline):
             role.check(observed.recv(1) == b"", "terminal acknowledged with a retained right")
 
 
-def run_replacement(role, test, pg):
+def run_replacement(role, test, pg, withhold_publication):
     versions = Path("shared-versions")
     versions.mkdir(mode=0o700)
     os.chown(versions, role.PROVIDER, role.PROVIDER)
     producer, consumer, missing = REPLACEMENT_CASES
     exact = versions / "produced-v1"
     newer = versions / "produced-v2"
-    run_cleanup_case(role, test, producer, handoff=True, pg=pg)
+    run_cleanup_case(role, test, producer, handoff=True, pg=pg,
+                     withhold_publication=withhold_publication)
     role.check((Path(producer) / "private/producer-only").read_bytes() == b"not an input",
                "producer never used its own private directory")
     shutil.rmtree(producer)
     print("producer exited and was reaped; removed its entire attempt directory", flush=True)
+    # New caller, no provider or task rendezvous, no producer files or envelope.
+    env = {"NATIVE_PROVIDER_FIXTURE_PG_FD": str(pg[0]), "NATIVE_PROVIDER_FIXTURE_PG_DB": pg[1]}
+    if withhold_publication:
+        env["NATIVE_PROVIDER_FIXTURE_WITHHOLD_PUBLICATION"] = "1"
+    subprocess.run(
+        [str(Path.cwd() / "client"), "--ignored", "--exact",
+         "runner::object_io::provider::attempt_fenced_fixture::replacement_receipt_caller",
+         "--nocapture"],
+        env=env, pass_fds=(pg[0],), user=role.CALLER, group=role.CALLER, extra_groups=(),
+        stdin=subprocess.DEVNULL, timeout=8, check=True,
+    )
+    if withhold_publication:
+        role.check(set(versions.iterdir()) == {exact}, "lost publication entered another PUT")
+        return
     # A second version of the same content-addressed key deliberately has
     # identical bytes. Checking just the digest cannot distinguish it.
     newer.write_bytes(exact.read_bytes())
@@ -279,7 +297,7 @@ def run_replacement(role, test, pg):
                "unexpected offline object versions")
 
 
-def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
+def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -360,6 +378,8 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
             secret = cleanup.enter_context(credential.open("rb"))
             os.set_inheritable(secret.fileno(), True)
         env = {"NATIVE_PROVIDER_FIXTURE_CASE": case, "NATIVE_PROVIDER_FIXTURE_CUTOFF": str(cutoff)}
+        if withhold_publication:
+            env["NATIVE_PROVIDER_FIXTURE_WITHHOLD_PUBLICATION"] = "1"
         if pg:
             env["NATIVE_PROVIDER_FIXTURE_PG_FD"] = str(pg[0])
             env["NATIVE_PROVIDER_FIXTURE_PG_DB"] = pg[1]
@@ -478,7 +498,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
         else:
             raise RuntimeError("owner left a child")
         if replacement:
-            assert_replacement_trace(role, case, data)
+            assert_replacement_trace(role, case, data, withhold_publication)
             print(f"{case}: reaped native worker pid={native.pid}", flush=True)
             return
         if case == "cleanup-queued":
@@ -512,7 +532,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
           "owned bootstrap, no extra exchange", flush=True)
 
 
-def assert_replacement_trace(role, case, data):
+def assert_replacement_trace(role, case, data, withhold_publication):
     producer, consumer, missing = REPLACEMENT_CASES
     put = data / "put.trace"
     if case == missing:
@@ -529,7 +549,12 @@ def assert_replacement_trace(role, case, data):
         consumer: exact("produced+1/=") + exact("consumed+1/="),
         missing: exact("produced+1/=") + ["NoSuchVersion"],
     }[case]
-    role.check((data / "get.trace").read_text().splitlines() == expected, "wrong exact GET trace")
+    get = data / "get.trace"
+    if withhold_publication:
+        role.check(case == producer and not get.exists(), "lost publication entered verification GET")
+        print(f"PASS {case}: one provisional PUT, no verification GET", flush=True)
+        return
+    role.check(get.read_text().splitlines() == expected, "wrong exact GET trace")
     print(f"PASS {case}: {', '.join(expected)}", flush=True)
 
 

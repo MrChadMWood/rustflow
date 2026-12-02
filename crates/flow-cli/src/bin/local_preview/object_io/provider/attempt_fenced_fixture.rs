@@ -8,6 +8,7 @@ use crate::runner::{
     lease::postgres::{CONTROL_FDS, ReservedControl},
     object_reference, predecessor_bundle,
     provider_attempt::{self, ClaimFailure, ClaimedAttempt, UploadedReturn},
+    recovery::prepared_ordinary::{PreparedOrdinary, inventory},
     verify_predecessor,
 };
 use flow_model::{
@@ -47,6 +48,9 @@ mod relay;
 const RETAINED_COMMIT: &str = "fixture:retained";
 const OUTPUT_COMMIT: &str = "fixture:ordinary-return";
 const RETAINED_BYTES: &[u8] = br#"{"count":41}"#;
+const PRODUCER_COMMIT: &str = "fixture:produced";
+const PRODUCED: &[u8] = br#"{"count":41}"#;
+const SQL_BUDGET: Duration = Duration::from_millis(900);
 
 #[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
@@ -70,6 +74,67 @@ fn deadline_owned_native_claim_commit_postgres() {
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_replacement_postgres() {
     run_fixture("replacement");
+}
+
+#[test]
+#[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
+fn deployment_owned_replacement_publication_lost_postgres() {
+    run_fixture("replacement-publication-lost");
+}
+
+fn publication_lost() -> bool {
+    env::var_os("NATIVE_PROVIDER_FIXTURE_WITHHOLD_PUBLICATION").is_some()
+}
+
+#[test]
+#[ignore = "subprocess of the role-separated replacement fixture"]
+fn replacement_receipt_caller() {
+    assert_eq!(rustix::process::geteuid().as_raw(), 2);
+    assert_eq!(rustix::process::getegid().as_raw(), 2);
+    assert!(!Path::new("replacement-producer").try_exists().unwrap());
+    assert_eq!(
+        Path::new("shared-versions").read_dir().unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let observer = PostgresTasks::open_local_preview(connect()).unwrap();
+    let deployment = observer.deployment();
+    let (dir, config) = pg_endpoint();
+    let upstream = dir.join(".s.PGSQL.5432");
+    // The caller has only the fixture's DB endpoint and original scoped commit
+    // identity, no transport to a provider/task and no serialized producer state.
+    let until = Instant::now() + Duration::from_secs(3);
+    let prepared = inventory::reopen(
+        &inventory::Inventory {
+            socket: &upstream,
+            config: &config,
+        },
+        deployment,
+        PRODUCER_COMMIT,
+        until,
+    )
+    .unwrap()
+    .expect("committed prepared envelope");
+    let (completion, bundle) = prepared.envelope();
+    assert_eq!(completion.fence.invocation.task, "produce");
+    assert_eq!(completion.fence.epoch, 1);
+    let reference = object_reference(bundle).unwrap();
+    assert_eq!(reference.blob_digest(), blob_digest(PRODUCED));
+    assert_eq!(reference.byte_count(), PRODUCED.len() as u64);
+    assert_eq!(reference.s3_object().unwrap().version_id, "produced+1/=");
+    let mut owner = Acceptance::attach(&upstream, &config, deployment.clone(), until).unwrap();
+    let receipt = prepared.replay(&mut owner, until).unwrap();
+    if publication_lost() {
+        assert!(receipt.is_none());
+        println!("fresh receipt caller: exact pin found, native receipt unresolved");
+    } else {
+        assert_eq!(
+            receipt.expect("native replay must find receipt").completion,
+            *completion
+        );
+        println!(
+            "fresh receipt caller: exact pin found and native receipt replayed (metadata only)"
+        );
+    }
 }
 
 fn run_fixture(mode: &str) {
@@ -127,9 +192,45 @@ fn attach_acceptance(
         path,
         config,
         deployment.clone(),
-        cutoff.min(Instant::now() + Duration::from_millis(900)),
+        cutoff.min(Instant::now() + SQL_BUDGET),
     )
     .unwrap()
+}
+
+// Withhold a real COMMIT reply and keep the socket open until the owned
+// exchange times out and closes it. No injected disconnect or late success.
+fn withhold_commit<T>(
+    path: &Path,
+    upstream: &Path,
+    commit_number: usize,
+    exchange: impl FnOnce() -> T,
+) -> T {
+    let listener = UnixListener::bind(path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let result = thread::scope(|scope| {
+        let (held, wait_held) = mpsc::sync_channel(1);
+        let (closed, wait_closed) = mpsc::sync_channel(1);
+        let (release, wait_release) = mpsc::sync_channel(1);
+        let relay = scope.spawn(|| {
+            relay::hold_commit(
+                listener,
+                upstream,
+                commit_number,
+                held,
+                closed,
+                wait_release,
+            );
+        });
+        let result = exchange();
+        let io_limit = Duration::from_secs(1);
+        wait_held.recv_timeout(io_limit).unwrap();
+        assert!(wait_closed.recv_timeout(io_limit).unwrap());
+        release.send(()).unwrap();
+        relay.join().unwrap();
+        result
+    });
+    std::fs::remove_file(path).unwrap();
+    result
 }
 
 fn accept_replacement(
@@ -139,7 +240,7 @@ fn accept_replacement(
     (completion, bundle): (&Completion, &ResultBundle),
     cutoff: Instant,
     withhold: bool,
-) -> Receipt {
+) -> Result<Receipt, Error> {
     let (dir, config) = pg_endpoint();
     let upstream = dir.join(".s.PGSQL.5432");
     let attach = |path| attach_acceptance(pool, path, &config, observer.deployment(), cutoff);
@@ -149,24 +250,17 @@ fn accept_replacement(
             owner,
             completion,
             bundle,
-            cutoff.min(now + Duration::from_millis(900)),
+            cutoff.min(now + SQL_BUDGET),
             cutoff.min(now + Duration::from_secs(3)),
         )
     };
     if !withhold {
-        return complete(&mut attach(&upstream)).unwrap();
+        return complete(&mut attach(&upstream));
     }
 
     let path = Path::new("private/acceptance.sock");
-    let listener = UnixListener::bind(path).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let receipt = thread::scope(|scope| {
-        let (held, wait_held) = mpsc::sync_channel(1);
-        let (closed, wait_closed) = mpsc::sync_channel(1);
-        let (release, wait_release) = mpsc::sync_channel(1);
-        // Attach snapshot, preflight snapshot, then final acceptance.
-        let relay =
-            scope.spawn(|| relay::hold_commit(listener, &upstream, 3, held, closed, wait_release));
+    // Attach snapshot, preflight snapshot, then final acceptance.
+    withhold_commit(path, &upstream, 3, || {
         let mut owner = attach(path);
         assert!(matches!(
             upload.complete_owned(&mut owner, completion, bundle, cutoff, Instant::now(),),
@@ -179,39 +273,12 @@ fn accept_replacement(
             matches!(result, Err(Error::ControlUnacknowledged)),
             "{result:?}"
         );
-        let io_limit = Duration::from_secs(1);
-        wait_held.recv_timeout(io_limit).unwrap();
-        assert!(wait_closed.recv_timeout(io_limit).unwrap());
         assert!(matches!(
             owner.replay_s3_bundle(completion, bundle, cutoff),
             Err(Error::ControlUnacknowledged)
         ));
-        let persisted = observer.lookup(&completion.commit).unwrap().unwrap();
-        assert_eq!(persisted.completion, *completion);
-        assert_eq!(
-            observer.lookup_bundle(&completion.commit).unwrap().as_ref(),
-            Some(bundle)
-        );
-        let mut resolution = attach(&upstream);
-        assert_eq!(
-            resolution
-                .replay_s3_bundle(completion, bundle, cutoff)
-                .unwrap(),
-            Some(persisted.clone())
-        );
-        drop(resolution);
-        drop(owner);
-        // Renewal, acceptance and resolution were distinct, retained charges.
-        assert!(pool.try_control(CONTROL_FDS).is_err());
-        release.send(()).unwrap();
-        relay.join().unwrap();
-        println!(
-            "replacement-producer: final COMMIT unacknowledged; exact metadata-only resolution"
-        );
-        persisted
-    });
-    std::fs::remove_file(path).unwrap();
-    receipt
+        result
+    })
 }
 
 /// Seed only the already-retained predecessor from the same preloaded offline
@@ -569,10 +636,9 @@ pub(super) fn replacement(
     use flow_store::native_task::local_preview::RUN;
     use std::fs;
 
-    const PRODUCED: &[u8] = br#"{"count":41}"#;
     const CONSUMED: &[u8] = br#"{"count":42}"#;
     const NAMES: [&str; 3] = ["produce", "consume", "missing"];
-    const COMMITS: [&str; 3] = ["fixture:produced", "fixture:consumed", "fixture:missing"];
+    const COMMITS: [&str; 3] = [PRODUCER_COMMIT, "fixture:consumed", "fixture:missing"];
     const CAP: u64 = 96_000;
     const FIRST_PRODUCER_LEASE_MS: u32 = 12_000;
     let index = match case {
@@ -672,6 +738,7 @@ def missing(value):
         assert_eq!(version, "160004");
         let cutoff = now + 42_000;
         let mut store = PostgresTasks::initialize_local_preview(admin).unwrap();
+        inventory::initialize(&mut connect()).unwrap();
         store
             .submit_shared_object_plan_with_deadlines(
                 &entries.each_ref().map(|entry| PreviewSubmission {
@@ -692,11 +759,12 @@ def missing(value):
     let commit = COMMITS[index];
     assert!(observer.lookup(commit).unwrap().is_none());
     let worker = store.register_worker(case).unwrap();
+    let (dir, config) = pg_endpoint();
+    let upstream = dir.join(".s.PGSQL.5432");
     let control = native_cutoff.map(|_| {
-        let (dir, config) = pg_endpoint();
         ReservedControl::attach(
             pool,
-            &dir.join(".s.PGSQL.5432"),
+            &upstream,
             &config,
             store.deployment().clone(),
             provider_cutoff,
@@ -708,9 +776,17 @@ def missing(value):
     } else {
         child::LEASE_MS
     };
-    let mut try_claim = || {
+    let try_claim = || {
         provider_attempt::claim_with(pool, entry, &objects, |id| {
-            store.claim(id, &worker, first_lease_ms)
+            claim_ordinary_once(
+                &upstream,
+                &config,
+                store.deployment(),
+                id,
+                &worker,
+                first_lease_ms,
+                provider_cutoff.min(Instant::now() + SQL_BUDGET),
+            )
         })
     };
     if index == 1 {
@@ -815,29 +891,80 @@ def missing(value):
             expected(CONSUMED, "consumed+1/=")
         }
     );
-    let (completion, bundle) = envelope(&claim, upload.reference(), commit);
-    let receipt = accept_replacement(
-        pool,
-        &observer,
-        &upload,
-        (&completion, &bundle),
-        provider_cutoff,
-        index == 0,
-    );
-    assert_eq!(receipt.completion, completion);
-    assert_eq!(observer.lookup(commit).unwrap(), Some(receipt));
-    assert_eq!(observer.lookup_bundle(commit).unwrap(), Some(bundle));
-    pending.push(commit.into());
-    pending.sort_unstable();
-    let mut observed = observer.pending_outcomes(16).unwrap();
-    observed.sort_unstable();
-    assert_eq!(observed, pending);
+    let envelope = envelope(&claim, upload.reference(), commit);
     if let Some(cutoff) = native_cutoff {
+        let prepared = PreparedOrdinary::new(envelope.0, envelope.1).unwrap();
+        let authority = provider_cutoff.min(upload.window().unwrap().io_deadline());
+        // Dedicated charged exchange: publication does not spend the separate
+        // acceptance owner or alter the inventory's immutable row quota.
+        pool.try_control(CONTROL_FDS).unwrap().retain();
+        let publish = |socket| {
+            inventory::publish(
+                &inventory::Inventory {
+                    socket,
+                    config: &config,
+                },
+                &prepared,
+                authority.min(Instant::now() + SQL_BUDGET),
+            )
+        };
+        let publication = if publication_lost() {
+            let path = Path::new("private/publication.sock");
+            // The inventory owner uses one transaction, no native attach.
+            withhold_commit(path, &upstream, 1, || publish(path))
+        } else {
+            publish(&upstream)
+        };
+        let result = inventory::send_after_fresh(publication, || {
+            accept_replacement(
+                pool,
+                &observer,
+                &upload,
+                prepared.envelope(),
+                authority,
+                true,
+            )
+        });
+        let accepted = !publication_lost();
+        if accepted {
+            assert!(matches!(
+                result,
+                Ok(Some(Err(Error::ControlUnacknowledged)))
+            ));
+            // Observation only. This caller does not replay on a new owner.
+            let (completion, bundle) = prepared.envelope();
+            assert_eq!(
+                &observer.lookup(commit).unwrap().unwrap().completion,
+                completion
+            );
+            assert_eq!(
+                observer.lookup_bundle(commit).unwrap().as_ref(),
+                Some(bundle)
+            );
+            assert_eq!(observer.pending_outcomes(16).unwrap(), [commit]);
+            // Renewal, publication and acceptance each keep their charge.
+            assert!(pool.try_control(CONTROL_FDS).is_err());
+            println!("{case}: native acceptance committed without final ACK");
+        } else {
+            assert!(matches!(
+                result,
+                Err(inventory::InventoryError::Unacknowledged)
+            ));
+            // Acceptance owner was never acquired. This is local accounting,
+            // not a refund based on the retired publication connection.
+            let _unused_acceptance = pool.try_control(CONTROL_FDS).unwrap();
+            assert!(pool.try_control(CONTROL_FDS).is_err());
+            assert!(observer.lookup(commit).unwrap().is_none());
+            assert!(observer.lookup_bundle(commit).unwrap().is_none());
+            assert!(observer.pending_outcomes(16).unwrap().is_empty());
+            println!("{case}: publication committed without ACK; no final acceptance sent");
+        }
         let id = &claim.invocation.id;
-        // One dispatch, one accepted result, no native or local repeat.
+        // One dispatch and one pin, no native or local repeat.
         let mut sql = connect();
         let rows = sql.query(
-            "SELECT a.id, a.deadline_ms, a.state, i.deadline_at_ms
+            "SELECT a.id, a.deadline_ms, a.state, i.deadline_at_ms,
+                    (SELECT count(*) FROM flow_prepared_ordinary_test.pin)
              FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run, revision, task)
              WHERE a.run = $1 AND a.revision = $2 AND a.task = $3",
             &[&id.run, &id.revision, &id.task],
@@ -847,9 +974,32 @@ def missing(value):
         };
         assert_eq!(row.get::<_, String>(0), claim.fence.attempt);
         assert_eq!(row.get::<_, i64>(1), cutoff);
-        assert_eq!(row.get::<_, &str>(2), "complete");
+        assert_eq!(
+            row.get::<_, &str>(2),
+            if accepted { "complete" } else { "active" }
+        );
         assert_eq!(row.get::<_, i64>(3), cutoff);
+        assert_eq!(row.get::<_, i64>(4), 1);
+        return;
     }
+    let (completion, bundle) = envelope;
+    let receipt = accept_replacement(
+        pool,
+        &observer,
+        &upload,
+        (&completion, &bundle),
+        provider_cutoff,
+        false,
+    )
+    .unwrap();
+    assert_eq!(receipt.completion, completion);
+    assert_eq!(observer.lookup(commit).unwrap(), Some(receipt));
+    assert_eq!(observer.lookup_bundle(commit).unwrap(), Some(bundle));
+    pending.push(commit.into());
+    pending.sort_unstable();
+    let mut observed = observer.pending_outcomes(16).unwrap();
+    observed.sort_unstable();
+    assert_eq!(observed, pending);
     println!(
         "{case}: SQL accepted {commit}, {}",
         upload.reference().blob_digest()

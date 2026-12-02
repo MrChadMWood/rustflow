@@ -509,10 +509,13 @@ or capacity recovery.
 
 Use the command above with the exact test name
 `runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_postgres`.
+For the independent lost-publication case use
+`runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_publication_lost_postgres`.
 This case starts with an empty database and empty offline object store. A native
-worker submits the graph and runs its ordinary producer under the existing
-deployment-owned Python launch. The producer keeps its original local fixture
-cutoff (`floor(CLOCK_MONOTONIC) + 22 s`) and persisted native task cutoff (42 s
+worker submits the graph, claims once through the bounded native owner, and runs
+its ordinary producer under the existing deployment-owned Python launch. The
+producer keeps its original local fixture cutoff (`floor(CLOCK_MONOTONIC) + 22 s`)
+and persisted native task cutoff (42 s
 from submission), but starts with a 12-second native lease. The role-separated
 body runs for more than 12 seconds, checking authority through the existing
 acknowledged lease watch in the caller. The reserved PostgreSQL owner renews at
@@ -530,22 +533,28 @@ rechecks the current fence. Protocol and supervisor deadlines bound local work
 and observation, not physical process exit or remote effects on revocation.
 Unconfirmed cleanup retains debt; unknown effects do not authorize repeat.
 
-One sealed PUT and one exact verifier GET precede PostgreSQL acceptance of
-`{"count":41}` at version `produced+1/=`. There is no seeded predecessor. The
-fixture first refuses an expired acceptance budget without an extra GET or
-SQL decision. It then withholds the final acceptance connection's `COMMIT`
-response and `ReadyForQuery` after PostgreSQL commits. The caller reports unacknowledged, not
-success or rollback. The retired connection cannot be used again. An independent
-observer sees the receipt and bundle, and a separately reserved owner resolves
-the same in-memory completion and bundle from metadata alone. The fixture checks
-one native attempt, one producer outbox entry, one PUT and one output GET. The
-renewal, acceptance and resolution slots remain charged; local socket closure
-does not prove server cleanup or refund capacity.
+There is no seeded predecessor. After one sealed PUT of `{"count":41}` at
+version `produced+1/=`, a separate bounded publisher pins the exact prepared
+envelope in the [fixture inventory](ordinary-prepared-completion-recovery.md).
+Only its fresh ACK opens the final acceptance path. The fixture first refuses
+an expired acceptance budget without a GET or SQL decision, then verifies the
+exact version with one GET and withholds the final acceptance connection's
+`COMMIT` response and `ReadyForQuery` after PostgreSQL commits. The caller reports
+unacknowledged, not success or rollback. The retired connection cannot be used
+again. An independent observer sees the receipt and bundle. The fixture checks
+one native attempt, one pin, one producer outbox entry, one PUT and one output
+GET. Renewal, inventory publication and acceptance have distinct retained local
+control charges, separate from the ordinary attempt and from the inventory's
+durable row quota. Local socket closure does not prove server cleanup or refund
+capacity.
 
 The fixture waits for the producer worker to exit and reaps it, checks its
 caller-private marker, and removes the entire producer attempt directory. It
-then execs a fresh worker in its own directory with a new worker incarnation,
-fresh provider rendezvous and task launch. The new worker opens (does not
+execs a metadata-only caller that uses the original deployment and commit key to
+reopen the pin and replay the native receipt on a fresh acceptance owner. No
+original envelope, digest, worker state or provider transport is passed to this
+caller. The fixture then execs a fresh worker in its own directory with a new
+worker incarnation, fresh provider rendezvous and task launch. The worker opens (does not
 initialize or resubmit to) the same socket-only PostgreSQL 16.4 database.
 While its ordinary lane is occupied, local saturation refuses the consumer
 before native claim; an independent SQL connection sees it still ready at epoch
@@ -564,11 +573,22 @@ the same retained input and obtains `NoSuchVersion` on the exact GET. Ordinary
 staging reports `InputRead` before starting the body; there is no fallback
 GET, PUT or new SQL receipt/bundle/outbox event.
 
+The lost-publication case withholds the inventory connection's COMMIT and idle
+ReadyForQuery through socket retirement, instead of faulting native acceptance.
+The producer returns unacknowledged without opening the final acceptance owner
+or verifying the provisional PUT. After reaping it, the same fresh metadata-only
+caller finds the committed pin but no native receipt. It launches or repeats
+nothing; the consumer is not dispatched in this case.
+
+Both cases passed with Rust 1.98.1, CPython 3.14.7, offline Botocore 1.44.10,
+and separate disposable cached PostgreSQL 16.4 databases, using `--pull=never`
+and `--network=none`.
+
 The workers use the same mapped native UID (2) in separate processes and
 attempt directories; they have no provider files or inherited producer state.
 The provider (UID 1) alone among subprocess roles accesses the versioned
 fixture files. The Python task (UID 3) has no PostgreSQL socket FD or direct
 artifact-store access. This is a local opt-in worker replacement fixture, not
 same-UID sandboxing, installed or cross-host qualification, a live S3 test,
-remote TLS, durable completion spooling, confirmed PostgreSQL backend cleanup,
-or a claim of aggregate admission across workers.
+remote TLS, supported completion spooling, confirmed PostgreSQL backend cleanup,
+or a claim of sustainable or aggregate admission across workers.

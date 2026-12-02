@@ -172,15 +172,6 @@ fn make(fence: &Fence, version: &str) -> PreparedOrdinary {
     .unwrap()
 }
 
-// Test choreography for the original caller only, not a source of native
-// authority. Recovery never receives this send port.
-fn send_after_fresh(publication: Result<Publication>, send: impl FnOnce()) -> Result<()> {
-    if publication? == Publication::Fresh {
-        send();
-    }
-    Ok(())
-}
-
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL Unix-socket fixture"]
 fn postgres_owned_claim_inventory_native_acceptance() {

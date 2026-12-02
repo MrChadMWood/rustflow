@@ -15,7 +15,7 @@ use serde_json::{Value, json as object};
 use std::time::Instant;
 
 #[path = "prepared_ordinary/inventory.rs"]
-mod inventory;
+pub(in crate::runner) mod inventory;
 
 const FORMAT: &str = "ordinary-prepared-completion-v1";
 const EPOCH: &str = "/fence/epoch";
@@ -41,6 +41,10 @@ struct Wire {
 }
 
 impl PreparedOrdinary {
+    pub(in crate::runner) fn envelope(&self) -> (&Completion, &ResultBundle) {
+        (&self.completion, &self.bundle)
+    }
+
     pub(in crate::runner) fn new(
         completion: Completion,
         bundle: ResultBundle,

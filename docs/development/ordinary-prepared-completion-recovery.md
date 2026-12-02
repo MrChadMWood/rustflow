@@ -129,8 +129,8 @@ RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
   exact_completion_ack_loss_and_lock_wait -- --ignored
 ```
 
-Four CAS/record tests, the shared startup-without-ReadyForQuery test, and all
-four opt-in cases above passed. The PostgreSQL runs used separate disposable
+Four CAS/record tests, the shared startup-without-ReadyForQuery test, and the
+opt-in cases above passed. The PostgreSQL runs used separate disposable
 tmpfs-backed instances, limited to one CPU and 320 MiB each.
 
 The race observes both competing publishers waiting on a real PostgreSQL lock.
@@ -160,7 +160,26 @@ An independent reader reopens the exact pin while the native receipt is still
 absent. Only a fresh publication ACK allows the original caller to send. The
 fixture verifies one attempt, pin, receipt and outbox row, and the exact native
 bundle. Acceptance uses one stub exact-version GET and no PUT; inventory does
-no artifact I/O. The role-separated provider fixture exercises real staging
-and transfer separately and does not publish an inventory pin. This does not
-qualify a role-separated or installed inventory publisher, its durable capacity
-recovery, or any new dispatch path.
+no artifact I/O.
+
+The [role-separated replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-ordinary-return-opt-in)
+also composes these boundaries with one native producer claim, an ordinary
+leased Python body, and a supervised offline versioned PUT. Its publisher uses
+the exact provisional result under the original confirmed window. Only a fresh
+publication ACK allows the existing native acceptance to verify the version
+with one GET and send final acceptance. After the native COMMIT reply is lost,
+the launcher reaps the producer and removes its entire attempt directory. A
+fresh mapped native caller gets only the trusted fixture database binding; it
+discovers by the original namespace, incarnation and stable commit key, and
+passes the decoded envelope to native receipt replay. It has neither provider
+nor task transport. A separate fresh worker then claims its own downstream task
+and consumes the pinned version from native predecessor evidence.
+
+The same fixture can withhold publication's COMMIT reply instead. After the
+producer exits, the new caller finds the exact pin but no native receipt. There
+is one retained attempt and pin, one provisional PUT, no verification GET, no
+acceptance or outbox event, and no repeat or downstream launch. The SQL-only
+lost-publication test above additionally checks a discovery miss before publish,
+discovery before relay release, and refusal to send on an exact publication
+repeat. These fixture results do not qualify installed authentication, remote
+endpoints, backend cleanup, or durable capacity recovery.

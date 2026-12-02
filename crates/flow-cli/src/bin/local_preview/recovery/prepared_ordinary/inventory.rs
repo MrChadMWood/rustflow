@@ -13,13 +13,13 @@ const SELECT_PIN: &str = "SELECT record, digest FROM flow_prepared_ordinary_test
     WHERE namespace = $1 AND incarnation = $2 AND commit_key = $3";
 
 #[derive(Debug, PartialEq, Eq)]
-enum Publication {
+pub(in crate::runner) enum Publication {
     Fresh,
     ExactRepeat,
 }
 
 #[derive(Debug)]
-enum InventoryError {
+pub(in crate::runner) enum InventoryError {
     Unacknowledged,
     InvalidRecord,
     WrongDeployment,
@@ -45,12 +45,12 @@ impl From<PostgresError> for InventoryError {
 
 type Result<T> = std::result::Result<T, InventoryError>;
 
-struct Inventory<'a> {
-    socket: &'a Path,
-    config: &'a Config,
+pub(in crate::runner) struct Inventory<'a> {
+    pub(in crate::runner) socket: &'a Path,
+    pub(in crate::runner) config: &'a Config,
 }
 
-fn initialize(client: &mut Client) -> Result<()> {
+pub(in crate::runner) fn initialize(client: &mut Client) -> Result<()> {
     // Only a disposable test provisions this table. No native migration and
     // no IF NOT EXISTS: the fixture must not adopt someone's existing table.
     client.batch_execute(&format!(
@@ -71,8 +71,8 @@ fn initialize(client: &mut Client) -> Result<()> {
 
 /// The producer gets an acknowledgment only after this transaction's COMMIT.
 /// A repeat acknowledges metadata, never a fresh acceptance send. This
-/// fixture has no acceptance send port or way to resume a producer.
-fn publish(
+/// publisher cannot itself send acceptance or resume a producer.
+pub(in crate::runner) fn publish(
     inventory: &Inventory<'_>,
     prepared: &PreparedOrdinary,
     until: Instant,
@@ -85,6 +85,18 @@ fn publish(
         SETTINGS,
         |tx| pin_in_transaction(tx, prepared),
     )
+}
+
+/// Only the still-authorized original caller can supply the send. A retained
+/// pin or unknown reply cannot reopen that call, even if the pin later appears.
+pub(in crate::runner) fn send_after_fresh<T>(
+    publication: Result<Publication>,
+    send: impl FnOnce() -> T,
+) -> Result<Option<T>> {
+    Ok(match publication? {
+        Publication::Fresh => Some(send()),
+        Publication::ExactRepeat => None,
+    })
 }
 
 // This helper also lets the race test hold the original insert before COMMIT.
@@ -146,7 +158,7 @@ fn pin_in_transaction(tx: &mut dyn FixtureSql, prepared: &PreparedOrdinary) -> R
 
 /// Discover by original scoped operation against the trusted DB, not a pin
 /// supplied by a caller. A miss might precede the publishing COMMIT.
-fn reopen(
+pub(in crate::runner) fn reopen(
     inventory: &Inventory<'_>,
     deployment: &Deployment,
     commit: &str,
