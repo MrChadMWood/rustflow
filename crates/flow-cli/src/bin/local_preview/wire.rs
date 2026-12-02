@@ -887,6 +887,37 @@ mod tests {
     }
 
     #[test]
+    fn retry_budget_and_strategy_are_exact_plan_pins() {
+        let read = |policy: &str| {
+            read_tasks(&format!(
+                r#"{{"name":"root","inputs":{{}},"retry":{policy}}}"#
+            ))
+        };
+        let baseline = read(r#"{"delay_ms":250}"#).unwrap();
+        let explicit_default =
+            read(r#"{"delay_ms":250,"max_retries":1,"backoff":"fixed"}"#).unwrap();
+        let fixed = read(r#"{"delay_ms":250,"max_retries":3}"#).unwrap();
+        let exponential =
+            read(r#"{"delay_ms":250,"max_retries":3,"backoff":"exponential"}"#).unwrap();
+        assert!(!baseline.has_extended_retry());
+        assert_eq!(
+            baseline.digest().unwrap(),
+            explicit_default.digest().unwrap()
+        );
+        assert!(fixed.has_extended_retry() && exponential.has_extended_retry());
+        assert_ne!(baseline.digest().unwrap(), fixed.digest().unwrap());
+        assert_ne!(fixed.digest().unwrap(), exponential.digest().unwrap());
+        for policy in [
+            r#"{"delay_ms":250,"max_retries":4}"#,
+            r#"{"delay_ms":250,"max_retries":0}"#,
+            r#"{"delay_ms":250,"backoff":null}"#,
+            r#"{"delay_ms":250,"backoff":"jitter"}"#,
+        ] {
+            assert!(read(policy).is_err(), "{policy}");
+        }
+    }
+
+    #[test]
     fn all_done_is_a_distinct_control_only_execution_pin() {
         let parents = r#"{"name":"root","inputs":{}}"#;
         let default = r#"{"name":"join","inputs":{},"after":["root"]}"#;
