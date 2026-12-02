@@ -164,7 +164,7 @@ fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work
     store.complete_bundle(&b_success, &value).unwrap();
     assert_eq!(
         store.ready(None, MAX_TASKS).unwrap().ready,
-        [join.id.clone()]
+        std::slice::from_ref(&join.id)
     );
     assert!(store.local_preview_has_work().unwrap());
     let admission = claim(&mut store, &join, &worker);

@@ -328,12 +328,12 @@ impl SqliteTaskStore {
             return Err(CommandError::Format);
         }
         if control {
-            let count: usize = tx.query_row(
+            let count: u32 = tx.query_row(
                 "SELECT count(*) FROM (SELECT 1 FROM preview_all_done LIMIT ?1)",
                 [MAX_TASKS + 1],
                 |r| r.get(0),
             )?;
-            if tasks.iter().filter(|task| task.all_done).count() != count
+            if tasks.iter().filter(|task| task.all_done).count() != count as usize
                 || super::preview_rerun_target::read_link(tx)?.is_some()
             {
                 return Err(CommandError::Format);
