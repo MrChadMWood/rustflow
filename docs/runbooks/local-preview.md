@@ -74,6 +74,27 @@ fails the task without accepting a value or exposing the raw exception text or
 task output in the report. Its dependents are blocked; unrelated tasks can
 succeed. Failure does not roll back effects already made by user code.
 
+### Run a control join after a known failure
+
+`after` normally requires successful completion. For a control-only join in an
+ordinary SQLite DAG, opt in to `all_done`:
+
+```python
+@task(after=["extract", "validate"], trigger_rule="all_done")
+def summarize():
+    return None
+```
+
+The join waits for accepted success or definitive failure from **every** named
+parent. It receives no result data. A scheduled retry is not a failure receipt;
+held, cancelled, or blocked parents do not satisfy the rule. A successful join
+does not erase a parent's failure or make the whole run succeed. Exact-source
+resume preserves the rule and accepted receipts.
+
+The join itself cannot declare inputs, retries, or assets. The preview refuses
+other trigger rules and does not combine `all_done` with PostgreSQL, artifact
+mode, configured placement, materialization, or linked rerun.
+
 ### Configure task placement
 
 For an ordinary scalar/control DAG on SQLite or local PostgreSQL, pass

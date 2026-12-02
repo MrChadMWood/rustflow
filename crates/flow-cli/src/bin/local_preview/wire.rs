@@ -63,6 +63,12 @@ pub struct Task {
     pub after: Vec<String>,
     #[serde(
         default,
+        deserialize_with = "present_trigger_rule",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trigger_rule: Option<TriggerRule>,
+    #[serde(
+        default,
         deserialize_with = "present_retry",
         skip_serializing_if = "Option::is_none"
     )]
@@ -71,6 +77,18 @@ pub struct Task {
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub subsettable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerRule {
+    AllDone,
+}
+
+fn present_trigger_rule<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<TriggerRule>, D::Error> {
+    TriggerRule::deserialize(d).map(Some)
 }
 
 impl Task {
@@ -260,6 +278,13 @@ impl Plan {
                     || plan.tasks.iter().any(|task| task.subsettable)))
             || plan.tasks.iter().any(|task| {
                 !identifier(&task.name)
+                    || (task.trigger_rule.is_some()
+                        && (materialization
+                            || task.after.is_empty()
+                            || !task.inputs.is_empty()
+                            || task.retry.is_some()
+                            || !task.assets.is_empty()
+                            || task.subsettable))
                     || task.retry.is_some_and(|retry| !retry.is_valid())
                     || task
                         .inputs
@@ -279,6 +304,10 @@ impl Plan {
         plan.asset_producers()?;
         plan.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(plan)
+    }
+
+    pub fn has_all_done(&self) -> bool {
+        self.tasks.iter().any(|task| task.trigger_rule.is_some())
     }
 
     pub fn asset_producers(&self) -> Result<BTreeMap<&str, &str>> {
@@ -849,6 +878,29 @@ mod tests {
         assert_eq!(digest(r#"["gate","data"]"#), digest(r#"["data","gate"]"#));
         assert_ne!(digest(r#"["data","gate"]"#), digest(r#"["gate"]"#));
         assert_ne!(digest(r#"["gate"]"#), digest("[]"));
+    }
+
+    #[test]
+    fn all_done_is_a_distinct_control_only_execution_pin() {
+        let parents = r#"{"name":"root","inputs":{}}"#;
+        let default = r#"{"name":"join","inputs":{},"after":["root"]}"#;
+        let plan = |join: &str| read_tasks(&format!("{parents},{join}"));
+        let pin = |rule: &str| {
+            let prefix = default.strip_suffix('}').unwrap();
+            format!(r#"{prefix},"trigger_rule":{rule}}}"#)
+        };
+        let tolerant = plan(&pin(r#""all_done""#)).unwrap();
+        assert!(tolerant.has_all_done());
+        assert_ne!(
+            tolerant.digest().unwrap(),
+            plan(default).unwrap().digest().unwrap()
+        );
+        for rule in ["null", r#""always""#, "true"] {
+            assert!(plan(&pin(rule)).is_err());
+        }
+        let join = pin(r#""all_done""#);
+        assert!(plan(&join.replace(r#"["root"]"#, "[]")).is_err());
+        assert!(plan(&join.replace(r#""inputs":{}"#, r#""inputs":{"x":"root"}"#)).is_err());
     }
 
     #[test]

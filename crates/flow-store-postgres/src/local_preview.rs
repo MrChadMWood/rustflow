@@ -448,6 +448,7 @@ fn read_tasks(
         tasks.push(TaskSnapshot {
             name: id.task,
             predecessors,
+            all_done: false,
             state,
         });
     }

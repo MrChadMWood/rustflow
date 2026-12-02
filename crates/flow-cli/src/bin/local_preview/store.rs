@@ -43,8 +43,13 @@ pub(super) trait PreviewStore: TaskCommands {
         &mut self,
         tasks: &[PreviewSubmission<'_>],
         environment: Option<&PreviewEnvironment>,
+        all_done: &[String],
     ) -> Result<()>;
-    fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()>;
+    fn verify_local_preview_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        all_done: &[String],
+    ) -> Result<()>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
     fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>>;
@@ -65,7 +70,7 @@ pub(super) trait PreviewStore: TaskCommands {
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty $(, $with_environment:ident)?) => {
+    ($store:ty, $submit:ident, $verify:ident) => {
         impl PreviewStore for $store {
             fn configure_local_preview(
                 &mut self,
@@ -85,15 +90,17 @@ macro_rules! impl_preview_store {
                 &mut self,
                 tasks: &[PreviewSubmission<'_>],
                 environment: Option<&PreviewEnvironment>,
+                all_done: &[String],
             ) -> Result<()> {
-                if let Some(environment) = environment {
-                    return impl_preview_store!(@environment self, tasks, environment $(, $with_environment)?);
-                }
-                <$store>::submit_local_preview_plan(self, tasks).map_err(Into::into)
+                $submit(self, tasks, environment, all_done)
             }
 
-            fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
-                <$store>::verify_local_preview_plan(self, tasks).map_err(Into::into)
+            fn verify_local_preview_plan(
+                &self,
+                tasks: &[PreviewSubmission<'_>],
+                all_done: &[String],
+            ) -> Result<()> {
+                $verify(self, tasks, all_done)
             }
 
             fn verify_local_preview_linked_resume(
@@ -147,17 +154,54 @@ macro_rules! impl_preview_store {
             }
         }
     };
-    (@environment $store:ident, $tasks:ident, $environment:ident, $method:ident) => {
-        $store.$method($tasks, $environment).map_err(Into::into)
-    };
-    (@environment $store:ident, $tasks:ident, $environment:ident) => {{
-        let _ = $environment;
-        Err(Error::Usage)
-    }};
 }
 
-impl_preview_store!(SqliteTaskStore, submit_local_preview_plan_with_environment);
-impl_preview_store!(PostgresTasks);
+fn submit_sqlite(
+    store: &mut SqliteTaskStore,
+    tasks: &[PreviewSubmission<'_>],
+    environment: Option<&PreviewEnvironment>,
+    all_done: &[String],
+) -> Result<()> {
+    store
+        .submit_local_preview_plan_with_control(tasks, environment, all_done)
+        .map_err(Into::into)
+}
+
+fn verify_sqlite(
+    store: &SqliteTaskStore,
+    tasks: &[PreviewSubmission<'_>],
+    all_done: &[String],
+) -> Result<()> {
+    store
+        .verify_local_preview_plan_with_control(tasks, all_done)
+        .map_err(Into::into)
+}
+
+fn submit_postgres(
+    store: &mut PostgresTasks,
+    tasks: &[PreviewSubmission<'_>],
+    environment: Option<&PreviewEnvironment>,
+    all_done: &[String],
+) -> Result<()> {
+    if environment.is_some() || !all_done.is_empty() {
+        return Err(Error::Usage);
+    }
+    store.submit_local_preview_plan(tasks).map_err(Into::into)
+}
+
+fn verify_postgres(
+    store: &PostgresTasks,
+    tasks: &[PreviewSubmission<'_>],
+    all_done: &[String],
+) -> Result<()> {
+    if !all_done.is_empty() {
+        return Err(Error::Usage);
+    }
+    store.verify_local_preview_plan(tasks).map_err(Into::into)
+}
+
+impl_preview_store!(SqliteTaskStore, submit_sqlite, verify_sqlite);
+impl_preview_store!(PostgresTasks, submit_postgres, verify_postgres);
 
 impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {

@@ -771,7 +771,7 @@ where
                 .iter()
                 .find(|row| &row.task == upstream)
                 .ok_or(Error::Materialization)?;
-            super::verify_predecessor(store, &claim, evidence)?;
+            super::verify_predecessor(store, &claim, evidence, false)?;
             let bundle = super::predecessor_bundle(store, evidence)?;
             if artifact_input && let Some(reference) = super::preview_artifact(&bundle) {
                 super::read_artifact(Some(cas), reference, started + Duration::from_secs(30))

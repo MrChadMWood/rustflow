@@ -814,6 +814,9 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
+            if plan.has_all_done() {
+                return Err(Error::Contract);
+            }
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
@@ -872,6 +875,9 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
+            if plan.has_all_done() {
+                return Err(Error::Contract);
+            }
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
@@ -951,6 +957,14 @@ fn command() -> Result<u8> {
             environment,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
+            if plan.has_all_done()
+                && (!matches!(backend, Backend::Sqlite(_))
+                    || plan.placement.is_some()
+                    || plan.artifacts
+                    || artifact_root.is_some())
+            {
+                return Err(Error::Contract);
+            }
             if environment.is_some() && plan.placement.is_some() {
                 return Err(Error::Usage);
             }
@@ -1189,6 +1203,9 @@ fn resume_linked(
     root: Option<&Path>,
 ) -> Result<u8> {
     let mut plan = Plan::read(io::stdin().lock())?;
+    if plan.has_all_done() {
+        return Err(Error::Contract);
+    }
     if plan.placement.is_some() {
         return Err(Error::PlacementUnsupported);
     }
@@ -1280,6 +1297,13 @@ where
     Error: From<S::Error>,
 {
     let tasks = graph.submissions();
+    let mut all_done: Vec<_> = graph
+        .entries
+        .iter()
+        .filter(|entry| entry.task.trigger_rule.is_some())
+        .map(|entry| entry.task.name.clone())
+        .collect();
+    all_done.sort_unstable();
     let workers = match launch {
         Launch::Configured(mut placement) => {
             let (revision, incarnations) = store.configure_local_preview(
@@ -1304,10 +1328,10 @@ where
         }
         Launch::Unconfigured(workers, environment) => {
             match mode {
-                Mode::Run => store.submit_local_preview_plan(&tasks, environment)?,
+                Mode::Run => store.submit_local_preview_plan(&tasks, environment, &all_done)?,
                 Mode::Resume => {
                     store
-                        .verify_local_preview_plan(&tasks)
+                        .verify_local_preview_plan(&tasks, &all_done)
                         .map_err(|_| Error::ResumeMismatch)?;
                     if cas.is_some() {
                         preflight_artifacts(&store.snapshot()?, graph, cas)?;
@@ -1757,8 +1781,8 @@ where
         .map(|(name, value)| (name.as_str(), value.clone()))
         .collect();
     for evidence in &claim.predecessors {
-        verify_predecessor(store, claim, evidence)?;
-        // A control-only edge requires accepted success, not result data.
+        verify_predecessor(store, claim, evidence, entry.task.trigger_rule.is_some())?;
+        // Control-only edges never pass result data to the worker.
         if !data_producers.contains(&evidence.task) {
             continue;
         }
@@ -1796,6 +1820,7 @@ fn verify_predecessor<S: PreviewStore>(
     store: &S,
     claim: &Admission,
     evidence: &PredecessorEvidence,
+    all_done: bool,
 ) -> Result<()>
 where
     Error: From<S::Error>,
@@ -1807,7 +1832,10 @@ where
     let id = &receipt.fence.invocation;
     // Accepted history retains its original fence, even after restore.
     if receipt.commit != evidence.commit
-        || receipt.status != OutcomeStatus::Succeeded
+        || !(receipt.status == OutcomeStatus::Succeeded
+            || (all_done
+                && receipt.status == OutcomeStatus::Failed
+                && receipt.outcome == failed_outcome()))
         || receipt.outcome != evidence.outcome
         || receipt.fence.deployment.namespace != claim.fence.deployment.namespace
         || id.run != claim.invocation.id.run
@@ -2052,7 +2080,7 @@ fn report(
         }
         let state = match row.state {
             TaskState::Queued => {
-                dependencies.insert(row.name.clone(), row.predecessors);
+                dependencies.insert(row.name.clone(), (row.predecessors, row.all_done));
                 Outcome::Pending
             }
             TaskState::InFlight => Outcome::Pending,
@@ -2076,17 +2104,14 @@ fn report(
     }
     loop {
         let mut changed = false;
-        for (name, predecessors) in &dependencies {
+        for (name, (predecessors, all_done)) in &dependencies {
             if matches!(tasks[name], Outcome::Pending) {
                 let mut blocked = false;
                 for upstream in predecessors {
-                    blocked |= matches!(
-                        tasks.get(upstream).ok_or(Error::Native)?,
-                        Outcome::Failed { .. }
-                            | Outcome::Blocked
-                            | Outcome::Cancelled
-                            | Outcome::Held
-                    );
+                    let state = tasks.get(upstream).ok_or(Error::Native)?;
+                    blocked |=
+                        matches!(state, Outcome::Blocked | Outcome::Cancelled | Outcome::Held)
+                            || (!all_done && matches!(state, Outcome::Failed { .. }));
                 }
                 if blocked {
                     tasks.insert(name.clone(), Outcome::Blocked);
