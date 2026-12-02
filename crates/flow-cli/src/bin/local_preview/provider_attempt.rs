@@ -18,10 +18,7 @@ use flow_model::{
     native_task::{Admission, LossPolicy},
     ordinary_object::{ObjectFailure, ObjectPlan},
 };
-use std::{
-    path::Path,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
 pub(super) enum Failure {
@@ -51,10 +48,11 @@ pub(super) fn prepare(
     inputs: ResolvedInputs<'_>,
     objects: &ObjectPlan,
     (provider, handoff): (&ProviderObjects, ProviderHandoff),
-    task: (&child::TrustedLaunch<'_>, &Path),
+    launch: child::Launch<'_>,
 ) -> Result<Prepared, Failure> {
     check_claim(entry, claim).map_err(Failure::ChildOrAuthority)?;
-    if entry.invocation.loss_policy != LossPolicy::Hold
+    if matches!(launch, child::Launch::Direct(_))
+        || entry.invocation.loss_policy != LossPolicy::Hold
         || entry.invocation.output_contract != objects.digest()
     {
         return Err(Failure::Admission(Refusal::Invalid));
@@ -118,7 +116,7 @@ pub(super) fn prepare(
         check,
         |request, descriptors| {
             child_slot.unconfirmed = true;
-            let reply = child::run_provider(task.0, task.1, request, descriptors, live)?;
+            let reply = child::run_provider(launch, request, descriptors, live)?;
             child_slot.unconfirmed = false;
             Ok(reply)
         },

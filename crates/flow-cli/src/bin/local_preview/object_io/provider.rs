@@ -568,7 +568,12 @@ mod tests {
             BUCKET,
         )
         .unwrap();
-        let bytes = b"provider fixture\0".repeat(5000);
+        let deployed_task = case.starts_with("cleanup-task");
+        let bytes = if deployed_task {
+            br#"{"count":41}"#.to_vec()
+        } else {
+            b"provider fixture\0".repeat(5000)
+        };
         let size = bytes.len() as u64;
         let cutoff = env::var("NATIVE_PROVIDER_FIXTURE_CUTOFF")
             .unwrap()
@@ -605,8 +610,8 @@ mod tests {
         let reference = |version| {
             ArtifactRef::s3(WORKSPACE, &blob_digest(&bytes), size, BUCKET, version).unwrap()
         };
-        if case == "cleanup-child-refused" {
-            refused_child(&provider, handoff.unwrap(), reference("retained-v1"), size);
+        if deployed_task || case == "cleanup-child-refused" {
+            ordinary_child(&provider, handoff.unwrap(), reference("retained-v1"), &case);
             assert_eq!(fds(), baseline);
             return;
         }
@@ -684,20 +689,21 @@ mod tests {
         }
     }
 
-    fn refused_child(
+    fn ordinary_child(
         provider: &ProviderObjects,
         handoff: ProviderHandoff,
         input: ArtifactRef,
-        size: u64,
+        case: &str,
     ) {
-        use crate::runner::{Entry, Error as RunnerError, child::TrustedLaunch, provider_attempt};
+        use crate::runner::{Entry, Error as RunnerError, child, provider_attempt};
         use flow_model::native_task::{
             Admission, Deployment, Fence, Invocation, InvocationId, LossPolicy, PredecessorEvidence,
         };
         use std::time::{SystemTime, UNIX_EPOCH};
+        let cap = 96_000;
         let task: Task = serde_json::from_value(serde_json::json!({
             "name": "out", "inputs": {"value": "retained"},
-            "output_codec": {"id": "json", "version": 1, "max_bytes": size},
+            "output_codec": {"id": "json", "version": 1, "max_bytes": cap},
         }))
         .unwrap();
         let codec = task.output_codec.clone().unwrap();
@@ -740,20 +746,64 @@ mod tests {
                 outcome: blob_digest(b"pinned"),
             }],
         };
+        let root = env::current_dir().unwrap().join(case);
+        let abort = if case == "cleanup-task-aborted" {
+            // Remain alive until the caller's fixed cutoff closes ownership.
+            format!(
+                "    with open({:?}, 'xb') as marker:\n        marker.write(b'started')\n    while True:\n        signal.pause()\n",
+                root.join("task/started")
+            )
+        } else {
+            String::new()
+        };
+        let source = format!(
+            r#"from flow_sdk.local import task
+
+@task(output_codec={{"id":"json", "version":1, "max_bytes":{cap}}})
+def retained():
+    raise AssertionError("retained predecessor must not run")
+
+@task(inputs={{"value":"retained"}}, output_codec={{"id":"json", "version":1, "max_bytes":{cap}}})
+def out(value):
+    import builtins, os, signal
+    assert builtins.fixture_task_startup_verified
+    assert not os.access({endpoint:?}, os.X_OK)
+    try:
+        with open({credential:?}, "rb"):
+            raise AssertionError("provider credential accessible")
+    except PermissionError:
+        pass
+    assert value == {{"count": 41}}
+{abort}    return {{"count": value["count"] + 1}}
+"#,
+            endpoint = root.join("endpoint"),
+            credential = root.join("data/credential")
+        );
         let entry = Entry {
             task: &task,
-            source: "def out(value):\n    return value\n",
+            source: &source,
             invocation,
             predecessors: vec!["retained".into()],
             retained: Default::default(),
             retained_objects: Default::default(),
         };
-        let (pool, _) = admission(2 * size, 1);
+        let (pool, _) = admission(2 * cap, 1);
         let unshare =
             std::path::PathBuf::from(env::var_os("NATIVE_PROVIDER_FIXTURE_UNSHARE").unwrap());
         let bootstrap =
             std::path::PathBuf::from(env::var_os("NATIVE_PROVIDER_FIXTURE_BOOTSTRAP").unwrap());
-        let launch = TrustedLaunch::provision(&unshare, &bootstrap, 3, 3).unwrap();
+        let trusted = child::TrustedLaunch::provision(&unshare, &bootstrap, 3, 3).unwrap();
+        let deployed = env::var("NATIVE_PROVIDER_FIXTURE_TASK_ADDRESS")
+            .ok()
+            .map(|address| child::DeploymentExchange::receive(&address));
+        let launch = if let Some(deployed) = &deployed {
+            child::Launch::DeploymentFixture(deployed)
+        } else {
+            child::Launch::Trusted {
+                provisioned: &trusted,
+                task_python: Path::new("/usr/bin/false"),
+            }
+        };
         let result = provider_attempt::prepare(
             &pool,
             &entry,
@@ -761,16 +811,47 @@ mod tests {
             (Default::default(), [("retained", input)].into()),
             &objects,
             (provider, handoff),
-            (&launch, Path::new("/usr/bin/false")),
+            launch,
         );
-        assert!(matches!(
-            result,
-            Err(provider_attempt::Failure::ChildOrAuthority(
-                RunnerError::Child
-            ))
-        ));
         let demand = Demand::for_task(&task, &objects).unwrap();
-        assert!(matches!(pool.try_attempt(&demand), Err(Refusal::Saturated)));
+        if case == "cleanup-task" {
+            let payload = br#"{"count":42}"#;
+            let expected = ArtifactRef::s3(
+                "workspace:r128:abababababababababababababababab",
+                &blob_digest(payload),
+                payload.len() as u64,
+                "provider-read-fixture",
+                "fixture+1/=",
+            )
+            .unwrap();
+            match result.unwrap() {
+                provider_attempt::Prepared::Provisional(reference) => {
+                    assert_eq!(reference, expected)
+                }
+                _ => panic!("expected verified provisional output"),
+            }
+            assert!(pool.try_attempt(&demand).is_ok());
+        } else {
+            assert!(
+                matches!(
+                    (&result, case),
+                    (
+                        Err(provider_attempt::Failure::ChildOrAuthority(
+                            RunnerError::LeaseLost
+                        )),
+                        "cleanup-task-aborted"
+                    ) | (
+                        Err(provider_attempt::Failure::ChildOrAuthority(
+                            RunnerError::Child
+                        )),
+                        "cleanup-task-refused" | "cleanup-child-refused"
+                    )
+                ),
+                "unexpected ordinary failure: {:?}",
+                result.err()
+            );
+            assert!(matches!(pool.try_attempt(&demand), Err(Refusal::Saturated)));
+        }
     }
 
     #[test]

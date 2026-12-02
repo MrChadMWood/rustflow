@@ -29,6 +29,10 @@ def bootstrap():
             if list(map(int, mapping.read().split())) != [0, caller, 1, 1, task, 1]:
                 return 125
 
+    return run_task(python, module, transport, 1, 1)
+
+
+def run_task(python, module, transport, uid, gid):
     # Drop credential gains at future execs, after the trusted mapping helpers.
     prctl = ctypes.CDLL(None).prctl
     if prctl(PR_SET_NO_NEW_PRIVS, *(ctypes.c_ulong(n) for n in (1, 0, 0, 0))) != 0:
@@ -48,7 +52,7 @@ def bootstrap():
     threading.Thread(target=watch_owner, daemon=True).start()
     task = subprocess.Popen(
         [python, "-I", "-m", module, *transport], close_fds=True, pass_fds=(),
-        user=1, group=1, extra_groups=(), cwd="/", env={"LC_ALL": "C"},
+        user=uid, group=gid, extra_groups=(), cwd="/", env={"LC_ALL": "C"},
         stderr=subprocess.DEVNULL,
     )
     os.close(0)
@@ -56,8 +60,9 @@ def bootstrap():
     return 0 if task.wait() == 0 else 125
 
 
-try:
-    status = bootstrap()
-except Exception:
-    status = 125
-os._exit(status)
+if __name__ == "__main__":
+    try:
+        status = bootstrap()
+    except Exception:
+        status = 125
+    os._exit(status)

@@ -6,6 +6,7 @@ import signal
 import socket
 from base64 import b64encode
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic, sleep
 from traceback import print_exc
@@ -61,24 +62,29 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None):
         if step == "put" and event == "versioning":
             role.check(request.method == "GET" and url.path == bucket, "wrong versioning request")
             return AWSResponse(request.url, 200, {}, Body(VERSIONING))
-        namespace = binding.workspace_id.removeprefix("workspace:r128:")
-        key = f"rustflow/artifacts/{namespace}/blob-{role.DIGEST.hexdigest()}"
-        role.check(url.path == f"{bucket}/{key}", "wrong object key")
         retained = provisioned and step == "get" and not stored.exists()
+        data_expected = (
+            (b'{"count":41}' if retained else b'{"count":42}')
+            if case.startswith("cleanup-task") else role.DATA
+        )
+        digest = sha256(data_expected)
+        namespace = binding.workspace_id.removeprefix("workspace:r128:")
+        key = f"rustflow/artifacts/{namespace}/blob-{digest.hexdigest()}"
+        role.check(url.path == f"{bucket}/{key}", "wrong object key")
         version = "retained-v1" if retained else role.VERSION
         headers = {"x-amz-version-id": version}
         if step == "put" and event == "PUT":
             role.check(not url.query, "unexpected PUT query")
             role.check(
-                request.headers["x-amz-checksum-sha256"] == b64encode(role.DIGEST.digest()),
+                request.headers["x-amz-checksum-sha256"] == b64encode(digest.digest()),
                 "wrong upload checksum",
             )
             role.check(
-                request.headers["Content-Length"] == str(len(role.DATA)).encode(),
+                request.headers["Content-Length"] == str(len(data_expected)).encode(),
                 "wrong upload length",
             )
             data = b"".join(iter(lambda: request.body.read(65536), b""))
-            role.check(data == role.DATA, "PUT did not submit the native stage")
+            role.check(data == data_expected, "PUT did not submit the native stage")
             # Carry submitted bytes across independent SDK clients/bootstraps.
             # This is only disposable fake storage, not a durability oracle.
             with stored.open("xb") as body:
@@ -95,7 +101,7 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None):
         )
         record("exact-version")
         data = (endpoint / "retained-input" if retained else stored).read_bytes()
-        role.check(data == role.DATA, "GET did not find the submitted body")
+        role.check(data == data_expected, "GET did not find the expected exact bytes")
         if case == "supervised-missing":
             return AWSResponse(
                 request.url, 404, {}, Body(b"<Error><Code>NoSuchVersion</Code></Error>")

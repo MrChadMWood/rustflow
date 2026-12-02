@@ -206,8 +206,11 @@ user namespace, the nested map of child UID 1 to outer UID 3 fails in
 `newuidmap` with `uid range [1-2) -> [3-4) not allowed`. The provider owner
 has authority to drop to the three outer roles; the running caller does not
 inherit that mapping authority. Do not substitute direct execution, retain
-privilege, or weaken caller/provider access checks. Deployment needs a task
-launcher with the required mapping authority and unchanged ownership semantics.
+privilege, or weaken caller/provider access checks. The fixture instead tests
+one authorized composition: the namespace supervisor deliberately assigns the
+already-provisioned task UID/GID 3 to a child in a new PID namespace, without
+creating another user namespace or changing any maps. This is a test-only
+launch, not fallback or a production provisioning API.
 Separately, the synchronous PostgreSQL worker connector bounds its connect
 wait and configures server statement/lock timeouts; neither provides a bounded
 client-side observation of a renewal or completion acknowledgement. The fixed
@@ -222,17 +225,42 @@ Use the same isolated variables as below and run the exact ignored test
 establishes the rendezvous via an explicitly named abstract socket in a fresh
 network namespace, checking kernel credentials on both ends; the native
 caller's stdin is `/dev/null`. No owner control FD exists at caller startup.
+Use a `TMPDIR` whose ancestors are searchable by the mapped task UID and
+permit execution; the fixture stages a disposable CPython venv without pip
+and copies the checked-out SDK into its site-packages.
 Under Linux 6.18.48 / CPython 3.14.7 / offline Botocore 1.44.10 the fixture
 observed exact retained GET, one sealed PUT, and exact verification GET; a
 blocked submitted PUT retained uncertainty and a post-reply SDK cleanup
 failure prevented verification and refund. The caller checked its FD inventory
 on return, the bootstrap checked its exact inherited descriptors, and a
 separate task-role process with no inherited capability could not traverse the
-endpoint. The real ordinary preparation path reached exact input staging, then
-refused the mapped child, kept its local slot, and did not enter PUT. The
-successful GET/PUT/GET stage test did not run a task body or SQL. An unprivileged
-Rust test also exercises wrong ticket/cutoff/directory, missing/multiple/wrong rights,
-late and lost handoffs, with fail-closed accounting and rights-disposal checks.
+endpoint. The direct-mapping refusal remains a regression: exact input staging
+completed, `TrustedLaunch` refused, the local slot stayed charged, and no PUT
+ran. An unprivileged Rust test also exercises wrong ticket/cutoff/directory,
+missing/multiple/wrong rights, late and lost handoffs, with fail-closed
+accounting and rights-disposal checks.
+
+The deployment-owned case runs the actual ordinary preparer and the same
+worker, framing, stage descriptors, JSON codec and upload/verification path.
+An independently reaped fixture launcher hands UID 2 only the ordinary
+request/reply and launch lifetime/status endpoints, separately from the
+provider handoff. PID 1 waits for the framed request to start after exact input
+staging, and uses the existing task-exec and owner-loss watchdog code. Startup
+checks assert UID/GID 3, no groups or usable capabilities, `no_new_privs`, a
+scrubbed environment, and exactly socket stdin, pipe stdout and `/dev/null`
+stderr before stage receipt. The task cannot traverse the provider endpoint or
+read the provider-only credential canary. The body transforms `{"count":41}`
+into `{"count":42}`; the offline transport checks one PUT of those new bytes
+and a verification GET of its returned exact version. Rust returns a verified
+provisional reference only after observing successful launcher exit.
+
+The fixture also checks a missing task interpreter and a started task that
+stalls past the fixed cutoff. Neither enters PUT or refunds the unconfirmed
+local child slot. The fixture reaps the launcher and checks listener teardown;
+a separate-session descendant holds the reply pipe until PID namespace exit.
+These are local cleanup checks, not proof that arbitrary effects stopped. No
+SQL, live storage, deployment installation, or R32-M2-01 qualification is
+implied.
 
 ### Offline ordinary bridge fixture
 

@@ -13,9 +13,8 @@ from array import array
 from contextlib import ExitStack, chdir, nullcontext
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from time import monotonic, monotonic_ns, sleep
-
 
 def stage_supervised(scratch, tools, role):
     import fcntl
@@ -143,7 +142,9 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             "upload-stage-refused", "upload-stage-unknown", "upload-stage-wrong-peer",
         ),
         "cleanup": ("cleanup-sequential", "cleanup-unknown", "cleanup-unconfirmed", "cleanup-queued"),
-        "handoff": ("cleanup-sequential", "cleanup-unknown", "cleanup-unconfirmed", "cleanup-child-refused"),
+        "handoff": ("cleanup-sequential", "cleanup-unknown", "cleanup-unconfirmed",
+                    "cleanup-child-refused", "cleanup-task", "cleanup-task-refused",
+                    "cleanup-task-aborted"),
     }[mode]
     supervised = mode in ("supervised", "fenced")
     test = {
@@ -156,7 +157,10 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "handoff": "runner::object_io::provider::tests::cleanup_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
-    with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=".") as directory:
+    # The task interpreter reopens its venv after changing to the task UID;
+    # contributor checkout ancestors (e.g. $HOME) may be private.
+    scratch_parent = gettempdir() if mode == "handoff" else "."
+    with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=scratch_parent) as directory:
         scratch = Path(directory)
         os.chown(scratch, 0, role.FIXTURE_GID)
         scratch.chmod(0o750)
@@ -172,6 +176,10 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             dest.chmod(permissions)
         if supervised or mode in ("cleanup", "handoff"):
             stage_supervised(scratch, fixture.parents[1], role)
+        if mode == "handoff":
+            from tools.tests import native_task_launch_fixture as task_launch
+
+            task_launch.stage_task(scratch, fixture.parents[2])
         if mode in ("cleanup", "handoff"):
             # The trusted fixture code is public; only the provider data and
             # caller-specific socket directory need restricted traversal.
@@ -231,17 +239,28 @@ def run_cleanup_case(role, test, case, *, handoff=False):
     base = Path.cwd() / case
     data = base / "data"
     data.mkdir(mode=0o700, parents=True)
-    (data / "retained-input").write_bytes(role.DATA)
+    deployed_task = case.startswith("cleanup-task")
+    payload = b'{"count":41}' if deployed_task else role.DATA
+    (data / "retained-input").write_bytes(payload)
     os.chown(data / "retained-input", role.PROVIDER, role.PROVIDER)
     os.chown(data, role.PROVIDER, role.PROVIDER)
     endpoint = base / "endpoint"
+    if deployed_task:
+        credential = data / "credential"
+        credential.write_text("synthetic provider-only credential", encoding="ascii")
+        credential.chmod(0o600)
+        os.chown(credential, role.PROVIDER, role.PROVIDER)
+    if case == "cleanup-task-aborted":
+        ready = base / "task"
+        ready.mkdir(mode=0o700)
+        os.chown(ready, role.TASK, role.TASK)
     if case == "cleanup-queued":
         gate = base / "gate"
         gate.mkdir(mode=0o755)
         os.chown(gate, role.CALLER, role.CALLER)
     # Linux monotonic epoch, exactly representable in both languages at this
     # precision. Includes caller startup, bind, exec, accept and SDK work.
-    cutoff = monotonic_ns() // 1_000_000_000 + (3 if case == "cleanup-unknown" else 8)
+    cutoff = monotonic_ns() // 1_000_000_000 + (3 if case in ("cleanup-unknown", "cleanup-task-aborted") else 8)
     setup = (
         "import os, sys, traceback\n"
         "sys.path.insert(0, '/proc/self/cwd')\n"
@@ -279,7 +298,20 @@ def run_cleanup_case(role, test, case, *, handoff=False):
 
     with ExitStack() as cleanup:
         cleanup.callback(os.chown, data, 0, 0)
+        if case == "cleanup-task-aborted":
+            cleanup.callback(os.chown, ready, 0, 0)
+        if deployed_task:
+            # A credential canary really is live in the deployment process;
+            # neither the caller nor the launch observer should inherit it.
+            secret = cleanup.enter_context(credential.open("rb"))
+            os.set_inheritable(secret.fileno(), True)
         env = {"NATIVE_PROVIDER_FIXTURE_CASE": case, "NATIVE_PROVIDER_FIXTURE_CUTOFF": str(cutoff)}
+        if deployed_task:
+            task_listener = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
+            task_address = f"rustflow-task-{os.urandom(16).hex()}"
+            task_listener.bind("\0" + task_address)
+            task_listener.listen(1)
+            env["NATIVE_PROVIDER_FIXTURE_TASK_ADDRESS"] = task_address
         if handoff:
             # Fixture only: an explicit abstract address in this disposable net
             # namespace establishes the connected CLOEXEC rendezvous without
@@ -323,6 +355,11 @@ def run_cleanup_case(role, test, case, *, handoff=False):
                     native.wait(timeout=2)
 
             process.callback(stop)
+            if deployed_task:
+                from tools.tests import native_task_launch_fixture as task_launch
+
+                task_observer = task_launch.launch(Path.cwd(), task_listener, native.pid, role,
+                                                   cutoff, process, refuse=case.endswith("-refused"))
             if handoff:
                 # No attempt control channel existed at exec. The owner can
                 # only create it after the running caller sends its ticket.
@@ -349,6 +386,9 @@ def run_cleanup_case(role, test, case, *, handoff=False):
             else:
                 role.check(case != "cleanup-unconfirmed", "owner certified failed bootstrap")
             role.check(native.wait(timeout=role.remaining(cutoff + 2)) == 0, f"native {case} failed")
+        if deployed_task:
+            role.check(task_observer.returncode == (0 if case == "cleanup-task" else 125),
+                       f"task wrapper was not reaped with expected status: {task_observer.returncode}")
         role.check(not list(endpoint.iterdir()), "owner left a listener path")
         try:
             os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
@@ -362,22 +402,27 @@ def run_cleanup_case(role, test, case, *, handoff=False):
             print("PASS native provider cleanup-queued: discarded queued SCM_RIGHTS before terminal",
                   flush=True)
             return
-        if case == "cleanup-child-refused":
+        if case in ("cleanup-child-refused", "cleanup-task-refused", "cleanup-task-aborted"):
             role.check((data / "get.trace").read_text().splitlines() == ["factory", "GET", "exact-version"],
                        "ordinary attempt did not stage the exact retained input")
             role.check(not (data / "put.trace").exists(), "refused child entered PUT")
-            print("PASS handoff: exact input staged, mapped ordinary child refused, no PUT", flush=True)
+            if case == "cleanup-task-aborted":
+                role.check((ready / "started").read_bytes() == b"started", "task stalled before body")
+            print(f"PASS {case}: exact input staged, ordinary exchange failed closed, no PUT", flush=True)
             return
         role.check(
             (data / "put.trace").read_text().splitlines() == ["factory", "versioning", "PUT", "submitted"],
             "expected exactly one submitted PUT",
         )
         get = data / "get.trace"
-        if case == "cleanup-sequential":
+        if case in ("cleanup-sequential", "cleanup-task"):
             role.check(get.read_text().splitlines() == ["factory", "GET", "exact-version"] * 2,
                        "expected two independently owned exact GETs")
         else:
             role.check(not get.exists(), "unexpected verification or retry after failure")
+        if case == "cleanup-task":
+            role.check((data / "fake-s3-object").read_bytes() == b'{"count":42}',
+                       "ordinary body output was not submitted")
     print(f"PASS native provider {case}: {'live handoff' if handoff else 'startup control'}, "
           "owned bootstrap, no extra exchange", flush=True)
 

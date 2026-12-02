@@ -39,6 +39,12 @@ const STAGE_ARG: &str = "--attempt-descriptors";
 mod trusted_launch;
 pub(super) use trusted_launch::TrustedLaunch;
 
+#[cfg(test)]
+#[path = "deployment_exchange_fixture.rs"]
+mod deployment_exchange_fixture;
+#[cfg(test)]
+pub(super) use deployment_exchange_fixture::DeploymentExchange;
+
 #[derive(Clone, Copy)]
 pub(super) enum Launch<'a> {
     Direct(&'a Path),
@@ -47,6 +53,8 @@ pub(super) enum Launch<'a> {
         provisioned: &'a TrustedLaunch<'a>,
         task_python: &'a Path,
     },
+    #[cfg(test)]
+    DeploymentFixture(&'a DeploymentExchange),
 }
 
 struct Deadline {
@@ -92,6 +100,24 @@ impl Process {
             // Not yet reaped, so the group leader PID cannot be recycled.
             let _ = kill_process_group(self.pid, Signal::KILL);
         }
+    }
+
+    fn completed(&mut self) -> Result<Option<bool>> {
+        if waitid(
+            WaitId::Pid(self.pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )
+        .map_err(|_| Error::Child)?
+        .is_none()
+        {
+            return Ok(None);
+        }
+        // Still unreaped: direct launch can safely signal its process group.
+        // Trusted launch instead observes the wrapper waiting for PID 1.
+        self.signal_group_if_direct();
+        let status = self.child.wait();
+        self.reaped = true;
+        Ok(Some(status.map_err(|_| Error::Child)?.success()))
     }
 }
 
@@ -169,22 +195,15 @@ pub(super) fn run_renewed(
 /// Fixed provider work cutoff. Never permits direct task execution under the
 /// trusted caller's identity, or substitutes a refreshed transport deadline.
 pub(super) fn run_provider(
-    provisioned: &TrustedLaunch<'_>,
-    task_python: &Path,
+    launch: Launch<'_>,
     request: &Request<'_>,
     stages: Vec<OwnedFd>,
     live: impl Fn() -> bool,
 ) -> Result<AttemptReply> {
-    run_with(
-        Launch::Trusted {
-            provisioned,
-            task_python,
-        },
-        request,
-        stages,
-        live,
-        Some(PIPE_LIMIT),
-    )
+    if matches!(launch, Launch::Direct(_)) {
+        return Err(Error::Child);
+    }
+    run_with(launch, request, stages, live, Some(PIPE_LIMIT))
 }
 
 fn run_with(
@@ -387,7 +406,7 @@ fn exchange(
     launch: Launch<'_>,
     module: &str,
     frame: &[u8],
-    mut stages: Vec<OwnedFd>,
+    stages: Vec<OwnedFd>,
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
 ) -> Result<Vec<u8>> {
@@ -413,6 +432,13 @@ fn exchange(
             let (command, owner) = provisioned.command(task_python, module, socket_mode)?;
             (command, Ownership::Trusted(owner))
         }
+        #[cfg(test)]
+        Launch::DeploymentFixture(endpoints) => {
+            if !socket_mode || module != "flow_sdk._local_worker" {
+                return Err(Error::Child);
+            }
+            return endpoints.exchange(frame, stages, live, pipe_limit, write_until);
+        }
     };
     let socket = if socket_mode {
         let (parent, worker) = UnixStream::pair().map_err(|_| Error::Child)?;
@@ -436,15 +462,40 @@ fn exchange(
         ownership: Some(ownership),
         reaped: false,
     };
-    let mut stdin = Some(if let Some(socket) = socket {
+    let stdin = if let Some(socket) = socket {
         RequestWriter::Socket(socket)
     } else {
         let pipe = child.child.stdin.take().ok_or(Error::Child)?;
         nonblock(&pipe)?;
         RequestWriter::Pipe(pipe)
-    });
-    let mut stdout = child.child.stdout.take();
-    nonblock(stdout.as_ref().ok_or(Error::Child)?)?;
+    };
+    let stdout = child.child.stdout.take().ok_or(Error::Child)?;
+    nonblock(&stdout)?;
+    exchange_frames(
+        stdin,
+        stdout,
+        frame,
+        stages,
+        live,
+        pipe_limit,
+        write_until,
+        || child.completed(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exchange_frames(
+    stdin: RequestWriter,
+    stdout: impl Read,
+    frame: &[u8],
+    mut stages: Vec<OwnedFd>,
+    live: impl Fn() -> bool,
+    pipe_limit: Option<Duration>,
+    write_until: Option<Instant>,
+    mut completed: impl FnMut() -> Result<Option<bool>>,
+) -> Result<Vec<u8>> {
+    let mut stdin = Some(stdin);
+    let mut stdout = Some(stdout);
     let mut todo = frame;
     let mut reply = Vec::new();
     let mut read_until = None;
@@ -517,20 +568,9 @@ fn exchange(
         }
         if stdin.is_none()
             && stdout.is_none()
-            && waitid(
-                WaitId::Pid(pid),
-                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-            )
-            .map_err(|_| Error::Child)?
-            .is_some()
+            && let Some(success) = completed()?
         {
-            // Direct mode keeps its existing same-group cleanup. Trusted mode
-            // instead observes the owned wrapper, which waits for namespace init.
-            child.signal_group_if_direct();
-            let status = child.child.wait();
-            child.reaped = true;
-            let status = status.map_err(|_| Error::Child)?;
-            return if status.success() && live() && transport_live(false, read_until) {
+            return if success && live() && transport_live(false, read_until) {
                 Ok(reply)
             } else {
                 Err(Error::Child)
