@@ -19,6 +19,30 @@ pub fn hold_commit(
     closed: mpsc::SyncSender<bool>,
     wait_release: mpsc::Receiver<()>,
 ) {
+    at_commit(
+        listener,
+        upstream,
+        commit_number,
+        closed,
+        |caller, header| {
+            held.send(()).unwrap();
+            wait_release.recv_timeout(Duration::from_secs(6)).unwrap();
+            // Both replies arrive at the relay but cannot be delivered
+            // to a retired local session.
+            assert!(caller.write_all(&header).is_err());
+        },
+    );
+}
+
+/// Deliver neither COMMIT CommandComplete nor the following idle ReadyForQuery.
+/// The caller-specific fault/observation runs before the relay closes its sockets.
+pub fn at_commit(
+    listener: UnixListener,
+    upstream: &Path,
+    commit_number: usize,
+    closed: mpsc::SyncSender<bool>,
+    after_commit: impl FnOnce(&mut UnixStream, [u8; 5]),
+) {
     const IO_LIMIT: Duration = Duration::from_secs(6);
     let until = Instant::now() + IO_LIMIT;
     let mut caller = loop {
@@ -43,7 +67,7 @@ pub fn hold_commit(
             let _ = closed.send(eof);
         });
         let mut commits = 0;
-        loop {
+        let header = loop {
             let (header, body) = frame(&mut server).unwrap();
             if header[0] == b'C' && body == COMMIT {
                 commits += 1;
@@ -51,17 +75,13 @@ pub fn hold_commit(
                     let (ready_header, ready_body) = frame(&mut server).unwrap();
                     assert_eq!(ready_header[0], b'Z');
                     assert_eq!(ready_body, b"I");
-                    held.send(()).unwrap();
-                    wait_release.recv_timeout(IO_LIMIT).unwrap();
-                    // Both replies arrive at the relay but cannot be delivered
-                    // to a retired local session.
-                    assert!(caller.write_all(&header).is_err());
-                    break;
+                    break header;
                 }
             }
             caller.write_all(&header).unwrap();
             caller.write_all(&body).unwrap();
-        }
+        };
+        after_commit(&mut caller, header);
         caller.shutdown(Shutdown::Both).ok();
         server.shutdown(Shutdown::Both).ok();
         pump.join().unwrap();

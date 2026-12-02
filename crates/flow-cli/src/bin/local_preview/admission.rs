@@ -228,6 +228,19 @@ impl LocalAdmission {
             .expect("live ordinary attempt reservation");
     }
 
+    #[cfg(test)]
+    pub(super) fn assert_only_claim_debt(&self) {
+        assert_eq!(
+            *self.ordinary.used.lock().unwrap(),
+            Usage {
+                slots: 1,
+                fds: self.attempt_fds,
+                ..Usage::default()
+            }
+        );
+        assert_eq!(*self.control.used.lock().unwrap(), Usage::default());
+    }
+
     /// Separate lane; ordinary reservations cannot borrow from it.
     pub(super) fn try_control(&self, fds: u64) -> Result<Permit<'_>, Refusal> {
         if fds == 0 {

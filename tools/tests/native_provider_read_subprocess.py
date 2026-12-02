@@ -123,6 +123,7 @@ SUPERVISED_CASES = (
 )
 FENCED_CASES = (*SUPERVISED_CASES, "supervised-stale")
 ATTEMPT_FENCED_CASES = ("cleanup-task-fenced", "cleanup-task-fenced-stale")
+CLAIM_LOST_CASE = "cleanup-task-fenced-claim-lost"
 REPLACEMENT_CASES = ("replacement-producer", "replacement-consumer", "replacement-missing")
 
 
@@ -148,6 +149,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
                     "cleanup-child-refused", "cleanup-task", "cleanup-task-refused",
                     "cleanup-task-aborted"),
         "attempt-fenced": ATTEMPT_FENCED_CASES,
+        "claim-commit-lost": (CLAIM_LOST_CASE,),
         "replacement": REPLACEMENT_CASES,
     }[mode]
     supervised = mode in ("supervised", "fenced")
@@ -160,12 +162,14 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "cleanup": "runner::object_io::provider::tests::cleanup_native_caller",
         "handoff": "runner::object_io::provider::tests::cleanup_native_caller",
         "attempt-fenced": "runner::object_io::provider::tests::cleanup_native_caller",
+        "claim-commit-lost": "runner::object_io::provider::tests::cleanup_native_caller",
         "replacement": "runner::object_io::provider::tests::cleanup_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
-    handoff = mode in ("handoff", "attempt-fenced", "replacement")
+    attempt_fenced = mode in ("attempt-fenced", "claim-commit-lost")
+    handoff = attempt_fenced or mode in ("handoff", "replacement")
     cleanup_mode = handoff or mode == "cleanup"
-    if mode in ("attempt-fenced", "replacement"):
+    if attempt_fenced or mode == "replacement":
         role.check(pg_fd is not None and workspace is not None, "missing disposable PostgreSQL binding")
         os.set_inheritable(pg_fd, False)  # only the native caller explicitly receives it
     # The task interpreter reopens its venv after changing to the task UID;
@@ -204,7 +208,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         for index, case in enumerate(cases):
             if cleanup_mode:
                 with chdir(scratch):
-                    pg = (pg_fd, f"fenced_{index}", workspace) if mode == "attempt-fenced" else None
+                    pg = (pg_fd, f"fenced_{index}", workspace) if attempt_fenced else None
                     run_cleanup_case(role, test, case, handoff=handoff, pg=pg)
             else:
                 run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
@@ -279,12 +283,13 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
     data = base / "data"
     data.mkdir(mode=0o700, parents=True)
     replacement = case in REPLACEMENT_CASES
+    claim_lost = case == CLAIM_LOST_CASE
     deployed_task = replacement or case.startswith("cleanup-task")
-    if replacement:
+    if replacement or claim_lost:
         private = base / "private"
         private.mkdir(mode=0o700)
         os.chown(private, role.CALLER, role.CALLER)
-    else:
+    if not replacement:
         payload = b'{"count":41}' if deployed_task else role.DATA
         (data / "retained-input").write_bytes(payload)
         os.chown(data / "retained-input", role.PROVIDER, role.PROVIDER)
@@ -406,7 +411,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
                     native.wait(timeout=2)
 
             process.callback(stop)
-            if deployed_task:
+            if deployed_task and not claim_lost:
                 from tools.tests import native_task_launch_fixture as task_launch
 
                 task_observer = task_launch.launch(Path.cwd(), task_listener, native.pid, role,
@@ -421,6 +426,26 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
                 peer = struct.Struct("=iII")
                 role.check(peer.unpack(rendezvous.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, peer.size))
                            == (native.pid, role.CALLER, role.CALLER), "wrong private rendezvous peer")
+                if claim_lost:
+                    # The caller may open its startup rendezvous, but must not
+                    # send a ticket or connect to the task launch listener.
+                    rendezvous.settimeout(role.remaining(cutoff))
+                    role.check(rendezvous.recv(256) == b"", "unknown claim spent provider ticket")
+                    role.check(native.wait(timeout=role.remaining(cutoff)) == 0, "claim caller failed")
+                    task_listener.setblocking(False)
+                    try:
+                        stray, _ = task_listener.accept()
+                    except BlockingIOError:
+                        pass
+                    else:
+                        stray.close()
+                        raise RuntimeError("unknown claim entered task launch")
+                    role.check(not endpoint.exists(), "unknown claim provisioned provider endpoint")
+                    role.check(not any((data / f"{op}.trace").exists() for op in ("get", "put")),
+                               "unknown claim entered provider I/O")
+                    print("PASS native claim acknowledgment lost: no provider ticket, GET, PUT or task launch",
+                          flush=True)
+                    return
                 owner = AttemptProviderOwner.provision_for_caller(
                     rendezvous, endpoint, launch,
                     ticket=b"role-handoff-001", cutoff_ns=cutoff * 1_000_000_000,

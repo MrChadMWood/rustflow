@@ -50,6 +50,12 @@ fn deployment_owned_attempt_fenced_postgres() {
 }
 
 #[test]
+#[ignore = "requires cached postgres:16.4 and Linux mapped roles"]
+fn lost_native_claim_commit_postgres() {
+    run_fixture("claim-commit-lost");
+}
+
+#[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_replacement_postgres() {
     run_fixture("replacement");
@@ -84,6 +90,10 @@ fn pg_endpoint() -> (PathBuf, tokio_postgres::Config) {
 
 fn connect() -> Client {
     let (dir, config) = pg_endpoint();
+    connect_via(&dir, config)
+}
+
+fn connect_via(dir: &Path, config: tokio_postgres::Config) -> Client {
     Config::from(config)
         .host_path(dir)
         .connect_timeout(Duration::from_secs(3))
@@ -247,61 +257,7 @@ impl FencedAttempt {
         objects: &'plan ObjectPlan,
         retained: &ArtifactRef,
     ) -> (Self, ClaimedAttempt<'pool, 'plan>) {
-        let mut client = connect();
-        let server = client
-            .query_one(
-                "SELECT inet_server_addr() IS NULL, current_setting('server_version_num')",
-                &[],
-            )
-            .unwrap();
-        assert!(server.get::<_, bool>(0));
-        assert_eq!(server.get::<_, &str>(1), "160004");
-        let mut store = PostgresTasks::initialize_local_preview(client).unwrap();
-        let observer = PostgresTasks::open_local_preview(connect()).unwrap();
-        let mut seed = entry.invocation.clone();
-        seed.id.task = "retained".into();
-        seed.inputs = blob_digest(b"no inputs");
-        store
-            .submit_shared_object_plan(
-                &[
-                    PreviewSubmission {
-                        invocation: &seed,
-                        predecessors: &[],
-                        retry: None,
-                    },
-                    PreviewSubmission {
-                        invocation: &entry.invocation,
-                        predecessors: &entry.predecessors,
-                        retry: None,
-                    },
-                ],
-                objects,
-            )
-            .unwrap();
-        let worker = store.register_worker("fixture-worker").unwrap();
-        // The consumer cannot claim before its predecessor has succeeded.
-        assert!(
-            provider_attempt::claim_with(pool, entry, objects, |id| {
-                store.claim(id, &worker, child::LEASE_MS)
-            })
-            .unwrap()
-            .is_none()
-        );
-        assert_unclaimed(&entry.invocation.id);
-        let seed = store
-            .claim(&seed.id, &worker, child::LEASE_MS)
-            .unwrap()
-            .unwrap();
-        let (completion, bundle) = envelope(&seed, retained, RETAINED_COMMIT);
-        store
-            .complete_s3_bundle(
-                &completion,
-                &bundle,
-                &SeedReader(retained),
-                retained.byte_count(),
-                Instant::now() + Duration::from_secs(3),
-            )
-            .unwrap();
+        let (mut store, observer, worker) = seed_predecessor(pool, entry, objects, retained);
         // The previous acknowledged miss refunded this one-slot lane.
         let attempt = provider_attempt::claim_with(pool, entry, objects, |id| {
             store.claim(id, &worker, child::LEASE_MS)
@@ -330,17 +286,7 @@ impl FencedAttempt {
     }
 
     fn assert_unaccepted(&self) {
-        assert!(self.observer.lookup(OUTPUT_COMMIT).unwrap().is_none());
-        assert!(
-            self.observer
-                .lookup_bundle(OUTPUT_COMMIT)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            self.observer.pending_outcomes(16).unwrap(),
-            [RETAINED_COMMIT]
-        );
+        assert_unaccepted(&self.observer);
     }
 
     pub(super) fn finish(&mut self, upload: &UploadedReturn<'_>, stale: bool) {
@@ -392,6 +338,135 @@ impl FencedAttempt {
             );
         }
     }
+}
+
+fn seed_predecessor(
+    pool: &LocalAdmission,
+    entry: &Entry<'_>,
+    objects: &ObjectPlan,
+    retained: &ArtifactRef,
+) -> (PostgresTasks, PostgresTasks, String) {
+    let mut client = connect();
+    let server = client
+        .query_one(
+            "SELECT inet_server_addr() IS NULL, current_setting('server_version_num')",
+            &[],
+        )
+        .unwrap();
+    assert!(server.get::<_, bool>(0));
+    assert_eq!(server.get::<_, &str>(1), "160004");
+    let mut store = PostgresTasks::initialize_local_preview(client).unwrap();
+    let observer = PostgresTasks::open_local_preview(connect()).unwrap();
+    let mut seed = entry.invocation.clone();
+    seed.id.task = "retained".into();
+    seed.inputs = blob_digest(b"no inputs");
+    store
+        .submit_shared_object_plan(
+            &[
+                PreviewSubmission {
+                    invocation: &seed,
+                    predecessors: &[],
+                    retry: None,
+                },
+                PreviewSubmission {
+                    invocation: &entry.invocation,
+                    predecessors: &entry.predecessors,
+                    retry: None,
+                },
+            ],
+            objects,
+        )
+        .unwrap();
+    let worker = store.register_worker("fixture-worker").unwrap();
+    // The consumer cannot claim before its predecessor has succeeded.
+    assert!(
+        provider_attempt::claim_with(pool, entry, objects, |id| {
+            store.claim(id, &worker, child::LEASE_MS)
+        })
+        .unwrap()
+        .is_none()
+    );
+    assert_unclaimed(&entry.invocation.id);
+    let seed = store
+        .claim(&seed.id, &worker, child::LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let (completion, bundle) = envelope(&seed, retained, RETAINED_COMMIT);
+    store
+        .complete_s3_bundle(
+            &completion,
+            &bundle,
+            &SeedReader(retained),
+            retained.byte_count(),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap();
+    (store, observer, worker)
+}
+
+pub(super) fn lose_claim_commit(
+    pool: &LocalAdmission,
+    entry: &Entry<'_>,
+    objects: &ObjectPlan,
+    retained: &ArtifactRef,
+    private: &Path,
+) {
+    let (store, observer, worker) = seed_predecessor(pool, entry, objects, retained);
+    let id = &entry.invocation.id;
+    assert_eq!(observer.ready(None, 16).unwrap().ready, [id.clone()]);
+    let (dir, config) = pg_endpoint();
+    let upstream = dir.join(".s.PGSQL.5432");
+    let socket = private.join(".s.PGSQL.5432");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    thread::scope(|scope| {
+        let (closed, _wait_closed) = mpsc::sync_channel(1);
+        let relay = scope.spawn(|| {
+            // The attach snapshot is first, the ordinary claim is second.
+            relay::at_commit(listener, &upstream, 2, closed, |_, _| {
+                // Observe the committed attempt independently while the reply
+                // is still withheld and before injecting a client disconnect.
+                let row = connect().query_one(
+                    "SELECT i.state, i.epoch, a.state, a.epoch, a.worker
+                     FROM flow_native_v1.invocation i JOIN flow_native_v1.attempt a USING (run, revision, task)
+                     WHERE (i.run, i.revision, i.task) = ($1, $2, $3)",
+                    &[&id.run, &id.revision, &id.task],
+                ).unwrap(); // exactly one attempt
+                assert_eq!(row.get::<_, &str>(0), "active");
+                assert_eq!(row.get::<_, i64>(1), 1);
+                assert_eq!(row.get::<_, &str>(2), "active");
+                assert_eq!(row.get::<_, i64>(3), 1);
+                assert_eq!(row.get::<_, &str>(4), worker);
+            });
+        });
+        let mut claimant =
+            PostgresTasks::attach(connect_via(private, config), store.deployment().clone())
+                .unwrap();
+        let result = provider_attempt::claim_with(pool, entry, objects, |id| {
+            claimant.claim(id, &worker, child::LEASE_MS)
+        });
+        assert!(
+            matches!(result, Err(ClaimFailure::Unacknowledged(Error::Database(ref e))) if e.is_closed())
+        );
+        relay.join().unwrap();
+    });
+    std::fs::remove_file(socket).unwrap();
+    pool.assert_only_claim_debt();
+    assert!(matches!(
+        pool.try_attempt(&Demand::for_task(entry.task, objects).unwrap()),
+        Err(Refusal::Saturated)
+    ));
+    assert_unaccepted(&observer);
+    assert!(observer.ready(None, 16).unwrap().ready.is_empty());
+    println!(
+        "acknowledged miss: ready epoch 0, no attempt, reservation refunded; lost COMMIT: one independently observed active epoch 1, task/SQL debt retained, no grant or retry"
+    );
+}
+
+fn assert_unaccepted(observer: &PostgresTasks) {
+    assert!(observer.lookup(OUTPUT_COMMIT).unwrap().is_none());
+    assert!(observer.lookup_bundle(OUTPUT_COMMIT).unwrap().is_none());
+    assert_eq!(observer.pending_outcomes(16).unwrap(), [RETAINED_COMMIT]);
 }
 
 fn assert_unclaimed(id: &InvocationId) {

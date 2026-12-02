@@ -450,6 +450,53 @@ S3 durability or cross-host access. This is not a public or installed path, a
 remote TLS bridge, bounded PostgreSQL renewal/control, replacement, or a full
 M2-01/M2-02 exit.
 
+#### Lost native claim acknowledgment (opt-in)
+
+Use the same command with the exact test name
+`runner::object_io::provider::attempt_fenced_fixture::lost_native_claim_commit_postgres`.
+Before seeding the predecessor, the real ordinary claim returns an acknowledged
+miss: a separate session sees `ready`, epoch 0 and no attempt, and the one-slot
+reservation is reusable. After seeding, the same preclaim boundary calls the
+ordinary native claim once through a test-only Unix relay. The relay withholds
+the claim's `COMMIT` and idle `ReadyForQuery`. **Before** disconnecting the caller,
+an independent PostgreSQL session sees exactly one active epoch-1 attempt for
+the intended invocation and worker. The caller gets `Unacknowledged`, not a
+grant or a miss. It retains exactly one task slot and the ordinary attempt's
+SQL/FD headroom, with no provider, staging or control charge. There is no
+consumer receipt, bundle, outbox entry or ready retry. The mapped supervisor
+observes no task launch connection, provider handoff ticket, GET or PUT.
+The observer is only a test oracle: it does not supply dispatch authority or
+establish when the backend has cleaned up.
+
+This test injects a disconnect, **not** a caller-owned SQL deadline. Setting
+server-side lock or statement timeouts does not bound startup, reads or the
+wait for a `COMMIT` acknowledgment. Native `claim_inner` still needs a shared
+refactor before bounded dispatch can be tested:
+
+1. Split request/route validation and the transaction decision from the
+   synchronous `PostgresTasks::command` wrapper. Both wrappers must use the
+   same active-deployment lock and entire claim decision via `TransactionSql`:
+   placement/worker, invocation/cutoff/route and pins, predecessors, scope and
+   coverage, consumption/retry, key reservation, attempt/lease insertion and
+   once retention. Widen the reachable helpers rather than copying an ordinary
+   subset of SQL. In particular, share the protected-key savepoint contract:
+   on a partial key conflict, roll back **all** newly inserted keys inside the
+   transaction before returning no claim. The existing owned `Exchange` has no
+   equivalent to `Transaction::savepoint`; a plain insert or separate
+   transaction does not preserve that behavior.
+2. Extract the Unix `Session` startup/attach and transaction driver from
+   renewal/acceptance ownership. Give a separate one-shot claim owner the
+   ordinary preclaim reservation, not a renewal or acceptance slot. Preserve
+   `READ COMMITTED`, write settings and lock order. Use one absolute deadline
+   from connect/startup through final `ReadyForQuery`; expose `Some` or `None`
+   only after acknowledged commit, and any domain/placement rejection only
+   after acknowledged rollback (or before an exchange). Retire on an unknown
+   outcome and retain task/SQL debt; do not infer cleanup from disconnection.
+3. Exercise startup, lock and lost-commit deadlines through that owner and
+   compare both known-miss and unknown outcomes with independent observation.
+   Neither a committed row found later nor a timeout authorizes the body,
+   provider work or retry. Supported capacity recovery remains separate.
+
 ### Fresh worker consumes an accepted ordinary return (opt-in)
 
 Use the command above with the exact test name
