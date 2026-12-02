@@ -30,7 +30,7 @@ fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
     keys
 }
 
-pub(super) fn declaration(tx: &mut impl RenewalSql, id: &InvocationId) -> Result<Vec<Row>, Error> {
+pub(super) fn declaration(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<Vec<Row>, Error> {
     let rows = tx.query(
         "SELECT kind,name,slice FROM flow_native_v1.declared_write
         WHERE (run,revision,task) = ($1,$2,$3) ORDER BY kind,name,slice LIMIT 257",
@@ -50,7 +50,7 @@ pub(super) fn declaration(tx: &mut impl RenewalSql, id: &InvocationId) -> Result
 }
 
 pub(super) fn matches_declaration(
-    tx: &mut impl RenewalSql,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     writes: Option<&WriteSet>,
 ) -> Result<bool, Error> {
@@ -143,7 +143,7 @@ pub(super) fn reserve(
     Ok(tx.query_one("INSERT INTO flow_native_v1.write_reservation (run,revision,task,epoch) VALUES ($1,$2,$3,$4) RETURNING generation", &[run,rev,task,&epoch])?.try_get(0)?)
 }
 
-pub(super) fn finish(tx: &mut Transaction<'_>, completion: &Completion) -> Result<(), Error> {
+pub(super) fn finish(tx: &mut impl TransactionSql, completion: &Completion) -> Result<(), Error> {
     let fence = &completion.fence;
     if declaration(tx, &fence.invocation)?.is_empty() {
         return Ok(());

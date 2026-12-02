@@ -225,47 +225,53 @@ enabled. This is native R32-P03 evidence for a committed write with a lost
 response, not evidence for bounded synchronous completion, timeout cancellation,
 or backend cleanup.
 
-#### Minimal refactor for deadline ownership (not implemented)
+#### Shared native decision and deadline-owned completion fixture
 
-1. Extract the decision body of `checkpoint::accept_evidence` from
-   `PostgresTasks::command`. Give the extracted function the deployment, the
-   existing evidence route and prepared arguments, and a transaction-scoped
-   statement interface. Generalize `RenewalSql` and only the transitive helpers
-   reached by this decision and its preflight/replay snapshots. Today the
-   acceptance closure and helpers for object-plan pins, placement/routes,
-   coverage, consumption, scopes and finalization take the synchronous
-   `Transaction` type. A second ordinary-only implementation would duplicate
-   native authority. Keep the synchronous adapter calling the same decision;
-   preserve the deployed isolation, lock order, replay checks before and after
-   the invocation lock, database-clock fence checks and atomic outbox write.
-2. Split S3 preflight/exact replay, trusted byte verification, and final native
-   acceptance. In both transports, verification stays outside SQL with its own
-   I/O budget and the retained codec limit. For fresh acceptance, pass a private
-   verified value bound to the exact `Completion` and canonical bundle (commit,
-   fence, outcome and version included); never trust a caller-supplied flag.
-   Inline completion uses the same native decision with its existing route.
-   Run metadata preflight/replay and final acceptance on a reserved owned
-   connection, each with an absolute monotonic exchange deadline covering all
-   statements in that exchange, including startup when needed and final
-   acknowledgement. Renewals retain separate reserved capacity; neither a
-   transport deadline nor artifact I/O can extend the task cutoff or lease.
-3. Use `owned_control`'s driver ownership for the transport, not a timeout
-   around synchronous `PostgresTasks` or a detached database worker. Return
-   success only after confirmed commit and a timely final response; return a
-   native rejection such as stale after acknowledged rollback (or local
-   refusal before SQL). Timeouts or disconnects with no confirmed outcome
-   retire the session locally and return an unacknowledged result retaining the
-   original exact envelope. Reattach separately for metadata-only exact replay;
-   a lookup miss while the writer may still commit does not prove rollback.
-   If fresh acceptance of the same envelope is needed, arbitrate through the
-   same native lock/replay checks and require its exact trusted verification
-   evidence. A miss never grants another body, PUT, attempt or cleanup.
+Synchronous commands still own transaction isolation, deployment locking and
+commit. `checkpoint::PreparedAcceptance::decide` is the one native acceptance
+decision on `TransactionSql`, the statement interface also used by renewal.
+The evidence route, replay before and after the invocation lock, database-clock
+fence checks, and atomic receipt, outbox and finalization writes are shared.
+Inline and other evidence routes retain their synchronous entry points.
 
-Qualify the owned path separately with pre-commit lock waits, withheld
-`COMMIT`/`ReadyForQuery`, and acknowledged stale/rollback. Check cooperative
-return and retirement of the local socket/driver separately from backend
-teardown and capacity recovery; transport retirement does not establish either.
-No public shared dispatch is enabled by this plan.
+The Unix `unix-control-test` feature adds a distinct owned acceptance connection
+for one ordinary versioned S3 return. It does not select a runner or share a
+renewal connection. Attach has an absolute monotonic deadline through schema
+verification and its final response. Preflight probes for the commit and, on
+a hit, checks exact replay under the active deployment lock with the same
+preflight deadline. Replay needs no object read. A miss checks the retained
+codec limit before trusted verification outside SQL under a separate artifact
+I/O budget. Only that verification constructs the private value borrowing the
+exact completion and canonical versioned bundle. Final acceptance then uses
+its own absolute deadline across the shared native write decision and final
+response. None of these deadlines extends the task cutoff or lease.
+
+Success requires a timely `COMMIT` response through `ReadyForQuery`. A native
+rejection requires an acknowledged `ROLLBACK`; local validation and artifact
+refusals are separate. An unacknowledged exchange drops the only local driver
+and socket, and the caller keeps the exact envelope it passed by reference.
+Attach separately for metadata-only resolution; a miss cannot write acceptance
+or establish rollback, and never grants another body, PUT, attempt or cleanup.
+Local retirement does not establish backend teardown or refund capacity. This
+fixture adds no durable spool, admission integration, remote TLS, or public
+dispatch route. Blocking artifact I/O still depends on the trusted reader.
+
+Run against a fresh disposable PostgreSQL 16+ cluster using the Unix fixture
+configuration above:
+
+```sh
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
+  cargo test --offline --locked -p flow-store-postgres --lib --features unix-control-test \
+  owned_control::tests::acceptance_tests::exact_completion_ack_loss_and_lock_wait -- --ignored --exact
+```
+
+The fixture covers trusted wrong-version refusal, ordinary success and exact
+replay with no extra GET, withheld `COMMIT` and `ReadyForQuery`, local closure
+and retirement, and independent observation of the committed receipt, canonical
+bundle and outbox. It also observes a real invocation lock wait, a metadata
+miss while the first writer is unresolved, and a separately acknowledged stale
+rejection after native cancellation. It uses a deterministic reader, with no
+S3 service or PUT, and checks that replay adds no attempts or outbox events.
 
 ## Restore a native metadata cut
 

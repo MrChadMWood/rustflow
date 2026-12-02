@@ -260,7 +260,7 @@ impl Head {
     }
 }
 
-fn query_head(tx: &mut Transaction<'_>, lock: &str) -> Result<Head, Error> {
+fn query_head(tx: &mut impl TransactionSql, lock: &str) -> Result<Head, Error> {
     let row = tx.query_opt(
         &format!("SELECT revision, installed_preview FROM flow_native_v1.placement_head WHERE singleton{lock}"),
         &[],
@@ -283,7 +283,7 @@ pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Op
     Ok(lock_head_state(tx, activation)?.revision)
 }
 
-pub(super) fn lock_head_state(tx: &mut Transaction<'_>, activation: bool) -> Result<Head, Error> {
+pub(super) fn lock_head_state(tx: &mut impl TransactionSql, activation: bool) -> Result<Head, Error> {
     // In READ COMMITTED the locking read returns the latest row after a wait.
     // Do not join the snapshot here: it may have committed while this statement waited.
     query_head(

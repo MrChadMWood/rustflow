@@ -36,7 +36,7 @@ fn standalone_run(run: &str) -> bool {
 }
 
 /// Validate only the reporter's route. Never read or lock an overlapping owner.
-pub(super) fn late_route(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+pub(super) fn late_route(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
     let Some(row) = read_invocation(tx, id, false)? else {
         return Ok(false);
     };
@@ -64,7 +64,7 @@ fn s3_only(outputs: Option<&[OutputEvidence]>) -> Option<&[OutputEvidence]> {
 /// Resolve each pin by acceptance primary key, without reading any artifact.
 /// Only earlier check-free materializations can be subjects of this route.
 pub(super) fn subjects_exist(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     namespace: &str,
     contract: &CheckedOutputContract,

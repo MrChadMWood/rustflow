@@ -5,7 +5,7 @@ use flow_model::native_dispatch_gate::{
     retained_seal_hold_reason, seal_hold_reason_label,
 };
 
-pub(super) fn gate(tx: &mut Transaction<'_>, attempt: &str) -> Result<Option<DispatchGate>, Error> {
+pub(super) fn gate(tx: &mut impl TransactionSql, attempt: &str) -> Result<Option<DispatchGate>, Error> {
     let raw: Option<String> = tx
         .query_one(
             "SELECT dispatch_gate FROM flow_native_v1.attempt WHERE id = $1 FOR UPDATE",

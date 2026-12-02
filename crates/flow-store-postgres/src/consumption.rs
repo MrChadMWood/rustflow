@@ -302,8 +302,8 @@ impl ProtectedConsumptionCommands for PostgresTasks {
     }
 }
 
-fn read_pins(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Row, Error> {
-    Ok(tx.query_one("SELECT consumption_contract,protected_consumption,protected_binding FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?)
+fn read_pins(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<Row, Error> {
+    tx.query_one("SELECT consumption_contract,protected_consumption,protected_binding FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))
 }
 
 pub(super) fn matches_pins(
@@ -374,7 +374,7 @@ pub(super) fn still_pending(
 }
 
 pub(super) fn validate_completion(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     completion: &Completion,
     confirmation: Option<&ConsumptionConfirmation>,
@@ -412,7 +412,7 @@ pub(super) fn validate_completion(
 }
 
 fn protected_overlap(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     confirmation: &ConsumptionConfirmation,
 ) -> Result<bool, Error> {
     let keys = confirmation
@@ -433,7 +433,7 @@ fn protected_overlap(
 }
 
 pub(super) fn record(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     commit: &str,
     confirmation: &ConsumptionConfirmation,
     protected: bool,

@@ -264,7 +264,7 @@ fn require_empty_invocations(tx: &mut Transaction<'_>) -> Result<(), Error> {
 }
 
 pub(super) fn require_preview(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     expected: &Deployment,
 ) -> Result<(), Error> {
     if preview_deployment(tx)? != *expected {
@@ -286,7 +286,7 @@ pub(super) fn require_preview_server(tx: &mut Transaction<'_>) -> Result<(), Err
     Ok(())
 }
 
-pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn has_marker(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
             "SELECT pg_catalog.to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL",
@@ -295,7 +295,7 @@ pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
         .try_get(0)?)
 }
 
-fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
+fn preview_deployment(tx: &mut impl TransactionSql) -> Result<Deployment, Error> {
     let (deployment, active) = preview_identity(tx)?;
     if !active {
         return Err(Error::UnsupportedFormat);
@@ -303,7 +303,7 @@ fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
     Ok(deployment)
 }
 
-fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Error> {
+fn preview_identity(tx: &mut impl TransactionSql) -> Result<(Deployment, bool), Error> {
     if !tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL
@@ -336,7 +336,7 @@ fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Erro
     Ok((deployment, row.try_get(1)?))
 }
 
-fn check_preview_objects(tx: &mut Transaction<'_>) -> Result<(), Error> {
+fn check_preview_objects(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if !tx
         .query_one(include_str!("local_preview/required_objects.sql"), &[])?
         .try_get::<_, bool>(0)?

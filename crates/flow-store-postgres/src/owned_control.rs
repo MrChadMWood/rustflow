@@ -15,6 +15,9 @@ use tokio::{
 };
 use tokio_postgres::{Config, Connection, NoTls, config::SslMode, tls::NoTlsStream};
 
+mod acceptance;
+pub use acceptance::{Acceptance, CompletionDeadlines};
+
 struct Session {
     client: tokio_postgres::Client,
     connection: Connection<UnixStream, NoTlsStream>,
@@ -200,7 +203,7 @@ impl Exchange<'_> {
     }
 }
 
-impl RenewalSql for Exchange<'_> {
+impl TransactionSql for Exchange<'_> {
     fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error> {
         self.drive(async |client: &tokio_postgres::Client| client.query(sql, params).await)
     }

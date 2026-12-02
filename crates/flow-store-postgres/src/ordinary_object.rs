@@ -163,7 +163,7 @@ pub(super) fn blocks_restore(tx: &mut Transaction<'_>) -> Result<bool, Error> {
 }
 
 pub(super) fn read(
-    tx: &mut impl RenewalSql,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
 ) -> Result<Option<RetainedPlan>, Error> {
     if deployment.namespace != NAMESPACE {
@@ -212,7 +212,7 @@ pub(super) fn matches_failure(digest: &str) -> bool {
 impl RetainedPlan {
     pub(super) fn codec<'a>(
         &'a self,
-        tx: &mut impl RenewalSql,
+        tx: &mut impl TransactionSql,
         locked: &LockedInvocation,
     ) -> Result<Option<&'a ObjectCodec>, Error> {
         let pins = &locked.invocation;
@@ -234,7 +234,7 @@ impl RetainedPlan {
 
     fn validate_result(
         &self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
         invocation: &LockedInvocation,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
@@ -256,7 +256,7 @@ impl RetainedPlan {
 }
 
 pub(super) fn check_cutoff_route(
-    tx: &mut impl RenewalSql,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
 ) -> Result<(), Error> {
@@ -268,7 +268,7 @@ pub(super) fn check_cutoff_route(
 }
 
 pub(super) fn validate_completion(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
     completion: &Completion,
@@ -284,7 +284,7 @@ pub(super) fn validate_completion(
 }
 
 pub(super) fn validate_replay(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     completion: &Completion,
     bundle: Option<&ResultBundle>,

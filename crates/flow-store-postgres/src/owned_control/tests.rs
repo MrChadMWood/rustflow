@@ -187,46 +187,7 @@ fn native_renewal_ack_then_retire_after_withheld_commit() {
         let upstream = upstream.join(".s.PGSQL.5432");
         let direct = upstream.clone();
         let relay = scope.spawn(move || {
-            let mut caller = accept(&listener);
-            let mut server = UnixStream::connect(upstream).unwrap();
-            timeouts(&server);
-            let mut requests = caller.try_clone().unwrap();
-            let mut upstream = server.try_clone().unwrap();
-            thread::scope(|scope| {
-                let pump = scope.spawn(move || {
-                    let result = io::copy(&mut requests, &mut upstream);
-                    let eof = result.is_ok();
-                    let _ = closed.send(eof);
-                });
-                let mut commits = 0;
-                loop {
-                    let (header, body) = frame(&mut server).unwrap();
-                    if header[0] == b'C' && body == COMMIT {
-                        commits += 1;
-                        if commits == 3 {
-                            let (ready_header, ready_body) = frame(&mut server).unwrap();
-                            assert_eq!(ready_header[0], b'Z');
-                            assert_eq!(ready_body, b"I");
-                            held.send(()).unwrap();
-                            wait_release.recv_timeout(IO_LIMIT).unwrap();
-                            // Both replies arrive at the relay, but cannot be
-                            // delivered to a retired local session.
-                            assert!(
-                                caller
-                                    .write_all(&header)
-                                    .and_then(|()| caller.write_all(&body))
-                                    .is_err()
-                            );
-                            break;
-                        }
-                    }
-                    caller.write_all(&header).unwrap();
-                    caller.write_all(&body).unwrap();
-                }
-                caller.shutdown(Shutdown::Both).ok();
-                server.shutdown(Shutdown::Both).ok();
-                pump.join().unwrap();
-            });
+            hold_commit(listener, &upstream, 3, held, closed, wait_release);
         });
         let until = || Instant::now() + ACK_BUDGET;
         let mut control = Control::attach(&path, &config(), deployment.clone(), until()).unwrap();
@@ -269,5 +230,57 @@ fn native_renewal_ack_then_retire_after_withheld_commit() {
             rejection.renew(&claim.fence, 40_000, until()),
             Err(Error::Rejected(Rejection::Stale))
         ));
+    });
+}
+
+mod acceptance_tests;
+
+fn hold_commit(
+    listener: UnixListener,
+    upstream: &Path,
+    commit_number: usize,
+    held: mpsc::SyncSender<()>,
+    closed: mpsc::SyncSender<bool>,
+    wait_release: mpsc::Receiver<()>,
+) {
+    let mut caller = accept(&listener);
+    let mut server = UnixStream::connect(upstream).unwrap();
+    timeouts(&server);
+    let mut requests = caller.try_clone().unwrap();
+    let mut upstream = server.try_clone().unwrap();
+    thread::scope(|scope| {
+        let pump = scope.spawn(move || {
+            let result = io::copy(&mut requests, &mut upstream);
+            let eof = result.is_ok();
+            let _ = closed.send(eof);
+        });
+        let mut commits = 0;
+        loop {
+            let (header, body) = frame(&mut server).unwrap();
+            if header[0] == b'C' && body == COMMIT {
+                commits += 1;
+                if commits == commit_number {
+                    let (ready_header, ready_body) = frame(&mut server).unwrap();
+                    assert_eq!(ready_header[0], b'Z');
+                    assert_eq!(ready_body, b"I");
+                    held.send(()).unwrap();
+                    wait_release.recv_timeout(IO_LIMIT).unwrap();
+                    // Both replies arrive at the relay, but cannot be
+                    // delivered to a retired local session.
+                    assert!(
+                        caller
+                            .write_all(&header)
+                            .and_then(|()| caller.write_all(&body))
+                            .is_err()
+                    );
+                    break;
+                }
+            }
+            caller.write_all(&header).unwrap();
+            caller.write_all(&body).unwrap();
+        }
+        caller.shutdown(Shutdown::Both).ok();
+        server.shutdown(Shutdown::Both).ok();
+        pump.join().unwrap();
     });
 }
