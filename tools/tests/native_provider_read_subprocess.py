@@ -222,11 +222,20 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             with chdir(scratch):
                 run_replacement(role, test, (pg_fd, "fenced_0", workspace), withhold_publication)
             return
+        assignments = None
+        if mode == "handoff":
+            from tools.deployment_assignment import AssignmentPlan, AssignmentStore
+
+            assignments = AssignmentStore(scratch / "assignments", AssignmentPlan(
+                "fixture", "handoff", "offline", len(cases), 8, 256 * 1024**2, 256,
+            ))
+            assignments.initialize()
         for index, case in enumerate(cases):
             if cleanup_mode:
                 with chdir(scratch):
                     pg = (pg_fd, f"fenced_{index}", workspace) if attempt_fenced else None
-                    run_cleanup_case(role, test, case, handoff=handoff, pg=pg)
+                    run_cleanup_case(role, test, case, handoff=handoff, pg=pg,
+                                     assignment_slot=(assignments, index) if assignments else None)
             else:
                 run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
 
@@ -310,7 +319,8 @@ def run_replacement(role, test, pg, withhold_publication):
                "unexpected offline object versions")
 
 
-def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False):
+def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False,
+                     assignment_slot=None):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -346,6 +356,11 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
     # precision. Includes caller startup, bind, exec, accept and SDK work.
     budget = {"replacement-producer": 22, "cleanup-unknown": 3, "cleanup-task-aborted": 3}
     cutoff = monotonic_ns() // 1_000_000_000 + budget.get(case, 8)
+    cutoff_ns = cutoff * 1_000_000_000
+    assignment = None
+    if assignment_slot is not None:
+        store, slot = assignment_slot
+        assignment = store.debit(slot, cutoff_ns=cutoff_ns)
     setup = (
         "import os, sys, traceback\n"
         "sys.path.insert(0, '/proc/self/cwd')\n"
@@ -373,10 +388,14 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             "assert not os.getgroups(); "
             "assert {fd for fd in os.listdir('/proc/self/fd') "
             "if os.path.islink('/proc/self/fd/'+fd)} == {'0','1','2'}; "
-            "assert not os.access(sys.argv[1], os.X_OK)"
+            "assert all(not os.access(path, mode) for path in sys.argv[1:] "
+            "for mode in (os.X_OK, os.W_OK))"
         )
+        paths = [f"/proc/self/cwd/{case}/endpoint"]
+        if assignment:
+            paths.append("/proc/self/cwd/assignments")
         subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-c", task, f"/proc/self/cwd/{case}/endpoint"],
+            [sys.executable, "-I", "-S", "-B", "-c", task, *paths],
             user=role.TASK, group=role.TASK, extra_groups=(), stdin=subprocess.DEVNULL,
             env={}, check=True, timeout=role.remaining(cutoff),
         )
@@ -442,12 +461,15 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
                         "import sys; sys.path.insert(0, '/proc/self/cwd'); "
                         "from fixture import queue_client; queue_client(sys.argv[1], float(sys.argv[2]))",
                         case, str(cutoff)]
-            native = subprocess.Popen(
-                argv,
-                user=role.CALLER, group=role.CALLER, extra_groups=(),
-                stdin=publisher_port if publisher_port is not None else (subprocess.DEVNULL if handoff else caller),
-                env=env, pass_fds=pass_fds, cwd=base if replacement else None,
-            )
+            def start_caller():
+                return subprocess.Popen(
+                    argv,
+                    user=role.CALLER, group=role.CALLER, extra_groups=(),
+                    stdin=publisher_port if publisher_port is not None else (subprocess.DEVNULL if handoff else caller),
+                    env=env, pass_fds=pass_fds, cwd=base if replacement else None,
+                )
+
+            native = assignment.start_caller(start_caller) if assignment else start_caller()
             if publisher is not None:
                 caller_port.close()
         with ExitStack() as process:
@@ -466,8 +488,11 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             if deployed_task and not claim_lost:
                 from tools.tests import native_task_launch_fixture as task_launch
 
-                task_observer = task_launch.launch(Path.cwd(), task_listener, native.pid, role,
-                                                   cutoff, process, refuse=case.endswith("-refused"))
+                def start_task():
+                    return task_launch.launch(Path.cwd(), task_listener, native.pid, role,
+                                              cutoff, process, refuse=case.endswith("-refused"))
+
+                task_observer = assignment.start_task_launcher(start_task) if assignment else start_task()
             if handoff:
                 # No attempt control channel existed at exec. The owner can
                 # only create it after the running caller sends its ticket.
@@ -498,10 +523,13 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
                     print("PASS native claim acknowledgment lost: no provider ticket, GET, PUT or task launch",
                           flush=True)
                     return
-                owner = AttemptProviderOwner.provision_for_caller(
-                    rendezvous, endpoint, launch,
-                    ticket=b"role-handoff-001", cutoff_ns=cutoff * 1_000_000_000,
-                )
+                options = {"ticket": b"role-handoff-001", "cutoff_ns": cutoff_ns}
+                if assignment:
+                    owner = AttemptProviderOwner.provision_assigned_for_caller(
+                        assignment, rendezvous, endpoint, launch, **options,
+                    )
+                else:
+                    owner = AttemptProviderOwner.provision_for_caller(rendezvous, endpoint, launch, **options)
                 cleanup.callback(owner.close)
                 probe_task()
             try:

@@ -2,7 +2,7 @@
 
 ## First installed shared deployment
 
-This is the proposed support boundary for one installed ordinary object handoff,
+This is the selected support boundary for one installed ordinary object handoff,
 not current command support. Shared dispatch remains disabled. The adopted
 requirements are compatible workers without producer-private paths, authenticated
 access to PostgreSQL and reachable versioned storage, exact accepted references,
@@ -174,6 +174,65 @@ PostgreSQL service ownership, not a new broker, scheduler, watchdog or backgroun
 recovery service. This profile does not promise continuous availability across
 maintenance or automatic recovery on a shared or managed PostgreSQL service
 without that barrier.
+
+#### Operator-local launch assignment (internal)
+
+`tools/deployment_assignment.py` implements the exclusive pre-launch debit for
+one operator and one server run. The operator explicitly initializes one
+private `0700` root on a local filesystem with durable file and directory
+`fsync`; its ancestors and selected path must be operator-controlled and not
+replaceable by serving roles. Never clone, move over, or reinitialize a store
+to recover serving capacity. The immutable plan binds namespace, incarnation,
+operator-selected server-run identity, a finite number of numbered slots,
+and separate per-slot SQL-start, stage-byte and FD allowances. Each slot
+assigns one ordinary task lane and at most one provider lane. Size the uniform
+allowances for all work that can use a slot and provision the separate
+operations/recovery headroom; the assignment store does not substitute for
+native admission or meter sockets in the PostgreSQL driver.
+
+An exclusive debit spends the whole slot. `O_EXCL` rejects an existing name,
+including an interrupted write; the launcher must observe file and directory
+sync and a live original cutoff before it receives a process-local gate.
+The gate authorizes at most one fixed caller launch, one task-launch owner
+and one provider handoff, through separately preassigned endpoints. The
+mapped fixture uses its existing PID-namespace launcher and calls
+`AttemptProviderOwner.provision_assigned_for_caller` with the original cutoff.
+Refusal consumes no endpoint beyond closing the rejected private rendezvous;
+there is no fallback. Launch callbacks are trusted, use the same cutoff and
+retain their supervision duties; this does not put a hard wall-clock bound on
+filesystem sync, process spawn or kernel exit. A late debit never authorizes
+launch even if the durable slot was spent. No grant survives owner loss. SQL
+tickets, local process/FD/stage debt and retained records or versions have
+different lifetimes: no stop, local reap, connection close or receipt replay
+here refunds any allotment. The store deliberately exposes no rotation or
+maintenance-reset API; the operator's verified service-stop boundary above
+must not be replaced by systemd-specific assumptions or by filesystem reopen.
+
+The stable commit key is derived from the original deployment, server run and
+slot. The live trusted claim owner must supply its exact acknowledged attempt
+ID to `bind_acknowledged`; it is not an assertion checked by parsing an
+admission. The allocation gate calls the trusted issuer only after the exact
+scope is stored and synced. Reopen can read that scope for retirement only,
+never mint a launch or publication grant. A read can make a complete record
+durable for exact retirement even after a lost bind result; it cannot resume
+allocation. The remaining join is to feed the private assigned commit key to
+the native claim/caller path and return the exact acknowledged claim scope
+through the preassigned owner port, so its existing publisher allocation goes
+through this gate. The mapped PostgreSQL publisher fixture still uses its
+fixture key and does not take this launch gate. Explicitly configured
+issuer, publisher, retirement and native data-plane PostgreSQL identities
+are separate inputs to that join; only the native data-plane identity is
+available to the trusted native caller. No credential goes in a debit, a
+binding or over a task/provider handoff.
+
+Focused checks: `python3 -B -m unittest -v tools.tests.test_deployment_assignment`
+covers simultaneous exclusive allocation, process interruption after durable
+debit, short/late writes, reopen, exact bind and binding sync failure, and
+refusal on real private sockets. The mapped `handoff_provider_roles` fixture
+below composes the successful debit with real separated UIDs, the existing
+launcher, and offline provider exchanges. It does not exercise installed
+admission, a remote SQL startup ticket consumer or operator service-stop
+replenishment.
 
 ### Sequence and required evidence before activation
 
