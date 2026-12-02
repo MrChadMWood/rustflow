@@ -275,9 +275,9 @@ def _task_options(node):
     ):
         raise _declaration_error(node, "only the local @task decorator is supported")
     seen = set()
-    for keyword in node.keywords:
-        option = keyword.arg
-        value = keyword.value
+    for argument in node.keywords:
+        option = argument.arg
+        value = argument.value
         if (
             option not in ("inputs", "retry", "after", "trigger_rule", "assets", "subsettable")
             or option in seen
