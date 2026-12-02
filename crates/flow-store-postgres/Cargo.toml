@@ -6,6 +6,12 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Cross-crate fixture seam; never selected by a shipped command.
+unix-control-test = ["dep:tokio", "dep:tokio-postgres"]
+# Trusted, explicitly provisioned native connector; no installed selector.
+remote-pg-startup = ["dep:tokio", "dep:tokio-postgres", "dep:rustls", "dep:tokio-postgres-rustls"]
+
 [dependencies]
 flow-core = { path = "../flow-core" }
 flow-model = { path = "../flow-model" }
@@ -16,6 +22,16 @@ serde_json.workspace = true
 
 [dev-dependencies]
 flow-runtime = { path = "../flow-runtime" }
+
+[target.'cfg(unix)'.dependencies]
+tokio = { version = "=1.54.1", features = ["net", "rt", "time"], optional = true }
+tokio-postgres = { version = "=0.7.18", optional = true }
+rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12", "ring"], optional = true }
+tokio-postgres-rustls = { version = "=0.14.0", default-features = false, optional = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }
+tokio-postgres = "=0.7.18"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix.workspace = true

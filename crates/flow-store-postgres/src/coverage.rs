@@ -95,7 +95,7 @@ impl PostgresTasks {
 }
 
 pub(super) fn read_contract(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<Option<String>, Error> {
     Ok(tx
@@ -108,7 +108,7 @@ pub(super) fn read_contract(
 }
 
 pub(super) fn check_pin(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     digest: &str,
     namespace: &str,
@@ -160,7 +160,7 @@ pub(super) fn check_pin(
     Ok(RequiredOutputs::Materialized(materialized))
 }
 
-fn standalone(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+fn standalone(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
     Ok(id.run != RUN
         && id.run != preview_materialization::RUN
         && !id
@@ -180,7 +180,7 @@ fn standalone(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error
 }
 
 pub(super) fn validate_pin(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     namespace: &str,
 ) -> Result<(), Error> {
@@ -204,7 +204,7 @@ pub(super) fn validate_pin(
 }
 
 pub(super) fn validate_completion(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     completion: &Completion,
     bundle: Option<&ResultBundle>,

@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(any(test, feature = "operator-shared-worker"))]
+#[path = "lease/postgres.rs"]
+pub(super) mod postgres;
+
 const RENEW_EVERY: Duration = Duration::from_secs(10);
 // Independent of the child limit: a blocked staging syscall must not keep an
 // attempt alive indefinitely. This cannot preempt the syscall itself.
@@ -23,23 +27,36 @@ pub(super) struct Window {
 }
 
 impl Window {
+    #[cfg(any(test, feature = "operator-shared-worker"))]
+    pub(super) fn acknowledged_cutoffs(self) -> (i64, Instant) {
+        (self.until_ms, self.stop_at)
+    }
+
     fn new(started: Instant, until_ms: i64, stop_at: Instant) -> Self {
+        Self::for_claim(started, until_ms, stop_at, LEASE_MS)
+    }
+
+    fn for_claim(started: Instant, until_ms: i64, stop_at: Instant, lease_ms: u32) -> Self {
         Self {
             // Sample before the command. Transaction/ack latency never counts
             // as additional authority in the local clock.
-            local: stop_at.min(started + Duration::from_millis(u64::from(LEASE_MS))),
+            local: stop_at.min(started + Duration::from_millis(u64::from(lease_ms))),
             until_ms,
             stop_at,
         }
     }
 
     fn remaining(self) -> Duration {
+        self.remaining_at(Instant::now())
+    }
+
+    fn remaining_at(self, now: Instant) -> Duration {
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_millis()).ok());
         self.local
-            .saturating_duration_since(Instant::now())
+            .saturating_duration_since(now)
             .min(Duration::from_millis(wall.map_or(0, |wall| {
                 u64::try_from(self.until_ms.saturating_sub(wall)).unwrap_or(0)
             })))
@@ -53,12 +70,27 @@ impl Window {
         }
     }
 
+    pub(super) fn io_deadline(self) -> Instant {
+        let now = Instant::now();
+        // The wall observation floors to milliseconds. Never use that last
+        // partial millisecond to authorize a provider exchange.
+        now + self
+            .remaining_at(now)
+            .saturating_sub(Duration::from_millis(1))
+    }
+
     fn renew(self, control: &mut impl TaskCommands, claim: &Admission) -> Result<Self> {
+        self.renew_with(|_| {
+            control
+                .renew(&claim.fence, LEASE_MS)
+                .map_err(|_| Error::LeaseLost)
+        })
+    }
+
+    fn renew_with(self, exchange: impl FnOnce(Instant) -> Result<i64>) -> Result<Self> {
         self.check()?;
         let started = Instant::now();
-        let until = control
-            .renew(&claim.fence, LEASE_MS)
-            .map_err(|_| Error::LeaseLost)?;
+        let until = exchange(started)?;
         // Do not revive local permission if the last confirmed window ran out
         // while the next acknowledgement was outstanding.
         self.check()?;
@@ -100,6 +132,8 @@ impl Watch {
         let state = self.0.lock().map_err(|_| Error::LeaseLost)?;
         match *state {
             Ok(window) => Ok(window),
+            #[cfg(test)]
+            Err(Error::LeaseRenewalStale) => Err(Error::LeaseRenewalStale),
             Err(_) => Err(Error::LeaseLost),
         }
     }
@@ -112,7 +146,7 @@ pub(super) fn supervise<T>(
     prepare: impl FnOnce(&Watch) -> Result<T>,
 ) -> Result<(T, Window)> {
     supervise_with(
-        claim,
+        Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT),
         started,
         |window| window.renew(control, claim),
         prepare,
@@ -120,12 +154,11 @@ pub(super) fn supervise<T>(
 }
 
 fn supervise_with<T>(
-    claim: &Admission,
+    initial: Window,
     started: Instant,
     mut renew: impl FnMut(Window) -> Result<Window> + Send,
     prepare: impl FnOnce(&Watch) -> Result<T>,
 ) -> Result<(T, Window)> {
-    let initial = Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT);
     initial.check()?;
     let watch = Watch(Mutex::new(Ok(initial)));
     thread::scope(|scope| {
@@ -328,9 +361,10 @@ mod tests {
         let (committed, observe_commit) = mpsc::channel();
         let (prepared_tx, observe_prepared) = mpsc::channel();
         let fence = &claim;
+        let started = Instant::now() - RENEW_EVERY;
         let result = supervise_with(
-            &claim,
-            Instant::now() - RENEW_EVERY,
+            Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT),
+            started,
             move |window| {
                 let renewed = window.renew(&mut control, fence)?;
                 committed.send(renewed.until_ms).unwrap();

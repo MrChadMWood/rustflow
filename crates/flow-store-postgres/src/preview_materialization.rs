@@ -526,7 +526,7 @@ fn submit_ordinary(
     Ok(())
 }
 
-pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn has_marker(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.preview_materialization_v1') IS NOT NULL",
@@ -536,7 +536,7 @@ pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
 }
 
 /// Detect the reserved route even in a partial dump missing the marker.
-pub(super) fn has_route(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn has_route(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(has_marker(tx)?
         || tx
             .query_one(
@@ -612,7 +612,7 @@ impl Graph {
 
     fn validate_standalone_authority(
         &self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
         deployment: &Deployment,
     ) -> Result<(), Error> {
         if self.plan.selection().is_some()
@@ -626,7 +626,7 @@ impl Graph {
 }
 
 pub(super) fn verify_route(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
     head: &placement::Head,
@@ -638,7 +638,7 @@ pub(super) fn verify_route(
 }
 
 pub(super) fn verify_mixed_request(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
     head: &placement::Head,
@@ -660,7 +660,7 @@ pub(super) fn verify_mixed_request(
 /// Under the invocation lock, capture the committed predecessor evidence and
 /// verify both exact scalar receipts before a two-input producer can reserve.
 pub(super) fn claim_predecessors(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
     head: &placement::Head,
@@ -751,7 +751,7 @@ pub(super) fn verify_bundle(
 }
 
 fn read_graph(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     head: &placement::Head,
 ) -> Result<Graph, Error> {
@@ -884,7 +884,7 @@ fn read_plan(
 }
 
 fn check_binding(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     expected: &Invocation,
     after: &[String],
     writes: Option<&WriteSet>,
@@ -914,7 +914,7 @@ fn check_binding(
 }
 
 fn read_attempt(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Option<Row>, Error> {
@@ -940,7 +940,7 @@ fn read_attempt(
 }
 
 fn accepted(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
     attempt: &Row,
@@ -964,7 +964,7 @@ fn accepted(
 }
 
 fn ordinary_counts(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     ordinary: &[(LockedInvocation, Role)],
 ) -> Result<(i64, i64), Error> {
@@ -978,7 +978,7 @@ fn ordinary_counts(
 }
 
 fn ordinary_state(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     node: &LockedInvocation,
     role: Role,
@@ -1079,7 +1079,7 @@ struct MaterializedProducer {
 }
 
 fn read_producer(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     graph: &Graph,
     active: bool,

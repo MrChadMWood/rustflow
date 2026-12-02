@@ -1,6 +1,6 @@
 SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_retry_delay_ms, i.placement,
        i.state AS invocation_state, t.id AS attempt_id, t.state AS attempt_state,
-       t.worker, t.deadline_ms, a.commit_id, a.succeeded, a.outcome,
+       t.worker, t.deadline_ms, i.deadline_at_ms, a.commit_id, a.succeeded, a.outcome,
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
        CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
@@ -11,6 +11,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
         AND i.protected_binding IS NULL AND i.required_outputs IS NULL
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
+        AND (i.deadline_at_ms IS NULL OR ($6::text IS NOT NULL AND i.deadline_at_ms > 0))
         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
                         WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task))
         AND NOT EXISTS (
@@ -22,7 +23,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                  OR (h.placement_revision IS NULL) <> ($4::bigint IS NULL)
                  OR h.placement_revision > $4::bigint OR h.dispatch_gate IS NOT NULL
                  OR h.id !~ '^[a-zA-Z0-9_.:-]{1,128}$' OR h.worker !~ '^[a-zA-Z0-9_.:-]{1,128}$'
-                 OR h.deadline_ms <= 0
+                 OR h.deadline_ms <= 0 OR h.deadline_ms > i.deadline_at_ms
                  OR EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
                             WHERE (r.run, r.revision, r.task, r.epoch) = (h.run, h.revision, h.task, h.epoch))
                  OR EXISTS (SELECT 1 FROM flow_native_v1.protected_key k
@@ -30,7 +31,10 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                  OR EXISTS (SELECT 1 FROM flow_native_v1.once_guard g WHERE g.attempt = h.id)))
        ) AS ordinary,
        (a.attempt = t.id AND NOT a.captured AND NOT a.reconciled AND a.consumption IS NULL
-        AND a.bundled = a.succeeded AND a.bundled = (a.bundle IS NOT NULL)) AS ordinary_acceptance
+        AND a.bundled = a.succeeded AND a.bundled = (a.bundle IS NOT NULL)
+        AND CASE WHEN i.deadline_at_ms IS NULL THEN a.cutoff_accepted_at_ms IS NULL
+                 ELSE a.cutoff_accepted_at_ms > 0 AND a.cutoff_accepted_at_ms < t.deadline_ms
+                      AND t.deadline_ms <= i.deadline_at_ms END IS TRUE) AS ordinary_acceptance
 FROM flow_native_v1.invocation i
 LEFT JOIN flow_native_v1.attempt t
     ON (t.run, t.revision, t.task, t.epoch) = (i.run, i.revision, i.task, i.epoch)
