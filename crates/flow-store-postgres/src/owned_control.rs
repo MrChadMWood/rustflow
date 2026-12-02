@@ -38,6 +38,39 @@ struct Session {
     runtime: Runtime,
 }
 
+/// One non-renewable physical start, provisioned by a trusted launcher after
+/// its own accounting decision. Not a database slot, a retry token, or an
+/// accounting store. Never issue one based on socket closure or SQL outcome.
+#[must_use]
+pub struct StartupAllowance {
+    spent: bool,
+}
+
+impl StartupAllowance {
+    /// Called only when importing an explicit, previously reserved start.
+    pub fn provisioned_once() -> Self {
+        Self { spent: false }
+    }
+
+    pub fn is_spent(&self) -> bool {
+        self.spent
+    }
+
+    /// Consume immediately before one dial. Expiry before a dial does not
+    /// return any externally charged capacity. After this succeeds, no path
+    /// re-arms the allowance, including pre-authentication refusal.
+    pub fn begin(&mut self, until: Instant) -> Result<(), Error> {
+        if self.spent {
+            return Err(Error::StartupExhausted);
+        }
+        if Instant::now() >= until {
+            return Err(Error::ControlUnacknowledged);
+        }
+        self.spent = true;
+        Ok(())
+    }
+}
+
 pub struct Control {
     deployment: Deployment,
     // A permanently empty slot after an unacknowledged exchange. Dropping the
@@ -159,15 +192,46 @@ fn claim_once(
 
 #[cfg(feature = "unix-control-test")]
 pub enum FixtureEndpoint<'a> {
-    Unix(&'a Path, &'a Config),
+    Unix(PeerStartup<'a>),
     #[cfg(feature = "remote-pg-startup")]
-    Tls(&'a ProvisionedTls<'a>),
+    Tls(&'a ProvisionedTls<'a>, &'a mut StartupAllowance),
 }
 
-#[cfg(all(feature = "unix-control-test", feature = "remote-pg-startup"))]
-impl<'a> From<&'a ProvisionedTls<'a>> for FixtureEndpoint<'a> {
-    fn from(endpoint: &'a ProvisionedTls<'a>) -> Self {
-        Self::Tls(endpoint)
+#[cfg(any(test, feature = "unix-control-test"))]
+pub struct PeerStartup<'a> {
+    path: &'a Path,
+    config: &'a Config,
+    allowance: Option<&'a mut StartupAllowance>,
+}
+
+#[cfg(any(test, feature = "unix-control-test"))]
+impl<'a> PeerStartup<'a> {
+    pub fn guarded(
+        path: &'a Path,
+        config: &'a Config,
+        allowance: &'a mut StartupAllowance,
+    ) -> Self {
+        Self {
+            path,
+            config,
+            allowance: Some(allowance),
+        }
+    }
+
+    /// Existing Unix-only fixture wiring, outside the dedicated profile.
+    pub fn legacy_fixture(path: &'a Path, config: &'a Config) -> Self {
+        Self {
+            path,
+            config,
+            allowance: None,
+        }
+    }
+}
+
+#[cfg(feature = "unix-control-test")]
+impl<'a> From<PeerStartup<'a>> for FixtureEndpoint<'a> {
+    fn from(peer: PeerStartup<'a>) -> Self {
+        Self::Unix(peer)
     }
 }
 
@@ -232,9 +296,11 @@ pub fn fixture_transaction<T, E: From<Error>>(
     // The SQL authorities here deliberately do not need the native attach
     // grants. Authenticate first, then execute their scoped side-table SQL.
     let mut session = match endpoint {
-        FixtureEndpoint::Unix(path, config) => Session::connect(path, config, until)?,
+        FixtureEndpoint::Unix(peer) => Session::connect_peer(peer, until)?,
         #[cfg(feature = "remote-pg-startup")]
-        FixtureEndpoint::Tls(endpoint) => Session::connect_tls_side_table(endpoint, until)?,
+        FixtureEndpoint::Tls(endpoint, allowance) => {
+            Session::connect_tls_side_table(endpoint, allowance, until)?
+        }
     };
     let mut exchange = session.begin(until, start, settings)?;
     let value = decide(&mut exchange)?;
@@ -248,8 +314,7 @@ pub fn fixture_transaction<T, E: From<Error>>(
 /// reconstructed from untrusted requests.
 #[cfg(feature = "unix-control-test")]
 pub fn fixture_allocate_original_ordinary<E: From<Error>>(
-    path: &Path,
-    config: &Config,
+    peer: PeerStartup<'_>,
     admission: &Admission,
     confirmed_until_ms: i64,
     until: Instant,
@@ -257,7 +322,7 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
 ) -> Result<(), E> {
     let fence = &admission.fence;
     validate(valid_fence(fence) && admission.invocation.id == fence.invocation)?;
-    let mut session = Session::attach_unix(path, config, &fence.deployment, until)?;
+    let mut session = Session::attach_peer(peer, &fence.deployment, until)?;
     let mut tx = session.begin(
         until,
         "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
@@ -295,8 +360,17 @@ impl Session {
         deployment: &Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
+        Self::attach_peer(PeerStartup::legacy_fixture(path, config), deployment, until)
+    }
+
+    #[cfg(any(test, feature = "unix-control-test"))]
+    fn attach_peer(
+        peer: PeerStartup<'_>,
+        deployment: &Deployment,
+        until: Instant,
+    ) -> Result<Self, Error> {
         validate(valid_deployment(deployment))?;
-        let mut session = Self::connect(path, config, until)?;
+        let mut session = Self::connect_peer(peer, until)?;
         session.verify_attachment(deployment, until)?;
         Ok(session)
     }
@@ -314,7 +388,12 @@ impl Session {
     }
 
     #[cfg(any(test, feature = "unix-control-test"))]
-    fn connect(path: &Path, config: &Config, until: Instant) -> Result<Self, Error> {
+    fn connect_peer(peer: PeerStartup<'_>, until: Instant) -> Result<Self, Error> {
+        let PeerStartup {
+            path,
+            config,
+            allowance,
+        } = peer;
         validate(
             config.get_user().is_some()
                 && config.get_dbname().is_some()
@@ -322,6 +401,9 @@ impl Session {
         )?;
         let runtime = Self::runtime()?;
         let (client, connection) = within(&runtime, until, async {
+            if let Some(allowance) = allowance {
+                allowance.begin(until)?;
+            }
             let stream = UnixStream::connect(path)
                 .await
                 .map_err(|_| Error::ControlUnacknowledged)?;

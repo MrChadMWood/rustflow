@@ -2,7 +2,9 @@ use super::*;
 use flow_model::native_task::TaskCommands;
 use flow_store_postgres::{
     PostgresTasks,
-    owned_control::{CompletionDeadlines, ProvisionedTls, claim_ordinary_once_tls},
+    owned_control::{
+        CompletionDeadlines, ProvisionedTls, StartupAllowance, claim_ordinary_once_tls,
+    },
 };
 use postgres::NoTls;
 use std::{
@@ -31,11 +33,8 @@ fn peer(role: &str, database: &str) -> Config {
     config
 }
 
-fn local(config: &Config) -> Inventory<'_> {
-    Inventory {
-        socket: Path::new(SOCKET),
-        config,
-    }
+fn local<'a>(config: &'a Config, allowance: &'a mut StartupAllowance) -> PeerStartup<'a> {
+    PeerStartup::guarded(Path::new(SOCKET), config, allowance)
 }
 
 // A local fixture subprocess only. Its stdin carries an already assigned
@@ -64,6 +63,9 @@ fn publish_as_peer(
         .env("RF_M201_PEER_DATABASE", database)
         .env("RF_M201_PEER_ROLE", role)
         .env("RF_M201_PEER_LOSE_ACK", if lose_ack { "yes" } else { "no" })
+        // Fixture launcher grants one start for each negative peer probe and
+        // one for publication. This is not the production assignment format.
+        .env("RF_M201_PEER_STARTS", "3")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -97,16 +99,20 @@ fn peer_publisher_child() {
     assert_ne!(rustix::process::getuid(), rustix::process::Uid::ROOT);
     let database = env::var("RF_M201_PEER_DATABASE").unwrap();
     let role = env::var("RF_M201_PEER_ROLE").unwrap();
-    for db in [&*database, "postgres"] {
+    assert_eq!(env::var("RF_M201_PEER_STARTS").as_deref(), Ok("3"));
+    let [mut first, mut second, mut publish] =
+        std::array::from_fn(|_| StartupAllowance::provisioned_once());
+    for (db, allowance) in [(&*database, &mut first), ("postgres", &mut second)] {
         let config = peer("postgres", db);
         let privileged: Result<()> = fixture_transaction(
-            (&local(&config)).into(),
+            local(&config, allowance).into(),
             FixtureMode::Discover,
             until(),
             SETTINGS,
             |_| panic!("publisher UID reached a privileged local session"),
         );
         assert!(matches!(privileged, Err(InventoryError::Unacknowledged)));
+        assert!(allowance.is_spent());
     }
     let mut bytes = Vec::new();
     std::io::stdin()
@@ -114,7 +120,12 @@ fn peer_publisher_child() {
         .read_to_end(&mut bytes)
         .unwrap();
     let prepared = PreparedOrdinary::decode(&bytes).unwrap();
-    let result = publish_bound(&local(&peer(&role, &database)), &prepared, until());
+    let result = publish_bound(
+        local(&peer(&role, &database), &mut publish),
+        &prepared,
+        until(),
+    );
+    assert!(publish.is_spent());
     match result {
         Ok(Publication::Fresh) if env::var("RF_M201_PEER_LOSE_ACK").as_deref() == Ok("yes") => {
             // Deliberately withhold only the caller ACK, after SQL committed.
@@ -162,15 +173,15 @@ fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
         )
     });
     let local_owner = peer("postgres", database);
-    let owner = local(&local_owner);
     let admin = || {
-        postgres::Config::from(local_owner.clone())
+        let mut config = postgres::Config::from(local_owner.clone());
+        config
             .host_path("/fixture/socket")
             .port(5543)
             .connect_timeout(Duration::from_secs(2))
-            .options("-c statement_timeout=5000")
-            .connect(NoTls)
-            .unwrap()
+            .options("-c statement_timeout=5000");
+        StartupAllowance::provisioned_once().begin(until()).unwrap();
+        config.connect(NoTls).unwrap()
     };
     let mut work = PostgresTasks::initialize_local_preview(admin()).unwrap();
     let (id, worker) = tests::submit_plan(&mut work);
@@ -190,24 +201,43 @@ fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
          GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO fixture_discovery;",
     ).unwrap();
     drop(setup);
-    let admission =
-        claim_ordinary_once_tls(&worker_port, &deployment, &id, &worker, 90_000, until())
-            .unwrap()
-            .unwrap();
+    let admission = claim_ordinary_once_tls(
+        &worker_port,
+        &mut StartupAllowance::provisioned_once(),
+        &deployment,
+        &id,
+        &worker,
+        90_000,
+        until(),
+    )
+    .unwrap()
+    .unwrap();
     let prepared = tests::make(&admission.fence, "original");
     let commit = prepared.completion.commit.as_str();
     let attempt = admission.fence.attempt.as_str();
     assert!(
-        reopen(&discovery, &deployment, commit, until())
-            .unwrap()
-            .is_none()
+        reopen(
+            FixtureEndpoint::Tls(&discovery, &mut StartupAllowance::provisioned_once()),
+            &deployment,
+            commit,
+            until()
+        )
+        .unwrap()
+        .is_none()
     );
     assert!(matches!(
-        retire_bound_publisher(&owner, &deployment, attempt, commit, until()),
+        retire_bound_publisher(
+            local(&local_owner, &mut StartupAllowance::provisioned_once()),
+            &deployment,
+            attempt,
+            commit,
+            until()
+        ),
         Err(InventoryError::NoPublisherBinding)
     ));
+    let mut allocate = StartupAllowance::provisioned_once();
     allocate_original_publisher(
-        &owner,
+        local(&local_owner, &mut allocate),
         publisher_role,
         &admission,
         admission.lease_until_ms,
@@ -216,9 +246,23 @@ fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
         until(),
     )
     .unwrap();
+    assert!(allocate.is_spent());
+    assert!(matches!(
+        retire_bound_publisher(
+            local(&local_owner, &mut allocate),
+            &deployment,
+            attempt,
+            commit,
+            until()
+        ),
+        Err(InventoryError::StartupExhausted)
+    ));
     assert!(
         reopen(
-            &endpoint("postgres", b"not-a-password"),
+            FixtureEndpoint::Tls(
+                &endpoint("postgres", b"not-a-password"),
+                &mut StartupAllowance::provisioned_once()
+            ),
             &deployment,
             commit,
             until()
@@ -227,7 +271,10 @@ fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
     );
     assert!(
         reopen(
-            &endpoint(publisher_role, b"not-a-password"),
+            FixtureEndpoint::Tls(
+                &endpoint(publisher_role, b"not-a-password"),
+                &mut StartupAllowance::provisioned_once()
+            ),
             &deployment,
             commit,
             until()
@@ -235,7 +282,16 @@ fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
         .is_err()
     );
     // The root kernel identity cannot impersonate the mapped publisher.
-    assert!(publish_bound(&local(&peer(publisher_role, database)), &prepared, until()).is_err());
+    let mut refused_peer = StartupAllowance::provisioned_once();
+    assert!(
+        publish_bound(
+            local(&peer(publisher_role, database), &mut refused_peer),
+            &prepared,
+            until()
+        )
+        .is_err()
+    );
+    assert!(refused_peer.is_spent());
     assert!(matches!(
         publish_as_peer(
             &tests::make(&admission.fence, "wrong-version"),
@@ -252,14 +308,25 @@ fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
         assert_eq!(ack.as_ref().unwrap(), &Publication::Fresh);
     }
     assert_eq!(
-        reopen(&discovery, &deployment, commit, until())
-            .unwrap()
-            .as_ref(),
+        reopen(
+            FixtureEndpoint::Tls(&discovery, &mut StartupAllowance::provisioned_once()),
+            &deployment,
+            commit,
+            until()
+        )
+        .unwrap()
+        .as_ref(),
         Some(&prepared)
     );
     let reader = tests::Reader(Cell::new(0));
     let accepted = send_after_fresh(ack, || {
-        let mut accept = Acceptance::attach_tls(&acceptance, deployment.clone(), until()).unwrap();
+        let mut accept = Acceptance::attach_tls(
+            &acceptance,
+            &mut StartupAllowance::provisioned_once(),
+            deployment.clone(),
+            until(),
+        )
+        .unwrap();
         let deadline = until();
         let (completion, bundle) = prepared.envelope();
         accept
@@ -285,20 +352,47 @@ fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
         accepted.unwrap()
     };
     assert_eq!(
-        retire_bound_publisher(&owner, &deployment, attempt, commit, until()).unwrap(),
+        retire_bound_publisher(
+            local(&local_owner, &mut StartupAllowance::provisioned_once()),
+            &deployment,
+            attempt,
+            commit,
+            until()
+        )
+        .unwrap(),
         Retirement::Retired
     );
     assert_eq!(
-        retire_bound_publisher(&owner, &deployment, attempt, commit, until()).unwrap(),
+        retire_bound_publisher(
+            local(&local_owner, &mut StartupAllowance::provisioned_once()),
+            &deployment,
+            attempt,
+            commit,
+            until()
+        )
+        .unwrap(),
         Retirement::AlreadyRetired
     );
     assert!(matches!(
         publish_as_peer(&prepared, database, publisher_role, false),
         Err(InventoryError::Unacknowledged)
     ));
-    let mut recovery = Acceptance::attach_tls(&oracle, deployment.clone(), until()).unwrap();
+    let mut recovery = Acceptance::attach_tls(
+        &oracle,
+        &mut StartupAllowance::provisioned_once(),
+        deployment.clone(),
+        until(),
+    )
+    .unwrap();
     assert_eq!(
-        resolve(&discovery, &deployment, commit, &mut recovery, until()).unwrap(),
+        resolve(
+            FixtureEndpoint::Tls(&discovery, &mut StartupAllowance::provisioned_once()),
+            &deployment,
+            commit,
+            &mut recovery,
+            until()
+        )
+        .unwrap(),
         expected
     );
     drop(recovery);

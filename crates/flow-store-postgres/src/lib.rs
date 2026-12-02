@@ -59,6 +59,8 @@ pub enum Error {
     Database(postgres::Error),
     #[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
     ControlUnacknowledged,
+    #[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
+    StartupExhausted,
     UnsupportedFormat,
     Artifact(flow_model::Error),
     Selection(flow_model::Error),
@@ -92,6 +94,8 @@ impl fmt::Display for Error {
             Self::ControlUnacknowledged => {
                 f.write_str("PostgreSQL control exchange unacknowledged")
             }
+            #[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
+            Self::StartupExhausted => f.write_str("PostgreSQL startup allowance exhausted"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
             Self::PreviewSelection(_) => f.write_str("PostgreSQL preview selection refused"),

@@ -89,6 +89,33 @@ fn startup_without_ready_retires_socket() {
     });
 }
 
+#[test]
+fn guarded_peer_spends_a_failed_dial_and_refuses_the_next_before_io() {
+    let dir = SocketDir::new("guarded-peer");
+    let config = config();
+    let mut allowance = StartupAllowance::provisioned_once();
+    let path = dir.0.join("pg");
+    let connect = |allowance: &mut StartupAllowance, until| {
+        Session::connect_peer(PeerStartup::guarded(&path, &config, allowance), until)
+    };
+    assert!(matches!(
+        connect(&mut allowance, Instant::now()),
+        Err(Error::ControlUnacknowledged)
+    ));
+    assert!(!allowance.is_spent());
+    assert!(matches!(
+        connect(&mut allowance, Instant::now() + IO_LIMIT),
+        Err(Error::ControlUnacknowledged)
+    ));
+    assert!(allowance.is_spent());
+    let (_, listener) = dir.listener();
+    assert!(matches!(
+        connect(&mut allowance, Instant::now() + IO_LIMIT),
+        Err(Error::StartupExhausted)
+    ));
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+}
+
 fn deployment() -> Deployment {
     Deployment {
         namespace: "claim-fixture".into(),

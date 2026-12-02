@@ -39,10 +39,11 @@ impl Control {
     /// from ordinary work before opening it.
     pub fn attach_tls(
         endpoint: &ProvisionedTls<'_>,
+        allowance: &mut StartupAllowance,
         deployment: Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
-        let session = Session::attach_tls(endpoint, &deployment, until)?;
+        let session = Session::attach_tls(endpoint, allowance, &deployment, until)?;
         Ok(Self {
             deployment,
             session: Some(session),
@@ -54,6 +55,7 @@ impl Control {
 /// reserves command resources before calling; no return proves backend exit.
 pub fn claim_ordinary_once_tls(
     endpoint: &ProvisionedTls<'_>,
+    allowance: &mut StartupAllowance,
     deployment: &Deployment,
     id: &InvocationId,
     worker: &str,
@@ -61,19 +63,20 @@ pub fn claim_ordinary_once_tls(
     until: Instant,
 ) -> Result<Option<Admission>, Error> {
     claim_once(deployment, id, worker, lease_ms, until, || {
-        Session::attach_tls(endpoint, deployment, until)
+        Session::attach_tls(endpoint, allowance, deployment, until)
     })
 }
 
 impl Session {
     fn attach_tls(
         endpoint: &ProvisionedTls<'_>,
+        allowance: &mut StartupAllowance,
         deployment: &Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
         let until = until.min(Instant::now() + MAX_STARTUP);
         validate(valid_deployment(deployment))?;
-        let (mut session, startup) = Self::connect_tls(endpoint, until)?;
+        let (mut session, startup) = Self::connect_tls(endpoint, allowance, until)?;
         session.verify_attachment(deployment, until)?;
         startup.store(true, Ordering::Relaxed);
         Ok(session)
@@ -82,16 +85,18 @@ impl Session {
     #[cfg(feature = "unix-control-test")]
     pub(super) fn connect_tls_side_table(
         endpoint: &ProvisionedTls<'_>,
+        allowance: &mut StartupAllowance,
         until: Instant,
     ) -> Result<Self, Error> {
         let (session, startup) =
-            Self::connect_tls(endpoint, until.min(Instant::now() + MAX_STARTUP))?;
+            Self::connect_tls(endpoint, allowance, until.min(Instant::now() + MAX_STARTUP))?;
         startup.store(true, Ordering::Relaxed);
         Ok(session)
     }
 
     fn connect_tls(
         endpoint: &ProvisionedTls<'_>,
+        allowance: &mut StartupAllowance,
         until: Instant,
     ) -> Result<(Self, Arc<AtomicBool>), Error> {
         let runtime = Self::runtime()?;
@@ -103,9 +108,7 @@ impl Session {
                 endpoint.server_name,
             )
             .map_err(|_| Error::ControlUnacknowledged)?;
-            if Instant::now() >= until {
-                return Err(Error::ControlUnacknowledged);
-            }
+            allowance.begin(until)?;
             let stream = TcpStream::connect(endpoint.address)
                 .await
                 .map_err(|_| Error::ControlUnacknowledged)?;

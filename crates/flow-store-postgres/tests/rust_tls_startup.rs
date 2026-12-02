@@ -6,7 +6,9 @@ use flow_model::{
 };
 use flow_store_postgres::{
     Error, PostgresTasks,
-    owned_control::{Acceptance, Control, ProvisionedTls, claim_ordinary_once_tls},
+    owned_control::{
+        Acceptance, Control, ProvisionedTls, StartupAllowance, claim_ordinary_once_tls,
+    },
 };
 use postgres::{Client, Config, NoTls};
 use std::{
@@ -46,6 +48,8 @@ impl Fixture {
     }
 
     fn admin(&self) -> Client {
+        let mut allowance = StartupAllowance::provisioned_once();
+        allowance.begin(until()).unwrap();
         Config::new()
             .user("postgres")
             .dbname("postgres")
@@ -69,7 +73,8 @@ impl Fixture {
     }
 
     fn attach(&self, endpoint: &ProvisionedTls<'_>, until: Instant) -> Result<Control, Error> {
-        Control::attach_tls(endpoint, self.deployment.clone(), until)
+        let mut allowance = StartupAllowance::provisioned_once();
+        Control::attach_tls(endpoint, &mut allowance, self.deployment.clone(), until)
     }
 }
 
@@ -123,8 +128,10 @@ fn authenticated_native_startup() {
     };
     work.submit(&invocation).unwrap();
     drop(work);
+    let mut claim_start = StartupAllowance::provisioned_once();
     let claim = claim_ordinary_once_tls(
         &fixture.endpoint(),
+        &mut claim_start,
         &fixture.deployment,
         &invocation.id,
         &worker,
@@ -133,6 +140,7 @@ fn authenticated_native_startup() {
     )
     .unwrap()
     .unwrap();
+    assert!(claim_start.is_spent());
     wait_until_fixture_idle(&fixture);
     let first = fixture.attach(&fixture.endpoint(), until()).unwrap();
     let acceptance_password = fs::read(fixture.path.join("acceptance.secret")).unwrap();
@@ -142,6 +150,7 @@ fn authenticated_native_startup() {
             password: &acceptance_password,
             ..fixture.endpoint()
         },
+        &mut StartupAllowance::provisioned_once(),
         fixture.deployment.clone(),
         until(),
     )
@@ -196,6 +205,7 @@ fn authenticated_native_startup() {
     assert!(matches!(
         Control::attach_tls(
             &fixture.endpoint(),
+            &mut StartupAllowance::provisioned_once(),
             Deployment {
                 incarnation: "not-current".into(),
                 ..fixture.deployment.clone()
@@ -259,6 +269,7 @@ fn withhold_tls_application_record(fixture: &Fixture, record: usize) {
     thread::scope(|scope| {
         let relay = scope.spawn(|| {
             let mut front = accept(&listener);
+            StartupAllowance::provisioned_once().begin(until()).unwrap();
             let mut back = TcpStream::connect_timeout(&fixture.address, IO_LIMIT).unwrap();
             back.set_read_timeout(Some(IO_LIMIT)).unwrap();
             back.set_write_timeout(Some(IO_LIMIT)).unwrap();
@@ -410,17 +421,37 @@ fn negotiation_faults(fixture: &Fixture) {
                 );
             });
             let start = Instant::now();
-            refused(fixture.attach(
-                &ProvisionedTls {
-                    address,
-                    ..fixture.endpoint()
-                },
+            let endpoint = ProvisionedTls {
+                address,
+                ..fixture.endpoint()
+            };
+            let mut allowance = StartupAllowance::provisioned_once();
+            refused(Control::attach_tls(
+                &endpoint,
+                &mut allowance,
+                fixture.deployment.clone(),
                 start + STALL,
             ));
+            assert!(allowance.is_spent());
             if ssl_reply != Some(b'N') {
                 assert_stall(start);
             }
             peer.join().unwrap();
+            assert!(matches!(
+                Control::attach_tls(
+                    &endpoint,
+                    &mut allowance,
+                    fixture.deployment.clone(),
+                    until()
+                ),
+                Err(Error::StartupExhausted)
+            ));
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+            );
         });
     }
+    println!(
+        "PASS: refused and stalled pre-auth starts spent their allowance; exhausted starts did not dial"
+    );
 }

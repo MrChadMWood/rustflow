@@ -121,6 +121,27 @@ TLS identities. Discovery needs no native attachment; the separate receipt
 oracle uses the established native read and `UPDATE (singleton)` row-lock
 grants. These are distinct routes, not alternatives on connection failure.
 
+**Startup accounting seam.** After reserving a physical start, the trusted
+launcher/caller imports exactly one non-renewable `StartupAllowance` with
+`provisioned_once()`. Pass it by mutable reference to TLS claim or attachment
+(renewal, acceptance, or receipt owner), inside `FixtureEndpoint::Tls` for
+inventory reads, or inside `PeerStartup::guarded` for local allocation,
+publication and retirement. The TCP and Unix owners consume it immediately
+before connect, including starts that fail before authentication. Exhaustion
+returns `StartupExhausted` without dialing. An established owner can execute
+bounded commands without another start, but does not reconnect. A fresh
+owner needs a separately provisioned allowance. Invalid or expired input can
+stop before the dial; even an unspent local allowance is not authority to
+refund a durable charge. This type enforces single use in one owner, not
+launcher authenticity, durable debit, or server-side capacity recovery.
+
+The two Rust fixture cases supply allowances for their SQL owners and also
+explicitly consume one before each harness setup/observation client and TLS
+relay upstream connection. Shell `psql` used to provision/version-check the
+disposable cluster, older standalone Unix fixtures, and the public Unix CLI
+connection path are outside this seam. The publisher subprocess's fixed
+fixture allowance count is not a production launch credential.
+
 `flow-cli/remote-pg-inventory-test` exercises this join against the same
 PostgreSQL 16.4 fixture via TCP/TLS and the real Unix socket, with different
 kernel UIDs for the operator and publisher. It allocates under the original

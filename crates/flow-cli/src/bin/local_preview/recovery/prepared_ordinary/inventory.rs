@@ -3,7 +3,7 @@
 use super::*;
 use flow_model::native_task::Admission;
 use flow_store_postgres::owned_control::{
-    FixtureEndpoint, FixtureMode, FixtureSql, fixture_allocate_original_ordinary,
+    FixtureEndpoint, FixtureMode, FixtureSql, PeerStartup, fixture_allocate_original_ordinary,
     fixture_transaction,
 };
 use std::path::Path;
@@ -30,6 +30,7 @@ pub(in crate::runner) enum Retirement {
 #[derive(Debug)]
 pub(in crate::runner) enum InventoryError {
     Unacknowledged,
+    StartupExhausted,
     InvalidRecord,
     Denied,
     NoPublisherBinding,
@@ -51,6 +52,7 @@ impl From<postgres::Error> for InventoryError {
 impl From<PostgresError> for InventoryError {
     fn from(error: PostgresError) -> Self {
         match error {
+            PostgresError::StartupExhausted => Self::StartupExhausted,
             PostgresError::Rejected(flow_model::native_task::Rejection::Stale) => Self::Denied,
             _ => Self::Unacknowledged,
         }
@@ -66,7 +68,13 @@ pub(in crate::runner) struct Inventory<'a> {
 
 impl<'a> From<&Inventory<'a>> for FixtureEndpoint<'a> {
     fn from(inventory: &Inventory<'a>) -> Self {
-        Self::Unix(inventory.socket, inventory.config)
+        Self::Unix(inventory.into())
+    }
+}
+
+impl<'a> From<&Inventory<'a>> for PeerStartup<'a> {
+    fn from(inventory: &Inventory<'a>) -> Self {
+        Self::legacy_fixture(inventory.socket, inventory.config)
     }
 }
 
@@ -95,8 +103,8 @@ pub(in crate::runner) fn initialize(client: &mut impl postgres::GenericClient) -
 /// native live fence, bind it to the exact operation and only then enable login.
 /// An uncertain result cannot authorize publication or another allocation.
 /// This provisions no SCRAM verifier, so the issuer remains Unix-only.
-pub(in crate::runner) fn allocate_original_publisher(
-    owner: &Inventory<'_>,
+pub(in crate::runner) fn allocate_original_publisher<'a>(
+    owner: impl Into<PeerStartup<'a>>,
     publisher_login: &str,
     admission: &Admission,
     confirmed_until_ms: i64,
@@ -123,8 +131,7 @@ pub(in crate::runner) fn allocate_original_publisher(
     let digest = identity::sha256_bytes(&record);
     let deployment = &admission.fence.deployment;
     fixture_allocate_original_ordinary(
-        owner.socket,
-        owner.config,
+        owner.into(),
         admission,
         confirmed_until_ms,
         until,
@@ -165,8 +172,8 @@ pub(in crate::runner) fn allocate_original_publisher(
 /// Deployment owner only. Take the trusted original scope, not a login name,
 /// producer envelope, or live fence. Recover only an already-bound publisher.
 /// Keep the binding as a tombstone; this result conveys no acceptance authority.
-pub(in crate::runner) fn retire_bound_publisher(
-    owner: &Inventory<'_>,
+pub(in crate::runner) fn retire_bound_publisher<'a>(
+    owner: impl Into<PeerStartup<'a>>,
     deployment: &Deployment,
     attempt: &str,
     commit: &str,
@@ -183,11 +190,16 @@ pub(in crate::runner) fn retire_bound_publisher(
     {
         return Err(InventoryError::InvalidRecord);
     }
-    fixture_transaction(owner.into(), FixtureMode::Publish, until, SETTINGS, |tx| {
-        durable(tx)?;
-        // Order against both publication (FOR SHARE) and another retire.
-        // A miss may race allocation's COMMIT. Never guess a role.
-        let Some(binding) = tx.query_opt(
+    fixture_transaction(
+        owner.into().into(),
+        FixtureMode::Publish,
+        until,
+        SETTINGS,
+        |tx| {
+            durable(tx)?;
+            // Order against both publication (FOR SHARE) and another retire.
+            // A miss may race allocation's COMMIT. Never guess a role.
+            let Some(binding) = tx.query_opt(
             "SELECT role_oid, role_name::text, retired FROM flow_prepared_ordinary_test.publisher
                  WHERE namespace = $1 AND incarnation = $2 AND attempt = $3 AND commit_key = $4
                  FOR UPDATE",
@@ -201,42 +213,43 @@ pub(in crate::runner) fn retire_bound_publisher(
         else {
             return Err(InventoryError::NoPublisherBinding);
         };
-        let oid: u32 = binding.try_get(0)?;
-        let name: &str = binding.try_get(1)?;
-        let retired: bool = binding.try_get(2)?;
-        // ALTER ROLE takes a name, not an OID. Exclude concurrent role DDL
-        // between the identity check and ALTER in this disposable cluster.
-        tx.batch_execute("LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE")?;
-        let role = tx
+            let oid: u32 = binding.try_get(0)?;
+            let name: &str = binding.try_get(1)?;
+            let retired: bool = binding.try_get(2)?;
+            // ALTER ROLE takes a name, not an OID. Exclude concurrent role DDL
+            // between the identity check and ALTER in this disposable cluster.
+            tx.batch_execute("LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE")?;
+            let role = tx
             .query_opt(
                 "SELECT rolcanlogin, pg_catalog.quote_ident(rolname::text) FROM pg_catalog.pg_roles
                  WHERE oid = $1 AND rolname::text COLLATE \"C\" = $2",
                 &[&oid, &name],
             )?
             .ok_or(InventoryError::Conflict)?;
-        match (retired, role.try_get::<_, bool>(0)?) {
-            (true, false) => return Ok(Retirement::AlreadyRetired),
-            (false, true) => (),
-            _ => return Err(InventoryError::Conflict),
-        }
-        let quoted: &str = role.try_get(1)?;
-        tx.batch_execute(&format!("ALTER ROLE {quoted} NOLOGIN"))?;
-        let changed = tx.execute(
-            "UPDATE flow_prepared_ordinary_test.publisher SET retired = true
+            match (retired, role.try_get::<_, bool>(0)?) {
+                (true, false) => return Ok(Retirement::AlreadyRetired),
+                (false, true) => (),
+                _ => return Err(InventoryError::Conflict),
+            }
+            let quoted: &str = role.try_get(1)?;
+            tx.batch_execute(&format!("ALTER ROLE {quoted} NOLOGIN"))?;
+            let changed = tx.execute(
+                "UPDATE flow_prepared_ordinary_test.publisher SET retired = true
                  WHERE role_oid = $1 AND NOT retired",
-            &[&oid],
-        )?;
-        if changed != 1 {
-            return Err(InventoryError::Conflict);
-        }
-        Ok(Retirement::Retired)
-    })
+                &[&oid],
+            )?;
+            if changed != 1 {
+                return Err(InventoryError::Conflict);
+            }
+            Ok(Retirement::Retired)
+        },
+    )
 }
 
 /// The publisher only sends canonical bytes. The authenticated login selects
 /// the immutable owner binding; SQL takes no role or operation selector.
-pub(in crate::runner) fn publish_bound(
-    publisher: &Inventory<'_>,
+pub(in crate::runner) fn publish_bound<'a>(
+    publisher: impl Into<PeerStartup<'a>>,
     prepared: &PreparedOrdinary,
     until: Instant,
 ) -> Result<Publication> {
@@ -244,7 +257,7 @@ pub(in crate::runner) fn publish_bound(
         .canonical_bytes()
         .map_err(|_| InventoryError::InvalidRecord)?;
     fixture_transaction(
-        publisher.into(),
+        publisher.into().into(),
         FixtureMode::Publish,
         until,
         SETTINGS,

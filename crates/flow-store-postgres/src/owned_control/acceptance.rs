@@ -27,10 +27,11 @@ impl Acceptance {
     #[cfg(feature = "remote-pg-startup")]
     pub fn attach_tls(
         endpoint: &ProvisionedTls<'_>,
+        allowance: &mut StartupAllowance,
         deployment: Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
-        Control::attach_tls(endpoint, deployment, until).map(Self)
+        Control::attach_tls(endpoint, allowance, deployment, until).map(Self)
     }
 
     /// The caller retains both parts of the original envelope, including on
