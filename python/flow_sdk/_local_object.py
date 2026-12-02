@@ -8,11 +8,18 @@ import os
 import pickle
 import re
 import stat
+import sys
 
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 MAX_BYTES = 64 * 1024 * 1024
 _CODEC_ERROR = "invalid output_codec descriptor"
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*")
+
+# Linux UAPI (linux/fcntl.h), as used by the prepared native loader. Some
+# CPython builds omit these names even though the kernel implements seals.
+_F_GET_SEALS = 1034
+_EXTENT_SEALS = 0x0004 | 0x0002  # F_SEAL_GROW | F_SEAL_SHRINK
+_CONTENT_SEALS = _EXTENT_SEALS | 0x0008 | 0x0001  # F_SEAL_WRITE | F_SEAL_SEAL
 
 
 def descriptor(value, *, normalized=False):
@@ -44,11 +51,11 @@ def descriptor(value, *, normalized=False):
 
 
 def handle(value, expected, slot, fd, *, output=False):
+    if sys.platform != "linux":
+        raise ValueError("object descriptors require Linux")
     import fcntl  # Linux worker only, not needed for static authoring
 
-    seals = fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
-    if not output:
-        seals |= fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SEAL
+    seals = _EXTENT_SEALS if output else _CONTENT_SEALS
     fields = {"slot", "codec"} if output else {"slot", "codec", "size"}
     if (
         type(value) is not dict or value.keys() != fields
@@ -65,7 +72,7 @@ def handle(value, expected, slot, fd, *, output=False):
         not stat.S_ISREG(info.st_mode) or info.st_size != size
         or access & (os.O_ACCMODE | os.O_PATH | os.O_APPEND)
         != (os.O_RDWR if output else os.O_RDONLY)
-        or fcntl.fcntl(fd, fcntl.F_GET_SEALS) != seals
+        or fcntl.fcntl(fd, _F_GET_SEALS) != seals
         or os.get_inheritable(fd)
     ):
         raise ValueError("invalid object descriptor")

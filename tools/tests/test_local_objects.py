@@ -1,6 +1,7 @@
 """Local object authoring, bounded codec semantics, and exact private frames."""
 
 import array
+import errno
 import fcntl
 import json
 import os
@@ -32,8 +33,8 @@ def echo(flag, obj):
     return flag is False and obj == {"items": [None, False, 1, 1.25, "é"]}
 """
 _JSON = {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024}
-_EXTENT_SEALS = fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK
-_CONTENT_SEALS = _EXTENT_SEALS | fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SEAL
+# Linux UAPI: the runner normally installs seals through Rust, not Python.
+_F_ADD_SEALS = 1033
 
 
 def _object(size):
@@ -64,10 +65,10 @@ class ObjectTests(unittest.TestCase):
         stage = _Stage(slot=0, codec=codec)
         if data is None:
             os.ftruncate(fd, codec["max_bytes"])
-            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _EXTENT_SEALS)
+            fcntl.fcntl(fd, _F_ADD_SEALS, _local_object._EXTENT_SEALS)
         else:
             os.write(fd, data)
-            fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _CONTENT_SEALS)
+            fcntl.fcntl(fd, _F_ADD_SEALS, _local_object._CONTENT_SEALS)
             fd = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY)
             self.addCleanup(os.close, fd)
             stage["size"] = len(data)
@@ -329,6 +330,49 @@ class ObjectTests(unittest.TestCase):
                 )), stages)
         finally:
             stages.close()
+
+    def test_exact_kernel_seals_without_python_constant_exports(self):
+        codec = {**_JSON, "max_bytes": 8}
+        with patch.dict(vars(fcntl)):
+            for name in tuple(vars(fcntl)):
+                if name in ("F_GET_SEALS", "F_ADD_SEALS") or name.startswith("F_SEAL_"):
+                    delattr(fcntl, name)
+            out_stage = self._stage(codec)
+            in_stage = self._stage(codec, data=b"[]")
+            output, inp = dict(out_stage), dict(in_stage)
+            out_fd, in_fd = out_stage.fd, in_stage.fd
+            _local_object.handle(output, codec, 0, out_fd, output=True)
+            _local_object.handle(inp, codec, 0, in_fd)
+
+            self.assertEqual(os.pwrite(out_fd, b"x", 7), 1)
+            with self.assertRaises(PermissionError):
+                os.pwrite(out_fd, b"x", 8)
+            with self.assertRaises(PermissionError):
+                os.ftruncate(out_fd, 7)
+            with os.fdopen(os.open(f"/proc/self/fd/{in_fd}", os.O_RDWR), "r+b") as writer:
+                with self.assertRaises(PermissionError):
+                    os.pwrite(writer.fileno(), b"x", 0)
+                with self.assertRaises(PermissionError):
+                    fcntl.fcntl(writer.fileno(), _F_ADD_SEALS, 0x0001)
+
+            fd = os.memfd_create("ordinary-no-seals", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+            self.addCleanup(os.close, fd)
+            os.ftruncate(fd, codec["max_bytes"])
+            with self.assertRaisesRegex(ValueError, "invalid object descriptor"):
+                _local_object.handle(output, codec, 0, fd, output=True)
+            fcntl.fcntl(out_fd, _F_ADD_SEALS, 0x0001)  # extra F_SEAL_SEAL
+            with self.assertRaisesRegex(ValueError, "invalid object descriptor"):
+                _local_object.handle(output, codec, 0, out_fd, output=True)
+
+            real_fcntl = fcntl.fcntl
+
+            def unavailable(fd, cmd):
+                if cmd == 1034:  # Linux F_GET_SEALS
+                    raise OSError(errno.EINVAL, "seals unavailable")
+                return real_fcntl(fd, cmd)
+
+            with patch.object(fcntl, "fcntl", side_effect=unavailable), self.assertRaises(OSError):
+                _local_object.handle(inp, codec, 0, in_fd)
 
     def test_json_has_no_fallback_and_decode_failure_does_not_execute_the_body(self):
         for expr in ("b'bytes'", "(1, 2)", "{1: 'x'}", "{True}", "float('inf')", "float('nan')",

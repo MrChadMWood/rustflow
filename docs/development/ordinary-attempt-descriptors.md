@@ -116,8 +116,11 @@ fallback, and trusted mode never retries by launching directly.
    `MSG_CMSG_CLOEXEC` before reading the frame. Reject truncation, unexpected
    ancillary records, unused, repeated or out-of-range slots, and mismatches
    with the exact source plan. Reject ancillary data in the JSON phase as well.
-   Validate type, extent, seals and access mode;
-   close received FDs on rejection. Use descriptors directly, never reopen a
+   Validate type, extent, exact seal mask and access mode; close received FDs
+   on rejection. Query seals using the Linux `F_GET_SEALS` ABI even on CPython
+   builds that omit its named constants. If the query is unavailable or the
+   mask differs, reject before decoding or executing the task. The worker
+   does not create memfds. Use descriptors directly, never reopen a
    proc pathname. Close the request endpoint and replace stdin with null before
    decoder/task code. Close input FDs after decode and output after encode.
    Keep the private reply FD handling from the existing worker.
