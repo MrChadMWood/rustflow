@@ -181,12 +181,20 @@ class _BoundedOutput:
         elif whence != os.SEEK_SET:
             raise ValueError("invalid seek origin")
         self._check(offset)
-        return self._file.seek(offset)
+        try:
+            return self._file.seek(offset)
+        except OSError:
+            self.write_failed = True
+            raise
 
     def truncate(self, size=None):
         size = self.tell() if size is None else size
         self._check(size)
-        return self._file.truncate(size)
+        try:
+            return self._file.truncate(size)
+        except OSError:
+            self.write_failed = True
+            raise
 
     def writable(self):
         return True
@@ -239,7 +247,7 @@ def encode(staged, value):
         with open(staged["path"], "r+b") as file:
             info = os.fstat(file.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size != 0:
-                raise ValueError("invalid object output staging")
+                return "output_write"
             limit = codec["max_bytes"]
             bounded = _BoundedOutput(file, limit)
             try:
@@ -253,16 +261,14 @@ def encode(staged, value):
                     import_module(codec["module"]).encode(value, bounded, codec["version"])
                 bounded.flush()
                 bounded._check(os.fstat(file.fileno()).st_size)
-                if bounded.write_failed:
-                    raise OSError("object output write failed")
             except Exception:
                 if bounded.exceeded:
-                    raise _SizeLimit from None
-                raise
+                    return "size_limit"
+                return "output_write" if bounded.write_failed else "encode"
             if bounded.exceeded:
-                raise _SizeLimit
-    except _SizeLimit:
-        return "size_limit"
-    except Exception:
-        return "encode"
+                return "size_limit"
+            if bounded.write_failed:
+                return "output_write"
+    except OSError:
+        return "output_write"
     return None

@@ -738,6 +738,7 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
                 Some(
                     stage @ (ObjectFailure::Decode
                     | ObjectFailure::Encode
+                    | ObjectFailure::OutputWrite
                     | ObjectFailure::SizeLimit),
                 ),
                 None,
@@ -817,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn object_reply_cannot_submit_a_path_or_claim_storage_failure() {
+    fn object_reply_cannot_submit_a_path_or_claim_native_input_read_failure() {
         assert_eq!(
             parse_reply(br#"{"version":1,"status":"object"}"#).unwrap(),
             AttemptReply::Object
@@ -829,7 +830,7 @@ mod tests {
         for bad in [
             br#"{"version":1,"status":"object","path":"/tmp/file"}"#.as_slice(),
             br#"{"version":1,"status":"object","value":null}"#,
-            br#"{"version":1,"status":"object_failed","stage":"output_write"}"#,
+            br#"{"version":1,"status":"object_failed","stage":"input_read"}"#,
             br#"{"version":1,"status":"object_failed","stage":null}"#,
         ] {
             assert!(parse_reply(bad).is_err());

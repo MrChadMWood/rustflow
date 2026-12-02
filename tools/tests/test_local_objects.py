@@ -287,7 +287,7 @@ def echo(obj):
 
     def test_exact_byte_limit_and_scratch_not_overwritten(self):
         for limit, data, expected in ((4, b"", _OBJECT), (3, b"", _failure("size_limit")),
-                                      (4, b"existing", _failure("encode"))):
+                                      (4, b"existing", _failure("output_write"))):
             codec = {**_JSON, "max_bytes": limit}
             source = _IMPORT + f"@task(output_codec={codec!r})\ndef root(): return 'é'\n"
             stage = self._stage(codec, data=data)
