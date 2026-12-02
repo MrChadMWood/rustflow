@@ -68,6 +68,81 @@ nor proves cancellation of an effect.
   role/FD exclusion, production aggregate admission and live storage are not
   demonstrated; do not activate shared dispatch from this evidence alone.
 
+## Attempt-correlated local cleanup
+
+The internal ordinary bridge can attach one owned, CLOEXEC Unix stream to a
+`ProviderPermit` after reservation. The deployment supplies the caller's end
+of a fresh private connected pair exclusively for that attempt, bound to the
+configured GET/PUT paths. This is an ownership capability, not a pathname
+connection to a self-identified supervisor. Never pass either end to the
+task, provider bootstrap, or SDK child. The deployment owns the other end and
+must provision that end and its base control resources separately. Charge the
+caller's end and the full one-exchange topology in provider FD headroom.
+
+After charging the exchange, the caller sends a nine-byte control record
+(big-endian nonzero u64 sequence, then `G` or `P`). The deployment owner starts
+only the corresponding one-shot bootstrap for this attempt, under the provider
+role and the already selected absolute cutoff. It sends `R` with that sequence
+only when the matching protected endpoint is ready. It must prevent other
+listeners, connections or path replacement from substituting for this
+exchange. Launch/readiness observation in the caller is bounded by the original
+deadline. The existing provider IPC still authenticates both data peers and
+handles the request exactly once; no control records or storage selectors go
+over that IPC.
+
+The deployment owner sends `T` with that sequence only after it has closed the
+one-shot listener and accounted for accepted/queued sockets and their rights,
+the SDK child, and its own exact bootstrap. The fixture uses the actual
+pidfd supervisor, then reaps the exact bootstrap as its direct parent; the
+trusted bootstrap succeeds only after supervised child reap and socket
+disposal. Bare process exit or a process found by PID is not that proof.
+Factories must still be child-contained as above. On unconfirmed supervision,
+withhold evidence and retire the bootstrap; do not replace it under an
+unresolved charge. Closing the control stream is not evidence either.
+
+The caller closes its data socket and relinquishes the local PUT file or GET
+body before accepting the terminal record. Terminal observation is bounded by
+500 ms from observation start and by the original deadline plus 500 ms, with
+no extra provider work budget. Missing, truncated, late or mismatched records
+cannot clear the ticket or be replayed to advance it. Even a valid operation
+reply does not clear it. Conversely, a matching terminal record says nothing
+about provider write absence or repeat authority. Unknown PUT remains unknown
+and blocks subsequent operations on that attempt, while confirmed local
+cleanup permits refund when the permit is dropped.
+
+There is **no installed owner/provisioner**. The existing pathname-only
+provider binding does not own the listener or its accept queue, cannot bind
+a bootstrap to a particular attempt, and cannot reap it. A production owner
+must supply the exclusive FD handoff, provider-role launch and direct reap
+or equivalent trustworthy process/queue ownership with bounded startup and
+the same cutoff. A shared listener UID, readiness file, or provider data
+reply cannot substitute. This seam does not install a scheduler, activate
+shared dispatch, or change native acceptance.
+
+### Offline ordinary bridge fixture
+
+Using the offline helper packages and mapped Linux roles described below:
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target/m201-cleanup/rust"
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+export NATIVE_PROVIDER_FIXTURE_PYTHON=/usr/bin/python3.14
+export NATIVE_PROVIDER_FIXTURE_DEPS="$PWD/target/m201-cleanup/python"
+cargo test --offline --locked -j 2 -p flow-cli --bin flow-local -- \
+  --ignored --exact runner::object_io::provider::tests::cleanup_provider_roles --nocapture
+```
+
+With Linux 6.18.48, Rust 1.98.1, CPython 3.14.7 and Botocore 1.44.10,
+the fixture used real mapped peer roles, private Unix sockets and sealed
+descriptors; only the SDK HTTP transport was substituted. One permit covered
+an exact retained-version input GET, one PUT, and the existing exact
+verification of the returned version. A submitted but blocked PUT remained
+unknown after reaping (one PUT, no verification, repeat or delete). A valid PUT
+reply with a withheld terminal record, and a valid PUT reply with the previous
+GET's sequence substituted, both prevented further GET and preserved debt on
+drop. No task execution, live S3, PostgreSQL, production provisioning, or
+installed acceptance was tested here.
+
 ## Local evidence
 
 With Botocore 1.44.10 provisioned offline and a Python build exposing the Linux

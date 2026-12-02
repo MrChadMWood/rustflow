@@ -188,8 +188,10 @@ entry point. Before wiring it into the existing claim/exchange/finish loop:
 
 - Provision the existing trusted launcher, task identities, separately
   authenticated caller/provider roles, protected socket and worker access
-  to the same pinned workspace/bucket/owner. There is no approved production
-  listener/bootstrap provisioning or compatible-worker availability contract in
+  to the same pinned workspace/bucket/owner. The development cleanup seam below
+  requires an exclusive deployment-owned per-attempt control socket and an
+  owner of each one-shot listener/bootstrap. There is no approved production
+  provisioner for that topology or compatible-worker availability contract in
   this cut. Do not fall back to direct launch or a private CAS for shared work.
 - The native shared PostgreSQL object plan excludes retry and does not pin
   task cutoffs. PostgreSQL has native `renew`, but the ordinary preview store
@@ -235,14 +237,20 @@ need the codec and aggregate 128 MiB input checks before staging.
   socket closure are **not** evidence of resource cleanup. More work on the
   permit is refused until the trusted owner confirms terminal cleanup of the
   matching exchange, including queued descriptors and bootstrap/children, or
-  proves no such resources started. This is independent of operation outcome:
-  even confirmed cleanup does not resolve an unknown PUT or grant repeat.
+  proves no such resources started. The transport must also dispose of its
+  local sockets and rights. PUT closes the exact upload copy before observing
+  cleanup. GET holds the reservation through the read body's drop, even if the
+  remote has already exited or the verifier rejects the bytes. This is
+  independent of operation outcome: even confirmed cleanup does not resolve
+  an unknown PUT or grant repeat. The bridge permits only one PUT entry on
+  a reservation and bars further exchanges on it after an unknown outcome.
   The caller may hand the permit to its cleanup owner without holding a task
   slot. Dropping an unconfirmed permit leaves the exact dispatched byte count
   (possibly zero), FD envelope and exchange slot charged to this admission
-  instance with no timed refund. The current provider wire has no terminal
-  cleanup acknowledgment; wiring a trusted cleanup owner is required for
-  sequential GETs, PUT and completion GET on one attempt.
+  instance with no timed refund. The provider wire still has no terminal
+  cleanup acknowledgment. Only the separately provisioned
+  [cleanup owner](provider-deadline.md#attempt-correlated-local-cleanup)
+  can make sequential GETs, PUT and completion GET reuse one reservation.
 - Control slots and their FD allowance are reserved separately and cannot be
   borrowed by ordinary work. Deployment must size launcher, ordinary SQL and
   provider bootstrap/SDK FD allowances for the actual topology, provision the

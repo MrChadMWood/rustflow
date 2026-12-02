@@ -31,7 +31,7 @@ BINDING = StorageBinding(
 VERSIONING = b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
 
 
-def listener(case, step, deadline, workspace=None):
+def listener(case, step, deadline, workspace=None, *, cleanup_owner=False):
     role.check(os.getresuid() == (role.PROVIDER,) * 3, "wrong supervised listener UID")
     binding = BINDING if workspace is None else replace(BINDING, workspace_id=workspace)
     baseline = set(os.listdir("/proc/self/fd"))
@@ -39,7 +39,7 @@ def listener(case, step, deadline, workspace=None):
     path = endpoint / step
     trace = path.with_suffix(".trace")
     stored = endpoint / "fake-s3-object"
-    blocked = case == "supervised-blocked"
+    blocked = case in ("supervised-blocked", "cleanup-unknown")
 
     def record(value):
         with trace.open("a", encoding="ascii") as log:
@@ -62,7 +62,9 @@ def listener(case, step, deadline, workspace=None):
         namespace = binding.workspace_id.removeprefix("workspace:r128:")
         key = f"rustflow/artifacts/{namespace}/blob-{role.DIGEST.hexdigest()}"
         role.check(url.path == f"{bucket}/{key}", "wrong object key")
-        headers = {"x-amz-version-id": role.VERSION}
+        retained = cleanup_owner and step == "get" and not stored.exists()
+        version = "retained-v1" if retained else role.VERSION
+        headers = {"x-amz-version-id": version}
         if step == "put" and event == "PUT":
             role.check(not url.query, "unexpected PUT query")
             role.check(
@@ -86,11 +88,11 @@ def listener(case, step, deadline, workspace=None):
             return AWSResponse(request.url, 200, headers, Body(b""))
         role.check(step == "get" and event == "GET", "unexpected S3 operation")
         role.check(
-            parse_qs(url.query, strict_parsing=True) == {"versionId": [role.VERSION]},
+            parse_qs(url.query, strict_parsing=True) == {"versionId": [version]},
             "GET did not select the exact PUT version",
         )
         record("exact-version")
-        data = stored.read_bytes()
+        data = (endpoint / "retained-input" if retained else stored).read_bytes()
         role.check(data == role.DATA, "GET did not find the submitted body")
         if case == "supervised-missing":
             return AWSResponse(
@@ -118,6 +120,9 @@ def listener(case, step, deadline, workspace=None):
         path.with_suffix(".ready").touch()
         server.settimeout(role.remaining(deadline))
         conn, _ = server.accept()
+        if cleanup_owner:
+            # No retained listener or pending accepts/rights after this point.
+            server.close()
         with conn:
             role.check_peer(conn, role.CALLER)
             status = serve_s3_once_supervised(
@@ -140,9 +145,10 @@ def listener(case, step, deadline, workspace=None):
 
         # Keep the pathname live until the native caller exits, so a second
         # connection cannot slip by as a failed connect to a closed listener.
-        while not (endpoint / "caller-done").exists():
-            pending, _, _ = select.select([server], [], [], min(0.01, role.remaining(deadline)))
-            role.check(not pending, f"native caller repeated {step}")
-        role.check(not select.select([server], [], [], 0)[0], f"native caller repeated {step}")
+        if not cleanup_owner:
+            while not (endpoint / "caller-done").exists():
+                pending, _, _ = select.select([server], [], [], min(0.01, role.remaining(deadline)))
+                role.check(not pending, f"native caller repeated {step}")
+            role.check(not select.select([server], [], [], 0)[0], f"native caller repeated {step}")
     role.check(set(os.listdir("/proc/self/fd")) == baseline, "supervised listener leaked an fd")
     print(f"  {step}: {status.name}, one exchange, {', '.join(events)}", flush=True)

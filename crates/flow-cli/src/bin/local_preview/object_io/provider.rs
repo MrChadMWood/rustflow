@@ -1,7 +1,7 @@
 //! Internal shared-object stage bridge. No deployment or dispatch selector.
 
 use super::{CONTENT_SEALS, FrozenPrefix, StagedObject};
-use crate::runner::admission::{ProviderPermit, Refusal};
+use crate::runner::admission::{Operation, ProviderExchange, ProviderPermit, Refusal};
 use flow_model::{
     Error,
     artifact_ref::ArtifactRef,
@@ -24,7 +24,7 @@ use std::{
     io::{self, Read},
     os::fd::AsFd,
     os::unix::fs::FileExt,
-    path::Path,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
@@ -33,6 +33,8 @@ const COPY_CHUNK: usize = 64 * 1024;
 pub(in crate::runner) struct ProviderObjects {
     put: ProviderUploadEndpoint,
     get: ProviderReadEndpoint,
+    put_path: PathBuf,
+    get_path: PathBuf,
     workspace: String,
     bucket: String,
 }
@@ -65,6 +67,8 @@ impl ProviderObjects {
         Ok(Self {
             put: ProviderUploadEndpoint::new(put, upload_roles, workspace, bucket)?,
             get: ProviderReadEndpoint::new(get, roles, workspace, bucket)?,
+            put_path: put.to_owned(),
+            get_path: get.to_owned(),
             workspace: workspace.to_owned(),
             bucket: bucket.to_owned(),
         })
@@ -79,7 +83,7 @@ impl ProviderObjects {
         deadline: Instant,
     ) -> Result<ArtifactRef, UploadFailure> {
         permit
-            .check_ready(prefix.size)
+            .check_upload_ready(prefix.size)
             .map_err(UploadFailure::Admission)?;
         let exact = ExactUpload::copy(prefix, deadline).map_err(UploadFailure::Prepare)?;
         let identity = ProviderUploadIdentity {
@@ -88,24 +92,33 @@ impl ProviderObjects {
             blob_digest: &exact.digest,
             byte_count: exact.size,
         };
-        permit.begin(exact.size).map_err(UploadFailure::Admission)?;
-        let version = match self
+        let exchange = permit
+            .begin(exact.size, Operation::Put, &self.put_path, deadline)
+            .map_err(UploadFailure::Admission)?;
+        let result = match self
             .put
             .upload_once(exact.file.as_fd(), &identity, deadline)
         {
-            ProviderUploadOutcome::NotSent => return Err(UploadFailure::NotSent),
-            ProviderUploadOutcome::Rejected => return Err(UploadFailure::Rejected),
-            ProviderUploadOutcome::OutcomeUnknown => return Err(UploadFailure::OutcomeUnknown),
-            ProviderUploadOutcome::ProvisionalVersion(version) => version,
+            ProviderUploadOutcome::NotSent => Err(UploadFailure::NotSent),
+            ProviderUploadOutcome::Rejected => Err(UploadFailure::Rejected),
+            ProviderUploadOutcome::OutcomeUnknown => Err(UploadFailure::OutcomeUnknown),
+            ProviderUploadOutcome::ProvisionalVersion(version) => ArtifactRef::s3(
+                &self.workspace,
+                &exact.digest,
+                exact.size,
+                &self.bucket,
+                &version,
+            )
+            .map_err(|_| UploadFailure::InvalidAcknowledgedReference),
         };
-        ArtifactRef::s3(
-            &self.workspace,
-            &exact.digest,
-            exact.size,
-            &self.bucket,
-            &version,
-        )
-        .map_err(|_| UploadFailure::InvalidAcknowledgedReference)
+        // Transport has already closed its socket (including receive queue).
+        drop(exact);
+        let hold = matches!(
+            result,
+            Err(UploadFailure::OutcomeUnknown | UploadFailure::InvalidAcknowledgedReference)
+        );
+        exchange.finish(hold);
+        result
     }
 
     pub(super) fn copy_input(
@@ -154,6 +167,7 @@ impl ProviderObjects {
             inner: self.get.bind(reference)?,
             permit,
             bytes: reference.byte_count(),
+            path: &self.get_path,
         })
     }
 }
@@ -164,10 +178,11 @@ struct AdmittedRead<'a, R> {
     inner: R,
     permit: &'a ProviderPermit<'a>,
     bytes: u64,
+    path: &'a Path,
 }
 
-impl<R: S3VersionReader> S3VersionReader for AdmittedRead<'_, R> {
-    type Body = R::Body;
+impl<'a, R: S3VersionReader> S3VersionReader for AdmittedRead<'a, R> {
+    type Body = AdmittedBody<'a, R::Body>;
 
     fn workspace(&self) -> &str {
         self.inner.workspace()
@@ -184,10 +199,38 @@ impl<R: S3VersionReader> S3VersionReader for AdmittedRead<'_, R> {
         limit: u64,
         deadline: Instant,
     ) -> Result<S3VersionRead<Self::Body>, S3VersionReadError> {
-        self.permit
-            .begin(self.bytes)
+        let exchange = self
+            .permit
+            .begin(self.bytes, Operation::Get, self.path, deadline)
             .map_err(|_| S3VersionReadError::Unverified)?;
-        self.inner.get_version(key, version, limit, deadline)
+        match self.inner.get_version(key, version, limit, deadline) {
+            Ok(read) => Ok(S3VersionRead {
+                returned_version_id: read.returned_version_id,
+                body: AdmittedBody(Some((read.body, exchange))),
+            }),
+            Err(error) => {
+                exchange.finish(false);
+                Err(error)
+            }
+        }
+    }
+}
+
+struct AdmittedBody<'a, R>(Option<(R, ProviderExchange<'a>)>);
+
+impl<R: Read> Read for AdmittedBody<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.as_mut().expect("live provider body").0.read(buffer)
+    }
+}
+
+impl<R> Drop for AdmittedBody<'_, R> {
+    fn drop(&mut self) {
+        if let Some((body, exchange)) = self.0.take() {
+            // The exact source FD still counts even after the remote exits.
+            drop(body);
+            exchange.finish(false);
+        }
     }
 }
 
@@ -327,39 +370,30 @@ mod tests {
         }
         let (pool, demand) = admission(8, 1);
         let (_local, permit) = pool.try_attempt(&demand).unwrap();
-        let mut permit = permit.unwrap();
+        let permit = permit.unwrap();
         let inner = SyntheticRead(Cell::new(0));
         let reader = AdmittedRead {
             inner,
             permit: &permit,
             bytes: 3,
+            path: Path::new("/unused"),
         };
         assert_eq!(reader.workspace(), "synthetic"); // metadata-only bind/replay
         assert_eq!(permit.check_ready(3), Ok(()));
-        assert_eq!(
-            reader
-                .get_version("key", "exact", 3, deadline())
-                .unwrap()
-                .body,
-            b"yes"
-        );
+        let mut body = reader
+            .get_version("key", "exact", 3, deadline())
+            .unwrap()
+            .body;
+        let mut actual = Vec::new();
+        body.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, b"yes");
+        assert_eq!(permit.check_ready(3), Err(Refusal::Unavailable));
+        drop(body);
         assert!(matches!(
             reader.get_version("key", "exact", 3, deadline()),
             Err(S3VersionReadError::Unverified)
         ));
         assert_eq!(reader.inner.0.get(), 1);
-        // This test supplies independent terminal evidence, unlike a wire reply.
-        let inner = reader.inner;
-        permit.confirm_cleanup();
-        let reader = AdmittedRead {
-            inner,
-            permit: &permit,
-            bytes: 3,
-        };
-        assert!(matches!(
-            reader.get_version("key", "exact", 3, deadline()),
-            Err(S3VersionReadError::MissingVersion)
-        ));
         assert_eq!(permit.check_ready(3), Err(Refusal::Unavailable));
     }
 
@@ -446,17 +480,119 @@ mod tests {
     #[test]
     #[ignore = "requires Linux user/network namespaces and mapped subordinate roles"]
     fn stage_provider_roles() {
+        role_fixture("stage");
+    }
+
+    #[test]
+    #[ignore = "requires mapped Linux roles and offline Botocore fixture packages"]
+    fn cleanup_provider_roles() {
+        role_fixture("cleanup");
+    }
+
+    fn role_fixture(mode: &str) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let status = Command::new("unshare")
             .args(["--user", "--map-root-user", "--map-auto", "--net"])
             .arg(env::var_os("NATIVE_PROVIDER_FIXTURE_PYTHON").unwrap_or("python3".into()))
             .args(["-B", "-m", "tools.tests.native_provider_read_subprocess"])
             .arg(env::current_exe().unwrap())
-            .arg("stage")
+            .arg(mode)
             .current_dir(root)
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    #[ignore = "spawned only by cleanup_provider_roles under the mapped caller UID"]
+    fn cleanup_native_caller() {
+        use crate::runner::admission::CleanupOwner;
+        use flow_store::artifact_verification::verify_configured_s3_version;
+        use std::os::unix::net::UnixStream;
+
+        const BUCKET: &str = "provider-read-fixture";
+        const WORKSPACE: &str = "workspace:r128:abababababababababababababababab";
+        let case = env::var("NATIVE_PROVIDER_FIXTURE_CASE").unwrap();
+        let endpoint = Path::new("/proc/self/cwd").join(&case).join("endpoint");
+        let put = endpoint.join("put");
+        let get = endpoint.join("get");
+        let provider = ProviderObjects::new(
+            &put,
+            &get,
+            ProviderReadRoles {
+                provider_uid: 1,
+                caller_uid: 2,
+                task_uid: 3,
+            },
+            WORKSPACE,
+            BUCKET,
+        )
+        .unwrap();
+        let bytes = b"provider fixture\0".repeat(5000);
+        let size = bytes.len() as u64;
+        let (pool, demand) = admission(size, 1);
+        let (local, permit) = pool.try_attempt(&demand).unwrap();
+        let mut permit = permit.unwrap();
+        let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
+        permit
+            .attach_owner(CleanupOwner::new(control, &get, &put).unwrap())
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let reference = |version| {
+            ArtifactRef::s3(WORKSPACE, &blob_digest(&bytes), size, BUCKET, version).unwrap()
+        };
+        if matches!(case.as_str(), "cleanup-sequential" | "cleanup-mismatch") {
+            let input = reference("retained-v1");
+            let sink = StagedObject::input(
+                InputResolver::Provider(&provider, &permit),
+                &input,
+                size,
+                deadline,
+            )
+            .unwrap();
+            let mut data = Vec::new();
+            File::from(sink.reader().unwrap())
+                .read_to_end(&mut data)
+                .unwrap();
+            assert_eq!(data, bytes);
+            assert_eq!(permit.check_ready(size), Ok(()));
+        }
+        let output = || {
+            let stage = StagedObject::output(size).unwrap();
+            File::from(stage.writer().unwrap())
+                .write_all(&bytes)
+                .unwrap();
+            stage.freeze(size, size).unwrap()
+        };
+        let result = provider.upload_once(&permit, output(), deadline);
+        if case == "cleanup-unknown" {
+            assert_eq!(result, Err(UploadFailure::OutcomeUnknown));
+            assert_eq!(permit.check_ready(size), Err(Refusal::Unavailable));
+        } else {
+            let uploaded = result.unwrap();
+            assert_eq!(uploaded, reference("fixture+1/="));
+            let reader = provider.reader(&permit, &uploaded).unwrap();
+            let verified = verify_configured_s3_version(&reader, &uploaded, size, deadline);
+            if case == "cleanup-sequential" {
+                assert!(verified.is_ok());
+                assert_eq!(permit.check_ready(size), Ok(()));
+            } else {
+                assert_eq!(verified, Err(Error("ARTIFACT_IO")));
+            }
+        }
+        assert_eq!(
+            provider.upload_once(&permit, output(), deadline),
+            Err(UploadFailure::Admission(Refusal::Unavailable))
+        );
+        drop((local, permit));
+        if matches!(case.as_str(), "cleanup-withheld" | "cleanup-mismatch") {
+            assert!(matches!(pool.try_attempt(&demand), Err(Refusal::Saturated)));
+        } else {
+            // Even unknown PUT can relinquish its *local* resources, without
+            // changing its outcome or allowing this attempt to continue.
+            assert!(pool.try_attempt(&demand).is_ok());
+        }
     }
 
     #[test]

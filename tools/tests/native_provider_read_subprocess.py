@@ -5,6 +5,7 @@ import os
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -139,6 +140,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             "upload-stage-zero", "upload-stage-prefix", "upload-stage-cap", "upload-stage-corrupt",
             "upload-stage-refused", "upload-stage-unknown", "upload-stage-wrong-peer",
         ),
+        "cleanup": ("cleanup-sequential", "cleanup-unknown", "cleanup-withheld", "cleanup-mismatch"),
     }[mode]
     supervised = mode in ("supervised", "fenced")
     test = {
@@ -147,6 +149,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "supervised": "provider_native_upload_role",
         "fenced": "fenced_native_caller",
         "stage": "runner::object_io::provider::tests::stage_native_caller",
+        "cleanup": "runner::object_io::provider::tests::cleanup_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
     with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=".") as directory:
@@ -163,10 +166,84 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             shutil.copyfile(source, dest)
             os.chown(dest, 0, role.FIXTURE_GID)
             dest.chmod(permissions)
-        if supervised:
+        if supervised or mode == "cleanup":
             stage_supervised(scratch, fixture.parents[1], role)
         for index, case in enumerate(cases):
-            run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
+            if mode == "cleanup":
+                run_cleanup_case(scratch, role, test, case)
+            else:
+                run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
+
+
+def run_cleanup_case(scratch, role, test, case):
+    """Fixture provisioner: exclusive listener and direct bootstrap parent."""
+    endpoint = scratch / case / "endpoint"
+    endpoint.mkdir(parents=True)
+    (endpoint / "retained-input").write_bytes(role.DATA)
+    os.chown(endpoint, role.PROVIDER, role.FIXTURE_GID)
+    endpoint.chmod(0o750)
+    deadline = monotonic() + 12
+    setup = (
+        "import sys; sys.path.insert(0, '/proc/self/cwd'); "
+        "sys.path.append('/proc/self/cwd/deps'); "
+        "from tools.tests.native_provider_supervised import listener; "
+        "listener(sys.argv[1], sys.argv[2], float(sys.argv[3]), cleanup_owner=True)"
+    )
+
+    def stop(process):
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=2)
+
+    with ExitStack() as cleanup:
+        cleanup.callback(os.chown, endpoint, 0, role.FIXTURE_GID)
+        owner, caller = socket.socketpair()
+        cleanup.enter_context(owner)
+        with caller:
+            native = subprocess.Popen(
+                ["/proc/self/cwd/client", "--ignored", "--exact", test, "--nocapture"],
+                cwd=scratch, user=role.CALLER, group=role.FIXTURE_GID, extra_groups=(),
+                stdin=caller, env={"NATIVE_PROVIDER_FIXTURE_CASE": case},
+            )
+        cleanup.callback(stop, native)
+        steps = {"cleanup-sequential": b"GPG", "cleanup-mismatch": b"GP"}.get(case, b"P")
+        layout = struct.Struct("!Qc")
+        for sequence, op in enumerate(steps, start=1):
+            frame = bytearray()
+            while len(frame) < layout.size:
+                owner.settimeout(role.remaining(deadline))
+                chunk = owner.recv(layout.size - len(frame))
+                role.check(chunk, "caller closed before the exchange start")
+                frame.extend(chunk)
+            role.check(frame == layout.pack(sequence, bytes([op])), "wrong attempt exchange start")
+            step = "get" if op == ord("G") else "put"
+            for suffix in ("", ".ready", ".trace"):
+                (endpoint / (step + suffix)).unlink(missing_ok=True)
+            provider = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-B", "-c", setup, case, step, str(deadline)],
+                cwd=scratch, user=role.PROVIDER, group=role.FIXTURE_GID, extra_groups=(),
+                stdin=subprocess.DEVNULL, env={},
+            )
+            try:
+                while not (endpoint / (step + ".ready")).exists():
+                    role.check(provider.poll() is None, "bootstrap exited before readiness")
+                    sleep(min(0.01, role.remaining(deadline)))
+                owner.sendall(layout.pack(sequence, b"R"))
+                # The trusted program exits zero only after the private
+                # listener has closed and the pidfd-supervised child is reaped.
+                role.check(provider.wait(timeout=role.remaining(deadline)) == 0, "bootstrap not clean")
+            finally:
+                stop(provider)
+            if case != "cleanup-withheld":
+                terminal_sequence = sequence - 1 if case == "cleanup-mismatch" and sequence == 2 else sequence
+                owner.sendall(layout.pack(terminal_sequence, b"T"))
+
+        # Leave the owner channel live to distinguish withheld proof from EOF;
+        # observe the remainder through caller exit and reject any repeat.
+        owner.settimeout(role.remaining(deadline))
+        role.check(owner.recv(1) == b"", "native caller attempted another exchange")
+        role.check(native.wait(timeout=role.remaining(deadline)) == 0, f"native {case} failed")
+    print(f"PASS native provider {case}: {len(steps)} owned boots, no extra exchange", flush=True)
 
 
 def run_case(scratch, role, test, case, supervised, workspace, pg_fd, index):

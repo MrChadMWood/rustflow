@@ -3,7 +3,11 @@
 
 use super::{child::MAX_STAGE_INPUTS, wire::Task};
 use flow_model::ordinary_object::{MAX_OBJECT_BYTES, ObjectPlan};
-use std::{cell::Cell, collections::BTreeSet, sync::Mutex};
+use std::{cell::Cell, collections::BTreeSet, path::Path, sync::Mutex, time::Instant};
+
+#[path = "admission/provider_cleanup.rs"]
+mod provider_cleanup;
+pub(super) use provider_cleanup::{CleanupOwner, Operation};
 
 pub(super) const MAX_INPUT_STAGE_BYTES: u64 = 2 * MAX_OBJECT_BYTES;
 
@@ -199,6 +203,9 @@ impl LocalAdmission {
                 lane: &self.ordinary,
                 peak,
                 pending: Cell::new(None),
+                owner: None,
+                uploaded: Cell::new(false),
+                held: Cell::new(false),
             }),
         ))
     }
@@ -276,36 +283,100 @@ pub(super) struct ProviderPermit<'a> {
     lane: &'a Lane,
     peak: Usage,
     pending: Cell<Option<u64>>,
+    owner: Option<CleanupOwner>,
+    uploaded: Cell<bool>,
+    held: Cell<bool>,
 }
 
 impl ProviderPermit<'_> {
+    /// Provision once, before using this reservation. The protected control
+    /// channel must be exclusive to this attempt and its bound data endpoints.
+    #[allow(dead_code, reason = "no installed deployment owner")]
+    pub(super) fn attach_owner(&mut self, owner: CleanupOwner) -> Result<(), Refusal> {
+        self.check_ready(0)?;
+        // At least one caller control FD in addition to the transport floor.
+        // The deployment must provision the larger real topology separately.
+        if self.owner.is_some() || self.uploaded.get() || self.peak.fds < 5 {
+            return Err(Refusal::Invalid);
+        }
+        self.owner = Some(owner);
+        Ok(())
+    }
+
     pub(super) fn check_ready(&self, bytes: u64) -> Result<(), Refusal> {
         if bytes > self.peak.bytes {
             return Err(Refusal::Invalid);
         }
-        if self.pending.get().is_some() {
+        if self.pending.get().is_some() || self.held.get() {
             return Err(Refusal::Unavailable);
         }
         Ok(())
     }
 
-    pub(super) fn begin(&self, bytes: u64) -> Result<(), Refusal> {
+    pub(super) fn check_upload_ready(&self, bytes: u64) -> Result<(), Refusal> {
         self.check_ready(bytes)?;
-        self.pending.set(Some(bytes));
+        if self.uploaded.get() {
+            return Err(Refusal::Unavailable);
+        }
         Ok(())
     }
 
-    /// Only the trusted owner may call this, after matching terminal cleanup
-    /// of this exchange (or proof no resources started), including local
-    /// handles/queued rights and provider bootstrap/children. This says nothing
-    /// about S3 finality or claim authority. No installed source of this proof.
-    pub(super) fn confirm_cleanup(&mut self) {
-        self.pending.set(None);
+    pub(super) fn begin(
+        &self,
+        bytes: u64,
+        operation: Operation,
+        path: &Path,
+        deadline: Instant,
+    ) -> Result<ProviderExchange<'_>, Refusal> {
+        if operation == Operation::Put {
+            self.check_upload_ready(bytes)?;
+            self.uploaded.set(true);
+        } else {
+            self.check_ready(bytes)?;
+        }
+        self.pending.set(Some(bytes));
+        let sequence = self
+            .owner
+            .as_ref()
+            .map(|owner| owner.start(operation, path, deadline))
+            .transpose()?;
+        Ok(ProviderExchange {
+            pending: &self.pending,
+            held: &self.held,
+            owner: self.owner.as_ref().zip(sequence),
+            deadline,
+        })
+    }
+}
+
+/// A non-reusable ticket tied to the exact live reservation. Dropping it
+/// without observation deliberately leaves debt. No cleanup comes from IPC.
+#[must_use]
+pub(super) struct ProviderExchange<'a> {
+    pending: &'a Cell<Option<u64>>,
+    held: &'a Cell<bool>,
+    owner: Option<(&'a CleanupOwner, u64)>,
+    deadline: Instant,
+}
+
+impl ProviderExchange<'_> {
+    /// Call only after closing all caller-owned exchange FDs; the deployment
+    /// owner accounts for the other end and any queued rights/children.
+    pub(super) fn finish(self, hold: bool) {
+        if hold {
+            self.held.set(true);
+        }
+        if let Some((owner, sequence)) = self.owner
+            && owner.terminal(sequence, self.deadline)
+        {
+            self.pending.set(None);
+        }
     }
 }
 
 impl Drop for ProviderPermit<'_> {
     fn drop(&mut self) {
+        drop(self.owner.take());
         let release = if let Some(bytes) = self.pending.get() {
             // If the owner is lost, retain the exact-byte/FD/exchange debt for
             // this admission instance. No timeout or speculative refund.
@@ -476,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn only_terminal_cleanup_allows_reuse_and_release_of_pending_exchange() {
+    fn dropping_exchange_without_owner_does_not_release_its_reservation() {
         let pool = LocalAdmission::new(Limits {
             tasks: 1,
             providers: 1,
@@ -485,18 +556,17 @@ mod tests {
         .unwrap();
         let d = demand(Some(8));
         let (local, provider) = pool.try_attempt(&d).unwrap();
-        let mut provider = provider.unwrap();
-        assert_eq!(provider.begin(9), Err(Refusal::Invalid));
-        assert_eq!(provider.begin(0), Ok(())); // empty payload still uses a bootstrap and FDs
-        assert_eq!(provider.begin(0), Err(Refusal::Unavailable));
+        let provider = provider.unwrap();
+        let start =
+            |bytes| provider.begin(bytes, Operation::Get, Path::new("/unused"), Instant::now());
+        assert!(matches!(start(9), Err(Refusal::Invalid)));
+        start(0).unwrap().finish(false); // empty payload still uses a bootstrap and FDs
+        assert!(matches!(start(0), Err(Refusal::Unavailable)));
         drop(local);
         assert!(pool.try_attempt(&demand(None)).is_ok());
         assert!(matches!(pool.try_attempt(&d), Err(Refusal::Saturated)));
-        provider.confirm_cleanup();
-        assert_eq!(provider.begin(8), Ok(()));
-        provider.confirm_cleanup();
         drop(provider);
-        assert!(pool.try_attempt(&d).is_ok());
+        assert!(matches!(pool.try_attempt(&d), Err(Refusal::Saturated)));
     }
 
     #[test]
@@ -509,7 +579,11 @@ mod tests {
             })
             .unwrap();
             let (local, provider) = pool.try_attempt(&d).unwrap();
-            provider.as_ref().unwrap().begin(bytes).unwrap();
+            let _ = provider
+                .as_ref()
+                .unwrap()
+                .begin(bytes, Operation::Get, Path::new("/unused"), Instant::now())
+                .unwrap();
             drop((local, provider));
             assert_eq!(pool.try_attempt(&d).is_ok(), fits);
         }
@@ -525,7 +599,11 @@ mod tests {
         ] {
             let pool = LocalAdmission::new(caps).unwrap();
             let (local, provider) = pool.try_attempt(&d).unwrap();
-            provider.as_ref().unwrap().begin(0).unwrap();
+            let _ = provider
+                .as_ref()
+                .unwrap()
+                .begin(0, Operation::Get, Path::new("/unused"), Instant::now())
+                .unwrap();
             drop((local, provider));
             assert!(matches!(pool.try_attempt(&d), Err(Refusal::Saturated)));
             assert!(pool.try_attempt(&demand(None)).is_ok());
