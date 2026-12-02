@@ -42,6 +42,8 @@ use std::{
 
 #[path = "../../../../../../flow-store-postgres/tests/support/renewal_ack.rs"]
 mod fixture;
+#[path = "publisher_owner.rs"]
+mod publisher_owner;
 #[path = "../../../../../../flow-store-postgres/tests/support/hold_commit.rs"]
 mod relay;
 
@@ -96,9 +98,32 @@ fn replacement_receipt_caller() {
         Path::new("shared-versions").read_dir().unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
     );
-    let observer = PostgresTasks::open_local_preview(connect()).unwrap();
-    let deployment = observer.deployment();
     let (dir, config) = pg_endpoint();
+    let config = publisher_owner::with_user(config, "rf_discovery");
+    let mut reader = connect_via(&dir, config.clone());
+    let state = reader
+        .query_one(
+            "SELECT NOT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = 'rf_publisher'",
+            &[],
+        )
+        .unwrap();
+    assert!(state.get::<_, bool>(0));
+    assert_eq!(
+        reader
+            .simple_query("DELETE FROM flow_prepared_ordinary_test.pin")
+            .unwrap_err()
+            .code(),
+        Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    assert_eq!(
+        reader
+            .simple_query("UPDATE flow_native_v1.deployment SET active = false")
+            .unwrap_err()
+            .code(),
+        Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    let observer = PostgresTasks::open_local_preview(reader).unwrap();
+    let deployment = observer.deployment();
     let upstream = dir.join(".s.PGSQL.5432");
     // The caller has only the fixture's DB endpoint and original scoped commit
     // identity, no transport to a provider/task and no serialized producer state.
@@ -159,7 +184,13 @@ fn pg_endpoint() -> (PathBuf, tokio_postgres::Config) {
     let mut config = tokio_postgres::Config::new();
     config
         .ssl_mode(tokio_postgres::config::SslMode::Disable)
-        .user("postgres")
+        .user(
+            if env::var_os("NATIVE_PROVIDER_FIXTURE_REPLACEMENT").is_some() {
+                "rf_native"
+            } else {
+                "postgres"
+            },
+        )
         .dbname(&db);
     (PathBuf::from(format!("/proc/self/fd/{fd}")), config)
 }
@@ -661,6 +692,7 @@ pub(super) fn replacement(
         assert!(!Path::new("../replacement-producer").try_exists().unwrap());
         assert_eq!(fs::read_dir("private").unwrap().count(), 0);
     }
+    let publisher = (index == 0).then(publisher_owner::caller_port);
     let source = format!(
         r#"from flow_sdk.local import task
 
@@ -727,18 +759,43 @@ def missing(value):
         retained_objects: Default::default(),
     });
     let provider_cutoff = handoff.deadline().unwrap();
-    let (mut store, native_cutoff) = if index == 0 {
-        let mut admin = connect();
+    let mut store = PostgresTasks::open_local_preview(connect()).unwrap();
+    let native_cutoff = if index == 0 {
+        let mut sql = connect();
+        // The native caller owns its ordinary task decisions, not roles or
+        // either inventory table. These are actual PostgreSQL ACL checks.
+        for statement in [
+            "CREATE ROLE rf_should_not_exist",
+            "SET ROLE rf_publisher",
+            "UPDATE flow_native_v1.deployment SET active = false",
+            "INSERT INTO flow_prepared_ordinary_test.publisher DEFAULT VALUES",
+        ] {
+            assert_eq!(
+                sql.simple_query(statement).unwrap_err().code(),
+                Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+            );
+        }
+        let (dir, config) = pg_endpoint();
+        for role in ["postgres", "rf_publisher"] {
+            let denied = Config::from(publisher_owner::with_user(config.clone(), role))
+                .host_path(&dir)
+                .connect_timeout(Duration::from_secs(2))
+                .connect(NoTls)
+                .err()
+                .expect("native caller must not authenticate as an owner or publisher");
+            assert_eq!(
+                denied.code(),
+                Some(&postgres::error::SqlState::INVALID_AUTHORIZATION_SPECIFICATION)
+            );
+        }
         let (version, now): (String, i64) = {
-            let row = admin.query_one(
+            let row = sql.query_one(
                 "SELECT current_setting('server_version_num'), floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint", &[],
             ).unwrap();
             (row.get(0), row.get(1))
         };
         assert_eq!(version, "160004");
         let cutoff = now + 42_000;
-        let mut store = PostgresTasks::initialize_local_preview(admin).unwrap();
-        inventory::initialize(&mut connect()).unwrap();
         store
             .submit_shared_object_plan_with_deadlines(
                 &entries.each_ref().map(|entry| PreviewSubmission {
@@ -750,9 +807,9 @@ def missing(value):
                 &[(NAMES[0].into(), cutoff)].into(),
             )
             .unwrap();
-        (store, Some(cutoff))
+        Some(cutoff)
     } else {
-        (PostgresTasks::open_local_preview(connect()).unwrap(), None)
+        None
     };
     let observer = PostgresTasks::open_local_preview(connect()).unwrap();
     let entry = &entries[index];
@@ -895,26 +952,10 @@ def missing(value):
     if let Some(cutoff) = native_cutoff {
         let prepared = PreparedOrdinary::new(envelope.0, envelope.1).unwrap();
         let authority = provider_cutoff.min(upload.window().unwrap().io_deadline());
-        // Dedicated charged exchange: publication does not spend the separate
-        // acceptance owner or alter the inventory's immutable row quota.
+        // A dedicated charged exchange with the deployment publisher, not a
+        // connection as the deployment owner or the publisher login.
         pool.try_control(CONTROL_FDS).unwrap().retain();
-        let publish = |socket| {
-            inventory::publish(
-                &inventory::Inventory {
-                    socket,
-                    config: &config,
-                },
-                &prepared,
-                authority.min(Instant::now() + SQL_BUDGET),
-            )
-        };
-        let publication = if publication_lost() {
-            let path = Path::new("private/publication.sock");
-            // The inventory owner uses one transaction, no native attach.
-            withhold_commit(path, &upstream, 1, || publish(path))
-        } else {
-            publish(&upstream)
-        };
+        let publication = publisher_owner::publish(publisher.unwrap(), &upload, &prepared);
         let result = inventory::send_after_fresh(publication, || {
             accept_replacement(
                 pool,
@@ -963,8 +1004,7 @@ def missing(value):
         // One dispatch and one pin, no native or local repeat.
         let mut sql = connect();
         let rows = sql.query(
-            "SELECT a.id, a.deadline_ms, a.state, i.deadline_at_ms,
-                    (SELECT count(*) FROM flow_prepared_ordinary_test.pin)
+            "SELECT a.id, a.deadline_ms, a.state, i.deadline_at_ms
              FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run, revision, task)
              WHERE a.run = $1 AND a.revision = $2 AND a.task = $3",
             &[&id.run, &id.revision, &id.task],
@@ -979,7 +1019,6 @@ def missing(value):
             if accepted { "complete" } else { "active" }
         );
         assert_eq!(row.get::<_, i64>(3), cutoff);
-        assert_eq!(row.get::<_, i64>(4), 1);
         return;
     }
     let (completion, bundle) = envelope;

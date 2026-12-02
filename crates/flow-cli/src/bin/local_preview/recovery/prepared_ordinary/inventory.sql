@@ -13,6 +13,7 @@ CREATE TABLE flow_prepared_ordinary_test.publisher (
     -- native owner. This commits to the full fence, not just the key.
     digest bytea NOT NULL CHECK (octet_length(digest) = 32),
     expires_ms bigint NOT NULL,
+    retired boolean NOT NULL DEFAULT false,
     UNIQUE (namespace, incarnation, commit_key),
     UNIQUE (namespace, incarnation, attempt)
 );
@@ -68,7 +69,8 @@ BEGIN
     END IF;
     SELECT p.* INTO binding FROM flow_prepared_ordinary_test.publisher p
         JOIN pg_catalog.pg_roles r ON r.oid = p.role_oid AND r.rolname = p.role_name
-        WHERE r.rolname = session_user;
+        WHERE r.rolname = session_user AND r.rolcanlogin AND NOT p.retired
+        FOR SHARE OF p;
     IF NOT FOUND OR sha256(envelope) <> binding.digest THEN RETURN 'denied'; END IF;
     RETURN flow_prepared_ordinary_test.pin_exact(
         binding.namespace, binding.incarnation, binding.commit_key, envelope, binding.digest, binding.expires_ms

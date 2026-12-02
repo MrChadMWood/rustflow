@@ -203,6 +203,7 @@ pub fn fixture_bind_original_ordinary<E: From<Error>>(
     path: &Path,
     config: &Config,
     admission: &Admission,
+    confirmed_until_ms: i64,
     until: Instant,
     bind: impl FnOnce(&mut dyn FixtureSql, i64) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -224,11 +225,16 @@ pub fn fixture_bind_original_ordinary<E: From<Error>>(
     }
     ordinary_object::check_cutoff_route(&mut tx, &fence.deployment, live)?;
     let (attempt, now) = active_fence(&mut tx, invocation.as_ref(), fence)?;
-    let expires = admission.lease_until_ms.min(attempt.deadline);
-    if now >= expires {
+    // A later durable deadline might be from a renewal whose reply was lost.
+    // Never derive confirmed authority from it. The trusted original caller
+    // supplies its acknowledged window; the database is only an upper bound.
+    if confirmed_until_ms < admission.lease_until_ms
+        || confirmed_until_ms > attempt.deadline
+        || now >= confirmed_until_ms
+    {
         return Err(Error::Rejected(Rejection::Stale).into());
     }
-    bind(&mut tx, expires)?;
+    bind(&mut tx, confirmed_until_ms)?;
     tx.commit()?;
     Ok(())
 }

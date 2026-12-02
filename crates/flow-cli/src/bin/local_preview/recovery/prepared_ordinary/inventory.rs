@@ -5,7 +5,6 @@ use flow_model::native_task::Admission;
 use flow_store_postgres::owned_control::{
     FixtureMode, FixtureSql, fixture_bind_original_ordinary, fixture_transaction,
 };
-use postgres::Client;
 use std::path::Path;
 use tokio_postgres::Config;
 
@@ -57,7 +56,7 @@ pub(in crate::runner) struct Inventory<'a> {
     pub(in crate::runner) config: &'a Config,
 }
 
-pub(in crate::runner) fn initialize(client: &mut Client) -> Result<()> {
+pub(in crate::runner) fn initialize(client: &mut impl postgres::GenericClient) -> Result<()> {
     // Only a disposable test provisions this table. No native migration and
     // no IF NOT EXISTS: the fixture must not adopt someone's existing table.
     client.batch_execute(&format!(
@@ -85,6 +84,7 @@ pub(in crate::runner) fn bind_original(
     owner: &Inventory<'_>,
     publisher_login: &str,
     admission: &Admission,
+    confirmed_until_ms: i64,
     stable_commit: &str,
     prepared: &PreparedOrdinary,
     until: Instant,
@@ -101,6 +101,7 @@ pub(in crate::runner) fn bind_original(
         owner.socket,
         owner.config,
         admission,
+        confirmed_until_ms,
         until,
         |tx, expires| {
             durable(tx)?;
@@ -116,6 +117,30 @@ pub(in crate::runner) fn bind_original(
             if inserted != 1 {
                 return Err(InventoryError::Denied);
             }
+            Ok(())
+        },
+    )
+}
+
+/// This fixture's dedicated role is never recycled. Keep the binding as a
+/// retired tombstone, not a reusable slot; pin discovery is unaffected.
+pub(in crate::runner) fn retire_replacement_publisher(
+    owner: &Inventory<'_>,
+    until: Instant,
+) -> Result<()> {
+    fixture_transaction(
+        owner.socket,
+        owner.config,
+        FixtureMode::Publish,
+        until,
+        SETTINGS,
+        |tx| {
+            durable(tx)?;
+            tx.batch_execute(
+                "ALTER ROLE rf_publisher NOLOGIN;
+            UPDATE flow_prepared_ordinary_test.publisher SET retired = true
+            WHERE role_name = 'rf_publisher'",
+            )?;
             Ok(())
         },
     )

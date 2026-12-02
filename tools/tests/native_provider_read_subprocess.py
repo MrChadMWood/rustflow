@@ -126,6 +126,17 @@ ATTEMPT_FENCED_CASES = ("cleanup-task-fenced", "cleanup-task-fenced-stale")
 CLAIM_LOST_CASE = "cleanup-task-fenced-claim-lost"
 CLAIM_DEADLINE_CASE = "cleanup-task-fenced-claim-deadline"
 REPLACEMENT_CASES = ("replacement-producer", "replacement-consumer", "replacement-missing")
+PUBLISHER_TESTS = "runner::object_io::provider::attempt_fenced_fixture::publisher_owner::"
+
+
+def replacement_db_env(pg):
+    return {"NATIVE_PROVIDER_FIXTURE_PG_FD": str(pg[0]),
+            "NATIVE_PROVIDER_FIXTURE_PG_DB": pg[1],
+            "NATIVE_PROVIDER_FIXTURE_REPLACEMENT": "1"}
+
+
+def publisher_test(case):
+    return [str(Path.cwd() / "client"), "--ignored", "--exact", PUBLISHER_TESTS + case, "--nocapture"]
 
 
 def main(binary, mode="read", workspace=None, pg_fd=None):
@@ -260,6 +271,8 @@ def queue_client(case, deadline):
 
 
 def run_replacement(role, test, pg, withhold_publication):
+    subprocess.run(publisher_test("replacement_provision"), env=replacement_db_env(pg),
+                   stdin=subprocess.DEVNULL, pass_fds=(pg[0],), check=True, timeout=8)
     versions = Path("shared-versions")
     versions.mkdir(mode=0o700)
     os.chown(versions, role.PROVIDER, role.PROVIDER)
@@ -273,7 +286,7 @@ def run_replacement(role, test, pg, withhold_publication):
     shutil.rmtree(producer)
     print("producer exited and was reaped; removed its entire attempt directory", flush=True)
     # New caller, no provider or task rendezvous, no producer files or envelope.
-    env = {"NATIVE_PROVIDER_FIXTURE_PG_FD": str(pg[0]), "NATIVE_PROVIDER_FIXTURE_PG_DB": pg[1]}
+    env = replacement_db_env(pg)
     if withhold_publication:
         env["NATIVE_PROVIDER_FIXTURE_WITHHOLD_PUBLICATION"] = "1"
     subprocess.run(
@@ -383,6 +396,20 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
         if pg:
             env["NATIVE_PROVIDER_FIXTURE_PG_FD"] = str(pg[0])
             env["NATIVE_PROVIDER_FIXTURE_PG_DB"] = pg[1]
+        pass_fds = (pg[0],) if pg else ()
+        publisher = None
+        publisher_port = None
+        if replacement:
+            env.update(replacement_db_env(pg))
+        if case == "replacement-producer":
+            owner_port, caller_port = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            publisher_port = cleanup.enter_context(caller_port)
+            publisher_dir = base / "publisher-owner"
+            publisher_dir.mkdir(mode=0o700)
+            with owner_port:
+                publisher = subprocess.Popen(publisher_test("replacement_publisher"), env=env.copy(),
+                                             cwd=publisher_dir, stdin=owner_port, pass_fds=pass_fds)
+            cleanup.callback(lambda: publisher.wait(timeout=role.remaining(cutoff + 3)))
         if deployed_task:
             task_listener = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
             task_address = f"rustflow-task-{os.urandom(16).hex()}"
@@ -418,9 +445,11 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             native = subprocess.Popen(
                 argv,
                 user=role.CALLER, group=role.CALLER, extra_groups=(),
-                stdin=subprocess.DEVNULL if handoff else caller,
-                env=env, pass_fds=(pg[0],) if pg else (), cwd=base if replacement else None,
+                stdin=publisher_port if publisher_port is not None else (subprocess.DEVNULL if handoff else caller),
+                env=env, pass_fds=pass_fds, cwd=base if replacement else None,
             )
+            if publisher is not None:
+                caller_port.close()
         with ExitStack() as process:
             pidfd = os.pidfd_open(native.pid)
             process.callback(os.close, pidfd)
@@ -485,6 +514,9 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             else:
                 role.check(case != "cleanup-unconfirmed", "owner certified failed bootstrap")
             role.check(native.wait(timeout=role.remaining(cutoff + 2)) == 0, f"native {case} failed")
+            if publisher is not None:
+                role.check(publisher.wait(timeout=role.remaining(cutoff + 2)) == 0,
+                           "deployment publisher failed to retire")
         if deployed_task:
             should_run = case == "cleanup-task" or (pg is not None and case != "replacement-missing")
             expected_status = 0 if should_run else 125

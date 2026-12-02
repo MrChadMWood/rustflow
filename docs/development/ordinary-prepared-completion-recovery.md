@@ -1,7 +1,8 @@
 # Ordinary shared prepared-completion recovery (internal)
 
-This is a slice of R32-M3-03 / R32-P03. It covers one ordinary successful
-versioned shared return, not general result bundles or a new completion command.
+This is a slice of R32-M2-01 and R32-M3-03 / R32-P03. It covers one ordinary
+successful versioned shared return, not general result bundles or a new
+completion command.
 The Linux `flow-local` recovery test module is not selected by the installed
 runner or recovery CLI.
 
@@ -106,6 +107,10 @@ identities. The tested publisher uses synchronous COMMIT on a one-shot owned
 connection, and no local or private-path CAS is involved.
 
 The binding expires no later than the acknowledged lease used for issuance.
+For a renewed lease, the trusted original caller supplies the confirmed window
+returned with its staged upload. The issuer does not adopt the durable deadline
+as evidence of acknowledgment. The native bind checks that the confirmed cutoff
+is live and no later than the durable deadline under lock.
 Publication checks the active deployment and checks that expiry *after* waiting
 for the inventory lock. Cancellation after issuance does not revoke the already
 authorized **metadata bytes** inside that window; it still removes native
@@ -135,17 +140,54 @@ acceptance, launching a task, PUT/GET, retry, or inferring provider cleanup.
 Recovery I/O can have its own bounded deadline but cannot extend the original
 task or attempt cutoff or reactivate an old fence.
 
+## Mapped replacement publisher lifecycle
+
+The [mapped replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-ordinary-return-opt-in)
+uses a launcher-assigned connected Unix socket pair to deliver one **mediated
+publish** operation to the original native caller, not a reusable SQL login.
+Only the deployment owner may authenticate as the fixture publisher. PostgreSQL
+peer authentication matches mapped kernel identities: the owner sets up the
+schemas and roles; the ordinary caller gets native data-plane SQL but no
+inventory mutation, role administration or publisher access; the fresh
+metadata caller selects a SQL role with inventory and native read grants plus
+the column-level `UPDATE (singleton)` privilege needed for the native replay's
+deployment row lock. The column can only hold `true`; the role cannot change
+the deployment identity, active flag, inventory or acceptance. Successive
+native callers share a trusted mapped UID and can choose their SQL role; this
+is not OS isolation between those callers. The task and provider get neither
+the database socket directory FD nor an endpoint of the owner exchange. No
+password is created or handed off in this composition.
+
+The port is preassigned to one trusted producer process, not a way to present a
+serialized admission as proof of a claim or renewal. It takes one bounded
+request with the original admission, confirmed window and canonical envelope;
+the deployment owner chooses the publisher login and stable commit. It runs
+the native live-fence bind, then publishes as the independently authenticated
+restricted role only after the binding COMMIT is acknowledged. Startup, SQL
+and local request/reply have explicit deadlines, clipped to the confirmed
+window. Only a fresh acknowledged publication permits the original send path;
+an unknown or late reply, malformed request or exact repeat never permits it.
+No port or role is reused. The launcher preassigns one owner process, the
+caller retains its publication reservation, and the owner does not recycle any
+of its fixture connections as available backend capacity.
+
+After the single exchange the owner retires the login (`NOLOGIN`) and marks
+its binding retired in one separately bounded transaction. Retirement and
+publication serialize on the binding row; a previously authenticated session
+is not disconnected by `NOLOGIN`, but it cannot use the retired binding. The
+acknowledged retirement does not terminate those sessions, release a database
+slot, cancel the native attempt, or delete/refund a binding, pin or artifact.
+An unacknowledged retirement cannot authorize acceptance or reuse. On fixture
+failure the disposable server is torn down rather than recycling its resources.
+
 ## Blockers to installed wiring
 
-The older combined replacement fixture still trusts its disposable database
-connections; it does not select the role-bound adapter. A deployment row match
-is not authentication, and a writer with unrestricted SQL access can bypass the
-adapter. Installed wiring needs a deployment-owned **publisher provisioner**:
-it must supply the authenticated dedicated publisher endpoint/login to the
-trusted control owner, reserve issuance capacity, bind from that owner's exact
-acknowledged operation and envelope before send, and keep issuer and publisher
-authority out of task/provider environments. The test has no production login
-allocation, credential delivery/revocation or confirmed-renewal binding policy.
+Installed wiring still needs supported deployment identity and provisioner
+allocation (including owner failure and durable retirement/reconciliation),
+production admission capacity, and bounded authenticated remote transport.
+A deployment row match is not authentication, and a writer with unrestricted
+SQL access can bypass the adapter. The mapped role and one-process port policies
+are disposable fixture policies rather than a general authorization model.
 The bounded Unix exchange does not qualify remote TLS/authentication; installed
 use must bound supported remote startup/exchanges or explicitly refuse those
 endpoints. Aggregate admission, retention and restore must not collect unresolved
@@ -220,7 +262,10 @@ the publisher retires at its cutoff before relay release and never sends
 acceptance. Exact repeat supplies no send authority. There is one attempt,
 one binding and one pin, with no native acceptance or outbox row in either
 case. The real native cancellation check refuses further grants under the old
-fence without erasing discovery. Neither role-bound case performs provider I/O.
+fence without erasing discovery. The SQL cases also reject a claimed cutoff
+beyond the durable deadline, verify that `NOLOGIN` denies a new connection, and
+use a preexisting publisher session to distinguish a live session from a retired
+binding. Neither role-bound case performs provider I/O.
 
 The race observes both competing publishers waiting on a real PostgreSQL lock.
 The reader misses the uncommitted pin, then reopens the winner; exact repeat

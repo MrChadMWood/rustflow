@@ -680,10 +680,12 @@ mod tests {
         let handoff = env::var("NATIVE_PROVIDER_FIXTURE_RENDEZVOUS")
             .ok()
             .map(|address| {
-                assert_eq!(
-                    std::fs::read_link("/proc/self/fd/0").unwrap(),
-                    Path::new("/dev/null")
-                );
+                let stdin = std::fs::read_link("/proc/self/fd/0").unwrap();
+                if case == "replacement-producer" {
+                    assert!(stdin.to_str().unwrap().starts_with("socket:["));
+                } else {
+                    assert_eq!(stdin, Path::new("/dev/null"));
+                }
                 let rendezvous = net::socket_with(
                     AddressFamily::UNIX,
                     SocketType::SEQPACKET,

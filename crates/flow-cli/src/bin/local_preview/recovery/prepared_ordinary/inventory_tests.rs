@@ -15,7 +15,7 @@ use flow_store_postgres::{
     PostgresTasks,
     owned_control::{CompletionDeadlines, claim_ordinary_once},
 };
-use postgres::{IsolationLevel, NoTls, config::SslMode};
+use postgres::{Client, IsolationLevel, NoTls, config::SslMode};
 use std::{
     cell::Cell, io::Cursor, os::unix::net::UnixListener, path::PathBuf, sync::mpsc, thread,
     time::Duration,
@@ -233,7 +233,7 @@ fn bound_roles(lose_ack: bool) {
         GRANT EXECUTE ON FUNCTION flow_prepared_ordinary_test.publish(bytea) TO {role}"
         )
     };
-    let writer = login(&mut admin, "inv_writer", &publication_acl("inv_writer"));
+    let writer = login(&mut admin, "rf_publisher", &publication_acl("rf_publisher"));
     let blank = login(&mut admin, "inv_unbound", &publication_acl("inv_unbound"));
     let reader = login(&mut admin, "inv_reader", "GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO inv_reader;
         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO inv_reader");
@@ -250,11 +250,19 @@ fn bound_roles(lose_ack: bool) {
     let observe = || reopen(&discovery, &fence.deployment, stable_commit, until()).unwrap();
     let mut other_op = make(fence, "original");
     other_op.completion.commit = "another-operation".into();
-    let bind = |login, admission, commit, prepared| {
-        bind_original(&owner, login, admission, commit, prepared, until())
+    let bind = |login, admission: &Admission, commit, prepared| {
+        bind_original(
+            &owner,
+            login,
+            admission,
+            admission.lease_until_ms,
+            commit,
+            prepared,
+            until(),
+        )
     };
     assert!(matches!(
-        bind("inv_writer", &admission, stable_commit, &other_op),
+        bind("rf_publisher", &admission, stable_commit, &other_op),
         Err(InventoryError::Denied)
     ));
     let mut false_admission = admission.clone();
@@ -262,7 +270,7 @@ fn bound_roles(lose_ack: bool) {
     let false_prepared = make(&false_admission.fence, "original");
     assert!(matches!(
         bind(
-            "inv_writer",
+            "rf_publisher",
             &false_admission,
             stable_commit,
             &false_prepared
@@ -274,7 +282,19 @@ fn bound_roles(lose_ack: bool) {
         publish_bound(&author, &original, until()),
         Err(InventoryError::Denied)
     ));
-    bind("inv_writer", &admission, stable_commit, &original).unwrap();
+    assert!(matches!(
+        bind_original(
+            &owner,
+            "rf_publisher",
+            &admission,
+            admission.lease_until_ms + 1,
+            stable_commit,
+            &original,
+            until()
+        ),
+        Err(InventoryError::Denied)
+    ));
+    bind("rf_publisher", &admission, stable_commit, &original).unwrap();
     assert_eq!(
         admin
             .query_one(
@@ -285,7 +305,7 @@ fn bound_roles(lose_ack: bool) {
             .get::<_, i64>(0),
         admission.lease_until_ms
     );
-    assert!(bind("inv_writer", &admission, "another-operation", &other_op).is_err());
+    assert!(bind("rf_publisher", &admission, "another-operation", &other_op).is_err());
     assert!(bind("inv_unbound", &admission, stable_commit, &original).is_err());
     assert!(bind("inv_unbound", &admission, "another-operation", &other_op).is_err());
     let bytes = original.canonical_bytes().unwrap();
@@ -316,7 +336,7 @@ fn bound_roles(lose_ack: bool) {
                 .unwrap(),
         );
         if candidate.get_user() != writer.get_user() {
-            privilege(raw.simple_query("SET ROLE inv_writer").err().unwrap());
+            privilege(raw.simple_query("SET ROLE rf_publisher").err().unwrap());
         }
         if candidate.get_user() != reader.get_user() {
             privilege(
@@ -337,7 +357,7 @@ fn bound_roles(lose_ack: bool) {
     // do not change the authenticated role supplying the binding.
     let mut raw_unbound = acl_client(&dir, &blank);
     raw_unbound
-        .simple_query("SET application_name = 'inv_writer'")
+        .simple_query("SET application_name = 'rf_publisher'")
         .unwrap();
     assert_eq!(
         raw_unbound
@@ -366,7 +386,7 @@ fn bound_roles(lose_ack: bool) {
     assert!(work.lookup(stable_commit).unwrap().is_none());
     // Actual startup authentication, not only SET ROLE or an application name.
     let mut impersonate = blank.clone();
-    impersonate.user("inv_writer");
+    impersonate.user("rf_publisher");
     assert!(matches!(
         publish_bound(
             &Inventory {
@@ -430,6 +450,28 @@ fn bound_roles(lose_ack: bool) {
     let repeat = publish_bound(&author, &original, until());
     assert!(matches!(repeat, Ok(Publication::ExactRepeat)));
     send_after_fresh(repeat, || panic!("repeat is not permission to send")).unwrap();
+    let mut established = acl_client(&dir, &writer);
+    retire_replacement_publisher(&owner, until()).unwrap();
+    assert!(matches!(
+        publish_bound(&author, &original, until()),
+        Err(InventoryError::Unacknowledged)
+    ));
+    // NOLOGIN does not terminate a session. The retired binding independently
+    // denies publication on a connection that was authenticated before it.
+    assert_eq!(
+        established
+            .query_one("SELECT 1", &[])
+            .unwrap()
+            .get::<_, i32>(0),
+        1
+    );
+    assert_eq!(
+        established
+            .query_one("SELECT flow_prepared_ordinary_test.publish($1)", &[&bytes])
+            .unwrap()
+            .get::<_, &str>(0),
+        "denied"
+    );
     let row = admin.query_one("SELECT (SELECT count(*) FROM flow_prepared_ordinary_test.publisher),
          (SELECT count(*) FROM flow_prepared_ordinary_test.pin), (SELECT count(*) FROM flow_native_v1.attempt),
          (SELECT count(*) FROM flow_native_v1.acceptance), (SELECT count(*) FROM flow_native_v1.outcome_outbox)", &[]).unwrap();

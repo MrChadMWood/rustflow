@@ -511,9 +511,10 @@ Use the command above with the exact test name
 `runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_postgres`.
 For the independent lost-publication case use
 `runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_publication_lost_postgres`.
-This case starts with an empty database and empty offline object store. A native
-worker submits the graph, claims once through the bounded native owner, and runs
-its ordinary producer under the existing deployment-owned Python launch. The
+This case starts with an owner-provisioned database and empty offline object
+store. A native worker with data-plane (not admin) grants submits the graph,
+claims once through the bounded native owner, and runs its ordinary producer
+under the existing deployment-owned Python launch. The
 producer keeps its original local fixture cutoff (`floor(CLOCK_MONOTONIC) + 22 s`)
 and persisted native task cutoff (42 s
 from submission), but starts with a 12-second native lease. The role-separated
@@ -534,10 +535,13 @@ and observation, not physical process exit or remote effects on revocation.
 Unconfirmed cleanup retains debt; unknown effects do not authorize repeat.
 
 There is no seeded predecessor. After one sealed PUT of `{"count":41}` at
-version `produced+1/=`, a separate bounded publisher pins the exact prepared
-envelope in the [fixture inventory](ordinary-prepared-completion-recovery.md).
-Only its fresh ACK opens the final acceptance path. The fixture first refuses
-an expired acceptance budget without a GET or SQL decision, then verifies the
+version `produced+1/=`, the original caller uses a private one-shot port to a
+deployment owner. The owner binds the exact prepared envelope under the
+confirmed renewed live fence, publishes through the restricted peer-authenticated
+login in the [fixture inventory](ordinary-prepared-completion-recovery.md), and
+retires that login and binding. Only a fresh ACK opens the final acceptance
+path. The fixture first refuses an expired acceptance budget without a GET or
+SQL decision, then verifies the
 exact version with one GET and withholds the final acceptance connection's
 `COMMIT` response and `ReadyForQuery` after PostgreSQL commits. The caller reports
 unacknowledged, not success or rollback. The retired connection cannot be used
@@ -582,7 +586,9 @@ nothing; the consumer is not dispatched in this case.
 
 Both cases passed with Rust 1.98.1, CPython 3.14.7, offline Botocore 1.44.10,
 and separate disposable cached PostgreSQL 16.4 databases, using `--pull=never`
-and `--network=none`.
+and `--network=none`, each capped at one CPU and 320 MiB. The original caller
+cannot authenticate as either SQL owner or publisher. The fresh caller checks
+that publisher login is retired without losing discovery.
 
 The workers use the same mapped native UID (2) in separate processes and
 attempt directories; they have no provider files or inherited producer state.

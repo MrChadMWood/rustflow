@@ -194,6 +194,12 @@ impl UploadedReturn<'_> {
     }
 
     #[cfg(test)]
+    pub(super) fn publication_authority(&self) -> Option<(&Admission, Window)> {
+        self.check().ok()?;
+        self.window.map(|window| (&self.claim, window))
+    }
+
+    #[cfg(test)]
     pub(super) fn complete(
         &self,
         store: &mut flow_store_postgres::PostgresTasks,

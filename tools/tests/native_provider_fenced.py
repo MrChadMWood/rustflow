@@ -10,6 +10,35 @@ from tempfile import TemporaryDirectory
 from tools.tests.native_provider_read_subprocess import ATTEMPT_FENCED_CASES, FENCED_CASES
 
 
+def peer_auth(journey, namespace):
+    """Map kernel identities, never a password, in the disposable cluster."""
+    mapping = subprocess.check_output([*namespace, "cat", "/proc/self/uid_map"],
+                                      text=True, timeout=5)
+    def outside(uid):
+        return next(host + uid - inner for inner, host, count in
+                    (map(int, line.split()) for line in mapping.splitlines())
+                    if inner <= uid < inner + count)
+
+    from tools.tests.provider_upload_ipc_subprocess import CALLER, PROVIDER, TASK
+    owner, caller = outside(0), outside(CALLER)
+    if len({0, owner, caller, outside(PROVIDER), outside(TASK)}) != 5:
+        raise RuntimeError("deployment, native caller, provider, task and container root must differ")
+    journey.command("install disposable PostgreSQL peer identities", [
+        *journey.docker, "exec", journey.name, "sh", "-ec", '''
+        for uid in "$@"; do
+            if ! getent passwd "$uid" >/dev/null; then
+                echo "rf_peer_$uid:x:$uid:65534::/nonexistent:/bin/false" >> /etc/passwd
+            fi
+        done
+        name() { getent passwd "$1" | cut -d: -f1; }
+        printf 'rf_peer root postgres\nrf_peer %s postgres\nrf_peer %s rf_publisher\nrf_peer %s rf_native\nrf_peer %s rf_discovery\n' \
+            "$(name "$1")" "$(name "$1")" "$(name "$2")" "$(name "$2")" > "$PGDATA/pg_ident.conf"
+        printf 'local all all peer map=rf_peer\n' > "$PGDATA/pg_hba.conf"
+        gosu postgres pg_ctl -D "$PGDATA" reload
+        ''', "roles", str(owner), str(caller),
+    ], timeout=5)
+
+
 def main(binary, workspace, mode="fenced"):
     # Share the existing local-Docker, socket-only fixture without invoking any
     # installed-preview tests or passing a caller-supplied DB address.
@@ -26,22 +55,29 @@ def main(binary, workspace, mode="fenced"):
                  "replacement-publication-lost": 1}[mode]
     with TemporaryDirectory(prefix="rf-fenced-") as directory:
         journey = Journey(Path(directory).resolve(), Path(docker).resolve())
+        namespace = ("unshare", "--user", "--map-root-user", "--map-auto", "--net")
         with journey.server(POSTGRES_IMAGE, expected_major=16) as version:
             if version != "160004":
                 raise RuntimeError(f"expected PostgreSQL 16.4, got {version}")
             for index in range(databases):
                 journey.sql("postgres", f"CREATE DATABASE fenced_{index}")
+            if mode.startswith("replacement"):
+                journey.command("cap disposable PostgreSQL", [
+                    *journey.docker, "update", "--cpus=1", "--memory=320m",
+                    "--memory-swap=320m", journey.name,
+                ], timeout=5)
+                peer_auth(journey, namespace)
             # Keep the host's 0700 parent intact. Pass just the directory FD
             # across unshare, then only to the native caller (not the provider).
             fd = os.open(journey.socket, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:
                 subprocess.run(
                     [
-                        "unshare", "--user", "--map-root-user", "--map-auto", "--net",
+                        *namespace,
                         sys.executable, "-B", "-m", "tools.tests.native_provider_read_subprocess",
                         binary, mode, workspace, str(fd),
                     ],
-                    cwd=root, pass_fds=(fd,), check=True,
+                    cwd=root, pass_fds=(fd,), check=True, timeout=55,
                 )
             finally:
                 os.close(fd)

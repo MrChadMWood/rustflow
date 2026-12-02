@@ -69,7 +69,7 @@ impl PreparedOrdinary {
         Ok(Self { completion, bundle })
     }
 
-    fn canonical_bytes(&self) -> Result<Vec<u8>, Error> {
+    pub(in crate::runner) fn canonical_bytes(&self) -> Result<Vec<u8>, Error> {
         let mut completion = serde_json::to_value(&self.completion).map_err(|_| INVALID)?;
         // The native epoch is i64; canonical structural JSON numbers cannot
         // cover that range, so the record uses a canonical decimal string.
@@ -86,7 +86,7 @@ impl PreparedOrdinary {
         )
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+    pub(in crate::runner) fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let value = json::parse(bytes, WIRE)?;
         let Wire {
             format,
