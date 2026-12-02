@@ -66,13 +66,34 @@ pub fn claim_ordinary_once_tls(
 }
 
 impl Session {
-    fn attach_tls(
+    pub(super) fn attach_tls(
         endpoint: &ProvisionedTls<'_>,
         deployment: &Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
         let until = until.min(Instant::now() + MAX_STARTUP);
         validate(valid_deployment(deployment))?;
+        let (mut session, startup) = Self::connect_tls(endpoint, until)?;
+        session.verify_attachment(deployment, until)?;
+        startup.store(true, Ordering::Relaxed);
+        Ok(session)
+    }
+
+    #[cfg(feature = "unix-control-test")]
+    pub(super) fn connect_tls_side_table(
+        endpoint: &ProvisionedTls<'_>,
+        until: Instant,
+    ) -> Result<Self, Error> {
+        let (session, startup) =
+            Self::connect_tls(endpoint, until.min(Instant::now() + MAX_STARTUP))?;
+        startup.store(true, Ordering::Relaxed);
+        Ok(session)
+    }
+
+    fn connect_tls(
+        endpoint: &ProvisionedTls<'_>,
+        until: Instant,
+    ) -> Result<(Self, Arc<AtomicBool>), Error> {
         let runtime = Self::runtime()?;
         let attached = Arc::new(AtomicBool::new(false));
         let (client, connection) = within(&runtime, until, async {
@@ -101,10 +122,7 @@ impl Session {
                 .await
                 .map_err(|_| Error::ControlUnacknowledged)
         })?;
-        let mut session = Self::new(runtime, client, connection);
-        session.verify_attachment(deployment, until)?;
-        attached.store(true, Ordering::Relaxed);
-        Ok(session)
+        Ok((Self::new(runtime, client, connection), attached))
     }
 }
 

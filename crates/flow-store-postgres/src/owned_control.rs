@@ -158,6 +158,20 @@ fn claim_once(
 }
 
 #[cfg(feature = "unix-control-test")]
+pub enum FixtureEndpoint<'a> {
+    Unix(&'a Path, &'a Config),
+    #[cfg(feature = "remote-pg-startup")]
+    Tls(&'a ProvisionedTls<'a>),
+}
+
+#[cfg(all(feature = "unix-control-test", feature = "remote-pg-startup"))]
+impl<'a> From<&'a ProvisionedTls<'a>> for FixtureEndpoint<'a> {
+    fn from(endpoint: &'a ProvisionedTls<'a>) -> Self {
+        Self::Tls(endpoint)
+    }
+}
+
+#[cfg(feature = "unix-control-test")]
 pub enum FixtureMode {
     Publish,
     Discover,
@@ -205,8 +219,7 @@ impl<T: TransactionSql> FixtureSql for T {
 /// The connection is always retired (also on unwind), not pooled or detached.
 #[cfg(feature = "unix-control-test")]
 pub fn fixture_transaction<T, E: From<Error>>(
-    path: &Path,
-    config: &Config,
+    endpoint: FixtureEndpoint<'_>,
     mode: FixtureMode,
     until: Instant,
     settings: &str,
@@ -216,7 +229,13 @@ pub fn fixture_transaction<T, E: From<Error>>(
         FixtureMode::Publish => "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
         FixtureMode::Discover => "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
     };
-    let mut session = Session::connect(path, config, until)?;
+    // The SQL authorities here deliberately do not need the native attach
+    // grants. Authenticate first, then execute their scoped side-table SQL.
+    let mut session = match endpoint {
+        FixtureEndpoint::Unix(path, config) => Session::connect(path, config, until)?,
+        #[cfg(feature = "remote-pg-startup")]
+        FixtureEndpoint::Tls(endpoint) => Session::connect_tls_side_table(endpoint, until)?,
+    };
     let mut exchange = session.begin(until, start, settings)?;
     let value = decide(&mut exchange)?;
     exchange.commit()?;
@@ -229,8 +248,7 @@ pub fn fixture_transaction<T, E: From<Error>>(
 /// reconstructed from untrusted requests.
 #[cfg(feature = "unix-control-test")]
 pub fn fixture_allocate_original_ordinary<E: From<Error>>(
-    path: &Path,
-    config: &Config,
+    endpoint: FixtureEndpoint<'_>,
     admission: &Admission,
     confirmed_until_ms: i64,
     until: Instant,
@@ -238,7 +256,13 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
 ) -> Result<(), E> {
     let fence = &admission.fence;
     validate(valid_fence(fence) && admission.invocation.id == fence.invocation)?;
-    let mut session = Session::attach_unix(path, config, &fence.deployment, until)?;
+    let mut session = match endpoint {
+        FixtureEndpoint::Unix(path, config) => {
+            Session::attach_unix(path, config, &fence.deployment, until)?
+        }
+        #[cfg(feature = "remote-pg-startup")]
+        FixtureEndpoint::Tls(endpoint) => Session::attach_tls(endpoint, &fence.deployment, until)?,
+    };
     let mut tx = session.begin(
         until,
         "START TRANSACTION ISOLATION LEVEL READ COMMITTED",

@@ -112,6 +112,30 @@ local EOF, and the fixture separately observes backend departure. A real native
 table lock stalls attach after authentication. This is not a cross-host worker
 journey or a claim that closing a socket reaps a backend.
 
+**Prepared completion inventory.** The same fixture also runs
+`flow-cli/remote-pg-inventory-test`. Restricted publishers and read-only
+inventory discovery use the same owned TLS startup and the existing bounded
+inventory transactions; neither attaches native authority. A separate oracle
+attaches natively and reads the exact retained receipt using the established
+native read and `UPDATE (singleton)` row-lock grants. The fixture uses a
+provisioning-time seed for one exact binding, then proves scoped publication,
+discovery and receipt replay with distinct SCRAM identities. It does not count
+the seed as remote role issuance or the test byte reader as real object I/O.
+
+The current peer issuer does not provision a SCRAM verifier. With native
+read access and the deployment singleton lock grant, its remote native
+allocation seam fails at the invocation `FOR UPDATE`; the subsequent attempt
+lock would likewise need update authority. Separately, PostgreSQL 16.4 grants
+a non-superuser `CREATEROLE` creator admin membership in its new role, which
+the existing no-membership bind predicate rejects. The retirement identity
+can lock its exact inventory binding but cannot take the existing
+`SHARE ROW EXCLUSIVE` lock on `pg_catalog.pg_authid` for the OID/name check and
+`ALTER ROLE`. No publisher or native grant was widened to get past those
+checks, no catalog lock was dropped, and no TLS issuance ACK is available.
+Remote issuance and exact retirement need an approved provisioning mechanism
+that provides SCRAM and preserves the native fence and the catalog identity
+check without granting those broader powers to the serving principals.
+
 ### Linked local preview asset selection
 
 The shared SQLite/PostgreSQL rerun manifest can pin explicitly requested asset

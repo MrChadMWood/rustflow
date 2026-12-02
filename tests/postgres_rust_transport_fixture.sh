@@ -24,7 +24,7 @@ openssl x509 -req -days 1 -in "$work/server.csr" -CA "$work/root.crt" -CAkey "$w
     -CAcreateserial -extfile "$work/extensions" -out "$work/server.crt" >/dev/null 2>&1
 openssl x509 -in "$work/root.crt" -outform DER -out "$work/root.der"
 openssl x509 -in "$work/other.crt" -outform DER -out "$work/other.der"
-for role in worker control acceptance; do
+for role in worker control acceptance issuer publisher retire discovery oracle; do
     printf '%s' "$(openssl rand -hex 24)" > "$work/$role.secret"
 done
 
@@ -59,6 +59,7 @@ EOF
     cat > /data/pg/pg_hba.conf <<EOF
 local   all postgres                                      trust
 hostssl all fixture_worker,fixture_control,fixture_acceptance 0.0.0.0/0 scram-sha-256
+hostssl fixture_inventory fixture_issuer,fixture_publisher,fixture_retire,fixture_discovery,fixture_oracle 0.0.0.0/0 scram-sha-256
 hostssl all fixture_unbound                                0.0.0.0/0 trust
 host    all all                                            0.0.0.0/0 reject
 EOF
@@ -70,6 +71,15 @@ CREATE ROLE fixture_control LOGIN PASSWORD '$(cat "$work/control.secret")';
 CREATE ROLE fixture_acceptance LOGIN PASSWORD '$(cat "$work/acceptance.secret")';
 CREATE ROLE fixture_unbound LOGIN;
 GRANT pg_use_reserved_connections TO fixture_control;
+CREATE DATABASE fixture_inventory;
+REVOKE ALL ON DATABASE fixture_inventory FROM PUBLIC;
+CREATE ROLE fixture_issuer LOGIN CREATEROLE PASSWORD '$(cat "$work/issuer.secret")';
+CREATE ROLE fixture_publisher LOGIN PASSWORD '$(cat "$work/publisher.secret")';
+CREATE ROLE fixture_retire LOGIN PASSWORD '$(cat "$work/retire.secret")';
+CREATE ROLE fixture_discovery LOGIN PASSWORD '$(cat "$work/discovery.secret")';
+CREATE ROLE fixture_oracle LOGIN PASSWORD '$(cat "$work/oracle.secret")';
+GRANT CONNECT ON DATABASE fixture_inventory TO fixture_worker, fixture_acceptance,
+    fixture_issuer, fixture_publisher, fixture_retire, fixture_discovery, fixture_oracle;
 EOF
 test "$(admin <<<'SHOW server_version_num')" = 160004
 port=$(docker port "$name" 5543/tcp)
@@ -83,6 +93,11 @@ transport_test() {
         --test rust_tls_startup "$1" -- --ignored --exact --nocapture
 }
 transport_test authenticated_native_startup
+RF_M201_FIXTURE="$work" RF_M201_ADDRESS="$port" \
+    PGHOST=ambient.invalid PGUSER=ambient PGPASSWORD=ambient PGSSLMODE=disable PGCHANNELBINDING=disable \
+    SSL_CERT_FILE="$work/other.crt" \
+    cargo test -p flow-cli --offline --locked --features remote-pg-inventory-test --bin flow-local \
+        runner::recovery::prepared_ordinary::inventory::tls_tests::bounded_inventory_tls -- --ignored --exact --nocapture
 container bash -ceu 'gosu postgres pg_ctl -D /data/pg -m fast -w -t 10 stop >/dev/null
     printf "ssl = off\n" >> /data/pg/postgresql.conf
     gosu postgres pg_ctl -D /data/pg -l /dev/null -w -t 10 start >/dev/null'
