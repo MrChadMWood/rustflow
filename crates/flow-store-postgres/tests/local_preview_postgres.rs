@@ -89,6 +89,26 @@ fn local_preview_activation_preserves_retry_receipt_and_hold() {
     let prior = original.deployment().clone();
     let expected = &prior.incarnation;
     let [done, unresolved, pending, retry] = ["done", "unresolved", "pending", "retry"].map(task);
+    let extended = RetryPolicy {
+        max_retries: 2,
+        ..RetryPolicy::fixed(1)
+    };
+    assert!(matches!(
+        original.submit_local_preview_plan(&[
+            PreviewSubmission {
+                invocation: &done,
+                predecessors: &[],
+                retry: None,
+            },
+            PreviewSubmission {
+                invocation: &retry,
+                predecessors: &[],
+                retry: Some(extended),
+            },
+        ]),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert!(call(original.ready(None, 10)).ready.is_empty());
     call(
         original.submit_local_preview_plan(&[&done, &unresolved, &pending, &retry].map(
             |invocation| PreviewSubmission {
