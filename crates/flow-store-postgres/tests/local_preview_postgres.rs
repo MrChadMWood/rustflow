@@ -94,7 +94,7 @@ fn local_preview_activation_preserves_retry_receipt_and_hold() {
             |invocation| PreviewSubmission {
                 invocation,
                 predecessors: &[],
-                retry: (invocation == &retry).then_some(RetryPolicy { delay_ms: 1 }),
+                retry: (invocation == &retry).then_some(RetryPolicy::fixed(1)),
             },
         )),
     );
@@ -645,7 +645,7 @@ mod atomic_plan {
         let (url, mut admin, mut store) = fixture("RUSTFLOW_TEST_POSTGRES_PREVIEW_PLAN_ROLLBACK");
         let root = task("root");
         let child = task("child");
-        let retry = Some(RetryPolicy { delay_ms: 25 });
+        let retry = Some(RetryPolicy::fixed(25));
         let parents = std::slice::from_ref(&root.id.task);
         let plan = [
             entry(&root, &[]),
@@ -885,7 +885,7 @@ fn local_preview_refuses_existing_native_namespace_without_repurposing() {
     ));
     assert_eq!(call(native.ready(None, 64)).ready, vec![target.id]);
     assert!(matches!(
-        native.submit_preview_retry(&task("new"), &[], Some(RetryPolicy { delay_ms: 1 })),
+        native.submit_preview_retry(&task("new"), &[], Some(RetryPolicy::fixed(1))),
         Err(Error::UnsupportedFormat)
     ));
     assert!(matches!(
@@ -1109,10 +1109,10 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
     let target = task("target");
     let child = task("child");
     let dependencies = std::slice::from_ref(&root.id.task);
-    let policy = Some(RetryPolicy { delay_ms: 2_000 });
+    let policy = Some(RetryPolicy::fixed(2_000));
     for delay_ms in [0, 60_001, u32::MAX] {
         assert!(matches!(
-            first.submit_preview_retry(&target, &[], Some(RetryPolicy { delay_ms })),
+            first.submit_preview_retry(&target, &[], Some(RetryPolicy::fixed(delay_ms))),
             Err(Error::Rejected(Rejection::Invalid))
         ));
     }
@@ -1214,7 +1214,7 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
-        reader.verify_preview_retry(&target, dependencies, Some(RetryPolicy { delay_ms: 2_001 })),
+        reader.verify_preview_retry(&target, dependencies, Some(RetryPolicy::fixed(2_001))),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert!(matches!(
@@ -1305,7 +1305,7 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
     );
 
     let exhausted = task("exhausted");
-    call(second.submit_preview_retry(&exhausted, &[], Some(RetryPolicy { delay_ms: 1 })));
+    call(second.submit_preview_retry(&exhausted, &[], Some(RetryPolicy::fixed(1))));
     let f1 = call(second.claim(&exhausted.id, &two, 60_000))
         .unwrap()
         .fence;
@@ -1353,7 +1353,7 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
     let cancelled = task("cancelled");
     let restore = task("restore");
     for item in [&cancelled, &restore] {
-        call(second.submit_preview_retry(item, &[], Some(RetryPolicy { delay_ms: 60_000 })));
+        call(second.submit_preview_retry(item, &[], Some(RetryPolicy::fixed(60_000))));
     }
     let cancel_fence = call(second.claim(&cancelled.id, &two, 60_000))
         .unwrap()
@@ -1430,7 +1430,7 @@ fn retry_refuses_lease_lost_during_lock(
     worker: &str,
 ) {
     let lost = task("lost");
-    call(store.submit_preview_retry(&lost, &[], Some(RetryPolicy { delay_ms: 1 })));
+    call(store.submit_preview_retry(&lost, &[], Some(RetryPolicy::fixed(1))));
     let fence = call(store.claim(&lost.id, worker, 60_000)).unwrap().fence;
     let mut recording = connect(url);
     let pid: i32 = recording

@@ -129,7 +129,7 @@ fn local_artifact_completion_verifies_and_publishes_only_exact_fenced_history() 
         loss_policy: LossPolicy::Hold,
     };
     store
-        .submit_preview_retry(&artifact, &[], Some(RetryPolicy { delay_ms: 1 }))
+        .submit_preview_retry(&artifact, &[], Some(RetryPolicy::fixed(1)))
         .unwrap();
     // Refuse before there is any acceptance or even a claim, preserving authority.
     assert!(matches!(

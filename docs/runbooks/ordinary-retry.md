@@ -76,6 +76,22 @@ report on success, raises `LocalRunIncomplete` with `.report` when work is still
 waiting or ends in reported failure, and raises `LocalCommandError` on native
 refusal.
 
+### Use a bounded retry budget on ordinary SQLite
+
+For an unconfigured scalar SQLite run, opt into more retries with
+`retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"}`.
+`max_retries` counts retries **after** the initial attempt (one through three;
+default one). `backoff` is `"fixed"` (default) or `"exponential"`. The latter
+doubles the base delay for each successive retry, capped at 60 seconds. The
+store records each classified failure and its chosen eligibility time. Reopening
+or resuming early does not consume a retry or recalculate that time. Once the
+budget is exhausted, another `RetryTask` is a definitive failure.
+
+Non-default policies are refused on PostgreSQL, artifact-enabled, configured
+placement, materialization, and linked rerun routes. This policy does not add
+jitter or an overall task deadline. Worker exchange and lease limits remain
+separate. Uncertain loss still does not authorize repetition.
+
 ## Verify the exact wheel
 
 From the matching checkout, pass the composed wheel from outside the checkout

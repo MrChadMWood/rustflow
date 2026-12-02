@@ -159,6 +159,7 @@ pub(super) fn submit_bound_in(
         Some(CompletionPin::PreviewRetry(retry)) => *retry,
         _ => None,
     };
+    validate(retry.is_none_or(|policy| policy.is_valid() && !policy.is_extended()))?;
     let delay = retry.map(|policy| policy.delay_ms as i32);
     let (
         capture_contract,

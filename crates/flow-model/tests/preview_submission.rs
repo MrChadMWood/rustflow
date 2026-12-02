@@ -38,7 +38,7 @@ fn accepts_topological_plan_with_canonical_edges_and_optional_retry() {
         PreviewSubmission {
             invocation: &join,
             predecessors: &predecessors,
-            retry: Some(RetryPolicy { delay_ms: 60_000 }),
+            retry: Some(RetryPolicy::fixed(60_000)),
         },
     ];
     assert_eq!(validate_preview_plan(&tasks), Ok(()));
@@ -119,7 +119,7 @@ fn rejects_invalid_or_mixed_invocation_pins_and_policies() {
     }
     for delay_ms in [0, 60_001] {
         let task = PreviewSubmission {
-            retry: Some(RetryPolicy { delay_ms }),
+            retry: Some(RetryPolicy::fixed(delay_ms)),
             ..root(&b)
         };
         assert_eq!(validate_preview_plan(&[task]), Err(Rejection::Invalid));

@@ -68,7 +68,7 @@ fn configured_placement_rollback_cas_and_claim_race() {
         PreviewSubmission {
             invocation: &retry,
             predecessors: &[],
-            retry: Some(RetryPolicy { delay_ms: 5 }),
+            retry: Some(RetryPolicy::fixed(5)),
         },
         PreviewSubmission {
             invocation: &child,

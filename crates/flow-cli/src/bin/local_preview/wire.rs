@@ -310,6 +310,12 @@ impl Plan {
         self.tasks.iter().any(|task| task.trigger_rule.is_some())
     }
 
+    pub fn has_extended_retry(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|task| task.retry.is_some_and(|retry| retry.is_extended()))
+    }
+
     pub fn asset_producers(&self) -> Result<BTreeMap<&str, &str>> {
         let mut producers = BTreeMap::new();
         for task in &self.tasks {

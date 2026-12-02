@@ -134,9 +134,7 @@ pub(super) fn preview_invocation(invocation: &Invocation) -> bool {
 pub(super) fn decode_policy(value: Option<i32>) -> Result<Option<RetryPolicy>, Error> {
     value
         .map(|delay| {
-            let policy = RetryPolicy {
-                delay_ms: u32::try_from(delay).map_err(|_| Error::Invariant)?,
-            };
+            let policy = RetryPolicy::fixed(u32::try_from(delay).map_err(|_| Error::Invariant)?);
             policy.is_valid().then_some(policy).ok_or(Error::Invariant)
         })
         .transpose()

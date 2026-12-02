@@ -814,7 +814,7 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
-            if plan.has_all_done() {
+            if plan.has_all_done() || plan.has_extended_retry() {
                 return Err(Error::Contract);
             }
             if plan.placement.is_some() {
@@ -875,7 +875,7 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
-            if plan.has_all_done() {
+            if plan.has_all_done() || plan.has_extended_retry() {
                 return Err(Error::Contract);
             }
             if plan.placement.is_some() {
@@ -957,7 +957,7 @@ fn command() -> Result<u8> {
             environment,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
-            if plan.has_all_done()
+            if (plan.has_all_done() || plan.has_extended_retry())
                 && (!matches!(backend, Backend::Sqlite(_))
                     || plan.placement.is_some()
                     || plan.artifacts
@@ -1203,7 +1203,7 @@ fn resume_linked(
     root: Option<&Path>,
 ) -> Result<u8> {
     let mut plan = Plan::read(io::stdin().lock())?;
-    if plan.has_all_done() {
+    if plan.has_all_done() || plan.has_extended_retry() {
         return Err(Error::Contract);
     }
     if plan.placement.is_some() {

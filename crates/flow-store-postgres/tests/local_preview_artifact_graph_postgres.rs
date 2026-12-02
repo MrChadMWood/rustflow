@@ -127,7 +127,7 @@ fn artifact_graph_reopens_with_exact_retained_and_recomputed_lineage() {
         PreviewSubmission {
             invocation: &consumer,
             predecessors: std::slice::from_ref(&producer.id.task),
-            retry: Some(RetryPolicy { delay_ms: 1 }),
+            retry: Some(RetryPolicy::fixed(1)),
         },
     ];
     let bindings = BTreeMap::from_iter(plan.iter().map(|task| {

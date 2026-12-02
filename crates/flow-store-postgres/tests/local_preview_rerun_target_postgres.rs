@@ -42,7 +42,7 @@ fn link() -> PreviewRerun {
                 name: "consumer".into(),
                 source_inputs: blob_digest(b"consumer parameters"),
                 predecessors: vec![],
-                retry: Some(RetryPolicy { delay_ms: 100 }),
+                retry: Some(RetryPolicy::fixed(100)),
                 retained: BTreeMap::from([(
                     "producer".into(),
                     PreviewRetained {
