@@ -49,16 +49,17 @@ def consumer(value):
 
 OBJECT = '''\
 from flow_sdk.local import task
-from rf_object_fixture.model import Point
 
 
 @task(output_codec={codec!r})
 def producer():
+    from rf_object_fixture.model import Point
     return Point(-7, "original")
 
 
 @task(inputs={{"value": "producer"}})
 def consumer(value):
+    from rf_object_fixture.model import Point
     assert type(value) is Point and (value.x, value.y) == (-7, "original")
     return 42
 '''
