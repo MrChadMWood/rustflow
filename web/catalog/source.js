@@ -1,0 +1,132 @@
+// Static GET adapter. Root is trusted as the publisher's pointer, not a signature.
+const FORMAT = "rustflow.static-catalog/1";
+const LIMIT = 65536;
+const KINDS = ["asset", "run"];
+const generation = s => typeof s === "string" && s.length > 0 && s.length <= 48 && !/[^a-z0-9-]/.test(s);
+export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-z0-9_.:/-]/.test(s);
+const text = s => typeof s === "string" && s.trim().length > 0 && s.length <= 2048;
+const uint = n => Number.isSafeInteger(n) && n >= 0;
+const nullable = (test, v) => v === null || test(v);
+const list = (v, max, test) => Array.isArray(v) && v.length <= max && v.every(test);
+const shape = (v, ...keys) => v !== null && typeof v === "object" && !Array.isArray(v)
+    && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
+const hex = s => s.length === 64 && !/[^0-9a-f]/.test(s);
+const check = (ok, message = "Invalid catalog data") => { if (!ok) throw new Error(message); };
+
+function reference(v, gen, directory, cap) {
+    const prefix = `generations/${gen}/${directory}/`;
+    return shape(v, "path", "sha256", "size") && typeof v.path === "string" && v.path.startsWith(prefix)
+        && typeof v.sha256 === "string" && hex(v.sha256) && v.path === `${prefix}${v.sha256}.json`
+        && uint(v.size) && v.size > 0 && v.size <= cap;
+}
+
+async function readJson(url, ref = null) {
+    const cap = ref?.size ?? LIMIT;
+    const response = await fetch(url, {
+        method: "GET", mode: "same-origin", credentials: "omit", redirect: "error",
+        cache: ref ? "default" : "no-store", signal: AbortSignal.timeout(10000),
+    });
+    check(response.status === 200 && response.body, "Catalog file unavailable");
+    const buffer = new Uint8Array(cap);
+    let used = 0;
+    const stream = response.body.getReader();
+    try {
+        for (;;) {
+            const {done, value} = await stream.read();
+            if (done) break;
+            check(value.length <= cap - used, "Catalog file exceeds byte limit");
+            buffer.set(value, used);
+            used += value.length;
+        }
+    } catch (err) {
+        void stream.cancel().catch(() => {});
+        throw err;
+    } finally {
+        stream.releaseLock();
+    }
+    const bytes = buffer.subarray(0, used);
+    if (ref) {
+        check(used === ref.size, "Catalog file size mismatch");
+        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        check(Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") === ref.sha256,
+            "Catalog file digest mismatch");
+    }
+    return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
+}
+
+function rootSchema(v) {
+    check(shape(v, "format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes")
+        && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
+    const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
+    check(shape(n, "workspace", "incarnation", "read_cut") && entityId(n.workspace) && entityId(n.incarnation)
+        && typeof n.read_cut === "string" && n.read_cut.length <= 20 && n.read_cut.length > 0
+        && !/[^0-9]/.test(n.read_cut) && (n.read_cut === "0" || n.read_cut[0] !== "0")
+        && (n.read_cut.length < 20 || n.read_cut <= "18446744073709551615"));
+    check(shape(f, "captured_at", "stale_after_seconds") && uint(f.captured_at) && f.captured_at <= 253402300799
+        && nullable(n => uint(n) && n > 0, f.stale_after_seconds));
+    const coverage = x => ["complete", "partial", "unknown"].includes(x);
+    check(shape(c, "native", "archive", "observed", "archive_watermark", "observed_watermark", "note")
+        && [c.native, c.archive, c.observed].every(coverage) && text(c.note)
+        && nullable(text, c.archive_watermark) && nullable(text, c.observed_watermark));
+    check(list(v.archives, 32, r => reference(r, gen, "manifests", Number.MAX_SAFE_INTEGER))
+        && new Set(v.archives.map(r => r.path)).size === v.archives.length);
+    check(shape(i, ...KINDS));
+    for (const kind of KINDS) {
+        check(list(i[kind], 32, p => shape(p, "first", "last", "ref") && entityId(p.first) && entityId(p.last)
+            && p.first <= p.last && reference(p.ref, gen, "pages", LIMIT)));
+        check(i[kind].every((p, k, a) => k === 0 || a[k - 1].last < p.first), "Overlapping catalog ranges");
+    }
+    return v;
+}
+
+export async function openCatalog() {
+    check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
+    const base = new URL("./", location.href);
+    const root = rootSchema(await readJson(new URL("catalog-v1.json", base)));
+    const gen = root.generation;
+    const isPage = r => reference(r, gen, "pages", LIMIT);
+    const page = async (ref, type, kind) => {
+        check(KINDS.includes(kind) && isPage(ref), "Invalid catalog page reference");
+        const envelope = await readJson(new URL(ref.path, base), ref);
+        check(shape(envelope, "format", "generation", "type", "kind", "data") && envelope.format === FORMAT
+            && envelope.generation === gen && envelope.type === type && envelope.kind === kind,
+        "Catalog page does not match this generation or view");
+        return envelope.data;
+    };
+    const summary = v => shape(v, "id", "label", "detail") && entityId(v.id) && text(v.label) && isPage(v.detail);
+    const evidence = v => shape(v, "kind", "source", "evidence_id", "at", "confidence", "mapping", "target")
+        && ["declared", "supplied", "execution", "observed", "attested"].includes(v.kind) && text(v.source)
+        && nullable(text, v.evidence_id) && nullable(text, v.at) && ["reported", "verified", "unknown", "conflicting"].includes(v.confidence)
+        && nullable(text, v.mapping) && nullable(entityId, v.target);
+    const partition = v => shape(v, "key", "version", "schema", "checks") && text(v.key)
+        && nullable(text, v.version) && nullable(text, v.schema) && nullable(a => list(a, 32, text), v.checks);
+    const attempt = v => shape(v, "id", "status") && entityId(v.id) && text(v.status);
+    return Object.freeze({
+        root: freeze(root),
+        async discovery(kind, index) {
+            const range = root.indexes[kind]?.[index];
+            check(range, "No such catalog range");
+            const rows = await page(range.ref, "index", kind);
+            check(list(rows, 64, summary) && rows.length > 0 && rows[0].id === range.first
+                && rows.at(-1).id === range.last && rows.every((r, k) => k === 0 || rows[k - 1].id < r.id));
+            return rows;
+        },
+        async detail(kind, id, ref) {
+            const v = await page(ref, "detail", kind);
+            check(shape(v, "id", "label", "source_url", kind === "asset" ? "partitions" : "attempts", "status", "lineage")
+                && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
+                && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
+            check(kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
+                : nullable(a => list(a, 64, attempt), v.attempts));
+            return v;
+        },
+    });
+}
+
+function freeze(v) {
+    if (v && typeof v === "object") {
+        Object.values(v).forEach(freeze);
+        Object.freeze(v);
+    }
+    return v;
+}

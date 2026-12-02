@@ -1,0 +1,151 @@
+# Static catalog v1 fixture (R32-M5-04 / M5-02)
+
+```sh
+fixture=$(mktemp -d)
+python3 -B web/catalog/fixture.py "$fixture"
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$fixture"
+```
+
+Open `http://127.0.0.1:8000/`. Browse assets, find `run:alpha` by exact
+ID, and follow its lineage through `mart:daily`, `stage:orders` and `raw:orders`.
+Display names are not identity. This is a **synthetic fixture**, not a native
+export. No RustFlow service, session, credential, mutation, or live fallback is
+used. Browser verification requires Web Crypto (HTTPS or loopback HTTP). Serve
+only a deliberate export on a trusted origin; a digest checks bytes against the
+root, not the origin's authority or the truth of a claim. Source URL metadata
+is text, never an active link. Static catalog access control, if needed, is a
+deployment concern; never stage secrets, raw facets, object data or signed URLs.
+
+## Narrow wire schema
+
+All files are UTF-8 JSON. Fields below are required; do not emit duplicate keys
+or extra fields. `null` means unknown/unavailable, never an empty set, success,
+or absence of an event. Strings displayed as metadata are nonblank and at most
+2,048 UTF-16 code units. An ID is 1–160 characters from `[a-z0-9_.:/-]`, opaque
+and identity-bearing (including its namespace); not a display label or URL.
+
+- `catalog-v1.json` is the sole mutable pointer. Its fields are `format`
+  (`rustflow.static-catalog/1`), `generation` (1–48 `[a-z0-9-]` characters,
+  never reused), `mode` (`fixture` or `export`), `native`, `freshness`,
+  `coverage`, `archives`, and `indexes`.
+  - `native`: `{workspace: ID, incarnation: ID, read_cut: string}`. The cut
+    is a canonical unsigned decimal 64-bit counter in that incarnation; not a
+    wall clock or object modification sequence.
+  - `freshness`: `{captured_at, stale_after_seconds}`. UTC Unix seconds
+    `0..253402300799` for the snapshot capture, not the upload time.
+    Threshold is a positive exact JSON integer or `null` (policy unknown).
+    Age is reported at view open; this does not claim the snapshot is latest.
+  - `coverage`: `{native, archive, observed, archive_watermark,
+    observed_watermark, note}`. Each status is `complete`, `partial`, or
+    `unknown`; completeness only means complete for the declared selection.
+    `note` describes selection and known omissions. Watermarks are opaque
+    native archive/ingestion identities or `null`, not event timestamps.
+  - `archives`: at most 32 distinct exact manifest references. These are
+    acceptance inputs pinned at capture, not inferred from a directory
+    listing. The browser displays the refs and does not fetch them. Their
+    contents and the identity of their data objects belong to M5-03.
+  - `indexes`: `{asset: [range], run: [range]}` with at most 32 ranges per
+    kind. A range is `{first: ID, last: ID, ref}`; bounds are inclusive,
+    distinct between ranges, and sorted in ASCII ID order. An exact lookup
+    can select zero or one index page. A miss is only a miss in this scope.
+- A reference is `{path, sha256, size}`. SHA-256 is 64 lowercase hex digits,
+  `size` is a positive exact JSON integer, and `path` must be the literal
+  `generations/<generation>/<pages|manifests>/<sha256>.json` below the root.
+  No query strings, URLs, escaped segments, or redirects. Size and digest
+  cover exact representation bytes after HTTP content decoding. The root and
+  each page are limited to 65,536 bytes; the browser only retrieves pages.
+- Every page envelope is `{format, generation, type, kind, data}`.
+  `format` and `generation` must match the root; `kind` is `asset` or `run`;
+  `type` is `index` or `detail`. The reader also checks the requested ID or
+  range; matching the generation alone is insufficient.
+  - Index `data`: 1–64 strictly sorted `{id, label, detail: ref}` rows,
+    matching range endpoints. Each entity appears once per collection.
+  - Detail `data`: `{id, label, status, source_url, lineage, partitions}` for
+    assets, replacing `partitions` with `attempts` for runs. `status` and
+    `source_url` are text or `null`. Assets list up to 64 `{key, version,
+    schema, checks}` objects, or `null`; `version`/`schema` are nullable
+    text, `checks` is up to 32 text results or `null`. Runs list up to 64
+    `{id, status}` attempts (ID and text) or `null`. Empty lists mean no
+    entries *in the declared scope*. This fixture has no deep detail paging.
+  - `lineage`: up to 64 upstream evidence entries or `null`. An entry is
+    `{kind, source, evidence_id, at, confidence, mapping, target}`.
+    Kind is `declared`, `supplied`, `execution`, `observed` or `attested`;
+    `source` attributes the claim. `evidence_id`, `at` (source time), and
+    `mapping` are nullable text. `confidence` is `reported`, `verified`,
+    `unknown` or `conflicting` under that source's semantics. `target` is a
+    namespaced asset ID or `null`. Resolve that ID through the pinned asset
+    index, not a direct ref from edge to detail (which cannot represent cycles
+    with content-addressed files). Keep incompatible claims
+    separate and attributed. A supplied binding is not proof of a read;
+    neither external observations nor catalog edges confer native authority.
+
+One open view reads the root once. An action fetches at most one page, or
+one index page and one detail page when following an edge. It verifies exact
+bytes and page binding before rendering. It follows explicit
+edges (not joins by label or input/output cross-products), up to a 16-entity
+navigation path. No lake scan, arbitrary page URL fetch, background prefetch,
+or auto-refresh. A broken referenced page is an error, not a request for
+current data. The v1 caps bound this fixture, not a claim of general M5 scale.
+
+## Exporter interface and blocker
+
+`flow_inspect::catalog` defines the passive byte boundary: `member_reference`
+for sealed bytes, `member_path` for generation-relative reference validation,
+and `read_page` for size/hash/envelope verification over a supplied reader.
+These functions do not open files or transactions. `source.js` implements
+the view adapter and checks the v1 projection shape and selected identity.
+
+Production adapter handoff (behavioral interface, not a new writer/service):
+
+```text
+open_catalog_snapshot(selection) -> PinnedCatalogRead
+  native_cut() -> {workspace, incarnation, read_cut}
+  capture_time() -> UTC seconds
+  history() -> {coverage, watermarks, exact accepted manifest pins}
+  index_page(kind, after_identity, limit) -> sorted projected entity rows
+  detail(kind, identity) -> attributed bounded entity projection
+  retain_history_for(generation) -> retention protection for exact pins
+```
+
+All reads must use the **same** native snapshot (or one immutable capture made
+under it), including the accepted manifest set and ingestion high-water mark.
+The paged projection must merge hot/archive by logical evidence identity at
+that cut and never reopen latest per page. Observation ingestion sequence and
+external event time are distinct. Selection/retention must account for archived
+evidence required by old-run lookup; a missing required pin is a failure, not
+permission to report complete or substitute a newer manifest. Projection caps
+require a documented narrower selection or refusal, not silent truncation.
+
+The exporter resolves each projected detail to an exact page reference, validates
+the whole referenced graph and indexes, and makes all referenced pages and
+manifest bytes durably readable before atomically updating `catalog-v1.json`.
+The exact manifest bytes are staged at the generation's local manifest path;
+this does not copy their data objects. Coordinate with the archive owner so
+compaction/retention cannot expire pins between capture and durable protection,
+or while the generation is promised readable. Use a bounded supported retention
+window for already-open views and document when retirement is allowed. If the
+handoff fails, leave the old root intact; hash paths are immutable. The fixture
+uses a local root rename for demonstration, not a crash-safe publisher protocol.
+
+At `0e906608`, SQLite `flow-store::workspace::Snapshot::open_root` reads
+`last_sequence` inside a transaction it then commits. Its existing
+`archive_workflow` (`archive_inventory.rs`) and `flow-inspect::archive` package
+one ordinary workflow and optional bytes; that manifest is not the accepted
+history/compaction inventory. `asset_impact.rs` exposes selected native direct
+impact, not a merged catalog. PostgreSQL `flow-store-postgres::read_transaction`
+provides a read-only repeatable-read transaction helper, not the above joined
+projection. The existing `flow serve` browser and its capability session remain
+unchanged. The unblock action is to expose cut-bound indexed catalog rows plus
+the accepted archive pins/watermarks under the shared capture and retention
+contract, then prove interrupted export, compaction/late ingestion and old-run
+reads on real data. This fixture does not satisfy R32-H/P19/P20 or complete either
+M5 task.
+
+## Focused checks
+
+- `CARGO_TARGET_DIR=/tmp/opencode/m504-static-catalog-target cargo test --offline --locked -j 2 -p flow-inspect catalog::tests`
+- `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/browser_test.py`
+  (prepared Playwright). Uses Python's unmodified static request handler under
+  a subpath and starts no RustFlow process. Exercises navigation and bounded
+  fetches, explicit provenance/unknowns, inert text/URLs, root turnover,
+  corruption, missing pages, cross-generation binding and path rejection.

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>RustFlow static catalog</title>
+<link rel="stylesheet" href="catalog.css">
+<script type="module" src="catalog.js"></script>
+</head>
+<body><main>
+<h1>RustFlow static catalog</h1>
+<p>Read-only snapshot. Reload this page to check for a newer generation.</p>
+<dl id="snapshot"></dl>
+<details><summary>Accepted archive manifest references</summary><ul id="manifests"></ul></details>
+<p id="status" role="status">Opening catalog…</p>
+<form id="discovery">
+<fieldset disabled>
+<legend>Find entities</legend>
+<label for="kind">Collection</label>
+<select id="kind"><option value="asset">Assets</option><option value="run">Runs</option></select>
+<label for="lookup">Exact ID (leave empty to browse)</label>
+<input id="lookup" maxlength="160" spellcheck="false">
+<button>Find</button>
+</fieldset>
+</form>
+<section aria-labelledby="results-title">
+<h2 id="results-title" tabindex="-1">Discovery</h2>
+<ul id="results"></ul>
+<nav aria-label="Discovery pages"><button id="previous" disabled>Previous page</button> <button id="next" disabled>Next page</button></nav>
+</section>
+<section aria-labelledby="detail-title">
+<h2 id="detail-title" tabindex="-1">Entity detail</h2>
+<button id="back" disabled>Back to previous entity</button>
+<div id="detail"></div>
+</section>
+</main></body>
+</html>

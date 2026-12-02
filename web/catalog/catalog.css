@@ -1,0 +1,6 @@
+body { font: 1rem/1.55 system-ui, sans-serif; margin: 1rem auto; padding: 0 1rem; max-width: 68rem; }
+main { overflow-wrap: anywhere; }
+button { margin: .2rem; max-width: 100%; white-space: normal; }
+dd { margin-inline-start: 1.25rem; }
+dt { font-weight: bold; }
+li { margin-block: .35rem; }

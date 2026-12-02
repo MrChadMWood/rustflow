@@ -1,0 +1,146 @@
+import {entityId, openCatalog} from "./source.js";
+
+const el = id => document.getElementById(id);
+const add = (parent, tag, text) => {
+    const child = document.createElement(tag);
+    child.textContent = text;
+    parent.append(child);
+    return child;
+};
+const known = value => value ?? "Unknown";
+const field = (dl, name, value) => {
+    add(dl, "dt", name);
+    add(dl, "dd", known(value));
+};
+const button = (parent, text, handler) => {
+    const btn = add(parent, "button", text);
+    btn.type = "button";
+    btn.addEventListener("click", handler);
+};
+const status = text => { el("status").textContent = text; };
+const list = (parent, title, records, render) => {
+    add(parent, "h3", title);
+    if (!records?.length) add(parent, "p", records === null ? "Unknown" : "None in this snapshot scope");
+    else {
+        const ul = add(parent, "ul", "");
+        for (const record of records) render(add(ul, "li", ""), record);
+    }
+};
+
+let busy = false;
+async function action(fn) {
+    if (busy) return;
+    busy = true;
+    status("Reading pinned catalog…");
+    try { await fn(); }
+    catch { status("Catalog data unavailable or invalid. No other generation or live source was used."); }
+    finally { busy = false; }
+}
+
+async function start() {
+    let catalog;
+    try { catalog = await openCatalog(); }
+    catch {
+        status("Cannot open catalog. Check the v1 root and use HTTPS or localhost.");
+        return;
+    }
+    const {root} = catalog;
+    const {native, coverage, freshness} = root;
+    const summary = el("snapshot");
+    field(summary, "Generation", root.generation);
+    field(summary, "Source", root.mode === "fixture" ? "Synthetic fixture — not an engine export" : "Static export");
+    field(summary, "Native cut", `${native.workspace} / ${native.incarnation} / ${native.read_cut}`);
+    field(summary, "Captured at", new Date(freshness.captured_at * 1000).toISOString());
+    const age = Math.floor(Date.now() / 1000) - freshness.captured_at;
+    field(summary, "Freshness", age < 0 ? "Unknown (capture time is ahead of browser clock)"
+        : freshness.stale_after_seconds === null ? `${age}s old; staleness policy unknown`
+        : `${age}s old at view open; ${age >= freshness.stale_after_seconds ? "stale" : "within age policy"}`);
+    field(summary, "Coverage", `Native: ${coverage.native}; archive: ${coverage.archive}; observed: ${coverage.observed}`);
+    field(summary, "Archive watermark", coverage.archive_watermark);
+    field(summary, "Observed watermark", coverage.observed_watermark);
+    field(summary, "Scope and limitations", coverage.note);
+    for (const ref of root.archives) add(el("manifests"), "li", `${ref.path} — sha256:${ref.sha256} — ${ref.size} bytes (reference only)`);
+    if (!root.archives.length) add(el("manifests"), "li", "No manifest references pinned.");
+
+    let trail = [];
+    let current = {kind: "asset", index: 0};
+    const rangeFor = (kind, id) => root.indexes[kind].findIndex(r => r.first <= id && id <= r.last);
+    const show = async (kind, id, ref, path) => {
+        const v = await catalog.detail(kind, id, ref);
+        trail = [...path, {kind, id, ref}];
+        el("back").disabled = trail.length < 2;
+        const detail = el("detail");
+        detail.replaceChildren();
+        add(detail, "p", `${v.label} — ${v.id}`);
+        const dl = add(detail, "dl", "");
+        field(dl, "Status", v.status);
+        // URL-shaped metadata is inert by design; only verified page refs can issue GETs.
+        field(dl, "Source URL (text only)", v.source_url);
+        if (kind === "asset") list(detail, "Partitions, versions, schemas and checks", v.partitions, (li, p) => {
+            add(li, "strong", p.key);
+            const info = add(li, "dl", "");
+            field(info, "Version", p.version);
+            field(info, "Schema", p.schema);
+            field(info, "Checks", p.checks === null ? null : p.checks.join("; ") || "None reported");
+        });
+        else list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
+        add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
+        list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
+            const fields = add(li, "dl", "");
+            field(fields, "Target", e.target);
+            field(fields, "Evidence kind", e.kind);
+            field(fields, "Source", e.source);
+            field(fields, "Evidence ID", e.evidence_id);
+            field(fields, "Time", e.at);
+            field(fields, "Confidence", e.confidence);
+            field(fields, "Partition mapping", e.mapping);
+            if (e.target === null) add(li, "p", "Target identity is unknown.");
+            else if (rangeFor("asset", e.target) < 0) add(li, "p", "Target not in snapshot index.");
+            else if (trail.some(entry => entry.kind === "asset" && entry.id === e.target)) add(li, "p", "Already on this lineage path.");
+            else if (trail.length >= 16) add(li, "p", "View depth limit reached.");
+            else button(li, `Inspect ${e.target}`, () => action(async () => {
+                const rows = await catalog.discovery("asset", rangeFor("asset", e.target));
+                const target = rows.find(row => row.id === e.target);
+                if (target) await show("asset", target.id, target.detail, trail);
+                else status("Target not in snapshot index.");
+            }));
+        });
+        status(`Showing ${kind} ${id} in generation ${root.generation}.`);
+        el("detail-title").focus();
+    };
+    async function discover(kind, index, id = "", focus = true) {
+        const ranges = root.indexes[kind];
+        const rows = index >= 0 && ranges.length ? await catalog.discovery(kind, index) : [];
+        const matches = id ? rows.filter(r => r.id === id) : rows;
+        current = {kind, index};
+        trail = [];
+        el("detail").replaceChildren();
+        el("back").disabled = true;
+        const results = el("results");
+        results.replaceChildren();
+        for (const r of matches) button(add(results, "li", ""), `${r.label} — ${r.id}`,
+            () => action(() => show(kind, r.id, r.detail, [])));
+        el("previous").disabled = !!id || index <= 0;
+        el("next").disabled = !!id || index + 1 >= ranges.length;
+        status(matches.length ? id ? "Exact match in this snapshot" : `Page ${index + 1} of ${ranges.length}`
+            : "No match in this snapshot scope");
+        if (focus) el("results-title").focus();
+    }
+    el("discovery").addEventListener("submit", event => {
+        event.preventDefault();
+        const kind = el("kind").value;
+        const id = el("lookup").value.trim();
+        if (id && !entityId(id)) { status("Enter an exact catalog ID."); return; }
+        const index = id ? rangeFor(kind, id) : 0;
+        void action(() => discover(kind, index, id));
+    });
+    el("previous").addEventListener("click", () => action(() => discover(current.kind, current.index - 1)));
+    el("next").addEventListener("click", () => action(() => discover(current.kind, current.index + 1)));
+    el("back").addEventListener("click", () => action(() => {
+        const entry = trail.at(-2);
+        return show(entry.kind, entry.id, entry.ref, trail.slice(0, -2));
+    }));
+    el("discovery").querySelector("fieldset").disabled = false;
+    await action(() => discover("asset", 0, "", false));
+}
+void start();
