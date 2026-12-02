@@ -97,6 +97,7 @@ class LocalPreviewPackage(unittest.TestCase):
             "python/flow_sdk/local.py": "fixture = 'installed'\n",
             "python/flow_sdk/_local_worker.py": "fixture = 'worker'\n",
             "python/flow_sdk/_local_repair.py": "fixture = 'repair'\n",
+            "python/flow_sdk/_local_object.py": "fixture = 'object'\n",
             "python/flow_sdk/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
