@@ -429,6 +429,38 @@ retains one provisional PUT and its pin, without verification GET, final
 acceptance or repeat. The older lost native-acceptance ACK oracle remains
 separate; this case does not inject that fault over TLS.
 
+#### Internal worker installation boundary
+
+The TLS-configured replacement resolves its input with authenticated prepared
+inventory and a separate TLS native receipt replay. Both starts are charged
+to the replacement's launch allowance. Only a successful exact join with the
+acknowledged predecessor (deployment, invocation, commit, outcome and receipt)
+yields an artifact reference for ordinary staging. A pin with no receipt or a
+replay error never falls back to the Unix observer or to latest object bytes.
+The observer still serves fixture setup and independent assertions.
+
+The rest of the mapped caller is not installable as an operator worker yet:
+
+- The bounded TLS claim accepts an exact invocation and registered worker
+  incarnation, not submission or registration. The operator entry needs those
+  from independently provisioned, exact retained plan and worker records (or
+  bounded equivalents of the bootstrap operations). The fixture uses a Unix
+  test session for submission and registration.
+- `DeploymentExchange::receive` still assumes a test-only mapped rendezvous
+  and UID 0. The installed launcher must hand the caller exclusive connected
+  provider, task request/reply/lifetime/status, and mediated publication
+  capabilities associated with the **same** durable debit, task and cutoff. The
+  SDK worker can consume staged descriptors; it does not provision them. A
+  graph-provided address or ambient inherited FD is not launch authority.
+- The replacement accepts its own output directly as a fixture step. An
+  installed path needs a fresh role, forced key, exact bound scope and debit
+  for **every** producing assignment, including the replacement, and requires
+  a fresh mediator ACK before acceptance. Do not share the fixture publisher's
+  retired role or bypass prepared publication for a downstream output.
+
+These are the remaining joins for a preselected operator attempt, not a new
+scheduler or public dispatch selector.
+
 #### Dedicated SQL epoch maintenance (internal)
 
 `tools/deployment_maintenance.py` wraps the same assignment store in a durable

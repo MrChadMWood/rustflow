@@ -430,6 +430,15 @@ def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault
     else:
         newer.write_bytes(exact.read_bytes())
         os.chown(newer, role.PROVIDER, role.PROVIDER)
+    if tls:
+        # Only the replacement needs metadata discovery and replay. This is
+        # rooted in operator provisioning, not the original attempt directory.
+        from tools.tests.publication_tls_fixture import ROLES, credentials
+
+        tls_env = {**tls_env, "RF_M201_TLS_PRIVATE": str(credentials(
+            Path(os.environ["RF_M201_TLS_DIRECTORY"]), Path.cwd() / "replacement-tls",
+            role.CALLER, ROLES,
+        ))}
     run_cleanup_case(role, test, consumer, handoff=True, pg=pg, ssh=ssh, tls_env=tls_env,
                      extra_relays=bool(tls) + bool(live), live=bool(live),
                      assignment_slot=(assignments, 1) if tls else None, expected_input=pinned if live else None)

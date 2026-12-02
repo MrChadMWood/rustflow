@@ -166,6 +166,49 @@ impl PreparedOrdinary {
     }
 }
 
+/// Give the shared ordinary consumer an input only when the authenticated
+/// inventory and native replay agree with the exact acknowledged claim edge.
+/// A pin alone may describe a provisional upload whose ACK was lost.
+#[cfg(all(test, feature = "remote-pg-inventory-test"))]
+pub(in crate::runner) fn resolve_claimed_input<'a>(
+    prepared: &'a PreparedOrdinary,
+    claim: &flow_model::native_task::Admission,
+    evidence: &flow_model::native_task::PredecessorEvidence,
+    replay: &mut Acceptance,
+    until: Instant,
+) -> Result<&'a ArtifactRef, PostgresError> {
+    use flow_model::native_task::{OutcomeStatus, Rejection};
+
+    let (completion, bundle) = prepared.envelope();
+    let original = &completion.fence.invocation;
+    let downstream = &claim.invocation.id;
+    if !claim.predecessors.iter().any(|pin| pin == evidence)
+        || completion.commit != evidence.commit
+        || completion.outcome != evidence.outcome
+        || completion.status != OutcomeStatus::Succeeded
+        || completion.fence.deployment != claim.fence.deployment
+        || original.run != downstream.run
+        || original.revision != downstream.revision
+        || original.task != evidence.task
+    {
+        return Err(Rejection::Invalid.into());
+    }
+    let Some(receipt) = prepared.replay(replay, until)? else {
+        return Err(PostgresError::ControlUnacknowledged);
+    };
+    if receipt.completion != *completion {
+        return Err(Rejection::Invalid.into());
+    }
+    let ProposedOutcome::Succeeded {
+        returned: Some(ReturnValue::Artifact(reference)),
+        ..
+    } = bundle.proposal()
+    else {
+        return Err(Rejection::Invalid.into());
+    };
+    Ok(reference)
+}
+
 #[cfg(test)]
 #[path = "prepared_ordinary/tests.rs"]
 mod tests;

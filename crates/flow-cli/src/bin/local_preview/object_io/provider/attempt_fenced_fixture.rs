@@ -1143,11 +1143,51 @@ def missing(value):
     let inputs = match claim.predecessors.as_slice() {
         [] if index == 0 => Default::default(),
         [producer] if index != 0 => {
-            verify_predecessor(&observer, &claim, producer, false).unwrap();
-            let retained = observer.lookup(&producer.commit).unwrap().unwrap();
-            assert_ne!(retained.completion.fence.worker_incarnation, worker);
-            let bundle = predecessor_bundle(&observer, producer).unwrap();
-            let reference = object_reference(&bundle).unwrap().clone();
+            let local_input = || {
+                verify_predecessor(&observer, &claim, producer, false).unwrap();
+                let retained = observer.lookup(&producer.commit).unwrap().unwrap();
+                assert_ne!(retained.completion.fence.worker_incarnation, worker);
+                let bundle = predecessor_bundle(&observer, producer).unwrap();
+                object_reference(&bundle).unwrap().clone()
+            };
+            #[cfg(feature = "remote-pg-inventory-test")]
+            let reference = if let Some(tls) = &tls {
+                use flow_store_postgres::owned_control::FixtureEndpoint;
+                // Charge each metadata dial. Never treat a pin without a
+                // native receipt as an accepted predecessor or fall back.
+                let until = provider_cutoff.min(Instant::now() + SQL_BUDGET);
+                let prepared = inventory::reopen(
+                    FixtureEndpoint::Tls(&tls.endpoint("rf_discovery"), &mut starts.allowance()),
+                    &tls.deployment,
+                    &producer.commit,
+                    until,
+                )
+                .unwrap()
+                .expect("accepted predecessor pin");
+                let mut replay = Acceptance::attach_tls(
+                    &tls.endpoint("rf_oracle"),
+                    &mut starts.allowance(),
+                    tls.deployment.clone(),
+                    until,
+                )
+                .unwrap();
+                assert_ne!(prepared.envelope().0.fence.worker_incarnation, worker);
+                let reference = crate::runner::recovery::prepared_ordinary::resolve_claimed_input(
+                    &prepared,
+                    &claim,
+                    producer,
+                    &mut replay,
+                    until,
+                )
+                .unwrap()
+                .clone();
+                println!("{case}: claimed predecessor proved by TLS pin and native replay");
+                reference
+            } else {
+                local_input()
+            };
+            #[cfg(not(feature = "remote-pg-inventory-test"))]
+            let reference = local_input();
             let version = reference.s3_object().unwrap().version_id;
             if env::var_os("RF_M201_REAL_S3").is_none() {
                 assert_eq!(version, "produced+1/=");
