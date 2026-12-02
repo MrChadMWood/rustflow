@@ -30,7 +30,7 @@ mod once_recovery;
 mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
-#[cfg(all(unix, any(test, feature = "unix-control-test")))]
+#[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
 #[doc(hidden)]
 pub mod owned_control;
 mod placement;
@@ -57,8 +57,10 @@ pub enum Error {
     Rejected(Rejection),
     PlacementDenied(PlacementDenial),
     Database(postgres::Error),
-    #[cfg(all(unix, any(test, feature = "unix-control-test")))]
+    #[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
     ControlUnacknowledged,
+    #[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
+    StartupExhausted,
     UnsupportedFormat,
     Artifact(flow_model::Error),
     Selection(flow_model::Error),
@@ -88,10 +90,12 @@ impl fmt::Display for Error {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
-            #[cfg(all(unix, any(test, feature = "unix-control-test")))]
+            #[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
             Self::ControlUnacknowledged => {
                 f.write_str("PostgreSQL control exchange unacknowledged")
             }
+            #[cfg(all(unix, any(test, feature = "unix-control-test", feature = "remote-pg-startup")))]
+            Self::StartupExhausted => f.write_str("PostgreSQL startup allowance exhausted"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
             Self::PreviewSelection(_) => f.write_str("PostgreSQL preview selection refused"),

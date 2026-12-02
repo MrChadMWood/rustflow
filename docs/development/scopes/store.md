@@ -40,6 +40,132 @@ or decoders. Private CAS, placement, retry, restore, and linked rerun are not
 enabled for this route. The installed runner still needs a trusted versioned
 upload transport and configured access before it can use this native path.
 
+### Provisioned PostgreSQL TLS startup (not installed)
+
+The opt-in Unix `flow-store-postgres/remote-pg-startup` feature exposes
+`owned_control::ProvisionedTls` to trusted deployment code. No CLI, task or
+installed route selects it. Supply one resolved numeric address and explicit
+port, an independent ASCII certificate DNS name, one provisioned DER CA
+(at most 16 KiB), exact database and role (1–63 UTF-8 bytes, no NUL), and an
+explicit SCRAM secret (1–1024 bytes, no NUL). The adapter does not parse a DSN,
+resolve DNS, read environment/files, or try alternate targets. Use an appropriate
+private issuing CA and a server certificate with the configured DNS SAN. There
+is no ambient trust, client certificate, TLS downgrade, or plaintext fallback.
+The existing `flow-local` Unix-socket route is unchanged.
+
+**Locked source review.** `tokio-postgres-rustls` 0.14.0 uses `tokio-rustls`
+0.26.6 and Rustls 0.23.47. The adapter constructs Rustls with explicit ring
+0.17.14, only the supplied trust anchor, the ordinary WebPKI chain and DNS
+verifier (`rustls-webpki` 0.103.17), TLS 1.2/1.3 and no session resumption.
+The locked feature graph does not enable native/Mozilla roots, Rustls logging,
+or a second crypto provider. The bridge hashes the DER leaf using its certificate
+signature's mapped digest for `tls-server-end-point` (`x509-cert` 0.2.5 and
+`sha2` 0.11.1); SHA-256/384/512 RSA PKCS#1 or ECDSA signatures are supported
+by that mapping, and an unmapped algorithm cannot supply binding. The fixture
+uses RSA/SHA-256. Locked `tokio-postgres` 0.7.18 `connect_tls` sends only the
+PostgreSQL SSLRequest before TLS; `SslMode::Require` refuses a negative response
+before startup. Its `connect_raw` requires SCRAM-SHA-256-PLUS with actual
+binding, verifies the server proof, and reads through ReadyForQuery. Trust,
+cleartext/MD5 password challenges, and unbound SCRAM cannot satisfy this policy.
+Startup/attach errors use fixed categories; the owned driver uses `poll_message`
+and discards notices instead of invoking the stock notice-logging driver future.
+Keep passwords out of task arguments, environments, SQL and diagnostic output.
+
+**Ownership and bounds.** One caller deadline, capped at five seconds, covers
+validation, TCP, negotiation, TLS, authentication and native attachment through
+the attach commit response. The connector owns the socket and future and uses no
+detached work. While attaching, it also caps incoming wire bytes at 256 KiB;
+Rustls limits handshake framing, WebPKI limits path building, and the locked
+`postgres-protocol` 0.6.12 caps SCRAM iterations at 100,000. Tokio cannot
+preempt an in-progress synchronous poll; late results cannot grant authority.
+The attach check is the existing native identity/format snapshot, with active
+incarnation checked again by mutating commands. Each renewal or acceptance
+owner is a separate physical connection; a one-shot ordinary claim opens and
+retires its own connection. Later exchanges retain their existing deadlines
+and unacknowledged-session retirement semantics. No transport return implies
+backend exit, SQL rollback, remote capacity recovery, or permission to repeat.
+
+The deployment caller must reserve resources before dialing and separately
+account for ordinary, acceptance and renewal owners. A local permit is not a
+PostgreSQL slot. A provisioned non-superuser control role can use PostgreSQL
+16's `pg_use_reserved_connections`, without usable membership for ordinary
+roles. Use `hostssl` with SCRAM and reject plaintext on the server as well.
+Production provisioning, supported capacity recovery, retention/restore,
+and installed cross-host dispatch are outside this transport increment.
+
+**Focused evidence** (cached image, isolated disposable container/network,
+kernel-assigned loopback port, fixture-specific temp and build paths):
+
+```sh
+TMPDIR=/tmp/opencode CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/target/m201-pg-transport" \
+  bash tests/postgres_rust_transport_fixture.sh
+```
+
+This exercises real PostgreSQL 16.4 with explicitly pinned Rust TLS under
+hostile ambient configuration, a native ordinary claim, separate acceptance
+attach, and renewal through a reserved slot under ordinary saturation. It
+checks wrong name/root/password, non-SCRAM HBA, wrong native incarnation, and
+a TLS-disabled server. Loopback wire probes check SSLRequest-only refusal,
+negotiation timeout and TCP EOF. A record relay to the real TLS 1.2 fixture
+withholds authentication and final authentication/startup records, checks
+local EOF, and the fixture separately observes backend departure. A real native
+table lock stalls attach after authentication. This is not a cross-host worker
+journey or a claim that closing a socket reaps a backend.
+
+**Prepared completion inventory.** For the dedicated-cluster profile,
+privileged allocation and exact retirement are operator-owned and use bounded
+Unix peer sessions on the database host. The restricted publisher also uses
+Unix peer there, without a new SCRAM secret or native grants. Claim, acceptance,
+read-only inventory discovery and separate native receipt replay use explicit
+TLS identities. Discovery needs no native attachment; the separate receipt
+oracle uses the established native read and `UPDATE (singleton)` row-lock
+grants. These are distinct routes, not alternatives on connection failure.
+
+**Startup accounting seam.** After reserving a physical start, the trusted
+launcher/caller imports exactly one non-renewable `StartupAllowance` with
+`provisioned_once()`. Pass it by mutable reference to TLS claim or attachment
+(renewal, acceptance, or receipt owner), inside `FixtureEndpoint::Tls` for
+inventory reads, or inside `PeerStartup::guarded` for local allocation,
+publication and retirement. The TCP and Unix owners consume it immediately
+before connect, including starts that fail before authentication. Exhaustion
+returns `StartupExhausted` without dialing. An established owner can execute
+bounded commands without another start, but does not reconnect. A fresh
+owner needs a separately provisioned allowance. Invalid or expired input can
+stop before the dial; even an unspent local allowance is not authority to
+refund a durable charge. This type enforces single use in one owner, not
+launcher authenticity, durable debit, or server-side capacity recovery.
+
+The two Rust fixture cases supply allowances for their SQL owners and also
+explicitly consume one before each harness setup/observation client and TLS
+relay upstream connection. Shell `psql` used to provision/version-check the
+disposable cluster, older standalone Unix fixtures, and the public Unix CLI
+connection path are outside this seam. The publisher subprocess's fixed
+fixture allowance count is not a production launch credential.
+
+`flow-cli/remote-pg-inventory-test` exercises this join against the same
+PostgreSQL 16.4 fixture via TCP/TLS and the real Unix socket, with different
+kernel UIDs for the operator and publisher. It allocates under the original
+live fence, publishes the exact envelope, accepts using a test byte reader,
+retires the exact binding, and reopens the pin and receipt via TLS. A separate
+fault cut withholds the caller ACK after publication commits: independent
+discovery sees the pin but cannot authorize acceptance, and retirement keeps
+the role tombstone and original attempt. This is not an accounting refund,
+an S3 journey or a cross-host assignment test.
+
+The remaining host-to-host join needs a launcher-provisioned private,
+authenticated one-shot request/reply channel between the original trusted
+native caller and its preassigned database-host publication owner. Bind both
+ends to the same original cluster/database, deployment, acknowledged attempt
+and preassigned commit, with the role selected only by the operator. The owner
+needs that scope durably before allocation and must validate the exact bounded
+prepared envelope and acknowledged fence window. Bound I/O at both ends with
+local deadlines; a sender's monotonic timestamp is not a receiver's clock.
+Only a fresh, timely authenticated publication response permits one acceptance
+send; repeat, loss or expiry does not. No task inherits the channel or obtains
+SQL role/credential authority. The existing connected Unix port assumes one
+host; the fixture's local subprocess is not a replacement for remote port
+delivery, and this increment adds no service or remote listener.
+
 ### Linked local preview asset selection
 
 The shared SQLite/PostgreSQL rerun manifest can pin explicitly requested asset

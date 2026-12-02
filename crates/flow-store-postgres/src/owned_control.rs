@@ -1,28 +1,74 @@
-//! Native control owner exposed only to Unix evidence tests.
+//! Transport-owning native command sessions. No installed route selects these.
 
 use super::*;
 use postgres::{Statement, ToStatement};
 use std::{
     future::{Future, poll_fn},
-    path::Path,
     pin::{Pin, pin},
-    task::Poll,
+    task::{Context, Poll},
     time::Instant,
 };
 use tokio::{
-    net::UnixStream,
+    io::{AsyncRead, AsyncWrite},
     runtime::{Builder, Runtime},
     time::timeout_at,
 };
-use tokio_postgres::{Config, Connection, NoTls, config::SslMode, tls::NoTlsStream};
+use tokio_postgres::{AsyncMessage, Connection};
+
+#[cfg(any(test, feature = "unix-control-test"))]
+use {
+    std::path::Path,
+    tokio::net::UnixStream,
+    tokio_postgres::{Config, NoTls, config::SslMode},
+};
 
 mod acceptance;
 pub use acceptance::{Acceptance, CompletionDeadlines};
+#[cfg(feature = "remote-pg-startup")]
+mod remote;
+#[cfg(feature = "remote-pg-startup")]
+pub use remote::{ProvisionedTls, claim_ordinary_once_tls};
+
+type Driver =
+    dyn FnMut(&mut Context<'_>) -> Poll<Option<Result<AsyncMessage, tokio_postgres::Error>>> + Send;
 
 struct Session {
     client: tokio_postgres::Client,
-    connection: Connection<UnixStream, NoTlsStream>,
+    drive: Box<Driver>,
     runtime: Runtime,
+}
+
+/// One non-renewable physical start, provisioned by a trusted launcher after
+/// its own accounting decision. Not a database slot, a retry token, or an
+/// accounting store. Never issue one based on socket closure or SQL outcome.
+#[must_use]
+pub struct StartupAllowance {
+    spent: bool,
+}
+
+impl StartupAllowance {
+    /// Called only when importing an explicit, previously reserved start.
+    pub fn provisioned_once() -> Self {
+        Self { spent: false }
+    }
+
+    pub fn is_spent(&self) -> bool {
+        self.spent
+    }
+
+    /// Consume immediately before one dial. Expiry before a dial does not
+    /// return any externally charged capacity. After this succeeds, no path
+    /// re-arms the allowance, including pre-authentication refusal.
+    pub fn begin(&mut self, until: Instant) -> Result<(), Error> {
+        if self.spent {
+            return Err(Error::StartupExhausted);
+        }
+        if Instant::now() >= until {
+            return Err(Error::ControlUnacknowledged);
+        }
+        self.spent = true;
+        Ok(())
+    }
 }
 
 pub struct Control {
@@ -62,13 +108,14 @@ fn within<T>(
 }
 
 impl Control {
+    #[cfg(any(test, feature = "unix-control-test"))]
     pub fn attach(
         path: &Path,
         config: &Config,
         deployment: Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
-        let session = Session::attach(path, config, &deployment, until)?;
+        let session = Session::attach_unix(path, config, &deployment, until)?;
         Ok(Self {
             deployment,
             session: Some(session),
@@ -103,6 +150,7 @@ impl Control {
 /// through final acknowledgment. The caller must reserve its task and SQL/FD
 /// capacity before calling. A decision ACK does not acknowledge backend exit;
 /// an unacknowledged exchange also leaves the task outcome unknown.
+#[cfg(any(test, feature = "unix-control-test"))]
 pub fn claim_ordinary_once(
     path: &Path,
     config: &Config,
@@ -112,12 +160,25 @@ pub fn claim_ordinary_once(
     lease_ms: u32,
     until: Instant,
 ) -> Result<Option<Admission>, Error> {
+    claim_once(deployment, id, worker, lease_ms, until, || {
+        Session::attach_unix(path, config, deployment, until)
+    })
+}
+
+fn claim_once(
+    deployment: &Deployment,
+    id: &InvocationId,
+    worker: &str,
+    lease_ms: u32,
+    until: Instant,
+    attach: impl FnOnce() -> Result<Session, Error>,
+) -> Result<Option<Admission>, Error> {
     let Some(request) =
         protected::ClaimRequest::new(id, worker, lease_ms, protected::ClaimRoute::Ordinary)?
     else {
         return Ok(None);
     };
-    let mut session = Session::attach(path, config, deployment, until)?;
+    let mut session = attach()?;
     session.transaction(
         until,
         "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
@@ -127,6 +188,51 @@ pub fn claim_ordinary_once(
             request.decide(tx, deployment)
         },
     )
+}
+
+#[cfg(feature = "unix-control-test")]
+pub enum FixtureEndpoint<'a> {
+    Unix(PeerStartup<'a>),
+    #[cfg(feature = "remote-pg-startup")]
+    Tls(&'a ProvisionedTls<'a>, &'a mut StartupAllowance),
+}
+
+#[cfg(any(test, feature = "unix-control-test"))]
+pub struct PeerStartup<'a> {
+    path: &'a Path,
+    config: &'a Config,
+    allowance: Option<&'a mut StartupAllowance>,
+}
+
+#[cfg(any(test, feature = "unix-control-test"))]
+impl<'a> PeerStartup<'a> {
+    pub fn guarded(
+        path: &'a Path,
+        config: &'a Config,
+        allowance: &'a mut StartupAllowance,
+    ) -> Self {
+        Self {
+            path,
+            config,
+            allowance: Some(allowance),
+        }
+    }
+
+    /// Existing Unix-only fixture wiring, outside the dedicated profile.
+    pub fn legacy_fixture(path: &'a Path, config: &'a Config) -> Self {
+        Self {
+            path,
+            config,
+            allowance: None,
+        }
+    }
+}
+
+#[cfg(feature = "unix-control-test")]
+impl<'a> From<PeerStartup<'a>> for FixtureEndpoint<'a> {
+    fn from(peer: PeerStartup<'a>) -> Self {
+        Self::Unix(peer)
+    }
 }
 
 #[cfg(feature = "unix-control-test")]
@@ -177,8 +283,7 @@ impl<T: TransactionSql> FixtureSql for T {
 /// The connection is always retired (also on unwind), not pooled or detached.
 #[cfg(feature = "unix-control-test")]
 pub fn fixture_transaction<T, E: From<Error>>(
-    path: &Path,
-    config: &Config,
+    endpoint: FixtureEndpoint<'_>,
     mode: FixtureMode,
     until: Instant,
     settings: &str,
@@ -188,7 +293,15 @@ pub fn fixture_transaction<T, E: From<Error>>(
         FixtureMode::Publish => "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
         FixtureMode::Discover => "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
     };
-    let mut session = Session::connect(path, config, until)?;
+    // The SQL authorities here deliberately do not need the native attach
+    // grants. Authenticate first, then execute their scoped side-table SQL.
+    let mut session = match endpoint {
+        FixtureEndpoint::Unix(peer) => Session::connect_peer(peer, until)?,
+        #[cfg(feature = "remote-pg-startup")]
+        FixtureEndpoint::Tls(endpoint, allowance) => {
+            Session::connect_tls_side_table(endpoint, allowance, until)?
+        }
+    };
     let mut exchange = session.begin(until, start, settings)?;
     let value = decide(&mut exchange)?;
     exchange.commit()?;
@@ -201,8 +314,7 @@ pub fn fixture_transaction<T, E: From<Error>>(
 /// reconstructed from untrusted requests.
 #[cfg(feature = "unix-control-test")]
 pub fn fixture_allocate_original_ordinary<E: From<Error>>(
-    path: &Path,
-    config: &Config,
+    peer: PeerStartup<'_>,
     admission: &Admission,
     confirmed_until_ms: i64,
     until: Instant,
@@ -210,7 +322,7 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
 ) -> Result<(), E> {
     let fence = &admission.fence;
     validate(valid_fence(fence) && admission.invocation.id == fence.invocation)?;
-    let mut session = Session::attach(path, config, &fence.deployment, until)?;
+    let mut session = Session::attach_peer(peer, &fence.deployment, until)?;
     let mut tx = session.begin(
         until,
         "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
@@ -241,15 +353,30 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
 }
 
 impl Session {
-    fn attach(
+    #[cfg(any(test, feature = "unix-control-test"))]
+    fn attach_unix(
         path: &Path,
         config: &Config,
         deployment: &Deployment,
         until: Instant,
     ) -> Result<Self, Error> {
+        Self::attach_peer(PeerStartup::legacy_fixture(path, config), deployment, until)
+    }
+
+    #[cfg(any(test, feature = "unix-control-test"))]
+    fn attach_peer(
+        peer: PeerStartup<'_>,
+        deployment: &Deployment,
+        until: Instant,
+    ) -> Result<Self, Error> {
         validate(valid_deployment(deployment))?;
-        let mut session = Self::connect(path, config, until)?;
-        session.transaction(
+        let mut session = Self::connect_peer(peer, until)?;
+        session.verify_attachment(deployment, until)?;
+        Ok(session)
+    }
+
+    fn verify_attachment(&mut self, deployment: &Deployment, until: Instant) -> Result<(), Error> {
+        self.transaction(
             until,
             "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
             READ_SETTINGS,
@@ -257,22 +384,26 @@ impl Session {
                 inspect_deployment(tx, deployment)?;
                 verify_attach_format(tx)
             },
-        )?;
-        Ok(session)
+        )
     }
 
-    fn connect(path: &Path, config: &Config, until: Instant) -> Result<Self, Error> {
+    #[cfg(any(test, feature = "unix-control-test"))]
+    fn connect_peer(peer: PeerStartup<'_>, until: Instant) -> Result<Self, Error> {
+        let PeerStartup {
+            path,
+            config,
+            allowance,
+        } = peer;
         validate(
             config.get_user().is_some()
                 && config.get_dbname().is_some()
                 && config.get_ssl_mode() == SslMode::Disable,
         )?;
-        let runtime = Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .map_err(|_| Error::ControlUnacknowledged)?;
+        let runtime = Self::runtime()?;
         let (client, connection) = within(&runtime, until, async {
+            if let Some(allowance) = allowance {
+                allowance.begin(until)?;
+            }
             let stream = UnixStream::connect(path)
                 .await
                 .map_err(|_| Error::ControlUnacknowledged)?;
@@ -280,11 +411,31 @@ impl Session {
             // connector thread, internal socket clone, or driver task.
             Ok(config.connect_raw(stream, NoTls).await?)
         })?;
-        Ok(Self {
-            runtime,
+        Ok(Self::new(runtime, client, connection))
+    }
+
+    fn runtime() -> Result<Runtime, Error> {
+        Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .map_err(|_| Error::ControlUnacknowledged)
+    }
+
+    fn new<S, T>(
+        runtime: Runtime,
+        client: tokio_postgres::Client,
+        mut connection: Connection<S, T>,
+    ) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        Self {
             client,
-            connection,
-        })
+            drive: Box::new(move |cx| connection.poll_message(cx)),
+            runtime,
+        }
     }
 
     fn begin(
@@ -346,7 +497,7 @@ impl Exchange<'_> {
         let Session {
             runtime,
             client,
-            connection,
+            drive,
         } = &mut self.session;
         let mut request = pin!(request(client));
         within(
@@ -354,7 +505,7 @@ impl Exchange<'_> {
             self.until,
             poll_fn(|cx| {
                 // Nothing is spawned. Only this exchange can drive the socket.
-                match Pin::new(&mut *connection).poll_message(cx) {
+                match drive(cx) {
                     Poll::Ready(Some(Ok(_))) => cx.waker().wake_by_ref(),
                     Poll::Ready(Some(Err(_)) | None) => {
                         return Poll::Ready(Err(Error::ControlUnacknowledged));

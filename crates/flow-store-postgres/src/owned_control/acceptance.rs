@@ -1,4 +1,4 @@
-//! Opt-in fixture seam for one ordinary exact versioned return. No runner selects it.
+//! Dedicated owner for an ordinary exact versioned return. No runner selects it.
 
 use super::*;
 use flow_model::result_bundle::ResultBundle;
@@ -14,6 +14,7 @@ pub struct CompletionDeadlines {
 }
 
 impl Acceptance {
+    #[cfg(any(test, feature = "unix-control-test"))]
     pub fn attach(
         path: &Path,
         config: &Config,
@@ -21,6 +22,16 @@ impl Acceptance {
         until: Instant,
     ) -> Result<Self, Error> {
         Control::attach(path, config, deployment, until).map(Self)
+    }
+
+    #[cfg(feature = "remote-pg-startup")]
+    pub fn attach_tls(
+        endpoint: &ProvisionedTls<'_>,
+        allowance: &mut StartupAllowance,
+        deployment: Deployment,
+        until: Instant,
+    ) -> Result<Self, Error> {
+        Control::attach_tls(endpoint, allowance, deployment, until).map(Self)
     }
 
     /// The caller retains both parts of the original envelope, including on

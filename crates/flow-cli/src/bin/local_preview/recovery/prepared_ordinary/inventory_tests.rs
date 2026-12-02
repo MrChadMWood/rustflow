@@ -26,7 +26,7 @@ mod fixture;
 #[path = "../../../../../../flow-store-postgres/tests/support/hold_commit.rs"]
 mod relay;
 
-struct Reader(Cell<usize>);
+pub(super) struct Reader(pub(super) Cell<usize>);
 
 impl S3VersionReader for Reader {
     type Body = Cursor<&'static [u8]>;
@@ -97,6 +97,22 @@ fn setup_admission(dir: &Path) -> (Client, PostgresTasks, Admission) {
     let mut admin = connect(dir, "inventory-operator");
     let mut work = PostgresTasks::initialize_local_preview(connect(dir, "native-fixture")).unwrap();
     initialize(&mut admin).unwrap();
+    let (id, worker) = submit_plan(&mut work);
+    let admission = claim_ordinary_once(
+        &dir.join(".s.PGSQL.5432"),
+        &config("inventory-claim"),
+        work.deployment(),
+        &id,
+        &worker,
+        60_000,
+        Instant::now() + Duration::from_secs(3),
+    )
+    .unwrap()
+    .unwrap();
+    (admin, work, admission)
+}
+
+pub(super) fn submit_plan(work: &mut PostgresTasks) -> (InvocationId, String) {
     let plan = ObjectPlan {
         outputs: [(
             "produce".into(),
@@ -131,21 +147,10 @@ fn setup_admission(dir: &Path) -> (Client, PostgresTasks, Admission) {
     )
     .unwrap();
     let worker = work.register_worker("inventory-fixture").unwrap();
-    let admission = claim_ordinary_once(
-        &dir.join(".s.PGSQL.5432"),
-        &config("inventory-claim"),
-        work.deployment(),
-        &invocation.id,
-        &worker,
-        60_000,
-        Instant::now() + Duration::from_secs(3),
-    )
-    .unwrap()
-    .unwrap();
-    (admin, work, admission)
+    (invocation.id, worker)
 }
 
-fn make(fence: &Fence, version: &str) -> PreparedOrdinary {
+pub(super) fn make(fence: &Fence, version: &str) -> PreparedOrdinary {
     let deployment = &fence.deployment;
     let bundle = ResultBundle::new(
         &deployment.namespace,
