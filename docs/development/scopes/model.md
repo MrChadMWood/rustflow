@@ -164,10 +164,13 @@ executable codec and its required import/package closure to authenticated
 decoder and execution-environment evidence for that launch. A module name, a
 version integer or a launch path cannot substitute for either side.
 
-No existing caller changes dispatch in this slice. Apply the result per
-candidate and required input; it neither grants dispatch nor authorizes a
-fallback decoder, mutable default or producer recomputation. Compatibility
-does not substitute for verified staging at use or for a load result. Run the
+The [bounded internal operator fixture](../provider-deadline.md#internal-worker-installation-boundary)
+joins approved JSON v1 launch evidence to the native input pin and verified
+stage before sending child descriptors. Passive inspection still has no such
+evidence. Apply the result per candidate and required input; it neither grants
+dispatch nor authorizes a fallback decoder, mutable default or producer
+recomputation. Compatibility does not substitute for verified staging at use
+or for a load result. Run the
 focused model tests with `cargo test --locked -p flow-model --test
 ordinary_object_reuse`; they do not establish installed worker or cross-host
 access.

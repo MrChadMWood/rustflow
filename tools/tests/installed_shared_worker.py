@@ -32,13 +32,15 @@ def check_before_spawn(stdin, selection_path, grant, transferred):
 
 
 def journey(role, pg, identity, cluster, assignments, ssh, tls, admin):
-    from tools.tests.native_task_launch_fixture import decoder_identity
+    from tools.tests.native_task_launch_fixture import approved_json_identity
     from tools.tests.native_provider_read_subprocess import replacement_db_env
     from tools.tests.publication_tls_fixture import ROLES, credentials
 
     root = Path.cwd()
     task_python = root / "task-env/bin/python"
-    decoder = decoder_identity(task_python)
+    sdk_wheel = os.environ["RF_M201_INSTALLED_SDK"]
+    approved_sdk_sha256 = os.environ["RF_M201_INSTALLED_SDK_SHA256"]
+    decoder = approved_json_identity(task_python, sdk_wheel, approved_sdk_sha256)
     assert len({os.geteuid(), role.CALLER, role.PROVIDER, role.TASK, 31, 32}) == 6
     (root / "shared-versions").mkdir(mode=0o700)  # recovery sees no provider files
     source = '''from flow_sdk.local import task
@@ -138,7 +140,7 @@ def consume(value):
             owned.callback(reap, broker)
             observer = assignment.start_task_launcher(lambda: subprocess.Popen([sys.executable, "-I", "-S", "-B",
                 root / "task_launcher.py", "observe", shutil.which("unshare"), root, task_python, str(cutoff),
-                root / "assignments" / f"slot-{slot}-selection"],
+                root / "assignments" / f"slot-{slot}-selection", sdk_wheel, approved_sdk_sha256],
                 stdin=task_owner, cwd="/", env={"LC_ALL": "C"}, close_fds=True))
             task_owner.close()
             owned.callback(reap, observer)

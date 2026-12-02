@@ -30,7 +30,10 @@ pub(in crate::runner) struct TaskLaunchBinding {
     pub(in crate::runner) decoder_sha256: String,
 }
 
-pub(in crate::runner) struct DeploymentExchange(Mutex<Option<[OwnedFd; 4]>>);
+pub(in crate::runner) struct DeploymentExchange {
+    endpoints: Mutex<Option<[OwnedFd; 4]>>,
+    approved_json_invocation: Option<InvocationId>,
+}
 
 impl DeploymentExchange {
     #[cfg(test)]
@@ -92,18 +95,21 @@ impl DeploymentExchange {
             return Err(Error::Child);
         }
         let bytes = &packet[..msg.bytes];
-        match expected {
+        let approved_json_invocation = match expected {
             Some(expected) => {
-                let binding = bytes.strip_prefix(b"T1").ok_or(Error::Child)?;
+                // Only the wheel-checking operator launcher emits T2. T1
+                // authenticated a measurement, not strict JSON v1 support.
+                let binding = bytes.strip_prefix(b"T2").ok_or(Error::Child)?;
                 let actual: TaskLaunchBinding =
                     serde_json::from_slice(binding).map_err(|_| Error::Child)?;
                 if &actual != expected {
                     return Err(Error::Child);
                 }
+                Some(actual.invocation)
             }
-            None if bytes == b"T" => (),
+            None if bytes == b"T" => None,
             None => return Err(Error::Child),
-        }
+        };
         let mut messages = rights.drain();
         let Some(RecvAncillaryMessage::ScmRights(fds)) = messages.next() else {
             return Err(Error::Child);
@@ -115,7 +121,14 @@ impl DeploymentExchange {
         if messages.next().is_some() {
             return Err(Error::Child);
         }
-        Ok(Self(Mutex::new(Some(fds))))
+        Ok(Self {
+            endpoints: Mutex::new(Some(fds)),
+            approved_json_invocation,
+        })
+    }
+
+    pub(in crate::runner) fn approved_json_invocation(&self) -> Option<&InvocationId> {
+        self.approved_json_invocation.as_ref()
     }
 
     pub(super) fn exchange(
@@ -126,7 +139,8 @@ impl DeploymentExchange {
         pipe_limit: Option<Duration>,
         write_until: Option<Instant>,
     ) -> Result<Vec<u8>> {
-        let [request, reply, _owner, status] = self.0.lock().unwrap().take().ok_or(Error::Child)?;
+        let [request, reply, _owner, status] =
+            self.endpoints.lock().unwrap().take().ok_or(Error::Child)?;
         let request = UnixStream::from(request);
         let reply = File::from(reply);
         let mut status = File::from(status);
@@ -192,6 +206,7 @@ mod tests {
         for change in [
             "none",
             "legacy",
+            "measurement_only",
             "plan",
             "invocation",
             "deployment",
@@ -220,7 +235,11 @@ mod tests {
             }
             let mut packet = b"T".to_vec();
             if change != "legacy" {
-                packet.push(b'1');
+                packet.push(if change == "measurement_only" {
+                    b'1'
+                } else {
+                    b'2'
+                });
                 packet.extend(serde_json::to_vec(&actual).unwrap());
             }
             let (request, mut task) = UnixStream::pair().unwrap();
@@ -252,6 +271,12 @@ mod tests {
                 &binding(),
             );
             assert_eq!(endpoints.is_ok(), change == "none", "{change}");
+            if let Ok(endpoints) = &endpoints {
+                assert_eq!(
+                    endpoints.approved_json_invocation(),
+                    Some(&binding().invocation)
+                );
+            }
             drop(endpoints);
             task.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             assert_eq!(

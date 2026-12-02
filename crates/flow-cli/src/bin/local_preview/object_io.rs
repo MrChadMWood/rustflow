@@ -207,6 +207,121 @@ mod tests {
     }
 
     #[test]
+    fn retained_json_stage_checks_native_outcome_before_child_exchange() {
+        use crate::runner::{
+            Graph, StagedReply,
+            provider_attempt::verify_retained_json,
+            stage_and_exchange,
+            wire::{AttemptReply, Plan},
+        };
+        use flow_model::{
+            native_task::{Admission, Deployment, Fence, PredecessorEvidence},
+            result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+        };
+        use std::cell::Cell;
+
+        let raw = br#"{"version":1,"source":"...","artifacts":true,"tasks":[
+            {"name":"producer","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":8}},
+            {"name":"consumer","inputs":{"x":"producer"},"output_codec":{"id":"json","version":1,"max_bytes":8}}]}"#;
+        let plan = Plan::read(&raw[..]).unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        let entry = &graph.entries[1];
+        let objects = graph.objects.as_ref().unwrap();
+        let scratch = Scratch::new();
+        let cas = scratch.cas();
+        let reference = cas.install(&b"{}"[..], 8, deadline()).unwrap();
+        let outcome = ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(reference.clone())),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+        .outcome_digest();
+        let claim = Admission {
+            fence: Fence {
+                deployment: Deployment {
+                    namespace: WS.into(),
+                    incarnation: "test".into(),
+                },
+                invocation: entry.invocation.id.clone(),
+                worker_incarnation: "worker".into(),
+                attempt: "attempt".into(),
+                epoch: 1,
+            },
+            invocation: entry.invocation.clone(),
+            lease_until_ms: i64::MAX,
+            predecessors: vec![PredecessorEvidence {
+                task: "producer".into(),
+                commit: "commit".into(),
+                outcome,
+            }],
+        };
+        for mismatch in ["none", "outcome", "launch", "contract", "corrupt"] {
+            let mut claim = claim.clone();
+            let mut selected = entry.invocation.id.clone();
+            match mismatch {
+                "outcome" => {
+                    claim.predecessors[0].outcome =
+                        flow_model::identity::blob_digest(b"other outcome")
+                }
+                "launch" => selected.revision = flow_model::identity::blob_digest(b"other plan"),
+                "contract" => {
+                    claim.invocation.output_contract =
+                        flow_model::identity::blob_digest(b"other contract")
+                }
+                "corrupt" => {
+                    let blob = scratch.blob(&reference);
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&blob, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                    std::fs::write(blob, b"[]").unwrap();
+                }
+                _ => (),
+            }
+            let checked = Cell::new(0);
+            let dispatched = Cell::new(false);
+            let result = stage_and_exchange(
+                entry,
+                (Default::default(), [("producer", reference.clone())].into()),
+                Some(objects),
+                Some(InputResolver::Local(&cas)),
+                deadline(),
+                (
+                    || Ok(()),
+                    |producer, verified| {
+                        checked.set(checked.get() + 1);
+                        verify_retained_json(&claim, &selected, objects, producer, verified)
+                    },
+                ),
+                |request, descriptors| {
+                    dispatched.set(true);
+                    assert_eq!(
+                        request.object_io.as_ref().unwrap().inputs["x"].codec,
+                        &objects.outputs["producer"]
+                    );
+                    assert_eq!(fs::fcntl_get_seals(&descriptors[0]).unwrap(), CONTENT_SEALS);
+                    Ok(AttemptReply::Object(0))
+                },
+            );
+            match mismatch {
+                "none" => assert!(matches!(result, Ok(StagedReply::Object(..)))),
+                "corrupt" => assert!(matches!(
+                    result,
+                    Ok(StagedReply::Other(AttemptReply::ObjectFailed(
+                        ObjectFailure::InputRead
+                    )))
+                )),
+                _ => assert!(matches!(result, Err(Error::RetainedDecoder))),
+            }
+            assert_eq!(checked.get(), usize::from(mismatch != "corrupt"));
+            assert_eq!(dispatched.get(), mismatch == "none");
+        }
+    }
+
+    #[test]
     fn input_is_an_exact_read_only_sealed_copy_with_independent_cursors() {
         let scratch = Scratch::new();
         let cas = scratch.cas();

@@ -312,6 +312,67 @@ pub(super) fn stage<'a>(
     stage_with(attempt, inputs, provider, (launch, Authority::Initial))
 }
 
+/// Called only after the provider copy has verified and sealed this exact
+/// reference. The operator input resolver already required native replay for
+/// the same claim edge; use its native outcome pin again at this boundary.
+#[cfg(any(test, feature = "operator-shared-worker"))]
+pub(super) fn verify_retained_json(
+    claim: &Admission,
+    selected: &InvocationId,
+    objects: &ObjectPlan,
+    producer: &str,
+    reference: &ArtifactRef,
+) -> super::Result<()> {
+    use flow_model::{
+        ordinary_object::{CodecId, MAX_OBJECT_BYTES, ObjectCodec},
+        ordinary_object_reuse::{
+            ArtifactAccess, CandidateEvidence, Compatibility, RetainedObject, assess,
+        },
+    };
+    if selected != &claim.invocation.id {
+        return Err(Error::RetainedDecoder);
+    }
+    let pin = claim
+        .predecessors
+        .iter()
+        .find(|pin| pin.task == producer)
+        .ok_or(Error::RetainedDecoder)?;
+    let requested = objects
+        .outputs
+        .get(producer)
+        .ok_or(Error::RetainedDecoder)?;
+    // The approved SDK supplies JSON v1 with a configurable bound up to
+    // MAX_OBJECT_BYTES. Only the byte budget is requested by the pin; the
+    // implementation's id, version and absence of a module are independent.
+    let capability = (1..=MAX_OBJECT_BYTES)
+        .contains(&requested.max_bytes)
+        .then_some(ObjectCodec {
+            id: CodecId::Json,
+            version: 1,
+            max_bytes: requested.max_bytes,
+            module: None,
+        });
+    let decision = assess(
+        RetainedObject {
+            producer,
+            source_revision: &claim.invocation.id.revision,
+            output_contract: &claim.invocation.output_contract,
+            objects: Some(objects),
+            outcome: &pin.outcome,
+            artifact: reference,
+        },
+        CandidateEvidence {
+            source_revision: Some(&selected.revision),
+            codec: capability.as_ref(),
+            access: ArtifactAccess::Verified(reference),
+        },
+    );
+    match decision {
+        Compatibility::VerifiedExact(_) => Ok(()),
+        _ => Err(Error::RetainedDecoder),
+    }
+}
+
 /// Renew only while the interruptible child exchange owns the task. In/out
 /// provider I/O runs under a single acknowledged window, with no concurrent
 /// renewal that could invalidate it mid-exchange. Native acceptance still
@@ -365,6 +426,18 @@ pub(super) fn stage_with<'a>(
         .map_err(Failure::Admission)?;
     let live = || live(&claim, claim_started, deadline, window.get());
     let check = || check(&provider_permit, live);
+    let verify_input = |_: &str, _: &ArtifactRef| Ok(());
+    #[cfg(any(test, feature = "operator-shared-worker"))]
+    let verify_input = |producer: &str, reference: &ArtifactRef| {
+        if let child::Launch::DeploymentFixture(endpoint) = launch
+            && let Some(selected) = endpoint.approved_json_invocation()
+        {
+            return verify_retained_json(&claim, selected, objects, producer, reference);
+        }
+        // Legacy fixtures and the existing direct/trusted launch paths are
+        // not the bound operator route; receive_connected requires T2.
+        verify_input(producer, reference)
+    };
     let mut child_slot = ChildSlot {
         permit: Some(local),
         unconfirmed: false,
@@ -376,7 +449,7 @@ pub(super) fn stage_with<'a>(
         Some(objects),
         Some(InputResolver::Provider(provider, &provider_permit)),
         io_deadline(deadline, window.get()),
-        check,
+        (check, verify_input),
         |request, descriptors| {
             child_slot.unconfirmed = true;
             let reply = match authority {

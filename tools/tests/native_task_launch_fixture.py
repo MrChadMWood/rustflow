@@ -1,8 +1,9 @@
 """One deployment-owned launch for the offline mapped provider fixture."""
 
-import os
 import hashlib
 import json
+import os
+import re
 import runpy
 import select
 import shutil
@@ -11,6 +12,7 @@ import stat
 import struct
 import subprocess
 import sys
+import zipfile
 from array import array
 from contextlib import ExitStack
 from pathlib import Path
@@ -18,7 +20,10 @@ from time import monotonic
 from venv import EnvBuilder
 
 
-def decoder_identity(python):
+DECODER_MODULES = ("__init__.py", "_local_worker.py", "_local_object.py", "local.py")
+
+
+def decoder_identity(python, approved_components=None):
     """Measure the selected operator-owned venv entry and installed JSON code.
 
     The base interpreter, launcher, venv (including site hooks and caches)
@@ -31,8 +36,7 @@ def decoder_identity(python):
     if python != home / "bin/python" or not python.is_absolute() or len(candidates) != 1:
         raise ValueError("invalid provisioned decoder environment")
     package = candidates[0]
-    files = [home / "pyvenv.cfg", *(package / module for module in
-             ("__init__.py", "_local_worker.py", "_local_object.py", "local.py"))]
+    files = [home / "pyvenv.cfg", *(package / module for module in DECODER_MODULES)]
     trusted = {home, python.parent, *(p for file in files for p in file.parents if p.is_relative_to(home))}
     for path in (*trusted, *files):
         meta = path.lstat()
@@ -45,8 +49,11 @@ def decoder_identity(python):
     # namespace. Its resolved path and installation are operator preconditions.
     if not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o022 or not os.access(resolved, os.X_OK):
         raise ValueError("decoder interpreter is not trusted")
+    components = [read_decoder_file(path) for path in files]
+    if approved_components is not None and components[1:] != approved_components:
+        raise ValueError("installed decoder differs from the approved SDK wheel")
     digest = hashlib.sha256(b"rustflow/operator-strict-json-v1\0")
-    for field in (str(python).encode(), str(resolved).encode(), *(read_decoder_file(path) for path in files)):
+    for field in (str(python).encode(), str(resolved).encode(), *components):
         digest.update(len(field).to_bytes(8, "big"))
         digest.update(field)
     return "sha256:" + digest.hexdigest()
@@ -60,15 +67,41 @@ def read_decoder_file(path):
     return data
 
 
-def task_launch_packet(python, selection_file):
+def approved_json_identity(python, wheel, expected_sha256):
+    """Approval is an independent operator input, never the observed wheel hash."""
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+        raise ValueError("missing or invalid approved SDK wheel digest")
+    wheel = Path(wheel)
+    if not wheel.is_absolute() or wheel != wheel.resolve(strict=True):
+        raise ValueError("require a resolved approved SDK wheel path")
+    with wheel.open("rb") as source:
+        meta = os.fstat(source.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                or meta.st_mode & 0o022 or meta.st_nlink != 1 or meta.st_size > 128 * 1024**2):
+            raise ValueError("require a bounded operator-controlled SDK wheel")
+        if hashlib.file_digest(source, "sha256").hexdigest() != expected_sha256:
+            raise ValueError("approved SDK wheel digest mismatch")
+        source.seek(0)
+        with zipfile.ZipFile(source) as archive:
+            names = archive.namelist()
+            components = []
+            for module in DECODER_MODULES:
+                name = f"flow_sdk/{module}"
+                if names.count(name) != 1 or not 0 < archive.getinfo(name).file_size <= 512 * 1024:
+                    raise ValueError("invalid approved decoder component")
+                components.append(archive.read(name))
+    return decoder_identity(python, components)
+
+
+def task_launch_packet(python, selection_file, wheel, expected_sha256):
     binding = json.loads(read_decoder_file(Path(selection_file)))
     fields = ("plan_sha256", "invocation", "deployment", "worker", "commit", "cutoff_ns", "decoder_sha256")
     selected = {field: binding[field] for field in fields}
-    actual = decoder_identity(python)
+    actual = approved_json_identity(python, wheel, expected_sha256)
     if actual != selected["decoder_sha256"]:
         raise ValueError("installed decoder differs from the selected runtime")
     selected["decoder_sha256"] = actual
-    packet = b"T1" + json.dumps(selected, separators=(",", ":")).encode()
+    packet = b"T2" + json.dumps(selected, separators=(",", ":")).encode()
     if len(packet) > 2048:
         raise ValueError("task launch binding too large")
     return packet, selected["cutoff_ns"], actual
@@ -155,15 +188,17 @@ def launch(scratch, rendezvous, pid, role, cutoff, cleanup, *, refuse):
     return observer
 
 
-def observe(unshare, scratch, python, cutoff, selection_file=None):
+def observe(unshare, scratch, python, cutoff, selection_file=None, wheel=None, expected_sha256=""):
     cutoff = float(cutoff)
     scratch = Path(scratch)
     if selection_file is None:
         packet = b"T"
         decoder = []
     else:
-        packet, cutoff_ns, actual = task_launch_packet(python, selection_file)
+        packet, cutoff_ns, actual = task_launch_packet(python, selection_file, wheel, expected_sha256)
         cutoff = min(cutoff, cutoff_ns / 10**9)
+        if monotonic() >= cutoff:
+            raise ValueError("approved task launch cutoff expired")
         decoder = [actual]
     with ExitStack() as ends:
         def pipe():

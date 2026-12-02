@@ -88,6 +88,8 @@ enum Error {
     CompletionUnknown,
     Output,
     Artifact,
+    #[cfg(any(test, feature = "operator-shared-worker"))]
+    RetainedDecoder,
     Materialization,
     PlacementConfig,
     PlacementConflict,
@@ -105,6 +107,8 @@ impl Error {
                 "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
+            #[cfg(any(test, feature = "operator-shared-worker"))]
+            Self::RetainedDecoder => "retained decoder compatibility not verified",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
             Self::LinkedResumeMismatch => "linked resume requires the retained target and exact original and pinned repair source",
             Self::RerunMismatch => "rerun source does not match the retained ordinary DAG",
@@ -2253,7 +2257,7 @@ where
         objects,
         cas.map(object_io::InputResolver::Local),
         deadline,
-        || timing.check(),
+        (|| timing.check(), |_, _| Ok(())),
         |request, descriptors| match timing {
             Preparation::Legacy(started) => {
                 child::run_launched(launch, request, descriptors, started, claim.lease_until_ms)
@@ -2306,7 +2310,10 @@ fn stage_and_exchange(
     objects: Option<&ObjectPlan>,
     resolver: Option<object_io::InputResolver<'_>>,
     deadline: Instant,
-    check: impl Fn() -> Result<()>,
+    (check, verify_input): (
+        impl Fn() -> Result<()>,
+        impl Fn(&str, &flow_model::artifact_ref::ArtifactRef) -> Result<()>,
+    ),
     run: impl FnOnce(&Request<'_>, Vec<std::os::fd::OwnedFd>) -> Result<AttemptReply>,
 ) -> Result<StagedReply> {
     use object_io::StagedObject;
@@ -2330,6 +2337,7 @@ fn stage_and_exchange(
         ) else {
             return failure(ObjectFailure::InputRead);
         };
+        verify_input(producer, reference)?;
         stages.insert(*producer, (stage, codec));
     }
     check()?;

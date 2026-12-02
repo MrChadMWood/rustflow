@@ -386,7 +386,7 @@ pub(crate) fn run() -> Result<()> {
         )
         .map_err(|_| ())?;
         inputs.insert(
-            entry.predecessors[0].as_str(),
+            entry.predecessors[0].as_str(), // check_claim matched the ordered names
             prepared_ordinary::resolve_claimed_input(&prepared, claim, pin, &mut replay, until)
                 .map_err(|_| ())?
                 .clone(),
@@ -422,6 +422,8 @@ pub(crate) fn run() -> Result<()> {
             "shared worker: preparation failed: {}",
             match error {
                 provider_attempt::Failure::Admission(_) => "provisioning",
+                provider_attempt::Failure::ChildOrAuthority(super::Error::RetainedDecoder) =>
+                    "retained decoder compatibility not verified",
                 provider_attempt::Failure::ChildOrAuthority(_) => "task exchange or authority",
                 provider_attempt::Failure::Stage(_) => "stage",
                 provider_attempt::Failure::BodyFailed => "task body",
