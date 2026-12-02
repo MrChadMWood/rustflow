@@ -13,6 +13,39 @@ stopped. Stable destination operations and user/adapter recovery contracts gover
 repeat safety. Task/profile/group capability metadata informs native admission;
 it is not a sandbox or permission to manufacture accepted outcomes.
 
+### Variable-duration work on the common task path
+
+Required composition: ordinary scalar/object returns and finite microbatch work
+use the same installed lifecycle and native authority. Reuse existing renewal,
+artifact and recovery commands; a reusable native helper or an embedding test
+does not by itself qualify the installed caller. Keep the Python-object contract
+and its mapped owners/delivery order intact.
+
+Task/attempt deadlines, renewable claim leases, transport deadlines and
+artifact-I/O budgets have separate meanings. Coordinate renewal with child
+execution, input/output codec work and staging without resetting a retained
+absolute deadline. Bound each I/O operation and keep renewal/cancellation/control
+capacity available during saturation. A fixed exchange timeout or lease must not
+silently limit every task to that duration. Lease loss or uncertain renewal stops
+use of unconfirmed authority; subsequent acceptance still requires a valid fence.
+Neither stale acceptance rejection nor process-group cleanup proves arbitrary
+external work stopped. State actual platform controls and keep fresh task
+processes available; interpreter reuse needs an explicit isolation contract.
+
+Classify known codec/storage failure, known metadata rollback, unknown commit and
+lost worker separately. Preserve each exact prepared completion envelope and
+stable operation identity for receipt reconciliation or an otherwise authorized
+idempotent metadata retry. An absent receipt is not rollback evidence while the
+original transaction may still commit. Grouped metadata failure must not rerun
+unrelated completed bodies. Any body retry still depends on its configured
+effect/recovery contract, including effects of import and codec hooks.
+
+Stage and verify immutable bytes before accepting required references. SQL
+acceptance remains atomic for required metadata; file/S3 writes are outside that
+transaction. Reclamation must respect accepted reachability, in-flight work and
+retention, including unresolved acknowledgements. Preserve exact input reuse,
+protected holds and independent eligible progress through all these boundaries.
+
 ### Protected destination dispatch
 
 On Linux with SQLite, `flow protected-plan submit CONFIG --json` pins a gated

@@ -145,6 +145,95 @@ deadlines, reachability, stale claims and external uncertainty. Change tests who
 expected refusal merely enforces a withdrawn restriction as that behavior changes.
 Historical PASS/DONE results are not inherited product completion.
 
+## Portable microbatch processing and reproducible failure testing (2 December 2026)
+
+This clarification is additive to the authorized 1 December 2026 Python-object
+requirement and its existing owners and delivery order. It describes required
+initial-release behavior, not implemented support or a test result. Keep the
+imported r3.2 packet unchanged.
+
+Support ordinary, unmodified dependencies and external systems, retaining the
+Python 3.13+ and PostgreSQL 16+ support direction. Separate required correctness
+capabilities, optional accelerators and actually tested versions/configurations.
+Development locks and benchmark fixtures do not impose exact runtime versions.
+Do not require a private interpreter/database fork, mandatory database extension
+or another distributed service merely to obtain the optimized path.
+
+Microbatch processing is repeated finite work through the ordinary task
+lifecycle. Keep arbitrary supported Python values, variable task durations and
+useful graph/payload sizes; document finite resource policies and diagnostics.
+Fixed-size events, scalar-only returns, tiny preview caps, uniform task durations
+or compulsory manual serialization/splitting must not define the benchmarkable
+product. The object requirement owns the general codec, module, dependency and
+managed payload contract. Ordinary tasks, capture, consumers, assets, checks,
+maintenance, backfills and integrations use one native lifecycle, with suitable
+adapters and codecs rather than another scheduler, retry store or result engine.
+
+Separate task/attempt deadlines, renewable claim leases, transport exchanges and
+artifact-I/O budgets. Reuse native renewal and fencing for variable-duration
+execution, encoding and staging. A fixed coordination lease or exchange must not
+silently become the maximum task duration; restart must not reset an absolute
+deadline. Failed renewal, cancellation or loss of a runner does not prove that
+external effects stopped. Keep fresh task processes available and describe their
+actual controls; process separation and process-group cleanup are not a security
+sandbox or universal physical-stop guarantee.
+
+Keep trigger evaluation progress, durable source capture and confirmed consumer
+progress distinct. Evaluators durably identify occurrences/requests; capture
+atomically accepts its cursor revision, exact immutable references or explicit
+completed-empty evidence, schema evidence and completion; consumers account for
+exact accepted inputs at a fixed cut under their selected destination/effect
+contract. Empty polls preserve backlog. Confirmed no-op consumption need not
+imply materialization or data change. Ordinary success gains no universal
+external-receipt requirement. Logical source/application identities survive
+restart and regrouping; request groups and page tokens do not define them.
+
+Use atomic predecessor-evidence checks and applicable scope reservations for the
+promised ordering stage, including cross-run history. Preserve strict per-unit
+acceptance versus an explicitly declared grouped internal-order contract.
+Unresolved protected work blocks its required scope while independent eligible
+work continues. Bound outstanding requests, task slots, bytes, connections and
+staging; reserve progress for renewal/cancellation/control work and maintain
+useful fairness among microbatches, regular tasks, maintenance and backfills.
+Basic operation does not depend on optional task-domain ownership or affinity.
+External timers and optional loops may wake ordinary evaluators; all-off systems
+make no scheduling progress until something wakes them.
+
+Choose portable optimizations from measurements of equivalent real workloads at
+equal durability. Preserve each task's invocation, attempt/fence, result and retry
+authority when grouping physical I/O or metadata. Encode once before choosing
+managed inline/external placement; keep bulk bytes separate from bounded control
+messages. Cache verified immutable encoded bytes rather than shared mutable
+decoded objects or current authority. Wake notifications are optional hints over
+durable state; recover lost/reconnect/startup hints and time-based eligibility
+without requiring a new notification. Do not infer or fuse arbitrary Python task
+semantics or weaken durability to improve a benchmark.
+
+Add reproducible failures incrementally around production decisions and existing
+command/artifact ports. Distinguish known commit, known abort and unknown outcome;
+an absent receipt alone does not authorize another logical attempt while the
+original transaction can still commit. Retain exact prepared completion envelopes
+for identity-preserving resolution, including grouped metadata failure. SQL
+atomically publishes required result metadata/references and applicable outbox
+records; file/S3 creation remains outside it. Unaccepted or uncertain bytes are
+subject to reachability, in-flight and retention rules, not immediate deletion
+because a reply was lost. Pair deterministic decision scenarios with real
+SQLite/PostgreSQL barrier-controlled races and installed Python/process/storage
+journeys. Simulated time or adapters do not qualify real backend behavior or
+performance. No general simulator is a prerequisite for useful current work.
+
+Preserve the object owners: M2-02 ordinary returns/arguments, M2-01 packaging,
+environments and reachable storage, M3-02 retained reuse, M4-02 resources/named
+outputs/asset I/O, and M6-02 integrated evidence. Build on the qualified local SQLite structured/custom handoff. Keep installed
+shared object handoff, durable reuse and the common contract the next substantial
+object outcome; finish remaining compositions through their owners without
+waiting for all M4 work. M3-03 owns continuation/cancellation/deadline
+recovery, M4-03 capture/consumption, M4-04 ordered admission and M4-05 automation;
+native owners participate where their command semantics change. Keep demonstrated
+G2/M1-03 credit unless a concrete regression appears. Extend existing exits and
+acceptance cases, preserve the live ledger and frozen verification cuts, and add
+no milestone, approval program or implementation/test-pass credit from this text.
+
 ## Development control
 
 The maintained `contracts/work-items.json` and `contracts/acceptance.json` name

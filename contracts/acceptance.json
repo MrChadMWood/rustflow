@@ -10,7 +10,8 @@
       "No backward-compatibility guarantee, predecessor-reader release gate, legacy format conversion or migration guide is required for this initial release. REVISED-PLAN.md section 14.I format-migration-horizon language is superseded for this scope.",
       "Inactive restore, deliberate activation with a fresh deployment incarnation, preserved monotonic fencing/admission identity and honest retained history remain required.",
       "This change adopts scope and updates development documents, task selection and validation tooling. It does not implement, activate or qualify product features.",
-      "Full Python object passing is required for initial release: installed ordinary Python tasks exchange supported objects transparently using native fenced receipts, exact durable artifact and codec contracts, compatible environments and shared storage. See Initial-release Python object passing in docs/architecture/initial-release.md; this adjustment does not qualify implementation."
+      "Full Python object passing is required for initial release: installed ordinary Python tasks exchange supported objects transparently using native fenced receipts, exact durable artifact and codec contracts, compatible environments and shared storage. See Initial-release Python object passing in docs/architecture/initial-release.md; this adjustment does not qualify implementation.",
+      "The user adopts the 2 December 2026 clarification \"Portable microbatch processing and reproducible failure testing\" in docs/architecture/initial-release.md. Microbatch processing remains ordinary finite task execution with variable work and supported stock dependencies; task/transport/artifact-I/O deadlines and renewable leases remain distinct. Complete trigger/capture/consumer progress, ordering and bounded fair admission through existing owners; qualify measured portable optimizations and reproducible fault scenarios on production paths plus real backends and installed journeys. This is additive to the prior Python-object clarification and its ownership/delivery order, creates no milestone or approval program, and grants no implementation or test-pass credit."
     ]
   },
   "scope": "Source-authored acceptance specifications only. A null current_binding means no executable check is asserted here; it does not claim relevant code or tests are absent.",
@@ -44,7 +45,8 @@
         "Installed Python object journey: without manual serialization or asset handles, exchange nested structures, exact numeric/scalar values, Python-specific containers and importable project classes, and real NumPy, pandas and Polars values with documented fidelity; include packaged custom codecs, managed payloads above control-frame limits, and explicit size-limit refusal.",
         "Exercise separately provisioned compatible configured workers on SQLite/local artifacts and PostgreSQL/reachable versioned S3 with no access to producer-private files. Explain and exclude known incompatible decoder/environment/access while unrelated work proceeds. Record actual process/host isolation, versions and combinations.",
         "Exercise exact retained-object resume/rerun, configured retry, compatible relocation, changed contract and missing/corrupt bytes, and committed object-checkpoint re-entry after worker loss without silent cold start. Inject write/encode/read/decode failures, rollback and stale completion; acceptance is atomic, exact replay does not repeat I/O, and passive inspection never imports or decodes even with missing packages.",
-        "Exercise independent named codecs and data bindings via equivalent supported Python/YAML declarations. Ordinary object passing produces no asset coverage and declared asset outputs retain required/subset/check behavior."
+        "Exercise independent named codecs and data bindings via equivalent supported Python/YAML declarations. Ordinary object passing produces no asset coverage and declared asset outputs retain required/subset/check behavior.",
+        "Extend the installed ordinary-environment journey with variable-duration tasks and the earlier Python-object contract on the common lifecycle. A useful long task retains renewable authority without inheriting the fixed exchange/lease duration as its task limit; configured task/transport/staging budgets remain distinct. Exercise useful payload/graph sizes and ordinary unmodified dependencies, state tested versions separately from Python 3.13+/PostgreSQL 16+ support direction, and preserve all prior object-fidelity, durable-reuse, trust and packaging obligations."
       ]
     },
     {
@@ -127,7 +129,10 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Exercise duplicate evaluator/schedule requests, restart and missed startup/reconnect hints with stable durable occurrence/request identities. Verify bounded admission, useful fairness between finite automation/backfill and independent ordinary work, time-based eligibility without a new notification, and the documented all-off/no-progress behavior through the common task engine."
+      ]
     },
     {
       "acceptance_id": "R32-F",
@@ -234,7 +239,10 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Exercise the installed composition of exact source capture and consumer progress: an empty poll preserves prior backlog, two consumers can retain different progress at fixed cuts, and confirmed no-op consumption need not fabricate a materialization/data change. Preserve input/application identity and required ordering through restart/regrouping; an unresolved protected scope cannot be bypassed, while independent eligible work progresses. Native helper coverage alone does not close the installed journey; ordinary success needs only its selected completion contract."
+      ]
     },
     {
       "acceptance_id": "R32-K",
@@ -1068,7 +1076,10 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Compare semantic histories across real SQLite and PostgreSQL at affected concurrency/failure boundaries using explicit transaction barriers and stock supported backends. Add deterministic scheduling of actual production decisions where it exposes useful failures, but do not equate modeled ports, identical timing/IDs/row order or virtualized runtime sleep with real database-clock/locking/commit evidence. No general simulation framework is a prerequisite for existing native or installed acceptance."
+      ]
     },
     {
       "acceptance_id": "R32-W19",
@@ -1519,7 +1530,10 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Use real execution and equal durability for representative variable task durations, payload sizes and graph shapes; include startup/import, codecs, managed-artifact traffic, commit costs, cold/warm tails, queue age/fairness and recovery under bounded mixed load. Compare conservative and optimized settings of the same lifecycle when the old preview cannot run equivalent work. Preserve per-task logical identities and outcomes during physical grouping; virtual-time throughput and scalar-only/tiny-cap workloads are not general performance evidence."
+      ]
     },
     {
       "acceptance_id": "R32-WP17",
@@ -1597,7 +1611,10 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Cover useful work continuing across lease renewal, then a worker returning after renewal loss/expiry or replacement. Only valid current authority may accept; old fences cannot overwrite accepted outputs, and expired authority does not itself establish physical stop or release unresolved effect holds. Pair the native race with R32-A installed variable-duration coverage rather than crediting an uncalled helper as the installed runner."
+      ]
     },
     {
       "acceptance_id": "R32-P03",
@@ -1616,7 +1633,10 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Distinguish known commit, known rollback and unknown outcome around actual acceptance and acknowledgement boundaries. A missing receipt alone cannot authorize another attempt/body execution while the original transaction may still commit; resolve/retry atomically under the same stable operation identity and retained exact completion envelope. Preserve per-item envelopes through grouped metadata rollback/uncertainty without rerunning unrelated completed bodies; independently established configured retry-safe contracts remain valid. Artifact cleanup must follow reachability, in-flight and retention rules, not absence of an acknowledgement."
+      ]
     },
     {
       "acceptance_id": "R32-P04",
@@ -1810,7 +1830,10 @@
         "R32-M2-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Treat wake hints as optional discovery over durable readiness. Exercise lost/duplicate hints, startup/reconnect scans, retry eligibility and lease expiry without a new notification; bounded scans must continue beyond filtered/held pages and begin fresh sweeps so independent eligible work is not stranded. Verify actual authoritative admission, including conservative polling when optional accelerators are unavailable."
+      ]
     },
     {
       "acceptance_id": "R32-P14",

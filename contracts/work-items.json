@@ -10,7 +10,8 @@
       "No backward-compatibility guarantee, predecessor-reader release gate, legacy format conversion or migration guide is required for this initial release. REVISED-PLAN.md section 14.I format-migration-horizon language is superseded for this scope.",
       "Inactive restore, deliberate activation with a fresh deployment incarnation, preserved monotonic fencing/admission identity and honest retained history remain required.",
       "This change adopts scope and updates development documents, task selection and validation tooling. It does not implement, activate or qualify product features.",
-      "Full Python object passing is required for initial release: installed ordinary Python tasks exchange supported objects transparently using native fenced receipts, exact durable artifact and codec contracts, compatible environments and shared storage. See Initial-release Python object passing in docs/architecture/initial-release.md; this adjustment does not qualify implementation."
+      "Full Python object passing is required for initial release: installed ordinary Python tasks exchange supported objects transparently using native fenced receipts, exact durable artifact and codec contracts, compatible environments and shared storage. See Initial-release Python object passing in docs/architecture/initial-release.md; this adjustment does not qualify implementation.",
+      "The user adopts the 2 December 2026 clarification \"Portable microbatch processing and reproducible failure testing\" in docs/architecture/initial-release.md. Microbatch processing remains ordinary finite task execution with variable work and supported stock dependencies; task/transport/artifact-I/O deadlines and renewable leases remain distinct. Complete trigger/capture/consumer progress, ordering and bounded fair admission through existing owners; qualify measured portable optimizations and reproducible fault scenarios on production paths plus real backends and installed journeys. This is additive to the prior Python-object clarification and its ownership/delivery order, creates no milestone or approval program, and grants no implementation or test-pass credit."
     ]
   },
   "scope": "Initial release adopted from r3.2; M0 scope adoption is completed by this documentation change. These are future product deliverables, not implemented features.",
@@ -330,7 +331,8 @@
         "Help, inspection and static export do not require an admitted custom Python installation.",
         "Capture useful environment identity for diagnosis/reuse without rejecting benign path/host changes; changed serialization/input contracts still require validation.",
         "State actual process-tree/resource controls per platform and keep optional reproducibility locks/images separate from basic execution.",
-        "Separately provisioned compatible workers access retained object/checkpoint bytes through configured shared PostgreSQL and versioned S3, without the producer’s private paths or exact interpreter-tree admission."
+        "Separately provisioned compatible workers access retained object/checkpoint bytes through configured shared PostgreSQL and versioned S3, without the producer’s private paths or exact interpreter-tree admission.",
+        "Support ordinary unmodified dependencies under the Python 3.13+ and PostgreSQL 16+ direction; distinguish required correctness capabilities, optional accelerators and actually tested versions from development locks/fixture patch versions. Describe actual process isolation/resource controls without requiring private interpreter/database forks or claiming a sandbox or universal physical stop."
       ],
       "acceptance_ids": [
         "R32-A",
@@ -360,6 +362,10 @@
         {
           "path": "docs/architecture/initial-release.md",
           "heading": "Initial-release Python object passing"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -388,7 +394,9 @@
         "Persist retry counting, classification, chosen jitter/backoff, next eligibility and absolute deadlines; no automatic retries unless configured and no reset on process restart.",
         "Deferral/checkpoint re-entry differs from retry and frees an execution slot; hooks are durable ordinary follow-up tasks with separate outcomes.",
         "Definitions/config/factories/YAML lower to one validated model, reject collisions with source locations, preserve safe metadata and expose readable summaries plus stable JSON.",
-        "Installed ordinary tasks exchange structured, explicitly trusted Python and packaged custom codec values, including representative scientific objects, through bounded bulk artifact I/O and immutable decoder contracts; explain known incompatible workers, distinguish stage failures from holds, and preserve codec meaning through configured retry and explicit replacement checkpoints."
+        "Installed ordinary tasks exchange structured, explicitly trusted Python and packaged custom codec values, including representative scientific objects, through bounded bulk artifact I/O and immutable decoder contracts; explain known incompatible workers, distinguish stage failures from holds, and preserve codec meaning through configured retry and explicit replacement checkpoints.",
+        "Compose ordinary scalar/object returns and finite microbatch work through one installed lifecycle and shared validated model. Support variable task duration and useful graph/payload sizes under documented finite policies; fixed events, tiny preview caps, compulsory manual serialization/splitting and a separate fast engine are not the general contract. Preserve the earlier Python-object owner mapping and first substantial installed structured/custom handoff, durable reuse and shared-contract increment.",
+        "Coordinate existing native lease renewal/fencing with execution, codecs and staging. Separate task/attempt deadlines, renewable leases, transport and artifact-I/O budgets; a fixed lease/exchange must not silently cap task duration, and restart cannot reset an absolute deadline. Keep renewal/cancellation/control progress available under bounded load; report uncertainty and stale completion honestly."
       ],
       "acceptance_ids": [
         "R32-A",
@@ -432,6 +440,14 @@
         {
           "path": "docs/architecture/initial-release.md",
           "heading": "Initial-release Python object passing"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
+        },
+        {
+          "path": "docs/development/scopes/runtime.md",
+          "heading": "Variable-duration work on the common task path"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -582,7 +598,9 @@
         "Cancellation races accepted completion through native arbitration and does not release unresolved holds or erase admission; remote stop depends on actual executor capability.",
         "Per-attempt timeout, absolute run/job deadline and idle/drain budget remain distinct and a restart cannot renew an absolute deadline.",
         "Restore validates retained references and history while inactive; activation uses a fresh deployment incarnation and cannot reuse fencing/domain/admission identities surviving workers could present.",
-        "No predecessor-reader compatibility, legacy format migration or migration-guide obligation is introduced."
+        "No predecessor-reader compatibility, legacy format migration or migration-guide obligation is introduced.",
+        "Preserve the distinction between task/attempt deadlines, transport/artifact-I/O budgets and renewable authority throughout long or variable-duration work, runner loss and cancellation. Compose the existing native renewal command; lease expiry/rejection does not prove physical stop or release protected holds.",
+        "Resolve uncertain completion through the original stable operation identity and exact prepared envelope. An absent receipt alone is not proof of rollback while the original transaction may still commit; metadata retry/reconciliation must arbitrate that outcome without creating repeat permission. Grouped metadata failure does not rerun completed bodies; any body retry still requires its configured effect/recovery contract."
       ],
       "acceptance_ids": [
         "R32-F",
@@ -621,6 +639,14 @@
         {
           "path": "docs/architecture/r3.2/PROTOCOLS.md",
           "heading": "Garbage collection"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
+        },
+        {
+          "path": "docs/development/scopes/runtime.md",
+          "heading": "Variable-duration work on the common task path"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -746,7 +772,8 @@
         "Select bounded accepted unconsumed materialization identities at a recorded cut, with consumer/target incarnation, processing policy, per-batch schema/reader and application order.",
         "Empty current polls preserve old backlog; corrected/late batches remain discoverable; required pending inputs are retained or produce explicit expiry gaps.",
         "Confirm exact consumed versions only after destination application/deduplication; no-op loads can advance consumption without a materialization/data-version change.",
-        "Schema identity, materialization/data/store/run identities remain distinct; compatibility/normalization/quarantine/failure are user/adapter policy and schema detection grants no DDL authority."
+        "Schema identity, materialization/data/store/run identities remain distinct; compatibility/normalization/quarantine/failure are user/adapter policy and schema detection grants no DDL authority.",
+        "Integrate existing native capture and exact consumer accounting into the ordinary installed lifecycle, keeping trigger cursor, source checkpoint and consumer progress separate. Exercise empty polls with backlog and independent consumers at fixed accepted cuts; preserve logical input/application identity over restart and regrouping. Destination evidence follows the selected consumption contract and does not become a universal ordinary-task receipt requirement."
       ],
       "acceptance_ids": [
         "R32-J",
@@ -797,6 +824,10 @@
         {
           "path": "docs/architecture/r3.2/WORKFLOW-CASE-STUDY.md",
           "heading": "6. Sparse batch consumption and merge correctness"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -818,7 +849,8 @@
         "Unknown/running/held predecessors wait; definitively unsatisfied predicates follow configured wait-for-repair, skip or failure with no false claim user code ran.",
         "Daily/calendar and sparse accepted-batch predecessor relations remain distinct; selection or a new run cannot bypass required history and repaired predecessors can enable a later revision.",
         "Strict per-unit acceptance separates invocations/checkpoints; a grouped operation may use an explicitly different external-predecessor/internal-order contract and cannot count unexecuted members as successes.",
-        "Admission checks predecessor evidence and scope reservation atomically; ordering is independent of concurrency, worker placement and destination MERGE/source-version correctness."
+        "Admission checks predecessor evidence and scope reservation atomically; ordering is independent of concurrency, worker placement and destination MERGE/source-version correctness.",
+        "Demonstrate the promised ordering stage through atomic evidence/reservation admission across runs and regrouping, preserving strict per-unit versus explicit grouped contracts. Held work blocks only the required scope; independent eligible partitions/tasks continue fairly without relying on queue sorting, a global worker lock or optional affinity/domain ownership."
       ],
       "acceptance_ids": [
         "R32-J",
@@ -858,6 +890,10 @@
         {
           "path": "docs/architecture/r3.2/WORKFLOW-CASE-STUDY.md",
           "heading": "7. Ordered windows and batches"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -879,7 +915,8 @@
         "Concurrent sensor evaluations compare cursor revision and atomically retain all request/catalog changes; namespaced equal request keys replay and differing material payload conflicts.",
         "Schedules retain timezone/occurrence/catch-up/missed-window/backlog/overlap/definition rules; external timers or optional loops wake work, and all-off means no scheduling progress.",
         "Conditions expose candidate scope, coherent evidence cut, unknown states, dependency quantification, deltas, in-flight suppression and explanations without a second engine.",
-        "Backfills pin producer/domain/mapping/membership/reprocessing/order/batching/concurrency and track requested versus actual execution/materialization/check coverage through restart and cancellation."
+        "Backfills pin producer/domain/mapping/membership/reprocessing/order/batching/concurrency and track requested versus actual execution/materialization/check coverage through restart and cancellation.",
+        "Use ordinary evaluator tasks and stable durable occurrence/request identities through duplicate evaluation, restart and missed wake hints. Keep notifications optional, retain startup/reconnect scans and retry/lease time-based wakes, and bound request/task/byte/connection/staging admission with renewal/cancellation/control capacity and useful fairness among regular tasks, microbatches, maintenance and backfills; all-off still means no progress."
       ],
       "acceptance_ids": [
         "R32-E",
@@ -917,6 +954,10 @@
         {
           "path": "docs/architecture/r3.2/PROTOCOLS.md",
           "heading": "Triggers"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -1218,7 +1259,9 @@
         "Report workload/task duration/concurrency/configuration, p50/p95/p99 claim/completion, useful throughput, DB CPU/WAL/locks, queue age/skew/fairness, startup/cache/artifact costs and drain/failure recovery.",
         "Include cold/warm point reads, historical scans, late arrivals/small files/export lag, interrupted projection/compaction and static engine-stopped browsing.",
         "Retain no-false-success, immutable history, fencing, secret hygiene and useful safety oracles; establish actual platform/package support without claiming linear scaling, single-node equivalence, universal exactly-once effects or unexecuted acceptance.",
-        "Qualify the adopted R32-A Python object adjustment with ordinary optional packages, exact restart/reuse and checkpoints, separately provisioned shared-storage workers, stage and fencing failure evidence, and passive metadata-only inspection. Record the actual versions and isolation tested."
+        "Qualify the adopted R32-A Python object adjustment with ordinary optional packages, exact restart/reuse and checkpoints, separately provisioned shared-storage workers, stage and fencing failure evidence, and passive metadata-only inspection. Record the actual versions and isolation tested.",
+        "Qualify changed production decisions with a compact reproducible fault corpus, actual SQLite/PostgreSQL transaction barriers and installed Python/process/storage journeys. Reuse existing seams now; no general simulator blocks earlier owners. Retain source/config/fixture identities and explicit replay schedules, compare semantic outcomes rather than incidental timing/IDs, and keep virtual-time/model evidence distinct from real backend and installed qualification.",
+        "Measure portable optimizations on representative variable task/payload/graph workloads with equal durability and actual supported dependencies. Include fresh startup/import, codecs, managed artifacts, durable commits, tails, bounded-resource fairness and recovery; separate cold/warm results and retain raw observations. Compare conservative/optimized settings of the common implementation where an older preview cannot run equivalent work; no virtual-time throughput, arbitrary tiny cap or universal numeric target qualifies performance."
       ],
       "acceptance_ids": [
         "R32-A",
@@ -1263,6 +1306,14 @@
         {
           "path": "docs/architecture/initial-release.md",
           "heading": "Initial-release Python object passing"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Portable microbatch processing and reproducible failure testing (2 December 2026)"
+        },
+        {
+          "path": "docs/development/scopes/verification.md",
+          "heading": "Reproducible failures through production boundaries"
         }
       ],
       "implementation_status": "NOT_STARTED",
