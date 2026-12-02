@@ -1,0 +1,195 @@
+"""SDK/CLI checks at the passive YAML projection and ordinary worker boundaries."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from flow_sdk import _local_cli, _local_worker, local
+
+
+_YAML = (
+    "# café\r\nschema_version: 1\r\ndag_id: together\r\nproducers:\r\n"
+    "  join:\r\n    callable: tasks.join\r\n    after: [gate]\r\n"
+    "    inputs: {value: {task: root, output: result}}\r\n"
+    "  gate: {callable: tasks.gate}\r\n  root: {callable: tasks.root}\r\n"
+).encode()
+_PYTHON = (
+    '#!/usr/bin/env python3\r\n"""café\u2028docstring"""\n'
+    'def join(value):\r\n    return helper(value)\r\n\n'
+    'def helper(value): return value is False\n'
+    'def root(): return False\r'
+    'def gate(): return None'
+)
+_TASKS = [
+    {"name": "gate", "inputs": {}},
+    {"name": "join", "inputs": {"value": "root"}, "after": ["gate"]},
+    {"name": "root", "inputs": {}},
+]
+
+
+def _report(raw):
+    paths = {}
+    for task in _TASKS:
+        name = task['name']
+        start = raw.index(f"  {name}:".encode()) + 2
+        paths[name] = {
+            "byte_start": str(start), "byte_end": str(start + len(name)),
+            "line": str(raw.count(b"\n", 0, start) + 1), "column": "3",
+        }
+    return {
+        "version": 1, "dag_id": "together", "source_sha256": f"sha256:{sha256(raw).hexdigest()}",
+        "tasks": [{**task, "inputs": dict(task["inputs"])} for task in _TASKS],
+        "task_origins": {"coverage": "TASK_KEY_ANCHOR", "paths": paths},
+    }
+
+
+class LocalYamlSDK(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.source, self.yaml, self.db = (Path(folder) / name for name in ("tasks.py", "dag.yaml", "db"))
+        self.source.write_bytes(_PYTHON.encode())
+        self.yaml.write_bytes(_YAML)
+        self.native = self.enterContext(patch.object(local, "_native", side_effect=self.project))
+
+    def project(self, request, *, capture, diagnostic):
+        self.assertTrue(capture and diagnostic)
+        args, frame = request
+        self.assertEqual(args, ["authoring-yaml"])
+        self.assertEqual(frame, self.yaml.read_bytes())
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(_report(frame)).encode(), stderr=b"")
+
+    def test_static_plan_does_not_evaluate_imports_helpers_or_backend(self):
+        self.source.write_bytes(_PYTHON.replace(
+            "def join(", "from math import nonexistent_flow_preview_member\ndef join(",
+        ).encode())
+        with patch.object(local, "_backend_args", side_effect=AssertionError):
+            self.assertEqual(local.plan(self.source, yaml=self.yaml), {"version": 1, "tasks": _TASKS})
+        self.native.assert_called_once()
+        self.assertFalse(self.db.exists())
+
+    def test_exact_insertions_digest_pin_and_existing_worker(self):
+        args, data = local._run_request(self.source, None, 2, postgres=True, yaml=self.yaml)
+        self.assertEqual(args[:2], ["run", "--postgres"])
+        self.assertEqual(args[-2:], ["--workers", "2"])
+        frame = json.loads(data)
+        digest = sha256(_YAML).hexdigest()
+        lowered = _PYTHON.replace(
+            "def join", f"# RustFlow YAML source sha256:{digest}\r\n"
+            "from flow_sdk.local import task\r\n"
+            "@task(inputs={'value': 'root'}, after=['gate'])\r\ndef join",
+        ).replace("def root", "@task\rdef root").replace("def gate", "@task\ndef gate")
+        self.assertEqual(frame, {"version": 1, "source": lowered, "tasks": [_TASKS[i] for i in (1, 2, 0)]})
+        for name, inputs, value in (("root", {}, False), ("gate", {}, None), ("join", {"value": False}, True)):
+            request = local._encode({"version": 1, "source": lowered, "task": name, "inputs": inputs})
+            actual = _local_worker._execute(*_local_worker._request(request))
+            self.assertEqual(actual, {"version": 1, "status": "succeeded", "value": value})
+            self.assertIs(actual["value"], value)
+        self.yaml.write_bytes(_YAML + b"# only bytes changed\r\n")
+        _, updated_data = local._run_request(self.source, None, 2, postgres=True, yaml=self.yaml)
+        updated = json.loads(updated_data)
+        self.assertEqual(updated["tasks"], frame["tasks"])
+        self.assertEqual(updated["source"], lowered.replace(digest, sha256(self.yaml.read_bytes()).hexdigest()))
+        self.assertEqual(self.source.read_bytes(), _PYTHON.encode())
+
+    def test_lowering_refuses_with_original_coordinates_before_run(self):
+        cases = (
+            ("def missing(): return None", r"YAML line 9, column 3: task needs"),
+            ("async def gate(): return None", r"Python line 8: YAML requires synchronous"),
+            ("@untrusted\rdef gate(): return None", r"Python line 9: YAML requires unadorned"),
+            ("def gate(extra): return None", r"Python line 8: every task parameter"),
+            ("def gate(): yield None", r"Python line 8: generator tasks"),
+            ("def gate(): return None\ndef gate(): pass", r"Python line 9: duplicate"),
+            ("alias = root\ndef gate(): return None", r"Python line 8: only imports"),
+            ("import inspect as task\ndef gate(): return None", r"Python line 8: task is reserved"),
+        )
+        for ending, diagnostic in cases:
+            with self.subTest(ending=ending):
+                self.native.reset_mock()
+                self.source.write_bytes(_PYTHON.replace("def gate(): return None", ending).encode())
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    local.run(self.source, self.db, yaml=self.yaml)
+                self.native.assert_called_once()
+                self.assertFalse(self.db.exists())
+
+    def test_refuses_unusable_native_projections_before_lowering(self):
+        cases = (
+            (lambda r: r.update(source_sha256="untrusted secret"), "digest mismatch"),
+            (lambda r: r.update(version=True), "invalid local YAML"),
+            (lambda r: r.update(dag_id="bad\nsecret"), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(retry={}), "invalid local YAML"),
+            (lambda r: r["tasks"][1].update(after=["gate", "gate"]), "invalid local YAML"),
+            (lambda r: r["tasks"][1].update(inputs={"value": "unknown"}), "invalid local YAML"),
+            (lambda r: r["tasks"][1].update(inputs={"value": "root\nshadow"}), "invalid local YAML"),
+            (lambda r: r["tasks"].append(r["tasks"][0]), "invalid local YAML"),
+            (lambda r: r["task_origins"]["paths"].pop("root"), "invalid local YAML"),
+            (lambda r: r["task_origins"]["paths"]["root"].update(byte_end="99999"), "invalid local YAML"),
+            (lambda r: r["task_origins"]["paths"]["root"].update(line="1"), "invalid local YAML"),
+        )
+        for mutate, diagnostic in cases:
+            with self.subTest(mutate=mutate, diagnostic=diagnostic):
+                report = _report(_YAML)
+                mutate(report)
+                self.native.side_effect = None
+                self.native.return_value = subprocess.CompletedProcess([], 0, stdout=local._encode(report))
+                with self.assertRaisesRegex(local.LocalCommandError, diagnostic) as error:
+                    local.run(self.source, self.db, yaml=self.yaml)
+                self.assertNotIn("secret", str(error.exception))
+                self.assertFalse(self.db.exists())
+
+    def test_bounds_and_unsupported_options_refuse_before_subprocess(self):
+        for args in ({"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3}, {"postgres": True}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                local.run(self.source, self.db, yaml=self.yaml, **args)
+        for verb in ("resume", "resume-linked", "rerun", "materialize"):
+            with self.subTest(verb=verb), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                _local_cli.main([verb, str(self.source), "--yaml", str(self.yaml), "--db", str(self.db)])
+            self.assertEqual(error.exception.code, 2)
+        for option in ("--artifact-root", "--placement"):
+            with self.subTest(option=option), redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(_local_cli.main([
+                    "run", str(self.source), "--yaml", str(self.yaml), "--db", str(self.db),
+                    option, "private-path-not-in-output",
+                ]), 2)
+            self.assertIn("YAML execution", error.getvalue())
+            self.assertNotIn("private-path-not-in-output", error.getvalue())
+        self.yaml.write_bytes(b"#" * (local._SOURCE_LIMIT + 1))
+        with self.assertRaisesRegex(ValueError, "64 KiB"):
+            local.plan(self.source, yaml=self.yaml)
+        self.yaml.unlink()
+        os.mkfifo(self.yaml)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            local.plan(self.source, yaml=self.yaml)
+        self.native.assert_not_called()
+        self.assertFalse(self.db.exists())
+
+    def test_cli_yaml_json_and_summary_preserve_raw_plan_default(self):
+        args = ["plan", str(self.source), "--yaml", str(self.yaml)]
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(_local_cli.main(args + ["--json"]), 0)
+        self.assertEqual(json.loads(output.getvalue()), {"version": 1, "tasks": _TASKS})
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(_local_cli.main(args), 0)
+        self.assertIn("join: value <- root.result; after gate", output.getvalue())
+        self.source.write_bytes(b"from flow_sdk.local import task\n@task\ndef root(): return False\n")
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(_local_cli.main(args[:2]), 0)
+        self.assertEqual(json.loads(output.getvalue()), {"version": 1, "tasks": [_TASKS[2]]})
+
+    def test_native_error_keeps_only_safe_code_and_coordinates(self):
+        self.native.side_effect = None
+        for status, stderr, message in (
+            (2, b"flow-local: YAML_DUPLICATE_KEY at line 9, column 3 (first at line 4, column 3)\n",
+             "YAML line 9, column 3: YAML_DUPLICATE_KEY (first at line 4, column 3)"),
+            (2, b"flow-local: SQL_SECRET\nprivate path\n", "YAML: local authoring refused the document"),
+        ):
+            self.native.return_value = subprocess.CompletedProcess([], status, stdout=b"", stderr=stderr)
+            with self.assertRaises(ValueError) as error:
+                local.plan(self.source, yaml=self.yaml)
+            self.assertEqual(str(error.exception), message)

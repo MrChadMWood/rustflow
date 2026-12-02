@@ -39,6 +39,22 @@ def _add_artifact_root(parser):
     )
 
 
+def _add_yaml(parser):
+    parser.add_argument("--yaml", metavar="DAG.yaml", help="ordinary scalar YAML DAG")
+
+
+def _print_yaml_plan(report):
+    print(f"DAG plan: {len(report['tasks'])} tasks")
+    for task in report["tasks"]:
+        notes = [
+            f"{parameter} <- {upstream}.result"
+            for parameter, upstream in task["inputs"].items()
+        ]
+        if task.get("after"):
+            notes.append("after " + ", ".join(task["after"]))
+        print(f"  {task['name']}" + (f": {'; '.join(notes)}" if notes else ""))
+
+
 def _recover(options):
     command = options.command
     if command == "recovery-status":
@@ -89,6 +105,8 @@ def main(argv=None):
         "plan", help="show the static DAG without running it", allow_abbrev=False
     )
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+    _add_yaml(plan)
+    plan.add_argument("--json", action="store_true", help="show the YAML DAG plan as JSON")
     materialize = commands.add_parser(
         "materialize",
         help="materialize one to four assets from one producer",
@@ -179,6 +197,8 @@ def main(argv=None):
     ):
         command = commands.add_parser(verb, help=help_text, allow_abbrev=False)
         command.add_argument("source", metavar="SOURCE", help=source_help)
+        if verb == "run":
+            _add_yaml(command)
         _add_backend(command, db_help=db_help)
         _add_artifact_root(command)
         worker_selection = command.add_mutually_exclusive_group()
@@ -342,6 +362,8 @@ def main(argv=None):
                 help="absolute path to the retained artifact store",
             )
     options = parser.parse_args(argv)
+    if options.command == "plan" and options.yaml is None and options.json:
+        plan.error("--json requires --yaml")
     if options.command == "materialize":
         if options.asset is not None and len(options.asset) > 2:
             materialize.error("expected one key or two distinct keys")
@@ -388,7 +410,11 @@ def main(argv=None):
             print(json.dumps(local.environment(db=options.db), separators=(",", ":")))
             return 0
         if options.command == "plan":
-            print(json.dumps(local.plan(options.source), separators=(",", ":")))
+            report = local.plan(options.source, yaml=options.yaml)
+            if options.yaml is not None and not options.json:
+                _print_yaml_plan(report)
+            else:
+                print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command == "materialize":
             selection = {}
@@ -447,8 +473,11 @@ def main(argv=None):
             print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command in ("run", "resume"):
+            yaml = getattr(options, "yaml", None)
             placement = None
             if options.placement is not None:
+                if yaml is not None:
+                    raise ValueError("YAML execution does not support --placement")
                 if options.artifact_root is not None:
                     raise ValueError(
                         "--placement cannot be combined with --artifact-root"
@@ -460,6 +489,7 @@ def main(argv=None):
                 options.workers if options.workers is not None else 1,
                 postgres=options.postgres,
                 command=options.command,
+                yaml=yaml,
                 artifact_root=options.artifact_root,
                 placement=placement,
             )

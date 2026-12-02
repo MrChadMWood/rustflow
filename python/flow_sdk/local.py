@@ -1,11 +1,14 @@
-"""Static Python authoring and commands for the Linux local preview."""
+"""Static Python and YAML authoring and commands for the Linux local preview."""
 
 import ast
+from bisect import bisect_right
 from collections import Counter
+from hashlib import sha256
 from importlib import metadata
 import io
 from itertools import islice
 import json
+import keyword
 import os
 from pathlib import Path
 import platform
@@ -473,8 +476,7 @@ def _function_nodes(node):
             pending.extend(ast.iter_child_nodes(child))
 
 
-def _plan(source, *, subset_parameter=None):
-    """Validate the entire module and DAG without running any source code."""
+def _parse_source(source):
     if type(source) is not str or len(source.encode("utf-8")) > _SOURCE_LIMIT:
         raise ValueError("local source must be UTF-8 text up to 64 KiB")
     try:
@@ -493,6 +495,12 @@ def _plan(source, *, subset_parameter=None):
         raise ValueError(f"{location}invalid Python syntax") from None
     except (RecursionError, tokenize.TokenError):
         raise ValueError("invalid or too complex Python source") from None
+    return tree, code
+
+
+def _plan(source, *, subset_parameter=None):
+    """Validate the entire module and DAG without running any source code."""
+    tree, code = _parse_source(source)
 
     bindings = {"__builtins__", "__name__", "__doc__"}
     functions = []
@@ -682,6 +690,203 @@ def _read_source(path):
         raise ValueError("local source must be UTF-8") from None
 
 
+def _yaml_name(value):
+    return _identifier(value) and not keyword.iskeyword(value) and value != "__debug__"
+
+
+def _yaml_projection(report, raw, digest):
+    """Validate the private native response before inserting anything into Python."""
+    invalid = LocalCommandError("invalid local YAML authoring response")
+    if (
+        not _version_one(report)
+        or report.keys() != {"version", "dag_id", "source_sha256", "tasks", "task_origins"}
+    ):
+        raise invalid
+    if report["source_sha256"] != digest:
+        raise LocalCommandError("local YAML authoring source digest mismatch")
+    dag_id = report["dag_id"]
+    entries = report["tasks"]
+    if (
+        type(dag_id) is not str
+        or not re.fullmatch(r"[ -~]{1,1024}", dag_id)
+        or dag_id in (".", "..") or "/" in dag_id or "\\" in dag_id
+        or type(entries) is not list or not 1 <= len(entries) <= _TASK_LIMIT
+    ):
+        raise invalid
+
+    tasks = {}
+    for entry in entries:
+        if type(entry) is not dict or entry.keys() not in (
+            {"name", "inputs"}, {"name", "inputs", "after"}
+        ):
+            raise invalid
+        name, inputs, after = entry["name"], entry["inputs"], entry.get("after", [])
+        if (
+            not _yaml_name(name) or name in tasks
+            or type(inputs) is not dict or len(inputs) > _INPUT_LIMIT
+            or any(not _yaml_name(key) or not _yaml_name(value) for key, value in inputs.items())
+            or type(after) is not list or len(after) > _TASK_LIMIT
+            or not all(_yaml_name(parent) for parent in after)
+            or len(set(after)) != len(after)
+        ):
+            raise invalid
+        tasks[name] = {"inputs": dict(sorted(inputs.items()))}
+        if after:
+            tasks[name]["after"] = sorted(after)
+    for task in tasks.values():
+        if not (set(task["inputs"].values()) | set(task.get("after", ()))) <= tasks.keys():
+            raise invalid
+
+    origins = report["task_origins"]
+    if (
+        type(origins) is not dict or origins.keys() != {"coverage", "paths"}
+        or origins["coverage"] != "TASK_KEY_ANCHOR"
+        or type(origins["paths"]) is not dict or origins["paths"].keys() != tasks.keys()
+    ):
+        raise invalid
+    line_starts = [3 if raw.startswith(b"\xef\xbb\xbf") else 0]
+    line_starts.extend(match.end() for match in re.finditer(rb"\r\n|\r|\n", raw))
+    locations = {}
+    for name, anchor in origins["paths"].items():
+        if (
+            type(anchor) is not dict
+            or anchor.keys() != {"byte_start", "byte_end", "line", "column"}
+            or not all(type(part) is str and re.fullmatch(r"(?:0|[1-9][0-9]{0,4})", part)
+                       for part in anchor.values())
+        ):
+            raise invalid
+        start, end, line, column = (
+            int(anchor[key]) for key in ("byte_start", "byte_end", "line", "column")
+        )
+        if not line_starts[0] <= start < end <= len(raw):
+            raise invalid
+        # The document has already been checked as UTF-8. Anchors must cover
+        # complete characters, not continuation bytes in a different lexeme.
+        if raw[start] & 0xc0 == 0x80 or (end < len(raw) and raw[end] & 0xc0 == 0x80):
+            raise invalid
+        if line != bisect_right(line_starts, start):
+            raise invalid
+        if column != 1 + len(raw[line_starts[line - 1]:start].decode("utf-8")):
+            raise invalid
+        locations[name] = (line, column)
+    return tasks, locations
+
+
+def _authoring_yaml(path):
+    try:
+        raw = _read_regular_file(path, _SOURCE_LIMIT, "local YAML source")
+        raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("YAML: local source must be UTF-8") from None
+    except OSError:
+        raise ValueError("YAML: cannot read local source") from None
+    except ValueError as exc:
+        raise ValueError(f"YAML: {exc}") from None
+    digest = f"sha256:{sha256(raw).hexdigest()}"
+    result = _native((["authoring-yaml"], raw), capture=True, diagnostic=True)
+    if result.returncode == 2:
+        raise ValueError(_yaml_diagnostic(result.stderr))
+    if result.returncode != 0:
+        raise LocalCommandError("local YAML authoring did not complete safely")
+    try:
+        report = _decode(result.stdout)
+    except (ValueError, RecursionError):
+        raise LocalCommandError("invalid local YAML authoring response") from None
+    tasks, locations = _yaml_projection(report, raw, digest)
+    return digest, tasks, locations
+
+
+def _yaml_diagnostic(stderr):
+    # The native route emits only a static code and optional coordinates. Do
+    # not forward arbitrary subprocess diagnostics, paths, or source text.
+    match = re.fullmatch(
+        rb"flow-local: ([A-Z][A-Z_0-9]{0,63})"
+        rb"(?: at line ([0-9]{1,5}), column ([0-9]{1,5}))?"
+        rb"( \(first at line [0-9]{1,5}, column [0-9]{1,5}\))?\n",
+        stderr,
+    )
+    if not match:
+        return "YAML: local authoring refused the document"
+    code = match[1].decode("ascii")
+    first = match[4].decode("ascii") if match[4] else ""
+    if match[2] and int(match[2]) > 0 and int(match[3]) > 0:
+        return f"YAML line {int(match[2])}, column {int(match[3])}: {code}{first}"
+    return f"YAML: {code}{first}"
+
+
+def _python_location(error, original_lines=None):
+    message = str(error)
+    match = re.match(r"line ([0-9]+): (.*)\Z", message)
+    if match:
+        line = int(match[1])
+        if original_lines is not None and 1 <= line < len(original_lines):
+            line = original_lines[line]
+        return ValueError(f"Python line {line}: {match[2]}")
+    return ValueError(f"Python: {message}")
+
+
+def _yaml_execution_plan(source, yaml):
+    digest, projected, locations = _authoring_yaml(yaml)
+    try:
+        original = _read_source(source)
+        tree, _ = _parse_source(original)
+    except OSError:
+        raise ValueError("Python: cannot read local source") from None
+    except ValueError as exc:
+        raise _python_location(exc) from None
+
+    selected = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue  # The ordinary planner checks all other module statements.
+        if node.decorator_list:
+            raise ValueError(f"Python line {node.lineno}: YAML requires unadorned functions")
+        if node.name in projected:
+            if isinstance(node, ast.AsyncFunctionDef):
+                raise ValueError(f"Python line {node.lineno}: YAML requires synchronous functions")
+            if node.name in selected:
+                raise ValueError(f"Python line {node.lineno}: duplicate YAML task function")
+            selected[node.name] = node
+    for name in sorted(projected.keys() - selected.keys()):
+        line, col = locations[name]
+        raise ValueError(f"YAML line {line}, column {col}: task needs a matching top-level Python function")
+
+    # Preserve exact bytes (including CRLF/mixed newlines, comments, Unicode
+    # text and the final newline's absence). Insert before the first selected
+    # function, leaving the module docstring and header in place.
+    by_line = {node.lineno: projected[name] for name, node in selected.items()}
+    first = min(by_line)
+    generated, original_lines = [], [0]
+    for number, line in enumerate(io.StringIO(original, newline=""), start=1):
+        if number in by_line:
+            newline = re.search(r"(?:\r\n|\r|\n)\Z", line)
+            eol = newline[0] if newline else "\n"
+            inserts = []
+            if number == first:
+                inserts.extend((f"# RustFlow YAML source {digest}", "from flow_sdk.local import task"))
+            options = by_line[number]
+            inputs = options["inputs"]
+            after = options.get("after", [])
+            if after:
+                inserts.append(f"@task(inputs={inputs!r}, after={after!r})")
+            elif inputs:
+                inserts.append(f"@task(inputs={inputs!r})")
+            else:
+                inserts.append("@task")
+            generated.extend(text + eol for text in inserts)
+            original_lines.extend([number] * len(inserts))
+        generated.append(line)
+        original_lines.append(number)
+    lowered = "".join(generated)
+    try:
+        _, tasks = _plan(lowered)
+    except ValueError as exc:
+        raise _python_location(exc, original_lines) from None
+    if tasks != projected:
+        raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
+    return {"version": 1, "source": lowered, "tasks": _task_entries(tasks)}
+
+
 def _read_placement(path):
     try:
         data = _read_regular_file(path, _WIRE_LIMIT, "placement file")
@@ -836,15 +1041,20 @@ def _materialization_selection(asset, assets):
     return "requested_assets", sorted(keys)
 
 
-def plan(source):
+def plan(source, *, yaml=None):
     """Return the static plan for a UTF-8 source file without running it.
 
     The version 1 result contains only task declarations, sorted by name.
-    No source imports run and no engine or database is needed.
+    No source imports run and no database is needed. With ``yaml=PATH``, the
+    bundled parser reads an ordinary scalar YAML DAG whose ``tasks.NAME``
+    callables name unadorned top-level functions in the Python source.
     Use preview_materialization() to inspect a subsettable declaration.
     """
-    _, tasks = _plan(_read_source(source))
-    entries = _task_entries(tasks)
+    if yaml is None:
+        _, tasks = _plan(_read_source(source))
+        entries = _task_entries(tasks)
+    else:
+        entries = _yaml_execution_plan(source, yaml)["tasks"]
     _reject_subsettable(entries)
     return {
         "version": 1,
@@ -908,6 +1118,7 @@ def _execution_request(
     arguments,
     workers,
     *,
+    yaml=None,
     repair_source=None,
     artifact_root=None,
     placement=None,
@@ -915,11 +1126,16 @@ def _execution_request(
 ):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
+    if yaml is not None and (
+        command != "run" or artifact_root is not None or placement is not None
+        or repair_source is not None
+    ):
+        raise ValueError("YAML execution supports only ordinary run without placement or artifacts")
     artifact_args = []
     if artifact_root is not None:
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
-    plan = _execution_plan(source)
+    plan = _execution_plan(source) if yaml is None else _yaml_execution_plan(source, yaml)
     if not unconfigured_scalar_sqlite:
         _reject_all_done(plan["tasks"])
         _reject_extended_retry(plan["tasks"])
@@ -942,10 +1158,11 @@ def _run_request(
     *,
     postgres=False,
     command="run",
+    yaml=None,
     artifact_root=None,
     placement=None,
 ):
-    if placement is not None:
+    if placement is not None and yaml is None:
         if artifact_root is not None:
             raise ValueError("placement cannot be combined with --artifact-root")
         if type(workers) is not int or workers != 1:
@@ -956,6 +1173,7 @@ def _run_request(
         source,
         _backend_args(db, postgres),
         workers,
+        yaml=yaml,
         artifact_root=artifact_root,
         placement=placement,
         unconfigured_scalar_sqlite=(
@@ -1137,15 +1355,16 @@ def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root):
     ], None
 
 
-def _native(request, *, capture):
+def _native(request, *, capture, diagnostic=False):
     args, frame = request
+    stderr = subprocess.PIPE if diagnostic else subprocess.DEVNULL if capture else None
     try:
         return subprocess.run(
             [_NATIVE, *args],
             input=frame,
             stdin=subprocess.DEVNULL if frame is None else None,
             stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.DEVNULL if capture else None,
+            stderr=stderr,
             check=False,
         )
     except OSError:
@@ -1376,12 +1595,16 @@ def _report(
 
 
 def run(
-    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None
+    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
+    yaml=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
+    Pass ``yaml=PATH`` to use a scalar YAML DAG over unadorned functions.
+    YAML is supported for plan and fresh run only, without artifacts or
+    placement; it uses the same ordinary worker as decorator authoring.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful
     task's report contains a local ArtifactRef in "artifact" instead of a
@@ -1400,6 +1623,7 @@ def run(
                 db,
                 workers,
                 postgres=postgres,
+                yaml=yaml,
                 artifact_root=artifact_root,
                 placement=placement,
             ),
