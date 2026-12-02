@@ -220,6 +220,7 @@ JOURNEYS = (
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             journey("ordinary_environment"),
+            journey("ordinary_objects"),
             *(
                 item
                 for script in (
