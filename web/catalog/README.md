@@ -25,6 +25,37 @@ inferred. Archive and observation coverage are unknown. This is not a warehouse
 query or a general indexed catalog for PostgreSQL, inactive restores, or past
 as-of reads.
 
+The PostgreSQL library has a separate passive counterpart, not wired into the
+CLI or browser export: `PostgresTasks::read_accepted_catalog_run` takes a
+caller-opened `Client`, the expected active deployment identity, an exact run
+ID, and up to four named accepted preview assets. It returns the same selected
+read model as SQLite. Accepted lookup uses the run prefix and exact commit ID;
+attempt lookup uses the invocation key. Named materializations reuse the
+existing native preview proof and must join to a selected successful receipt.
+One read-only repeatable-read transaction binds the deployment and all of
+these rows. Missing evidence and selections beyond 64 accepted tasks or 64
+total attempts refuse, rather than truncate. Use an appropriately scoped
+read role and caller-configured connection and statement timeouts. This does
+not return artifact references or bytes, evaluate run health, or provide a
+global cut, history watermark, or execution authority. No database schema,
+writer or PostgreSQL export is enabled by this entry point.
+
+Focused PostgreSQL check (two disposable empty databases named
+`catalog_tasks` and `catalog_assets` on an isolated 16.4 Unix-socket fixture,
+plus an empty private CAS root on a supported local filesystem):
+
+```sh
+CATALOG_PG_SOCKET=/path/to/socket-dir CATALOG_PG_CAS=/path/to/private-cas \
+  cargo test --offline --locked -p flow-store-postgres --lib \
+  catalog_read::tests::catalog_postgres_pins_acceptance_and_reads_exact_materialization \
+  -- --ignored --exact
+```
+
+The fixture makes native writes only to those disposable databases, checks
+late acceptance exclusion through the real transaction boundary, and reads
+the exact materialization with the CAS disconnected. Never aim it at an
+existing deployment.
+
 To include the passive lineage of one registered indexed observation source,
 append the following to `export-sqlite` (using the same observation workspace
 and profile as the existing `flow observation indexed-lineage-snapshot`):
