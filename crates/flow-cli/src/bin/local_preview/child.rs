@@ -84,6 +84,31 @@ pub fn run(
         &frame,
         deadline,
     )?)? {
+        reply @ AttemptReply::Object
+            if request
+                .object_io
+                .as_ref()
+                .is_some_and(|io| io.output.is_some()) =>
+        {
+            Ok(reply)
+        }
+        reply @ AttemptReply::ObjectFailed(stage)
+            if request.object_io.as_ref().is_some_and(|io| match stage {
+                flow_model::ordinary_object::ObjectFailure::Decode => !io.inputs.is_empty(),
+                _ => io.output.is_some(),
+            }) =>
+        {
+            Ok(reply)
+        }
+        AttemptReply::Object | AttemptReply::ObjectFailed(_) => Err(Error::Child),
+        AttemptReply::Succeeded(_)
+            if request
+                .object_io
+                .as_ref()
+                .is_some_and(|io| io.output.is_some()) =>
+        {
+            Err(Error::Child)
+        }
         AttemptReply::Mixed {
             asset,
             empty_asset,
@@ -335,6 +360,7 @@ mod tests {
                 source: &source,
                 task: "test",
                 inputs: BTreeMap::new(),
+                object_io: None,
                 artifacts: false,
                 materialization_assets: &[],
                 requested_asset: None,

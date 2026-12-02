@@ -12,6 +12,44 @@ and factories lower to the common lifecycle. Ordinary packages supply integratio
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
+### Ordinary object handoff: first implementation cut
+
+Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`
+for strict JSON-shaped Python values (string keys, lists, finite floats and
+exact integers within the documented parser limits). Use `"pickle"` for
+explicitly trusted protocol-5 Python data, or
+`output_codec={"id": "custom", "version": 1, "module": "my_codec"}` for an
+ordinary installed module exposing `encode(value, file, version)` and
+`decode(file, version)`. Opt in to each general-Python decoder in trusted
+source; no automatic fallback. An optional `max_bytes` in a codec declaration
+overrides the 16 MiB default within 1 byte–64 MiB. Each attempt may stage up to
+128 MiB of distinct predecessor objects, in addition to its output. Object classes and codecs must be
+importable from the worker's normal installed packages, not from a dynamic
+DAG namespace. This cut uses explicit codec selection and imports of these
+packages inside task bodies; broader project loading remains open.
+
+The wire normalizes each opted-in output to `id`, `version`, `max_bytes` and
+optional `module`. The complete task-to-descriptor map is retained canonically
+and its digest is the ordinary graph's output contract. The exact plan pins
+the same map; inputs resolve the producing task from its accepted receipt,
+never a current default. `ReturnValue::Artifact` records the accepted bytes,
+not decoder meaning or logical asset coverage. Native gives the worker only
+attempt-local file handles and bounded metadata. Inputs are verified and sealed
+before decoding; output scratch is not the CAS. The runner writes and verifies
+durable bytes before native acceptance. Inspection reads only retained metadata.
+
+First cut: unconfigured ordinary Python SQLite `run`/exact `resume` with an
+explicit private `--artifact-root`. `--workers 1 --max-attempts 1` lets the
+runner stop cleanly after one claimed attempt, then exact `resume` continues
+pending work without recreating a producer. Verify structured and packaged object
+handoff above the control-frame ceiling, accepted-input reuse after restart,
+size and stage failures and passive inspection. Known decode, input read,
+encode, size-limit and output write failures are fixed failure codes, not safe
+retries. Unknown child exchange or commit remains an uncertainty boundary.
+Shared or configured access, linked rerun, checkpoints, retries/deadlines,
+named outputs, YAML choices, required scientific fixture qualification, and
+resource/asset composition remain release obligations, not implied support.
+
 ### Local preview deployment recovery
 
 Use `flow recovery-status --db PATH` to read the current deployment, then

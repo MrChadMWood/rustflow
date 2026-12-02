@@ -5,6 +5,7 @@ use flow_model::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
         OutcomeStatus, PredecessorEvidence, TaskCommands,
     },
+    ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::PreviewSubmission,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
@@ -33,6 +34,8 @@ use std::{
 mod child;
 #[path = "materialize.rs"]
 mod materialize;
+#[path = "object_io.rs"]
+mod object_io;
 #[path = "placement.rs"]
 mod placement;
 #[path = "recovery.rs"]
@@ -173,6 +176,7 @@ enum Args {
         artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
+        stop_after_attempt: bool,
         environment: Option<PreviewEnvironment>,
     },
     Inspect {
@@ -238,6 +242,7 @@ impl Args {
         };
         let (mut backend, mut python, mut workers, mut artifact_root) = (None, None, None, None);
         let mut environment = None;
+        let mut stop_after_attempt = false;
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
@@ -256,6 +261,14 @@ impl Args {
                 }
                 Some("--artifact-root") if mode.is_some() && artifact_root.is_none() => {
                     artifact_root = Some(absolute_path(value()?)?);
+                }
+                Some("--max-attempts")
+                    if matches!(mode, Some(Mode::Run | Mode::Resume)) && !stop_after_attempt =>
+                {
+                    if value()? != "1" {
+                        return Err(Error::Usage);
+                    }
+                    stop_after_attempt = true;
                 }
                 Some("--db") if backend.is_none() => {
                     let path = value()?;
@@ -294,6 +307,7 @@ impl Args {
                 artifact_root,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
+                stop_after_attempt,
                 environment,
             })
         } else if let Some(task) = task {
@@ -821,7 +835,11 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
-            if plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines() {
+            if plan.has_all_done()
+                || plan.has_extended_retry()
+                || plan.has_deadlines()
+                || plan.has_objects()
+            {
                 return Err(Error::Contract);
             }
             if plan.placement.is_some() {
@@ -882,7 +900,11 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
-            if plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines() {
+            if plan.has_all_done()
+                || plan.has_extended_retry()
+                || plan.has_deadlines()
+                || plan.has_objects()
+            {
                 return Err(Error::Contract);
             }
             if plan.placement.is_some() {
@@ -953,7 +975,7 @@ fn command() -> Result<u8> {
             artifact_root,
             python,
             workers,
-            environment: _,
+            ..
         } => resume_linked(backend, &python, workers, artifact_root.as_deref()),
         Args::Execute {
             mode,
@@ -961,9 +983,16 @@ fn command() -> Result<u8> {
             artifact_root,
             python,
             workers,
+            stop_after_attempt,
             environment,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
+            if (plan.has_objects()
+                && (!matches!(backend, Backend::Sqlite(_)) || artifact_root.is_none()))
+                || (stop_after_attempt && (!plan.has_objects() || workers != 1))
+            {
+                return Err(Error::Contract);
+            }
             if (plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines())
                 && (!matches!(backend, Backend::Sqlite(_))
                     || plan.placement.is_some()
@@ -979,7 +1008,8 @@ fn command() -> Result<u8> {
                 return Err(Error::RepairMismatch);
             }
             child::verify_declarations(&python, &plan)?;
-            let graph = Graph::new(&plan)?;
+            let mut graph = Graph::new(&plan)?;
+            graph.stop_after_attempt = stop_after_attempt;
             let prepared = plan
                 .placement
                 .as_ref()
@@ -1252,7 +1282,11 @@ fn resume_linked(
     root: Option<&Path>,
 ) -> Result<u8> {
     let mut plan = Plan::read(io::stdin().lock())?;
-    if plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines() {
+    if plan.has_all_done()
+        || plan.has_extended_retry()
+        || plan.has_deadlines()
+        || plan.has_objects()
+    {
         return Err(Error::Contract);
     }
     if plan.placement.is_some() {
@@ -1387,14 +1421,23 @@ where
         }
         Launch::Unconfigured(workers, environment) => {
             match mode {
-                Mode::Run => {
-                    store.submit_local_preview_plan(&tasks, environment, &all_done, &deadlines)?
-                }
+                Mode::Run => store.submit_local_preview_plan(
+                    &tasks,
+                    environment,
+                    &all_done,
+                    &deadlines,
+                    graph.objects.as_ref(),
+                )?,
                 Mode::Resume => {
                     store
-                        .verify_local_preview_plan(&tasks, &all_done, &deadlines)
+                        .verify_local_preview_plan(
+                            &tasks,
+                            &all_done,
+                            &deadlines,
+                            graph.objects.as_ref(),
+                        )
                         .map_err(|_| Error::ResumeMismatch)?;
-                    if cas.is_some() {
+                    if cas.is_some() && graph.objects.is_none() {
                         preflight_artifacts(&store.snapshot()?, graph, cas)?;
                     }
                 }
@@ -1528,6 +1571,8 @@ struct Entry<'a> {
 
 struct Graph<'a> {
     artifacts: bool,
+    objects: Option<ObjectPlan>,
+    stop_after_attempt: bool,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
 }
@@ -1535,7 +1580,10 @@ struct Graph<'a> {
 impl<'a> Graph<'a> {
     fn new(plan: &'a Plan) -> Result<Self> {
         let revision = plan.digest()?;
-        let contract = if plan.artifacts {
+        let objects = plan.object_plan();
+        let contract = if let Some(objects) = &objects {
+            objects.digest()
+        } else if plan.artifacts {
             artifact_output_contract()
         } else {
             output_contract()
@@ -1569,6 +1617,8 @@ impl<'a> Graph<'a> {
         }
         Ok(Self {
             artifacts: plan.artifacts,
+            objects,
+            stop_after_attempt: false,
             entries,
             by_name,
         })
@@ -1769,26 +1819,40 @@ where
                 Err(error) => return Err(error),
             };
             ran = true;
-            let result = match execute(&store, python, entry, &claim, started, cas) {
-                Ok(AttemptReply::Succeeded(value)) => {
-                    finish(&mut store, &claim, Some(value), cas, started)
-                }
-                Ok(AttemptReply::Failed) => finish(&mut store, &claim, None, cas, started),
-                Ok(AttemptReply::Retryable) => {
-                    // Do not issue a second mutation on an unknown recording
-                    // result: cancelling by invocation could target a newer attempt.
-                    if store.record_preview_retry(&claim.fence)? {
-                        Ok(())
-                    } else {
-                        finish(&mut store, &claim, None, cas, started)
+            let result = if let Some(objects) = &graph.objects {
+                execute_object(
+                    &mut store,
+                    python,
+                    entry,
+                    &claim,
+                    started,
+                    cas.ok_or(Error::Artifact)?,
+                    objects,
+                )
+            } else {
+                match execute(&store, python, entry, &claim, started, cas) {
+                    Ok(AttemptReply::Succeeded(value)) => {
+                        finish(&mut store, &claim, Some(value), cas, started)
                     }
+                    Ok(AttemptReply::Failed) => finish(&mut store, &claim, None, cas, started),
+                    Ok(AttemptReply::Retryable) => {
+                        // Do not issue a second mutation on an unknown recording
+                        // result: cancelling by invocation could target a newer attempt.
+                        if store.record_preview_retry(&claim.fence)? {
+                            Ok(())
+                        } else {
+                            finish(&mut store, &claim, None, cas, started)
+                        }
+                    }
+                    Ok(
+                        AttemptReply::Materialized(_)
+                        | AttemptReply::CompletedEmpty
+                        | AttemptReply::Object
+                        | AttemptReply::ObjectFailed(_)
+                        | AttemptReply::Mixed { .. },
+                    ) => Err(Error::Child),
+                    Err(error) => Err(error),
                 }
-                Ok(
-                    AttemptReply::Materialized(_)
-                    | AttemptReply::CompletedEmpty
-                    | AttemptReply::Mixed { .. },
-                ) => Err(Error::Child),
-                Err(error) => Err(error),
             };
             if let Err(error) = result {
                 // No more authority is granted after an uncertain exchange or
@@ -1803,6 +1867,9 @@ where
                 }
                 exchange_error = Some(error);
             }
+            if graph.stop_after_attempt {
+                return Ok(exchange_error);
+            }
             break; // consult native readiness again after every attempt
         }
         if !ran {
@@ -1811,6 +1878,182 @@ where
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+fn check_claim(entry: &Entry<'_>, claim: &Admission) -> Result<()> {
+    if claim.invocation != entry.invocation
+        || claim.fence.invocation != entry.invocation.id
+        || !claim
+            .predecessors
+            .iter()
+            .map(|e| &e.task)
+            .eq(&entry.predecessors)
+    {
+        return Err(Error::Native);
+    }
+    Ok(())
+}
+
+fn object_reference(bundle: &ResultBundle) -> Result<&flow_model::artifact_ref::ArtifactRef> {
+    match bundle.proposal() {
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs,
+            checks,
+        } if outputs.is_empty() && checks.is_empty() => Ok(reference),
+        _ => Err(Error::Native),
+    }
+}
+
+fn accept_object_failure<S: PreviewStore>(
+    store: &mut S,
+    claim: &Admission,
+    stage: ObjectFailure,
+) -> Result<()>
+where
+    Error: From<S::Error>,
+{
+    let completion = Completion {
+        fence: claim.fence.clone(),
+        commit: format!("local:{}", claim.fence.attempt),
+        status: OutcomeStatus::Failed,
+        outcome: stage.digest(),
+    };
+    if store.complete(&completion)?.completion != completion {
+        return Err(Error::Native);
+    }
+    Ok(())
+}
+
+fn execute_object<S: PreviewStore>(
+    store: &mut S,
+    python: &Path,
+    entry: &Entry<'_>,
+    claim: &Admission,
+    started: Instant,
+    cas: &LocalArtifacts,
+    objects: &ObjectPlan,
+) -> Result<()>
+where
+    Error: From<S::Error>,
+{
+    use object_io::StagedObject;
+
+    check_claim(entry, claim)?;
+    let deadline = started + Duration::from_secs(30);
+    let mut stages = BTreeMap::new();
+    let mut scalars = BTreeMap::new();
+    let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+    for evidence in &claim.predecessors {
+        verify_predecessor(store, claim, evidence, false)?;
+        if !entry
+            .task
+            .inputs
+            .values()
+            .any(|upstream| upstream == &evidence.task)
+        {
+            continue;
+        }
+        let bundle = predecessor_bundle(store, evidence)?;
+        if let Some(codec) = objects.outputs.get(&evidence.task) {
+            let reference = object_reference(&bundle)?;
+            let Some(left) = remaining.checked_sub(reference.byte_count()) else {
+                return accept_object_failure(store, claim, ObjectFailure::SizeLimit);
+            };
+            remaining = left;
+            let Ok(stage) = StagedObject::input(cas, reference, codec.max_bytes, deadline) else {
+                return accept_object_failure(store, claim, ObjectFailure::InputRead);
+            };
+            stages.insert(evidence.task.as_str(), (stage, codec));
+        } else {
+            scalars.insert(evidence.task.as_str(), Scalar::from_bundle(&bundle)?);
+        }
+    }
+    let mut inputs = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    for (name, upstream) in &entry.task.inputs {
+        if let Some((stage, codec)) = stages.get(upstream.as_str()) {
+            files.insert(
+                name.as_str(),
+                wire::ObjectFile {
+                    path: stage.worker_path(),
+                    codec,
+                },
+            );
+        } else {
+            inputs.insert(
+                name.as_str(),
+                WireValue::Scalar(*scalars.get(upstream.as_str()).ok_or(Error::Native)?),
+            );
+        }
+    }
+    let output = if let Some(codec) = &entry.task.output_codec {
+        let Ok(stage) = StagedObject::output() else {
+            return accept_object_failure(store, claim, ObjectFailure::OutputWrite);
+        };
+        Some((stage, codec))
+    } else {
+        None
+    };
+    let request = Request {
+        version: 1,
+        source: entry.source,
+        task: &entry.task.name,
+        inputs,
+        object_io: Some(wire::ObjectIo {
+            inputs: files,
+            output: output.as_ref().map(|(stage, codec)| wire::ObjectFile {
+                path: stage.worker_path(),
+                codec,
+            }),
+        }),
+        artifacts: false,
+        materialization_assets: &[],
+        requested_asset: None,
+        requested_assets: None,
+        completed_empty: false,
+        empty_asset: None,
+    };
+    match child::run(python, &request, started, claim.lease_until_ms)? {
+        AttemptReply::Object => {
+            let (stage, codec) = output.ok_or(Error::Child)?;
+            let reference = match stage.install(cas, codec.max_bytes, deadline) {
+                Ok(reference) => reference,
+                Err(stage) => return accept_object_failure(store, claim, stage),
+            };
+            let bundle = ResultBundle::new(
+                NAMESPACE,
+                ProposedOutcome::Succeeded {
+                    returned: Some(ReturnValue::Artifact(reference)),
+                    outputs: vec![],
+                    checks: vec![],
+                },
+            )
+            .map_err(|_| Error::Native)?;
+            let completion = Completion {
+                fence: claim.fence.clone(),
+                commit: format!("local:{}", claim.fence.attempt),
+                status: OutcomeStatus::Succeeded,
+                outcome: bundle.outcome_digest(),
+            };
+            match store.complete_object(&completion, &bundle, cas, codec.max_bytes, deadline) {
+                Ok(receipt) if receipt.completion == completion => Ok(()),
+                // Only a definite pre-transaction storage refusal can be reported
+                // as a known stage failure. An unknown acceptance is not retried.
+                Err(Error::Artifact) => {
+                    accept_object_failure(store, claim, ObjectFailure::OutputWrite)
+                }
+                Ok(_) => Err(Error::Native),
+                Err(error) => Err(error),
+            }
+        }
+        AttemptReply::ObjectFailed(stage) => accept_object_failure(store, claim, stage),
+        AttemptReply::Succeeded(value @ WireValue::Scalar(_)) => {
+            finish(store, claim, Some(value), None, started)
+        }
+        AttemptReply::Failed | AttemptReply::Retryable => finish(store, claim, None, None, started),
+        _ => Err(Error::Child),
     }
 }
 
@@ -1825,16 +2068,7 @@ fn execute<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
-    if claim.invocation != entry.invocation
-        || claim.fence.invocation != entry.invocation.id
-        || !claim
-            .predecessors
-            .iter()
-            .map(|e| &e.task)
-            .eq(&entry.predecessors)
-    {
-        return Err(Error::Native);
-    }
+    check_claim(entry, claim)?;
     let data_producers: BTreeSet<_> = entry.task.inputs.values().collect();
     let mut by_task: BTreeMap<&str, WireValue> = entry
         .retained
@@ -1867,6 +2101,7 @@ where
         source: entry.source,
         task: &entry.task.name,
         inputs,
+        object_io: None,
         artifacts: cas.is_some(),
         materialization_assets: &[],
         requested_asset: None,
@@ -2109,6 +2344,8 @@ enum Outcome {
     },
     Failed {
         worker: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage: Option<ObjectFailure>,
     },
     Blocked,
     Pending,
@@ -2127,6 +2364,13 @@ enum Outcome {
 enum ReportReturn {
     Scalar { value: Scalar },
     Bytes { artifact: serde_json::Value },
+    Object { object: ReportObject },
+}
+
+#[derive(Serialize)]
+struct ReportObject {
+    artifact: serde_json::Value,
+    codec: ObjectCodec,
 }
 
 fn report(
@@ -2154,7 +2398,27 @@ fn report(
             }
             TaskState::Cancelled => Outcome::Cancelled,
             TaskState::Held => Outcome::Held,
-            TaskState::Failed { worker } => Outcome::Failed { worker },
+            TaskState::Failed { worker } => Outcome::Failed {
+                worker,
+                stage: None,
+            },
+            TaskState::ObjectFailed { worker, stage } => Outcome::Failed {
+                worker,
+                stage: Some(stage),
+            },
+            TaskState::ObjectSucceeded {
+                worker,
+                bundle,
+                codec,
+            } => Outcome::Succeeded {
+                worker,
+                returned: ReportReturn::Object {
+                    object: ReportObject {
+                        artifact: object_reference(&bundle)?.to_value(),
+                        codec,
+                    },
+                },
+            },
             TaskState::Succeeded { worker, bundle } => Outcome::Succeeded {
                 worker,
                 returned: match preview_artifact(&bundle) {

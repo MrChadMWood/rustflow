@@ -2,6 +2,7 @@ use super::{Error, Result};
 use flow_core::worker_policy::prebound::{PolicySnapshot, TaskPlacement};
 use flow_model::{
     native_task::{Cancellation, Completion, Deployment, Fence, Receipt, TaskCommands},
+    ordinary_object::ObjectPlan,
     preview_submission::PreviewSubmission,
     result_bundle::ResultBundle,
 };
@@ -45,12 +46,14 @@ pub(super) trait PreviewStore: TaskCommands {
         environment: Option<&PreviewEnvironment>,
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
+        objects: Option<&ObjectPlan>,
     ) -> Result<()>;
     fn verify_local_preview_plan(
         &self,
         tasks: &[PreviewSubmission<'_>],
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
+        objects: Option<&ObjectPlan>,
     ) -> Result<()>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
@@ -68,11 +71,19 @@ pub(super) trait PreviewStore: TaskCommands {
         deadline: Instant,
     ) -> Result<Receipt>;
     fn has_work(&self) -> Result<bool>;
+    fn complete_object(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        limit: u64,
+        deadline: Instant,
+    ) -> Result<Receipt>;
     fn snapshot(&self) -> Result<Vec<TaskSnapshot>>;
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty, $submit:ident, $verify:ident) => {
+    ($store:ty, $submit:ident, $verify:ident, $complete_object:ident) => {
         impl PreviewStore for $store {
             fn configure_local_preview(
                 &mut self,
@@ -94,8 +105,9 @@ macro_rules! impl_preview_store {
                 environment: Option<&PreviewEnvironment>,
                 all_done: &[String],
                 deadlines: &BTreeMap<String, i64>,
+                objects: Option<&ObjectPlan>,
             ) -> Result<()> {
-                $submit(self, tasks, environment, all_done, deadlines)
+                $submit(self, tasks, environment, all_done, deadlines, objects)
             }
 
             fn verify_local_preview_plan(
@@ -103,8 +115,9 @@ macro_rules! impl_preview_store {
                 tasks: &[PreviewSubmission<'_>],
                 all_done: &[String],
                 deadlines: &BTreeMap<String, i64>,
+                objects: Option<&ObjectPlan>,
             ) -> Result<()> {
-                $verify(self, tasks, all_done, deadlines)
+                $verify(self, tasks, all_done, deadlines, objects)
             }
 
             fn verify_local_preview_linked_resume(
@@ -156,6 +169,17 @@ macro_rules! impl_preview_store {
             fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
                 self.local_preview_snapshot().map_err(Into::into)
             }
+
+            fn complete_object(
+                &mut self,
+                completion: &Completion,
+                bundle: &ResultBundle,
+                cas: &LocalArtifacts,
+                limit: u64,
+                deadline: Instant,
+            ) -> Result<Receipt> {
+                $complete_object(self, completion, bundle, cas, limit, deadline)
+            }
         }
     };
 }
@@ -166,7 +190,13 @@ fn submit_sqlite(
     environment: Option<&PreviewEnvironment>,
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
+    objects: Option<&ObjectPlan>,
 ) -> Result<()> {
+    if let Some(objects) = objects {
+        return store
+            .submit_local_object_plan(tasks, objects)
+            .map_err(Into::into);
+    }
     store
         .submit_local_preview_plan_with_deadlines(tasks, environment, all_done, deadlines)
         .map_err(Into::into)
@@ -177,7 +207,13 @@ fn verify_sqlite(
     tasks: &[PreviewSubmission<'_>],
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
+    objects: Option<&ObjectPlan>,
 ) -> Result<()> {
+    if let Some(objects) = objects {
+        return store
+            .verify_local_object_plan(tasks, objects)
+            .map_err(Into::into);
+    }
     store
         .verify_local_preview_plan_with_deadlines(tasks, all_done, deadlines)
         .map_err(Into::into)
@@ -189,8 +225,9 @@ fn submit_postgres(
     environment: Option<&PreviewEnvironment>,
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
+    objects: Option<&ObjectPlan>,
 ) -> Result<()> {
-    if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() {
+    if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() || objects.is_some() {
         return Err(Error::Usage);
     }
     store.submit_local_preview_plan(tasks).map_err(Into::into)
@@ -201,15 +238,54 @@ fn verify_postgres(
     tasks: &[PreviewSubmission<'_>],
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
+    objects: Option<&ObjectPlan>,
 ) -> Result<()> {
-    if !all_done.is_empty() || !deadlines.is_empty() {
+    if !all_done.is_empty() || !deadlines.is_empty() || objects.is_some() {
         return Err(Error::Usage);
     }
     store.verify_local_preview_plan(tasks).map_err(Into::into)
 }
 
-impl_preview_store!(SqliteTaskStore, submit_sqlite, verify_sqlite);
-impl_preview_store!(PostgresTasks, submit_postgres, verify_postgres);
+fn complete_sqlite_object(
+    store: &mut SqliteTaskStore,
+    completion: &Completion,
+    bundle: &ResultBundle,
+    cas: &LocalArtifacts,
+    limit: u64,
+    deadline: Instant,
+) -> Result<Receipt> {
+    store
+        .complete_local_bundle(completion, bundle, cas, limit, deadline)
+        .map_err(|error| match error {
+            // The local artifact verifier runs before the acceptance transaction.
+            CommandError::Artifact(_) => Error::Artifact,
+            other => other.into(),
+        })
+}
+
+fn refuse_postgres_object(
+    _: &mut PostgresTasks,
+    _: &Completion,
+    _: &ResultBundle,
+    _: &LocalArtifacts,
+    _: u64,
+    _: Instant,
+) -> Result<Receipt> {
+    Err(Error::Usage)
+}
+
+impl_preview_store!(
+    SqliteTaskStore,
+    submit_sqlite,
+    verify_sqlite,
+    complete_sqlite_object
+);
+impl_preview_store!(
+    PostgresTasks,
+    submit_postgres,
+    verify_postgres,
+    refuse_postgres_object
+);
 
 impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {

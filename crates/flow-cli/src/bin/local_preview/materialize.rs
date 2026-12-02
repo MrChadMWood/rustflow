@@ -35,6 +35,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         artifact_root,
         python,
         workers: 1,
+        stop_after_attempt: false,
         environment: None,
     } = Args::parse(std::iter::once(OsString::from("run")).chain(args))?
     else {
@@ -305,6 +306,7 @@ where
         source: &plan.source,
         task: &id.task,
         inputs: BTreeMap::new(),
+        object_io: None,
         artifacts: false,
         materialization_assets: &[],
         requested_asset: None,
@@ -603,6 +605,7 @@ where
         source: &plan.source,
         task: &task.name,
         inputs: BTreeMap::new(),
+        object_io: None,
         artifacts: cas.is_some(),
         materialization_assets: &[],
         requested_asset: None,
@@ -793,6 +796,7 @@ where
         source: &plan.source,
         task: &publication.invocation.id.task,
         inputs,
+        object_io: None,
         artifacts: true,
         materialization_assets: if publication.selection().is_none()
             && publication.assets().len() > 1

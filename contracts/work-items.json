@@ -9,7 +9,8 @@
       "The user adopts revision 3.2 as the initial-release direction. Its proposed wording describes future behavior, not implemented support.",
       "No backward-compatibility guarantee, predecessor-reader release gate, legacy format conversion or migration guide is required for this initial release. REVISED-PLAN.md section 14.I format-migration-horizon language is superseded for this scope.",
       "Inactive restore, deliberate activation with a fresh deployment incarnation, preserved monotonic fencing/admission identity and honest retained history remain required.",
-      "This change adopts scope and updates development documents, task selection and validation tooling. It does not implement, activate or qualify product features."
+      "This change adopts scope and updates development documents, task selection and validation tooling. It does not implement, activate or qualify product features.",
+      "Full Python object passing is required for initial release: installed ordinary Python tasks exchange supported objects transparently using native fenced receipts, exact durable artifact and codec contracts, compatible environments and shared storage. See Initial-release Python object passing in docs/architecture/initial-release.md; this adjustment does not qualify implementation."
     ]
   },
   "scope": "Initial release adopted from r3.2; M0 scope adoption is completed by this documentation change. These are future product deliverables, not implemented features.",
@@ -323,12 +324,13 @@
         "R32-M1-01",
         "R32-M1-03"
       ],
-      "deliverable": "Deliver normal CLI/SDK packaging and declared supported platforms; accept existing venvs, ordinary interpreters and optional immutable containers, with portable provenance and durable cross-host references.",
+      "deliverable": "Deliver normal CLI/SDK packaging and declared supported platforms; accept existing venvs, ordinary interpreters and optional immutable containers, with portable provenance and durable cross-host references. Support ordinary provisioned packages and compatible object decoders with reachable shared storage.",
       "exit_criteria": [
         "A new user runs a small task in a normal environment without a candidate profile, private interpreter hash, exact btrfs host or custom Python/SQLite/DuckDB build.",
         "Help, inspection and static export do not require an admitted custom Python installation.",
         "Capture useful environment identity for diagnosis/reuse without rejecting benign path/host changes; changed serialization/input contracts still require validation.",
-        "State actual process-tree/resource controls per platform and keep optional reproducibility locks/images separate from basic execution."
+        "State actual process-tree/resource controls per platform and keep optional reproducibility locks/images separate from basic execution.",
+        "Separately provisioned compatible workers access retained object/checkpoint bytes through configured shared PostgreSQL and versioned S3, without the producer’s private paths or exact interpreter-tree admission."
       ],
       "acceptance_ids": [
         "R32-A",
@@ -354,6 +356,10 @@
         {
           "path": "docs/architecture/r3.2/SOURCE-EVIDENCE.md",
           "heading": "S12 — P1: restrictive old obligations remain active in source; they need an explicit superseding scope decision"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Initial-release Python object passing"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -375,13 +381,14 @@
         "R32-M1-04",
         "R32-M2-01"
       ],
-      "deliverable": "Expose ordinary run/list/inspect/explain and Python/declarative authoring over one native execution model, automatic routine identities, persisted outputs, task/group profiles, durable RetryPolicy and explicit deferred continuation.",
+      "deliverable": "Expose ordinary run/list/inspect/explain and Python/declarative authoring over one native execution model, automatic routine identities, persisted outputs, task/group profiles, durable RetryPolicy and explicit deferred continuation. Deliver transparent ordinary Python return-to-argument object passing through the same native engine.",
       "exit_criteria": [
         "False and None are ordinary successful values; exceptions fail attempts; optional asset reporting adds no mandatory publication ceremony.",
         "Branching/control dependencies/trigger rules, task groups and stable dynamic map identities behave consistently; expansion publication is durable and sealed.",
         "Persist retry counting, classification, chosen jitter/backoff, next eligibility and absolute deadlines; no automatic retries unless configured and no reset on process restart.",
         "Deferral/checkpoint re-entry differs from retry and frees an execution slot; hooks are durable ordinary follow-up tasks with separate outcomes.",
-        "Definitions/config/factories/YAML lower to one validated model, reject collisions with source locations, preserve safe metadata and expose readable summaries plus stable JSON."
+        "Definitions/config/factories/YAML lower to one validated model, reject collisions with source locations, preserve safe metadata and expose readable summaries plus stable JSON.",
+        "Installed ordinary tasks exchange structured, explicitly trusted Python and packaged custom codec values, including representative scientific objects, through bounded bulk artifact I/O and immutable decoder contracts; explain known incompatible workers, distinguish stage failures from holds, and preserve codec meaning through configured retry and explicit replacement checkpoints."
       ],
       "acceptance_ids": [
         "R32-A",
@@ -421,6 +428,10 @@
         {
           "path": "docs/architecture/r3.2/SEMANTIC-DETAILS.md",
           "heading": "5. DAG continuation, selected re-execution and retries"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Initial-release Python object passing"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -506,13 +517,14 @@
         "R32-M2-02",
         "R32-M3-01"
       ],
-      "deliverable": "Deliver resume/from-failure, selected rerun, downstream/upstream closure, asset selection and exact retained-input reuse as immutable linked revisions with explain/dry-run.",
+      "deliverable": "Deliver resume/from-failure, selected rerun, downstream/upstream closure, asset selection and exact retained-input reuse as immutable linked revisions with explain/dry-run. Reuse exact accepted object representations and their retained serialization contracts.",
       "exit_criteria": [
         "A succeeded A and independent D stay usable when B fails in A→B→C; selected reruns retain historical states and pinned inputs.",
         "Every omitted value/data prerequisite binds an exact compatible retained result, is explicitly supplied, is deliberately included, or blocks with a precise reason.",
         "A compatible code fix can create a new revision while reusing unchanged upstream results; changed producer/mapping/serialization/missing artifacts require revalidation or recomputation.",
         "Historical task success, materialization and requested source scope use the same declared evidence predicates as current readiness; empty prior work cannot satisfy another interval or invent an input.",
-        "Preview selected tasks, affected sibling outputs, dynamic child identities, mappings, reused inputs, checks and unresolved effects without treating mutable latest as a pinned result."
+        "Preview selected tasks, affected sibling outputs, dynamic child identities, mappings, reused inputs, checks and unresolved effects without treating mutable latest as a pinned result.",
+        "Installed resume and selected rerun reuse exact receipt-pinned, verified object representations and compatible decoders without rerunning accepted producers or consulting mutable codec/storage defaults; missing/corrupt bytes and changed contracts do not authorize silent recomputation."
       ],
       "acceptance_ids": [
         "R32-C",
@@ -547,6 +559,10 @@
         {
           "path": "docs/architecture/r3.2/SEMANTIC-DETAILS.md",
           "heading": "Required operations"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Initial-release Python object passing"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -662,13 +678,14 @@
         "R32-M2-02",
         "R32-M4-01"
       ],
-      "deliverable": "Complete many-output/graph-asset semantics, optional typed resources and I/O handlers, exact-version checks and freshness policies on the ordinary task engine.",
+      "deliverable": "Complete many-output/graph-asset semantics, optional typed resources and I/O handlers, exact-version checks and freshness policies on the ordinary task engine. Use the ordinary serialization contract for named outputs and applicable resource/asset I/O.",
       "exit_criteria": [
         "Required, optional/subset and explicit checkpoint output contracts are distinct; non-subsettable selection expands visibly and provisional yields do not survive failed terminal acceptance.",
         "Native bundle atomicity does not claim cross-destination atomic writes; optional release groups rely on explicit destination/pointer contracts.",
         "Resource dependency setup/lifetimes/cleanup and I/O write receipts have documented failure behavior; arbitrary adapters run outside native transactions and secrets stay out of provenance.",
         "Checks separate verdict, execution error, missing result, severity, blocking and examined version; freshness names its clock/watermark/completeness meaning.",
-        "Tool integrations remain ordinary tasks or maintained user packages; preserve tool-owned recovery state and do not require a native adapter for every listed integration."
+        "Tool integrations remain ordinary tasks or maintained user packages; preserve tool-owned recovery state and do not require a native adapter for every listed integration.",
+        "Python and YAML named outputs select independent codecs and exact input bindings through the ordinary object path; required outputs accept atomically and declared asset subset/check semantics remain distinct from ordinary object returns."
       ],
       "acceptance_ids": [
         "R32-A",
@@ -705,6 +722,10 @@
         {
           "path": "docs/architecture/r3.2/SEMANTIC-DETAILS.md",
           "heading": "8. Checks, resources and authoring conveniences"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Initial-release Python object passing"
         }
       ],
       "implementation_status": "NOT_STARTED",
@@ -1190,13 +1211,14 @@
         "R32-M5-04",
         "R32-M6-01"
       ],
-      "deliverable": "Qualify the adopted product through the review’s integrated journeys and actual backend/platform failure boundaries; publish bounded workload measurements and supported release limits without inheriting obsolete universal campaigns.",
+      "deliverable": "Qualify the adopted product through the review’s integrated journeys and actual backend/platform failure boundaries; publish bounded workload measurements and supported release limits without inheriting obsolete universal campaigns. Qualify the installed object handoff, retention and shared-worker journeys.",
       "exit_criteria": [
         "Run applicable A–K journeys, semantic/workflow/worker cases and protocol faults on the integrated implementation; documentation/structural checks do not count as product passes.",
         "Compare local SQLite separately from one PostgreSQL worker, shared workers, affinity and owned domains with equal durability and equivalent workloads/environments where applicable.",
         "Report workload/task duration/concurrency/configuration, p50/p95/p99 claim/completion, useful throughput, DB CPU/WAL/locks, queue age/skew/fairness, startup/cache/artifact costs and drain/failure recovery.",
         "Include cold/warm point reads, historical scans, late arrivals/small files/export lag, interrupted projection/compaction and static engine-stopped browsing.",
-        "Retain no-false-success, immutable history, fencing, secret hygiene and useful safety oracles; establish actual platform/package support without claiming linear scaling, single-node equivalence, universal exactly-once effects or unexecuted acceptance."
+        "Retain no-false-success, immutable history, fencing, secret hygiene and useful safety oracles; establish actual platform/package support without claiming linear scaling, single-node equivalence, universal exactly-once effects or unexecuted acceptance.",
+        "Qualify the adopted R32-A Python object adjustment with ordinary optional packages, exact restart/reuse and checkpoints, separately provisioned shared-storage workers, stage and fencing failure evidence, and passive metadata-only inspection. Record the actual versions and isolation tested."
       ],
       "acceptance_ids": [
         "R32-A",
@@ -1237,6 +1259,10 @@
         {
           "path": "docs/architecture/r3.2/WORKER-PLACEMENT-RESEARCH.md",
           "heading": "Expected benefits, limits and measurements"
+        },
+        {
+          "path": "docs/architecture/initial-release.md",
+          "heading": "Initial-release Python object passing"
         }
       ],
       "implementation_status": "NOT_STARTED",

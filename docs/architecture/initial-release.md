@@ -79,6 +79,50 @@ overlapping-output admission and resource-generation checks. Those protect
 concurrent producers and uncertain effects; they are not worker assignment.
 Native fencing also does not guarantee exactly-once arbitrary external effects.
 
+## Initial-release Python object passing
+
+An ordinary Python task can return a supported object and a downstream task
+receives the reconstructed value as an ordinary argument, including after a
+restart or on a separately provisioned compatible worker. No task-body
+serialization, artifact handle, filename or asset declaration is required.
+Support structured values, Python-specific containers and importable custom
+classes, representative NumPy and pandas/Polars values, and ordinary packaged
+custom codecs. Document what each codec preserves, including numeric precision,
+container type, and array/table dtype, schema, index, null and timezone
+metadata. Reject unsupported values rather than silently changing their type or
+falling back to another codec. Live handles and arbitrary Python stacks are not
+portable values; resources are instantiated in the worker, and explicit
+checkpoints retain their separate progress contract.
+
+RustFlow retains an immutable, versioned output contract alongside exact native
+receipt and byte identity. It resolves the same decoder and compatibility
+requirements in dependency binding, retry, resume, selected rerun and checkpoint
+re-entry. Use bounded control messages and a separately bounded managed artifact
+stream; encode and verify durable bytes before native acceptance. Required
+outputs commit atomically. Exact replay compares retained metadata without
+repeating I/O or codec work. Known loading, encoding and storage failures are
+distinct from uncertain dispatch or acceptance, and do not authorize automatic
+repetition of an effectful body. Passive operations never load object payloads,
+import project code or require scientific dependencies.
+
+Pickle and custom codecs are explicit trusted execution policies, not implied by
+byte integrity. Importable project code and compatible packages use ordinary
+environments, not exact host/interpreter paths. Explain and enforce decoder,
+execution and storage-access compatibility before dispatch when known, and
+report load failures without running the consumer body. The shared installed
+journey uses PostgreSQL and reachable versioned storage, including S3, with
+workers that cannot read the producer's private filesystem. Same-host tests
+are incremental evidence only. Python 3.13 and PostgreSQL 16 are target floors;
+record separately the versions and isolation actually qualified.
+
+Python and YAML lower codec choices to the same model. Named outputs, resource
+and asset I/O use that model without treating an ordinary object as asset
+coverage. R32-M2-02 owns ordinary handoff, independently of the full asset
+milestone. R32-M2-01 owns environments and shared access, R32-M3-02 exact reuse,
+R32-M4-02 named outputs/resources/asset I/O, and R32-M6-02 integrated release
+evidence. Existing native artifact qualification is foundational, not installed
+object-passing evidence.
+
 ## Removed and changed scope
 
 The old LF-T/LF-DX catalog, Q-case program, original-profile campaigns and held

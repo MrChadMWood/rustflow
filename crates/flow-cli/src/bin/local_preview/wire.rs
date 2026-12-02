@@ -20,6 +20,8 @@ pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 2048;
 pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 1024;
 
+use flow_model::ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan};
+
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -75,6 +77,12 @@ pub struct Task {
     pub retry: Option<RetryPolicy>,
     #[serde(
         default,
+        deserialize_with = "present_codec",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output_codec: Option<ObjectCodec>,
+    #[serde(
+        default,
         deserialize_with = "present_deadline",
         skip_serializing_if = "Option::is_none"
     )]
@@ -83,6 +91,16 @@ pub struct Task {
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub subsettable: bool,
+}
+
+fn present_codec<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<ObjectCodec>, D::Error> {
+    let Object(codec): Object<ObjectCodec> = Object::deserialize(d)?;
+    if !codec.is_valid() {
+        return Err(de::Error::custom("invalid output codec"));
+    }
+    Ok(Some(codec))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -286,6 +304,17 @@ impl Plan {
             || plan.tasks.is_empty()
             || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
+            || (plan.has_objects()
+                && (!plan.artifacts
+                    || materialization
+                    || plan.placement.is_some()
+                    || plan.has_all_done()
+                    || plan.has_deadlines()
+                    || plan.repair_source.is_some()
+                    || plan
+                        .tasks
+                        .iter()
+                        .any(|task| task.retry.is_some() || !task.assets.is_empty())))
             || (plan.has_deadlines()
                 && (materialization
                     || plan.artifacts
@@ -330,6 +359,24 @@ impl Plan {
 
     pub fn has_all_done(&self) -> bool {
         self.tasks.iter().any(|task| task.trigger_rule.is_some())
+    }
+
+    pub fn has_objects(&self) -> bool {
+        self.tasks.iter().any(|task| task.output_codec.is_some())
+    }
+
+    pub fn object_plan(&self) -> Option<ObjectPlan> {
+        self.has_objects().then(|| ObjectPlan {
+            outputs: self
+                .tasks
+                .iter()
+                .filter_map(|task| {
+                    task.output_codec
+                        .clone()
+                        .map(|codec| (task.name.clone(), codec))
+                })
+                .collect(),
+        })
     }
 
     pub fn has_deadlines(&self) -> bool {
@@ -543,6 +590,8 @@ pub struct Request<'a> {
     pub source: &'a str,
     pub task: &'a str,
     pub inputs: BTreeMap<&'a str, WireValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_io: Option<ObjectIo<'a>>,
     #[serde(skip_serializing_if = "is_false")]
     pub artifacts: bool,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
@@ -557,11 +606,26 @@ pub struct Request<'a> {
     pub empty_asset: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+pub struct ObjectIo<'a> {
+    pub inputs: BTreeMap<&'a str, ObjectFile<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<ObjectFile<'a>>,
+}
+
+#[derive(Serialize)]
+pub struct ObjectFile<'a> {
+    pub path: String,
+    pub codec: &'a ObjectCodec,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
     version: u8,
     status: Status,
+    #[serde(default, deserialize_with = "present_failure")]
+    stage: Option<ObjectFailure>,
     #[serde(default, deserialize_with = "present_value")]
     value: Option<WireValue>,
     #[serde(default, deserialize_with = "present_outputs")]
@@ -570,6 +634,12 @@ struct Reply {
     asset: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
     empty_asset: Option<String>,
+}
+
+fn present_failure<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<ObjectFailure>, D::Error> {
+    ObjectFailure::deserialize(d).map(Some)
 }
 
 type OutputBytes = BTreeMap<String, Vec<u8>>;
@@ -616,6 +686,8 @@ fn present_outputs<'de, D: Deserializer<'de>>(
 #[serde(rename_all = "snake_case")]
 enum Status {
     Succeeded,
+    Object,
+    ObjectFailed,
     CompletedEmpty,
     Mixed,
     Failed,
@@ -631,6 +703,8 @@ fn present_value<'de, D: Deserializer<'de>>(
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttemptReply {
     Succeeded(WireValue),
+    Object,
+    ObjectFailed(ObjectFailure),
     CompletedEmpty,
     Mixed {
         asset: String,
@@ -648,6 +722,32 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| Error::Child)?;
+    if matches!(reply.status, Status::ObjectFailed) || reply.stage.is_some() {
+        return match (
+            reply.version,
+            reply.status,
+            reply.stage,
+            reply.value,
+            reply.outputs,
+            reply.asset,
+            reply.empty_asset,
+        ) {
+            (
+                1,
+                Status::ObjectFailed,
+                Some(
+                    stage @ (ObjectFailure::Decode
+                    | ObjectFailure::Encode
+                    | ObjectFailure::SizeLimit),
+                ),
+                None,
+                None,
+                None,
+                None,
+            ) => Ok(AttemptReply::ObjectFailed(stage)),
+            _ => Err(Error::Child),
+        };
+    }
     if matches!(reply.status, Status::Mixed) {
         return match (
             reply.version,
@@ -674,6 +774,7 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     match (reply.version, reply.status, reply.value, reply.outputs) {
+        (1, Status::Object, None, None) => Ok(AttemptReply::Object),
         (1, Status::Succeeded, Some(value), None) => Ok(AttemptReply::Succeeded(value)),
         (1, Status::Succeeded, None, Some(outputs)) => Ok(AttemptReply::Materialized(outputs)),
         (1, Status::CompletedEmpty, None, None) => Ok(AttemptReply::CompletedEmpty),
@@ -875,6 +976,7 @@ mod tests {
             source: "...",
             task: "input",
             inputs: BTreeMap::from([("value", WireValue::Scalar(Scalar::Bool(false)))]),
+            object_io: None,
             artifacts: false,
             materialization_assets: &[],
             requested_asset: None,

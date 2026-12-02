@@ -44,6 +44,7 @@ pub mod observation;
 pub mod once_admission;
 pub mod once_completion;
 pub mod once_recovery;
+pub mod ordinary_object;
 pub mod ordinary_retry;
 pub mod partition;
 pub mod plan;

@@ -9,7 +9,8 @@
       "The user adopts revision 3.2 as the initial-release direction. Its proposed wording describes future behavior, not implemented support.",
       "No backward-compatibility guarantee, predecessor-reader release gate, legacy format conversion or migration guide is required for this initial release. REVISED-PLAN.md section 14.I format-migration-horizon language is superseded for this scope.",
       "Inactive restore, deliberate activation with a fresh deployment incarnation, preserved monotonic fencing/admission identity and honest retained history remain required.",
-      "This change adopts scope and updates development documents, task selection and validation tooling. It does not implement, activate or qualify product features."
+      "This change adopts scope and updates development documents, task selection and validation tooling. It does not implement, activate or qualify product features.",
+      "Full Python object passing is required for initial release: installed ordinary Python tasks exchange supported objects transparently using native fenced receipts, exact durable artifact and codec contracts, compatible environments and shared storage. See Initial-release Python object passing in docs/architecture/initial-release.md; this adjustment does not qualify implementation."
     ]
   },
   "scope": "Source-authored acceptance specifications only. A null current_binding means no executable check is asserted here; it does not claim relevant code or tests are absent.",
@@ -38,7 +39,13 @@
         "covers": "Clean installed Linux wheel on SQLite and local PostgreSQL; exact signed integer, False and None; static required-success DAG, failure and passive reopen. Python and YAML declarations exercise the same ordinary scalar inputs, results and control ordering, with source-located YAML refusal before effects. Source-free live and retained environment diagnostics and SQLite retry resume across venv paths. A SQLite control-only all_done join waits for committed success or definitive failure without unblocking default or data consumers after a failed parent.",
         "limitations": "YAML authoring covers one flat scalar graph and one implementation file, not preparation, merge, mapping, groups or YAML resume. The tolerant join is SQLite-only without configured placement or artifact mode. These commands do not qualify other trigger rules, asset tasks, cross-host execution, or other platforms. The retained launch report is not per-attempt provenance.",
         "inputs": "A clean local wheel produced from the source commit under test. PostgreSQL journey uses a disposable PostgreSQL 16 Unix socket."
-      }
+      },
+      "adjustments": [
+        "Installed Python object journey: without manual serialization or asset handles, exchange nested structures, exact numeric/scalar values, Python-specific containers and importable project classes, and real NumPy, pandas and Polars values with documented fidelity; include packaged custom codecs, managed payloads above control-frame limits, and explicit size-limit refusal.",
+        "Exercise separately provisioned compatible configured workers on SQLite/local artifacts and PostgreSQL/reachable versioned S3 with no access to producer-private files. Explain and exclude known incompatible decoder/environment/access while unrelated work proceeds. Record actual process/host isolation, versions and combinations.",
+        "Exercise exact retained-object resume/rerun, configured retry, compatible relocation, changed contract and missing/corrupt bytes, and committed object-checkpoint re-entry after worker loss without silent cold start. Inject write/encode/read/decode failures, rollback and stale completion; acceptance is atomic, exact replay does not repeat I/O, and passive inspection never imports or decodes even with missing packages.",
+        "Exercise independent named codecs and data bindings via equivalent supported Python/YAML declarations. Ordinary object passing produces no asset coverage and declared asset outputs retain required/subset/check behavior."
+      ]
     },
     {
       "acceptance_id": "R32-B",
@@ -284,7 +291,10 @@
         "R32-M3-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "For supported object inputs, retain the exact accepted representation and its pinned decoding contract across linked selection."
+      ]
     },
     {
       "acceptance_id": "R32-S03",
@@ -374,7 +384,10 @@
         "covers": "For native checked required materializations, the accepted commit replays only the exact original fenced bundle without object I/O or another outbox event; a changed verdict conflicts. Both backends exercise deferred acceptance rollback and retained checked evidence after inactive restore.",
         "limitations": "SQLite uses Linux local CAS; PostgreSQL uses the native trusted versioned-object reader with MinIO. The subject is a prior accepted same-workspace materialization; no public check authoring, gate or protected operation is exercised.",
         "inputs": "Linux development environment and locked Cargo dependencies; PostgreSQL driver requires Docker with cached PostgreSQL 16.4 and MinIO images."
-      }
+      },
+      "adjustments": [
+        "Object result replay compares canonical retained metadata, output contract and original receipt without re-encoding, loading or repeating writes. Required named outputs accept all or none."
+      ]
     },
     {
       "acceptance_id": "R32-S07",
@@ -392,7 +405,10 @@
         "R32-M3-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Exercise changed object pointers and default codec changes without changing the receipt-pinned bytes or interpretation across retry."
+      ]
     },
     {
       "acceptance_id": "R32-S08",
@@ -567,7 +583,10 @@
         "R32-M4-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Inject object encode, write, read, decode and limit failures; preserve stage diagnostics, distinguish uncertainty, and do not imply safe body retry."
+      ]
     },
     {
       "acceptance_id": "R32-S18",
@@ -1610,7 +1629,10 @@
         "covers": "SQLite: verified local bytes precede native acceptance; forced rollback leaves no receipt, materialization or outbox event. The installed preview projects exact accepted publication evidence and reports no publication on task failure or worker loss. Local PostgreSQL exercises the same installed evidence and refusal boundaries. For dedicated multi-output materialization, both native backends verify all local references and force an acceptance rollback with no sibling publication, receipt, or outbox event.",
         "limitations": "One producer, 1–4 unpartitioned assets, 2 KiB aggregate, same-host CAS only. No remote upload or collection of orphan bytes.",
         "inputs": "Matching Linux x86_64 CPython preview wheel and fresh private local storage. PostgreSQL journey uses a disposable PostgreSQL 16 Unix-socket fixture. The live Rust batch test needs RUSTFLOW_TEST_POSTGRES_PREVIEW_MATERIALIZATION_BATCH pointing to a fresh disposable database."
-      }
+      },
+      "adjustments": [
+        "Object bytes become durable before result acceptance; a rollback can orphan bytes but not publish a reference or partial required result."
+      ]
     },
     {
       "acceptance_id": "R32-P05",
@@ -2168,7 +2190,10 @@
         "R32-M6-01"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": null,
+      "adjustments": [
+        "Include known object decoder/project/artifact-access incompatibility and verify that other compatible work remains eligible."
+      ]
     },
     {
       "acceptance_id": "R32-P36",
