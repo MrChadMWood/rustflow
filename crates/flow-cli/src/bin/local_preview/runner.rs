@@ -12,7 +12,7 @@ use flow_model::{
 use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewAssetSelection, PreviewEnvironment,
-    PreviewRepair, PreviewRerun, PreviewRerunError, PreviewRetained, RUN, TaskSnapshot, TaskState,
+    PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot, TaskState,
     artifact_output_contract, failed_outcome, output_contract, preview_artifact,
     preview_value_artifact, valid_preview_asset_key,
 };
