@@ -16,6 +16,9 @@ pub struct RegisteredPortOrigin {
     workspace: String,
     registry_sequence: i64,
     admission_digest: String,
+    admitted_plan_id: String,
+    source_digest: String,
+    environment_id: String,
     port: TaskPort,
     slice: AssetSlice,
     slot: EmptyOutputSlot,
@@ -31,6 +34,16 @@ impl RegisteredPortOrigin {
     }
     pub fn admission_digest(&self) -> &str {
         &self.admission_digest
+    }
+    /// Workspace Plan identity, not the executable revision of a native task.
+    pub fn admitted_plan_id(&self) -> &str {
+        &self.admitted_plan_id
+    }
+    pub fn source_digest(&self) -> &str {
+        &self.source_digest
+    }
+    pub fn environment_id(&self) -> &str {
+        &self.environment_id
     }
     pub fn port(&self) -> &TaskPort {
         &self.port
@@ -154,6 +167,47 @@ impl Snapshot<'_> {
             &output.output_name,
             p.limits,
         )?;
+        // load_with_identity has already authenticated the standalone or
+        // workflow Plan against its native records, not just its ID string.
+        let plan = runtime_admissions::admission_record(&admission, "plan");
+        let admitted_plan_id =
+            require_execute_unit(plan, context, &port, &mut |n| read_operation::step(c, n))?;
+        let source_record = context_records::read(
+            c,
+            p,
+            &owner,
+            registry_sequence,
+            context["source_id"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?,
+            context_records::Kind::SourceSnapshot,
+        )?;
+        let max_source = source_capture_budget(p)?;
+        let source_len = source_record["payload"]["byte_count"]
+            .as_str()
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|&n| n <= max_source)
+            .ok_or(Error("RESOURCE_LIMIT"))?;
+        read_operation::step(c, source_len)?;
+        read_operation::native_owned_memory(c, max_source)?;
+        let capture =
+            source_capture::read_bytes(&self._root, source_record.into_owned(c)?, p, max_source)?;
+        let source_digest = context["source_digest"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?;
+        if capture.record()["payload"]["original_digest"] != source_digest {
+            return Err(Error("CORRUPT_SOURCE_BYTES"));
+        }
+        constructions::verify_prepared_capture(
+            c,
+            p,
+            &capture,
+            &context["implementation_descriptor"],
+        )?;
+        flow_model::prepared_identity::verify_callable(
+            &context["implementation_descriptor"],
+            &context["callable"],
+        )?;
         // Use the same coordinate derivation as native output contracts. The
         // stable whole-asset key is the asset key, not a binding revision or
         // a coordinate digest. Sliced writes are deliberately unsupported.
@@ -185,10 +239,58 @@ impl Snapshot<'_> {
                 .into(),
             registry_sequence,
             admission_digest,
+            admitted_plan_id: admitted_plan_id.into(),
+            source_digest: source_digest.into(),
+            environment_id: producer.environment_id,
             port,
             slice,
             slot,
             write_scope,
         })
     }
+}
+
+fn require_execute_unit<'a>(
+    plan: &'a Value,
+    context: &Value,
+    port: &TaskPort,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<&'a str, Error> {
+    let payload = &plan["payload"];
+    for field in [
+        "workspace_id",
+        "definition_id",
+        "environment_id",
+        "source_map_id",
+    ] {
+        if payload[field].as_str().is_none() || payload[field] != context[field] {
+            return Err(Error("PORT_ADMITTED_PLAN_MISMATCH"));
+        }
+    }
+    let mut selected = false;
+    for entry in payload["units"].as_array().ok_or(Error("CORRUPT_STORE"))? {
+        let unit = &entry["unit"];
+        let task_path = unit["task_path"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+        let name = unit["output_name"].as_str();
+        charge(
+            1 + task_path.len()
+                + name.map_or(0, str::len)
+                + port.owner().task_path().len()
+                + port.name().len(),
+        )?;
+        if task_path == port.owner().task_path()
+            && name == Some(port.name())
+            && unit["mapped_key"].is_null()
+            && unit["partition_key"].is_null()
+        {
+            if selected || entry["action"] != "EXECUTE" {
+                return Err(Error("PORT_ADMITTED_PLAN_MISMATCH"));
+            }
+            selected = true;
+        }
+    }
+    if !selected {
+        return Err(Error("PORT_ADMITTED_PLAN_MISMATCH"));
+    }
+    plan["record_id"].as_str().ok_or(Error("CORRUPT_STORE"))
 }

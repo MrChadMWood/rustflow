@@ -2014,6 +2014,15 @@ fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_or
                 );
                 assert_eq!(exact.port().owner().task_path(), "up");
                 assert_eq!(exact.port().name(), "other");
+                assert_eq!(
+                    exact.admitted_plan_id(),
+                    admitted.receipt()["context"]["workflow_scope"]["plan"]["record_id"]
+                );
+                assert_eq!(
+                    exact.source_digest(),
+                    admitted.receipt()["context"]["source_digest"]
+                );
+                assert_eq!(exact.environment_id(), environment["record_id"]);
                 assert_eq!(exact.slice().asset_key_id(), key);
                 assert!(exact.slice().partition().is_none());
                 assert_eq!(exact.slot().binding, binding_id);
@@ -2032,6 +2041,19 @@ fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_or
                     std::slice::from_ref(exact.write_scope())
                 );
                 assert_eq!(state(&store.connection).unwrap(), state_before);
+                let bytes = fs::read(&captured_file).unwrap();
+                let mut changed = bytes.clone();
+                changed[0] = b'#';
+                fs::write(&captured_file, changed).unwrap();
+                let rejected = reader.read_admitted_port_origin(command, &binding_id);
+                fs::write(&captured_file, bytes).unwrap();
+                assert_eq!(rejected, Err(Error("CORRUPT_SOURCE_BYTES")));
+                assert_eq!(
+                    reader
+                        .read_admitted_port_origin(command, &binding_id)
+                        .unwrap(),
+                    exact
+                );
                 return;
             }
             if guard_measurement && name == "up" {

@@ -87,15 +87,33 @@ at the original admission's registry cut. The registry sequence is not a
 native acceptance cut. Partitioned/TIME writes and the reserved ordinary
 `result` port are refused by this adapter.
 
+The workspace proof also requires the exact unmapped, unpartitioned `EXECUTE`
+unit in the authenticated workspace Plan. It binds that Plan to the admission's
+workspace, Definition, environment and source map, rereads and verifies the
+captured source bytes, and applies the existing prepared implementation and
+callable checks where supported. The returned Plan ID is a workspace identity
+only; the adapter neither interprets a native executable plan nor authorizes
+execution.
+
 The missing link is a **retained executable-origin association**: a native
 invocation row or immutable executable plan that binds its exact invocation
 and executable revision to the authenticated workspace admission digest and
 its Definition/task. The workspace admission already authenticates its own
 source, environment and callable. The local preview's native definition pin
-is instead the execution plan digest, and the generic native stores retain
-only an opaque executable digest. Same task names, caller assertions, and a
-syntactically valid digest cannot bridge those identities. The origin adapter
-returns no submission or execution authority, and neither store consumes it.
+is instead the digest of the preview's `wire::Plan`. The executable entries
+in `local_preview::runner::Graph::new` come from that plan's source and task
+names, not from workspace-selected callables and admitted environments. The
+workspace runner uses its own admission and task permit, not a native
+`InvocationId`. Generic native submission and recovery retain only the
+executable digest. There is no production builder between those paths that
+derives or verifies the actual executable entry from the admitted source,
+callable and environment and assigns the exact native invocation. This is the
+missing producer of the association; equal task names or a pair of digests
+cannot supply it. Neither store consumes this origin or persists a partial
+association. The bridge must lower an executable entry from the authenticated
+origin (or check its actual source, callable and environment against that
+origin) before binding it to a native invocation. Retain the resulting
+association with the exact planned edges and verify it on replay and restore.
 
 Once that bridge is agreed, the coordinated integration needs to:
 
