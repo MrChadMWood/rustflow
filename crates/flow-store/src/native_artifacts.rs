@@ -215,12 +215,43 @@ impl LocalArtifacts {
         byte_limit: u64,
         deadline: Instant,
     ) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::new();
+        self.copy_verified_with(reference, byte_limit, deadline, |count| {
+            let size = usize::try_from(count).map_err(|_| Error("RESOURCE_LIMIT"))?;
+            bytes
+                .try_reserve_exact(size)
+                .map_err(|_| Error("RESOURCE_LIMIT"))?;
+            Ok(&mut bytes)
+        })?;
+        Ok(bytes)
+    }
+
+    /// Stream exact bytes into a private stage, without returning the CAS path
+    /// or allocating a buffer proportional to the object. The sink may receive
+    /// bytes before verification finishes; discard it on any error and do not
+    /// expose it before success. The sink must bound its own blocking I/O.
+    pub fn copy_verified(
+        &self,
+        reference: &ArtifactRef,
+        sink: impl Write,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.copy_verified_with(reference, byte_limit, deadline, |_| Ok(sink))
+    }
+
+    fn copy_verified_with<W: Write>(
+        &self,
+        reference: &ArtifactRef,
+        byte_limit: u64,
+        deadline: Instant,
+        sink: impl FnOnce(u64) -> Result<W, Error>,
+    ) -> Result<(), Error> {
         let name = self.name(reference)?;
         let count = reference.byte_count();
         if count > byte_limit {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        let size = usize::try_from(count).map_err(|_| Error("RESOURCE_LIMIT"))?;
         self.check_namespace()?;
         live(deadline)?;
         let mut file = self.object(&name)?;
@@ -228,22 +259,19 @@ impl LocalArtifacts {
         if before.len() != count {
             return Err(Error("ARTIFACT_LENGTH_MISMATCH"));
         }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size)
-            .map_err(|_| Error("RESOURCE_LIMIT"))?;
+        let mut sink = sink(count)?;
         verify_content(
             reference,
             Capture {
                 file: &mut file,
-                bytes: &mut bytes,
-                size,
+                sink: &mut sink,
+                remaining: count,
             },
             byte_limit,
             deadline,
         )?;
-        self.recheck(&name, &file, &before, deadline)?;
-        Ok(bytes)
+        sink.flush().map_err(io_error)?;
+        self.recheck(&name, &file, &before, deadline)
     }
 
     /// Verify the exact object and complete its durability steps without
@@ -378,19 +406,22 @@ impl LocalArtifacts {
     }
 }
 
-struct Capture<'a> {
+struct Capture<'a, W> {
     file: &'a mut File,
-    bytes: &'a mut Vec<u8>,
-    size: usize,
+    sink: W,
+    remaining: u64,
 }
 
-impl Read for Capture<'_> {
+impl<W: Write> Read for Capture<'_, W> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = self.file.read(buffer)?;
         // A probe beyond the declaration must fail verification, and must not
-        // grow the buffer past the explicitly admitted capacity.
-        if count <= self.size - self.bytes.len() {
-            self.bytes.extend_from_slice(&buffer[..count]);
+        // be written to the sink.
+        if let Some(remaining) = self.remaining.checked_sub(count as u64) {
+            if count != 0 {
+                self.sink.write_all(&buffer[..count])?;
+            }
+            self.remaining = remaining;
         }
         Ok(count)
     }
