@@ -217,6 +217,10 @@ class LaunchAssignment:
     def __reduce__(self):
         raise TypeError("a launch assignment cannot be copied or serialized")
 
+    @property
+    def sql_starts(self):
+        return self._store._plan.sql_starts_per_slot
+
     def _take(self, lane, *, caller_required=True):
         _live(self.cutoff_ns)
         if (os.getpid() != self._pid or lane in self._spent

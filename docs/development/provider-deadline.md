@@ -123,7 +123,7 @@ For the first supported PostgreSQL profile, charge **one ticket per physical
 connection startup** against a finite allowance for the current server run,
 including pre-authentication, failed or half-open starts, and acknowledged and
 unacknowledged exchanges. An attempt pre-reserves its maximum starts: claim,
-renewals (bounded by the fixed attempt cutoff and configured cadence/budget),
+renewal owner(s) (bounded by the fixed attempt cutoff and configured cadence/budget),
 issuer allocation, restricted publication, issuer retirement and final
 acceptance. Count any separate connection for attachment, submission, readiness
 or other runner operations too; prohibit implicit reconnect. Reserve additional
@@ -215,24 +215,48 @@ admission. The allocation gate calls the trusted issuer only after the exact
 scope is stored and synced. Reopen can read that scope for retirement only,
 never mint a launch or publication grant. A read can make a complete record
 durable for exact retirement even after a lost bind result; it cannot resume
-allocation. The remaining join is to feed the private assigned commit key to
-the native claim/caller path and return the exact acknowledged claim scope
-through the preassigned owner port, so its existing publisher allocation goes
-through this gate. The mapped PostgreSQL publisher fixture still uses its
-fixture key and does not take this launch gate. Explicitly configured
-issuer, publisher, retirement and native data-plane PostgreSQL identities
-are separate inputs to that join; only the native data-plane identity is
-available to the trusted native caller. No credential goes in a debit, a
-binding or over a task/provider handoff.
+allocation. The mapped PostgreSQL producer now receives the operator's stable
+key and its SQL-start allotment over the preassigned private datagram port.
+After the native claim ACK and before staging, it returns the exact fence and
+key. The operator checks the scope, syncs the binding, and hands its endpoint
+only to the one issuer it starts through the allocation gate. The issuer
+acknowledges that handoff, then later matches the full fence and key again
+against both the publication request and the prepared envelope before invoking
+the existing SQL allocation. A mismatched scope, lost bind acknowledgment or
+reopened slot cannot start an issuer or launch the body. A fresh recovery
+process uses the original commit obtained from the reopened operator binding;
+it cannot provision an issuer.
+
+The mapped issuer has three separate startup spends (allocation, publication,
+retirement); the caller owns the rest of the debited allowance. The mapped
+producer spends before its synchronous data-plane/probe connections, renewal
+owner, claim and final acceptance owner. Renewal on the existing attached
+owner is not another startup. The test relay's upstream connection is the
+physical start represented by the corresponding owner spend, not additional
+available capacity. Separate fixture-only spends cover setup, metadata replay,
+downstream workers and saturation inspection. External fixture server/admin
+setup, non-replacement test routes, production submission/readiness/inspection,
+remote startup and independent retirement remain outside this joined accounting.
+The shared transport interface needs one non-refundable permit immediately
+before each physical PostgreSQL dial, including pre-authentication and failed
+starts. No fallback or internal reconnect may bypass that permit. Distinct
+explicit issuer, publisher, retirement and native data-plane identities must
+be configured on the appropriate trusted side; the Unix peer fixture still
+uses the same admin role for issuance and retirement, not a production
+credential model. No secret goes in a debit, binding or task/provider handoff.
 
 Focused checks: `python3 -B -m unittest -v tools.tests.test_deployment_assignment`
 covers simultaneous exclusive allocation, process interruption after durable
 debit, short/late writes, reopen, exact bind and binding sync failure, and
 refusal on real private sockets. The mapped `handoff_provider_roles` fixture
 below composes the successful debit with real separated UIDs, the existing
-launcher, and offline provider exchanges. It does not exercise installed
-admission, a remote SQL startup ticket consumer or operator service-stop
-replenishment.
+launcher, and offline provider exchanges. The mapped exact PostgreSQL cases
+below also exercise the real claim, private bind/issuer and the lost upstream
+commit replies. `deployment_owned_replacement_assignment_refusal_postgres`
+runs a wrong assigned commit and a withheld bind response after durable sync;
+neither starts an issuer, stages inputs, launches the task or submits a PUT,
+and reopening cannot debit the same slot again. This does not exercise
+installed admission, remote SQL startup or operator service-stop replenishment.
 
 ### Sequence and required evidence before activation
 
