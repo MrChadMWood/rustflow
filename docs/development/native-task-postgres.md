@@ -51,6 +51,78 @@ cargo test -p flow-store-postgres --test ordinary_object_postgres --locked \
 The test uses real SQL sessions and a local version-reader double, not an S3
 service or a public runner.
 
+## Bounded ordinary renewal: keep PostgreSQL control disabled
+
+The ordinary preview's SQLite renewer reserves a separate control handle
+before claim and joins the renewal before handing a prepared result to
+acceptance. Do not enable that loop for `PostgresTasks`. Its synchronous
+`renew` uses the native deployment, invocation and attempt checks, reads the
+server clock, and commits the capped deadline. None of those checks bounds
+delivery of the commit response. With the locked `postgres` 0.19.14 driver,
+transaction drop can synchronously wait for rollback and client drop drives the
+connection to termination. The caller cannot shut down the driver-owned Unix
+socket. Timing out a channel receive does not bound that owner, and a PostgreSQL
+cancel request neither resolves a commit nor guarantees connection teardown.
+Do not extend the existing connection-only startup thread to run mutations.
+
+Two alternatives were considered for the local Unix socket path independently
+of remote TLS:
+
+- The locked `tokio-postgres` driver supports `connect_raw` over a caller-owned
+  async Unix stream. The synchronous `postgres::Client` has no public
+  constructor from that client or stream. An in-process relay would add a
+  second connection endpoint and a pump to supervise, and shutting it down
+  would not confirm server cleanup or command outcome. Do not add a relay or
+  a separate async implementation of the renewal checks. A direct async
+  route needs an owning store refactor that shares the native transaction
+  sequence and predicates, not just the `UPDATE`. Its deadline must cover
+  startup/attach, command response and local teardown, with no driver task
+  left running after the caller times out.
+- A trusted local subprocess could own the unchanged synchronous store under
+  the same PostgreSQL role and deployment, without a deployed service. The
+  existing Python/provider supervisor does not already supply an authenticated
+  native control endpoint. This route needs a trusted launcher, a private
+  bounded exchange pinned to the exact deployment and fence, and a reserved
+  slot that survives any unconfirmed kill/reap. Even a confirmed helper reap
+  proves neither PostgreSQL rollback nor backend cleanup. Do not pass the
+  connection or its credentials through the provider or task channel.
+
+Neither is a drop-in composition. Prefer the direct owned transport if the
+store can share the native transaction sequence without duplicating authority
+logic; otherwise decide the launcher and ownership contract before selecting a
+process helper. Either route must reserve connection and execution capacity for
+control before claim, apart from work, artifact and acceptance capacity. A
+deadline, disconnect or late reply invalidates local authority even if the
+previous acknowledged window would still be live. Stop using that fence; do
+not publish, rerun the body, or cancel by invocation to guess at rollback.
+Report an acknowledged native rejection separately from a lost response. Do
+not recycle the uncertain session or refund its reserved slot while outcome or
+required cleanup is unconfirmed. An independent observer can inspect exact
+native state, but neither an absent receipt nor disappearance of a backend is
+by itself proof that a write never committed. No public mode is enabled here.
+
+### Local lost-ack regression
+
+Point `RUSTFLOW_TEST_POSTGRES_RENEWAL_ADDR` at a **fresh disposable** PostgreSQL
+16+ loopback server, using the `postgres` test database and the fixture-only
+password `fixture-only`. Run:
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --test renewal_ack_postgres \
+  committed_renewal_can_outlive_client_ack_budget -- --ignored --exact
+```
+
+On cached PostgreSQL 16.4 the test acknowledged one real native renewal,
+then withheld the following renewal's `COMMIT` response. An independent
+session observed the longer persisted deadline while the previous window was
+still live. The caller made no progress for a 650 ms observation interval
+with 200 ms connect, statement and lock timeouts; on fixture disconnect it
+returned a database error, not a rejection. A second claim was refused and
+the same fence later received a definitive stale rejection after native
+cancellation. The relay only injects the fault; it is not a production transport.
+This is negative evidence for the synchronous adapter, not a bound on the
+installed runner or qualification of TLS, provider I/O or aggregate admission.
+
 ## Restore a native metadata cut
 
 This operator workflow requires a **trusted, current-format full dump of a

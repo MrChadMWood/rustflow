@@ -195,9 +195,10 @@ entry point. Before wiring it into the existing claim/exchange/finish loop:
   those pieces in an offline role fixture, not an installed launch/handoff or
   compatible-worker availability contract. Do not fall back to direct launch
   or a private CAS for shared work.
-- The native shared PostgreSQL object plan excludes retry and does not pin
-  task cutoffs. PostgreSQL has native `renew`, but the ordinary preview store
-  adapter enables the acknowledged renewal/control loop only for SQLite.
+- The native shared PostgreSQL object plan excludes retry and can retain
+  absolute task cutoffs. PostgreSQL has native `renew`, but the ordinary
+  preview store adapter enables the acknowledged renewal/control loop only
+  for SQLite. See the [bounded renewal decision and lost-ack regression](native-task-postgres.md#bounded-ordinary-renewal-keep-postgresql-control-disabled).
   Shared admission and renewal must preserve the same absolute task cutoff and
   keep cancellation/renewal progress independent of codec, upload, GET and
   acceptance. The local Unix socket configuration and SQL statement/lock
