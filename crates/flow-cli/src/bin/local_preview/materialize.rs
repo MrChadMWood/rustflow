@@ -35,6 +35,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         artifact_root,
         python,
         workers: 1,
+        environment: None,
     } = Args::parse(std::iter::once(OsString::from("run")).chain(args))?
     else {
         return Err(Error::Usage);

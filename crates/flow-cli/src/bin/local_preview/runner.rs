@@ -495,18 +495,7 @@ mod selection_args_tests {
             r#""platform":{"system":"Linux","machine":"x86_64"},"#,
             r#""distribution":{"name":"rustflow-local-preview","version":"0.1.0"}}"#
         );
-        let python = std::env::current_exe().unwrap();
-        let executable = python.to_str().unwrap();
-        let options = [
-            "--db",
-            "run.sqlite",
-            "--python",
-            executable,
-            "--workers",
-            "1",
-            "--environment-json",
-            report,
-        ];
+        let options = ["--db", "run.sqlite", "--environment-json", report];
         assert!(matches!(
             args("run", &options),
             Ok(Args::Execute {
@@ -516,25 +505,24 @@ mod selection_args_tests {
         ));
         assert!(args("resume", &options).is_err());
         assert!(args("resume-linked", &options).is_err());
-        let postgres = [
-            "--postgres",
-            "--python",
-            executable,
-            "--workers",
-            "1",
-            "--environment-json",
-            report,
-        ];
+        let postgres = ["--postgres", "--environment-json", report];
         assert!(args("run", &postgres).is_err());
         let mut invalid = options;
-        invalid[7] = "{}";
+        invalid[3] = "{}";
         assert!(args("run", &invalid).is_err());
+        let inspect = |options: &[&str]| {
+            Args::parse(
+                std::iter::once("inspect-environment")
+                    .chain(options.iter().copied())
+                    .map(OsString::from),
+            )
+        };
         assert!(matches!(
-            args("inspect-environment", &["--db", "run.sqlite"]),
+            inspect(&["--db", "run.sqlite"]),
             Ok(Args::InspectEnvironment { .. })
         ));
-        assert!(args("inspect-environment", &["--postgres"]).is_err());
-        assert!(args("inspect-environment", &["--db", "run.sqlite", "--postgres"]).is_err());
+        assert!(inspect(&["--postgres"]).is_err());
+        assert!(inspect(&["--db", "run.sqlite", "--postgres"]).is_err());
     }
 
     #[test]
