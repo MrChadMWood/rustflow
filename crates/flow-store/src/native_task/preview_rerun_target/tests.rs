@@ -203,6 +203,25 @@ fn linked_json_pins_one_contract_and_closes_the_native_graph() {
         store.claim(&invocations[0].id, &worker, MAX_LEASE_MS),
         Err(CommandError::Format)
     ));
+
+    let legacy = linked_plan();
+    legacy.validate().unwrap();
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    store
+        .conn
+        .execute("UPDATE preview_rerun_link SET plan = ?1", [&bytes])
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE deployment SET preview_rerun_digest = ?1",
+            [blob_digest(&bytes)],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.claim(&invocations[0].id, &worker, MAX_LEASE_MS),
+        Err(CommandError::Format)
+    ));
 }
 
 #[test]
@@ -557,6 +576,28 @@ fn linked_resume_checks_current_accepted_outcome() {
         reader.ready(None, 2).unwrap().ready,
         [invocations[1].id.clone()]
     );
+
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET deployment = ?1 WHERE id = ?2",
+            params![&plan.parent.incarnation, &request.fence.attempt],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.local_preview_snapshot(),
+        Err(CommandError::Format)
+    ));
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET deployment = ?1 WHERE id = ?2",
+            params![
+                &request.fence.deployment.incarnation,
+                &request.fence.attempt
+            ],
+        )
+        .unwrap();
 
     store
         .conn

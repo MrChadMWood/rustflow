@@ -336,7 +336,18 @@ impl SqliteTaskStore {
                         let receipt = lookup(tx, NAMESPACE, &commit)?
                             .ok_or(CommandError::Format)?
                             .completion;
-                        if receipt.fence.invocation != id {
+                        if receipt.fence.invocation != id
+                            || !tx.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM worker w
+                                 JOIN deployment_history h ON h.incarnation = w.deployment
+                                 WHERE w.incarnation = ?1 AND w.deployment = ?2)",
+                                params![
+                                    receipt.fence.worker_incarnation,
+                                    receipt.fence.deployment.incarnation
+                                ],
+                                |row| row.get::<_, bool>(0),
+                            )?
+                        {
                             return Err(CommandError::Format);
                         }
                         let worker = receipt.fence.worker_incarnation;

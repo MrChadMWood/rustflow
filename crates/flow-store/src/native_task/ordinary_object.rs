@@ -138,10 +138,23 @@ pub(super) fn read(conn: &Connection) -> Result<Option<RetainedPlan>> {
         }
         let link = super::preview_rerun_target::read_link(conn)?.ok_or(CommandError::Format)?;
         if link.objects.is_none() {
+            // A legacy link cannot strip the decoder contract from an
+            // existing managed graph, even if its own marker is consistent.
+            let incompatible: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM invocation WHERE output_contract NOT IN (?1, ?2))",
+                params![
+                    local_preview::output_contract(),
+                    local_preview::artifact_output_contract()
+                ],
+                |row| row.get(0),
+            )?;
+            if incompatible {
+                return Err(CommandError::Format);
+            }
             return Ok(None);
         }
-        let revision = link.revision().map_err(|_| CommandError::Format)?;
         super::preview_rerun_target::validate_link_graph(conn, &link)?;
+        let revision = link.revision().map_err(|_| CommandError::Format)?;
         let objects = link.objects.ok_or(CommandError::Format)?;
         return Ok(Some(RetainedPlan {
             revision,

@@ -1879,8 +1879,42 @@ fn preflight_linked_objects(
         .iter()
         .map(|row| (row.name.as_str(), &row.state))
         .collect();
+    // A definitive failed prerequisite in this success-only, no-retry graph
+    // cannot become an input. Leave held work distinct from definitive failure.
+    let mut blocked: BTreeSet<_> = snapshot
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.state,
+                TaskState::Failed { .. }
+                    | TaskState::ObjectFailed { .. }
+                    | TaskState::Cancelled
+                    | TaskState::DeadlineExpired { .. }
+            )
+        })
+        .map(|row| row.name.as_str())
+        .collect();
+    loop {
+        let before = blocked.len();
+        for row in snapshot {
+            if matches!(row.state, TaskState::Queued)
+                && row
+                    .predecessors
+                    .iter()
+                    .any(|parent| blocked.contains(parent.as_str()))
+            {
+                blocked.insert(row.name.as_str());
+            }
+        }
+        if blocked.len() == before {
+            break;
+        }
+    }
     let mut checked = BTreeSet::new();
     for entry in &graph.entries {
+        if blocked.contains(entry.task.name.as_str()) {
+            continue;
+        }
         if !snapshot.is_empty()
             && !matches!(
                 states.get(entry.task.name.as_str()),

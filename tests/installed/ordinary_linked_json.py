@@ -170,7 +170,53 @@ def main():
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
         journey(root, flow, python, env)
+        blocked_input_does_not_stop_independent_work(root, flow, env)
     print("PASS installed SQLite linked JSON rerun and resume")
+
+
+def blocked_input_does_not_stop_independent_work(root, flow, env):
+    cwd = root / "blocked-input"
+    cwd.mkdir()
+    source = cwd / "dag.py"
+    parent, target, cas = (cwd / name for name in ("parent.db", "target.db", "cas"))
+    cas.mkdir(mode=0o700)
+    source.write_text('''\
+from pathlib import Path
+from flow_sdk.local import task
+
+@task(output_codec="json")
+def a():
+    return {"value": 42}
+
+@task
+def b():
+    if Path("fail-b").exists():
+        raise ValueError("fixture failure")
+    return True
+
+@task(inputs={"value": "a"}, after=["b"])
+def c(value):
+    return value["value"]
+
+@task
+def d():
+    return 77
+''', encoding="utf-8")
+    storage = ["--artifact-root", cas]
+    initial = json.loads(command("parent for blocked-input case", [flow, "run", source, "--db", parent, *storage], cwd, env))
+    (cwd / "fail-b").touch()
+    partial = json.loads(command(
+        "stop after definitive B failure",
+        [flow, "rerun", source, "--from-db", parent, "--db", target, "--task", "b", "--task", "d", "--include-downstream", "--max-attempts", "1", *storage],
+        cwd, env, code=1,
+    ))["tasks"]
+    require(partial["b"]["status"] == "failed" and partial["c"] == {"status": "blocked"} and partial["d"] == {"status": "pending"}, "unexpected selected state before continuation")
+    blob(cas, initial["tasks"]["a"]["object"]["artifact"]).unlink()
+    final = json.loads(command(
+        "resume independent D while C cannot consume A",
+        [flow, "resume-linked", source, "--db", target, *storage], cwd, env, code=1,
+    ))["tasks"]
+    require(final["b"] == partial["b"] and final["c"] == partial["c"] and final["d"]["value"] == 77, "blocked object input stranded independent work")
 
 
 if __name__ == "__main__":
