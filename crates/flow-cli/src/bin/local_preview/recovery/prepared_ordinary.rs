@@ -14,6 +14,9 @@ use serde::Deserialize;
 use serde_json::{Value, json as object};
 use std::time::Instant;
 
+#[path = "prepared_ordinary/inventory.rs"]
+mod inventory;
+
 const FORMAT: &str = "ordinary-prepared-completion-v1";
 const EPOCH: &str = "/fence/epoch";
 const INVALID: Error = Error("INVALID_PREPARED_ORDINARY_COMPLETION");
