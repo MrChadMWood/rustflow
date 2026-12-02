@@ -526,7 +526,7 @@ fn submit_ordinary(
     Ok(())
 }
 
-pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn has_marker(tx: &mut impl RenewalSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.preview_materialization_v1') IS NOT NULL",
@@ -536,7 +536,7 @@ pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
 }
 
 /// Detect the reserved route even in a partial dump missing the marker.
-pub(super) fn has_route(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn has_route(tx: &mut impl RenewalSql) -> Result<bool, Error> {
     Ok(has_marker(tx)?
         || tx
             .query_one(

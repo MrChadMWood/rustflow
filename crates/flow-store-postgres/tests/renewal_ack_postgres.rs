@@ -1,7 +1,7 @@
 //! Negative control for bounded ordinary renewal. This relay is fixture-only.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -20,8 +20,11 @@ use flow_model::{
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Config, NoTls};
 
+#[path = "support/renewal_ack.rs"]
+mod fixture;
+use fixture::{COMMIT, frame};
+
 const FIXTURE_LIMIT: Duration = Duration::from_secs(10);
-const COMMIT: &[u8] = b"COMMIT\0";
 
 // The cleartext startup/auth replies also use this backend message framing.
 // Leave all replies alone through attach and the native renewal's SQL. Only
@@ -34,14 +37,7 @@ fn relay_replies(
     disconnect: mpsc::Receiver<()>,
 ) -> io::Result<()> {
     loop {
-        let mut header = [0; 5];
-        server.read_exact(&mut header)?;
-        let size = u32::from_be_bytes(header[1..].try_into().unwrap());
-        if !(4..=65_536).contains(&size) {
-            return Err(io::Error::other("unexpected fixture message size"));
-        }
-        let mut body = vec![0; (size - 4) as usize];
-        server.read_exact(&mut body)?;
+        let (header, body) = frame(server)?;
         if header[0] == b'C' && body == COMMIT && armed.load(Ordering::Acquire) {
             withheld.send(()).map_err(io::Error::other)?;
             return disconnect

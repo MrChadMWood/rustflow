@@ -17,6 +17,10 @@ serde_json.workspace = true
 [dev-dependencies]
 flow-runtime = { path = "../flow-runtime" }
 
+[target.'cfg(unix)'.dev-dependencies]
+tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }
+tokio-postgres = "=0.7.18"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix.workspace = true
 

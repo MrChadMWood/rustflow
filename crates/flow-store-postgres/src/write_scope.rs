@@ -30,7 +30,7 @@ fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
     keys
 }
 
-pub(super) fn declaration(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Vec<Row>, Error> {
+pub(super) fn declaration(tx: &mut impl RenewalSql, id: &InvocationId) -> Result<Vec<Row>, Error> {
     let rows = tx.query(
         "SELECT kind,name,slice FROM flow_native_v1.declared_write
         WHERE (run,revision,task) = ($1,$2,$3) ORDER BY kind,name,slice LIMIT 257",
@@ -50,7 +50,7 @@ pub(super) fn declaration(tx: &mut Transaction<'_>, id: &InvocationId) -> Result
 }
 
 pub(super) fn matches_declaration(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl RenewalSql,
     id: &InvocationId,
     writes: Option<&WriteSet>,
 ) -> Result<bool, Error> {

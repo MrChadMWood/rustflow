@@ -163,7 +163,7 @@ pub(super) fn blocks_restore(tx: &mut Transaction<'_>) -> Result<bool, Error> {
 }
 
 pub(super) fn read(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl RenewalSql,
     deployment: &Deployment,
 ) -> Result<Option<RetainedPlan>, Error> {
     if deployment.namespace != NAMESPACE {
@@ -212,7 +212,7 @@ pub(super) fn matches_failure(digest: &str) -> bool {
 impl RetainedPlan {
     pub(super) fn codec<'a>(
         &'a self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl RenewalSql,
         locked: &LockedInvocation,
     ) -> Result<Option<&'a ObjectCodec>, Error> {
         let pins = &locked.invocation;
@@ -256,7 +256,7 @@ impl RetainedPlan {
 }
 
 pub(super) fn check_cutoff_route(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl RenewalSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
 ) -> Result<(), Error> {

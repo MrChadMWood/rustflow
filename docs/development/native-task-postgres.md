@@ -73,11 +73,9 @@ of remote TLS:
   constructor from that client or stream. An in-process relay would add a
   second connection endpoint and a pump to supervise, and shutting it down
   would not confirm server cleanup or command outcome. Do not add a relay or
-  a separate async implementation of the renewal checks. A direct async
-  route needs an owning store refactor that shares the native transaction
-  sequence and predicates, not just the `UPDATE`. Its deadline must cover
-  startup/attach, command response and local teardown, with no driver task
-  left running after the caller times out.
+  a separate async implementation of the renewal checks. The private Unix
+  composition below tests an owned driver with the shared native decision;
+  it is not a runtime route.
 - A trusted local subprocess could own the unchanged synchronous store under
   the same PostgreSQL role and deployment, without a deployed service. The
   existing Python/provider supervisor does not already supply an authenticated
@@ -122,6 +120,57 @@ the same fence later received a definitive stale rejection after native
 cancellation. The relay only injects the fault; it is not a production transport.
 This is negative evidence for the synchronous adapter, not a bound on the
 installed runner or qualification of TLS, provider I/O or aggregate admission.
+
+### Deadline-owned Unix control evidence
+
+The Unix test-only owner connects a `tokio::net::UnixStream` and passes it to
+stock `tokio-postgres` 0.7.18 `connect_raw`. It uses one current-thread reactor
+on the calling control lane and polls the driver together with each exchange;
+there is no spawned driver, DNS, relay in the transport, or synchronous client
+drop. The startup budget includes connect, authentication, `ReadyForQuery`,
+and attachment to the exact expected deployment and native schema. Each
+renewal has one caller-supplied monotonic deadline across the transaction, not
+a new timeout per statement. `COMMIT` success is read through `ReadyForQuery`;
+a native rejection is returned only after an acknowledged `ROLLBACK` (except
+local input validation before the transaction). Both adapters use the same
+deployment query, cutoff-route/retained-plan checks, invocation and attempt
+locks, database-clock check, capped extension, and update. The test uses the
+same read-only snapshot and write transaction isolation/settings as the store.
+
+On deadline or failed observation the owner drops the only local stream along
+with the driver before returning, without an I/O cleanup wait, and never reuses
+the retired client. That is local retirement, not proof of server rollback or
+backend cleanup, nor permission to release admission capacity. The budget is
+for cooperative I/O on a scheduled control lane against a trusted local peer,
+not a hard real-time CPU bound. This owner and its dependencies are test-only;
+no configured or public worker can select it. A runner still needs to reserve
+and supervise this lane before claim, set the acknowledgment budget inside its
+existing authority window, hold uncertain capacity, and compose bounded
+completion. Remote authenticated TLS is not addressed.
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --lib \
+  owned_control::tests::startup_without_ready_retires_socket -- --exact
+
+# Requires a fresh disposable PostgreSQL 16+ cluster with a private local
+# port-5432 Unix socket and fixture-only passwordless local auth for postgres.
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
+  cargo test --offline --locked -p flow-store-postgres --lib \
+  owned_control::tests::native_renewal_ack_then_retire_after_withheld_commit -- --ignored --exact
+```
+
+The first test withholds startup `ReadyForQuery` after authentication and
+observes the caller close. With cached PostgreSQL 16.4 in a disposable,
+network-disabled container, the second test acknowledges a native renewal,
+then withholds the next renewal's `COMMIT` and `ReadyForQuery` at a fixture
+relay. The caller returns unacknowledged within the test bound and closes
+locally. An independent connection sees the persisted renewal capped at the
+original cutoff while the previous acknowledged lease is still live. Releasing
+the delayed reply cannot revive the slot; another claim is refused, and an
+independent healthy control observes a definitive stale rejection after
+fixture cancellation. Both tests use a 900 ms exchange budget and assert
+return in under 3 s with scheduling slack. Neither test measures server
+teardown or qualifies the installed runner.
 
 ## Restore a native metadata cut
 
