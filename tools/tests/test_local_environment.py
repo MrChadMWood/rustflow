@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,12 @@ _NAME = "rustflow-local-preview"
 _VERSION = "0.1.0.dev0+g0123456789abcdef0123456789abcdef01234567"
 _PRIVATE = "postgresql://private-password@private-host/db"
 _HEADERS = f"Metadata-Version: 2.4\nName: {_NAME}\n".encode()
+_RETAINED = {
+    "version": 1,
+    "python": {"implementation": "CPython", "version": "3.12.1"},
+    "platform": {"system": "Linux", "machine": "x86_64"},
+    "distribution": {"name": _NAME, "version": _VERSION},
+}
 
 
 class LocalEnvironment(unittest.TestCase):
@@ -92,7 +99,8 @@ class LocalEnvironment(unittest.TestCase):
 
     def test_invalid_arguments_are_refused_before_lookup_without_echo(self):
         for args in (
-            [_PRIVATE], ["--db", _PRIVATE], ["--postgres"], ["--json"], ["--output", _PRIVATE],
+            [_PRIVATE], ["--db"], ["--postgres"], ["--db", _PRIVATE, "--postgres"],
+            ["--environment-json", _PRIVATE], ["--json"], ["--output", _PRIVATE],
         ):
             with (
                 self.subTest(args=args),
@@ -109,7 +117,120 @@ class LocalEnvironment(unittest.TestCase):
 
         with patch.object(metadata, "metadata", side_effect=AssertionError):
             with self.assertRaises(TypeError):
+                local.environment(postgres=True)
+            with self.assertRaises(TypeError):
+                local.environment(_PRIVATE)
+            with self.assertRaises(TypeError):
+                local.environment(environment_json=_RETAINED)
+
+    def test_retained_report_is_source_free_and_identical_through_sdk_and_cli(self):
+        with (
+            patch.object(metadata, "metadata", side_effect=AssertionError),
+            patch.object(local, "_read_source", side_effect=AssertionError),
+            patch.object(local, "_execution_plan", side_effect=AssertionError),
+            patch.object(local.os, "uname", side_effect=AssertionError),
+            patch("sqlite3.connect", side_effect=AssertionError),
+            patch.object(local.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps(_RETAINED).encode(), _PRIVATE.encode()
+            )) as native,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            path = Path("relative db.sqlite")
+            self.assertEqual(local.environment(db=path), _RETAINED)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(_local_cli.main(["environment", "--db", str(path)]), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), _RETAINED)
+            self.assertEqual(len(stdout.getvalue().splitlines()), 1)
+            self.assertEqual(stderr.getvalue(), "")
+            self.assertEqual(native.call_count, 2)
+            for call in native.call_args_list:
+                self.assertEqual(call.args[0], [
+                    local._NATIVE, "inspect-environment", "--db", str(Path.cwd() / path),
+                ])
+                self.assertEqual(call.kwargs, {
+                    "input": None, "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
+                    "stderr": subprocess.DEVNULL, "check": False,
+                })
+
+    def test_retained_report_accepts_adopted_version_tokens(self):
+        for version in ("unknown", "1!2.0rc1.post2.dev3+local.1"):
+            report = {
+                **_RETAINED,
+                "python": {"implementation": "CPython", "version": "3.15.0a1+"},
+                "distribution": {"name": _NAME, "version": version},
+            }
+            with patch.object(local.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps(report).encode()
+            )):
+                self.assertEqual(local.environment(db="db"), report)
+
+    def test_invalid_retained_responses_are_rejected_without_echo(self):
+        wire = json.dumps(_RETAINED).encode()
+        reports = [
+            [], {**_RETAINED, "version": True}, {**_RETAINED, "version": 1.0},
+            {**_RETAINED, "version": 2}, {**_RETAINED, "path": _PRIVATE},
+            {key: value for key, value in _RETAINED.items() if key != "platform"},
+            {**_RETAINED, "platform": None},
+            {**_RETAINED, "platform": {**_RETAINED["platform"], "node": _PRIVATE}},
+            {**_RETAINED, "distribution": {"name": "foreign", "version": _VERSION}},
+            {**_RETAINED, "distribution": {"name": _NAME, "version": "invalid"}},
+            {**_RETAINED, "python": {**_RETAINED["python"], "version": "not-a-version"}},
+        ]
+        for section, key in (("platform", "machine"), ("python", "implementation")):
+            for token in ("", False, _PRIVATE, "space here", "bad\n", "é", "a..b", "bad-", "x" * 129):
+                reports.append({**_RETAINED, section: {**_RETAINED[section], key: token}})
+        frames = [json.dumps(report).encode() for report in reports] + [
+            None, b"", b"\xff", wire.replace(b'"version": 1', b'"version": 1, "version": 1'),
+            wire.replace(b'"system": "Linux"', b'"system": "Linux", "system": "Linux"'),
+            wire + b" " * 2048,
+        ]
+        for reply in (
+            subprocess.CompletedProcess([], 2, wire, _PRIVATE.encode()),
+            *(subprocess.CompletedProcess([], 0, item, _PRIVATE.encode()) for item in frames),
+        ):
+            with (
+                self.subTest(status=reply.returncode, frame=reply.stdout),
+                patch.object(local.subprocess, "run", return_value=reply),
+                patch.object(metadata, "metadata", side_effect=AssertionError),
+                redirect_stderr(StringIO()) as stderr,
+                redirect_stdout(StringIO()) as stdout,
+            ):
+                with self.assertRaisesRegex(local.LocalCommandError, "launch environment report"):
+                    local.environment(db=_PRIVATE)
+                self.assertEqual(_local_cli.main(["environment", "--db", _PRIVATE]), 2)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn("launch environment report", stderr.getvalue())
+                self.assertNotIn(_PRIVATE, stderr.getvalue())
+
+    def test_path_resolution_and_launch_failures_are_sanitized(self):
+        with patch.object(local.subprocess, "run", side_effect=FileNotFoundError(_PRIVATE)):
+            with self.assertRaises(local.LocalCommandError) as failure:
                 local.environment(db=_PRIVATE)
+            self.assertNotIn(_PRIVATE, str(failure.exception))
+        with patch.object(local.os, "getcwd", side_effect=FileNotFoundError(_PRIVATE)):
+            with self.assertRaises(local.LocalCommandError) as failure:
+                local.environment(db="relative")
+            self.assertNotIn(_PRIVATE, str(failure.exception))
+        with patch.object(local, "_native", side_effect=AssertionError):
+            for db in ("", b"db", False, "invalid\0path"):
+                with self.assertRaisesRegex(ValueError, "nonempty SQLite path"):
+                    local.environment(db=db)
+
+    def test_run_does_not_accept_caller_environment_metadata(self):
+        with (
+            patch.object(local, "_read_source", side_effect=AssertionError),
+            patch.object(local, "_native", side_effect=AssertionError),
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            with self.assertRaises(TypeError):
+                local.run("unread.py", "db", environment_json=_RETAINED)
+            with self.assertRaises(SystemExit) as exit_status:
+                _local_cli.main(["run", "unread.py", "--db", "db", "--environment-json", _PRIVATE])
+            self.assertEqual(exit_status.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertNotIn(_PRIVATE, stderr.getvalue())
 
     def test_help_does_not_collect_diagnostics(self):
         with (
@@ -120,3 +241,4 @@ class LocalEnvironment(unittest.TestCase):
             _local_cli.main(["environment", "--help"])
         self.assertEqual(exit_status.exception.code, 0)
         self.assertIn("flow environment", stdout.getvalue())
+        self.assertIn("--db PATH", stdout.getvalue())

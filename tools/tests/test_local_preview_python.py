@@ -42,7 +42,7 @@ class LocalPlanning(unittest.TestCase):
             path = Path(folder) / "pipeline.py"
             path.write_bytes(source.encode())
             args, frame = local._run_request(path, Path(folder) / "db", 2)
-        self.assertEqual(args[-2:], ["--workers", "2"])
+        self.assertEqual(args[args.index("--workers") + 1], "2")
         self.assertTrue(Path(args[args.index("--python") + 1]).is_absolute())
         self.assertEqual(
             json.loads(frame),
@@ -214,7 +214,10 @@ class LocalPlacement(unittest.TestCase):
                     "tasks": {"source": task},
                     "placement_revision": revision,
                 }
-                with patch("flow_sdk.local.subprocess.run") as native:
+                with (
+                    patch("flow_sdk.local.subprocess.run") as native,
+                    patch.object(local, "environment", side_effect=AssertionError),
+                ):
                     native.return_value = subprocess.CompletedProcess(
                         [], code, json.dumps(reply).encode()
                     )
@@ -226,13 +229,12 @@ class LocalPlacement(unittest.TestCase):
                         report = exc.exception.report
                 self.assertEqual(report, reply)
                 args, frame = local._run_request(
-                    self.source, self.db, 1, command=command
+                    self.source, self.db, 1, command=command, placement=placement
                 )
+                self.assertNotIn("--environment-json", args)
                 self.assertEqual(native.call_args.args[0][1:], args)
-                self.assertEqual(
-                    json.loads(native.call_args.kwargs["input"]),
-                    {**json.loads(frame), "placement": placement},
-                )
+                self.assertEqual(native.call_args.kwargs["input"], frame)
+                self.assertEqual(json.loads(frame)["placement"], placement)
 
     def test_cli_forwards_file_on_both_backends(self):
         for command, backend in (
@@ -671,9 +673,11 @@ class LocalCommands(unittest.TestCase):
                 ]
                 self.assertEqual(pg_call.args[0], expected_pg_args)
                 self.assertEqual(cli_call.args[0], expected_pg_args)
+                launch = json.dumps(local.environment(), separators=(",", ":"))
                 self.assertEqual(
                     sqlite_call.args[0],
-                    expected_pg_args[:2] + ["--db", str(db)] + expected_pg_args[3:],
+                    [local._NATIVE, "run", "--db", str(db), *expected_pg_args[3:],
+                     "--environment-json", launch],
                 )
                 for call in (pg_call, cli_call):
                     self.assertEqual(call.kwargs["input"], sqlite_call.kwargs["input"])
@@ -813,6 +817,7 @@ class LocalCommands(unittest.TestCase):
                     for call in (sdk, cli):
                         self.assertEqual(call.args[0], expected_args)
                         self.assertEqual(call.kwargs["input"], run.kwargs["input"])
+                    self.assertEqual("--environment-json" in run.args[0], "db" in selector)
 
     def test_report_requires_positive_i64_eligibility_only_for_retry_wait(self):
         info = {"status": "retry_waiting", "eligible_at_ms": 2**63 - 1}
@@ -954,6 +959,13 @@ class LocalArtifacts(unittest.TestCase):
                 self.assertEqual(sdk.args, cli.args)
                 self.assertEqual(sdk.kwargs["input"], cli.kwargs["input"])
                 cmd = sdk.args[0]
+                if verb == "run" and "db" in kwargs:
+                    self.assertEqual(
+                        cmd[cmd.index("--environment-json") + 1],
+                        json.dumps(local.environment(), separators=(",", ":")),
+                    )
+                else:
+                    self.assertNotIn("--environment-json", cmd)
                 if kwargs.get("postgres"):
                     self.assertEqual(cmd[1], "rerun-postgres" if verb == "rerun" else verb)
                     self.assertNotIn("--db", cmd)

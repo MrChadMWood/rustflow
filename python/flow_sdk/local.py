@@ -70,6 +70,10 @@ _MATERIALIZATION_UNKNOWN = (
 _CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
 _DISTRIBUTION = "rustflow-local-preview"
+_ENVIRONMENT_LIMIT = 2048
+# Match the native PreviewEnvironment token grammars.
+_ENVIRONMENT_TOKEN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?")
+_ENVIRONMENT_PYTHON_VERSION = re.compile(r"[0-9][A-Za-z0-9._+]{0,127}")
 # Installed wheels carry normalized PEP 440 versions. Bound and validate the
 # header before exporting it: metadata can be missing or contain arbitrary text.
 _DISTRIBUTION_VERSION = re.compile(
@@ -115,12 +119,18 @@ def _distribution_version():
     return "unknown"
 
 
-def environment():
+def environment(*, db=None):
     """Return v1 diagnostics as a JSON-ready dict, without running or admitting work.
 
-    The distribution version is ``"unknown"`` when installed version metadata
-    is missing or invalid. The report is not persisted or used for admission.
+    With no database, describe this installation. Its distribution version is
+    ``"unknown"`` when installed version metadata is missing or invalid.
+    With an existing SQLite database, read the retained launch report for a
+    fresh unconfigured ordinary run. This does not need the original source or
+    artifact store. The report is diagnostic, not used for admission or as
+    per-attempt provenance.
     """
+    if db is not None:
+        return _retained_environment(db)
     try:
         # Use just the OS and machine fields. Avoid platform.uname() fallbacks
         # that may probe hostnames, environment variables or system commands.
@@ -137,6 +147,59 @@ def environment():
         "platform": {"system": system or "unknown", "machine": machine or "unknown"},
         "distribution": {"name": _DISTRIBUTION, "version": _distribution_version()},
     }
+
+
+def _valid_environment(report):
+    if not _version_one(report) or report.keys() != {
+        "version", "python", "platform", "distribution"
+    }:
+        return False
+    for section, keys in (
+        ("python", {"implementation", "version"}),
+        ("platform", {"system", "machine"}),
+        ("distribution", {"name", "version"}),
+    ):
+        fields = report[section]
+        if type(fields) is not dict or fields.keys() != keys or not all(
+            type(value) is str and 0 < len(value) <= 128
+            for value in fields.values()
+        ):
+            return False
+    version = report["distribution"]["version"]
+    python = report["python"]
+    platform_tokens = (python["implementation"], *report["platform"].values())
+    return (
+        all(
+            _ENVIRONMENT_TOKEN.fullmatch(value) and ".." not in value
+            for value in platform_tokens
+        )
+        and _ENVIRONMENT_PYTHON_VERSION.fullmatch(python["version"]) is not None
+        and ".." not in python["version"]
+        and report["distribution"]["name"] == _DISTRIBUTION
+        and (version == "unknown" or _DISTRIBUTION_VERSION.fullmatch(version) is not None)
+    )
+
+
+def _retained_environment(db):
+    try:
+        result = _native((["inspect-environment", "--db", _db_path(db)], None), capture=True)
+    except (OSError, UnicodeError):
+        raise LocalCommandError(
+            "cannot resolve database path for environment inspection"
+        ) from None
+    if result.returncode != 0:
+        raise LocalCommandError("no usable retained launch environment report")
+    try:
+        if type(result.stdout) is not bytes or len(result.stdout) > _ENVIRONMENT_LIMIT:
+            raise ValueError
+        report = _decode(result.stdout)
+        if not _valid_environment(report):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError(
+            "local engine returned an invalid launch environment report"
+        ) from None
+    return report
 
 
 def task(
@@ -821,7 +884,7 @@ def _run_request(
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
-    return _execution_request(
+    args, frame = _execution_request(
         command,
         source,
         _backend_args(db, postgres),
@@ -829,6 +892,12 @@ def _run_request(
         artifact_root=artifact_root,
         placement=placement,
     )
+    if command == "run" and not postgres and placement is None:
+        report = environment()
+        if not _valid_environment(report):
+            raise LocalCommandError("cannot collect a usable launch environment report")
+        args.extend(("--environment-json", _encode(report).decode("ascii")))
+    return args, frame
 
 
 def _resume_linked_request(

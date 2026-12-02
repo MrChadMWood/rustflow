@@ -79,8 +79,11 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser(
+    environment = commands.add_parser(
         "environment", help="show local environment diagnostics as JSON", allow_abbrev=False
+    )
+    environment.add_argument(
+        "--db", metavar="PATH", help="read the launch diagnostics from an existing SQLite run"
     )
     plan = commands.add_parser(
         "plan", help="show the static DAG without running it", allow_abbrev=False
@@ -382,7 +385,7 @@ def main(argv=None):
         )
     try:
         if options.command == "environment":
-            print(json.dumps(local.environment(), separators=(",", ":")))
+            print(json.dumps(local.environment(db=options.db), separators=(",", ":")))
             return 0
         if options.command == "plan":
             print(json.dumps(local.plan(options.source), separators=(",", ":")))
