@@ -23,6 +23,7 @@ PUBLIC_PAGES = {
     "Local ordinary-task preview": "runbooks/local-preview.md",
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
     "Ordinary retry preview": "runbooks/ordinary-retry.md",
+    "Ordinary YAML authoring": "runbooks/ordinary-yaml.md",
     "Static DAG planning and control edges": "runbooks/control-dag.md",
     "Ordinary task cancellation": "runbooks/ordinary-cancel.md",
     "Resume an ordinary DAG": "runbooks/ordinary-resume.md",

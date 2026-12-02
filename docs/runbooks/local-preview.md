@@ -74,6 +74,9 @@ fails the task without accepting a value or exposing the raw exception text or
 task output in the report. Its dependents are blocked; unrelated tasks can
 succeed. Failure does not roll back effects already made by user code.
 
+For a flat scalar graph declared separately from its Python implementation,
+see [ordinary YAML authoring](ordinary-yaml.md).
+
 ### Run a control join after a known failure
 
 `after` normally requires successful completion. For a control-only join in an

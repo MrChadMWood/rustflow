@@ -13,6 +13,7 @@ restrictions. Read [the scope](architecture/initial-release.md) and
 - [Local ordinary-task preview](runbooks/local-preview.md)
 - [PostgreSQL over a local Unix socket](runbooks/postgres-preview.md)
 - [Resume an ordinary task after a classified failure](runbooks/ordinary-retry.md)
+- [Author an ordinary scalar DAG in YAML](runbooks/ordinary-yaml.md)
 - [Inspect a static DAG and declare control-only dependencies](runbooks/control-dag.md)
 - [Cancel one ordinary preview task](runbooks/ordinary-cancel.md)
 - [Resume an ordinary DAG after runner exit](runbooks/ordinary-resume.md)
