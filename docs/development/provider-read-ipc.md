@@ -60,11 +60,37 @@ through EOF. No fd or upload acknowledgement alone authorizes consumption or
 fenced SQL acceptance. The local read fixture deliberately demonstrates that a
 sealed body of the right length can contain wrong bytes.
 
+## Unwired Linux native caller
+
+[`flow_runtime::provider_read::ProviderReadEndpoint`](../../crates/flow-runtime/src/provider_read.rs)
+holds one deployment-provisioned absolute local socket pathname, workspace,
+bucket and set of role UIDs. Bind it to one independently selected `ArtifactRef`
+and pass the resulting `S3VersionReader` adapter with that reference to the
+existing `flow_store::artifact_verification` entry points. The adapter admits
+only that reference's canonical key and version; its packet uses the pinned
+digest and exact byte count, not the verifier's byte limit. It supplies the
+version from the authenticated reply and an owned positional reader to the
+existing verifier; it neither hashes the body itself nor authorizes acceptance.
+
+Use a protected local pathname, trusted `/proc`, and a common PID and UID
+namespace with unambiguous role mappings. The client checks the calling
+thread's real/effective/saved UIDs and the connected socket's kernel peer UID
+before sending. It creates and closes its own nonblocking, close-on-exec
+seqpacket socket, refuses a failed connection (including a full backlog), and
+uses the original absolute deadline for socket setup, send and receive. This
+does not interrupt kernel pathname lookup, descriptor checks or file reads.
+It sends no fd and receives at most one reply; malformed or truncated replies
+and all failures other than an authenticated exact missing reply are unverified.
+An accepted transport descriptor is received close-on-exec and released when
+the verifier drops its private reader, including on verification failure.
+
 ## Local evidence
 
 ```sh
 python3 -B -m unittest -v tools.tests.test_provider_upload_ipc tools.tests.test_provider_read_ipc
 unshare --user --map-root-user --map-auto python3 -B -m tools.tests.provider_read_ipc_subprocess
+CARGO_TARGET_DIR=target/native-provider cargo test --offline --locked -p flow-runtime --lib provider_read
+CARGO_TARGET_DIR=target/native-provider cargo test --offline --locked -p flow-runtime --test provider_read_ipc -- --ignored --exact provider_python_roles --nocapture
 ```
 
 The focused tests use real Linux sockets, kernel wrong-peer refusal, seals,
@@ -75,6 +101,12 @@ read across caller UID 2 and provider UID 1 and refusal in both directions with
 task UID 3. Like the upload fixture, it allows task connections to reach the
 peer check; this is not proof of filesystem or runtime role isolation.
 
-Both checks use only fake providers and no network. Native caller wiring,
-runtime launch/role enforcement, backend total deadline, live versioned storage,
-and installed cross-host PostgreSQL/storage remain outside this result.
+The native namespace check uses the unchanged Python provider handler and a
+fake exact GET callback. It checks successful native verification, native
+digest refusal of corrupt sealed bytes, exact missing, wrong-peer refusal
+before any request data, and descriptor cleanup. The native unit tests also
+exercise fd cardinality, truncation, positional reads, bad descriptors and
+socket waits on Linux. No check uses an external network or live provider.
+Runner/CLI wiring, runtime launch and role enforcement, aggregate resource
+policy, backend total deadline and installed cross-host PostgreSQL/versioned
+storage remain outside this result.
