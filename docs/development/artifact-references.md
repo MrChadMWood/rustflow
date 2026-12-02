@@ -66,7 +66,7 @@ trusted read boundary with a disposable MinIO transport. There is no production
 S3 adapter, power-loss test, resource fencing, or garbage collection here.
 This is not an R32-M1-03 exit result.
 
-## Unwired Botocore provider core (R32-M2-01 slice)
+## Uninstalled Botocore provider core (R32-M2-01 slice)
 
 `tools/s3_provider.py` is a deployment-side prototype, not a helper executable,
 worker or SDK API, or an installed dependency. It accepts a dedicated, explicitly
@@ -107,15 +107,19 @@ does not administer bucket settings, retention or IAM.
   does not decode a wire message or authorize an arbitrary reference. The core
   checks the native grammar, binding and byte cap then requests one `GetObject`
   with `VersionId` and `ExpectedBucketOwner`. It requires the actual matching
-  returned version, full response and expected length, then verifies SHA-256
-  and length through EOF in chunks of at most 64 KiB with a one-byte EOF probe.
-  Keep the sink private, fresh, exclusive and disposable, and discard it on
-  anything other than verified success. Only `404 NoSuchVersion` is known
-  missing; a generic 404, denial, mismatch, or read/write failure is unverified.
+  returned version, full response and expected length in `open_exact`, which
+  returns a provisional stream and transfers close ownership without reading
+  or hashing it. Standalone `get_into` uses that same opener, then verifies
+  SHA-256 and length through EOF in chunks of at most 64 KiB with a one-byte EOF
+  probe. Keep its sink private, fresh, exclusive and disposable, and discard
+  it on anything other than verified success. The [IPC composition](provider-read-ipc.md)
+  instead stages the stream once for Rust verification. Only `404 NoSuchVersion`
+  is known missing; a generic 404, denial, mismatch, or read/write failure is unverified.
 
-Only bounded, selected parsed metadata and stable failure codes leave the
-adapter; no raw provider error text, response headers or SDK objects. This does
-not bound Botocore's HTTP/XML processing before it returns parsed metadata,
+Apart from the owned stream for trusted byte verification, only bounded,
+selected metadata and stable failure codes leave the adapter; no raw provider
+error text or response headers. This does not bound Botocore's HTTP/XML
+processing before it returns parsed metadata,
 interrupt blocked source/transport/sink I/O, or impose a total deadline. Before
 wiring this into installed execution, isolate the helper under a distinct OS
 identity with authenticated IPC and trusted staging, enforce an end-to-end I/O

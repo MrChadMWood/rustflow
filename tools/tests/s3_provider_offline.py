@@ -84,25 +84,31 @@ class BrokenSink(BytesIO):
         raise OSError("not for diagnostics")
 
 
+def offline_client():
+    session = Session()
+    for name in ("config_file", "credentials_file", "ca_bundle", "data_path"):
+        session.set_config_variable(name, "/dev/null")
+    session.set_config_variable("profile", None)
+    session.register_component("credential_provider", CredentialResolver([]))
+    client = session.create_client(
+        "s3",
+        region_name=BINDING.region,
+        endpoint_url="https://s3.example.invalid",
+        config=Config(
+            signature_version="s3v4",
+            retries={"total_max_attempts": 1, "mode": "standard"},
+            s3={"addressing_style": "path"},
+            response_checksum_validation="when_required",
+            proxies={},
+        ),
+    )
+    client.meta.events.register("choose-signer.s3", lambda **_: UNSIGNED)
+    return client
+
+
 class ProviderTests(unittest.TestCase):
     def setUp(self):
-        session = Session()
-        for name in ("config_file", "credentials_file", "ca_bundle", "data_path"):
-            session.set_config_variable(name, "/dev/null")
-        session.set_config_variable("profile", None)
-        session.register_component("credential_provider", CredentialResolver([]))
-        self.client = session.create_client(
-            "s3",
-            region_name=BINDING.region,
-            endpoint_url="https://s3.example.invalid",
-            config=Config(
-                signature_version="s3v4",
-                retries={"total_max_attempts": 1, "mode": "standard"},
-                s3={"addressing_style": "path"},
-                response_checksum_validation="when_required",
-                proxies={},
-            ),
-        )
+        self.client = offline_client()
         self.addCleanup(self.client.close)
         self.provider = S3Provider(self.client, BINDING)
         # Fail closed even if Stubber or a before-send test hook fails to fire.
@@ -110,7 +116,6 @@ class ProviderTests(unittest.TestCase):
         self.network_attempts = []
         self.addCleanup(self.assertEqual, self.network_attempts, [])
         self.client._endpoint.http_session.send = self.offline_send
-        self.client.meta.events.register("choose-signer.s3", lambda **_: UNSIGNED)
 
     def offline_send(self, request):
         self.network_attempts.append(request.method)

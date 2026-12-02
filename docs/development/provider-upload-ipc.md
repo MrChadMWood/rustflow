@@ -4,8 +4,9 @@
 connected Linux Unix `SOCK_SEQPACKET` socket. It is not installed, wired to the
 runner, or exposed by any CLI or SDK. It neither provisions the socket nor opens
 an S3 client. One deployment-owned provider callback binds one workspace and
-storage configuration. The retained offline S3 core is separate; this seam's
-fake provider does not qualify that adapter or any real service.
+storage configuration. The [uninstalled S3 composition](provider-read-ipc.md#offline-s3-composition)
+supplies that callback from a preconfigured client and binding; this does not
+activate a service or qualify a live provider.
 
 ## Authority and framing
 
@@ -31,7 +32,9 @@ fake provider does not qualify that adapter or any real service.
   fds. The one-shot handler closes the socket and does not process a second
   request. Once a send is attempted, missing, late or malformed replies are
   unknown, not evidence of non-write. Backend errors are not serialized and do
-  not trigger automatic repeat. The seam stores no retry state.
+   not trigger automatic repeat. The seam stores no retry state. With the S3
+   composition, even a versioning preflight failure inside the callback is
+   conservatively `RFR1U`; typed backend failures do not travel over IPC.
 - Socket waits consume the remainder of one absolute monotonic deadline per
   side; no transport step renews it. The caller must also bound socket setup
   using its original deadline. The service sets a trusted deadline at

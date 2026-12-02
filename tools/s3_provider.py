@@ -81,6 +81,12 @@ class ReadStatus(Enum):
     VERIFIED = "verified"
 
 
+@dataclass(frozen=True)
+class OpenedVersion:
+    version_id: str
+    body: BinaryIO
+
+
 def _status(response: dict) -> int | None:
     metadata = response.get("ResponseMetadata")
     status = metadata.get("HTTPStatusCode") if type(metadata) is dict else None
@@ -256,8 +262,12 @@ class S3Provider:
             return response["VersionId"]
         return UploadFailure.OUTCOME_UNKNOWN
 
-    def get_into(self, reference: S3ArtifactRef, private_sink: BinaryIO) -> ReadStatus:
-        """Read and verify once. Discard the entire private sink on any failure."""
+    def open_exact(self, reference: S3ArtifactRef) -> OpenedVersion | ReadStatus:
+        """Validate the selected version and response metadata, not the body bytes.
+
+        The recipient owns the opened stream and must close it. Use only where
+        the recipient routes the exact body through a separate byte verifier.
+        """
         if not (
             type(reference) is S3ArtifactRef
             and _matches(reference.workspace_id, r"workspace:r128:[0-9a-f]{32}", 47)
@@ -296,15 +306,31 @@ class S3Provider:
                 and length == reference.byte_count
                 and "ContentRange" not in response
                 and response.get("DeleteMarker", False) is False
-                and _verify_into(body, reference, private_sink)
+                and body is not None
             ):
+                return ReadStatus.UNVERIFIED
+            opened = OpenedVersion(version, body)
+            body = None  # transfer ownership only after all metadata checks
+            return opened
+        except Exception:
+            return ReadStatus.UNVERIFIED
+        finally:
+            _close_body(body)
+
+    def get_into(self, reference: S3ArtifactRef, private_sink: BinaryIO) -> ReadStatus:
+        """Read and verify once. Discard the entire private sink on any failure."""
+        result = self.open_exact(reference)
+        if not isinstance(result, OpenedVersion):
+            return result
+        try:
+            if not _verify_into(result.body, reference, private_sink):
                 return ReadStatus.UNVERIFIED
             private_sink.flush()
             return ReadStatus.VERIFIED
         except Exception:
             return ReadStatus.UNVERIFIED
         finally:
-            _close_body(body)
+            _close_body(result.body)
 
 
 def _verify_into(body: BinaryIO, reference: S3ArtifactRef, sink: BinaryIO) -> bool:

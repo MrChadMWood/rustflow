@@ -5,8 +5,8 @@ provider IPC](provider-upload-ipc.md). `serve_provider_once` dispatches one
 authenticated packet on the same connected Linux Unix `SOCK_SEQPACKET` socket
 and closes it. It supports the existing upload operation when a `put` callback
 is configured; `serve_upload_once` still enables upload only. The exact read is
-available only when the deployment configures `get_exact`. No runner, CLI, SDK,
-or live storage adapter uses this seam.
+available only when the deployment configures `get_exact`. There is an
+uninstalled S3 composition below; no runner, CLI or SDK activates it.
 
 ## Contract
 
@@ -59,6 +59,43 @@ Rust checks selected and returned identity and verifies byte count and SHA-256
 through EOF. No fd or upload acknowledgement alone authorizes consumption or
 fenced SQL acceptance. The local read fixture deliberately demonstrates that a
 sealed body of the right length can contain wrong bytes.
+
+## Offline S3 composition
+
+`tools.s3_provider_ipc.S3ProviderIPC(client, binding)` accepts only a dedicated,
+preconfigured trusted Botocore client and one [storage binding](artifact-references.md#uninstalled-botocore-provider-core-r32-m2-01-slice).
+It neither creates the client nor provisions a listener. Call `serve_once`
+serially on already accepted connections with trusted role UIDs and a trusted
+absolute deadline. The binding supplies the workspace, bucket, expected owner
+and byte cap; only the digest, count and (for reads) exact version come from
+the authenticated packet. There is no alternate endpoint, retry or fallback.
+
+The composition uses `S3Provider.put` for upload and `S3Provider.open_exact`
+for read. The latter checks S3 response metadata before handing off the owned
+stream. IPC length-bounds that stream into one sealed memfd, without running
+standalone `get_into` or hashing the download. Rust remains the sole exact-byte
+acceptance verifier, including for a same-length corrupt body that arrives as
+`RECEIVED`.
+
+In an environment already supplied with Botocore 1.44.10, run:
+
+```sh
+python3 -B -m unittest -v tools.tests.s3_provider_ipc_offline tools.tests.s3_provider_offline
+```
+
+This opt-in check sends real Unix packets and fds through the composed handler
+to real Botocore Stubber and an in-memory HTTP transport. Successful exchanges
+substitute peer UID lookup; the test also exercises real kernel wrong-peer
+refusal, and the separate fixtures below exercise distinct UIDs. No credentials,
+external sockets, Rust acceptance, or installed service are exercised here.
+
+**Activation blocker:** the bounded IPC exchange is not a total SDK deadline.
+The synchronous SDK may block in connection setup, request submission, response
+parsing, body reads, or close beyond the transport deadline. Per-operation
+socket timeouts and a one-attempt policy do not provide bounded execution or
+shutdown. Do not activate this seam without an independently enforced backend
+total deadline and bounded resource/shutdown policy. A late or interrupted
+upload remains unconfirmed; do not retry or infer that no version was written.
 
 ## Unwired Linux native caller
 
