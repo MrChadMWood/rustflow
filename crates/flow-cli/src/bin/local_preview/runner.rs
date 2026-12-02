@@ -32,6 +32,8 @@ use std::{
 
 #[path = "child.rs"]
 mod child;
+#[path = "lease.rs"]
+mod lease;
 #[path = "materialize.rs"]
 mod materialize;
 #[path = "object_io.rs"]
@@ -67,6 +69,8 @@ enum Error {
     CancelExclusionReleased,
     CancelUnknown,
     Child,
+    LeaseLost,
+    CompletionUnknown,
     Output,
     Artifact,
     Materialization,
@@ -106,6 +110,8 @@ impl Error {
                 "could not confirm local preview cancellation; inspect the retained task state"
             }
             Self::Child => "local worker exchange did not complete safely",
+            Self::LeaseLost => "local worker authority could not be confirmed; inspect the retained task state",
+            Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
             Self::Output => "could not write local report",
             Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
@@ -1381,7 +1387,7 @@ fn resume_linked(
     }
 }
 
-fn continue_linked<S: PreviewStore>(
+fn continue_linked<S: PreviewStore + Send>(
     target: S,
     python: &Path,
     workers: usize,
@@ -1428,7 +1434,7 @@ where
     )
 }
 
-fn run<S: PreviewStore>(
+fn run<S: PreviewStore + Send>(
     mut store: S,
     mode: Mode,
     python: &Path,
@@ -1553,7 +1559,7 @@ impl Drop for StopOnUnwind<'_> {
     }
 }
 
-fn run_workers<S: PreviewStore>(
+fn run_workers<S: PreviewStore + Send>(
     store: &S,
     python: &Path,
     workers: Workers,
@@ -1567,6 +1573,10 @@ where
 {
     let deployment = store.deployment();
     let configured = matches!(workers, Workers::Configured(..));
+    let renewable = S::ORDINARY_RENEWAL
+        && !configured
+        && link.is_none()
+        && (!graph.artifacts || graph.objects.is_some());
     let workers = match &workers {
         Workers::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect::<Vec<_>>(),
         Workers::Configured(revision, ids) => ids
@@ -1583,8 +1593,13 @@ where
         for worker in workers {
             match thread::Builder::new().spawn_scoped(scope, move || {
                 let _guard = StopOnUnwind(stop);
-                let result = open_worker(deployment)
-                    .and_then(|store| work(store, python, graph, worker, cas, stop));
+                let result = (|| {
+                    let store = open_worker(deployment)?;
+                    // Reserve exactly one control connection per worker before
+                    // any claim. Artifact/child work never owns this handle.
+                    let control = renewable.then(|| open_worker(deployment)).transpose()?;
+                    work(store, control, python, graph, worker, cas, stop)
+                })();
                 if !matches!(result, Ok(None)) {
                     stop.store(true, Ordering::Relaxed);
                 }
@@ -1818,8 +1833,9 @@ fn preflight_artifacts(
     Ok(())
 }
 
-fn work<S: PreviewStore>(
+fn work<S: PreviewStore + Send>(
     mut store: S,
+    mut control: Option<S>,
     python: &Path,
     graph: &Graph<'_>,
     worker: Worker<'_>,
@@ -1840,9 +1856,10 @@ where
         }
     };
     let managed = graph.objects.is_some();
+    let renewable = control.is_some();
     let mut exchange_error = None;
     loop {
-        if ((revision.is_some() || managed) && stop.load(Ordering::Relaxed))
+        if ((revision.is_some() || managed || renewable) && stop.load(Ordering::Relaxed))
             || (revision.is_some() && store.local_preview_placement_revision()? != revision)
         {
             return Ok(exchange_error);
@@ -1852,7 +1869,7 @@ where
         }
         let mut ran = false;
         for id in store.ready(None, MAX_TASKS)?.ready {
-            if (revision.is_some() || managed) && stop.load(Ordering::Relaxed) {
+            if (revision.is_some() || managed || renewable) && stop.load(Ordering::Relaxed) {
                 return Ok(exchange_error);
             }
             let entry = graph
@@ -1884,39 +1901,81 @@ where
                 Err(error) => return Err(error),
             };
             ran = true;
-            let result = match execute(
-                &store,
-                python,
-                entry,
-                &claim,
-                started,
-                cas,
-                graph.objects.as_ref(),
-            ) {
-                Ok(AttemptResult::Finished(value, limit)) => {
-                    finish(&mut store, &claim, Some(value), None, cas, limit, started).map(|_| ())
-                }
-                Ok(AttemptResult::Failed(stage)) => {
-                    finish(&mut store, &claim, None, stage, cas, None, started).map(|_| ())
-                }
-                Ok(AttemptResult::Retryable) => {
-                    // Do not issue a second mutation on an unknown recording
-                    // result: cancelling by invocation could target a newer attempt.
-                    if graph.objects.is_none() && store.record_preview_retry(&claim.fence)? {
-                        Ok(())
+            let prepare = |timing: Preparation<'_>| {
+                execute(
+                    &store,
+                    python,
+                    entry,
+                    &claim,
+                    timing,
+                    cas,
+                    graph.objects.as_ref(),
+                )
+            };
+            let prepared = if let Some(control) = control.as_mut() {
+                lease::supervise(control, &claim, started, |watch| {
+                    prepare(Preparation::Renewing(watch))
+                })
+                .and_then(|(result, window)| {
+                    let artifact = matches!(
+                        &result,
+                        AttemptResult::Finished(ReturnValue::Artifact(_), _)
+                    );
+                    let window = window.for_completion(
+                        control,
+                        &claim,
+                        entry.task.deadline_at_ms,
+                        artifact,
+                    )?;
+                    Ok((result, Publication::Fenced(window)))
+                })
+            } else {
+                prepare(Preparation::Legacy(started))
+                    .map(|result| (result, Publication::Legacy(started)))
+            };
+            let result = match prepared {
+                Ok((result, timing)) => {
+                    let retry = if matches!(&result, AttemptResult::Retryable) && !managed {
+                        timing.check().and_then(|()| {
+                            store
+                                .record_preview_retry(&claim.fence)
+                                .map_err(|error| timing.unconfirmed(error))
+                        })
                     } else {
-                        finish(&mut store, &claim, None, None, cas, None, started).map(|_| ())
+                        Ok(false)
+                    };
+                    match retry {
+                        Ok(true) => Ok(()),
+                        Ok(false) => {
+                            let (value, stage, limit) = match result {
+                                AttemptResult::Finished(value, limit) => (Some(value), None, limit),
+                                AttemptResult::Failed(stage) => (None, stage, None),
+                                AttemptResult::Retryable => (None, None, None),
+                            };
+                            finish(&mut store, &claim, value, stage, cas, limit, timing).map(|_| ())
+                        }
+                        Err(error) if renewable => Err(error),
+                        // Legacy callers also must not cancel an unconfirmed
+                        // retry record by invocation.
+                        Err(error) => return Err(error),
                     }
                 }
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
-                if managed {
+                if managed || (renewable && matches!(error, Error::CompletionUnknown)) {
                     // Neither repeat the mutation nor cancel by invocation:
                     // the commit may have landed, and a different fence may
                     // already own recovery. Expiry holds unresolved attempts.
                     stop.store(true, Ordering::Relaxed);
                     return Ok(Some(error));
+                }
+                if renewable {
+                    // No completion was issued. Leave this fence alone; under
+                    // Hold, expiry cannot admit a repeat. Other ready scalar
+                    // tasks can still finish while native expiry settles it.
+                    exchange_error = Some(error);
+                    break;
                 }
                 // No more authority is granted after an uncertain exchange or
                 // acceptance error. Cancellation of a claim preserves the hold;
@@ -1975,12 +2034,35 @@ enum AttemptResult {
     Retryable,
 }
 
+#[derive(Clone, Copy)]
+enum Preparation<'a> {
+    Legacy(Instant),
+    Renewing(&'a lease::Watch),
+}
+
+impl Preparation<'_> {
+    fn check(self) -> Result<()> {
+        match self {
+            Self::Legacy(_) => Ok(()),
+            Self::Renewing(watch) => watch.check(),
+        }
+    }
+
+    fn staging_deadline(self) -> Instant {
+        let start = match self {
+            Self::Legacy(started) => started,
+            Self::Renewing(_) => Instant::now(),
+        };
+        start + lease::STAGING_LIMIT
+    }
+}
+
 fn execute<S: PreviewStore>(
     store: &S,
     python: &Path,
     entry: &Entry<'_>,
     claim: &Admission,
-    started: Instant,
+    timing: Preparation<'_>,
     cas: Option<&LocalArtifacts>,
     objects: Option<&ObjectPlan>,
 ) -> Result<AttemptResult>
@@ -1990,7 +2072,7 @@ where
     use object_io::StagedObject;
 
     check_claim(entry, claim)?;
-    let deadline = started + Duration::from_secs(30);
+    let deadline = timing.staging_deadline();
     let mut stages = BTreeMap::new();
     let mut inline: BTreeMap<_, _> = entry
         .retained
@@ -1999,6 +2081,7 @@ where
         .collect();
     let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
     for evidence in &claim.predecessors {
+        timing.check()?;
         verify_predecessor(store, claim, evidence, entry.task.trigger_rule.is_some())?;
         // Control-only edges carry no result data.
         if !entry
@@ -2037,6 +2120,7 @@ where
             inline.insert(evidence.task.as_str(), value);
         }
     }
+    timing.check()?;
     let mut inputs = BTreeMap::new();
     let mut files = BTreeMap::new();
     for (name, upstream) in &entry.task.inputs {
@@ -2082,7 +2166,13 @@ where
         completed_empty: false,
         empty_asset: None,
     };
-    match child::run(python, &request, started, claim.lease_until_ms)? {
+    let reply = match timing {
+        Preparation::Legacy(started) => child::run(python, &request, started, claim.lease_until_ms),
+        Preparation::Renewing(watch) => child::run_renewed(python, &request, watch),
+    }?;
+    timing.check()?;
+    let deadline = timing.staging_deadline();
+    match reply {
         AttemptReply::Object => {
             let (stage, codec) = output.ok_or(Error::Child)?;
             Ok(
@@ -2181,7 +2271,44 @@ where
     let value = value
         .map(|value| stage_wire_return(value, cas, deadline))
         .transpose()?;
-    finish(store, claim, value, None, cas, None, started)
+    finish(
+        store,
+        claim,
+        value,
+        None,
+        cas,
+        None,
+        Publication::Legacy(started),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Publication {
+    Legacy(Instant),
+    Fenced(lease::Window),
+}
+
+impl Publication {
+    fn check(self) -> Result<()> {
+        match self {
+            Self::Legacy(_) => Ok(()),
+            Self::Fenced(window) => window.check(),
+        }
+    }
+
+    fn verification_deadline(self) -> Instant {
+        match self {
+            Self::Legacy(started) => started + lease::STAGING_LIMIT,
+            Self::Fenced(window) => window.verification_deadline(),
+        }
+    }
+
+    fn unconfirmed(self, error: impl Into<Error>) -> Error {
+        match self {
+            Self::Legacy(_) => error.into(),
+            Self::Fenced(_) => Error::CompletionUnknown,
+        }
+    }
 }
 
 fn finish<S: PreviewStore>(
@@ -2191,12 +2318,11 @@ fn finish<S: PreviewStore>(
     stage: Option<ObjectFailure>,
     cas: Option<&LocalArtifacts>,
     object_limit: Option<u64>,
-    started: Instant,
+    timing: Publication,
 ) -> Result<Option<flow_model::artifact_ref::ArtifactRef>>
 where
     Error: From<S::Error>,
 {
-    let deadline = started + Duration::from_secs(30);
     let artifact = match &value {
         Some(ReturnValue::Artifact(reference)) => Some(reference.clone()),
         _ => None,
@@ -2227,6 +2353,7 @@ where
             ResultBundle::outcome_digest,
         ),
     };
+    timing.check()?;
     let receipt = match bundle {
         Some(bundle) if artifact.is_some() => {
             match store.complete_artifact(
@@ -2234,7 +2361,7 @@ where
                 &bundle,
                 cas.ok_or(Error::Artifact)?,
                 object_limit,
-                deadline,
+                timing.verification_deadline(),
             ) {
                 Err(Error::Artifact) if object_limit.is_some() => {
                     // A definite pre-transaction storage refusal can become a stage
@@ -2246,17 +2373,21 @@ where
                         Some(ObjectFailure::OutputWrite),
                         cas,
                         None,
-                        started,
+                        timing,
                     );
                 }
-                result => result?,
+                result => result.map_err(|error| timing.unconfirmed(error))?,
             }
         }
-        Some(bundle) => store.complete_bundle(&completion, &bundle)?,
-        None => store.complete(&completion)?,
+        Some(bundle) => store
+            .complete_bundle(&completion, &bundle)
+            .map_err(|error| timing.unconfirmed(error))?,
+        None => store
+            .complete(&completion)
+            .map_err(|error| timing.unconfirmed(error))?,
     };
     if receipt.completion != completion {
-        return Err(Error::Native);
+        return Err(timing.unconfirmed(Error::Native));
     }
     Ok(artifact)
 }

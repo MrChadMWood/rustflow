@@ -1,0 +1,363 @@
+//! One acknowledged lease at a time, for one dispatched ordinary attempt.
+
+use super::{Error, Result, child::LEASE_MS};
+use flow_model::native_task::{Admission, TaskCommands};
+use std::{
+    sync::{Mutex, mpsc},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const RENEW_EVERY: Duration = Duration::from_secs(10);
+// Independent of the child limit: a blocked staging syscall must not keep an
+// attempt alive indefinitely. This cannot preempt the syscall itself.
+const SUPERVISION_LIMIT: Duration = Duration::from_secs(12 * 60);
+pub(super) const STAGING_LIMIT: Duration = Duration::from_secs(30);
+const SQL_RESERVE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    local: Instant,
+    until_ms: i64,
+    stop_at: Instant,
+}
+
+impl Window {
+    fn new(started: Instant, until_ms: i64, stop_at: Instant) -> Self {
+        Self {
+            // Sample before the command. Transaction/ack latency never counts
+            // as additional authority in the local clock.
+            local: stop_at.min(started + Duration::from_millis(u64::from(LEASE_MS))),
+            until_ms,
+            stop_at,
+        }
+    }
+
+    fn remaining(self) -> Duration {
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        self.local
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(wall.map_or(0, |wall| {
+                u64::try_from(self.until_ms.saturating_sub(wall)).unwrap_or(0)
+            })))
+    }
+
+    pub(super) fn check(self) -> Result<()> {
+        if self.remaining().is_zero() {
+            Err(Error::LeaseLost)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn renew(self, control: &mut impl TaskCommands, claim: &Admission) -> Result<Self> {
+        self.check()?;
+        let started = Instant::now();
+        let until = control
+            .renew(&claim.fence, LEASE_MS)
+            .map_err(|_| Error::LeaseLost)?;
+        // Do not revive local permission if the last confirmed window ran out
+        // while the next acknowledgement was outstanding.
+        self.check()?;
+        let acknowledged = Self::new(started, until, self.stop_at);
+        acknowledged.check()?;
+        Ok(acknowledged)
+    }
+
+    pub(super) fn for_completion(
+        self,
+        control: &mut impl TaskCommands,
+        claim: &Admission,
+        cutoff: Option<i64>,
+        artifact: bool,
+    ) -> Result<Self> {
+        self.check()?;
+        if cutoff != Some(self.until_ms)
+            && self.remaining() < SQL_RESERVE + if artifact { STAGING_LIMIT } else { RENEW_EVERY }
+        {
+            self.renew(control, claim)
+        } else {
+            Ok(self)
+        }
+    }
+
+    pub(super) fn verification_deadline(self) -> Instant {
+        Instant::now() + STAGING_LIMIT.min(self.remaining().saturating_sub(SQL_RESERVE))
+    }
+}
+
+pub(super) struct Watch(Mutex<Result<Window>>);
+
+impl Watch {
+    pub(super) fn check(&self) -> Result<()> {
+        self.window()?.check()
+    }
+
+    fn window(&self) -> Result<Window> {
+        let state = self.0.lock().map_err(|_| Error::LeaseLost)?;
+        match *state {
+            Ok(window) => Ok(window),
+            Err(_) => Err(Error::LeaseLost),
+        }
+    }
+}
+
+pub(super) fn supervise<T>(
+    control: &mut (impl TaskCommands + Send),
+    claim: &Admission,
+    started: Instant,
+    prepare: impl FnOnce(&Watch) -> Result<T>,
+) -> Result<(T, Window)> {
+    supervise_with(
+        claim,
+        started,
+        |window| window.renew(control, claim),
+        prepare,
+    )
+}
+
+fn supervise_with<T>(
+    claim: &Admission,
+    started: Instant,
+    mut renew: impl FnMut(Window) -> Result<Window> + Send,
+    prepare: impl FnOnce(&Watch) -> Result<T>,
+) -> Result<(T, Window)> {
+    let initial = Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT);
+    initial.check()?;
+    let watch = Watch(Mutex::new(Ok(initial)));
+    thread::scope(|scope| {
+        // Drop the sender on unwind as well, so a panic cannot keep the scope
+        // waiting on an idle renewer. Never hold the state lock across SQLite.
+        let (done, wake) = mpsc::channel::<()>();
+        let status = &watch;
+        let renewer = thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let mut window = initial;
+                // Schedule from before the claim, not after slow staging.
+                let mut next = started + RENEW_EVERY;
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    wake.recv_timeout(next.saturating_duration_since(Instant::now()))
+                {
+                    next = Instant::now() + RENEW_EVERY;
+                    let updated = renew(window);
+                    let mut state = status.0.lock().expect("lease status lock");
+                    match updated {
+                        Ok(confirmed) => {
+                            window = confirmed;
+                            *state = Ok(confirmed);
+                        }
+                        Err(error) => {
+                            *state = Err(error);
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|_| Error::LeaseLost)?;
+        let prepared = prepare(&watch);
+        drop(done);
+        // A renewal already in flight must finish before we use the prepared
+        // result. In particular, an unacknowledged renewal is not permission
+        // to submit completion even if the preceding window is still live.
+        renewer.join().map_err(|_| Error::LeaseLost)?;
+        let window = watch.window()?;
+        window.check()?;
+        Ok((prepared?, window))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::store::open_sqlite_worker;
+    use flow_model::{
+        identity::blob_digest,
+        native_task::{
+            Cancellation, Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus,
+        },
+        preview_submission::PreviewSubmission,
+        result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+    };
+    use flow_store::native_task::{
+        SqliteTaskStore,
+        local_preview::{NAMESPACE, RUN, output_contract},
+    };
+    use std::{collections::BTreeMap, fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+
+    struct TestDb(PathBuf);
+
+    impl TestDb {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("flow-local-renew-{}-{label}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            Self(root)
+        }
+
+        fn dispatch(&self) -> (SqliteTaskStore, SqliteTaskStore, Admission, String, i64) {
+            let path = self.0.join("run.sqlite");
+            let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+            let digest = blob_digest(b"renew-test");
+            let invocation = Invocation {
+                id: InvocationId {
+                    run: RUN.into(),
+                    revision: digest.clone(),
+                    task: "work".into(),
+                },
+                definition: digest.clone(),
+                inputs: digest,
+                output_contract: output_contract(),
+                loss_policy: LossPolicy::Hold,
+            };
+            let cutoff = i64::try_from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap()
+                + 30_000;
+            store
+                .submit_local_preview_plan_with_deadlines(
+                    &[PreviewSubmission {
+                        invocation: &invocation,
+                        predecessors: &[],
+                        retry: None,
+                    }],
+                    None,
+                    &[],
+                    &BTreeMap::from([("work".into(), cutoff)]),
+                )
+                .unwrap();
+            let worker = store.register_worker("test-worker").unwrap();
+            let claim = store
+                .claim(&invocation.id, &worker, 20_000)
+                .unwrap()
+                .unwrap();
+            let control = open_sqlite_worker(&path, store.deployment()).unwrap();
+            (store, control, claim, worker, cutoff)
+        }
+    }
+
+    impl Drop for TestDb {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn prepared(claim: &Admission) -> (Completion, ResultBundle) {
+        let bundle = ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Bool(false)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        let completion = Completion {
+            fence: claim.fence.clone(),
+            commit: format!("local:{}", claim.fence.attempt),
+            status: OutcomeStatus::Succeeded,
+            outcome: bundle.outcome_digest(),
+        };
+        (completion, bundle)
+    }
+
+    #[test]
+    fn final_refresh_uses_the_original_cutoff_and_fence() {
+        let db = TestDb::new("refresh");
+        let (mut work, mut control, claim, _, cutoff) = db.dispatch();
+        let now = Instant::now();
+        let initial = Window::new(now, claim.lease_until_ms, now + SUPERVISION_LIMIT);
+        assert!(claim.lease_until_ms < cutoff);
+        let window = initial
+            .for_completion(&mut control, &claim, Some(cutoff), true)
+            .unwrap();
+        assert_eq!(window.until_ms, cutoff);
+        let (completion, bundle) = prepared(&claim);
+        assert_eq!(
+            work.complete_bundle(&completion, &bundle)
+                .unwrap()
+                .completion,
+            completion
+        );
+        assert!(matches!(
+            window.renew(&mut control, &claim),
+            Err(Error::LeaseLost)
+        ));
+        assert_eq!(
+            work.lookup(&completion.commit).unwrap().unwrap().completion,
+            completion
+        );
+    }
+
+    #[test]
+    fn cancellation_during_preparation_cannot_hand_off_a_result() {
+        let db = TestDb::new("cancel");
+        let (mut work, mut control, claim, worker, _) = db.dispatch();
+        let id = &claim.fence.invocation;
+        let (completion, bundle) = prepared(&claim);
+        assert_eq!(work.cancel(id).unwrap(), Cancellation::HeldForRecovery);
+        // Only accelerate scheduling the first renewal, not the native clock.
+        let started = Instant::now() - RENEW_EVERY;
+        let result = supervise(&mut control, &claim, started, |watch| {
+            let until = Instant::now() + Duration::from_secs(7);
+            while watch.check().is_ok() {
+                assert!(
+                    Instant::now() < until,
+                    "renewal did not observe cancellation"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(()) // even a successful late preparation must not be published
+        });
+        assert!(matches!(result, Err(Error::LeaseLost)));
+        assert!(work.complete_bundle(&completion, &bundle).is_err());
+        assert!(work.lookup(&completion.commit).unwrap().is_none());
+        assert!(work.claim(id, &worker, LEASE_MS).unwrap().is_none());
+    }
+
+    #[test]
+    fn committed_but_unacknowledged_renewal_cannot_hand_off_a_result() {
+        let db = TestDb::new("missing-ack");
+        let (mut work, mut control, claim, worker, cutoff) = db.dispatch();
+        let (committed, observe_commit) = mpsc::channel();
+        let (prepared_tx, observe_prepared) = mpsc::channel();
+        let fence = &claim;
+        let result = supervise_with(
+            &claim,
+            Instant::now() - RENEW_EVERY,
+            move |window| {
+                let renewed = window.renew(&mut control, fence)?;
+                committed.send(renewed.until_ms).unwrap();
+                observe_prepared
+                    .recv_timeout(Duration::from_secs(7))
+                    .unwrap();
+                Err(Error::LeaseLost) // discard the already-committed acknowledgement
+            },
+            |watch| {
+                assert_eq!(
+                    observe_commit.recv_timeout(Duration::from_secs(7)).unwrap(),
+                    cutoff
+                );
+                assert!(watch.check().is_ok()); // preceding window is still live
+                prepared_tx.send(()).unwrap();
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(Error::LeaseLost)));
+        let (completion, _) = prepared(&claim);
+        assert!(work.lookup(&completion.commit).unwrap().is_none());
+        // The native dispatch still exists under the renewed lease. A missing
+        // ack doesn't mean rollback or authorize a duplicate launch.
+        assert!(
+            work.claim(&claim.fence.invocation, &worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+}

@@ -92,10 +92,11 @@ stderr are suppressed by the worker, and native diagnostics do not print child
 output, source, arguments, paths, or exceptions. The JSON report intentionally
 contains accepted scalar results; do not return secrets as results.
 
-The exchange deadline is at most 30 seconds from claim start and at least five
-seconds before the 35-second native lease deadline. The runner bounds both pipe
-directions and attempts process-group cleanup when the exchange ends. A missing,
-oversized, malformed, timed-out, or otherwise unusable reply is not a confirmed
+The runner bounds both pipe directions and attempts process-group cleanup when
+the exchange ends. Unconfigured ordinary SQLite scalar and managed-object
+execution renews the native lease independently of the exchange, subject to the
+retained cutoff where supported. See the [runner limits and scope](../runbooks/local-preview.md#linux-process-and-resource-controls).
+A missing, oversized, malformed, timed-out, or otherwise unusable reply is not a confirmed
 task failure: the claim is held, not executed again. An interrupted runner may
 leave an unresolved dispatch which is treated as held after lease expiry; a hold
 is not proof that the process or external effects stopped. Native acceptance

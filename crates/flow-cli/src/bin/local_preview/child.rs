@@ -22,6 +22,8 @@ use std::{
 pub const LEASE_MS: u32 = 35_000;
 const LEASE_MARGIN_MS: u32 = 5_000;
 const TICK: Duration = Duration::from_millis(5);
+const PIPE_LIMIT: Duration = Duration::from_secs(5);
+const CHILD_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 struct Deadline {
     local: Instant,
@@ -74,6 +76,29 @@ pub fn run(
             .saturating_sub(i64::from(LEASE_MARGIN_MS))
             .max(0),
     };
+    run_with(python, request, || deadline.live(), None)
+}
+
+pub(super) fn run_renewed(
+    python: &Path,
+    request: &Request<'_>,
+    lease: &super::lease::Watch,
+) -> Result<AttemptReply> {
+    let supervised_until = Instant::now() + CHILD_LIMIT;
+    run_with(
+        python,
+        request,
+        || Instant::now() < supervised_until && lease.check().is_ok(),
+        Some(PIPE_LIMIT),
+    )
+}
+
+fn run_with(
+    python: &Path,
+    request: &Request<'_>,
+    live: impl Fn() -> bool,
+    pipe_limit: Option<Duration>,
+) -> Result<AttemptReply> {
     let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
     let batch = request
         .requested_assets
@@ -82,7 +107,8 @@ pub fn run(
         python,
         "flow_sdk._local_worker",
         &frame,
-        deadline,
+        live,
+        pipe_limit,
     )?)? {
         reply @ AttemptReply::Object
             if request
@@ -188,16 +214,29 @@ fn verify_static(python: &Path, request: serde_json::Value) -> Result<()> {
         local: Instant::now() + Duration::from_secs(5),
         unix_ms: i64::MAX,
     };
-    match exchange(python, "flow_sdk._local_repair", &frame, deadline) {
+    match exchange(
+        python,
+        "flow_sdk._local_repair",
+        &frame,
+        || deadline.live(),
+        None,
+    ) {
         Ok(reply) if reply == b"OK" => Ok(()),
         _ => Err(Error::Contract),
     }
 }
 
-fn exchange(python: &Path, module: &str, frame: &[u8], deadline: Deadline) -> Result<Vec<u8>> {
-    if frame.len() > MAX_REQUEST_BYTES || !deadline.live() {
+fn exchange(
+    python: &Path,
+    module: &str,
+    frame: &[u8],
+    live: impl Fn() -> bool,
+    pipe_limit: Option<Duration>,
+) -> Result<Vec<u8>> {
+    if frame.len() > MAX_REQUEST_BYTES || !live() {
         return Err(Error::Child);
     }
+    let write_until = pipe_limit.map(|limit| Instant::now() + limit);
     let child = Command::new(python)
         .args(["-I", "-m", module])
         .env_clear()
@@ -215,8 +254,14 @@ fn exchange(python: &Path, module: &str, frame: &[u8], deadline: Deadline) -> Re
     nonblock(stdout.as_ref().ok_or(Error::Child)?)?;
     let mut todo = frame;
     let mut reply = Vec::new();
+    let mut read_until = None;
     let mut chunk = [0; MAX_REPLY_BYTES + 1];
-    while deadline.live() {
+    let transport_live = |writing: bool, read_until: Option<Instant>| {
+        let now = Instant::now();
+        (!writing || write_until.is_none_or(|until| now < until))
+            && read_until.is_none_or(|until| now < until)
+    };
+    while live() && transport_live(stdin.is_some(), read_until) {
         let mut progressed = false;
         if let Some(write) = stdin.as_mut() {
             match write.write(todo) {
@@ -238,8 +283,14 @@ fn exchange(python: &Path, module: &str, frame: &[u8], deadline: Deadline) -> Re
         }
         if let Some(read) = stdout.as_mut() {
             match read.read(&mut chunk) {
-                Ok(0) => stdout = None,
+                Ok(0) => {
+                    stdout = None;
+                    read_until =
+                        read_until.or_else(|| pipe_limit.map(|limit| Instant::now() + limit));
+                }
                 Ok(n) if n <= MAX_REPLY_BYTES - reply.len() => {
+                    read_until =
+                        read_until.or_else(|| pipe_limit.map(|limit| Instant::now() + limit));
                     reply.extend_from_slice(&chunk[..n]);
                     progressed = true;
                 }
@@ -266,7 +317,7 @@ fn exchange(python: &Path, module: &str, frame: &[u8], deadline: Deadline) -> Re
             let status = child.0.wait();
             child.2 = true;
             let status = status.map_err(|_| Error::Child)?;
-            return if status.success() && deadline.live() {
+            return if status.success() && live() && transport_live(false, read_until) {
                 Ok(reply)
             } else {
                 Err(Error::Child)
@@ -304,10 +355,11 @@ mod tests {
             &path,
             "unused",
             b"request",
-            Deadline {
-                local: Instant::now() + Duration::from_secs(3),
-                unix_ms: i64::MAX,
+            {
+                let until = Instant::now() + Duration::from_secs(3);
+                move || Instant::now() < until
             },
+            None,
         );
         fs::remove_file(path).unwrap();
         let pid: u32 = std::str::from_utf8(&reply.unwrap())

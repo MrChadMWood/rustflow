@@ -156,14 +156,14 @@ print(json.dumps(report))
 """
 
 
-def fixture_wheel(root):
+def fixture_wheel(root, codec_source=CODEC):
     """Build a tiny pure-Python wheel with no build dependencies or network."""
     wheel = root / f"{PROJECT}-1.0-py3-none-any.whl"
     dist = f"{PROJECT}-1.0.dist-info"
     files = {
         f"{PROJECT}/__init__.py": "",
         f"{PROJECT}/model.py": MODEL,
-        f"{PROJECT}/codec.py": CODEC,
+        f"{PROJECT}/codec.py": codec_source,
         f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: {PROJECT}\nVersion: 1.0\n",
         f"{dist}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
@@ -181,7 +181,7 @@ def fixture_wheel(root):
     return wheel
 
 
-def install(root, wheel, env):
+def install(root, wheel, env, *, codec_source=CODEC):
     venv = root / "venv"
     command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
     bin_dir = venv / "bin"
@@ -193,7 +193,7 @@ def install(root, wheel, env):
         root,
         env,
     )
-    fixture = fixture_wheel(root)
+    fixture = fixture_wheel(root, codec_source)
     command(
         "offline fixture install",
         [python, *PIP, "install", "--no-index", fixture],

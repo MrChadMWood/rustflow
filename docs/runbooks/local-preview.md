@@ -588,14 +588,45 @@ source and execution contract.
 
 ### Linux process and resource controls
 
-The ordinary native runner starts Python in an isolated interpreter mode, with
-a cleared environment and a separate Linux process group. It bounds the
-request and reply frames and the worker exchange time (at most 30 seconds,
-with a five-second margin before the native lease deadline). On exchange exit
-or failure it attempts to kill processes still in that group and reap the
-leader. A process that leaves the group is not covered; abrupt loss of the
-runner can bypass cleanup. Cancellation and lease loss fence durable acceptance
-but do not prove a process or external effect stopped.
+The ordinary native runner starts a fresh isolated Python interpreter for each
+attempt, with a cleared environment and a separate Linux process group. On
+exchange exit or failure it attempts to kill processes still in that group and
+reap the leader. A process that leaves the group is not covered; abrupt loss of
+the runner can bypass cleanup. Cancellation and lease loss fence durable
+acceptance but do not prove a process or external effect stopped.
+
+Unconfigured SQLite `run` and `resume` share one renewable attempt path for
+scalar and managed object results. Each active worker reserves one separate
+SQLite connection for lease renewal. It requests a 35-second lease and renews
+about every 10 seconds during input staging, child execution (including Python
+decoding and encoding), and output installation. An explicit `deadline_at_ms`,
+where supported, still caps the native lease and is not reset by renewal or
+resume. Cancellation and renewal contend for the native fence; the supervisor
+observes rejection at renewal or the native command rejects the late result.
+
+The request pipe and the reply from its first byte or EOF each have a
+five-second budget and unchanged frame limits. Waiting for the child, including
+import and codec hooks, is bounded separately at ten minutes. Runner-side input
+staging and output installation each have a 30-second budget. Renewal stops by
+twelve minutes from claim start, even if a staging syscall is stuck; the runner
+cannot interrupt an arbitrary blocked filesystem syscall.
+
+Before publishing a result, the runner joins the renewal operation and may
+refresh the same fence once to leave time for native acceptance. The final
+native artifact verification/sync is **not renewed concurrently**: it has at
+most 30 seconds and reserves five seconds of the last acknowledged lease for
+the SQL handoff. Slow final verification can still fail despite successful
+staging. The native transaction rechecks the fence. If renewal or completion
+cannot be confirmed, inspect retained state. An unresolved dispatch stays held
+after its last lease expires; the runner does not cancel a possibly newer
+attempt, resubmit the completion, or rerun the body based on a missing reply.
+An unconfirmed completion with no visible receipt is not proof of rollback;
+this runner does not durably spool the unconfirmed completion for replay.
+Explicit `RetryTask` classification remains a separate durable retry decision.
+
+PostgreSQL, configured placement, linked reruns, legacy artifact returns, and
+materialization retain their existing exchange bound (at most 30 seconds, with
+a five-second margin before the native lease deadline).
 
 There are no per-task CPU, memory, process-count, filesystem, or network quotas
 on this route. Process groups and isolated Python imports are not a sandbox;
@@ -610,6 +641,7 @@ exact wheel under test:
 ```sh
 python3 -B tests/installed/local_preview.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_environment.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_artifact.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_materialization.py /absolute/path/to/preview.whl --postgres

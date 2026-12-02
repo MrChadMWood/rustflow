@@ -32,6 +32,8 @@ use std::{
 
 // Ordinary preview operations not already on the native task command port.
 pub(super) trait PreviewStore: TaskCommands {
+    const ORDINARY_RENEWAL: bool;
+
     fn configure_local_preview(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -76,8 +78,10 @@ pub(super) trait PreviewStore: TaskCommands {
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty, $submit:ident, $verify:ident) => {
+    ($store:ty, $submit:ident, $verify:ident, $renewal:literal) => {
         impl PreviewStore for $store {
+            const ORDINARY_RENEWAL: bool = $renewal;
+
             fn configure_local_preview(
                 &mut self,
                 tasks: &[PreviewSubmission<'_>],
@@ -235,8 +239,8 @@ fn verify_postgres(
     store.verify_local_preview_plan(tasks).map_err(Into::into)
 }
 
-impl_preview_store!(SqliteTaskStore, submit_sqlite, verify_sqlite);
-impl_preview_store!(PostgresTasks, submit_postgres, verify_postgres);
+impl_preview_store!(SqliteTaskStore, submit_sqlite, verify_sqlite, true);
+impl_preview_store!(PostgresTasks, submit_postgres, verify_postgres, false);
 
 impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {
