@@ -11,6 +11,11 @@ use std::{
 };
 use store::{Backend, SocketEndpoint};
 
+// Like owned_control::Acceptance, this boundary has no installed selector.
+#[cfg(test)]
+#[path = "recovery/prepared_ordinary.rs"]
+pub(super) mod prepared_ordinary;
+
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Status,
