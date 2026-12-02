@@ -167,7 +167,7 @@ class LocalRepair(unittest.TestCase):
         package = site / "flow_sdk"
         package.mkdir()
         (package / "__init__.py").touch()
-        for name in ("local.py", "_local_repair.py"):
+        for name in ("local.py", "_local_repair.py", "_local_object.py"):
             shutil.copyfile(SDK / name, package / name)
 
     def invoke(self, frame):

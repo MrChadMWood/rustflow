@@ -3,6 +3,7 @@
 import os
 import sys
 
+from . import _local_object
 from .local import (
     COMPLETED_EMPTY,
     RetryTask,
@@ -12,6 +13,7 @@ from .local import (
     _completed_empty_producer,
     _decode,
     _encode,
+    _has_objects,
     _identifier,
     _materialization_graph,
     _mixed_producer,
@@ -19,6 +21,7 @@ from .local import (
     _reject_all_done,
     _reject_deadlines,
     _reject_extended_retry,
+    _reject_objects,
     _reject_subsettable,
     _scalar,
     _subset_pair_producer,
@@ -27,8 +30,9 @@ from .local import (
     _version_one,
 )
 
-# The coordinator owns artifact storage. Only bounded inline bytes cross this pipe.
+# The coordinator owns artifact storage. Object bytes stay off the protocol pipe.
 _HEX_DIGITS = frozenset("0123456789abcdef")
+_NO_OBJECT_IO = object()
 
 
 def _input_value(value, artifacts):
@@ -44,6 +48,33 @@ def _input_value(value, artifacts):
         ):
             return bytes.fromhex(text)
     raise ValueError("invalid worker input value")
+
+
+def _object_staging(message, inputs, name, tasks):
+    options = tasks.get(name)
+    if options is None:
+        raise ValueError("worker task does not match local plan")
+    expected_inputs = {
+        parameter: tasks[producer]["output_codec"]
+        for parameter, producer in options["inputs"].items()
+        if "output_codec" in tasks[producer]
+    }
+    expected_output = options.get("output_codec")
+    fields = {"inputs", "output"} if expected_output is not None else {"inputs"}
+    if type(message) is not dict or message.keys() != fields:
+        raise ValueError("invalid object worker request")
+    handles = message["inputs"]
+    if (
+        type(handles) is not dict or handles.keys() != expected_inputs.keys()
+        or inputs.keys() & handles.keys()
+        or (inputs.keys() | handles.keys()) != options["inputs"].keys()
+    ):
+        raise ValueError("object inputs do not match local plan")
+    for parameter, expected in expected_inputs.items():
+        _local_object.handle(handles[parameter], expected)
+    if expected_output is not None:
+        _local_object.handle(message["output"], expected_output)
+    return message
 
 
 def _request(raw):
@@ -62,6 +93,7 @@ def _request(raw):
         ):
             raise ValueError("invalid mixed worker request")
         code, tasks = _plan(message["source"])
+        _reject_objects(tasks.values())
         _reject_deadlines(tasks.values())
         empty_asset = message["empty_asset"]
         producer = _mixed_producer(_task_entries(tasks), empty_asset)
@@ -82,12 +114,14 @@ def _request(raw):
         ):
             raise ValueError("invalid completed-empty worker request")
         code, tasks = _plan(message["source"])
+        _reject_objects(tasks.values())
         _reject_deadlines(tasks.values())
         producer = _completed_empty_producer(_task_entries(tasks))
         if message["task"] != producer["name"]:
             raise ValueError("completed-empty worker request does not match local plan")
         return code, producer["name"], {}, False, False, None, None, True
     artifacts = message.pop("artifacts", False)
+    object_io = message.pop("object_io", _NO_OBJECT_IO)
     singular = "requested_asset" in message
     pair = "requested_assets" in message
     if singular and pair:
@@ -124,6 +158,13 @@ def _request(raw):
     inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
     parameter = "requested_assets" if pair else "requested_asset" if singular else None
     code, tasks = _plan(message["source"], subset_parameter=parameter)
+    if _has_objects(tasks.values()):
+        if artifacts or parameter is not None or materialization_assets is not None:
+            raise ValueError("invalid route for object worker request")
+        staging = _object_staging(object_io, inputs, name, tasks)
+        return code, name, inputs, False, False, None, None, False, None, staging
+    if object_io is not _NO_OBJECT_IO:
+        raise ValueError("object worker request needs an object plan")
     if artifacts:
         _reject_deadlines(tasks.values())
         _reject_all_done(tasks.values())
@@ -175,7 +216,17 @@ def _execute(
     requested_asset=None,
     completed_empty=False,
     empty_asset=None,
+    object_io=None,
 ):
+    if object_io is not None:
+        try:
+            decoded = {
+                parameter: _local_object.decode(staged)
+                for parameter, staged in object_io["inputs"].items()
+            }
+        except Exception:
+            return {"version": 1, "status": "object_failed", "stage": "decode"}
+        inputs = inputs | decoded
     namespace = {"__name__": "_flow_local_source"}
     # Module initialization and import errors are not task classifications.
     exec(code, namespace)
@@ -195,6 +246,11 @@ def _execute(
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}
         raise
+    if object_io is not None and "output" in object_io:
+        failure = _local_object.encode(object_io["output"], value)
+        if failure is not None:
+            return {"version": 1, "status": "object_failed", "stage": failure}
+        return {"version": 1, "status": "object"}
     if completed_empty:
         status = "completed_empty" if value is COMPLETED_EMPTY else "failed"
         return {"version": 1, "status": status}

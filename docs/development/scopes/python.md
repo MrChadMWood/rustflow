@@ -16,15 +16,15 @@ APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
 Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`
 for strict JSON-shaped Python values (string keys, lists, finite floats and
-exact integers within the documented parser limits). Use `"pickle"` for
+signed 64-bit integers, with no automatic coercion). Use `"pickle"` for
 explicitly trusted protocol-5 Python data, or
 `output_codec={"id": "custom", "version": 1, "module": "my_codec"}` for an
 ordinary installed module exposing `encode(value, file, version)` and
 `decode(file, version)`. Opt in to each general-Python decoder in trusted
 source; no automatic fallback. An optional `max_bytes` in a codec declaration
 overrides the 16 MiB default within 1 byte–64 MiB. Each attempt may stage up to
-128 MiB of distinct predecessor objects, in addition to its output. Object classes and codecs must be
-importable from the worker's normal installed packages, not from a dynamic
+128 MiB of distinct predecessor objects, in addition to its output. Object
+classes and codecs must be importable from ordinary installed packages, not from a dynamic
 DAG namespace. This cut uses explicit codec selection and imports of these
 packages inside task bodies; broader project loading remains open.
 

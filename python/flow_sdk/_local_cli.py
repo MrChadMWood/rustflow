@@ -35,7 +35,7 @@ def _add_artifact_root(parser):
     parser.add_argument(
         "--artifact-root",
         metavar="PATH",
-        help="existing private local artifact store for bounded bytes returns",
+        help="existing private local artifact store for bytes or declared task objects",
     )
 
 
@@ -201,6 +201,10 @@ def main(argv=None):
             _add_yaml(command)
         _add_backend(command, db_help=db_help)
         _add_artifact_root(command)
+        command.add_argument(
+            "--max-attempts", type=int, choices=(1,),
+            help="stop after one attempt (SQLite object plans with one worker)",
+        )
         worker_selection = command.add_mutually_exclusive_group()
         worker_selection.add_argument("--workers", type=int, choices=(1, 2))
         worker_selection.add_argument(
@@ -492,6 +496,7 @@ def main(argv=None):
                 yaml=yaml,
                 artifact_root=options.artifact_root,
                 placement=placement,
+                max_attempts=options.max_attempts,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

@@ -19,6 +19,8 @@ import sys
 import tokenize
 import warnings
 
+from ._local_object import descriptor as _codec_descriptor
+
 __all__ = [
     "COMPLETED_EMPTY",
     "LocalCommandError",
@@ -62,7 +64,8 @@ _NATIVE_KEY = re.compile(r"[a-zA-Z_0-9.:-]{1,128}\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _MATERIALIZATION_ID = re.compile(r"materialization:sha256:[0-9a-f]{64}\Z")
 _WORKSPACE_ID = re.compile(r"workspace:r128:[0-9a-f]{32}\Z")
-_ARTIFACT_COUNT = re.compile(r"(?:0|[1-9][0-9]{0,3})\Z")
+_ARTIFACT_COUNT = re.compile(r"(?:0|[1-9][0-9]{0,7})\Z")
+_OBJECT_FAILURE_STAGES = ("input_read", "decode", "encode", "size_limit", "output_write")
 _STATUSES = frozenset(
     {
         "succeeded", "failed", "blocked", "pending", "held", "retry_waiting",
@@ -72,6 +75,8 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
+_OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite run or resume with --artifact-root"
+_OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
 _MATERIALIZATION_UNKNOWN = (
     "; outcome unknown, inspect materialization before taking further action"
@@ -221,6 +226,7 @@ def task(
     trigger_rule=None,
     assets=None,
     subsettable=False,
+    output_codec=_OBJECT_OMITTED,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
@@ -255,9 +261,18 @@ def task(
     For one key, declare two to four keys and take only ``requested_asset``.
     For two keys on SQLite, declare three to four keys and take only
     ``requested_assets``.
+
+    Set ``output_codec`` to ``"json"``, ``"pickle"``, or a literal dict with
+    ``id``, optional ``version`` (default 1), and optional ``max_bytes``
+    (default 16 MiB; from 1 byte to 64 MiB). Built-ins require version 1.
+    For ``id="custom"``, name an importable ``module`` providing
+    ``encode(value, file, version)`` and ``decode(file, version)``. Use pickle
+    and custom codecs only with trusted code and object stores.
     """
     if deadline_at_ms is not _DEADLINE_OMITTED and not _positive_i64(deadline_at_ms):
         raise ValueError(_DEADLINE_VALUE_ERROR)
+    if output_codec is not _OBJECT_OMITTED:
+        _codec_descriptor(output_codec)
     if function is None:
         return lambda function: function
     return function
@@ -298,14 +313,14 @@ def _task_options(node):
         if (
             option not in (
                 "inputs", "retry", "deadline_at_ms", "after", "trigger_rule",
-                "assets", "subsettable",
+                "assets", "subsettable", "output_codec",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
-                "@task accepts only inputs, retry, deadline_at_ms, after, trigger_rule, assets "
-                "and subsettable, each at most once",
+                "@task accepts only inputs, retry, deadline_at_ms, after, trigger_rule, assets, "
+                "subsettable and output_codec, each at most once",
             )
         seen.add(option)
         if option == "deadline_at_ms":
@@ -331,6 +346,9 @@ def _task_options(node):
                 raise _declaration_error(value, "subsettable must be literal True")
             options["subsettable"] = True
             continue
+        if option == "output_codec":
+            options[option] = _task_codec(value)
+            continue
         if not isinstance(value, ast.Dict):
             raise _declaration_error(value, f"{option} must be a literal dictionary")
         options[option] = (
@@ -351,6 +369,25 @@ def _task_options(node):
             node, "subsettable requires two to four assets and no inputs, after, or retry"
         )
     return options
+
+
+def _task_codec(node):
+    value = None
+    if isinstance(node, ast.Constant):
+        value = node.value
+    elif isinstance(node, ast.Dict):
+        value = {}
+        for key, item in zip(node.keys, node.values):
+            if (
+                not isinstance(key, ast.Constant) or type(key.value) is not str
+                or key.value in value or not isinstance(item, ast.Constant)
+            ):
+                raise _declaration_error(node, "output_codec requires distinct literal fields")
+            value[key.value] = item.value
+    try:
+        return _codec_descriptor(value)
+    except ValueError as exc:
+        raise _declaration_error(node, str(exc)) from None
 
 
 def _task_after(value):
@@ -616,6 +653,14 @@ def _plan(source, *, subset_parameter=None):
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
+    if _has_objects(tasks.values()) and (
+        has_asset_declaration
+        or any(
+            not options.keys().isdisjoint(("trigger_rule", "retry", "deadline_at_ms", "subsettable"))
+            for options in tasks.values()
+        )
+    ):
+        raise ValueError("output_codec cannot share a plan with assets, all_done, retry or deadlines")
     if has_asset_declaration or any("trigger_rule" in options for options in tasks.values()):
         _reject_deadlines(
             tasks.values(), reason="plans with asset declarations or all_done are unsupported"
@@ -1017,6 +1062,15 @@ def _task_entries(tasks):
     return [{"name": name, **options} for name, options in tasks.items()]
 
 
+def _has_objects(tasks):
+    return any("output_codec" in entry for entry in tasks)
+
+
+def _reject_objects(tasks):
+    if _has_objects(tasks):
+        raise ValueError(_OBJECT_SCOPE_ERROR)
+
+
 def _reject_subsettable(tasks):
     if any("subsettable" in entry for entry in tasks):
         raise ValueError("subsettable tasks require selected materialization")
@@ -1160,6 +1214,8 @@ def _execution_request(
     artifact_root=None,
     placement=None,
     unconfigured_scalar_sqlite=False,
+    unconfigured_object_sqlite=False,
+    max_attempts=None,
 ):
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
@@ -1173,6 +1229,14 @@ def _execution_request(
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source) if yaml is None else _yaml_execution_plan(source, yaml)
+    objects = _has_objects(plan["tasks"])
+    if objects and not unconfigured_object_sqlite:
+        raise ValueError(_OBJECT_SCOPE_ERROR)
+    attempt_args = []
+    if max_attempts is not None:
+        if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
+            raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
+        attempt_args = ["--max-attempts", "1"]
     if not unconfigured_scalar_sqlite:
         _reject_deadlines(plan["tasks"])
         _reject_all_done(plan["tasks"])
@@ -1186,7 +1250,7 @@ def _execution_request(
         # Keep the original plan intact; native preflight checks the proposed edit.
         plan["repair_source"] = _read_source(repair_source)
     frame = _encode(plan)
-    return _execution_args(command, [*arguments, *artifact_args], workers), frame
+    return _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers), frame
 
 
 def _run_request(
@@ -1199,6 +1263,7 @@ def _run_request(
     yaml=None,
     artifact_root=None,
     placement=None,
+    max_attempts=None,
 ):
     if placement is not None and yaml is None:
         if artifact_root is not None:
@@ -1214,11 +1279,19 @@ def _run_request(
         yaml=yaml,
         artifact_root=artifact_root,
         placement=placement,
+        max_attempts=max_attempts,
         unconfigured_scalar_sqlite=(
             command in ("run", "resume")
             and not postgres
             and artifact_root is None
             and placement is None
+        ),
+        unconfigured_object_sqlite=(
+            command in ("run", "resume")
+            and not postgres
+            and artifact_root is not None
+            and placement is None
+            and yaml is None
         ),
     )
     if command == "run" and not postgres and placement is None:
@@ -1533,7 +1606,7 @@ def _check_rerun(lineage, *, allow_recomputed):
             commits.add(receipt["commit"])
 
 
-def _check_artifact(ref):
+def _check_artifact(ref, *, limit=_ARTIFACT_LIMIT):
     if (
         type(ref) is not dict
         or ref.keys() != {"format", "backend", "workspace_id", "blob_digest", "byte_count"}
@@ -1544,7 +1617,7 @@ def _check_artifact(ref):
         or not _digest(ref["blob_digest"])
         or type(ref["byte_count"]) is not str
         or _ARTIFACT_COUNT.fullmatch(ref["byte_count"]) is None
-        or int(ref["byte_count"]) > _ARTIFACT_LIMIT
+        or int(ref["byte_count"]) > limit
     ):
         raise ValueError
 
@@ -1558,6 +1631,7 @@ def _report(
     dry_run=False,
     allow_artifacts=False,
     allow_placement=False,
+    allow_objects=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -1595,6 +1669,8 @@ def _report(
         task_fields = {"status", "value", "worker", "eligible_at_ms", "deadline_at_ms"}
         if allow_artifacts and "placement_revision" not in fields:
             task_fields.add("artifact")
+        if allow_objects and fields.isdisjoint(("rerun", "placement_revision")):
+            task_fields.update(("object", "stage"))
         for name, info in tasks.items():
             if (
                 not _identifier(name)
@@ -1616,13 +1692,27 @@ def _report(
                 raise ValueError
             if "worker" in info and type(info["worker"]) is not str:
                 raise ValueError
-            result_fields = info.keys() & {"value", "artifact"}
+            result_fields = info.keys() & {"value", "artifact", "object"}
             if len(result_fields) != int(status == "succeeded"):
                 raise ValueError
             if "value" in result_fields and not _scalar(info["value"]):
                 raise ValueError
             if "artifact" in result_fields:
                 _check_artifact(info["artifact"])
+            if "object" in result_fields:
+                obj = info["object"]
+                if (
+                    info.keys() != {"status", "worker", "object"}
+                    or type(obj) is not dict or obj.keys() != {"artifact", "codec"}
+                ):
+                    raise ValueError
+                codec = _codec_descriptor(obj["codec"], normalized=True)
+                _check_artifact(obj["artifact"], limit=codec["max_bytes"])
+            if "stage" in info and (
+                status != "failed" or info.keys() != {"status", "worker", "stage"}
+                or info["stage"] not in _OBJECT_FAILURE_STAGES
+            ):
+                raise ValueError
             if status == "retry_waiting":
                 if not _positive_i64(info.get("eligible_at_ms")):
                     raise ValueError
@@ -1641,7 +1731,7 @@ def _report(
 
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None,
+    yaml=None, max_attempts=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
@@ -1654,6 +1744,10 @@ def run(
     local storage to let tasks return bytes up to 2 KiB. The successful
     task's report contains a local ArtifactRef in "artifact" instead of a
     "value" member.
+    Ordinary unconfigured SQLite plans can declare ``output_codec`` to
+    persist return values as objects. A success reports "object" with its
+    codec and reference; codec failures report a fixed "stage". With one
+    worker, pass ``max_attempts=1`` to stop after one attempt and resume later.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement and artifact_root are mutually exclusive. A configured report
@@ -1671,12 +1765,14 @@ def run(
                 yaml=yaml,
                 artifact_root=artifact_root,
                 placement=placement,
+                max_attempts=max_attempts,
             ),
             capture=True,
         ),
         running=True,
         allow_artifacts=artifact_root is not None,
         allow_placement=placement is not None,
+        allow_objects=not postgres and artifact_root is not None,
     )
 
 
@@ -1695,6 +1791,7 @@ def inspect(db=None, *, postgres=False):
         allow_rerun=True,
         allow_artifacts=True,
         allow_placement=True,
+        allow_objects=not postgres,
     )
 
 
@@ -2063,6 +2160,7 @@ def preview_materialization(source, *, asset=None, assets=None):
         raise ValueError("asset must be a valid declared asset key")
     _, tasks = _plan(_read_source(source), subset_parameter=parameter)
     entries = _task_entries(tasks)
+    _reject_objects(entries)
     _reject_deadlines(entries)
     _reject_all_done(entries)
     _reject_extended_retry(entries)
@@ -2185,6 +2283,7 @@ def materialize(
         )
         backend.extend(["--artifact-root", root])
     plan = _execution_plan(source, subset_parameter=parameter)
+    _reject_objects(plan["tasks"])
     _reject_deadlines(plan["tasks"])
     _reject_all_done(plan["tasks"])
     _reject_extended_retry(plan["tasks"])
@@ -2490,7 +2589,8 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
 
 
 def resume(
-    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None
+    source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
+    max_attempts=None,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -2501,6 +2601,7 @@ def resume(
     invocation.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
+    As in run, object plans with one worker may use ``max_attempts=1``.
 
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
@@ -2515,12 +2616,14 @@ def resume(
                 command="resume",
                 artifact_root=artifact_root,
                 placement=placement,
+                max_attempts=max_attempts,
             ),
             capture=True,
         ),
         running=True,
         allow_artifacts=artifact_root is not None,
         allow_placement=placement is not None,
+        allow_objects=not postgres and artifact_root is not None,
     )
 
 
