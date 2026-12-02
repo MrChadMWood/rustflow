@@ -1,0 +1,460 @@
+//! Trusted filesystem publication of exact, bounded native outcome batches.
+
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use flow_model::{
+    identity::blob_digest,
+    native_history::{
+        BATCH_FORMAT, BatchManifest, MAX_MANIFEST_BYTES, MAX_PARQUET_BYTES, ObjectPin, OutcomeBatch,
+    },
+};
+use parquet::{
+    basic::Compression,
+    data_type::{BoolType, ByteArray, ByteArrayType, Int64Type},
+    file::{
+        properties::WriterProperties,
+        reader::{FileReader, SerializedFileReader},
+        writer::SerializedFileWriter,
+    },
+    record::RowAccessor,
+    schema::parser::parse_message_type,
+};
+use rustix::{
+    fs::{self, AtFlags, Mode, OFlags},
+    io::Errno,
+};
+
+/// Only the publisher can produce this proof. Backends must compare the entire
+/// batch against the reservation before persisting its manifest pin.
+pub struct DurableBatch(OutcomeBatch);
+
+impl DurableBatch {
+    pub fn batch(&self) -> &OutcomeBatch {
+        &self.0
+    }
+}
+
+/// Recheck exact membership and refuse any change to a previously stored pin.
+pub fn check_ack<'a>(stored: &OutcomeBatch, published: &'a OutcomeBatch) -> Option<&'a ObjectPin> {
+    let pin = published.manifest.as_ref()?;
+    (stored.batch_id == published.batch_id
+        && stored.source == published.source
+        && stored.events == published.events
+        && stored.manifest.as_ref().is_none_or(|p| p == pin))
+    .then_some(pin)
+}
+
+pub trait HistoryOutbox {
+    type Error;
+
+    /// Resume the single outstanding reservation, or make one from at most
+    /// `limit` unassigned committed events. The limit never truncates a replay.
+    fn reserve_history(&mut self, limit: u32) -> Result<Option<OutcomeBatch>, Self::Error>;
+
+    /// Look up exact reservation or acknowledged manifest evidence by batch ID.
+    fn history_batch(&self, id: &str) -> Result<Option<OutcomeBatch>, Self::Error>;
+
+    /// Persist the pin and acknowledge exactly the reservation, idempotently.
+    fn acknowledge_history(&mut self, durable: &DurableBatch) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug)]
+pub enum ExportError<E> {
+    Outbox(E),
+    Archive(io::Error),
+}
+
+/// This directory must already be provisioned durably and writable only by
+/// trusted operators. All exporters for a store must share this archive root.
+/// The directory handle pins it for this exporter. No file is opened by a path
+/// supplied independently of a validated batch or content digest.
+pub struct HistoryArchive(File);
+
+impl HistoryArchive {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self(
+            fs::open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?
+            .into(),
+        ))
+    }
+
+    /// One bounded reserve/publish/ack cycle. Schedule externally; an idle
+    /// caller does not wait for a full batch before publishing a partial one.
+    pub fn export_next<S: HistoryOutbox>(
+        &self,
+        store: &mut S,
+        limit: u32,
+    ) -> Result<Option<ObjectPin>, ExportError<S::Error>> {
+        let Some(batch) = store.reserve_history(limit).map_err(ExportError::Outbox)? else {
+            return Ok(None);
+        };
+        let durable = self.publish(&batch).map_err(ExportError::Archive)?;
+        store
+            .acknowledge_history(&durable)
+            .map_err(ExportError::Outbox)?;
+        Ok(durable.0.manifest)
+    }
+
+    pub fn publish(&self, batch: &OutcomeBatch) -> io::Result<DurableBatch> {
+        if !batch.is_valid() {
+            return Err(invalid());
+        }
+        let path = OutcomeBatch::manifest_path(&batch.batch_id).ok_or_else(invalid)?;
+        if let Some(proof) = self.recover(batch, &path)? {
+            return Ok(proof);
+        }
+        if batch.manifest.is_some() {
+            return Err(invalid());
+        }
+
+        let parquet = encode(batch).map_err(|_| invalid())?;
+        let digest = blob_digest(&parquet);
+        let file_path = BatchManifest::parquet_path(&digest).ok_or_else(invalid)?;
+        let file_pin = pin(&file_path, &parquet);
+        if file_pin.size > MAX_PARQUET_BYTES {
+            return Err(invalid());
+        }
+        self.install(&file_path, &parquet)?;
+        self.verify_file(&file_pin)?;
+        // Establish durability of the data filename before linking the manifest.
+        self.0.sync_all()?;
+
+        let manifest = BatchManifest {
+            format: BATCH_FORMAT.into(),
+            batch_id: batch.batch_id.clone(),
+            namespace: batch.source.namespace.clone(),
+            reserved_incarnation: batch.source.incarnation.clone(),
+            member_ids: batch.member_ids(),
+            parquet: file_pin,
+        };
+        let bytes = serde_json::to_vec(&manifest).map_err(|_| invalid())?;
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(invalid());
+        }
+        self.install(&path, &bytes)?;
+        // A concurrent exporter (or a different writer version) may have won
+        // the no-replace link. Validate the winner, not the staged candidate.
+        self.recover(batch, &path)?.ok_or_else(invalid)
+    }
+
+    fn recover(&self, batch: &OutcomeBatch, path: &str) -> io::Result<Option<DurableBatch>> {
+        let Some((_, bytes)) = self.read_sync(path, MAX_MANIFEST_BYTES)? else {
+            return Ok(None);
+        };
+        let manifest: BatchManifest = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let manifest_pin = pin(path, &bytes);
+        if !manifest.matches(batch) || batch.manifest.as_ref().is_some_and(|p| p != &manifest_pin) {
+            return Err(invalid());
+        }
+        let file = self.verify_file(&manifest.parquet)?;
+        verify_rows(file, batch).map_err(|_| invalid())?;
+        self.0.sync_all()?;
+        let mut batch = batch.clone();
+        batch.manifest = Some(manifest_pin);
+        Ok(Some(DurableBatch(batch)))
+    }
+
+    fn verify_file(&self, expected: &ObjectPin) -> io::Result<File> {
+        let (file, bytes) = self
+            .read_sync(&expected.path, expected.size)?
+            .ok_or_else(invalid)?;
+        if pin(&expected.path, &bytes) != *expected {
+            return Err(invalid());
+        }
+        Ok(file)
+    }
+
+    fn read_sync(&self, name: &str, max: u64) -> io::Result<Option<(File, Vec<u8>)>> {
+        let file: File = match fs::openat(
+            &self.0,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd.into(),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > max {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        (&file).take(max + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != meta.len() {
+            return Err(invalid());
+        }
+        file.sync_all()?;
+        Ok(Some((file, bytes)))
+    }
+
+    fn install(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..64 {
+            let stage = format!(
+                ".stage-{}-{}",
+                std::process::id(),
+                SERIAL.fetch_add(1, Ordering::Relaxed)
+            );
+            let file = fs::openat(
+                &self.0,
+                stage.as_str(),
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            );
+            let mut file: File = match file {
+                Ok(fd) => fd.into(),
+                Err(Errno::EXIST) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let publish: io::Result<()> = (|| {
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                match fs::linkat(&self.0, stage.as_str(), &self.0, name, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::EXIST) => Ok(()),
+                    Err(e) => Err(e.into()),
+                }
+            })();
+            let cleanup = fs::unlinkat(&self.0, stage.as_str(), AtFlags::empty());
+            publish?;
+            cleanup?;
+            return Ok(());
+        }
+        Err(io::Error::other("archive staging slots unavailable"))
+    }
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid native history archive")
+}
+
+fn pin(path: &str, bytes: &[u8]) -> ObjectPin {
+    ObjectPin {
+        path: path.into(),
+        sha256: blob_digest(bytes),
+        size: bytes.len() as u64,
+    }
+}
+
+const SCHEMA: &str = "message native_outcome_v1 {
+      REQUIRED BINARY event_id (UTF8); REQUIRED BINARY run (UTF8);
+      REQUIRED BINARY revision (UTF8); REQUIRED BINARY task (UTF8);
+      REQUIRED INT64 epoch; REQUIRED BOOLEAN succeeded;
+      REQUIRED BINARY outcome_digest (UTF8);
+    }";
+fn encode(batch: &OutcomeBatch) -> parquet::errors::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    let mut writer = SerializedFileWriter::new(
+        &mut data,
+        Arc::new(parse_message_type(SCHEMA)?),
+        Arc::new(
+            WriterProperties::builder()
+                .set_compression(Compression::UNCOMPRESSED)
+                .set_created_by(BATCH_FORMAT.into())
+                .build(),
+        ),
+    )?;
+    let mut group = writer.next_row_group()?;
+    macro_rules! column {
+        ($kind:ty, $value:expr) => {{
+            let values: Vec<_> = batch.events.iter().map($value).collect();
+            let mut col = group.next_column()?.ok_or_else(|| {
+                parquet::errors::ParquetError::General("missing history column".into())
+            })?;
+            col.typed::<$kind>().write_batch(&values, None, None)?;
+            col.close()?;
+        }};
+    }
+    column!(ByteArrayType, |e| ByteArray::from(e.event_id.as_str()));
+    column!(ByteArrayType, |e| ByteArray::from(
+        e.invocation.run.as_str()
+    ));
+    column!(ByteArrayType, |e| ByteArray::from(
+        e.invocation.revision.as_str()
+    ));
+    column!(ByteArrayType, |e| ByteArray::from(
+        e.invocation.task.as_str()
+    ));
+    column!(Int64Type, |e| e.epoch);
+    column!(BoolType, |e| e.succeeded);
+    column!(ByteArrayType, |e| ByteArray::from(
+        e.outcome_digest.as_str()
+    ));
+    group.close()?;
+    writer.close()?;
+    Ok(data)
+}
+
+fn verify_rows(file: File, batch: &OutcomeBatch) -> parquet::errors::Result<()> {
+    let mismatch = || parquet::errors::ParquetError::General("native history row mismatch".into());
+    let reader = SerializedFileReader::new(file)?;
+    let metadata = reader.metadata().file_metadata();
+    if metadata.schema() != &parse_message_type(SCHEMA)?
+        || metadata.num_rows() != batch.events.len() as i64
+        || reader.num_row_groups() != 1
+    {
+        return Err(mismatch());
+    }
+    let mut rows = reader.get_row_iter(None)?;
+    for event in &batch.events {
+        let row = rows.next().ok_or_else(mismatch)??;
+        if row.get_string(0)? != &event.event_id
+            || row.get_string(1)? != &event.invocation.run
+            || row.get_string(2)? != &event.invocation.revision
+            || row.get_string(3)? != &event.invocation.task
+            || row.get_long(4)? != event.epoch
+            || row.get_bool(5)? != event.succeeded
+            || row.get_string(6)? != &event.outcome_digest
+        {
+            return Err(mismatch());
+        }
+    }
+    if rows.next().is_some() {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{native_task::SqliteTaskStore, test_scratch::Scratch};
+    use flow_model::native_task::{
+        Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+    };
+
+    fn accept(store: &mut SqliteTaskStore, worker: &str, key: &str, status: OutcomeStatus) {
+        let id = InvocationId {
+            run: "run".into(),
+            revision: "revision".into(),
+            task: key.into(),
+        };
+        store
+            .submit(&Invocation {
+                id: id.clone(),
+                definition: blob_digest(b"def"),
+                inputs: blob_digest(b"inputs"),
+                output_contract: blob_digest(b"ordinary"),
+                loss_policy: LossPolicy::Hold,
+            })
+            .unwrap();
+        let fence = store.claim(&id, worker, 60_000).unwrap().unwrap().fence;
+        store
+            .complete(&Completion {
+                fence,
+                commit: key.into(),
+                status,
+                outcome: blob_digest(key.as_bytes()),
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn native_history_exact_recovery_and_pinned_publication() {
+        let scratch = Scratch::new("native-history");
+        let db = scratch.path().join("store.db");
+        let root = scratch.path().join("archive");
+        std::fs::create_dir(&root).unwrap();
+        let archive = HistoryArchive::open(&root).unwrap();
+        let mut store = SqliteTaskStore::initialize(&db, "history-fixture").unwrap();
+        let worker = store.register_worker("worker").unwrap();
+        assert!(archive.export_next(&mut store, 1).unwrap().is_none());
+        assert!(store.reserve_history(0).is_err());
+        accept(&mut store, &worker, "z", OutcomeStatus::Succeeded);
+        accept(&mut store, &worker, "y", OutcomeStatus::Failed);
+        assert!(store.acknowledge_outcome("z").unwrap());
+        let batch = store.reserve_history(2).unwrap().unwrap();
+        assert_eq!(batch.member_ids(), ["y", "z"]);
+        assert!(!batch.events[0].succeeded);
+        accept(&mut store, &worker, "a", OutcomeStatus::Succeeded);
+        drop(store);
+        let mut store = SqliteTaskStore::open(&db).unwrap();
+        assert_eq!(store.reserve_history(1).unwrap(), Some(batch.clone()));
+
+        // Simulate the boundary after only the data filename was committed.
+        let bytes = encode(&batch).unwrap();
+        let parquet_path = BatchManifest::parquet_path(&blob_digest(&bytes)).unwrap();
+        archive.install(&parquet_path, &bytes).unwrap();
+        archive.0.sync_all().unwrap();
+        let manifest_path = OutcomeBatch::manifest_path(&batch.batch_id).unwrap();
+        assert!(!root.join(&manifest_path).exists());
+        let pub1 = std::thread::scope(|scope| {
+            let concurrent = scope.spawn(|| archive.publish(&batch).unwrap());
+            let first = archive.publish(&batch).unwrap();
+            assert_eq!(concurrent.join().unwrap().batch(), first.batch());
+            first
+        });
+
+        // Crash after manifest publication, before SQL acknowledgement.
+        drop(store);
+        let mut store = SqliteTaskStore::open(&db).unwrap();
+        let replay = store.reserve_history(1).unwrap().unwrap();
+        assert_eq!(replay, batch);
+        let pub2 = archive.publish(&replay).unwrap();
+        assert_eq!(pub1.batch(), pub2.batch());
+        let pinned = pub1.batch().manifest.as_ref().unwrap();
+        let bytes = std::fs::read(root.join(&pinned.path)).unwrap();
+        let manifest = BatchManifest::decode_pinned(pinned, &bytes).unwrap();
+        assert_eq!(manifest.member_ids, ["y", "z"]);
+        let mut wrong_pin = pinned.clone();
+        wrong_pin.path = "other.json".into();
+        assert!(BatchManifest::decode_pinned(&wrong_pin, &bytes).is_none());
+        store.acknowledge_history(&pub2).unwrap();
+        store.acknowledge_history(&pub1).unwrap();
+        let late = store.reserve_history(1).unwrap().unwrap();
+        assert_eq!(late.member_ids(), ["a"]);
+
+        // Existing data name with different bytes is not replaced or ACKed.
+        let bytes = encode(&late).unwrap();
+        let late_data = root.join(BatchManifest::parquet_path(&blob_digest(&bytes)).unwrap());
+        std::fs::write(&late_data, b"wrong").unwrap();
+        assert!(matches!(
+            archive.export_next(&mut store, 1),
+            Err(ExportError::Archive(_))
+        ));
+        assert_eq!(std::fs::read(&late_data).unwrap(), b"wrong");
+        assert_eq!(store.reserve_history(2).unwrap(), Some(late));
+        std::fs::remove_file(late_data).unwrap();
+        assert!(archive.export_next(&mut store, 1).unwrap().is_some());
+        assert!(archive.export_next(&mut store, 1).unwrap().is_none());
+
+        let acknowledged = store.history_batch(&batch.batch_id).unwrap().unwrap();
+        assert_eq!(&acknowledged, pub1.batch());
+        assert_eq!(
+            archive.publish(&acknowledged).unwrap().batch(),
+            &acknowledged
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 4);
+
+        accept(&mut store, &worker, "b", OutcomeStatus::Succeeded);
+        let outstanding = store.reserve_history(1).unwrap().unwrap();
+        let proof = archive.publish(&outstanding).unwrap();
+        store.deactivate().unwrap();
+        let copy = scratch.path().join("inactive.db");
+        let mut restored = SqliteTaskStore::restore_inactive(&db, &copy).unwrap();
+        assert!(restored.reserve_history(1).is_err());
+        assert_ne!(restored.activate_restored().unwrap(), outstanding.source);
+        let mut restored = SqliteTaskStore::open(&copy).unwrap();
+        assert_eq!(restored.reserve_history(1).unwrap(), Some(outstanding));
+        assert_eq!(
+            archive.export_next(&mut restored, 1).unwrap(),
+            proof.batch().manifest
+        );
+        assert_eq!(
+            restored.history_batch(&batch.batch_id).unwrap(),
+            Some(acknowledged)
+        );
+    }
+}
