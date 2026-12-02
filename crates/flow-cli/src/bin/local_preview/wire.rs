@@ -793,6 +793,50 @@ mod tests {
     }
 
     #[test]
+    fn object_descriptor_requires_managed_artifacts_and_pins_identity() {
+        let raw = r#"{"version":1,"source":"...","artifacts":true,"tasks":[{"name":"root","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":1048576}}]}"#;
+        let plan = Plan::read(raw.as_bytes()).unwrap();
+        let contract = plan.object_plan().unwrap();
+        assert!(contract.is_valid());
+        assert_eq!(contract.outputs["root"].max_bytes, 1_048_576);
+        let changed = raw.replace("1048576", "1048577");
+        let replacement = Plan::read(changed.as_bytes()).unwrap();
+        assert_ne!(plan.digest().unwrap(), replacement.digest().unwrap());
+        assert_ne!(
+            contract.digest(),
+            replacement.object_plan().unwrap().digest()
+        );
+        for invalid in [
+            raw.replace("\"artifacts\":true", "\"artifacts\":false"),
+            raw.replace("1048576", "67108865"),
+            raw.replace("\"id\":\"json\"", "\"id\":\"custom\""),
+        ] {
+            assert!(Plan::read(invalid.as_bytes()).is_err());
+        }
+        assert!(Plan::read_materialization(raw.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn object_reply_cannot_submit_a_path_or_claim_storage_failure() {
+        assert_eq!(
+            parse_reply(br#"{"version":1,"status":"object"}"#).unwrap(),
+            AttemptReply::Object
+        );
+        assert_eq!(
+            parse_reply(br#"{"version":1,"status":"object_failed","stage":"decode"}"#).unwrap(),
+            AttemptReply::ObjectFailed(ObjectFailure::Decode)
+        );
+        for bad in [
+            br#"{"version":1,"status":"object","path":"/tmp/file"}"#.as_slice(),
+            br#"{"version":1,"status":"object","value":null}"#,
+            br#"{"version":1,"status":"object_failed","stage":"output_write"}"#,
+            br#"{"version":1,"status":"object_failed","stage":null}"#,
+        ] {
+            assert!(parse_reply(bad).is_err());
+        }
+    }
+
+    #[test]
     fn mixed_reply_requires_two_distinct_keys_and_only_bytes() {
         let reply = |asset: &str, value: &str| {
             format!(
