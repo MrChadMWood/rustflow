@@ -37,19 +37,117 @@ pub(super) enum Prepared {
     Provisional(ArtifactRef),
 }
 
+pub(super) enum Staged<'a> {
+    Value(WireValue),
+    Uploaded(Box<UploadedReturn<'a>>),
+}
+
+/// One provisional upload with its original reservation and absolute cutoff.
+/// The caller can choose local verification or let the native store verify
+/// and fence acceptance, but neither path can repeat the PUT.
+pub(super) struct UploadedReturn<'a> {
+    provider: &'a ProviderObjects,
+    permit: ProviderPermit<'a>,
+    _slot: ChildSlot<'a>,
+    reference: ArtifactRef,
+    limit: u64,
+    deadline: Instant,
+    claim: &'a Admission,
+    claim_started: Instant,
+}
+
+impl UploadedReturn<'_> {
+    fn check(&self) -> Result<(), Failure> {
+        check(&self.permit, || {
+            live(self.claim, self.claim_started, self.deadline)
+        })
+        .map_err(Failure::ChildOrAuthority)
+    }
+
+    pub(super) fn verify(self) -> Result<ArtifactRef, Failure> {
+        self.check()?;
+        let verified =
+            self.provider
+                .verify_return(&self.permit, &self.reference, self.limit, self.deadline);
+        confirmed(&self.permit)?;
+        verified.map_err(|_| Failure::OutputUnverified)?;
+        self.check()?;
+        Ok(self.reference)
+    }
+
+    #[cfg(test)]
+    pub(super) fn reference(&self) -> &ArtifactRef {
+        &self.reference
+    }
+
+    #[cfg(test)]
+    pub(super) fn complete(
+        &self,
+        store: &mut flow_store_postgres::PostgresTasks,
+        completion: &flow_model::native_task::Completion,
+        bundle: &flow_model::result_bundle::ResultBundle,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<flow_model::native_task::Receipt, flow_store_postgres::Error> {
+        use flow_model::{
+            native_task::Rejection,
+            result_bundle::{ProposedOutcome, ReturnValue},
+        };
+
+        if completion.fence != self.claim.fence
+            || !matches!(bundle.proposal(), ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(reference)), ..
+            } if reference == &self.reference)
+        {
+            return Err(Rejection::Invalid.into());
+        }
+        // Replay remains metadata-only even once this attempt loses local
+        // authority; an expired verification deadline prevents even a
+        // zero-byte fresh GET.
+        let deadline = if self.check().is_ok() {
+            self.deadline.min(deadline)
+        } else {
+            Instant::now()
+        };
+        self.provider.complete_return(
+            &self.permit,
+            store,
+            completion,
+            bundle,
+            self.limit.min(byte_limit),
+            deadline,
+        )
+    }
+}
+
+pub(super) fn prepare(
+    pool: &LocalAdmission,
+    entry: &Entry<'_>,
+    authority: (&Admission, Instant),
+    inputs: ResolvedInputs<'_>,
+    objects: &ObjectPlan,
+    provider: (&ProviderObjects, ProviderHandoff),
+    launch: child::Launch<'_>,
+) -> Result<Prepared, Failure> {
+    match stage(pool, entry, authority, inputs, objects, provider, launch)? {
+        Staged::Value(value) => Ok(Prepared::Value(value)),
+        Staged::Uploaded(upload) => upload.verify().map(Prepared::Provisional),
+    }
+}
+
 /// Consumes the reservation and handoff once. Input identities must come from
 /// the ordinary caller's verified predecessor receipts for this acknowledged
 /// claim, not from the deployment channel. The deployment must preselect an
 /// absolute work cutoff inside that fence; no renewal is attempted here.
-pub(super) fn prepare(
-    pool: &LocalAdmission,
+pub(super) fn stage<'a>(
+    pool: &'a LocalAdmission,
     entry: &Entry<'_>,
-    (claim, claim_started): (&Admission, Instant),
+    (claim, claim_started): (&'a Admission, Instant),
     inputs: ResolvedInputs<'_>,
     objects: &ObjectPlan,
-    (provider, handoff): (&ProviderObjects, ProviderHandoff),
+    (provider, handoff): (&'a ProviderObjects, ProviderHandoff),
     launch: child::Launch<'_>,
-) -> Result<Prepared, Failure> {
+) -> Result<Staged<'a>, Failure> {
     check_claim(entry, claim).map_err(Failure::ChildOrAuthority)?;
     if matches!(launch, child::Launch::Direct(_))
         || entry.invocation.loss_policy != LossPolicy::Hold
@@ -77,31 +175,8 @@ pub(super) fn prepare(
     let deadline = provider
         .attach(handoff, &mut provider_permit)
         .map_err(Failure::Admission)?;
-    let live = || {
-        // Require the *whole remaining budget* to fit inside the last
-        // confirmed lease, with the same margin as the ordinary legacy child.
-        let now = Instant::now();
-        now < deadline
-            && deadline
-                <= claim_started
-                    + Duration::from_millis(u64::from(child::LEASE_MS - child::LEASE_MARGIN_MS))
-            && SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .is_ok_and(|wall| {
-                    wall.saturating_add(deadline.saturating_duration_since(now))
-                        .saturating_add(Duration::from_millis(u64::from(child::LEASE_MARGIN_MS)))
-                        .as_millis()
-                        < claim.lease_until_ms as u128
-                })
-            && claim.lease_until_ms > 0
-    };
-    let check = || {
-        if live() && provider_permit.check_ready(0).is_ok() {
-            Ok(())
-        } else {
-            Err(Error::LeaseLost)
-        }
-    };
+    let live = || live(claim, claim_started, deadline);
+    let check = || check(&provider_permit, live);
     let mut child_slot = ChildSlot {
         permit: Some(local),
         unconfirmed: false,
@@ -133,25 +208,54 @@ pub(super) fn prepare(
                 Err(UploadFailure::OutcomeUnknown | UploadFailure::InvalidAcknowledgedReference)
             ) {
                 // This classification takes precedence over local cleanup.
-                return reference
-                    .map(Prepared::Provisional)
-                    .map_err(Failure::Upload);
+                return Err(Failure::Upload(reference.unwrap_err()));
             }
             confirmed(&provider_permit)?;
             let reference = reference.map_err(Failure::Upload)?;
             check().map_err(Failure::ChildOrAuthority)?;
-            let verified = provider.verify_return(&provider_permit, &reference, limit, deadline);
-            confirmed(&provider_permit)?;
-            verified.map_err(|_| Failure::OutputUnverified)?;
-            check().map_err(Failure::ChildOrAuthority)?;
-            Ok(Prepared::Provisional(reference))
+            Ok(Staged::Uploaded(Box::new(UploadedReturn {
+                provider,
+                permit: provider_permit,
+                _slot: child_slot,
+                reference,
+                limit,
+                deadline,
+                claim,
+                claim_started,
+            })))
         }
         StagedReply::Other(AttemptReply::Succeeded(value @ WireValue::Scalar(_))) => {
-            Ok(Prepared::Value(value))
+            Ok(Staged::Value(value))
         }
         StagedReply::Other(AttemptReply::ObjectFailed(stage)) => Err(Failure::Stage(stage)),
         // No automatic retry, even if an untrusted task requests it.
         StagedReply::Other(_) => Err(Failure::BodyFailed),
+    }
+}
+
+fn live(claim: &Admission, claim_started: Instant, deadline: Instant) -> bool {
+    // Require the whole remaining budget to fit inside the confirmed lease.
+    let now = Instant::now();
+    now < deadline
+        && deadline
+            <= claim_started
+                + Duration::from_millis(u64::from(child::LEASE_MS - child::LEASE_MARGIN_MS))
+        && claim.lease_until_ms > 0
+        && SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .is_ok_and(|wall| {
+                wall.saturating_add(deadline.saturating_duration_since(now))
+                    .saturating_add(Duration::from_millis(u64::from(child::LEASE_MARGIN_MS)))
+                    .as_millis()
+                    < claim.lease_until_ms as u128
+            })
+}
+
+fn check(permit: &ProviderPermit<'_>, live: impl FnOnce() -> bool) -> Result<(), Error> {
+    if live() && permit.check_ready(0).is_ok() {
+        Ok(())
+    } else {
+        Err(Error::LeaseLost)
     }
 }
 

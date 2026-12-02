@@ -31,6 +31,10 @@ use std::{
 
 const COPY_CHUNK: usize = 64 * 1024;
 
+#[cfg(test)]
+#[path = "provider/attempt_fenced_fixture.rs"]
+mod attempt_fenced_fixture;
+
 pub(in crate::runner) struct ProviderObjects {
     put: ProviderUploadEndpoint,
     get: ProviderReadEndpoint,
@@ -176,7 +180,8 @@ impl ProviderObjects {
         else {
             return Err(flow_model::native_task::Rejection::Invalid.into());
         };
-        let reader = self.reader(permit, reference).map_err(PgError::Artifact)?;
+        let mut reader = self.reader(permit, reference).map_err(PgError::Artifact)?;
+        reader.require_cleanup = true;
         store.complete_s3_bundle(completion, bundle, &reader, limit, deadline)
     }
 
@@ -184,12 +189,13 @@ impl ProviderObjects {
         &'a self,
         permit: &'a ProviderPermit<'a>,
         reference: &'a ArtifactRef,
-    ) -> Result<impl S3VersionReader + 'a, Error> {
+    ) -> Result<AdmittedRead<'a, impl S3VersionReader + 'a>, Error> {
         Ok(AdmittedRead {
             inner: self.get.bind(reference)?,
             permit,
             bytes: reference.byte_count(),
             path: &self.get_path,
+            require_cleanup: false,
         })
     }
 }
@@ -201,6 +207,7 @@ struct AdmittedRead<'a, R> {
     permit: &'a ProviderPermit<'a>,
     bytes: u64,
     path: &'a Path,
+    require_cleanup: bool,
 }
 
 impl<'a, R: S3VersionReader> S3VersionReader for AdmittedRead<'a, R> {
@@ -228,7 +235,10 @@ impl<'a, R: S3VersionReader> S3VersionReader for AdmittedRead<'a, R> {
         match self.inner.get_version(key, version, limit, deadline) {
             Ok(read) => Ok(S3VersionRead {
                 returned_version_id: read.returned_version_id,
-                body: AdmittedBody(Some((read.body, exchange))),
+                body: AdmittedBody {
+                    open: Some((read.body, exchange)),
+                    cleanup: self.require_cleanup.then_some(self.permit),
+                },
             }),
             Err(error) => {
                 exchange.finish(false);
@@ -238,21 +248,49 @@ impl<'a, R: S3VersionReader> S3VersionReader for AdmittedRead<'a, R> {
     }
 }
 
-struct AdmittedBody<'a, R>(Option<(R, ProviderExchange<'a>)>);
+struct AdmittedBody<'a, R> {
+    open: Option<(R, ProviderExchange<'a>)>,
+    cleanup: Option<&'a ProviderPermit<'a>>,
+}
 
 impl<R: Read> Read for AdmittedBody<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.as_mut().expect("live provider body").0.read(buffer)
+        let cleanup = self.cleanup;
+        let check_cleanup = || {
+            if let Some(permit) = cleanup {
+                permit
+                    .check_ready(0)
+                    .map_err(|_| io::Error::other("provider cleanup unconfirmed"))?;
+            }
+            Ok(0)
+        };
+        let Some((body, _)) = self.open.as_mut() else {
+            return check_cleanup();
+        };
+        let count = body.read(buffer)?;
+        if count == 0 && !buffer.is_empty() && cleanup.is_some() {
+            // The store's existing EOF probe must not report success until
+            // this exchange has closed and the owner has confirmed cleanup.
+            self.close();
+            return check_cleanup();
+        }
+        Ok(count)
+    }
+}
+
+impl<R> AdmittedBody<'_, R> {
+    fn close(&mut self) {
+        if let Some((body, exchange)) = self.open.take() {
+            // The exact source FD still counts even after the remote exits.
+            drop(body);
+            exchange.finish(false);
+        }
     }
 }
 
 impl<R> Drop for AdmittedBody<'_, R> {
     fn drop(&mut self) {
-        if let Some((body, exchange)) = self.0.take() {
-            // The exact source FD still counts even after the remote exits.
-            drop(body);
-            exchange.finish(false);
-        }
+        self.close();
     }
 }
 
@@ -399,6 +437,7 @@ mod tests {
             permit: &permit,
             bytes: 3,
             path: Path::new("/unused"),
+            require_cleanup: false,
         };
         assert_eq!(reader.workspace(), "synthetic"); // metadata-only bind/replay
         assert_eq!(permit.check_ready(3), Ok(()));
@@ -416,6 +455,35 @@ mod tests {
             Err(S3VersionReadError::Unverified)
         ));
         assert_eq!(reader.inner.0.get(), 1);
+        assert_eq!(permit.check_ready(3), Err(Refusal::Unavailable));
+    }
+
+    #[test]
+    fn completion_reader_does_not_certify_exact_bytes_without_cleanup() {
+        let (pool, demand) = admission(8, 1);
+        let (_local, permit) = pool.try_attempt(&demand).unwrap();
+        let permit = permit.unwrap();
+        let exchange = permit
+            .begin(3, Operation::Get, Path::new("/unused"), deadline())
+            .unwrap();
+        let reference = ArtifactRef::s3(
+            "workspace:r128:abababababababababababababababab",
+            &blob_digest(b"yes"),
+            3,
+            "provider-read-fixture",
+            "exact",
+        )
+        .unwrap();
+        let mut body = AdmittedBody {
+            open: Some((b"yes".as_slice(), exchange)),
+            cleanup: Some(&permit),
+        };
+        assert_eq!(
+            flow_store::artifact_verification::verify_content(&reference, &mut body, 3, deadline()),
+            Err(Error("ARTIFACT_IO"))
+        );
+        assert!(body.open.is_none()); // EOF closed the body, but no owner acknowledged it
+        assert!(body.read(&mut [0]).is_err());
         assert_eq!(permit.check_ready(3), Err(Refusal::Unavailable));
     }
 
@@ -553,6 +621,11 @@ mod tests {
         const BUCKET: &str = "provider-read-fixture";
         const WORKSPACE: &str = "workspace:r128:abababababababababababababababab";
         let case = env::var("NATIVE_PROVIDER_FIXTURE_CASE").unwrap();
+        let workspace = if case.starts_with("cleanup-task-fenced") {
+            flow_store::native_task::local_preview::NAMESPACE
+        } else {
+            WORKSPACE
+        };
         let endpoint = Path::new("/proc/self/cwd").join(&case).join("endpoint");
         let put = endpoint.join("put");
         let get = endpoint.join("get");
@@ -564,7 +637,7 @@ mod tests {
                 caller_uid: 2,
                 task_uid: 3,
             },
-            WORKSPACE,
+            workspace,
             BUCKET,
         )
         .unwrap();
@@ -608,7 +681,7 @@ mod tests {
                 }
             });
         let reference = |version| {
-            ArtifactRef::s3(WORKSPACE, &blob_digest(&bytes), size, BUCKET, version).unwrap()
+            ArtifactRef::s3(workspace, &blob_digest(&bytes), size, BUCKET, version).unwrap()
         };
         if deployed_task || case == "cleanup-child-refused" {
             ordinary_child(&provider, handoff.unwrap(), reference("retained-v1"), &case);
@@ -699,6 +772,7 @@ mod tests {
         use flow_model::native_task::{
             Admission, Deployment, Fence, Invocation, InvocationId, LossPolicy, PredecessorEvidence,
         };
+        use flow_store::native_task::local_preview::RUN;
         use std::time::{SystemTime, UNIX_EPOCH};
         let cap = 96_000;
         let task: Task = serde_json::from_value(serde_json::json!({
@@ -714,13 +788,15 @@ mod tests {
             ]
             .into(),
         };
+        let fenced = case.starts_with("cleanup-task-fenced");
+        let revision = blob_digest(b"mapped ordinary exchange fixture");
         let invocation = Invocation {
             id: InvocationId {
-                run: "run".into(),
-                revision: "revision".into(),
+                run: RUN.into(),
+                revision: revision.clone(),
                 task: task.name.clone(),
             },
-            definition: blob_digest(b"fixture"),
+            definition: revision,
             inputs: blob_digest(b"input"),
             output_contract: objects.digest(),
             loss_policy: LossPolicy::Hold,
@@ -804,6 +880,44 @@ def out(value):
                 task_python: Path::new("/usr/bin/false"),
             }
         };
+        let demand = Demand::for_task(&task, &objects).unwrap();
+        let payload = br#"{"count":42}"#;
+        let expected = ArtifactRef::s3(
+            input.workspace_id(),
+            &blob_digest(payload),
+            payload.len() as u64,
+            input.s3_object().unwrap().bucket,
+            "fixture+1/=",
+        )
+        .unwrap();
+        if fenced {
+            use super::attempt_fenced_fixture::FencedAttempt;
+
+            assert!(matches!(launch, child::Launch::DeploymentFixture(_)));
+            let mut attempt = FencedAttempt::claim(&entry, &objects, &input);
+            let claim = attempt.claim.clone();
+            let value = provider_attempt::stage(
+                &pool,
+                &entry,
+                (&claim, attempt.started),
+                (
+                    Default::default(),
+                    [("retained", attempt.input.clone())].into(),
+                ),
+                &objects,
+                (provider, handoff),
+                launch,
+            )
+            .unwrap();
+            let provider_attempt::Staged::Uploaded(upload) = value else {
+                panic!("expected one provisional PUT from the ordinary task")
+            };
+            assert_eq!(upload.reference(), &expected);
+            attempt.finish(&upload, case.ends_with("-stale"));
+            drop(upload);
+            assert!(pool.try_attempt(&demand).is_ok());
+            return;
+        }
         let result = provider_attempt::prepare(
             &pool,
             &entry,
@@ -813,17 +927,7 @@ def out(value):
             (provider, handoff),
             launch,
         );
-        let demand = Demand::for_task(&task, &objects).unwrap();
         if case == "cleanup-task" {
-            let payload = br#"{"count":42}"#;
-            let expected = ArtifactRef::s3(
-                "workspace:r128:abababababababababababababababab",
-                &blob_digest(payload),
-                payload.len() as u64,
-                "provider-read-fixture",
-                "fixture+1/=",
-            )
-            .unwrap();
             match result.unwrap() {
                 provider_attempt::Prepared::Provisional(reference) => {
                     assert_eq!(reference, expected)

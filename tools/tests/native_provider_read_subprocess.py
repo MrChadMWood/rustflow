@@ -122,6 +122,7 @@ SUPERVISED_CASES = (
     "supervised-verified", "supervised-corrupt", "supervised-missing", "supervised-blocked",
 )
 FENCED_CASES = (*SUPERVISED_CASES, "supervised-stale")
+ATTEMPT_FENCED_CASES = ("cleanup-task-fenced", "cleanup-task-fenced-stale")
 
 
 def main(binary, mode="read", workspace=None, pg_fd=None):
@@ -145,6 +146,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "handoff": ("cleanup-sequential", "cleanup-unknown", "cleanup-unconfirmed",
                     "cleanup-child-refused", "cleanup-task", "cleanup-task-refused",
                     "cleanup-task-aborted"),
+        "attempt-fenced": ATTEMPT_FENCED_CASES,
     }[mode]
     supervised = mode in ("supervised", "fenced")
     test = {
@@ -155,11 +157,17 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "stage": "runner::object_io::provider::tests::stage_native_caller",
         "cleanup": "runner::object_io::provider::tests::cleanup_native_caller",
         "handoff": "runner::object_io::provider::tests::cleanup_native_caller",
+        "attempt-fenced": "runner::object_io::provider::tests::cleanup_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
+    handoff = mode in ("handoff", "attempt-fenced")
+    cleanup_mode = handoff or mode == "cleanup"
+    if mode == "attempt-fenced":
+        role.check(pg_fd is not None and workspace is not None, "missing disposable PostgreSQL binding")
+        os.set_inheritable(pg_fd, False)  # only the native caller explicitly receives it
     # The task interpreter reopens its venv after changing to the task UID;
     # contributor checkout ancestors (e.g. $HOME) may be private.
-    scratch_parent = gettempdir() if mode == "handoff" else "."
+    scratch_parent = gettempdir() if handoff else "."
     with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=scratch_parent) as directory:
         scratch = Path(directory)
         os.chown(scratch, 0, role.FIXTURE_GID)
@@ -174,22 +182,23 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             shutil.copyfile(source, dest)
             os.chown(dest, 0, role.FIXTURE_GID)
             dest.chmod(permissions)
-        if supervised or mode in ("cleanup", "handoff"):
+        if supervised or cleanup_mode:
             stage_supervised(scratch, fixture.parents[1], role)
-        if mode == "handoff":
+        if handoff:
             from tools.tests import native_task_launch_fixture as task_launch
 
             task_launch.stage_task(scratch, fixture.parents[2])
-        if mode in ("cleanup", "handoff"):
+        if cleanup_mode:
             # The trusted fixture code is public; only the provider data and
             # caller-specific socket directory need restricted traversal.
             scratch.chmod(0o755)
             for name in ("client", "role_support.py", "fixture.py"):
                 (scratch / name).chmod(0o555 if name == "client" else 0o444)
         for index, case in enumerate(cases):
-            if mode in ("cleanup", "handoff"):
+            if cleanup_mode:
                 with chdir(scratch):
-                    run_cleanup_case(role, test, case, handoff=mode == "handoff")
+                    pg = (pg_fd, f"fenced_{index}", workspace) if mode == "attempt-fenced" else None
+                    run_cleanup_case(role, test, case, handoff=handoff, pg=pg)
             else:
                 run_case(scratch, role, test, case, supervised, workspace, pg_fd, index)
 
@@ -233,7 +242,7 @@ def queue_client(case, deadline):
             role.check(observed.recv(1) == b"", "terminal acknowledged with a retained right")
 
 
-def run_cleanup_case(role, test, case, *, handoff=False):
+def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -265,19 +274,19 @@ def run_cleanup_case(role, test, case, *, handoff=False):
         "import os, sys, traceback\n"
         "sys.path.insert(0, '/proc/self/cwd')\n"
         "sys.path.append('/proc/self/cwd/deps')\n"
-        "case, op, fd, ready, cutoff = sys.argv[1:]\n"
+        "case, workspace, op, fd, ready, cutoff = sys.argv[1:]\n"
         "try:\n"
         " observed = {n for n in os.listdir('/proc/self/fd') if os.path.islink('/proc/self/fd/'+n)}\n"
         " assert observed == {'0', '1', '2', fd, ready}, observed\n"
         " from tools.tests.native_provider_supervised import listener\n"
-        " listener(case, 'get' if op == 'G' else 'put', float(cutoff), "
+        " listener(case, 'get' if op == 'G' else 'put', float(cutoff), workspace or None, "
         "provisioned=(op, int(fd), int(ready)))\n"
         "except Exception:\n"
         " with open(f'{case}/data/boot-error', 'w') as log: traceback.print_exc(file=log)\n"
         " raise\n"
     )
     launch = ProviderLaunch(
-        (sys.executable, "-I", "-S", "-B", "-c", setup, case),
+        (sys.executable, "-I", "-S", "-B", "-c", setup, case, pg[2] if pg else ""),
         role.PROVIDER, role.PROVIDER, role.CALLER, role.CALLER, role.TASK, role.TASK,
     )
     def probe_task():
@@ -306,6 +315,9 @@ def run_cleanup_case(role, test, case, *, handoff=False):
             secret = cleanup.enter_context(credential.open("rb"))
             os.set_inheritable(secret.fileno(), True)
         env = {"NATIVE_PROVIDER_FIXTURE_CASE": case, "NATIVE_PROVIDER_FIXTURE_CUTOFF": str(cutoff)}
+        if pg:
+            env["NATIVE_PROVIDER_FIXTURE_PG_FD"] = str(pg[0])
+            env["NATIVE_PROVIDER_FIXTURE_PG_DB"] = pg[1]
         if deployed_task:
             task_listener = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
             task_address = f"rustflow-task-{os.urandom(16).hex()}"
@@ -340,7 +352,7 @@ def run_cleanup_case(role, test, case, *, handoff=False):
                 argv,
                 user=role.CALLER, group=role.CALLER, extra_groups=(),
                 stdin=subprocess.DEVNULL if handoff else caller,
-                env=env,
+                env=env, pass_fds=(pg[0],) if pg else (),
             )
         with ExitStack() as process:
             pidfd = os.pidfd_open(native.pid)
@@ -387,7 +399,7 @@ def run_cleanup_case(role, test, case, *, handoff=False):
                 role.check(case != "cleanup-unconfirmed", "owner certified failed bootstrap")
             role.check(native.wait(timeout=role.remaining(cutoff + 2)) == 0, f"native {case} failed")
         if deployed_task:
-            role.check(task_observer.returncode == (0 if case == "cleanup-task" else 125),
+            role.check(task_observer.returncode == (0 if case == "cleanup-task" or pg else 125),
                        f"task wrapper was not reaped with expected status: {task_observer.returncode}")
         role.check(not list(endpoint.iterdir()), "owner left a listener path")
         try:
@@ -415,12 +427,12 @@ def run_cleanup_case(role, test, case, *, handoff=False):
             "expected exactly one submitted PUT",
         )
         get = data / "get.trace"
-        if case in ("cleanup-sequential", "cleanup-task"):
+        if case in ("cleanup-sequential", "cleanup-task") or pg:
             role.check(get.read_text().splitlines() == ["factory", "GET", "exact-version"] * 2,
                        "expected two independently owned exact GETs")
         else:
             role.check(not get.exists(), "unexpected verification or retry after failure")
-        if case == "cleanup-task":
+        if case == "cleanup-task" or pg:
             role.check((data / "fake-s3-object").read_bytes() == b'{"count":42}',
                        "ordinary body output was not submitted")
     print(f"PASS native provider {case}: {'live handoff' if handoff else 'startup control'}, "

@@ -399,3 +399,49 @@ provider trace is evidence of the request, bytes and supervision, not of live
 S3 durability. This is not installed activation, trusted deployment
 provisioning, scheduler recovery, TLS, cross-host qualification, or a full
 M2-01/M2-02 exit.
+
+### Deployment-owned ordinary attempt with PostgreSQL acceptance (opt-in)
+
+This composes the mapped ordinary exchange with the same disposable cached
+PostgreSQL 16.4 fixture. Only the native caller (UID 2) receives the socket
+directory FD; the provider (UID 1) and deployment-launched Python task
+(UID 3) retain their startup FD and credential assertions. The provider owner
+keeps the same fixture cutoff (`floor(CLOCK_MONOTONIC) + 8 s`). That cutoff
+bounds the local exchange and verification, not the duration of a PostgreSQL
+call. SQL checks the separately acknowledged native fence and lease. There
+is no fallback launch or renewal.
+
+```sh
+NATIVE_PROVIDER_FIXTURE_PYTHON=/usr/bin/python3.14 \
+NATIVE_PROVIDER_FIXTURE_DEPS="$PWD/target/role-attempt-fenced/python" \
+CARGO_TARGET_DIR=target/role-attempt-fenced/rust CARGO_PROFILE_TEST_DEBUG=0 \
+CARGO_INCREMENTAL=0 cargo test --offline --locked -j 2 -p flow-cli --bin flow-local \
+  -- --ignored --exact \
+  runner::object_io::provider::attempt_fenced_fixture::deployment_owned_attempt_fenced_postgres --nocapture
+```
+
+Setup seeds the retained predecessor through native acceptance using an exact
+in-memory reader over the same bytes preloaded in the offline provider; it
+does not run a producer. The consumer gets its input reference from the real
+claim and retained SQL receipt and bundle. The actual ordinary preparation
+does one exact `retained-v1` GET, runs the Python task, then submits one sealed
+provisional PUT with the task's `{"count":42}` return. A separate SQL session
+sees no consumer acceptance at this point. The original provider reservation
+stays live through `complete_s3_bundle`: its existing verifier does one exact
+output GET. EOF cannot certify the body unless the provider owner has also
+confirmed cleanup. SQL then uses the existing fenced transition.
+
+- **Accepted:** The observer sees the exact receipt, bundle and outbox event.
+  Replaying the same envelope with zero verification budget and an expired
+  deadline returns that receipt without another provider exchange.
+- **Stale:** A second SQL session cancels the live claim after PUT. The exact
+  output GET still succeeds, but the native fence definitively rejects the
+  completion as `Stale`. There is no consumer receipt, bundle or outbox event,
+  and no ready retry.
+
+Both cases passed on Linux 6.18.48 with Rust 1.98.1, CPython 3.14.7 and
+Botocore 1.44.10. The order and count of provider operations are checked in
+both cases. Only PostgreSQL is a real service; offline Botocore does not prove
+S3 durability or cross-host access. This is not a public or installed path, a
+remote TLS bridge, bounded PostgreSQL renewal/control, replacement, or a full
+M2-01/M2-02 exit.
