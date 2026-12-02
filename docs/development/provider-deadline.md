@@ -463,8 +463,10 @@ acknowledgment must also match the selected invocation and worker before
 publisher allocation; this check does not replace the native fence or the
 independent fresh publication acknowledgment.
 
-Scope is one strict JSON return with at most one staged predecessor. The
-grant pins plan bytes/digest, invocation, deployment and worker incarnation,
+Scope is one strict JSON return with at most one staged predecessor. A retry
+declaration anywhere in the plan, including an unselected task or explicit
+default policy, is refused before TLS startup. The grant pins plan bytes/digest,
+invocation, deployment and worker incarnation,
 the stable assigned key, cutoff, trusted roles and paths, bounded stage/FD
 headroom and pre-debited starts. Renewal, claim and acceptance each consume
 one startup; an input additionally consumes inventory and native replay
@@ -487,15 +489,19 @@ programs against PostgreSQL and HTTPS versioned storage.
 
 For the successor exact-cut run (only after the coordinator releases the
 fixture resources), build all three artifacts from the clean successor
-checkout. Set `BOTOCORE_INPUT` to the absolute path of a separately provisioned,
-read-only Botocore 1.44.10 package directory including dependencies; do not
+checkout. Set `RF_M201_SOURCE` to the full expected commit from the verification
+assignment, independently of the checkout. Set `BOTOCORE_INPUT` to the absolute
+path of a separately provisioned, read-only Botocore 1.44.10 package directory
+including dependencies; do not
 use a frozen job's input, installation, Cargo target or scratch. Use a
 resolved absolute CPython 3.14 executable. Example from the successor root:
 
 ```sh
 set -eu
 unset PYTHONPATH PYTHONHOME PYTHONOPTIMIZE DOCKER_HOST DOCKER_CONTEXT
-export RF_M201_SOURCE=$(git rev-parse HEAD)
+: "${RF_M201_SOURCE:?set the full expected commit from the verification assignment}"
+test "$(git rev-parse --verify HEAD)" = "$RF_M201_SOURCE"
+export RF_M201_SOURCE
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
 export RF_M201_RUN_ROOT=$(mktemp -d /tmp/opencode/m201-provisioning-successor.XXXXXX)
 chmod 755 "$RF_M201_RUN_ROOT"

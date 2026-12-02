@@ -177,6 +177,58 @@ fn exchange(
     Ok(())
 }
 
+fn read_shared_plan(bytes: &[u8]) -> Result<Plan> {
+    let plan = Plan::read(bytes).map_err(|_| ())?;
+    // Local managed retry also uses this parser. The shared operator route
+    // does not support retry, even when declared on an unselected task.
+    if plan.tasks.iter().any(|task| task.retry.is_some()) {
+        return Err(());
+    }
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shared_plan_refuses_retry_on_any_task() {
+        let plan = json!({
+            "version": 1, "source": "...", "artifacts": true,
+            "tasks": [
+                {"name": "producer", "inputs": {},
+                 "output_codec": {"id": "json", "version": 1, "max_bytes": 4096}},
+                {"name": "consumer", "inputs": {"value": "producer"},
+                 "output_codec": {"id": "json", "version": 1, "max_bytes": 4096}}
+            ]
+        });
+        assert!(read_shared_plan(plan.to_string().as_bytes()).is_ok());
+
+        // A launcher can select the producer alone, but the consumer is still
+        // part of its exact plan. Exercise each location and retry spelling.
+        for (index, name) in ["producer", "consumer"].into_iter().enumerate() {
+            for retry in [
+                json!({"delay_ms": 250}),
+                json!({"delay_ms": 250, "max_retries": 1, "backoff": "fixed"}),
+                json!({"delay_ms": 250, "max_retries": 3, "backoff": "exponential"}),
+            ] {
+                let mut declared = plan.clone();
+                declared["tasks"][index]["retry"] = retry;
+                let raw = declared.to_string();
+                assert!(
+                    Plan::read(raw.as_bytes())
+                        .unwrap()
+                        .tasks
+                        .iter()
+                        .any(|task| task.name == name && task.retry.is_some())
+                );
+                assert!(read_shared_plan(raw.as_bytes()).is_err(), "{declared}");
+            }
+        }
+    }
+}
+
 pub(crate) fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--assigned-stdio") {
@@ -231,7 +283,7 @@ pub(crate) fn run() -> Result<()> {
     if timeout(cutoff)? > Duration::from_secs(30) {
         return Err(());
     }
-    let plan = Plan::read(g.plan.as_bytes()).map_err(|_| ())?;
+    let plan = read_shared_plan(g.plan.as_bytes())?;
     let graph = Graph::new(&plan).map_err(|_| ())?;
     let objects = graph.objects.as_ref().ok_or(())?;
     let entry = graph
