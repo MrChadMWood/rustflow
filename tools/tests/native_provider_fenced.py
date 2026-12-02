@@ -21,13 +21,14 @@ def main(binary, workspace, mode="fenced"):
     docker = shutil.which("docker")
     if docker is None:
         raise RuntimeError("local Docker with cached postgres:16.4 is required")
-    cases = {"fenced": FENCED_CASES, "attempt-fenced": ATTEMPT_FENCED_CASES}[mode]
+    databases = {"fenced": len(FENCED_CASES), "attempt-fenced": len(ATTEMPT_FENCED_CASES),
+                 "replacement": 1}[mode]
     with TemporaryDirectory(prefix="rf-fenced-") as directory:
         journey = Journey(Path(directory).resolve(), Path(docker).resolve())
         with journey.server(POSTGRES_IMAGE, expected_major=16) as version:
             if version != "160004":
                 raise RuntimeError(f"expected PostgreSQL 16.4, got {version}")
-            for index in range(len(cases)):
+            for index in range(databases):
                 journey.sql("postgres", f"CREATE DATABASE fenced_{index}")
             # Keep the host's 0700 parent intact. Pass just the directory FD
             # across unshare, then only to the native caller (not the provider).

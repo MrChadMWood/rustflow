@@ -123,6 +123,7 @@ SUPERVISED_CASES = (
 )
 FENCED_CASES = (*SUPERVISED_CASES, "supervised-stale")
 ATTEMPT_FENCED_CASES = ("cleanup-task-fenced", "cleanup-task-fenced-stale")
+REPLACEMENT_CASES = ("replacement-producer", "replacement-consumer", "replacement-missing")
 
 
 def main(binary, mode="read", workspace=None, pg_fd=None):
@@ -147,6 +148,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
                     "cleanup-child-refused", "cleanup-task", "cleanup-task-refused",
                     "cleanup-task-aborted"),
         "attempt-fenced": ATTEMPT_FENCED_CASES,
+        "replacement": REPLACEMENT_CASES,
     }[mode]
     supervised = mode in ("supervised", "fenced")
     test = {
@@ -158,11 +160,12 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "cleanup": "runner::object_io::provider::tests::cleanup_native_caller",
         "handoff": "runner::object_io::provider::tests::cleanup_native_caller",
         "attempt-fenced": "runner::object_io::provider::tests::cleanup_native_caller",
+        "replacement": "runner::object_io::provider::tests::cleanup_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
-    handoff = mode in ("handoff", "attempt-fenced")
+    handoff = mode in ("handoff", "attempt-fenced", "replacement")
     cleanup_mode = handoff or mode == "cleanup"
-    if mode == "attempt-fenced":
+    if mode in ("attempt-fenced", "replacement"):
         role.check(pg_fd is not None and workspace is not None, "missing disposable PostgreSQL binding")
         os.set_inheritable(pg_fd, False)  # only the native caller explicitly receives it
     # The task interpreter reopens its venv after changing to the task UID;
@@ -194,6 +197,10 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
             scratch.chmod(0o755)
             for name in ("client", "role_support.py", "fixture.py"):
                 (scratch / name).chmod(0o555 if name == "client" else 0o444)
+        if mode == "replacement":
+            with chdir(scratch):
+                run_replacement(role, test, (pg_fd, "fenced_0", workspace))
+            return
         for index, case in enumerate(cases):
             if cleanup_mode:
                 with chdir(scratch):
@@ -242,16 +249,45 @@ def queue_client(case, deadline):
             role.check(observed.recv(1) == b"", "terminal acknowledged with a retained right")
 
 
+def run_replacement(role, test, pg):
+    versions = Path("shared-versions")
+    versions.mkdir(mode=0o700)
+    os.chown(versions, role.PROVIDER, role.PROVIDER)
+    producer, consumer, missing = REPLACEMENT_CASES
+    exact = versions / "produced-v1"
+    newer = versions / "produced-v2"
+    run_cleanup_case(role, test, producer, handoff=True, pg=pg)
+    role.check((Path(producer) / "private/producer-only").read_bytes() == b"not an input",
+               "producer never used its own private directory")
+    shutil.rmtree(producer)
+    print("producer exited and was reaped; removed its entire attempt directory", flush=True)
+    # A second version of the same content-addressed key deliberately has
+    # identical bytes. Checking just the digest cannot distinguish it.
+    newer.write_bytes(exact.read_bytes())
+    os.chown(newer, role.PROVIDER, role.PROVIDER)
+    run_cleanup_case(role, test, consumer, handoff=True, pg=pg)
+    exact.unlink()
+    run_cleanup_case(role, test, missing, handoff=True, pg=pg)
+    role.check(set(versions.iterdir()) == {newer, versions / "consumed-v1"},
+               "unexpected offline object versions")
+
+
 def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
     data = base / "data"
     data.mkdir(mode=0o700, parents=True)
-    deployed_task = case.startswith("cleanup-task")
-    payload = b'{"count":41}' if deployed_task else role.DATA
-    (data / "retained-input").write_bytes(payload)
-    os.chown(data / "retained-input", role.PROVIDER, role.PROVIDER)
+    replacement = case in REPLACEMENT_CASES
+    deployed_task = replacement or case.startswith("cleanup-task")
+    if replacement:
+        private = base / "private"
+        private.mkdir(mode=0o700)
+        os.chown(private, role.CALLER, role.CALLER)
+    else:
+        payload = b'{"count":41}' if deployed_task else role.DATA
+        (data / "retained-input").write_bytes(payload)
+        os.chown(data / "retained-input", role.PROVIDER, role.PROVIDER)
     os.chown(data, role.PROVIDER, role.PROVIDER)
     endpoint = base / "endpoint"
     if deployed_task:
@@ -343,6 +379,8 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
             if not handoff:
                 probe_task()
             argv = ["/proc/self/cwd/client", "--ignored", "--exact", test, "--nocapture"]
+            if replacement:
+                argv[0] = str(base.parent / "client")
             if case == "cleanup-queued":
                 argv = [sys.executable, "-I", "-S", "-B", "-c",
                         "import sys; sys.path.insert(0, '/proc/self/cwd'); "
@@ -352,7 +390,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
                 argv,
                 user=role.CALLER, group=role.CALLER, extra_groups=(),
                 stdin=subprocess.DEVNULL if handoff else caller,
-                env=env, pass_fds=(pg[0],) if pg else (),
+                env=env, pass_fds=(pg[0],) if pg else (), cwd=base if replacement else None,
             )
         with ExitStack() as process:
             pidfd = os.pidfd_open(native.pid)
@@ -399,7 +437,9 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
                 role.check(case != "cleanup-unconfirmed", "owner certified failed bootstrap")
             role.check(native.wait(timeout=role.remaining(cutoff + 2)) == 0, f"native {case} failed")
         if deployed_task:
-            role.check(task_observer.returncode == (0 if case == "cleanup-task" or pg else 125),
+            should_run = case == "cleanup-task" or (pg is not None and case != "replacement-missing")
+            expected_status = 0 if should_run else 125
+            role.check(task_observer.returncode == expected_status,
                        f"task wrapper was not reaped with expected status: {task_observer.returncode}")
         role.check(not list(endpoint.iterdir()), "owner left a listener path")
         try:
@@ -408,6 +448,10 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
             pass
         else:
             raise RuntimeError("owner left a child")
+        if replacement:
+            assert_replacement_trace(role, case, data)
+            print(f"{case}: reaped native worker pid={native.pid}", flush=True)
+            return
         if case == "cleanup-queued":
             role.check((data / "get.trace").read_text().splitlines() == ["factory"], "unexpected GET")
             role.check(not (data / "put.trace").exists(), "unexpected PUT")
@@ -437,6 +481,27 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
                        "ordinary body output was not submitted")
     print(f"PASS native provider {case}: {'live handoff' if handoff else 'startup control'}, "
           "owned bootstrap, no extra exchange", flush=True)
+
+
+def assert_replacement_trace(role, case, data):
+    producer, consumer, missing = REPLACEMENT_CASES
+    put = data / "put.trace"
+    if case == missing:
+        role.check(not put.exists(), "missing exact version entered PUT")
+    else:
+        role.check(put.read_text().splitlines() == ["factory", "versioning", "PUT", "submitted"],
+                   "expected just one submitted PUT from ordinary task")
+
+    def exact(version):
+        return ["factory", "GET", f"exact-version {version}"]
+
+    expected = {
+        producer: exact("produced+1/="),
+        consumer: exact("produced+1/=") + exact("consumed+1/="),
+        missing: exact("produced+1/=") + ["NoSuchVersion"],
+    }[case]
+    role.check((data / "get.trace").read_text().splitlines() == expected, "wrong exact GET trace")
+    print(f"PASS {case}: {', '.join(expected)}", flush=True)
 
 
 def run_case(scratch, role, test, case, supervised, workspace, pg_fd, index):

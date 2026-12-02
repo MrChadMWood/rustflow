@@ -445,3 +445,38 @@ both cases. Only PostgreSQL is a real service; offline Botocore does not prove
 S3 durability or cross-host access. This is not a public or installed path, a
 remote TLS bridge, bounded PostgreSQL renewal/control, replacement, or a full
 M2-01/M2-02 exit.
+
+### Fresh worker consumes an accepted ordinary return (opt-in)
+
+Use the command above with the exact test name
+`runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_postgres`.
+This case starts with an empty database and empty offline object store. A native
+worker submits the graph and runs its ordinary producer under the existing
+deployment-owned Python launch. One sealed PUT and one exact verifier GET
+precede PostgreSQL acceptance of `{"count":41}` at version `produced+1/=`.
+There is no seeded predecessor.
+
+The fixture waits for the producer worker to exit and reaps it, checks its
+caller-private marker, and removes the entire producer attempt directory. It
+then execs a fresh worker in its own directory with a new worker incarnation,
+fresh provider rendezvous and task launch. The new worker opens (does not
+initialize or resubmit to) the same socket-only PostgreSQL 16.4 database. It
+resolves the input solely from the acknowledged claim and verified producer
+receipt/bundle. The GET selects the accepted version and digest even though
+another version of the same key contains identical bytes. The ordinary Python
+consumer checks it received a `dict` with integer `41` and returns
+`{"count":42}`, which is separately uploaded, verified and accepted.
+
+For the refusal, the fixture removes only the accepted version and starts
+another fresh worker for a distinct downstream task, not a retry. It claims
+the same retained input and obtains `NoSuchVersion` on the exact GET. Ordinary
+staging reports `InputRead` before starting the body; there is no fallback
+GET, PUT or new SQL receipt/bundle/outbox event.
+
+The workers use the same mapped native UID (2) in separate processes and
+attempt directories; they have no provider files or inherited producer state.
+The provider (UID 1) alone among subprocess roles accesses the versioned
+fixture files. The Python task (UID 3) has no PostgreSQL socket FD or direct
+artifact-store access. This is a local opt-in worker replacement fixture, not
+same-UID sandboxing, installed or cross-host qualification, a live S3 test,
+remote TLS, or a solution for bounded PostgreSQL acknowledgements.

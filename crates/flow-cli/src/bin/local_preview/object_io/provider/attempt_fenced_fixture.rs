@@ -30,11 +30,21 @@ const RETAINED_BYTES: &[u8] = br#"{"count":41}"#;
 #[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_attempt_fenced_postgres() {
+    run_fixture("attempt-fenced");
+}
+
+#[test]
+#[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
+fn deployment_owned_replacement_postgres() {
+    run_fixture("replacement");
+}
+
+fn run_fixture(mode: &str) {
     let status =
         Command::new(env::var_os("NATIVE_PROVIDER_FIXTURE_PYTHON").unwrap_or("python3".into()))
             .args(["-B", "-m", "tools.tests.native_provider_fenced"])
             .arg(env::current_exe().unwrap())
-            .args([NAMESPACE, "attempt-fenced"])
+            .args([NAMESPACE, mode])
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
             .status()
             .unwrap();
@@ -260,4 +270,229 @@ fn envelope(
         outcome: bundle.outcome_digest(),
     };
     (completion, bundle)
+}
+
+// Every caller constructs the same authored plan independently. No producer
+// output identity is passed to the replacement by the fixture launcher.
+pub(super) fn replacement(
+    case: &str,
+    provider: &super::ProviderObjects,
+    handoff: crate::runner::admission::provider_handoff::ProviderHandoff,
+    pool: &crate::runner::admission::LocalAdmission,
+) {
+    use crate::runner::{provider_attempt, wire::Task};
+    use flow_model::{
+        native_task::{Invocation, InvocationId, LossPolicy},
+        ordinary_object::ObjectFailure,
+    };
+    use flow_store::native_task::local_preview::RUN;
+    use std::fs;
+
+    const PRODUCED: &[u8] = br#"{"count":41}"#;
+    const CONSUMED: &[u8] = br#"{"count":42}"#;
+    const NAMES: [&str; 3] = ["produce", "consume", "missing"];
+    const COMMITS: [&str; 3] = ["fixture:produced", "fixture:consumed", "fixture:missing"];
+    const CAP: u64 = 96_000;
+    let index = match case {
+        "replacement-producer" => 0,
+        "replacement-consumer" => 1,
+        "replacement-missing" => 2,
+        _ => panic!("unknown replacement worker"),
+    };
+    let root = env::current_dir().unwrap();
+    assert_eq!(root.file_name().unwrap(), case);
+    assert_eq!(rustix::process::geteuid().as_raw(), 2);
+    assert_eq!(rustix::process::getegid().as_raw(), 2);
+    assert_eq!(
+        fs::read_dir("../shared-versions").unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    if index == 0 {
+        fs::write("private/producer-only", b"not an input").unwrap();
+    } else {
+        assert!(!Path::new("../replacement-producer").try_exists().unwrap());
+        assert_eq!(fs::read_dir("private").unwrap().count(), 0);
+    }
+    let source = format!(
+        r#"from flow_sdk.local import task
+
+def check_role():
+    import builtins, os
+    assert builtins.fixture_task_startup_verified
+    assert not os.access({shared:?}, os.X_OK)
+
+@task(output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
+def produce():
+    check_role()
+    return {{"count": 41}}
+
+@task(inputs={{"value":"produce"}}, output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
+def consume(value):
+    check_role()
+    assert type(value) is dict and value == {{"count": 41}} and type(value["count"]) is int
+    return {{"count": value["count"] + 1}}
+
+@task(inputs={{"value":"produce"}}, output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
+def missing(value):
+    raise AssertionError("body must not run when the exact input version is missing")
+"#,
+        shared = root.parent().unwrap().join("shared-versions"),
+    );
+    let tasks = NAMES.map(|name| {
+        serde_json::from_value::<Task>(serde_json::json!({
+            "name": name,
+            "inputs": if name == "produce" { serde_json::json!({}) }
+                      else { serde_json::json!({"value": "produce"}) },
+            "output_codec": {"id": "json", "version": 1, "max_bytes": CAP},
+        }))
+        .unwrap()
+    });
+    let objects = ObjectPlan {
+        outputs: tasks
+            .iter()
+            .map(|task| (task.name.clone(), task.output_codec.clone().unwrap()))
+            .collect(),
+    };
+    let revision = blob_digest(source.as_bytes());
+    let entries = tasks.each_ref().map(|task| Entry {
+        task,
+        source: &source,
+        invocation: Invocation {
+            id: InvocationId {
+                run: RUN.into(),
+                revision: revision.clone(),
+                task: task.name.clone(),
+            },
+            definition: revision.clone(),
+            inputs: blob_digest(if task.inputs.is_empty() {
+                b"none"
+            } else {
+                b"produce"
+            }),
+            output_contract: objects.digest(),
+            loss_policy: LossPolicy::Hold,
+        },
+        predecessors: task.predecessors(),
+        retained: Default::default(),
+        retained_objects: Default::default(),
+    });
+    let mut store = if index == 0 {
+        let mut store = PostgresTasks::initialize_local_preview(connect()).unwrap();
+        store
+            .submit_shared_object_plan(
+                &entries.each_ref().map(|entry| PreviewSubmission {
+                    invocation: &entry.invocation,
+                    predecessors: &entry.predecessors,
+                    retry: None,
+                }),
+                &objects,
+            )
+            .unwrap();
+        store
+    } else {
+        PostgresTasks::open_local_preview(connect()).unwrap()
+    };
+    let observer = PostgresTasks::open_local_preview(connect()).unwrap();
+    let entry = &entries[index];
+    let commit = COMMITS[index];
+    assert!(observer.lookup(commit).unwrap().is_none());
+    let worker = store.register_worker(case).unwrap();
+    let started = Instant::now();
+    let claim = store
+        .claim(&entry.invocation.id, &worker, child::LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let expected = |bytes: &[u8], version: &str| {
+        ArtifactRef::s3(
+            NAMESPACE,
+            &blob_digest(bytes),
+            bytes.len() as u64,
+            "provider-read-fixture",
+            version,
+        )
+        .unwrap()
+    };
+    let inputs = match claim.predecessors.as_slice() {
+        [] if index == 0 => Default::default(),
+        [producer] if index != 0 => {
+            assert_eq!(producer.commit, COMMITS[0]);
+            verify_predecessor(&observer, &claim, producer, false).unwrap();
+            let retained = observer.lookup(&producer.commit).unwrap().unwrap();
+            assert_ne!(retained.completion.fence.worker_incarnation, worker);
+            let bundle = predecessor_bundle(&observer, producer).unwrap();
+            let reference = object_reference(&bundle).unwrap().clone();
+            assert_eq!(reference, expected(PRODUCED, "produced+1/="));
+            println!("{case}: pinned produced+1/= {}", reference.blob_digest());
+            [("produce", reference)].into()
+        }
+        _ => panic!("wrong native predecessor evidence"),
+    };
+    let address = env::var("NATIVE_PROVIDER_FIXTURE_TASK_ADDRESS").unwrap();
+    let exchange = child::DeploymentExchange::receive(&address);
+    let result = provider_attempt::stage(
+        pool,
+        entry,
+        (&claim, started),
+        (Default::default(), inputs),
+        &objects,
+        (provider, handoff),
+        child::Launch::DeploymentFixture(&exchange),
+    );
+    assert!(observer.lookup(commit).unwrap().is_none());
+    assert!(observer.lookup_bundle(commit).unwrap().is_none());
+    let mut pending = observer.pending_outcomes(16).unwrap();
+    pending.sort_unstable();
+    assert_eq!(
+        pending,
+        match index {
+            0 => vec![],
+            1 => vec![COMMITS[0]],
+            _ => vec![COMMITS[1], COMMITS[0]],
+        }
+    );
+    if index == 2 {
+        assert!(
+            matches!(
+                result,
+                Err(provider_attempt::Failure::Stage(ObjectFailure::InputRead))
+            ),
+            "expected pre-body InputRead, got {:?}",
+            result.err()
+        );
+        println!("{case}: InputRead, no acceptance");
+        return;
+    }
+    let provider_attempt::Staged::Uploaded(upload) = result.unwrap() else {
+        panic!("expected ordinary object return");
+    };
+    assert_eq!(
+        upload.reference(),
+        &if index == 0 {
+            expected(PRODUCED, "produced+1/=")
+        } else {
+            expected(CONSUMED, "consumed+1/=")
+        }
+    );
+    let (completion, bundle) = envelope(&claim, upload.reference(), commit);
+    let receipt = upload
+        .complete(
+            &mut store,
+            &completion,
+            &bundle,
+            CAP,
+            started + Duration::from_millis(u64::from(child::LEASE_MS)),
+        )
+        .unwrap();
+    assert_eq!(receipt.completion, completion);
+    assert_eq!(observer.lookup(commit).unwrap(), Some(receipt));
+    assert_eq!(observer.lookup_bundle(commit).unwrap(), Some(bundle));
+    pending.push(commit.into());
+    pending.sort_unstable();
+    let mut observed = observer.pending_outcomes(16).unwrap();
+    observed.sort_unstable();
+    assert_eq!(observed, pending);
+    println!(
+        "{case}: SQL accepted {commit}, {}",
+        upload.reference().blob_digest()
+    );
 }

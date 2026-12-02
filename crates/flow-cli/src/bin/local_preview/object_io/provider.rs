@@ -621,12 +621,17 @@ mod tests {
         const BUCKET: &str = "provider-read-fixture";
         const WORKSPACE: &str = "workspace:r128:abababababababababababababababab";
         let case = env::var("NATIVE_PROVIDER_FIXTURE_CASE").unwrap();
-        let workspace = if case.starts_with("cleanup-task-fenced") {
+        let replacement = case.starts_with("replacement-");
+        let workspace = if replacement || case.starts_with("cleanup-task-fenced") {
             flow_store::native_task::local_preview::NAMESPACE
         } else {
             WORKSPACE
         };
-        let endpoint = Path::new("/proc/self/cwd").join(&case).join("endpoint");
+        let endpoint = if replacement {
+            PathBuf::from("/proc/self/cwd/endpoint")
+        } else {
+            Path::new("/proc/self/cwd").join(&case).join("endpoint")
+        };
         let put = endpoint.join("put");
         let get = endpoint.join("get");
         let provider = ProviderObjects::new(
@@ -680,6 +685,17 @@ mod tests {
                     cutoff_ns: cutoff * 1_000_000_000,
                 }
             });
+        if replacement {
+            let pg_fd = env::var("NATIVE_PROVIDER_FIXTURE_PG_FD").unwrap();
+            assert_eq!(baseline.len(), 4, "unexpected worker startup FDs");
+            for fd in ["0", "1", "2", pg_fd.as_str()] {
+                assert!(baseline.iter().any(|(name, _)| name == fd));
+            }
+            let (pool, _) = admission(192_000, 1);
+            super::attempt_fenced_fixture::replacement(&case, &provider, handoff.unwrap(), &pool);
+            assert_eq!(fds(), baseline);
+            return;
+        }
         let reference = |version| {
             ArtifactRef::s3(workspace, &blob_digest(&bytes), size, BUCKET, version).unwrap()
         };

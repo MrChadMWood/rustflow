@@ -32,6 +32,10 @@ BINDING = StorageBinding(
     len(role.DATA),
 )
 VERSIONING = b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
+REPLACEMENT_VERSIONS = {
+    b'{"count":41}': {"produced+1/=": "produced-v1", "produced+2/=": "produced-v2"},
+    b'{"count":42}': {"consumed+1/=": "consumed-v1"},
+}
 
 
 def listener(case, step, deadline, workspace=None, *, provisioned=None):
@@ -43,6 +47,7 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None):
     trace = path.with_suffix(".trace")
     stored = endpoint / "fake-s3-object"
     blocked = case in ("supervised-blocked", "cleanup-unknown")
+    replacement = case.startswith("replacement-")
 
     def record(value):
         with trace.open("a", encoding="ascii") as log:
@@ -62,16 +67,31 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None):
         if step == "put" and event == "versioning":
             role.check(request.method == "GET" and url.path == bucket, "wrong versioning request")
             return AWSResponse(request.url, 200, {}, Body(VERSIONING))
-        retained = provisioned and step == "get" and not stored.exists()
-        data_expected = (
-            (b'{"count":41}' if retained else b'{"count":42}')
-            if case.startswith("cleanup-task") else role.DATA
-        )
+        retained = not replacement and provisioned and step == "get" and not stored.exists()
+        if replacement:
+            if event == "PUT":
+                data_expected = b'{"count":41}' if case == "replacement-producer" else b'{"count":42}'
+            else:
+                data_expected = next(
+                    value for value in REPLACEMENT_VERSIONS
+                    if url.path.endswith(f"/blob-{sha256(value).hexdigest()}")
+                )
+            versions = REPLACEMENT_VERSIONS[data_expected]
+            # The fixture PUT creates only the first version of each key.
+            version, filename = next(iter(versions.items()))
+            store = Path("shared-versions")
+            target = store / filename
+        else:
+            data_expected = (
+                (b'{"count":41}' if retained else b'{"count":42}')
+                if case.startswith("cleanup-task") else role.DATA
+            )
+            version = "retained-v1" if retained else role.VERSION
+            target = endpoint / "retained-input" if retained else stored
         digest = sha256(data_expected)
         namespace = binding.workspace_id.removeprefix("workspace:r128:")
         key = f"rustflow/artifacts/{namespace}/blob-{digest.hexdigest()}"
         role.check(url.path == f"{bucket}/{key}", "wrong object key")
-        version = "retained-v1" if retained else role.VERSION
         headers = {"x-amz-version-id": version}
         if step == "put" and event == "PUT":
             role.check(not url.query, "unexpected PUT query")
@@ -87,7 +107,7 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None):
             role.check(data == data_expected, "PUT did not submit the native stage")
             # Carry submitted bytes across independent SDK clients/bootstraps.
             # This is only disposable fake storage, not a durability oracle.
-            with stored.open("xb") as body:
+            with target.open("xb") as body:
                 body.write(data)
             record("submitted")
             if blocked:
@@ -95,12 +115,32 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None):
                     signal.pause()
             return AWSResponse(request.url, 200, headers, Body(b""))
         role.check(step == "get" and event == "GET", "unexpected S3 operation")
-        role.check(
-            parse_qs(url.query, strict_parsing=True) == {"versionId": [version]},
-            "GET did not select the exact PUT version",
-        )
-        record("exact-version")
-        data = (endpoint / "retained-input" if retained else stored).read_bytes()
+        if replacement:
+            query = parse_qs(url.query, strict_parsing=True)
+            if not query:
+                # A latest read could find the decoy. The trace oracle must
+                # detect such a request rather than relying on its failure.
+                record("latest")
+                selected = next((v for v in reversed(versions) if (store / versions[v]).exists()), None)
+            else:
+                role.check(set(query) == {"versionId"}, "unexpected GET query")
+                [selected] = query["versionId"]
+                record(f"exact-version {selected}")
+            filename = versions.get(selected)
+            if filename is None or not (store / filename).exists():
+                record("NoSuchVersion")
+                return AWSResponse(
+                    request.url, 404, {}, Body(b"<Error><Code>NoSuchVersion</Code></Error>")
+                )
+            target = store / filename
+            headers["x-amz-version-id"] = selected
+        else:
+            role.check(
+                parse_qs(url.query, strict_parsing=True) == {"versionId": [version]},
+                "GET did not select the exact PUT version",
+            )
+            record("exact-version")
+        data = target.read_bytes()
         role.check(data == data_expected, "GET did not find the expected exact bytes")
         if case == "supervised-missing":
             return AWSResponse(
