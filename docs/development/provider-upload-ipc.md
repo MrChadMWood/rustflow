@@ -64,9 +64,10 @@ concurrent provider work separately from this per-exchange limit; keep
 renewal/cancellation/native control progress independent of bulk I/O. A sealed
 memfd consumes memory/shmem budget and is not durable staging. Establish a
 backend I/O deadline and uncertainty policy without retrying unknown uploads.
-Exercise actual different-UID processes, task access denial, loss during real
-provider I/O, and installed PostgreSQL plus versioned storage across workers
-without shared producer-private paths before making a deployment claim.
+The opt-in check below exercises different-UID transport authentication. Before
+making a deployment claim, verify task access denial under the actual launcher,
+loss during real provider I/O, and installed PostgreSQL plus versioned storage
+across workers without shared producer-private paths.
 
 ## Focused local checks
 
@@ -74,8 +75,37 @@ without shared producer-private paths before making a deployment claim.
 python3 -B -m unittest -v tools.tests.test_provider_upload_ipc
 ```
 
-The test uses real Unix packets, kernel credentials for wrong-peer refusal,
+The unit suite uses real Unix packets, kernel credentials for wrong-peer refusal,
 sealed descriptors, and socket timeouts. The successful exchange substitutes
 only peer UID lookup (the fixture has one unprivileged UID) and uses a fake
-provider. It makes no network or SQL requests. This is transport evidence, not
-R32-M2-01 completion.
+provider.
+
+### Opt-in subprocess check with real role UIDs
+
+From the checkout root as a non-root user, on Linux with unprivileged user
+namespaces, `unshare --map-auto` support and subordinate UID/GID mappings:
+
+```sh
+unshare --user --map-root-user --map-auto python3 -B -m tools.tests.provider_upload_ipc_subprocess
+```
+
+The trusted namespace observer provisions private, per-case scratch in the
+checkout and stages the unmodified upload IPC module there. The provider (UID
+1), caller (UID 2) and task (UID 3) subprocesses open their own Unix endpoints
+after dropping credentials. The fixture checks both endpoints' real
+`SO_PEERCRED` values without replacing the API's lookup. The caller passes a
+sealed memfd; only the trusted exchange reaches the fake `put`, exactly once
+with the expected bytes, length and digest, and returns the exact version token.
+With the task as connector, a complete upload packet and sealed fd reach the
+provider socket, but the provider closes without a reply or callback. With the
+task as listener, the caller returns `NOT_SENT` and the listener sees EOF without
+request data. The fixture deliberately permits socket connection in both negative
+cases to test IPC authentication, not filesystem denial. Unusable mappings or
+unsupported transport fail the command; there is no mocked fallback.
+
+Neither check makes network or SQL requests. The fixture assigns role UIDs
+itself; it does not show that the runtime enforces them for real tasks, imports
+or codecs, or that a deployed task cannot access credentials or inherit fds. It
+does not establish a backend I/O deadline, qualify a live provider or exact
+version read and fenced acceptance, or exercise installed cross-host PostgreSQL
+and storage. This is local transport evidence, not R32-M2-01 completion.
