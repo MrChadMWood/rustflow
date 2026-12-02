@@ -38,16 +38,42 @@ requirement; a selected in-plan producer instead leaves it `Planned`. Cycle
 checking uses those concrete invocation edges, so a dependency on an earlier
 slice of the same task can be acyclic.
 
-This is a pure, count-bounded plan, not execution or admission. Shared
-integration must authenticate declared ports and exact slice domains, register
-and read the relation and TIME bindings in the same workspace/cut, and resolve
-historical materializations using exact native provenance. Persist the selected
-ports, slices, mapping revision/cut and evidence identities in the shared plan
-and enforce them on both backend paths; don't infer them from the legacy
-task-level coordinate or from `ObjectPlan` result slots. Calendar data can
-compile a finite relation before planning, but sparse calendar membership does
-not itself prove expected coverage. This slice does not install authoring,
-persist derived plans, or activate asset I/O.
+`ports::pins::SubmissionPins` encodes only a resolved plan. Version 1 is bounded
+canonical JSON: namespace and decimal cut, sorted native invocation identities
+and port names, and ordered slice arrays. Each mapped input retains its relation
+revision, anchors and both pinned domains, even when empty. `Planned` stores
+the exact producer invocation, not a temporary batch offset; `Accepted` stores
+the exact native commit and materialization ID, not an ordinary result ID.
+`verify_retained` compares bytes with an independently resolved plan. It does
+not decode an `Accepted` assertion into evidence. `bind_inputs` combines the
+plan digest with the invocation ID and the existing input digest; it does not
+overwrite the native ordinary output contract.
+
+**Native persistence is not enabled.** SQLite and PostgreSQL currently retain
+an opaque `Invocation.inputs` digest and use task-success predecessor edges.
+`materializations(commit)` exposes accepted binding/coordinate projections,
+not an authenticated `(namespace, cut, producer port, slice)` lookup. Do not
+submit these pins through a regular command and mistake storage of the digest
+for enforcement. The coordinated integration needs to:
+
+1. Extend the shared native plan submission to atomically retain the canonical
+   pins with the invocation rows, verify their input-digest joins, and verify
+   exact replay. Authenticate port declarations, domains, mappings and TIME
+   bindings from the retained definitions and registries at that same cut.
+2. Join the native accepted receipt and exact output slot back to its retained
+   producer port/slice, with visibility in the authoritative native acceptance
+   order used for the cut. Reuse the native receipt and history authority; an
+   unsequenced commit lookup, a task-success flag, and reported/foreign output
+   metadata cannot prove that join.
+3. Enforce exact asset readiness and output acceptance under the existing native
+   transactions on both stores. A planned edge needs the named invocation's
+   accepted slice, not just predecessor success. A missing historical slice
+   cannot be silently rebound to a later cut. Preserve these checks on replay
+   and restore and keep ordinary result contracts independent.
+
+Calendar data can compile a finite relation before planning, but sparse calendar
+membership does not itself prove expected coverage. No submission, claim, or
+acceptance path uses these pins yet.
 
 `partition::stable_write::bind_partition_write` derives a stable write scope
 for a single dynamic typed axis. The trusted planner supplies the asset's

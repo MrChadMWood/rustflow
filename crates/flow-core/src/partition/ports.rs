@@ -2,11 +2,16 @@
 //! Result proves accepted asset evidence.
 use flow_model::{
     Error, Limits, asset,
+    native_task::InvocationId,
     partition::{PartitionSelection, PartitionSubset, PinnedSpace, time::InvocationTimePin},
-    workflow::partitions::ports::{AssetSlice, Direction, MappedPortInput, TaskOwner, TaskPort},
+    workflow::partitions::ports::{
+        AssetSlice, Direction, MappedPortInput, MaterializationPin, PortCut, TaskOwner, TaskPort,
+    },
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+pub mod pins;
 
 /// The store authenticates these domains at the same snapshot as the relation.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +52,7 @@ pub struct MappingDomains<'a> {
 /// Trusted store lookup result in the plan's workspace. The authenticated
 /// registry sequence is not author input; the record's content is also checked.
 pub struct RegisteredRelation<'a> {
+    pub namespace: &'a str,
     pub record: &'a Value,
     pub registered_at: u64,
 }
@@ -55,7 +61,7 @@ pub struct RegisteredRelation<'a> {
 pub struct MappedSlices<'a> {
     binding: MappedPortInput<'a>,
     domains: MappingDomains<'a>,
-    cut: u64,
+    cut: PortCut<'a>,
     slices: Vec<AssetSlice>,
 }
 
@@ -66,7 +72,7 @@ impl<'a> MappedSlices<'a> {
     pub fn domains(&self) -> MappingDomains<'a> {
         self.domains
     }
-    pub fn cut(&self) -> u64 {
+    pub fn cut(&self) -> PortCut<'a> {
         self.cut
     }
     pub fn slices(&self) -> &[AssetSlice] {
@@ -82,11 +88,12 @@ pub fn select_mapped<'a>(
     input: MappedPortInput<'a>,
     domains: MappingDomains<'a>,
     registered: RegisteredRelation<'_>,
-    cut: u64,
+    cut: PortCut<'a>,
     limits: Limits,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<MappedSlices<'a>, Error> {
     limits.validate()?;
+    cut.validate()?;
     if !input.upstream.is_asset_output() {
         return Err(Error("EXPECTED_ASSET_OUTPUT_PORT"));
     }
@@ -95,7 +102,10 @@ pub fn select_mapped<'a>(
     }
     asset::content_ref(domains.source_asset_key_id, "asset_key")?;
     asset::content_ref(input.relation_revision, "partition_mapping")?;
-    if registered.registered_at > cut || registered.record["record_id"] != input.relation_revision {
+    if registered.namespace != cut.namespace
+        || registered.registered_at > cut.sequence
+        || registered.record["record_id"] != input.relation_revision
+    {
         return Err(Error("PORT_RELATION_NOT_AT_CUT"));
     }
     // Native stores already authenticate their record; charge the current
@@ -157,19 +167,19 @@ pub struct OutputBinding<'a> {
     pub slices: &'a [AssetSlice],
 }
 
-/// The batch position is an invocation node, not a task or asset identity.
-/// Several nodes may share a task owner and have different exact slices.
+/// Several invocations may share a task owner and have different exact slices.
 #[derive(Debug)]
 pub struct InvocationPorts<'a> {
+    pub invocation: &'a InvocationId,
     pub owner: &'a TaskOwner,
     pub inputs: &'a [InputBinding<'a>],
     pub outputs: &'a [OutputBinding<'a>],
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Evidence {
-    Planned { producer_index: usize },
-    Accepted { materialization_id: String },
+pub enum Evidence<'a> {
+    Planned { producer: &'a InvocationId },
+    Accepted(MaterializationPin),
     Missing,
 }
 
@@ -182,15 +192,27 @@ pub struct InputPlan<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Requirements<'a> {
     NoDependencies,
-    Required(Vec<(&'a AssetSlice, Evidence)>),
+    Required(Vec<(&'a AssetSlice, Evidence<'a>)>),
 }
 
 #[derive(Debug)]
 pub struct PortPlan<'a> {
-    pub cut: u64,
-    pub batch: &'a [InvocationPorts<'a>],
+    cut: PortCut<'a>,
+    batch: &'a [InvocationPorts<'a>],
     /// One input-plan list per invocation, in batch order.
-    pub inputs: Vec<Vec<InputPlan<'a>>>,
+    inputs: Vec<Vec<InputPlan<'a>>>,
+}
+
+impl<'a> PortPlan<'a> {
+    pub fn cut(&self) -> PortCut<'a> {
+        self.cut
+    }
+    pub fn batch(&self) -> &'a [InvocationPorts<'a>] {
+        self.batch
+    }
+    pub fn inputs(&self) -> &[Vec<InputPlan<'a>>] {
+        &self.inputs
+    }
 }
 
 /// Resolve a finite batch against declared output ports from the authenticated
@@ -201,10 +223,15 @@ pub struct PortPlan<'a> {
 pub fn plan<'a>(
     batch: &'a [InvocationPorts<'a>],
     declared_outputs: &BTreeSet<TaskPort>,
-    cut: u64,
+    cut: PortCut<'a>,
     max_entries: usize,
-    accepted: &mut impl FnMut(u64, &TaskPort, &AssetSlice) -> Result<Option<String>, Error>,
+    accepted: &mut impl FnMut(
+        PortCut<'_>,
+        &TaskPort,
+        &AssetSlice,
+    ) -> Result<Option<MaterializationPin>, Error>,
 ) -> Result<PortPlan<'a>, Error> {
+    cut.validate()?;
     let mut budget = max_entries;
     let mut charge = |count| {
         budget = budget.checked_sub(count).ok_or(Error("RESOURCE_LIMIT"))?;
@@ -213,7 +240,11 @@ pub fn plan<'a>(
     charge(batch.len())?;
     charge(declared_outputs.len())?;
     let mut producers = BTreeMap::new();
+    let mut invocations = BTreeSet::new();
     for (index, node) in batch.iter().enumerate() {
+        if !node.invocation.is_valid() || !invocations.insert(node.invocation) {
+            return Err(Error("INVALID_PORT_INVOCATION"));
+        }
         charge(node.outputs.len())?;
         let mut ports = BTreeSet::new();
         for binding in node.outputs {
@@ -278,7 +309,9 @@ pub fn plan<'a>(
                         if let Some(&producer_index) = producers.get(&(binding.upstream, slice)) {
                             degree[index] += 1;
                             downstream[producer_index].push(index);
-                            Evidence::Planned { producer_index }
+                            Evidence::Planned {
+                                producer: batch[producer_index].invocation,
+                            }
                         } else {
                             Evidence::Missing
                         };
@@ -314,11 +347,9 @@ pub fn plan<'a>(
             if let Requirements::Required(required) = &mut input.requirements {
                 for (slice, evidence) in required {
                     if *evidence == Evidence::Missing
-                        && let Some(materialization_id) =
-                            accepted(cut, input.binding.upstream, slice)?
+                        && let Some(materialization) = accepted(cut, input.binding.upstream, slice)?
                     {
-                        asset::content_ref(&materialization_id, "materialization")?;
-                        *evidence = Evidence::Accepted { materialization_id };
+                        *evidence = Evidence::Accepted(materialization);
                     }
                 }
             }

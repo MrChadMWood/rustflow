@@ -1,13 +1,19 @@
-use flow_core::partition::{ports::*, window};
+use flow_core::partition::{
+    ports::{pins::SubmissionPins, *},
+    window,
+};
 use flow_model::{
     Error, Limits,
     asset::{AssetPayload, PartitionSpace},
+    native_task::{Invocation, InvocationId, LossPolicy},
     partition::{
         PartitionSelection, PinnedSpace,
         time::{InvocationTimePin, TimeAxisBinding, utc_value},
         window::{LocalGrain, LocalWindow},
     },
-    workflow::partitions::ports::{AssetSlice, MappedPortInput, TaskOwner, TaskPort},
+    workflow::partitions::ports::{
+        AssetSlice, MappedPortInput, MaterializationPin, PortCut, TaskOwner, TaskPort,
+    },
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -18,7 +24,26 @@ const LIMITS: Limits = Limits {
     depth: 32,
     integer_digits: 64,
 };
-const CUT: u64 = 12;
+const PIN_LIMITS: Limits = Limits {
+    bytes: 65536,
+    ..LIMITS
+};
+const CUT: PortCut<'static> = PortCut {
+    namespace: "workspace",
+    sequence: 12,
+};
+
+fn invocation(task: &str) -> InvocationId {
+    InvocationId {
+        run: "run".into(),
+        revision: "rev".into(),
+        task: task.into(),
+    }
+}
+
+fn evidence(commit: &str, n: u8) -> MaterializationPin {
+    MaterializationPin::new(commit, &id("materialization", n)).unwrap()
+}
 
 fn id(kind: &str, n: u8) -> String {
     format!("{kind}:sha256:{n:064x}")
@@ -174,8 +199,9 @@ fn independent_hourly_and_unpartitioned_inputs_feed_multiple_daily_outputs() {
     }), LIMITS).unwrap().record(LIMITS).unwrap();
     let relation = record["record_id"].as_str().unwrap();
     let registered = || RegisteredRelation {
+        namespace: CUT.namespace,
         record: &record,
-        registered_at: CUT,
+        registered_at: CUT.sequence,
     };
 
     let source = owner("source/hourly");
@@ -280,51 +306,92 @@ fn independent_hourly_and_unpartitioned_inputs_feed_multiple_daily_outputs() {
     .into_iter()
     .cloned()
     .collect();
+    let daily_invocation = invocation("daily");
     let batch = [InvocationPorts {
+        invocation: &daily_invocation,
         owner: &consumer,
         inputs: &inputs,
         outputs: &outputs,
     }];
     // A sibling port has materialized the missing slice and the correct port
     // will publish it later. Neither is evidence for this exact lookup.
-    let history = |cut, port: &TaskPort, slice: &AssetSlice| {
+    let history = |cut: PortCut<'_>, port: &TaskPort, slice: &AssetSlice| {
+        assert_eq!(cut.namespace, CUT.namespace);
         let missing = slice == &mapped.slices()[0];
         Ok((port == &config_out
-            || port == &hours_out && (!missing || cut > CUT)
+            || port == &hours_out && (!missing || cut.sequence > CUT.sequence)
             || port == &sibling_out && missing)
-            .then(|| id("materialization", 1)))
+            .then(|| evidence("accepted", 1)))
     };
     let planned = plan(&batch, &declared, CUT, 64, &mut { history }).unwrap();
-    assert_eq!(planned.cut, CUT);
-    assert_eq!(planned.batch[0].outputs[0].slices, daily_slices);
-    assert_eq!(planned.batch[0].outputs[1].slices, audit_slice);
-    assert!(planned.batch[0].outputs[2].slices.is_empty());
-    let Requirements::Required(hours) = &planned.inputs[0][0].requirements else {
+    assert_eq!(planned.cut(), CUT);
+    assert_eq!(planned.batch()[0].outputs[0].slices, daily_slices);
+    assert_eq!(planned.batch()[0].outputs[1].slices, audit_slice);
+    assert!(planned.batch()[0].outputs[2].slices.is_empty());
+    let Requirements::Required(hours) = &planned.inputs()[0][0].requirements else {
         panic!("hour requirements")
     };
     assert_eq!(hours[0], (&mapped.slices()[0], Evidence::Missing));
     assert!(
         hours[1..]
             .iter()
-            .all(|(_, evidence)| matches!(evidence, Evidence::Accepted { .. }))
+            .all(|(_, evidence)| matches!(evidence, Evidence::Accepted(_)))
     );
     assert_eq!(
-        planned.inputs[0][1].requirements,
+        planned.inputs()[0][1].requirements,
         Requirements::Required(vec![(
             &required_config[0],
-            Evidence::Accepted {
-                materialization_id: id("materialization", 1)
-            }
+            Evidence::Accepted(evidence("accepted", 1))
         )])
     );
     assert_eq!(
-        planned.inputs[0][2].requirements,
+        planned.inputs()[0][2].requirements,
         Requirements::NoDependencies
     );
-
-    let mut unused = |_: u64, _: &TaskPort, _: &AssetSlice| panic!("invalid plan queried history");
+    let pins = SubmissionPins::prepare(&planned, PIN_LIMITS).unwrap();
+    let mut retained = flow_model::json::parse(pins.canonical_bytes(), PIN_LIMITS).unwrap();
     assert_eq!(
-        plan(&batch, &declared, CUT + 1, 64, &mut unused).unwrap_err(),
+        retained["invocations"][0]["asset_inputs"][1]["selection"],
+        json!({"state":"no_dependencies"})
+    );
+    let input = &mut retained["invocations"][0]["asset_inputs"][0];
+    assert_eq!(input["mapping"]["relation_revision"], relation);
+    assert_eq!(
+        input["selection"]["slices"][0]["evidence"]["state"],
+        "missing"
+    );
+    input["selection"]["slices"][0]["evidence"] =
+        input["selection"]["slices"][1]["evidence"].clone();
+    let fabricated = flow_model::identity::canonical(&retained, PIN_LIMITS).unwrap();
+    assert_eq!(
+        pins.verify_retained(&fabricated),
+        Err(Error("PORT_PINS_MISMATCH"))
+    );
+    let mut reordered = flow_model::json::parse(pins.canonical_bytes(), PIN_LIMITS).unwrap();
+    reordered["invocations"][0]["asset_outputs"][1]["slices"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let reordered = flow_model::identity::canonical(&reordered, PIN_LIMITS).unwrap();
+    assert_eq!(
+        pins.verify_retained(&reordered),
+        Err(Error("PORT_PINS_MISMATCH"))
+    );
+
+    let mut unused =
+        |_: PortCut<'_>, _: &TaskPort, _: &AssetSlice| panic!("invalid plan queried history");
+    assert_eq!(
+        plan(
+            &batch,
+            &declared,
+            PortCut {
+                sequence: CUT.sequence + 1,
+                ..CUT
+            },
+            64,
+            &mut unused
+        )
+        .unwrap_err(),
         Error("MAPPED_PORT_SELECTION_MISMATCH")
     );
     for (input, upstream) in [(&none_in, &hours_out), (&hours_in, &sibling_out)] {
@@ -334,6 +401,7 @@ fn independent_hourly_and_unpartitioned_inputs_feed_multiple_daily_outputs() {
             selection: Selection::Mapped(&mapped),
         }];
         let batch = [InvocationPorts {
+            invocation: &daily_invocation,
             owner: &consumer,
             inputs: &swapped,
             outputs: &outputs,
@@ -345,7 +413,18 @@ fn independent_hourly_and_unpartitioned_inputs_feed_multiple_daily_outputs() {
     }
 
     assert_eq!(
-        select_mapped(spec, domains, registered(), CUT - 1, LIMITS, &mut meter).unwrap_err(),
+        select_mapped(
+            spec,
+            domains,
+            registered(),
+            PortCut {
+                sequence: CUT.sequence - 1,
+                ..CUT
+            },
+            LIMITS,
+            &mut meter
+        )
+        .unwrap_err(),
         Error("PORT_RELATION_NOT_AT_CUT")
     );
     let replacement = id("partition_mapping", 4);
@@ -415,23 +494,113 @@ fn concrete_cycles_refuse_but_an_earlier_slice_of_the_same_task_is_valid() {
     let second_out = produces(&second);
     let first_in = consumes(&second);
     let second_in = consumes(&first);
+    let first_invocation = invocation("first");
+    let second_invocation = invocation("second");
     let older = InvocationPorts {
+        invocation: &first_invocation,
         owner: &task,
         inputs: &[],
         outputs: &first_out,
     };
     let newer = InvocationPorts {
+        invocation: &second_invocation,
         owner: &task,
         inputs: &second_in,
         outputs: &second_out,
     };
     let acyclic = [newer, older];
-    let mut unused =
-        |_: u64, _: &TaskPort, _: &AssetSlice| panic!("no history lookup for planned/cyclic edges");
+    let mut unused = |_: PortCut<'_>, _: &TaskPort, _: &AssetSlice| {
+        panic!("no history lookup for planned/cyclic edges")
+    };
     let accepted = plan(&acyclic, &declared, CUT, 10, &mut unused).unwrap();
     assert_eq!(
-        accepted.inputs[0][0].requirements,
-        Requirements::Required(vec![(&first[0], Evidence::Planned { producer_index: 1 })])
+        accepted.inputs()[0][0].requirements,
+        Requirements::Required(vec![(
+            &first[0],
+            Evidence::Planned {
+                producer: &first_invocation
+            }
+        )])
+    );
+    let pins = SubmissionPins::prepare(&accepted, LIMITS).unwrap();
+    let reversed = [
+        InvocationPorts {
+            invocation: &first_invocation,
+            owner: &task,
+            inputs: &[],
+            outputs: &first_out,
+        },
+        InvocationPorts {
+            invocation: &second_invocation,
+            owner: &task,
+            inputs: &second_in,
+            outputs: &second_out,
+        },
+    ];
+    let restored = plan(&reversed, &declared, CUT, 10, &mut unused).unwrap();
+    let restored_pins = SubmissionPins::prepare(&restored, LIMITS).unwrap();
+    assert_eq!(pins.digest(), restored_pins.digest());
+    restored_pins
+        .verify_retained(pins.canonical_bytes())
+        .unwrap();
+    let at_new_cut = plan(
+        &reversed,
+        &declared,
+        PortCut {
+            sequence: CUT.sequence + 1,
+            ..CUT
+        },
+        10,
+        &mut unused,
+    )
+    .unwrap();
+    assert_ne!(
+        pins.digest(),
+        SubmissionPins::prepare(&at_new_cut, LIMITS)
+            .unwrap()
+            .digest()
+    );
+    assert!(matches!(
+        SubmissionPins::prepare(
+            &accepted,
+            Limits {
+                bytes: pins.canonical_bytes().len() - 1,
+                ..LIMITS
+            }
+        ),
+        Err(Error("RESOURCE_LIMIT"))
+    ));
+    assert!(matches!(
+        SubmissionPins::prepare(&accepted, Limits { nodes: 1, ..LIMITS }),
+        Err(Error("RESOURCE_LIMIT"))
+    ));
+
+    let base = flow_model::identity::blob_digest(b"ordinary inputs");
+    let ordinary_contract = flow_model::identity::blob_digest(b"ordinary output contract");
+    let submitted = Invocation {
+        id: second_invocation.clone(),
+        definition: flow_model::identity::blob_digest(b"definition"),
+        inputs: pins.bind_inputs(&second_invocation, &base).unwrap(),
+        output_contract: ordinary_contract,
+        loss_policy: LossPolicy::Hold,
+    };
+    assert!(submitted.is_valid());
+    restored_pins
+        .verify_invocation_inputs(CUT.namespace, &submitted, &base)
+        .unwrap();
+    assert!(
+        restored_pins
+            .verify_invocation_inputs("other-workspace", &submitted, &base)
+            .is_err()
+    );
+    let other = Invocation {
+        id: first_invocation.clone(),
+        ..submitted
+    };
+    assert!(
+        restored_pins
+            .verify_invocation_inputs(CUT.namespace, &other, &base)
+            .is_err()
     );
     assert_eq!(
         plan(&acyclic, &declared, CUT, 1, &mut unused).unwrap_err(),
@@ -439,11 +608,13 @@ fn concrete_cycles_refuse_but_an_earlier_slice_of_the_same_task_is_valid() {
     );
     let cyclic = [
         InvocationPorts {
+            invocation: &first_invocation,
             owner: &task,
             inputs: &first_in,
             outputs: &first_out,
         },
         InvocationPorts {
+            invocation: &second_invocation,
             owner: &task,
             inputs: &second_in,
             outputs: &second_out,
@@ -468,6 +639,7 @@ fn ordinary_results_and_wrong_port_names_cannot_satisfy_asset_inputs() {
     let asset = output(&source, "asset");
     let misspelled = output(&source, "assets");
     let declared = [asset.clone(), result.clone()].into_iter().collect();
+    let consumer_invocation = invocation("consumer");
     let slices = [slice(1, None)];
     for upstream in [&result, &misspelled] {
         let inputs = [InputBinding {
@@ -476,6 +648,7 @@ fn ordinary_results_and_wrong_port_names_cannot_satisfy_asset_inputs() {
             selection: Selection::Exact(&slices),
         }];
         let batch = [InvocationPorts {
+            invocation: &consumer_invocation,
             owner: &consumer,
             inputs: &inputs,
             outputs: &[],
@@ -494,15 +667,54 @@ fn ordinary_results_and_wrong_port_names_cannot_satisfy_asset_inputs() {
         selection: Selection::Exact(&slices),
     }];
     let batch = [InvocationPorts {
+        invocation: &consumer_invocation,
         owner: &consumer,
         inputs: &inputs,
         outputs: &[],
     }];
     assert_eq!(
-        plan(&batch, &declared, CUT, 10, &mut |_, _, _| Ok(Some(id(
-            "result", 1
-        ))))
+        plan(&batch, &declared, CUT, 10, &mut |_, _, _| {
+            MaterializationPin::new("accepted", &id("result", 1)).map(Some)
+        })
         .unwrap_err(),
         Error("INVALID_ASSET_REFERENCE")
+    );
+}
+
+#[test]
+fn canonical_v1_uses_an_exact_decimal_cut_and_domain_separated_digest() {
+    let task = owner("scope/node");
+    let inv = invocation("node");
+    let batch = [InvocationPorts {
+        invocation: &inv,
+        owner: &task,
+        inputs: &[],
+        outputs: &[],
+    }];
+    let cut = PortCut {
+        sequence: i64::MAX as u64,
+        ..CUT
+    };
+    let planned = plan(&batch, &BTreeSet::new(), cut, 1, &mut |_, _, _| {
+        panic!("no inputs")
+    })
+    .unwrap();
+    let pins = SubmissionPins::prepare(&planned, LIMITS).unwrap();
+    let expected = concat!(
+        r#"{"cut":"9223372036854775807","format":"rustflow/exact-port-pins/v1","invocations":[{"asset_inputs":[],"asset_outputs":[],"invocation":{"revision":"rev","run":"run","task":"node"},"owner":{"definition_id":"definition:sha256:"#,
+        "0000000000000000000000000000000000000000000000000000000000000001",
+        r#"","task_path":"scope/node"}}],"namespace":"workspace"}"#,
+    );
+    assert_eq!(pins.canonical_bytes(), expected.as_bytes());
+    assert_eq!(
+        pins.digest(),
+        flow_model::identity::blob_digest(
+            format!("rustflow/exact-port-pins/v1\0{expected}").as_bytes()
+        )
+    );
+    let padded = format!("{expected}\n");
+    assert_eq!(
+        pins.verify_retained(padded.as_bytes()),
+        Err(Error("PORT_PINS_MISMATCH"))
     );
 }

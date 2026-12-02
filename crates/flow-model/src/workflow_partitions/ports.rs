@@ -1,9 +1,10 @@
 //! Native port identities, independent of invocation assignment and wire shape.
-use crate::{Error, Limits, asset, partition::PartitionSelection};
+use crate::{Error, Limits, asset, native_task::valid_key, partition::PartitionSelection};
+use serde::Serialize;
 
 pub const RESULT_PORT: &str = "result";
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct TaskOwner {
     definition_id: String,
     task_path: String,
@@ -33,13 +34,14 @@ impl TaskOwner {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Direction {
     Input,
     Output,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct TaskPort {
     owner: TaskOwner,
     direction: Direction,
@@ -92,7 +94,7 @@ impl TaskPort {
 
 /// `None` is one unpartitioned slice, not a zero-element selection or wildcard.
 /// Exact partitioned identities include the space revision and optional TIME pin.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct AssetSlice {
     asset_key_id: String,
     partition: Option<PartitionSelection>,
@@ -123,4 +125,49 @@ pub struct MappedPortInput<'a> {
     pub upstream: &'a TaskPort,
     pub relation_revision: &'a str,
     pub anchors: &'a [PartitionSelection],
+}
+
+/// A cut in one native workspace's evidence order, not a wall-clock time or
+/// a deployment incarnation. Only a backend can establish that it exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortCut<'a> {
+    pub namespace: &'a str,
+    pub sequence: u64,
+}
+
+impl PortCut<'_> {
+    pub fn validate(self) -> Result<(), Error> {
+        if !valid_key(self.namespace) || self.sequence > i64::MAX as u64 {
+            return Err(Error("INVALID_PORT_CUT"));
+        }
+        Ok(())
+    }
+}
+
+/// A reference to native evidence, not evidence itself. The backend must
+/// authenticate the receipt's success, visibility, exact port and exact slice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MaterializationPin {
+    commit: String,
+    materialization_id: String,
+}
+
+impl MaterializationPin {
+    pub fn new(commit: &str, materialization_id: &str) -> Result<Self, Error> {
+        if !valid_key(commit) {
+            return Err(Error("INVALID_MATERIALIZATION_COMMIT"));
+        }
+        asset::content_ref(materialization_id, "materialization")?;
+        Ok(Self {
+            commit: commit.into(),
+            materialization_id: materialization_id.into(),
+        })
+    }
+
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+    pub fn materialization_id(&self) -> &str {
+        &self.materialization_id
+    }
 }
