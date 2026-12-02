@@ -1770,6 +1770,8 @@ impl<'a> Graph<'a> {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             artifacts: self.artifacts,
+            objects: None,
+            stop_after_attempt: false,
             entries,
             by_name,
         })

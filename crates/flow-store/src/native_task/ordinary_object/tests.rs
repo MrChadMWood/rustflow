@@ -163,7 +163,7 @@ fn object_and_scalar_share_native_acceptance_and_exact_resume() {
     ));
     assert_eq!(
         store.pending_outcomes(64).unwrap(),
-        [request.commit.clone()]
+        std::slice::from_ref(&request.commit)
     );
 
     let dependent = store

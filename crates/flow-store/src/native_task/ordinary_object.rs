@@ -114,7 +114,7 @@ pub(super) fn read(conn: &Connection) -> Result<Option<RetainedPlan>> {
             "SELECT revision, digest, CASE WHEN length(plan) <= ?1 THEN plan END,
                 (SELECT namespace FROM deployment WHERE singleton = 1)
              FROM preview_object_plan WHERE singleton = 1",
-            [MAX_PLAN_BYTES],
+            [MAX_PLAN_BYTES as i64],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
