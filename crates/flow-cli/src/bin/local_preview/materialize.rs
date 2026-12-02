@@ -46,7 +46,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         if artifact_root.is_some() {
             return Err(Error::Contract);
         }
-        child::verify_asset_declarations(&python, &plan)?;
+        child::verify_declarations(&python, &plan)?;
         let publication = PreviewMaterialization::new_completed_empty(
             &task.name,
             &plan.digest()?,
@@ -103,7 +103,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         tasks: &prerequisites,
         artifact_input,
     };
-    child::verify_asset_declarations(&python, &plan)?;
+    child::verify_declarations(&python, &plan)?;
     let revision = plan.digest()?;
     let publication = if let Some(empty_asset) = &plan.empty_asset {
         PreviewMaterialization::new_mixed(&task.name, &revision, &task.assets, empty_asset)?

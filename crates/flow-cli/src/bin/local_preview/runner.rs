@@ -820,11 +820,11 @@ fn command() -> Result<u8> {
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
+            child::verify_declarations(&python, &plan)?;
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
             let repair = rerun_repair(&repair_tasks, repaired.as_deref())?;
             let selected = asset_seeds(&plan, selected, &assets)?;
-            child::verify_asset_declarations(&python, &plan)?;
             let original = Graph::new(&plan)?;
             let source_endpoint = SocketEndpoint::from_env()?;
             let target_endpoint = target_database
@@ -881,11 +881,11 @@ fn command() -> Result<u8> {
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
+            child::verify_declarations(&python, &plan)?;
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
             let repair = rerun_repair(&repair_tasks, repaired.as_deref())?;
             let selected = asset_seeds(&plan, selected, &assets)?;
-            child::verify_asset_declarations(&python, &plan)?;
             let original = Graph::new(&plan)?;
             let from_db = from_db.canonicalize().map_err(|_| Error::Native)?;
             let db = db
@@ -971,7 +971,7 @@ fn command() -> Result<u8> {
             if plan.repair_source.is_some() {
                 return Err(Error::RepairMismatch);
             }
-            child::verify_asset_declarations(&python, &plan)?;
+            child::verify_declarations(&python, &plan)?;
             let graph = Graph::new(&plan)?;
             let prepared = plan
                 .placement
@@ -1209,6 +1209,7 @@ fn resume_linked(
     if plan.placement.is_some() {
         return Err(Error::PlacementUnsupported);
     }
+    child::verify_declarations(python, &plan)?;
     let cas = artifact_store(&plan, root, false)?;
     let repaired = plan.repair_source.take();
     match backend {
@@ -1249,7 +1250,6 @@ where
     Error: From<S::Error>,
 {
     let parent_revision = plan.digest()?;
-    child::verify_asset_declarations(python, plan)?;
     let original = Graph::new(plan)?;
     let link = target
         .verify_local_preview_linked_resume(&parent_revision)

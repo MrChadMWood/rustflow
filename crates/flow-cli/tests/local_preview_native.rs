@@ -87,7 +87,16 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
 
     fn python(&self, body: &str) {
         let file = self.0.join("fixture-python");
-        fs::write(&file, format!("#!/usr/bin/python3 -I\n{body}")).unwrap();
+        // These tests use synthetic sources and protocol-only workers. Real
+        // declaration verification is exercised by the installed journeys.
+        let preflight = r#"import json, sys
+if sys.argv[1:] == ["-I", "-m", "flow_sdk._local_repair"]:
+    frame = json.load(sys.stdin)
+    assert set(frame) == {"version", "original", "tasks"} and frame["version"] == 1
+    sys.stdout.write("OK")
+    sys.exit(0)
+"#;
+        fs::write(&file, format!("#!/usr/bin/python3 -I\n{preflight}{body}")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
     }
 

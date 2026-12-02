@@ -511,8 +511,54 @@ def install_sqlite_venv(root, wheel):
     return bin_dir / "flow", env
 
 
+def check_native_policy_preflight(root, flow, env):
+    python = flow.with_name("python")
+    native = Path(
+        subprocess.check_output(
+            [
+                python, "-I", "-c",
+                "from pathlib import Path; import flow_sdk.local as m; "
+                "print(Path(m.__file__).parent / '_bin' / 'flow-local')",
+            ],
+            env=env, text=True, timeout=10,
+        ).strip()
+    )
+    policy = exponential_policy(SHORT_DELAY_MS)
+    source = (
+        "from pathlib import Path\nfrom flow_sdk.local import task\n"
+        f"@task(retry={policy!r})\ndef work():\n"
+        "    Path('executed').touch()\n    return True\n"
+    )
+    for name, task in (
+        ("omitted", {}),
+        ("downgraded", {"retry": {"delay_ms": SHORT_DELAY_MS}}),
+        ("artifact", {"retry": policy}),
+    ):
+        cwd = root / f"preflight-{name}"
+        cwd.mkdir()
+        options = ["--artifact-root", cwd / "cas"] if name == "artifact" else []
+        frame = json.dumps({
+            "version": 1, "source": source,
+            "tasks": [{"name": "work", "inputs": {}, **task}],
+            **({"artifacts": True} if options else {}),
+        })
+        result = subprocess.run(
+            [native, "run", "--db", "run.sqlite", "--python", python, "--workers", "1", *options],
+            input=frame, cwd=cwd, env=env, text=True, capture_output=True, timeout=10,
+            check=False,
+        )
+        require(
+            result.returncode == 2 and not result.stdout
+            and result.stderr == "flow-local: invalid version-1 ordinary DAG request\n",
+            f"{name}: expected native contract refusal: {result!r}",
+        )
+        require(not list(cwd.iterdir()), f"{name}: refusal left effects")
+
+
 def check_sqlite(root, wheel, *, extended=False):
     flow, env = install_sqlite_venv(root, wheel)
+    if extended:
+        check_native_policy_preflight(root, flow, env)
 
     def configure(cwd):
         db = cwd / "run.sqlite"

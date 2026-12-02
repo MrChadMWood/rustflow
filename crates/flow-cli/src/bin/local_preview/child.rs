@@ -120,13 +120,8 @@ pub fn run(
     }
 }
 
-pub fn verify_asset_declarations(python: &Path, plan: &Plan) -> Result<()> {
-    if !plan.has_all_done()
-        && !plan.has_extended_retry()
-        && !plan.tasks.iter().any(|task| !task.assets.is_empty())
-    {
-        return Ok(());
-    }
+pub fn verify_declarations(python: &Path, plan: &Plan) -> Result<()> {
+    // An omitted wire field is not evidence that source omitted it too.
     let mut request = serde_json::json!({
         "version": 1, "original": plan.source, "tasks": plan.tasks,
     });

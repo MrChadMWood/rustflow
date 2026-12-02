@@ -1646,9 +1646,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres",
-        "covers": "A fixed-delay, one-retry policy retains its original eligibility time and budget across runner shutdown and exact-source resume, including an early refusal to dispatch and terminal exhaustion.",
-        "limitations": "Installed Linux CPython preview on SQLite and PostgreSQL over a local Unix socket. Explicit RetryTask classification only; no jitter, exponential backoff, arbitrary retry policy or cross-host qualification.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --extended",
+        "covers": "The one-retry default and a three-retry exponential SQLite policy retain each original eligibility time and budget across runner shutdown, early reopen and exact-source resume. Exhaustion is definitive; accepted scalar inputs stay fixed and uncertain worker loss stays held.",
+        "limitations": "Installed Linux CPython preview; the extended journey is ordinary unconfigured scalar SQLite only. PostgreSQL over a local Unix socket qualifies only the one-retry default. Explicit RetryTask classification only; no jitter, absolute task deadlines, mutable asset input references or cross-host qualification.",
         "inputs": "An exact source-built preview wheel; the PostgreSQL fixture requires a cached PostgreSQL 16 image and a disposable Unix-socket server."
       }
     },
