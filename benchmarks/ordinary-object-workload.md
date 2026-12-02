@@ -45,11 +45,33 @@ framing/storage overhead), sleeps to 1 s per task, and repeats to eight after
 the first sample. `--timeout-seconds` caps each child command, not the whole
 batch. Defaults and argument ranges are under `--help`.
 
+### Exact resume (opt in)
+
+Add `--exact-resume --workers 1` to use the same generated DAG with a deliberate
+stop after one attempt. For a single wiring smoke, also set `--warm-runs 0`.
+The first SDK process calls `run(max_attempts=1)` and must exit normally with
+a `LocalRunIncomplete` report showing one accepted root object and all other
+tasks pending. No process is killed to create this boundary, and no fault is
+injected. After checking the committed receipt and object bytes, a new SDK
+process calls `resume` with the unchanged source, SQLite database and CAS.
+
+Resume samples report `initial_ns`, `boundary_verification_ns`, and `resume_ns`
+instead of `work_ns`. The untimed-for-work boundary check reads the database
+and producer bytes and can warm filesystem caches before resume. Completion
+must pass the same full logical-output oracle as an uninterrupted run. The
+native receipt oracle checks that the producer has one attempt at both cuts
+and that its run/revision, epoch, commit ID and outcome digest are unchanged;
+the retained object reference and codec must also match exactly. The verified
+original receipt, object metadata and attempt counts appear in
+`retained_producer`. This is a clean stop/resume observation, not crash or
+retry recovery evidence.
+
 ## Interpret the output
 
-- Each new SDK process executes one complete ordinary run with fresh SQLite and
-  CAS paths. Work includes process/import, source loading, submission, claims,
-  actual task sleeps, object encoding/decoding, managed bytes and acceptance.
+- Each sample begins with fresh SQLite and CAS paths. By default one SDK
+  process executes the complete run. Work includes process/import, source
+  loading, submission, claims, actual task sleeps, object encoding/decoding,
+  managed bytes and acceptance.
   It does **not** include provisioning, graph generation, per-run scratch
   setup, post-exit inspection, or artifact/receipt verification. Those phases
   have separate observations where applicable. Do not subtract import from

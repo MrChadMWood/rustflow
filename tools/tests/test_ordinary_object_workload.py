@@ -33,7 +33,8 @@ class WorkloadTests(unittest.TestCase):
         self.assertIsNone(expected["layer_03_01"]["value"])
         for args in (("--fan-in", "3"), ("--depth", "16", "--width", "16"),
                      ("--depth", "16", "--payload-max", str(4 * workload.MIB)),
-                     ("--sleep-min-ms", "6"), ("--payload-min", "65537")):
+                     ("--sleep-min-ms", "6"), ("--payload-min", "65537"),
+                     ("--exact-resume", "--workers", "2")):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     config(*args)
@@ -62,6 +63,14 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(workload.verify_report(report, cas, graph, expected), [
                 {"task": producer, "blob_digest": f"sha256:{digest}", "encoded_bytes": len(raw)},
             ])
+            stopped = {**report, "tasks": {producer: report["tasks"][producer],
+                                           sink: {"status": "pending"}}}
+            self.assertEqual(workload.verify_report(stopped, cas, graph, expected, stopped=True)[0]["task"],
+                             producer)
+            for row in ({"status": "failed"}, success, {"status": "pending", "value": None}):
+                stopped["tasks"][sink] = row
+                with self.subTest(row=row), self.assertRaisesRegex(ValueError, "leave all others pending"):
+                    workload.verify_report(stopped, cas, graph, expected, stopped=True)
             report["tasks"][sink]["value"] = 0
             with self.assertRaisesRegex(ValueError, "wrong inline"):
                 workload.verify_report(report, cas, graph, expected)
@@ -76,19 +85,34 @@ class WorkloadTests(unittest.TestCase):
             with contextlib.closing(sqlite3.connect(db)) as con:
                 con.executescript("""
                     CREATE TABLE accepted (run, revision, task, epoch, succeeded, commit_id, digest);
-                    CREATE TABLE attempt (id);
+                    CREATE TABLE attempt (id, task);
                     INSERT INTO accepted VALUES ('run', 'rev', 'task', 1, 1, 'id', 'digest');
-                    INSERT INTO attempt VALUES ('id');
+                    INSERT INTO attempt VALUES ('id', 'task');
                 """)
                 expected = {"task": {"value": False}}
                 with self.assertRaisesRegex(ValueError, "expected WAL"):
                     workload.receipt_oracle(db, expected)
                 con.execute("PRAGMA journal_mode = WAL").fetchone()
-                self.assertEqual(workload.receipt_oracle(db, expected)["count"], 1)
+                summary, receipts = workload.receipt_oracle(db, expected)
+                self.assertEqual(summary["count"], 1)
+                self.assertEqual(receipts["task"]["commit_id"], "id")
                 with con:
-                    con.execute("INSERT INTO attempt VALUES ('extra')")
+                    con.execute("INSERT INTO attempt VALUES ('extra', 'task')")
                 with self.assertRaisesRegex(ValueError, "one first-attempt success"):
                     workload.receipt_oracle(db, expected)
+
+    def test_resume_rejects_replacement_receipt_or_artifact(self):
+        original = {"task": "root", "run": "run", "revision": "rev", "epoch": 1,
+                    "commit_id": "original", "digest": "outcome", "succeeded": 1}
+        stopped = {"tasks": {"root": {"object": {"artifact": {"workspace_id": "workspace"}}}}}
+        workload.verify_retained_producer(stopped, stopped, original, {"root": dict(original)})
+        for field in ("run", "revision", "epoch", "commit_id", "digest"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "original producer receipt"):
+                workload.verify_retained_producer(stopped, stopped, original,
+                                                  {"root": {**original, field: "replacement"}})
+        changed = {"tasks": {"root": {"object": {"artifact": {"workspace_id": "replacement"}}}}}
+        with self.assertRaisesRegex(ValueError, "original producer artifact"):
+            workload.verify_retained_producer(stopped, changed, original, {"root": original})
 
     def test_installed_sdk_must_match_wheel_contents(self):
         with tempfile.TemporaryDirectory() as directory:

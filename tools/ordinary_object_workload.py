@@ -24,12 +24,21 @@ NATIVE = "flow_sdk/_bin/flow-local"
 CALL = """
 import json
 import sys
-from flow_sdk.local import inspect, run
+from flow_sdk.local import LocalRunIncomplete, inspect, resume, run
 
 operation, db, *args = sys.argv[1:]
-if operation == 'run':
+if operation in ('run', 'stop_after_one', 'resume'):
     source, cas, workers = args
-    report = run(source, db, artifact_root=cas, workers=int(workers))
+    options = {'artifact_root': cas, 'workers': int(workers)}
+    if operation == 'stop_after_one':
+        try:
+            run(source, db, max_attempts=1, **options)
+        except LocalRunIncomplete as exc:
+            report = exc.report
+        else:
+            raise ValueError('expected an incomplete report after the bounded run')
+    else:
+        report = (resume if operation == 'resume' else run)(source, db, **options)
 elif operation == 'inspect' and not args:
     report = inspect(db)
 else:
@@ -111,10 +120,14 @@ def parse_args(argv):
     parser.add_argument("--sleep-min-ms", type=bounded(0, 1000), default=0)
     parser.add_argument("--sleep-max-ms", type=bounded(0, 1000), default=5)
     parser.add_argument("--workers", type=bounded(1, 2), default=1)
+    parser.add_argument("--exact-resume", action="store_true",
+                        help="with one worker, stop after one accepted producer and resume")
     parser.add_argument("--warm-runs", type=bounded(0, 8), default=1)
     parser.add_argument("--timeout-seconds", type=bounded(1, 300), default=60,
                         help="wall timeout per command, including fresh process startup")
     args = parser.parse_args(argv)
+    if args.exact_resume and args.workers != 1:
+        parser.error("--exact-resume requires --workers 1")
     if (args.fan_in > args.width or args.payload_min > args.payload_max
             or args.sleep_min_ms > args.sleep_max_ms):
         parser.error("require fan-in <= width and min <= max")
@@ -216,10 +229,17 @@ def verify_install(wheel, venv, runtime):
             "source_commit": source["commit"], "build_profile": source["profile"]}
 
 
-def verify_report(report, cas, graph, expected):
+def verify_report(report, cas, graph, expected, *, stopped=False):
     require(report.keys() == {"version", "tasks"} and type(report["version"]) is int
             and report["version"] == 1 and report["tasks"].keys() == expected.keys(),
             "unexpected report envelope or task coverage")
+    if stopped:
+        roots = [name for name, row in report["tasks"].items() if row.get("status") == "succeeded"]
+        require(len(roots) == 1 and not graph[roots[0]]["parents"]
+                and "payload_sha256" in expected[roots[0]]
+                and all(row == {"status": "pending"} for name, row in report["tasks"].items()
+                        if name != roots[0]), "bounded run must accept one root object and leave all others pending")
+        expected = {roots[0]: expected[roots[0]]}
     artifacts = []
     for name, target in expected.items():
         row = report["tasks"][name]
@@ -260,16 +280,28 @@ def receipt_oracle(db, expected):
     # exit, with the same read-only approach as tests/installed/ordinary_rerun.py.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
         journal, = con.execute("PRAGMA journal_mode").fetchone()
-        rows = con.execute("SELECT run, revision, task, epoch, succeeded, commit_id, digest "
-                           "FROM accepted ORDER BY task LIMIT 65").fetchall()
-        attempts, = con.execute("SELECT count(*) FROM attempt").fetchone()
-    require(journal == "wal" and len(rows) == attempts == len(expected)
-            and {row[2] for row in rows} == expected.keys()
-            and len({row[:2] for row in rows}) == 1
-            and all(epoch == 1 and succeeded == 1 and commit and digest
-                    for _, _, _, epoch, succeeded, commit, digest in rows),
+        con.row_factory = sqlite3.Row
+        rows = [dict(row) for row in con.execute(
+            "SELECT run, revision, task, epoch, succeeded, commit_id, digest "
+            "FROM accepted ORDER BY task LIMIT 65")]
+        attempts = dict(con.execute("SELECT task, count(*) FROM attempt GROUP BY task LIMIT 65"))
+    require(journal == "wal" and len(rows) == len(expected)
+            and {row["task"] for row in rows} == set(expected)
+            and attempts == dict.fromkeys(expected, 1)
+            and len({(row["run"], row["revision"]) for row in rows}) == 1
+            and all(row["epoch"] == row["succeeded"] == 1 and row["commit_id"] and row["digest"]
+                    for row in rows),
             "expected WAL and exactly one first-attempt success receipt per task in one revision")
-    return {"journal_mode": journal, "count": len(rows), "receipt_set_sha256": sha(canonical(rows))}
+    summary = {"journal_mode": journal, "count": len(rows),
+               "receipt_set_sha256": sha(canonical([tuple(row.values()) for row in rows]))}
+    return summary, {row["task"]: row for row in rows}
+
+
+def verify_retained_producer(stopped, final, original, receipts):
+    producer = original["task"]
+    require(receipts.get(producer) == original, "resume changed the original producer receipt")
+    require(final["tasks"][producer]["object"] == stopped["tasks"][producer]["object"],
+            "resume changed the original producer artifact or codec")
 
 
 def sample(case, setup_start, index, python, env, args, source, graph, expected):
@@ -278,8 +310,26 @@ def sample(case, setup_start, index, python, env, args, source, graph, expected)
     cas.mkdir(mode=0o700)
     setup_ns = perf_counter_ns() - setup_start
     sdk = ("-I", "-B", "-c", CALL)
-    out, work_ns = command(python, (*sdk, "run", db, dag, cas, str(args.workers)), case, env,
-                           args.timeout_seconds, "run")
+
+    def run(operation):
+        return command(python, (*sdk, operation, db, dag, cas, str(args.workers)), case, env,
+                       args.timeout_seconds, operation)
+
+    if args.exact_resume:
+        initial, initial_ns = run("stop_after_one")
+        start = perf_counter_ns()
+        stopped = json.loads(initial)
+        [artifact] = verify_report(stopped, cas, graph, expected, stopped=True)
+        producer = artifact["task"]
+        _, originals = receipt_oracle(db, (producer,))
+        original = originals[producer]
+        boundary_ns = perf_counter_ns() - start
+        out, resume_ns = run("resume")
+        work = {"initial_ns": initial_ns, "boundary_verification_ns": boundary_ns, "resume_ns": resume_ns}
+    else:
+        out, work_ns = run("run")
+        work = {"work_ns": work_ns}
+
     inspect_args = (*sdk, "inspect", db)
     first, first_ns = command(python, inspect_args, case, env, args.timeout_seconds, "first inspect")
     repeat, repeat_ns = command(python, inspect_args, case, env, args.timeout_seconds, "repeat inspect")
@@ -287,9 +337,14 @@ def sample(case, setup_start, index, python, env, args, source, graph, expected)
     report = json.loads(out)
     require(json.loads(first) == report == json.loads(repeat), "reopened report changed")
     artifacts = verify_report(report, cas, graph, expected)
-    receipts = receipt_oracle(db, expected)
+    receipts, rows = receipt_oracle(db, expected)
+    if args.exact_resume:
+        verify_retained_producer(stopped, report, original, rows)
+        work["retained_producer"] = {"receipt": original,
+                                     "object": stopped["tasks"][producer]["object"],
+                                     "attempts_before": 1, "attempts_after": 1}
     return {"sample": index, "cache_label": "first_in_batch" if index == 0 else "warm_in_batch",
-            "setup_ns": setup_ns, "work_ns": work_ns, "inspect_first_ns": first_ns,
+            "setup_ns": setup_ns, **work, "inspect_first_ns": first_ns,
             "inspect_repeat_ns": repeat_ns, "verification_ns": perf_counter_ns() - start,
             "artifacts": artifacts, "receipts": receipts}
 
