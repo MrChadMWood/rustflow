@@ -123,7 +123,8 @@ pub(in crate::runner) fn allocate_original_publisher(
     let digest = identity::sha256_bytes(&record);
     let deployment = &admission.fence.deployment;
     fixture_allocate_original_ordinary(
-        owner.into(),
+        owner.socket,
+        owner.config,
         admission,
         confirmed_until_ms,
         until,
@@ -164,8 +165,8 @@ pub(in crate::runner) fn allocate_original_publisher(
 /// Deployment owner only. Take the trusted original scope, not a login name,
 /// producer envelope, or live fence. Recover only an already-bound publisher.
 /// Keep the binding as a tombstone; this result conveys no acceptance authority.
-pub(in crate::runner) fn retire_bound_publisher<'a>(
-    owner: impl Into<FixtureEndpoint<'a>>,
+pub(in crate::runner) fn retire_bound_publisher(
+    owner: &Inventory<'_>,
     deployment: &Deployment,
     attempt: &str,
     commit: &str,
@@ -234,8 +235,8 @@ pub(in crate::runner) fn retire_bound_publisher<'a>(
 
 /// The publisher only sends canonical bytes. The authenticated login selects
 /// the immutable owner binding; SQL takes no role or operation selector.
-pub(in crate::runner) fn publish_bound<'a>(
-    publisher: impl Into<FixtureEndpoint<'a>>,
+pub(in crate::runner) fn publish_bound(
+    publisher: &Inventory<'_>,
     prepared: &PreparedOrdinary,
     until: Instant,
 ) -> Result<Publication> {

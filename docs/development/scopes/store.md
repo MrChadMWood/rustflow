@@ -112,29 +112,38 @@ local EOF, and the fixture separately observes backend departure. A real native
 table lock stalls attach after authentication. This is not a cross-host worker
 journey or a claim that closing a socket reaps a backend.
 
-**Prepared completion inventory.** The same fixture also runs
-`flow-cli/remote-pg-inventory-test`. Restricted publishers and read-only
-inventory discovery use the same owned TLS startup and the existing bounded
-inventory transactions; neither attaches native authority. A separate oracle
-attaches natively and reads the exact retained receipt using the established
-native read and `UPDATE (singleton)` row-lock grants. The fixture uses a
-provisioning-time seed for one exact binding, then proves scoped publication,
-discovery and receipt replay with distinct SCRAM identities. It does not count
-the seed as remote role issuance or the test byte reader as real object I/O.
+**Prepared completion inventory.** For the dedicated-cluster profile,
+privileged allocation and exact retirement are operator-owned and use bounded
+Unix peer sessions on the database host. The restricted publisher also uses
+Unix peer there, without a new SCRAM secret or native grants. Claim, acceptance,
+read-only inventory discovery and separate native receipt replay use explicit
+TLS identities. Discovery needs no native attachment; the separate receipt
+oracle uses the established native read and `UPDATE (singleton)` row-lock
+grants. These are distinct routes, not alternatives on connection failure.
 
-The current peer issuer does not provision a SCRAM verifier. With native
-read access and the deployment singleton lock grant, its remote native
-allocation seam fails at the invocation `FOR UPDATE`; the subsequent attempt
-lock would likewise need update authority. Separately, PostgreSQL 16.4 grants
-a non-superuser `CREATEROLE` creator admin membership in its new role, which
-the existing no-membership bind predicate rejects. The retirement identity
-can lock its exact inventory binding but cannot take the existing
-`SHARE ROW EXCLUSIVE` lock on `pg_catalog.pg_authid` for the OID/name check and
-`ALTER ROLE`. No publisher or native grant was widened to get past those
-checks, no catalog lock was dropped, and no TLS issuance ACK is available.
-Remote issuance and exact retirement need an approved provisioning mechanism
-that provides SCRAM and preserves the native fence and the catalog identity
-check without granting those broader powers to the serving principals.
+`flow-cli/remote-pg-inventory-test` exercises this join against the same
+PostgreSQL 16.4 fixture via TCP/TLS and the real Unix socket, with different
+kernel UIDs for the operator and publisher. It allocates under the original
+live fence, publishes the exact envelope, accepts using a test byte reader,
+retires the exact binding, and reopens the pin and receipt via TLS. A separate
+fault cut withholds the caller ACK after publication commits: independent
+discovery sees the pin but cannot authorize acceptance, and retirement keeps
+the role tombstone and original attempt. This is not an accounting refund,
+an S3 journey or a cross-host assignment test.
+
+The remaining host-to-host join needs a launcher-provisioned private,
+authenticated one-shot request/reply channel between the original trusted
+native caller and its preassigned database-host publication owner. Bind both
+ends to the same original cluster/database, deployment, acknowledged attempt
+and preassigned commit, with the role selected only by the operator. The owner
+needs that scope durably before allocation and must validate the exact bounded
+prepared envelope and acknowledged fence window. Bound I/O at both ends with
+local deadlines; a sender's monotonic timestamp is not a receiver's clock.
+Only a fresh, timely authenticated publication response permits one acceptance
+send; repeat, loss or expiry does not. No task inherits the channel or obtains
+SQL role/credential authority. The existing connected Unix port assumes one
+host; the fixture's local subprocess is not a replacement for remote port
+delivery, and this increment adds no service or remote listener.
 
 ### Linked local preview asset selection
 

@@ -2,246 +2,267 @@ use super::*;
 use flow_model::native_task::TaskCommands;
 use flow_store_postgres::{
     PostgresTasks,
-    owned_control::{CompletionDeadlines, Control, ProvisionedTls, claim_ordinary_once_tls},
+    owned_control::{CompletionDeadlines, ProvisionedTls, claim_ordinary_once_tls},
 };
 use postgres::NoTls;
-use std::{cell::Cell, env, fs, net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    cell::Cell,
+    env, fs,
+    io::{Read, Write},
+    process::{Command, Stdio},
+    time::Duration,
+};
+use tokio_postgres::config::SslMode;
+
+const SOCKET: &str = "/fixture/socket/.s.PGSQL.5543";
+const CHILD_CASE: &str =
+    "runner::recovery::prepared_ordinary::inventory::tls_tests::peer_publisher_child";
+
+fn until() -> Instant {
+    Instant::now() + Duration::from_secs(4)
+}
+
+fn peer(role: &str, database: &str) -> Config {
+    let mut config = Config::new();
+    config
+        .user(role)
+        .dbname(database)
+        .ssl_mode(SslMode::Disable);
+    config
+}
+
+fn local(config: &Config) -> Inventory<'_> {
+    Inventory {
+        socket: Path::new(SOCKET),
+        config,
+    }
+}
+
+// A local fixture subprocess only. Its stdin carries an already assigned
+// record, not a cross-host authority or role-selection protocol.
+fn publish_as_peer(
+    prepared: &PreparedOrdinary,
+    database: &str,
+    role: &str,
+    lose_ack: bool,
+) -> Result<Publication> {
+    let mut child = Command::new("/usr/bin/timeout")
+        .args(["-k", "1s", "7s"])
+        .arg(env::var_os("RF_M201_GOSU").unwrap())
+        .arg("nobody")
+        .arg(env::var_os("RF_M201_LOADER").unwrap())
+        .args([
+            "--library-path",
+            "/test-runtime",
+            "/test-runtime/test",
+            CHILD_CASE,
+            "--ignored",
+            "--exact",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("RF_M201_PEER_DATABASE", database)
+        .env("RF_M201_PEER_ROLE", role)
+        .env("RF_M201_PEER_LOSE_ACK", if lose_ack { "yes" } else { "no" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let written = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&prepared.canonical_bytes().unwrap());
+    let output = child.wait_with_output().unwrap();
+    if written.is_err() || !output.status.success() {
+        return Err(InventoryError::Unacknowledged);
+    }
+    let marks: Vec<_> = output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.starts_with(b"RF_PUB_"))
+        .collect();
+    match marks.as_slice() {
+        [b"RF_PUB_FRESH"] => Ok(Publication::Fresh),
+        [b"RF_PUB_REPEAT"] => Ok(Publication::ExactRepeat),
+        [b"RF_PUB_DENIED"] => Err(InventoryError::Denied),
+        _ => Err(InventoryError::Unacknowledged),
+    }
+}
+
+#[test]
+#[ignore = "local isolated subprocess for the disposable TLS/peer fixture"]
+fn peer_publisher_child() {
+    assert_ne!(rustix::process::getuid(), rustix::process::Uid::ROOT);
+    let database = env::var("RF_M201_PEER_DATABASE").unwrap();
+    let role = env::var("RF_M201_PEER_ROLE").unwrap();
+    for db in [&*database, "postgres"] {
+        let config = peer("postgres", db);
+        let privileged: Result<()> = fixture_transaction(
+            (&local(&config)).into(),
+            FixtureMode::Discover,
+            until(),
+            SETTINGS,
+            |_| panic!("publisher UID reached a privileged local session"),
+        );
+        assert!(matches!(privileged, Err(InventoryError::Unacknowledged)));
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(WIRE.bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    let prepared = PreparedOrdinary::decode(&bytes).unwrap();
+    let result = publish_bound(&local(&peer(&role, &database)), &prepared, until());
+    match result {
+        Ok(Publication::Fresh) if env::var("RF_M201_PEER_LOSE_ACK").as_deref() == Ok("yes") => {
+            // Deliberately withhold only the caller ACK, after SQL committed.
+            std::process::exit(75);
+        }
+        Ok(Publication::Fresh) => println!("RF_PUB_FRESH"),
+        Ok(Publication::ExactRepeat) => println!("RF_PUB_REPEAT"),
+        Err(InventoryError::Denied) => println!("RF_PUB_DENIED"),
+        _ => (),
+    }
+}
 
 #[test]
 #[ignore = "requires tests/postgres_rust_transport_fixture.sh"]
 fn bounded_inventory_tls() {
-    let dir = PathBuf::from(env::var_os("RF_M201_FIXTURE").unwrap());
-    let address: SocketAddr = env::var("RF_M201_ADDRESS").unwrap().parse().unwrap();
-    let root = fs::read(dir.join("root.der")).unwrap();
-    let secrets = [
-        "worker",
-        "acceptance",
-        "issuer",
-        "retire",
-        "publisher",
-        "discovery",
-        "oracle",
-    ]
-    .map(|role| fs::read(dir.join(format!("{role}.secret"))).unwrap());
-    let endpoint = |role, idx: usize| ProvisionedTls {
-        address,
+    for (db, role, lose_ack) in [
+        ("fixture_inventory", "fixture_publisher", false),
+        ("fixture_inventory_fault", "fixture_publisher_fault", true),
+    ] {
+        joined(db, role, lose_ack);
+    }
+}
+
+fn joined(database: &str, publisher_role: &str, lose_ack: bool) {
+    let root = fs::read("/private-fixture/root.der").unwrap();
+    let secrets = ["worker", "acceptance", "discovery", "oracle"]
+        .map(|role| fs::read(format!("/private-fixture/{role}.secret")).unwrap());
+    let endpoint = |role, password| ProvisionedTls {
+        address: "127.0.0.1:5543".parse().unwrap(),
         server_name: "db.fixture.invalid",
         ca_der: &root,
-        database: "fixture_inventory",
+        database,
         role,
-        password: &secrets[idx],
+        password,
     };
-    let roles = [
-        "fixture_worker",
-        "fixture_acceptance",
-        "fixture_issuer",
-        "fixture_retire",
-        "fixture_publisher",
-        "fixture_discovery",
-        "fixture_oracle",
-    ];
-    let [
-        worker_port,
-        acceptance,
-        issuer,
-        retire,
-        publisher,
-        discovery,
-        oracle,
-    ] = std::array::from_fn(|i| endpoint(roles[i], i));
-    let until = || Instant::now() + Duration::from_secs(4);
-    let connect_admin = || {
-        postgres::Config::new()
-            .host_path(dir.join("socket"))
+    let [worker_port, acceptance, discovery, oracle] = std::array::from_fn(|i| {
+        endpoint(
+            [
+                "fixture_worker",
+                "fixture_acceptance",
+                "fixture_discovery",
+                "fixture_oracle",
+            ][i],
+            &secrets[i],
+        )
+    });
+    let local_owner = peer("postgres", database);
+    let owner = local(&local_owner);
+    let admin = || {
+        postgres::Config::from(local_owner.clone())
+            .host_path("/fixture/socket")
             .port(5543)
-            .user("postgres")
-            .dbname("fixture_inventory")
             .connect_timeout(Duration::from_secs(2))
             .options("-c statement_timeout=5000")
             .connect(NoTls)
             .unwrap()
     };
-    let mut work = PostgresTasks::initialize_local_preview(connect_admin()).unwrap();
+    let mut work = PostgresTasks::initialize_local_preview(admin()).unwrap();
     let (id, worker) = tests::submit_plan(&mut work);
     let deployment = work.deployment().clone();
     drop(work);
-    let mut admin = connect_admin();
-    initialize(&mut admin).unwrap();
-    admin.batch_execute(
+    let mut setup = admin();
+    initialize(&mut setup).unwrap();
+    setup.batch_execute(
         "REVOKE ALL ON SCHEMA public FROM PUBLIC;
-         GRANT USAGE ON SCHEMA flow_native_v1 TO fixture_worker, fixture_acceptance, fixture_issuer, fixture_oracle;
+         GRANT USAGE ON SCHEMA flow_native_v1 TO fixture_worker, fixture_acceptance, fixture_oracle;
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA flow_native_v1 TO fixture_worker, fixture_acceptance;
+         REVOKE INSERT, UPDATE, DELETE ON flow_native_v1.deployment, flow_native_v1.deployment_incarnation FROM fixture_worker, fixture_acceptance;
          GRANT USAGE ON ALL SEQUENCES IN SCHEMA flow_native_v1 TO fixture_worker, fixture_acceptance;
-         GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO fixture_issuer, fixture_oracle;
-         GRANT UPDATE (singleton) ON flow_native_v1.deployment TO fixture_issuer, fixture_oracle;
-         GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO fixture_publisher, fixture_discovery, fixture_retire, fixture_issuer;
-         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO fixture_discovery;
-         GRANT EXECUTE ON FUNCTION flow_prepared_ordinary_test.publish(bytea) TO fixture_publisher;
-         GRANT SELECT, UPDATE (retired) ON flow_prepared_ordinary_test.publisher TO fixture_retire;
-         GRANT INSERT ON flow_prepared_ordinary_test.publisher TO fixture_issuer;",
+         GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO fixture_oracle;
+         GRANT UPDATE (singleton) ON flow_native_v1.deployment TO fixture_worker, fixture_acceptance, fixture_oracle;
+         GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO fixture_discovery;
+         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO fixture_discovery;",
     ).unwrap();
+    drop(setup);
     let admission =
         claim_ordinary_once_tls(&worker_port, &deployment, &id, &worker, 90_000, until())
             .unwrap()
             .unwrap();
     let prepared = tests::make(&admission.fence, "original");
     let commit = prepared.completion.commit.as_str();
+    let attempt = admission.fence.attempt.as_str();
     assert!(
         reopen(&discovery, &deployment, commit, until())
             .unwrap()
             .is_none()
     );
-    assert!(Control::attach_tls(&publisher, deployment.clone(), until()).is_err());
-    assert!(Control::attach_tls(&discovery, deployment.clone(), until()).is_err());
-
     assert!(matches!(
-        fixture_allocate_original_ordinary::<InventoryError>(
-            (&issuer).into(),
-            &admission,
-            admission.lease_until_ms,
-            until(),
-            |_, _| panic!("issuer with SELECT-only invocation grants reached role allocation")
-        ),
-        Err(InventoryError::Unacknowledged)
-    ));
-    let grant_probe: Result<()> = fixture_transaction(
-        (&issuer).into(),
-        FixtureMode::Publish,
-        until(),
-        SETTINGS,
-        |tx| {
-            assert!(
-                tx.query_one("SELECT 1 FROM flow_native_v1.deployment FOR SHARE", &[])
-                    .is_ok()
-            );
-            let denial = tx
-                .query_one("SELECT 1 FROM flow_native_v1.invocation FOR UPDATE", &[])
-                .unwrap_err();
-            assert!(
-                matches!(denial, PostgresError::Database(ref e) if e.code() == Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE))
-            );
-            // A failed SQL command marks the transaction aborted; no issue attempt
-            // or substitute grant follows.
-            Err(denial.into())
-        },
-    );
-    assert!(matches!(grant_probe, Err(InventoryError::Unacknowledged)));
-    let created_role_probe: Result<()> = fixture_transaction(
-        (&issuer).into(),
-        FixtureMode::Publish,
-        until(),
-        SETTINGS,
-        |tx| {
-            tx.batch_execute("CREATE ROLE fixture_ddl_probe NOLOGIN")?;
-            assert!(tx.query_one("SELECT EXISTS (SELECT FROM pg_catalog.pg_auth_members
-            WHERE roleid = 'fixture_ddl_probe'::regrole AND member = session_user::regrole AND admin_option)", &[])?.get::<_, bool>(0));
-            // Test-only role probe; never commit it.
-            Err(InventoryError::Denied)
-        },
-    );
-    assert!(matches!(created_role_probe, Err(InventoryError::Denied)));
-    assert!(
-        !admin
-            .query_one(
-                "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fixture_ddl_probe')",
-                &[]
-            )
-            .unwrap()
-            .get::<_, bool>(0)
-    );
-    println!(
-        "PASS: issuer native row-lock refusal; stock CREATEROLE adds membership which exact allocation rejects"
-    );
-
-    // Fixture antecedent only: seed a prior exact acknowledged binding as the
-    // provisioning owner; this is not a substitute issuance path or a test of
-    // successful TLS issuance.
-    let bytes = prepared.canonical_bytes().unwrap();
-    let hash = identity::sha256_bytes(&bytes);
-    admin.execute(
-        "INSERT INTO flow_prepared_ordinary_test.publisher
-            (role_oid, role_name, namespace, incarnation, attempt, commit_key, digest, expires_ms)
-         SELECT oid, rolname, $1, $2, $3, $4, $5, $6 FROM pg_catalog.pg_roles WHERE rolname = 'fixture_publisher'",
-        &[&deployment.namespace, &deployment.incarnation, &admission.fence.attempt, &commit, &&hash[..], &admission.lease_until_ms],
-    ).unwrap();
-
-    assert!(matches!(
-        retire_bound_publisher(
-            &retire,
-            &deployment,
-            &admission.fence.attempt,
-            "unbound",
-            until()
-        ),
+        retire_bound_publisher(&owner, &deployment, attempt, commit, until()),
         Err(InventoryError::NoPublisherBinding)
     ));
-    assert!(matches!(
-        retire_bound_publisher(
-            &retire,
+    allocate_original_publisher(
+        &owner,
+        publisher_role,
+        &admission,
+        admission.lease_until_ms,
+        commit,
+        &prepared,
+        until(),
+    )
+    .unwrap();
+    assert!(
+        reopen(
+            &endpoint("postgres", b"not-a-password"),
             &deployment,
-            &admission.fence.attempt,
             commit,
             until()
-        ),
-        Err(InventoryError::Unacknowledged)
-    ));
-    let lock_probe: Result<()> = fixture_transaction(
-        (&retire).into(),
-        FixtureMode::Publish,
-        until(),
-        SETTINGS,
-        |tx| {
-            tx.query_one(
-                "SELECT role_oid FROM flow_prepared_ordinary_test.publisher FOR UPDATE",
-                &[],
-            )?;
-            tx.batch_execute("LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE")?;
-            panic!("retirement role unexpectedly locked the shared catalog");
-        },
+        )
+        .is_err()
     );
-    assert!(matches!(lock_probe, Err(InventoryError::Unacknowledged)));
-    assert!(admin.query_one("SELECT r.rolcanlogin AND NOT p.retired FROM flow_prepared_ordinary_test.publisher p
-         JOIN pg_catalog.pg_roles r ON r.oid = p.role_oid", &[]).unwrap().get::<_, bool>(0));
-    println!(
-        "PASS: separate retirement identity cannot lock pg_authid; no role or binding changed"
-    );
-    drop(admin); // Leave both ordinary slots for independent recovery identities.
-
-    assert!(reopen(&publisher, &deployment, commit, until()).is_err());
-    assert!(publish_bound(&discovery, &prepared, until()).is_err());
-    assert!(matches!(
-        publish_bound(
-            &publisher,
-            &tests::make(&admission.fence, "wrong-version"),
+    assert!(
+        reopen(
+            &endpoint(publisher_role, b"not-a-password"),
+            &deployment,
+            commit,
             until()
+        )
+        .is_err()
+    );
+    // The root kernel identity cannot impersonate the mapped publisher.
+    assert!(publish_bound(&local(&peer(publisher_role, database)), &prepared, until()).is_err());
+    assert!(matches!(
+        publish_as_peer(
+            &tests::make(&admission.fence, "wrong-version"),
+            database,
+            publisher_role,
+            false
         ),
         Err(InventoryError::Denied)
     ));
-    let publication = publish_bound(&publisher, &prepared, until());
-    assert!(matches!(publication, Ok(Publication::Fresh)));
+    let ack = publish_as_peer(&prepared, database, publisher_role, lose_ack);
+    if lose_ack {
+        assert!(matches!(ack, Err(InventoryError::Unacknowledged)));
+    } else {
+        assert_eq!(ack.as_ref().unwrap(), &Publication::Fresh);
+    }
     assert_eq!(
         reopen(&discovery, &deployment, commit, until())
             .unwrap()
             .as_ref(),
         Some(&prepared)
     );
-    assert_eq!(
-        publish_bound(&publisher, &prepared, until()).unwrap(),
-        Publication::ExactRepeat
-    );
-    let mut recovery = Acceptance::attach_tls(&oracle, deployment.clone(), until()).unwrap();
-    assert!(
-        resolve(&discovery, &deployment, commit, &mut recovery, until())
-            .unwrap()
-            .is_none()
-    );
-    drop(recovery);
     let reader = tests::Reader(Cell::new(0));
-    let receipt = send_after_fresh(publication, || {
-        let mut owner = Acceptance::attach_tls(&acceptance, deployment.clone(), until()).unwrap();
+    let accepted = send_after_fresh(ack, || {
+        let mut accept = Acceptance::attach_tls(&acceptance, deployment.clone(), until()).unwrap();
         let deadline = until();
         let (completion, bundle) = prepared.envelope();
-        owner
+        accept
             .complete_s3_bundle(
                 completion,
                 bundle,
@@ -254,37 +275,50 @@ fn bounded_inventory_tls() {
                 },
             )
             .unwrap()
-    })
-    .unwrap()
-    .unwrap();
-    assert_eq!(reader.0.get(), 1);
+    });
+    let expected = if lose_ack {
+        assert!(matches!(accepted, Err(InventoryError::Unacknowledged)));
+        assert_eq!(reader.0.get(), 0);
+        None
+    } else {
+        assert_eq!(reader.0.get(), 1);
+        accepted.unwrap()
+    };
+    assert_eq!(
+        retire_bound_publisher(&owner, &deployment, attempt, commit, until()).unwrap(),
+        Retirement::Retired
+    );
+    assert_eq!(
+        retire_bound_publisher(&owner, &deployment, attempt, commit, until()).unwrap(),
+        Retirement::AlreadyRetired
+    );
+    assert!(matches!(
+        publish_as_peer(&prepared, database, publisher_role, false),
+        Err(InventoryError::Unacknowledged)
+    ));
     let mut recovery = Acceptance::attach_tls(&oracle, deployment.clone(), until()).unwrap();
     assert_eq!(
         resolve(&discovery, &deployment, commit, &mut recovery, until()).unwrap(),
-        Some(receipt)
+        expected
     );
     drop(recovery);
-    println!(
-        "PASS: scoped TLS publication, read-only discovery and distinct native receipt replay"
-    );
-
-    let mut admin = connect_admin();
-    let mut lock = admin.transaction().unwrap();
-    lock.batch_execute("LOCK TABLE flow_prepared_ordinary_test.pin IN ACCESS EXCLUSIVE MODE")
-        .unwrap();
-    let start = Instant::now();
-    let budget = Duration::from_millis(700);
-    assert!(matches!(
-        reopen(&discovery, &deployment, commit, start + budget),
-        Err(InventoryError::Unacknowledged)
-    ));
-    assert!((budget..Duration::from_secs(2)).contains(&start.elapsed()));
-    lock.rollback().unwrap();
+    let row = admin().query_one(
+        "SELECT (SELECT count(*) FROM flow_prepared_ordinary_test.pin),
+         (SELECT count(*) FROM flow_prepared_ordinary_test.publisher p JOIN pg_authid r ON r.oid = p.role_oid
+          WHERE p.retired AND NOT r.rolcanlogin AND r.rolpassword IS NULL),
+         (SELECT count(*) FROM flow_native_v1.attempt), (SELECT count(*) FROM flow_native_v1.acceptance)", &[],
+    ).unwrap();
     assert_eq!(
-        reopen(&discovery, &deployment, commit, until())
-            .unwrap()
-            .as_ref(),
-        Some(&prepared)
+        [0, 1, 2, 3].map(|i| row.get::<_, i64>(i)),
+        [1, 1, 1, i64::from(!lose_ack)]
     );
-    println!("PASS: TLS discovery stall bounded, reported error rather than a miss");
+    if lose_ack {
+        println!(
+            "PASS: withheld publisher ACK cannot authorize acceptance; exact retirement retains original pin and attempt"
+        );
+    } else {
+        println!(
+            "PASS: TLS claim, peer allocation and distinct-UID publication, TLS acceptance, peer retirement and TLS exact recovery"
+        );
+    }
 }

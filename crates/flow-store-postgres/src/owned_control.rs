@@ -248,7 +248,8 @@ pub fn fixture_transaction<T, E: From<Error>>(
 /// reconstructed from untrusted requests.
 #[cfg(feature = "unix-control-test")]
 pub fn fixture_allocate_original_ordinary<E: From<Error>>(
-    endpoint: FixtureEndpoint<'_>,
+    path: &Path,
+    config: &Config,
     admission: &Admission,
     confirmed_until_ms: i64,
     until: Instant,
@@ -256,13 +257,7 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
 ) -> Result<(), E> {
     let fence = &admission.fence;
     validate(valid_fence(fence) && admission.invocation.id == fence.invocation)?;
-    let mut session = match endpoint {
-        FixtureEndpoint::Unix(path, config) => {
-            Session::attach_unix(path, config, &fence.deployment, until)?
-        }
-        #[cfg(feature = "remote-pg-startup")]
-        FixtureEndpoint::Tls(endpoint) => Session::attach_tls(endpoint, &fence.deployment, until)?,
-    };
+    let mut session = Session::attach_unix(path, config, &fence.deployment, until)?;
     let mut tx = session.begin(
         until,
         "START TRANSACTION ISOLATION LEVEL READ COMMITTED",

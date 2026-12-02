@@ -66,7 +66,7 @@ pub fn claim_ordinary_once_tls(
 }
 
 impl Session {
-    pub(super) fn attach_tls(
+    fn attach_tls(
         endpoint: &ProvisionedTls<'_>,
         deployment: &Deployment,
         until: Instant,
