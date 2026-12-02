@@ -3,12 +3,13 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
 
-from flow_sdk import _local_worker, local
+from flow_sdk import _local_repair, _local_worker, local
 
 
 _IMPORT = "from flow_sdk.local import task, RetryTask\n"
@@ -62,6 +63,138 @@ _ALL_DONE_TASKS = [
     {"name": "root", "inputs": {}, "retry": {"delay_ms": 25}},
     {"name": "other", "inputs": {}, "assets": ["ns:output"]},
 ]
+_DEADLINE = 2**63 - 1
+_DEADLINE_DAG = (
+    _ROOT
+    + f'@task(deadline_at_ms={_DEADLINE}, retry={{"delay_ms": 25}}, inputs={{"x": "root"}})\n'
+    'def join(x):\n'
+    '    if x is False:\n'
+    '        raise RetryTask\n'
+    '    return x\n'
+)
+
+
+class LocalDeadlineSDK(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source = self.folder / "dag.py"
+        self.source.write_text(_DEADLINE_DAG, encoding="utf-8")
+        self.db = self.folder / "db"
+
+    def test_deadline_is_opt_in_and_round_trips_through_declaration_verification(self):
+        tasks = [
+            {
+                "name": "join", "inputs": {"x": "root"},
+                "deadline_at_ms": _DEADLINE, "retry": {"delay_ms": 25},
+            },
+            {"name": "root", "inputs": {}},
+        ]
+        self.assertEqual(local.plan(self.source), {"version": 1, "tasks": tasks})
+        for command in ("run", "resume"):
+            _, frame = local._run_request(self.source, self.db, 2, command=command)
+            self.assertEqual(
+                json.loads(frame),
+                {"version": 1, "source": _DEADLINE_DAG, "tasks": tasks[::-1]},
+            )
+
+        message = {"version": 1, "original": _DEADLINE_DAG, "tasks": tasks}
+        _local_repair._verify(local._encode(message))
+        for deadline_fields in ({}, {"deadline_at_ms": True}, {"deadline_at_ms": 1}):
+            forged = {"name": "join", "inputs": {"x": "root"}, "retry": {"delay_ms": 25}}
+            with self.subTest(deadline_fields=deadline_fields):
+                with self.assertRaisesRegex(ValueError, "exact source declarations"):
+                    _local_repair._verify(local._encode({
+                        **message, "tasks": [{**forged, **deadline_fields}, tasks[1]],
+                    }))
+        request = {"version": 1, "source": _DEADLINE_DAG, "task": "join", "inputs": {"x": False}}
+        self.assertEqual(
+            _local_worker._execute(*_local_worker._request(local._encode(request))),
+            {"version": 1, "status": "retryable"},
+        )
+        with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
+            _local_worker._request(local._encode({**request, "artifacts": True}))
+
+    def test_deadline_rejects_invalid_runtime_and_static_values(self):
+        invalid = (None, False, True, 0, -1, 1.0, "1", 2**63, [], {})
+        for value in invalid:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "positive signed i64"):
+                    local.task(deadline_at_ms=value)
+        for literal in (*map(repr, invalid), "+1", "1 + 1", "name"):
+            with self.subTest(literal=literal):
+                self.source.write_text(_ROOT.replace("@task", f"@task(deadline_at_ms={literal})"))
+                with self.assertRaisesRegex(ValueError, "positive signed i64"):
+                    local.plan(self.source)
+        def function():
+            return None
+
+        for options in ({}, {"deadline_at_ms": 1}, {"deadline_at_ms": _DEADLINE}):
+            self.assertIs(local.task(**options)(function), function)
+        self.source.write_text(_ROOT.replace("@task", "@task(deadline_at_ms=1, deadline_at_ms=2)"))
+        with self.assertRaises(ValueError):
+            local.plan(self.source)
+
+    def test_unsupported_deadline_plans_do_not_call_native_or_collect_environment(self):
+        with (
+            patch.object(local, "_native", side_effect=AssertionError),
+            patch.object(local, "environment", side_effect=AssertionError),
+        ):
+            for command in (local.run, local.resume):
+                for db, kwargs in (
+                    (None, {"postgres": True}),
+                    (self.db, {"artifact_root": self.folder}),
+                    (self.db, {"placement": {
+                        "profiles": {"worker": {}},
+                        **({"expected_revision": 1} if command is local.resume else {}),
+                    }}),
+                ):
+                    with self.subTest(command=command.__name__, kwargs=kwargs):
+                        with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
+                            command(self.source, db, **kwargs)
+            operations = (
+                lambda: local.rerun(self.source, from_db=self.db, tasks=["join"], dry_run=True),
+                lambda: local.resume_linked(self.source, self.db),
+                lambda: local.materialize(self.source, self.db, completed_empty=True),
+                lambda: local.preview_materialization(self.source, asset="ns:a"),
+            )
+            for operation in operations:
+                with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
+                    operation()
+            for declaration in ('assets=[]', 'assets=["ns:a"]', 'after=["join"], trigger_rule="all_done"'):
+                with self.subTest(declaration=declaration):
+                    self.source.write_text(_DEADLINE_DAG + f"@task({declaration})\ndef other(): pass\n")
+                    with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
+                        local.run(self.source, self.db)
+        self.assertFalse(self.db.exists())
+
+    def test_deadline_expired_report_has_exact_shape_and_source_free_inspection(self):
+        info = {"status": "deadline_expired", "deadline_at_ms": _DEADLINE}
+        report = {"version": 1, "tasks": {"join": info}}
+
+        def result(code):
+            return subprocess.CompletedProcess([], code, local._encode(report))
+
+        self.source.unlink()
+        with patch.object(local, "_native", return_value=result(0)) as native:
+            self.assertEqual(local.inspect(self.db), report)
+            native.assert_called_once_with((["inspect", "--db", str(self.db)], None), capture=True)
+        with self.assertRaises(local.LocalRunIncomplete) as incomplete:
+            local._report(result(1), running=True)
+        self.assertEqual(incomplete.exception.report, report)
+        with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+            local._report(result(0), running=True)
+        for invalid in (
+            {"status": "deadline_expired"},
+            {**info, "worker": "worker"},
+            {**info, "value": None},
+            {**info, "eligible_at_ms": 1},
+            {**info, "status": "held"},
+            *({**info, "deadline_at_ms": value} for value in (None, True, 0, -1, 1.0, "1", 2**63)),
+        ):
+            with self.subTest(invalid=invalid):
+                report["tasks"]["join"] = invalid
+                with self.assertRaisesRegex(local.LocalCommandError, "invalid report"):
+                    local._report(result(0), running=False)
 
 
 class LocalPlanSDK(unittest.TestCase):
@@ -273,7 +406,7 @@ class LocalPlanSDK(unittest.TestCase):
             "self": ('after=["a"]', "contains a cycle"),
             "trigger": (
                 'after=["root"], trigger="all_done"',
-                "only inputs, retry, after, trigger_rule, assets and subsettable",
+                "only inputs, retry, deadline_at_ms, after, trigger_rule, assets and subsettable",
             ),
         }
         for spelling in ('"all_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):

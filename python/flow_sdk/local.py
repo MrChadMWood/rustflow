@@ -61,8 +61,14 @@ _MATERIALIZATION_ID = re.compile(r"materialization:sha256:[0-9a-f]{64}\Z")
 _WORKSPACE_ID = re.compile(r"workspace:r128:[0-9a-f]{32}\Z")
 _ARTIFACT_COUNT = re.compile(r"(?:0|[1-9][0-9]{0,3})\Z")
 _STATUSES = frozenset(
-    {"succeeded", "failed", "blocked", "pending", "held", "retry_waiting", "cancelled"}
+    {
+        "succeeded", "failed", "blocked", "pending", "held", "retry_waiting",
+        "cancelled", "deadline_expired",
+    }
 )
+_DEADLINE_OMITTED = object()
+_DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
+_DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
 _MATERIALIZATION_UNKNOWN = (
     "; outcome unknown, inspect materialization before taking further action"
@@ -207,6 +213,7 @@ def task(
     *,
     inputs=None,
     retry=None,
+    deadline_at_ms=_DEADLINE_OMITTED,
     after=None,
     trigger_rule=None,
     assets=None,
@@ -220,6 +227,14 @@ def task(
     defaults to ``"fixed"``; ``"exponential"`` doubles the delay for each
     successive retry, starting with ``delay_ms``. Non-default values require
     an ordinary unconfigured scalar SQLite run or resume.
+
+    Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
+    timestamp to prevent new claims and acceptance at or after that cutoff.
+    Omit it for no deadline. Deadlines are supported only for unconfigured
+    scalar SQLite run or resume, and no task in the plan may declare assets or
+    ``all_done``. A retry retains its original eligibility and cannot run at or
+    after the deadline. A task that expires before admission or while waiting
+    to retry reports ``deadline_expired``; an interrupted claim stays held.
 
     By default, all upstream tasks must succeed. In an unconfigured scalar
     SQLite run or resume, use ``trigger_rule="all_done"`` with a nonempty
@@ -238,6 +253,8 @@ def task(
     For two keys on SQLite, declare three to four keys and take only
     ``requested_assets``.
     """
+    if deadline_at_ms is not _DEADLINE_OMITTED and not _positive_i64(deadline_at_ms):
+        raise ValueError(_DEADLINE_VALUE_ERROR)
     if function is None:
         return lambda function: function
     return function
@@ -276,15 +293,23 @@ def _task_options(node):
         option = keyword.arg
         value = keyword.value
         if (
-            option not in ("inputs", "retry", "after", "trigger_rule", "assets", "subsettable")
+            option not in (
+                "inputs", "retry", "deadline_at_ms", "after", "trigger_rule",
+                "assets", "subsettable",
+            )
             or option in seen
         ):
             raise _declaration_error(
                 node,
-                "@task accepts only inputs, retry, after, trigger_rule, assets and subsettable, "
-                "each at most once",
+                "@task accepts only inputs, retry, deadline_at_ms, after, trigger_rule, assets "
+                "and subsettable, each at most once",
             )
         seen.add(option)
+        if option == "deadline_at_ms":
+            if not isinstance(value, ast.Constant) or not _positive_i64(value.value):
+                raise _declaration_error(value, _DEADLINE_VALUE_ERROR)
+            options[option] = value.value
+            continue
         if option == "trigger_rule":
             if not isinstance(value, ast.Constant) or value.value != "all_done":
                 raise _declaration_error(value, 'trigger_rule must be literal "all_done"')
@@ -296,9 +321,7 @@ def _task_options(node):
                 options["after"] = after
             continue
         if option == "assets":
-            assets = _task_assets(value)
-            if assets:
-                options["assets"] = assets
+            options[option] = _task_assets(value)
             continue
         if option == "subsettable":
             if not isinstance(value, ast.Constant) or value.value is not True:
@@ -498,6 +521,7 @@ def _plan(source, *, subset_parameter=None):
     functions = []
     tasks = {}
     declared_assets = set()
+    has_asset_declaration = False
     for index, node in enumerate(tree.body):
         if (
             index == 0
@@ -557,6 +581,10 @@ def _plan(source, *, subset_parameter=None):
                     for child in _function_nodes(node)
                 ):
                     raise _declaration_error(node, "generator tasks are unsupported")
+                if "assets" in options:
+                    has_asset_declaration = True
+                    if not options["assets"]:
+                        del options["assets"]  # Preserve the canonical wire omission.
                 assets = options.get("assets", ())
                 if not declared_assets.isdisjoint(assets):
                     raise _declaration_error(node, "asset key has multiple producers")
@@ -580,6 +608,10 @@ def _plan(source, *, subset_parameter=None):
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
+    if has_asset_declaration or any("trigger_rule" in options for options in tasks.values()):
+        _reject_deadlines(
+            tasks.values(), reason="plans with asset declarations or all_done are unsupported"
+        )
     for function in functions:
         for statement in function.body:
             for child in ast.walk(statement):
@@ -796,6 +828,11 @@ def _reject_extended_retry(tasks):
         raise ValueError("extended retry requires unconfigured scalar SQLite run or resume")
 
 
+def _reject_deadlines(tasks, *, reason=None):
+    if any("deadline_at_ms" in entry for entry in tasks):
+        raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
+
+
 def _subset_producer(tasks, asset):
     # The entries must come from the static parser, not an untrusted frame.
     if not _asset_key(asset):
@@ -921,6 +958,7 @@ def _execution_request(
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source)
     if not unconfigured_scalar_sqlite:
+        _reject_deadlines(plan["tasks"])
         _reject_all_done(plan["tasks"])
         _reject_extended_retry(plan["tasks"])
     _reject_subsettable(plan["tasks"])
@@ -1335,7 +1373,7 @@ def _report(
             _check_rerun(report["rerun"], allow_recomputed=allow_artifacts)
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
-        task_fields = {"status", "value", "worker", "eligible_at_ms"}
+        task_fields = {"status", "value", "worker", "eligible_at_ms", "deadline_at_ms"}
         if allow_artifacts and "placement_revision" not in fields:
             task_fields.add("artifact")
         for name, info in tasks.items():
@@ -1349,6 +1387,13 @@ def _report(
             if type(status) is not str or status not in _STATUSES:
                 raise ValueError
             if status == "cancelled" and info.keys() != {"status"}:
+                raise ValueError
+            if status == "deadline_expired":
+                if info.keys() != {"status", "deadline_at_ms"} or not _positive_i64(
+                    info["deadline_at_ms"]
+                ):
+                    raise ValueError
+            elif "deadline_at_ms" in info:
                 raise ValueError
             if "worker" in info and type(info["worker"]) is not str:
                 raise ValueError
@@ -1418,6 +1463,7 @@ def inspect(db=None, *, postgres=False):
     described by rerun(). Local artifact references are reported without
     opening the artifact store. Configured ordinary runs instead include their
     current placement_revision.
+    A ``deadline_expired`` task reports only its status and ``deadline_at_ms``.
     """
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True),
@@ -1793,6 +1839,7 @@ def preview_materialization(source, *, asset=None, assets=None):
         raise ValueError("asset must be a valid declared asset key")
     _, tasks = _plan(_read_source(source), subset_parameter=parameter)
     entries = _task_entries(tasks)
+    _reject_deadlines(entries)
     _reject_all_done(entries)
     _reject_extended_retry(entries)
     if parameter == "requested_assets":
@@ -1914,6 +1961,7 @@ def materialize(
         )
         backend.extend(["--artifact-root", root])
     plan = _execution_plan(source, subset_parameter=parameter)
+    _reject_deadlines(plan["tasks"])
     _reject_all_done(plan["tasks"])
     _reject_extended_retry(plan["tasks"])
     ordinary, prerequisites = None, ()
