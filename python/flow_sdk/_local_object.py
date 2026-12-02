@@ -210,16 +210,37 @@ class _BoundedOutput:
             raise
 
 
+class InputReadError(Exception):
+    """The validated runner-owned input could not be opened or read."""
+
+
+def _input_file(staged):
+    try:
+        return open(staged["path"], "rb")
+    except OSError as exc:
+        raise InputReadError from exc
+
+
+def _input_read(file, count):
+    try:
+        return file.read(count)
+    except OSError as exc:
+        raise InputReadError from exc
+
+
 def decode(staged):
     codec = staged["codec"]
-    with open(staged["path"], "rb") as file:
-        info = os.fstat(file.fileno())
+    with _input_file(staged) as file:
+        try:
+            info = os.fstat(file.fileno())
+        except OSError as exc:
+            raise InputReadError from exc
         if not stat.S_ISREG(info.st_mode) or info.st_size > codec["max_bytes"]:
-            raise ValueError("invalid object input staging")
+            raise InputReadError
         if codec["id"] == "json":
-            raw = file.read(codec["max_bytes"] + 1)
+            raw = _input_read(file, codec["max_bytes"] + 1)
             if len(raw) > codec["max_bytes"]:
-                raise ValueError("invalid object input staging")
+                raise InputReadError
             value = json.loads(
                 raw.decode("utf-8"),
                 parse_int=_json_int,
@@ -230,11 +251,11 @@ def decode(staged):
             _check_json_strings(value)
             return value
         if codec["id"] == "pickle":
-            if file.read(2) != b"\x80\x05":
+            if _input_read(file, 2) != b"\x80\x05":
                 raise ValueError("invalid object pickle protocol")
             file.seek(0)
             value = pickle.load(file)
-            if file.read(1):
+            if _input_read(file, 1):
                 raise ValueError("trailing object pickle data")
             return value
         return import_module(codec["module"]).decode(file, codec["version"])

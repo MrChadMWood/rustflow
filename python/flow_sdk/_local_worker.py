@@ -224,6 +224,8 @@ def _execute(
                 parameter: _local_object.decode(staged)
                 for parameter, staged in object_io["inputs"].items()
             }
+        except _local_object.InputReadError:
+            return {"version": 1, "status": "object_failed", "stage": "input_read"}
         except Exception:
             return {"version": 1, "status": "object_failed", "stage": "decode"}
         inputs = inputs | decoded

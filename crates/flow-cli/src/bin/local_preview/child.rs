@@ -94,7 +94,8 @@ pub fn run(
         }
         reply @ AttemptReply::ObjectFailed(stage)
             if request.object_io.as_ref().is_some_and(|io| match stage {
-                flow_model::ordinary_object::ObjectFailure::Decode => !io.inputs.is_empty(),
+                flow_model::ordinary_object::ObjectFailure::Decode
+                | flow_model::ordinary_object::ObjectFailure::InputRead => !io.inputs.is_empty(),
                 _ => io.output.is_some(),
             }) =>
         {

@@ -208,6 +208,12 @@ class ObjectTests(unittest.TestCase):
                     },
                 ), _failure("decode"))
 
+    def test_unavailable_worker_input_is_not_a_decoder_failure(self):
+        stage = {"path": "/proc/1/fd/2147483647", "codec": _JSON}
+        self.assertEqual(self._execute(
+            task="echo", inputs={"flag": False}, object_io={"inputs": {"obj": stage}},
+        ), _failure("input_read"))
+
     def test_pickle_protocol_five_and_importable_class(self):
         codec = {**_JSON, "id": "pickle"}
         (self.folder / "object_fixture.py").write_text("class Point:\n    x = 42\n", encoding="utf-8")

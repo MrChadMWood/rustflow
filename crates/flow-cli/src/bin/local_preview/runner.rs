@@ -1606,7 +1606,9 @@ where
         }
         error
     });
-    if configured && let Some(cause) = worker_error {
+    if (configured || graph.objects.is_some())
+        && let Some(cause) = worker_error
+    {
         // The cohort stopped on an uncertain exchange or authority failure.
         // Exit without a success/incomplete report; inspect durable state.
         return Err(cause);
@@ -1837,11 +1839,11 @@ where
             (Some(revision), member.id.clone(), Some(&member.eligible))
         }
     };
+    let managed = graph.objects.is_some();
     let mut exchange_error = None;
     loop {
-        if revision.is_some()
-            && (stop.load(Ordering::Relaxed)
-                || store.local_preview_placement_revision()? != revision)
+        if ((revision.is_some() || managed) && stop.load(Ordering::Relaxed))
+            || (revision.is_some() && store.local_preview_placement_revision()? != revision)
         {
             return Ok(exchange_error);
         }
@@ -1850,7 +1852,7 @@ where
         }
         let mut ran = false;
         for id in store.ready(None, MAX_TASKS)?.ready {
-            if revision.is_some() && stop.load(Ordering::Relaxed) {
+            if (revision.is_some() || managed) && stop.load(Ordering::Relaxed) {
                 return Ok(exchange_error);
             }
             let entry = graph
@@ -1909,6 +1911,13 @@ where
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
+                if managed {
+                    // Neither repeat the mutation nor cancel by invocation:
+                    // the commit may have landed, and a different fence may
+                    // already own recovery. Expiry holds unresolved attempts.
+                    stop.store(true, Ordering::Relaxed);
+                    return Ok(Some(error));
+                }
                 // No more authority is granted after an uncertain exchange or
                 // acceptance error. Cancellation of a claim preserves the hold;
                 // if acceptance already committed, its receipt stays unchanged.

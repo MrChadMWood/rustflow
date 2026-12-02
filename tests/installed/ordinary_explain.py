@@ -192,9 +192,9 @@ def check(case, listener):
     case.source.write_text(
         'from pathlib import Path\n'
         'from flow_sdk.local import task\n'
-        'Path("imported").touch()\n'
+        'from pathlib import rustflow_fixture_must_not_import\n'
         '@task(output_codec="json")\n'
-        'def a_held():\n    return {"value": 1}\n',
+        'def a_held():\n    Path("ran").touch()\n    return {"value": 1}\n',
         encoding="utf-8",
     )
     case.run("output codec", [*explain(case), "--task", "a_held"], codes=(2,), error="output_codec")

@@ -510,6 +510,18 @@ def check_journey(root, flow, python, env):
         collision.read_bytes() == wrong_bytes, "installer replaced a conflicting blob"
     )
 
+    lost = case("unknown-exchange", "json", "    import os\n    os._exit(23)", JSON_CONSUME)
+    with lost.source.open("a", encoding="utf-8") as source:
+        source.write('\n@task\ndef z_independent():\n    record("z_independent")\n    return 1\n')
+    reply = command(
+        "unknown worker outcome", [flow, "run", lost.source, *lost.storage, "--workers", "1"],
+        lost.cwd, env, code=2,
+    )
+    require(not reply, "unknown outcome emitted a definitive execution report")
+    lost.bodies(consumed=False)
+    with sqlite3.connect(lost.db) as con:
+        require(not con.execute("SELECT 1 FROM accepted").fetchall(), "unknown outcome accepted a receipt")
+
     # Also prove passive inspection works with neither code nor object data
     # available, not merely with the same decoders already installed.
     command("uninstall fixture", [python, *PIP, "uninstall", "-y", PROJECT], root, env)

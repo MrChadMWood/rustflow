@@ -727,20 +727,9 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
             reply.asset,
             reply.empty_asset,
         ) {
-            (
-                1,
-                Status::ObjectFailed,
-                Some(
-                    stage @ (ObjectFailure::Decode
-                    | ObjectFailure::Encode
-                    | ObjectFailure::OutputWrite
-                    | ObjectFailure::SizeLimit),
-                ),
-                None,
-                None,
-                None,
-                None,
-            ) => Ok(AttemptReply::ObjectFailed(stage)),
+            (1, Status::ObjectFailed, Some(stage), None, None, None, None) => {
+                Ok(AttemptReply::ObjectFailed(stage))
+            }
             _ => Err(Error::Child),
         };
     }
@@ -813,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn object_reply_cannot_submit_a_path_or_claim_native_input_read_failure() {
+    fn object_reply_carries_only_a_fixed_failure_or_a_payload_free_success() {
         assert_eq!(
             parse_reply(br#"{"version":1,"status":"object"}"#).unwrap(),
             AttemptReply::Object
@@ -822,10 +811,14 @@ mod tests {
             parse_reply(br#"{"version":1,"status":"object_failed","stage":"decode"}"#).unwrap(),
             AttemptReply::ObjectFailed(ObjectFailure::Decode)
         );
+        assert_eq!(
+            parse_reply(br#"{"version":1,"status":"object_failed","stage":"input_read"}"#).unwrap(),
+            AttemptReply::ObjectFailed(ObjectFailure::InputRead)
+        );
         for bad in [
             br#"{"version":1,"status":"object","path":"/tmp/file"}"#.as_slice(),
             br#"{"version":1,"status":"object","value":null}"#,
-            br#"{"version":1,"status":"object_failed","stage":"input_read"}"#,
+            br#"{"version":1,"status":"object_failed","stage":"unrecognized"}"#,
             br#"{"version":1,"status":"object_failed","stage":null}"#,
         ] {
             assert!(parse_reply(bad).is_err());
