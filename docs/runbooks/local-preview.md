@@ -121,9 +121,10 @@ never use them with untrusted producers or artifact stores. No codec falls
 back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 (up to 64 MiB per object, with up to 128 MiB of distinct inputs per attempt).
 
-This route does not combine with PostgreSQL, placement, YAML, linked rerun,
+This route does not combine with PostgreSQL, placement, YAML,
 inactive restore, asset/materialization declarations, `all_done`, retry, or
-deadlines. Missing or corrupt object bytes do not cause automatic producer
+deadlines. Only built-in JSON can use [linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite).
+Missing or corrupt object bytes do not cause automatic producer
 reexecution. The existing 2 KiB inline transport limit for the separate
 legacy bytes route does not apply to managed objects.
 

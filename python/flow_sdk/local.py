@@ -81,6 +81,7 @@ _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite run or resume with --artifact-root"
+_LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires unchanged SQLite built-in JSON with --artifact-root"
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
 _MATERIALIZATION_UNKNOWN = (
@@ -1227,6 +1228,7 @@ def _execution_request(
     placement=None,
     unconfigured_scalar_sqlite=False,
     unconfigured_object_sqlite=False,
+    linked_object_sqlite=False,
     max_attempts=None,
 ):
     if type(workers) is not int or workers not in (1, 2):
@@ -1242,8 +1244,16 @@ def _execution_request(
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source) if yaml is None else _yaml_execution_plan(source, yaml)
     objects = _has_objects(plan["tasks"])
-    if objects and not unconfigured_object_sqlite:
-        raise ValueError(_OBJECT_SCOPE_ERROR)
+    if objects:
+        if command in ("rerun", "rerun-postgres", "resume-linked"):
+            if not linked_object_sqlite or any(
+                entry.get("output_codec", {}).get("id", "json") != "json"
+                or "retry" in entry or entry.get("assets")
+                for entry in plan["tasks"]
+            ):
+                raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
+        elif not unconfigured_object_sqlite:
+            raise ValueError(_OBJECT_SCOPE_ERROR)
     attempt_args = []
     if max_attempts is not None:
         if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
@@ -1322,6 +1332,7 @@ def _resume_linked_request(
         workers,
         repair_source=repair_source,
         artifact_root=artifact_root,
+        linked_object_sqlite=not postgres and repair_source is None and artifact_root is not None,
     )
 
 
@@ -1369,6 +1380,7 @@ def _rerun_request(
     repair_task=None,
     repair_tasks=None,
     artifact_root=None,
+    max_attempts=None,
 ):
     if type(postgres) is not bool:
         raise ValueError("postgres must be True or False")
@@ -1412,6 +1424,8 @@ def _rerun_request(
         raise ValueError(
             "rerun requires at least one task or asset seed (--task or --asset)"
         )
+    if max_attempts is not None and (dry_run or postgres):
+        raise ValueError("max_attempts requires execution of a linked SQLite JSON plan")
     repairs = []
     if repair_task is not None:
         if not _identifier(repair_task) or repair_task not in names:
@@ -1448,6 +1462,10 @@ def _rerun_request(
         workers,
         repair_source=repair_source,
         artifact_root=artifact_root,
+        linked_object_sqlite=(
+            not postgres and artifact_root is not None and not keys and repair_source is None
+        ),
+        max_attempts=max_attempts,
     )
 
 
@@ -1651,7 +1669,7 @@ def _check_asset_selection(selection, selected):
         raise ValueError
 
 
-def _check_rerun(lineage, *, allow_recomputed):
+def _check_rerun(lineage, *, allow_recomputed, allow_objects):
     required_fields = {
         "parent",
         "parent_revision",
@@ -1662,6 +1680,8 @@ def _check_rerun(lineage, *, allow_recomputed):
     allowed_fields = required_fields | {"repair", "asset_selection"}
     if allow_recomputed:
         allowed_fields.add("recomputed")
+    if allow_objects:
+        allowed_fields.update(("objects", "retained_objects"))
     if type(lineage) is not dict or not (
         required_fields <= lineage.keys() <= allowed_fields
     ):
@@ -1680,6 +1700,21 @@ def _check_rerun(lineage, *, allow_recomputed):
     if type(selected) is not list or not _task_selection(selected):
         raise ValueError
     selected = set(selected)
+    codecs = {}
+    if "objects" in lineage:
+        objects = lineage["objects"]
+        if (
+            type(objects) is not dict or objects.keys() != {"outputs"}
+            or type(objects["outputs"]) is not dict or not _task_selection(objects["outputs"])
+            or not lineage.keys().isdisjoint(("repair", "asset_selection"))
+        ):
+            raise ValueError
+        codecs = {
+            name: _codec_descriptor(codec, normalized=True)
+            for name, codec in objects["outputs"].items()
+        }
+        if any(codec["id"] != "json" for codec in codecs.values()):
+            raise ValueError
     if "repair" in lineage:
         _check_repair(lineage["repair"], selected)
     if "asset_selection" in lineage:
@@ -1687,6 +1722,7 @@ def _check_rerun(lineage, *, allow_recomputed):
     reused = lineage["reused"]
     if type(reused) is not dict or not reused.keys() <= selected:
         raise ValueError
+    receipts = {}
     for upstream in reused.values():
         if type(upstream) is not dict or not 0 < len(upstream) <= _TASK_LIMIT:
             raise ValueError
@@ -1698,8 +1734,21 @@ def _check_rerun(lineage, *, allow_recomputed):
                 or receipt.keys() != {"commit", "outcome"}
                 or not _native_key(receipt["commit"])
                 or not _digest(receipt["outcome"])
+                or receipts.setdefault(producer, receipt) != receipt
             ):
                 raise ValueError
+
+    retained_objects = lineage.get("retained_objects", {})
+    if (
+        type(retained_objects) is not dict
+        or retained_objects.keys() != receipts.keys() & codecs.keys()
+        or ("retained_objects" in lineage and not retained_objects)
+    ):
+        raise ValueError
+    for producer, ref in retained_objects.items():
+        _check_artifact(ref, limit=codecs[producer]["max_bytes"])
+        if ref["workspace_id"] != parent["namespace"]:
+            raise ValueError
 
     if "recomputed" in lineage:
         recomputed = lineage["recomputed"]
@@ -1711,7 +1760,7 @@ def _check_rerun(lineage, *, allow_recomputed):
         ):
             raise ValueError
         commits = set()
-        for receipt in recomputed.values():
+        for producer, receipt in recomputed.items():
             if (
                 type(receipt) is not dict
                 or receipt.keys() != {"commit", "outcome", "artifact"}
@@ -1720,8 +1769,16 @@ def _check_rerun(lineage, *, allow_recomputed):
                 or not _digest(receipt["outcome"])
             ):
                 raise ValueError
-            _check_artifact(receipt["artifact"])
+            if codecs:
+                if producer not in codecs:
+                    raise ValueError
+                _check_artifact(receipt["artifact"], limit=codecs[producer]["max_bytes"])
+                if receipt["artifact"]["workspace_id"] != parent["namespace"]:
+                    raise ValueError
+            else:
+                _check_artifact(receipt["artifact"])
             commits.add(receipt["commit"])
+    return codecs
 
 
 def _check_artifact(ref, *, limit=_ARTIFACT_LIMIT):
@@ -1762,7 +1819,7 @@ def _report(
         if dry_run:
             if report.keys() != {"version", "rerun"}:
                 raise ValueError
-            _check_rerun(report["rerun"], allow_recomputed=allow_artifacts)
+            _check_rerun(report["rerun"], allow_recomputed=allow_artifacts, allow_objects=allow_objects)
             return report
         fields = {"version", "tasks"}
         if require_rerun or (allow_rerun and "rerun" in report):
@@ -1780,15 +1837,20 @@ def _report(
             or (running and not tasks)
         ):
             raise ValueError
+        linked_codecs = None
         if "rerun" in fields:
-            _check_rerun(report["rerun"], allow_recomputed=allow_artifacts)
+            linked_codecs = _check_rerun(
+                report["rerun"], allow_recomputed=allow_artifacts, allow_objects=allow_objects
+            )
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
         task_fields = {"status", "value", "worker", "eligible_at_ms", "deadline_at_ms"}
         if allow_artifacts and "placement_revision" not in fields:
             task_fields.add("artifact")
-        if allow_objects and fields.isdisjoint(("rerun", "placement_revision")):
+        if allow_objects and "placement_revision" not in fields and linked_codecs != {}:
             task_fields.update(("object", "stage"))
+        if linked_codecs:
+            task_fields.discard("artifact")
         for name, info in tasks.items():
             if (
                 not _identifier(name)
@@ -1813,6 +1875,8 @@ def _report(
             result_fields = info.keys() & {"value", "artifact", "object"}
             if len(result_fields) != int(status == "succeeded"):
                 raise ValueError
+            if linked_codecs and status == "succeeded" and (name in linked_codecs) != ("object" in result_fields):
+                raise ValueError
             if "value" in result_fields and not _scalar(info["value"]):
                 raise ValueError
             if "artifact" in result_fields:
@@ -1826,6 +1890,11 @@ def _report(
                     raise ValueError
                 codec = _codec_descriptor(obj["codec"], normalized=True)
                 _check_artifact(obj["artifact"], limit=codec["max_bytes"])
+                if linked_codecs and (
+                    codec != linked_codecs.get(name)
+                    or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]
+                ):
+                    raise ValueError
             if "stage" in info and (
                 status != "failed" or info.keys() != {"status", "worker", "stage"}
                 or info["stage"] not in _OBJECT_FAILURE_STAGES
@@ -2758,7 +2827,8 @@ def resume_linked(
     selection, any repair, and retained inputs; the parent database is not
     needed. Accepted work is preserved, and holds and cancellations are not reset.
     If artifacts were enabled, pass the same private artifact root used for
-    the rerun.
+    the rerun. Only unchanged SQLite plans with built-in JSON codecs support
+    managed object reuse; required bytes are verified before continuation.
 
     Return the execution report with linked lineage, or raise
     LocalRunIncomplete with .report if any selected task has not succeeded.
@@ -2778,6 +2848,7 @@ def resume_linked(
         running=True,
         require_rerun=True,
         allow_artifacts=artifact_root is not None,
+        allow_objects=not postgres and artifact_root is not None,
     )
 
 
@@ -2798,6 +2869,7 @@ def rerun(
     repair_task=None,
     repair_tasks=None,
     artifact_root=None,
+    max_attempts=None,
 ):
     """Select tasks by name or asset key using an ordinary run's exact original source.
 
@@ -2843,6 +2915,11 @@ def rerun(
     this is provenance, not a reused input or proof of new success. The map is
     absent when no artifact producer is scheduled for recomputation.
 
+    Unchanged SQLite built-in JSON plans also report the exact codec map as
+    objects.outputs and inherited references as retained_objects, separately
+    from reused receipt identities. With one worker, max_attempts=1 may stop
+    linked JSON execution after the first attempt without resetting any work.
+
     The SDK checks the 512 KiB frame, lineage shape, bounded task names, asset
     keys, native keys (1–128 ASCII characters), and SHA-256 digest syntax. It
     does not verify receipt contents against the parent database or resubmit
@@ -2866,6 +2943,7 @@ def rerun(
         repair_task=repair_task,
         repair_tasks=repair_tasks,
         artifact_root=artifact_root,
+        max_attempts=max_attempts,
     )
     return _report(
         _native(request, capture=True),
@@ -2873,4 +2951,5 @@ def rerun(
         require_rerun=True,
         dry_run=dry_run,
         allow_artifacts=artifact_root is not None,
+        allow_objects=not postgres and artifact_root is not None,
     )

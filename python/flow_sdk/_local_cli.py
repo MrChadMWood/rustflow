@@ -307,6 +307,10 @@ def main(argv=None):
         help="explain selection and reuse without executing",
     )
     rerun.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    rerun.add_argument(
+        "--max-attempts", type=int, choices=(1,),
+        help="stop after one attempt (one worker, SQLite linked JSON execution only)",
+    )
     _add_artifact_root(rerun)
     inspect = commands.add_parser(
         "inspect", help="read the stored report", allow_abbrev=False
@@ -546,6 +550,7 @@ def main(argv=None):
                 repair_task=repairs[0] if repairs and len(repairs) == 1 else None,
                 repair_tasks=repairs if repairs and len(repairs) > 1 else None,
                 artifact_root=options.artifact_root,
+                max_attempts=options.max_attempts,
             )
         elif options.command == "inspect":
             request = local._inspect_request(options.db, postgres=options.postgres)

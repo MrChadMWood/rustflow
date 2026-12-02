@@ -2,7 +2,9 @@ use super::super::local_preview::{NAMESPACE, PreviewRepair, PreviewRerunTask, Pr
 use super::*;
 use crate::test_scratch::Scratch;
 use flow_model::{
+    artifact_ref::ArtifactRef,
     identity::blob_digest,
+    ordinary_object::{CodecId, ObjectCodec, ObjectPlan},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 
@@ -50,7 +52,142 @@ fn linked_plan() -> PreviewRerun {
         artifacts: false,
         recomputed: Default::default(),
         asset_selection: None,
+        objects: None,
     }
+}
+
+#[test]
+fn linked_json_pins_one_contract_and_closes_the_native_graph() {
+    let scratch = Scratch::new("preview-rerun-json-target");
+    let path = scratch.path().join("target.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut link = linked_plan();
+    let codec = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: 16384,
+        module: None,
+    };
+    link.objects = Some(ObjectPlan {
+        outputs: [("a".into(), codec.clone()), ("b".into(), codec)].into(),
+    });
+    link.tasks[0].retry = None;
+    let pin = link.tasks[0].retained.get_mut("a").unwrap();
+    let reference = ArtifactRef::local(NAMESPACE, &blob_digest(b"fixture"), 8192).unwrap();
+    let result = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference.clone())),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    pin.value = reference.to_value();
+    pin.outcome = result.outcome_digest();
+    let mut invalid = link.clone();
+    invalid
+        .objects
+        .as_mut()
+        .unwrap()
+        .outputs
+        .get_mut("a")
+        .unwrap()
+        .max_bytes = 8191;
+    assert!(store.submit_local_preview_rerun(&invalid).is_err());
+    assert!(store.local_preview_snapshot().unwrap().is_empty());
+
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER abort_obj_link BEFORE INSERT ON main.preview_rerun_link
+        BEGIN SELECT RAISE(ABORT, 'test refusal'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.submit_local_preview_rerun(&link),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(store.local_preview_snapshot().unwrap().is_empty());
+    assert!(store.local_preview_rerun_link().unwrap().is_none());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER abort_obj_link")
+        .unwrap();
+    store.submit_local_preview_rerun(&link).unwrap();
+    assert_eq!(
+        store
+            .verify_local_preview_linked_resume(&link.parent_revision)
+            .unwrap(),
+        link
+    );
+    assert_eq!(store.local_preview_snapshot().unwrap().len(), 2);
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM preview_object_plan", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    let invocations = link.invocations().unwrap();
+    let worker = store.register_worker("linked-json-test").unwrap();
+    let mut extra = invocations[0].clone();
+    extra.id.task = "synthetic".into();
+    assert!(store.submit_after(&extra, None, &[]).is_err());
+    assert!(
+        store
+            .conn
+            .execute("DELETE FROM preview_rerun_link", [])
+            .is_err()
+    );
+    assert!(
+        store
+            .conn
+            .execute("UPDATE preview_rerun_link SET plan = plan", [])
+            .is_err()
+    );
+    assert!(
+        store
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO preview_rerun_link SELECT * FROM preview_rerun_link",
+                []
+            )
+            .is_err()
+    );
+
+    // Rewriting both the marker and canonical payload still cannot change
+    // the invocation pins or permit a native claim with an altered codec.
+    let mut changed = link.clone();
+    changed
+        .objects
+        .as_mut()
+        .unwrap()
+        .outputs
+        .get_mut("b")
+        .unwrap()
+        .max_bytes += 1;
+    let bytes = serde_json::to_vec(&changed).unwrap();
+    store
+        .conn
+        .execute_batch("DROP TRIGGER preview_linked_object_no_update")
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE preview_rerun_link SET plan = ?1", [&bytes])
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE deployment SET preview_rerun_digest = ?1",
+            [blob_digest(&bytes)],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.claim(&invocations[0].id, &worker, MAX_LEASE_MS),
+        Err(CommandError::Format)
+    ));
 }
 
 #[test]

@@ -203,6 +203,32 @@ CREATE TABLE preview_rerun_link (
     plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 1048576)
 ) STRICT;
 
+CREATE TRIGGER preview_linked_object_graph_closed BEFORE INSERT ON invocation
+WHEN EXISTS (SELECT 1 FROM preview_rerun_link
+             WHERE json_type(CAST(plan AS TEXT), '$.objects') = 'object')
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary linked object graph is closed');
+END;
+
+CREATE TRIGGER preview_linked_object_no_update BEFORE UPDATE ON preview_rerun_link
+WHEN json_type(CAST(OLD.plan AS TEXT), '$.objects') = 'object'
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary linked object plan is immutable');
+END;
+
+CREATE TRIGGER preview_linked_object_no_delete BEFORE DELETE ON preview_rerun_link
+WHEN json_type(CAST(OLD.plan AS TEXT), '$.objects') = 'object'
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary linked object plan is immutable');
+END;
+
+CREATE TRIGGER preview_linked_object_no_replace BEFORE INSERT ON preview_rerun_link
+WHEN EXISTS (SELECT 1 FROM preview_rerun_link
+             WHERE json_type(CAST(plan AS TEXT), '$.objects') = 'object')
+BEGIN
+    SELECT RAISE(ABORT, 'ordinary linked object plan is immutable');
+END;
+
 -- Launch diagnostics for the ordinary fresh-plan route, not execution pins.
 CREATE TABLE preview_environment (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

@@ -64,6 +64,7 @@ fn link() -> PreviewRerun {
         artifacts: false,
         recomputed: BTreeMap::new(),
         asset_selection: None,
+        objects: None,
     }
 }
 

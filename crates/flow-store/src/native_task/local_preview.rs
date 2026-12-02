@@ -56,12 +56,16 @@ pub fn preview_artifact(bundle: &ResultBundle) -> Option<&ArtifactRef> {
 /// Recognize the exact canonical local artifact-ref object in a retained value.
 /// This checks metadata only; callers must separately verify and read the bytes.
 pub fn preview_value_artifact(value: &Value) -> Option<ArtifactRef> {
+    local_value_artifact(value, MAX_ARTIFACT_BYTES)
+}
+
+pub(super) fn local_value_artifact(value: &Value, limit: u64) -> Option<ArtifactRef> {
     let object = value.as_object()?;
     if object.len() != 5 || object.get("workspace_id")?.as_str()? != NAMESPACE {
         return None;
     }
     let count: u64 = object.get("byte_count")?.as_str()?.parse().ok()?;
-    if count > MAX_ARTIFACT_BYTES {
+    if count > limit {
         return None;
     }
     let reference =
@@ -170,12 +174,7 @@ impl SqliteTaskStore {
         let control = predecessors::control_graph(tx)?;
         let deadlines = predecessors::deadline_graph(tx)?;
         let objects = ordinary_object::read(tx)?;
-        if objects.is_some()
-            && (control
-                || deadlines
-                || configured.is_some()
-                || super::preview_rerun_target::read_link(tx)?.is_some())
-        {
+        if objects.is_some() && (control || deadlines || configured.is_some()) {
             return Err(CommandError::Format);
         }
         if deadlines
@@ -392,11 +391,12 @@ impl SqliteTaskStore {
         }
         if let Some(plan) = &objects
             && (tasks.is_empty()
-                || !plan
-                    .objects
-                    .outputs
-                    .keys()
-                    .all(|name| tasks.iter().any(|task| task.name == *name)))
+                || (!plan.linked
+                    && !plan
+                        .objects
+                        .outputs
+                        .keys()
+                        .all(|name| tasks.iter().any(|task| task.name == *name))))
         {
             return Err(CommandError::Format);
         }

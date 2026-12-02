@@ -100,6 +100,31 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
+## Reuse managed JSON on SQLite
+
+For an unconfigured SQLite parent using only built-in JSON codecs and inline
+scalars, pass the original source and the **same private `--artifact-root`**
+to `rerun` (including `--dry-run`) and `resume-linked`. Omitted producers are
+not submitted to the target. Their exact receipts are listed in `reused`, and
+`retained_objects` identifies their managed references by producer. The
+`objects.outputs` map pins the original codecs, versions, and byte limits.
+Prior managed outputs of selected tasks appear in `recomputed` as history;
+downstream tasks use the new target receipts instead.
+
+Required bytes are verified before target creation or continuation, then
+verified again when staged for decoding. A control-only edge carries receipt
+evidence, not data. Missing or corrupt required bytes do not authorize
+recomputation. Accepted target results are not dispatched again, and linked
+continuation does not require the parent database. `inspect` needs neither the
+source nor the artifact store and does not decode values.
+
+`--max-attempts 1` (SDK `max_attempts=1`) stops a one-worker linked JSON
+execution after its first attempt; continue pending work with `resume-linked`.
+This is not retry, checkpointing, or recovery of an interrupted body. The
+managed slice excludes repaired source, pickle and custom codecs, shared
+storage and PostgreSQL, asset selection, configured placement, retries,
+deadlines, and `all_done`.
+
 ## Select declared asset producers
 
 Declare the exact asset keys associated with an ordinary task:

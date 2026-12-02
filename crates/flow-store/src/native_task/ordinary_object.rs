@@ -13,6 +13,7 @@ pub(super) struct RetainedPlan {
     pub revision: String,
     pub digest: String,
     pub objects: ObjectPlan,
+    pub linked: bool,
     bytes: Vec<u8>,
 }
 
@@ -84,7 +85,7 @@ impl SqliteTaskStore {
     }
 }
 
-fn validate_request(
+pub(super) fn validate_request(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
@@ -126,8 +127,38 @@ pub(super) fn read(conn: &Connection) -> Result<Option<RetainedPlan>> {
         )
         .optional()?;
     let Some((revision, digest, bytes, namespace)) = row else {
-        return Ok(None);
+        let linked: bool = conn.query_row(
+            "SELECT preview_rerun_digest IS NOT NULL OR EXISTS (SELECT 1 FROM preview_rerun_link)
+             FROM deployment WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        if !linked {
+            return Ok(None);
+        }
+        let link = super::preview_rerun_target::read_link(conn)?.ok_or(CommandError::Format)?;
+        if link.objects.is_none() {
+            return Ok(None);
+        }
+        let revision = link.revision().map_err(|_| CommandError::Format)?;
+        super::preview_rerun_target::validate_link_graph(conn, &link)?;
+        let objects = link.objects.ok_or(CommandError::Format)?;
+        return Ok(Some(RetainedPlan {
+            revision,
+            digest: objects.digest(),
+            objects,
+            linked: true,
+            bytes: vec![],
+        }));
     };
+    if conn.query_row(
+        "SELECT preview_rerun_digest IS NOT NULL OR EXISTS (SELECT 1 FROM preview_rerun_link)
+                       FROM deployment WHERE singleton = 1",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(CommandError::Format);
+    }
     let bytes = bytes.ok_or(CommandError::Format)?;
     let objects: ObjectPlan = serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
     if namespace != local_preview::NAMESPACE
@@ -142,6 +173,7 @@ pub(super) fn read(conn: &Connection) -> Result<Option<RetainedPlan>> {
         revision,
         digest,
         objects,
+        linked: false,
         bytes,
     }))
 }

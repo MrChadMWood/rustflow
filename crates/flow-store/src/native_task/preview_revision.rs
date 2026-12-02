@@ -7,7 +7,11 @@ use super::{
     },
     *,
 };
-use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
+use flow_model::{
+    artifact_ref::ArtifactRef,
+    ordinary_object::{CodecId, ObjectPlan},
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +33,10 @@ pub struct PreviewRerun {
     /// Declared producer intent, not evidence of materialization or an input binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_selection: Option<PreviewAssetSelection>,
+    /// The verified parent descriptor map. The same map governs the selected
+    /// outputs and resolves retained producer codecs without the parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objects: Option<ObjectPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,7 +117,7 @@ pub struct PreviewRerunTask {
 pub struct PreviewRetained {
     pub commit: String,
     pub outcome: String,
-    /// Inline scalar or, in artifact mode, the canonical `ArtifactRef::to_value()` object.
+    /// Inline scalar or a canonical `ArtifactRef::to_value()` object.
     pub value: Value,
 }
 
@@ -148,6 +156,19 @@ pub fn valid_preview_asset_key(key: &str) -> bool {
 }
 
 impl PreviewRerun {
+    pub(super) fn supports_objects(objects: &ObjectPlan) -> bool {
+        objects.is_valid()
+            && objects
+                .outputs
+                .values()
+                .all(|codec| codec.id == CodecId::Json)
+    }
+
+    pub fn retained_object(&self, producer: &str, result: &PreviewRetained) -> Option<ArtifactRef> {
+        let codec = self.objects.as_ref()?.outputs.get(producer)?;
+        super::local_preview::local_value_artifact(&result.value, codec.max_bytes)
+    }
+
     pub fn validate(&self) -> Result<()> {
         require(
             self.parent.namespace == NAMESPACE
@@ -192,7 +213,16 @@ impl PreviewRerun {
         let mut seen = BTreeSet::new();
         let mut history = BTreeMap::new();
         let mut commits = BTreeSet::new();
-        require(self.artifacts || self.recomputed.is_empty())?;
+        if let Some(objects) = &self.objects {
+            require(
+                Self::supports_objects(objects)
+                    && !self.artifacts
+                    && self.repair.is_none()
+                    && self.asset_selection.is_none()
+                    && self.tasks.iter().all(|task| task.retry.is_none()),
+            )?;
+        }
+        require(self.artifacts || self.objects.is_some() || self.recomputed.is_empty())?;
         for (producer, result) in &self.recomputed {
             require(
                 selected.contains(producer.as_str())
@@ -200,7 +230,12 @@ impl PreviewRerun {
                     && valid_digest(&result.outcome)
                     && commits.insert(&result.commit),
             )?;
-            let reference = preview_value_artifact(&result.value).ok_or(Rejection::Invalid)?;
+            let reference = if self.objects.is_some() {
+                self.retained_object(producer, result)
+            } else {
+                preview_value_artifact(&result.value)
+            }
+            .ok_or(Rejection::Invalid)?;
             validate_outcome(result, ReturnValue::Artifact(reference))?;
         }
         for task in &self.tasks {
@@ -230,16 +265,27 @@ impl PreviewRerun {
                         commits.insert(&result.commit)
                             && history.len() + selected.len() <= MAX_TASKS as usize,
                     )?;
-                    let returned = match &result.value {
-                        Value::Null => ReturnValue::Null,
-                        Value::Bool(value) => ReturnValue::Bool(*value),
-                        Value::Number(value) => {
-                            ReturnValue::Integer(value.as_i64().ok_or(Rejection::Invalid)?)
+                    let returned = if self
+                        .objects
+                        .as_ref()
+                        .is_some_and(|plan| plan.outputs.contains_key(producer))
+                    {
+                        ReturnValue::Artifact(
+                            self.retained_object(producer, result)
+                                .ok_or(Rejection::Invalid)?,
+                        )
+                    } else {
+                        match &result.value {
+                            Value::Null => ReturnValue::Null,
+                            Value::Bool(value) => ReturnValue::Bool(*value),
+                            Value::Number(value) => {
+                                ReturnValue::Integer(value.as_i64().ok_or(Rejection::Invalid)?)
+                            }
+                            Value::Object(_) if self.artifacts => ReturnValue::Artifact(
+                                preview_value_artifact(&result.value).ok_or(Rejection::Invalid)?,
+                            ),
+                            _ => return Err(Rejection::Invalid.into()),
                         }
-                        Value::Object(_) if self.artifacts => ReturnValue::Artifact(
-                            preview_value_artifact(&result.value).ok_or(Rejection::Invalid)?,
-                        ),
-                        _ => return Err(Rejection::Invalid.into()),
                     };
                     validate_outcome(result, returned)?;
                 }
@@ -256,7 +302,9 @@ impl PreviewRerun {
 
     pub fn invocations(&self) -> Result<Vec<Invocation>> {
         let revision = self.revision()?;
-        let output_contract = if self.artifacts {
+        let output_contract = if let Some(objects) = &self.objects {
+            objects.digest()
+        } else if self.artifacts {
             artifact_output_contract()
         } else {
             output_contract()
@@ -804,6 +852,7 @@ mod tests {
             artifacts: false,
             recomputed: BTreeMap::new(),
             asset_selection: None,
+            objects: None,
         };
         let before = plan.invocations().unwrap().remove(0);
         plan.tasks[0].retained.get_mut("producer").unwrap().commit = "commit2".into();

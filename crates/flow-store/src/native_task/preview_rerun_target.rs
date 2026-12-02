@@ -35,7 +35,11 @@ impl SqliteTaskStore {
                     task.predecessors,
                     None,
                     None,
-                    task.retry.map(placement::CompletionPin::PreviewRetry),
+                    if plan.objects.is_some() {
+                        Some(placement::CompletionPin::FreshPreview(None))
+                    } else {
+                        task.retry.map(placement::CompletionPin::PreviewRetry)
+                    },
                 )?(tx, deployment)?;
             }
             if tx.execute(
@@ -149,6 +153,11 @@ pub(super) fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun
     let Some(link) = read_link(tx)? else {
         return Ok(None);
     };
+    validate_link_graph(tx, &link)?;
+    Ok(Some(link))
+}
+
+pub(super) fn validate_link_graph(tx: &Connection, link: &PreviewRerun) -> Result<()> {
     let (deployment, parent_is_target): (Deployment, bool) = tx.query_row(
         "SELECT namespace, incarnation, incarnation = ?1 OR EXISTS (
              SELECT 1 FROM deployment_history WHERE incarnation = ?1)
@@ -165,7 +174,7 @@ pub(super) fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun
         },
     )?;
     let invocations = link.invocations().map_err(|_| CommandError::Format)?;
-    let tasks = submissions(&link, &invocations, &deployment).map_err(|_| CommandError::Format)?;
+    let tasks = submissions(link, &invocations, &deployment).map_err(|_| CommandError::Format)?;
     let count: u32 = tx.query_row(
         "SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT ?1)",
         [tasks.len() as u32 + 1],
@@ -178,6 +187,7 @@ pub(super) fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun
     // The graph check is deliberately independent of attempts/outcome progress.
     let incompatible: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM placement_policy)
+             OR EXISTS (SELECT 1 FROM preview_object_plan)
              OR EXISTS (SELECT 1 FROM declared_write)
              OR EXISTS (SELECT 1 FROM write_reservation)
              OR EXISTS (SELECT 1 FROM invocation WHERE
@@ -199,7 +209,7 @@ pub(super) fn read_validated_link(tx: &Connection) -> Result<Option<PreviewRerun
         verify_pins(tx, task.invocation, task.predecessors, task.retry, None)
             .map_err(|_| CommandError::Format)?;
     }
-    Ok(Some(link))
+    Ok(())
 }
 
 fn submissions<'a>(
@@ -213,7 +223,9 @@ fn submissions<'a>(
     let mut tasks = Vec::with_capacity(invocations.len());
     for (invocation, task) in invocations.iter().zip(&plan.tasks) {
         require(invocation.id.task == task.name && invocation.id.revision != plan.parent_revision)?;
-        validate_request(deployment, invocation, task.retry)?;
+        if plan.objects.is_none() {
+            validate_request(deployment, invocation, task.retry)?;
+        }
         tasks.push(PreviewSubmission {
             invocation,
             predecessors: &task.predecessors,

@@ -252,6 +252,7 @@ pub(super) fn read_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>
 }
 
 fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
+    validate(link.objects.is_none())?;
     // The shared manifest validates the mode, retained and recomputed records,
     // and the selected repair task and its source digest.
     let revision = link.revision().map_err(|_| Rejection::Invalid)?;

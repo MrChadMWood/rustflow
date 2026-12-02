@@ -24,7 +24,9 @@ pub(super) fn closed_preview_graph(conn: &Connection) -> Result<bool> {
 
 pub(super) fn object_graph(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM preview_object_plan)",
+        "SELECT EXISTS (SELECT 1 FROM preview_object_plan)
+             OR EXISTS (SELECT 1 FROM preview_rerun_link
+                 WHERE json_type(CAST(plan AS TEXT), '$.objects') = 'object')",
         [],
         |r| r.get(0),
     )?)

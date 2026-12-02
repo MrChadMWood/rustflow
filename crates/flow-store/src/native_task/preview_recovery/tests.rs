@@ -216,6 +216,7 @@ fn linked_copy_verifies_accepted_and_inherited_bytes_and_rechecks_activation() {
         artifacts: true,
         recomputed: BTreeMap::from([("child".into(), evidence("historical-child", &historical))]),
         asset_selection: None,
+        objects: None,
     };
     store.submit_local_preview_rerun(&link).unwrap();
     let child = link.invocations().unwrap().remove(0);

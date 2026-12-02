@@ -5,14 +5,14 @@ use flow_model::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
         OutcomeStatus, PredecessorEvidence, TaskCommands,
     },
-    ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan},
+    ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::PreviewSubmission,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewAssetSelection, PreviewEnvironment,
-    PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot, TaskState,
+    PreviewRepair, PreviewRerun, PreviewRerunError, PreviewRetained, RUN, TaskSnapshot, TaskState,
     artifact_output_contract, failed_outcome, output_contract, preview_artifact,
     preview_value_artifact, valid_preview_asset_key,
 };
@@ -166,6 +166,7 @@ enum Args {
         artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
+        stop_after_attempt: bool,
     },
     PostgresRerun {
         target_database: Option<String>,
@@ -387,9 +388,13 @@ impl Args {
         let mut selected = Vec::new();
         let mut repair_tasks = BTreeSet::new();
         let mut artifact_root = None;
+        let mut stop_after_attempt = false;
         while let Some(flag) = args.next() {
             let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
             match flag.to_str() {
+                Some("--max-attempts") if !postgres && !stop_after_attempt && value()? == "1" => {
+                    stop_after_attempt = true;
+                }
                 Some("--artifact-root") if artifact_root.is_none() => {
                     artifact_root = Some(absolute_path(value()?)?);
                 }
@@ -479,6 +484,7 @@ impl Args {
             artifact_root,
             python: python.ok_or(Error::Usage)?,
             workers: workers.ok_or(Error::Usage)?,
+            stop_after_attempt,
         })
     }
 }
@@ -910,12 +916,14 @@ fn command() -> Result<u8> {
             artifact_root,
             python,
             workers,
+            stop_after_attempt,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
-                || plan.has_objects()
+                || !supports_linked_objects(&plan)
+                || (stop_after_attempt && (db.is_none() || workers != 1 || !plan.has_objects()))
             {
                 return Err(Error::Contract);
             }
@@ -937,15 +945,20 @@ fn command() -> Result<u8> {
             if source.local_preview_placement_revision()?.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
-            let mut link = source.prepare_local_preview_rerun_with_selection(
+            let mut link = source.prepare_local_preview_selection(
                 &original.submissions(),
                 &selected,
                 include_downstream,
                 include_upstream,
+                original.objects.as_ref(),
             )?;
             link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
-            let graph = original.selected(&link, repair, cas.as_ref())?;
+            let mut graph = original.selected(&link, repair, cas.as_ref())?;
+            graph.stop_after_attempt = stop_after_attempt;
+            if graph.objects.is_some() {
+                preflight_linked_objects(&graph, &[], cas.as_ref())?;
+            }
             let Some(db) = db else {
                 write_response(&DryRunReport {
                     version: 1,
@@ -1354,7 +1367,8 @@ fn resume_linked(
     if plan.has_all_done()
         || plan.has_extended_retry()
         || plan.has_deadlines()
-        || plan.has_objects()
+        || !supports_linked_objects(&plan)
+        || (plan.has_objects() && matches!(backend, Backend::Postgres))
     {
         return Err(Error::Contract);
     }
@@ -1387,6 +1401,13 @@ fn resume_linked(
             )
         }
     }
+}
+
+fn supports_linked_objects(plan: &Plan) -> bool {
+    plan.tasks
+        .iter()
+        .filter_map(|task| task.output_codec.as_ref())
+        .all(|codec| codec.id == CodecId::Json)
 }
 
 fn continue_linked<S: PreviewStore + Send>(
@@ -1422,7 +1443,9 @@ where
         _ => return Err(Error::LinkedResumeMismatch),
     };
     let graph = original.selected(&link, repair, cas)?;
-    if cas.is_some() {
+    if graph.objects.is_some() {
+        preflight_linked_objects(&graph, &target.snapshot()?, cas)?;
+    } else if cas.is_some() {
         preflight_artifacts(&target.snapshot()?, &graph, cas)?;
     }
     run_workers(
@@ -1577,8 +1600,7 @@ where
     let configured = matches!(workers, Workers::Configured(..));
     let renewable = S::ORDINARY_RENEWAL
         && !configured
-        && link.is_none()
-        && (!graph.artifacts || graph.objects.is_some());
+        && (graph.objects.is_some() || (link.is_none() && !graph.artifacts));
     let workers = match &workers {
         Workers::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect::<Vec<_>>(),
         Workers::Configured(revision, ids) => ids
@@ -1647,6 +1669,7 @@ struct Entry<'a> {
     invocation: Invocation,
     predecessors: Vec<String>,
     retained: BTreeMap<String, WireValue>,
+    retained_objects: BTreeMap<String, flow_model::artifact_ref::ArtifactRef>,
 }
 
 struct Graph<'a> {
@@ -1693,6 +1716,7 @@ impl<'a> Graph<'a> {
                 invocation,
                 predecessors: task.predecessors(),
                 retained: BTreeMap::new(),
+                retained_objects: BTreeMap::new(),
             });
         }
         Ok(Self {
@@ -1721,7 +1745,9 @@ impl<'a> Graph<'a> {
         repair: Option<(&[String], &'a str)>,
         cas: Option<&LocalArtifacts>,
     ) -> Result<Self> {
-        if link.artifacts != self.artifacts {
+        if link.objects != self.objects
+            || (link.artifacts || link.objects.is_some()) != self.artifacts
+        {
             return Err(Error::Artifact);
         }
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1755,26 +1781,28 @@ impl<'a> Graph<'a> {
                 {
                     return Err(Error::Native);
                 }
-                let retained = selected
-                    .retained
-                    .iter()
-                    .filter(|(producer, _)| {
-                        task.inputs.values().any(|upstream| upstream == *producer)
-                    })
-                    .map(|(producer, result)| {
-                        let value = if result.value.is_object() {
-                            let reference =
-                                preview_value_artifact(&result.value).ok_or(Error::Artifact)?;
-                            read_artifact(cas, &reference, deadline)?
-                        } else {
-                            WireValue::Scalar(
-                                serde_json::from_value::<Scalar>(result.value.clone())
-                                    .map_err(|_| Error::Native)?,
-                            )
-                        };
-                        Ok((producer.clone(), value))
-                    })
-                    .collect::<Result<BTreeMap<_, _>>>()?;
+                let mut retained_objects = BTreeMap::new();
+                let mut retained = BTreeMap::new();
+                for (producer, result) in &selected.retained {
+                    if !task.inputs.values().any(|upstream| upstream == producer) {
+                        continue; // Omitted control-only predecessors need no bytes.
+                    }
+                    if let Some(reference) = link.retained_object(producer, result) {
+                        retained_objects.insert(producer.clone(), reference);
+                        continue;
+                    }
+                    let value = if link.artifacts && result.value.is_object() {
+                        let reference =
+                            preview_value_artifact(&result.value).ok_or(Error::Artifact)?;
+                        read_artifact(cas, &reference, deadline)?
+                    } else {
+                        WireValue::Scalar(
+                            serde_json::from_value::<Scalar>(result.value.clone())
+                                .map_err(|_| Error::Native)?,
+                        )
+                    };
+                    retained.insert(producer.clone(), value);
+                }
                 by_name.insert(task.name.as_str(), by_name.len());
                 Ok(Entry {
                     task,
@@ -1784,12 +1812,13 @@ impl<'a> Graph<'a> {
                     invocation,
                     predecessors: selected.predecessors.clone(),
                     retained,
+                    retained_objects,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             artifacts: self.artifacts,
-            objects: None,
+            objects: link.objects.clone(),
             stop_after_attempt: false,
             entries,
             by_name,
@@ -1830,6 +1859,58 @@ fn preflight_artifacts(
             && let Some(reference) = preview_artifact(bundle)
         {
             read_artifact(cas, reference, deadline)?;
+        }
+    }
+    Ok(())
+}
+
+/// Fail before creating a target or registering a continuation worker. Only
+/// inputs of unfinished consumers are required, not old recomputed outputs.
+/// Dispatch stages and verifies again; this read is not a grant or a byte cache.
+fn preflight_linked_objects(
+    graph: &Graph<'_>,
+    snapshot: &[TaskSnapshot],
+    cas: Option<&LocalArtifacts>,
+) -> Result<()> {
+    let objects = graph.objects.as_ref().ok_or(Error::Native)?;
+    let cas = cas.ok_or(Error::Artifact)?;
+    let deadline = Instant::now() + lease::STAGING_LIMIT;
+    let states: BTreeMap<_, _> = snapshot
+        .iter()
+        .map(|row| (row.name.as_str(), &row.state))
+        .collect();
+    let mut checked = BTreeSet::new();
+    for entry in &graph.entries {
+        if !snapshot.is_empty()
+            && !matches!(
+                states.get(entry.task.name.as_str()),
+                Some(TaskState::Queued | TaskState::InFlight)
+            )
+        {
+            continue;
+        }
+        let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+        let inputs: BTreeSet<_> = entry.task.inputs.values().collect();
+        for producer in inputs {
+            let Some(codec) = objects.outputs.get(producer) else {
+                continue;
+            };
+            let reference = if let Some(reference) = entry.retained_objects.get(producer) {
+                reference
+            } else if let Some(TaskState::ObjectSucceeded { bundle, .. }) =
+                states.get(producer.as_str())
+            {
+                object_reference(bundle)?
+            } else {
+                continue;
+            };
+            remaining = remaining
+                .checked_sub(reference.byte_count())
+                .ok_or(Error::Artifact)?;
+            if checked.insert((reference.blob_digest(), reference.byte_count())) {
+                cas.copy_verified(reference, io::sink(), codec.max_bytes, deadline)
+                    .map_err(|_| Error::Artifact)?;
+            }
         }
     }
     Ok(())
@@ -2081,7 +2162,11 @@ where
         .iter()
         .map(|(name, value)| (name.as_str(), value.clone()))
         .collect();
-    let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+    let mut references: BTreeMap<_, _> = entry
+        .retained_objects
+        .iter()
+        .map(|(name, reference)| (name.as_str(), reference.clone()))
+        .collect();
     for evidence in &claim.predecessors {
         timing.check()?;
         verify_predecessor(store, claim, evidence, entry.task.trigger_rule.is_some())?;
@@ -2095,21 +2180,8 @@ where
             continue;
         }
         let bundle = predecessor_bundle(store, evidence)?;
-        if let Some(codec) = objects.and_then(|plan| plan.outputs.get(&evidence.task)) {
-            let reference = object_reference(&bundle)?;
-            let Some(left) = remaining.checked_sub(reference.byte_count()) else {
-                return Ok(AttemptResult::Failed(Some(ObjectFailure::SizeLimit)));
-            };
-            remaining = left;
-            let Ok(stage) = StagedObject::input(
-                cas.ok_or(Error::Artifact)?,
-                reference,
-                codec.max_bytes,
-                deadline,
-            ) else {
-                return Ok(AttemptResult::Failed(Some(ObjectFailure::InputRead)));
-            };
-            stages.insert(evidence.task.as_str(), (stage, codec));
+        if objects.is_some_and(|plan| plan.outputs.contains_key(&evidence.task)) {
+            references.insert(evidence.task.as_str(), object_reference(&bundle)?.clone());
         } else {
             let value = if let Some(reference) = preview_artifact(&bundle) {
                 if objects.is_some() {
@@ -2121,6 +2193,26 @@ where
             };
             inline.insert(evidence.task.as_str(), value);
         }
+    }
+    let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+    for (producer, reference) in &references {
+        timing.check()?;
+        let codec = objects
+            .and_then(|plan| plan.outputs.get(*producer))
+            .ok_or(Error::Native)?;
+        let Some(left) = remaining.checked_sub(reference.byte_count()) else {
+            return Ok(AttemptResult::Failed(Some(ObjectFailure::SizeLimit)));
+        };
+        remaining = left;
+        let Ok(stage) = StagedObject::input(
+            cas.ok_or(Error::Artifact)?,
+            reference,
+            codec.max_bytes,
+            deadline,
+        ) else {
+            return Ok(AttemptResult::Failed(Some(ObjectFailure::InputRead)));
+        };
+        stages.insert(*producer, (stage, codec));
     }
     timing.check()?;
     let mut inputs = BTreeMap::new();
@@ -2441,6 +2533,10 @@ struct RerunReport {
     repair: Option<PreviewRepair>,
     #[serde(skip_serializing_if = "Option::is_none")]
     asset_selection: Option<PreviewAssetSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    objects: Option<ObjectPlan>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    retained_objects: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -2458,7 +2554,20 @@ struct PriorArtifactReceipt {
 
 impl RerunReport {
     fn new(link: &PreviewRerun) -> Result<Self> {
+        let retained_objects = link
+            .tasks
+            .iter()
+            .flat_map(|task| &task.retained)
+            .filter(|(producer, _)| {
+                link.objects
+                    .as_ref()
+                    .is_some_and(|p| p.outputs.contains_key(*producer))
+            })
+            .map(|(producer, receipt)| (producer.clone(), receipt.value.clone()))
+            .collect();
         Ok(Self {
+            objects: link.objects.clone(),
+            retained_objects,
             repair: link.repair.clone(),
             asset_selection: link.asset_selection.clone(),
             parent: link.parent.clone(),

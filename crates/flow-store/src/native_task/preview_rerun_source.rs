@@ -3,13 +3,14 @@
 use super::{
     local_preview::{
         MAX_TASKS, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained,
-        TaskSnapshot, TaskState, artifact_output_contract, preview_artifact,
+        TaskSnapshot, TaskState, artifact_output_contract,
     },
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins},
     *,
 };
 use flow_model::{
+    ordinary_object::ObjectPlan,
     preview_submission::{PreviewSubmission, validate_preview_plan},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
@@ -46,10 +47,35 @@ impl SqliteTaskStore {
         include_downstream: bool,
         include_upstream: bool,
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
+        self.prepare_local_preview_selection(
+            source,
+            selected,
+            include_downstream,
+            include_upstream,
+            None,
+        )
+    }
+
+    pub fn prepare_local_preview_selection(
+        &self,
+        source: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
+        objects: Option<&ObjectPlan>,
+    ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
-        for task in source {
-            validate_request(&self.deployment, task.invocation, task.retry)
+        if let Some(objects) = objects {
+            if !PreviewRerun::supports_objects(objects) {
+                return Err(PreviewRerunError::Mismatch);
+            }
+            super::ordinary_object::validate_request(&self.deployment, source, objects)
                 .map_err(|_| PreviewRerunError::Mismatch)?;
+        } else {
+            for task in source {
+                validate_request(&self.deployment, task.invocation, task.retry)
+                    .map_err(|_| PreviewRerunError::Mismatch)?;
+            }
         }
 
         let tx = self
@@ -68,9 +94,10 @@ impl SqliteTaskStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(CommandError::from)?;
-        if placed
+        let retained = super::ordinary_object::read(&tx)?;
+        if retained.as_ref().map(|plan| &plan.objects) != objects
+            || placed
             || count as usize != source.len()
-            || predecessors::object_graph(&tx).map_err(PreviewRerunError::from)?
             || predecessors::deadline_graph(&tx).map_err(PreviewRerunError::from)?
             || super::preview_retry::has_extended_retry(&tx).map_err(PreviewRerunError::from)?
         {
@@ -88,7 +115,7 @@ impl SqliteTaskStore {
         }
         let (revision, snapshots) = Self::read_local_preview(&tx)?;
         let parent_revision = revision.ok_or(CommandError::Format)?;
-        let plan = plan_preview_rerun(
+        let plan = plan_selection(
             &self.deployment,
             &parent_revision,
             source,
@@ -96,8 +123,10 @@ impl SqliteTaskStore {
             selected,
             include_downstream,
             include_upstream,
+            objects,
             |id, bundle| pin_success(&tx, id, bundle).map_err(PreviewRerunError::from),
         )?;
+        plan.validate()?;
         tx.commit().map_err(CommandError::from)?;
         Ok(plan)
     }
@@ -120,14 +149,40 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
     selected: &[String],
     include_downstream: bool,
     include_upstream: bool,
+    pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
+) -> std::result::Result<PreviewRerun, E> {
+    plan_selection(
+        parent,
+        parent_revision,
+        source,
+        snapshots,
+        selected,
+        include_downstream,
+        include_upstream,
+        None,
+        pin_success,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_selection<E: From<PreviewRerunError>>(
+    parent: &Deployment,
+    parent_revision: &str,
+    source: &[PreviewSubmission<'_>],
+    snapshots: &[TaskSnapshot],
+    selected: &[String],
+    include_downstream: bool,
+    include_upstream: bool,
+    objects: Option<&ObjectPlan>,
     mut pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
 ) -> std::result::Result<PreviewRerun, E> {
     if snapshots.iter().any(|task| {
         task.all_done
-            || matches!(
-                task.state,
-                TaskState::ObjectSucceeded { .. } | TaskState::ObjectFailed { .. }
-            )
+            || objects.is_none()
+                && matches!(
+                    task.state,
+                    TaskState::ObjectSucceeded { .. } | TaskState::ObjectFailed { .. }
+                )
     }) || source
         .iter()
         .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
@@ -170,7 +225,7 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
                     let state = states
                         .get(key.as_str())
                         .ok_or(PreviewRerunError::Native(CommandError::Format))?;
-                    if !matches!(state, TaskState::Succeeded { .. }) {
+                    if success(state).is_none() {
                         names.insert(key.as_str());
                     }
                 }
@@ -192,16 +247,14 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
                 .predecessors
                 .iter()
                 .any(|key| failures_or_blocked.contains(key.as_str()));
-        if blocked || matches!(state, TaskState::Failed { .. }) {
+        let failed = matches!(
+            state,
+            TaskState::Failed { .. } | TaskState::ObjectFailed { .. }
+        );
+        if blocked || failed {
             failures_or_blocked.insert(name);
         }
-        if names.contains(name)
-            && !blocked
-            && !matches!(
-                state,
-                TaskState::Failed { .. } | TaskState::Succeeded { .. }
-            )
-        {
+        if names.contains(name) && !blocked && !failed && success(state).is_none() {
             return Err(PreviewRerunError::Uncertain(name.into()).into());
         }
     }
@@ -213,8 +266,8 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
         if !names.contains(name.as_str()) {
             continue;
         }
-        if let Some(TaskState::Succeeded { bundle, .. }) = states.get(name.as_str())
-            && preview_artifact(bundle).is_some()
+        if let Some(bundle) = success(states[name.as_str()])
+            && super::bundle::artifact_return(bundle).is_some()
         {
             recomputed.insert(name.clone(), pin_success(&task.invocation.id, bundle)?);
         }
@@ -224,7 +277,7 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
             if names.contains(key.as_str()) {
                 predecessors.push(key.clone());
             } else {
-                let Some(TaskState::Succeeded { bundle, .. }) = states.get(key.as_str()) else {
+                let Some(bundle) = states.get(key.as_str()).and_then(|state| success(state)) else {
                     return Err(PreviewRerunError::MissingSuccess(key.clone()).into());
                 };
                 let original = InvocationId {
@@ -253,7 +306,17 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
         artifacts,
         recomputed,
         asset_selection: None,
+        objects: objects.cloned(),
     })
+}
+
+fn success(state: &TaskState) -> Option<&ResultBundle> {
+    match state {
+        TaskState::Succeeded { bundle, .. } | TaskState::ObjectSucceeded { bundle, .. } => {
+            Some(bundle)
+        }
+        _ => None,
+    }
 }
 
 fn pin_success(
@@ -282,7 +345,7 @@ fn pin_success(
         Some(ReturnValue::Null) => Value::Null,
         Some(ReturnValue::Bool(value)) => Value::Bool(*value),
         Some(ReturnValue::Integer(value)) => Value::from(*value),
-        Some(ReturnValue::Artifact(_)) => preview_artifact(bundle)
+        Some(ReturnValue::Artifact(_)) => super::bundle::artifact_return(bundle)
             .ok_or(CommandError::Format)?
             .to_value(),
         _ => return Err(CommandError::Format),
