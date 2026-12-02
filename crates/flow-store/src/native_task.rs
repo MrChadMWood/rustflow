@@ -10,6 +10,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
 mod bundle;
+#[cfg(target_os = "linux")]
+mod catalog_read;
+#[cfg(target_os = "linux")]
+pub use catalog_read::{CatalogAcceptedRun, CatalogAcceptedTask};
 mod checkpoint;
 mod consumption;
 pub use consumption::CombinedConsumptionHold;

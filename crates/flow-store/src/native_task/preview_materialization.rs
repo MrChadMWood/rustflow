@@ -867,7 +867,7 @@ pub(super) fn mixed_route(tx: &Connection, id: &InvocationId) -> Result<bool> {
         )?)
 }
 
-fn inspect(
+pub(super) fn inspect(
     tx: &Connection,
     deployment: &Deployment,
     asset: &str,

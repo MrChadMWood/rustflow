@@ -75,7 +75,7 @@ def stage(directory, generation, read_cut):
     })
     return dict(
         format=FORMAT, generation=generation, mode="fixture",
-        native=dict(workspace="fixture-workspace", incarnation="fixture-incarnation", read_cut=read_cut),
+        native=dict(workspace="fixture-workspace", incarnation="fixture-incarnation", read_cut=read_cut, cut_kind="sequence"),
         freshness=dict(captured_at=1796040000, stale_after_seconds=1),
         coverage=dict(native="partial", archive="partial", observed="unknown", archive_watermark="fixture-batch:3",
                       observed_watermark=None, note="Illustrative rows only; no production history or freshness claim."),

@@ -2,6 +2,8 @@
 mod archive;
 mod asset;
 mod backup;
+#[cfg(target_os = "linux")]
+mod catalog;
 mod check;
 mod cleanup;
 mod config;
@@ -56,6 +58,7 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("bindings") => "bindings",
         Some("asset") => "asset",
         Some("archive") => "archive",
+        Some("catalog") => "catalog",
         Some("backup") => "backup",
         Some("restore") => "restore",
         Some("check") => "check",
@@ -85,6 +88,10 @@ pub fn execute(args: &[OsString]) -> Result<Output, Error> {
 
 fn execute_inner(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    #[cfg(target_os = "linux")]
+    if operation == "catalog" {
+        return catalog::execute(&args[1..]);
+    }
     if operation == "protected-plan" {
         #[cfg(target_os = "linux")]
         return protected_plan::execute(&args[1..]);

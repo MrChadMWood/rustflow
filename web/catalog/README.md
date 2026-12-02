@@ -1,4 +1,46 @@
-# Static catalog v1 fixture (R32-M5-04 / M5-02)
+# Static catalog v1 (R32-M5-04 / M5-02)
+
+## Export accepted native SQLite metadata
+
+On Linux, use a trusted native SQLite database and a dedicated, existing local
+directory outside the database, artifact and code trees. A materialization run
+created with the local SDK's `materialize` uses the run ID below:
+
+```sh
+mkdir snapshot
+flow catalog export-sqlite run.sqlite snapshot local-materialization-v1 sales:Daily --json
+python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
+```
+
+Browse `http://127.0.0.1:8000/`. The export command exits; the browser does not
+read the database, use artifact storage or require any RustFlow service. This
+bounded source supports one exact run with at least one accepted task receipt,
+at most 64 accepted tasks and 64 total attempts belonging to those tasks. For
+the native local materialization route, optionally select up to four exact
+unpartitioned asset keys with accepted materializations. A wrong or unaccepted
+asset (including completed-empty) refuses; a run-only export can omit assets.
+The run page describes accepted tasks, not the overall execution state. No
+lineage, schema, checks, current availability, or logical data change is
+inferred. Archive and observation coverage are unknown. This is not a warehouse
+query or a general indexed catalog for PostgreSQL, inactive restores, or past
+as-of reads.
+
+The source uses one read-only transaction, pins the loaded active deployment
+as its first read, then traverses the accepted run prefix and exact invocation
+attempt keys. For named preview assets it reuses the existing materialization
+proof within that same transaction and joins by the exact accepted commit. It
+does not export result bytes or artifact locators or change any native records.
+
+Use one exporter at a time. Each successful generation has new immutable
+paths. The CLI syncs and reopens pages to verify their exact size, digest and
+binding before replacing the root by same-filesystem rename. Readers may keep
+using old generation files; the CLI never deletes or overwrites them. Before
+rename a failure leaves the old root intact (unreferenced staged files can
+remain). A directory-sync error after rename is an uncertain durable outcome:
+inspect the root. Do not modify or clean the directory while it is served. Use
+a fresh docroot if changing the frontend bytes. No remote publisher is included.
+
+## Synthetic fixture
 
 ```sh
 fixture=$(mktemp -d)
@@ -21,16 +63,22 @@ deployment concern; never stage secrets, raw facets, object data or signed URLs.
 All files are UTF-8 JSON. Fields below are required; do not emit duplicate keys
 or extra fields. `null` means unknown/unavailable, never an empty set, success,
 or absence of an event. Strings displayed as metadata are nonblank and at most
-2,048 UTF-16 code units. An ID is 1–160 characters from `[a-z0-9_.:/-]`, opaque
+2,048 UTF-16 code units. An ID is 1–160 characters from `[a-zA-Z0-9_.:/-]`, opaque
 and identity-bearing (including its namespace); not a display label or URL.
 
 - `catalog-v1.json` is the sole mutable pointer. Its fields are `format`
   (`rustflow.static-catalog/1`), `generation` (1–48 `[a-z0-9-]` characters,
   never reused), `mode` (`fixture` or `export`), `native`, `freshness`,
   `coverage`, `archives`, and `indexes`.
-  - `native`: `{workspace: ID, incarnation: ID, read_cut: string}`. The cut
-    is a canonical unsigned decimal 64-bit counter in that incarnation; not a
-    wall clock or object modification sequence.
+  - `native`: `{workspace: ID, incarnation: ID, read_cut: string, cut_kind}`.
+    For `sequence`, the cut is a canonical unsigned decimal 64-bit counter in
+    that incarnation (synthetic in the fixture). `selected-native-sha256` is
+    64 lowercase hex digits: the SHA-256 of the domain-tagged bounded selection
+    (deployment, projected run, exact accepted receipt identities, and named
+    materialization identities) taken under one native SQLite transaction. It
+    identifies these read results, not a global sequence, snapshot signature,
+    resumable as-of token, or coverage claim about unselected state. Neither
+    kind is a wall clock or an object modification sequence.
   - `freshness`: `{captured_at, stale_after_seconds}`. UTC Unix seconds
     `0..253402300799` for the snapshot capture, not the upload time.
     Threshold is a positive exact JSON integer or `null` (policy unknown).
@@ -127,7 +175,11 @@ window for already-open views and document when retirement is allowed. If the
 handoff fails, leave the old root intact; hash paths are immutable. The fixture
 uses a local root rename for demonstration, not a crash-safe publisher protocol.
 
-At `0e906608`, SQLite `flow-store::workspace::Snapshot::open_root` reads
+The selected-native exporter does not claim the full capture interface above.
+Its native task DB does not yet expose a global cut covering ordinary accepted
+tasks, archive membership and observation ingestion. The existing reservation
+high-water mark cannot substitute for that cut. Separately, at `0e906608`,
+SQLite `flow-store::workspace::Snapshot::open_root` reads
 `last_sequence` inside a transaction it then commits. Its existing
 `archive_workflow` (`archive_inventory.rs`) and `flow-inspect::archive` package
 one ordinary workflow and optional bytes; that manifest is not the accepted
@@ -149,3 +201,12 @@ M5 task.
   a subpath and starts no RustFlow process. Exercises navigation and bounded
   fetches, explicit provenance/unknowns, inert text/URLs, root turnover,
   corruption, missing pages, cross-generation binding and path rejection.
+- `cargo test --offline --locked -p flow-store --lib catalog_read_keeps_the_transaction_cut`
+  commits a second real accepted receipt on another connection after the read
+  pins its transaction; only the refreshed read can see that receipt.
+- After building `flow` and `flow-local` from the same cut, run
+  `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_LOCAL`
+  with prepared Playwright and a non-tmpfs `TMPDIR`. Uses a private source-built
+  SDK setup (not an installed-wheel qualification). Exercises a real accepted
+  run and materialization, failed export without root turnover, and static
+  lookup after removing access to the source database and CAS.

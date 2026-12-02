@@ -260,6 +260,39 @@ fn completion(admission: Admission, commit: &str) -> Completion {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn catalog_read_keeps_the_transaction_cut_across_concurrent_acceptance() {
+    let scratch = Scratch::new("native-catalog-cut");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let worker = writer.register_worker("worker").unwrap();
+    let mut accepted = Vec::new();
+    for task in ["a", "b"] {
+        let invocation = submit(&mut writer, task, LossPolicy::Hold);
+        let claim = writer
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        accepted.push(completion(claim, task));
+    }
+    writer.complete(&accepted[0]).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let tx = reader.conn.unchecked_transaction().unwrap();
+    require_active(&tx, &reader.deployment).unwrap();
+    writer.complete(&accepted[1]).unwrap();
+    // The separate connection committed after the read snapshot was pinned.
+    let pinned = reader
+        .read_accepted_catalog_at(&tx, "one-run", &[], 0)
+        .unwrap();
+    assert_eq!(pinned.tasks.len(), 1);
+    assert_eq!(pinned.tasks[0].receipt.completion, accepted[0]);
+    tx.commit().unwrap();
+    let fresh = reader.read_accepted_catalog_run("one-run", &[]).unwrap();
+    assert_eq!(fresh.tasks.len(), 2);
+    assert_eq!(fresh.tasks[1].receipt.completion, accepted[1]);
+}
+
 #[test]
 fn pinned_inputs_and_durable_bounded_discovery() {
     let scratch = Scratch::new("native-discovery");

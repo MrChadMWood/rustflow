@@ -33,6 +33,19 @@ impl PageKind {
     }
 }
 
+pub fn encode_page(
+    generation: &str,
+    kind: PageKind,
+    data: Value,
+) -> Result<(Vec<u8>, Value), Error> {
+    let (page_type, entity_kind) = kind.wire();
+    let bytes = serde_json::to_vec(&json!({"format": FORMAT, "generation": generation,
+        "type": page_type, "kind": entity_kind, "data": data}))
+    .map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+    let reference = member_reference(generation, MemberKind::Page, &bytes)?;
+    Ok((bytes, reference))
+}
+
 fn path_for(generation: &str, kind: MemberKind, sha256: &str, size: u64) -> Result<String, Error> {
     let (dir, cap) = match kind {
         MemberKind::Page => ("pages", MAX_PAGE_BYTES as u64),

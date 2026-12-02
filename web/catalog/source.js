@@ -3,7 +3,7 @@ const FORMAT = "rustflow.static-catalog/1";
 const LIMIT = 65536;
 const KINDS = ["asset", "run"];
 const generation = s => typeof s === "string" && s.length > 0 && s.length <= 48 && !/[^a-z0-9-]/.test(s);
-export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-z0-9_.:/-]/.test(s);
+export const entityId = s => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[^a-zA-Z0-9_.:/-]/.test(s);
 const text = s => typeof s === "string" && s.trim().length > 0 && s.length <= 2048;
 const uint = n => Number.isSafeInteger(n) && n >= 0;
 const nullable = (test, v) => v === null || test(v);
@@ -58,10 +58,12 @@ function rootSchema(v) {
     check(shape(v, "format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes")
         && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
     const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
-    check(shape(n, "workspace", "incarnation", "read_cut") && entityId(n.workspace) && entityId(n.incarnation)
-        && typeof n.read_cut === "string" && n.read_cut.length <= 20 && n.read_cut.length > 0
-        && !/[^0-9]/.test(n.read_cut) && (n.read_cut === "0" || n.read_cut[0] !== "0")
-        && (n.read_cut.length < 20 || n.read_cut <= "18446744073709551615"));
+    check(shape(n, "workspace", "incarnation", "read_cut", "cut_kind") && entityId(n.workspace) && entityId(n.incarnation)
+        && typeof n.read_cut === "string");
+    check(n.cut_kind === "selected-native-sha256" ? hex(n.read_cut)
+        : n.cut_kind === "sequence" && n.read_cut.length <= 20 && n.read_cut.length > 0
+            && !/[^0-9]/.test(n.read_cut) && (n.read_cut === "0" || n.read_cut[0] !== "0")
+            && (n.read_cut.length < 20 || n.read_cut <= "18446744073709551615"));
     check(shape(f, "captured_at", "stale_after_seconds") && uint(f.captured_at) && f.captured_at <= 253402300799
         && nullable(n => uint(n) && n > 0, f.stale_after_seconds));
     const coverage = x => ["complete", "partial", "unknown"].includes(x);

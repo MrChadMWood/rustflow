@@ -49,7 +49,7 @@ async function start() {
     const summary = el("snapshot");
     field(summary, "Generation", root.generation);
     field(summary, "Source", root.mode === "fixture" ? "Synthetic fixture — not an engine export" : "Static export");
-    field(summary, "Native cut", `${native.workspace} / ${native.incarnation} / ${native.read_cut}`);
+    field(summary, "Native cut", `${native.workspace} / ${native.incarnation} / ${native.read_cut} (${native.cut_kind})`);
     field(summary, "Captured at", new Date(freshness.captured_at * 1000).toISOString());
     const age = Math.floor(Date.now() / 1000) - freshness.captured_at;
     field(summary, "Freshness", age < 0 ? "Unknown (capture time is ahead of browser clock)"
