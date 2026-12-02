@@ -2,13 +2,13 @@
 
 use std::{
     io::{self, Write},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use flow_model::{
@@ -20,11 +20,12 @@ use flow_model::{
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Config, NoTls};
 
+#[path = "support/ack_relay.rs"]
+mod ack_relay;
 #[path = "support/renewal_ack.rs"]
 mod fixture;
+use ack_relay::{FIXTURE_LIMIT, relay};
 use fixture::{COMMIT, frame};
-
-const FIXTURE_LIMIT: Duration = Duration::from_secs(10);
 
 // The cleartext startup/auth replies also use this backend message framing.
 // Leave all replies alone through attach and the native renewal's SQL. Only
@@ -96,40 +97,14 @@ fn committed_renewal_can_outlive_client_ack_budget() {
 
     let listener = TcpListener::bind((address.ip(), 0)).unwrap();
     let proxy = listener.local_addr().unwrap();
-    listener.set_nonblocking(true).unwrap();
     let (held, wait_held) = mpsc::sync_channel(1);
     let (disconnect, wait_disconnect) = mpsc::sync_channel(1);
     let (returned, wait_returned) = mpsc::sync_channel(1);
     let armed = &AtomicBool::new(false);
     thread::scope(|scope| {
         let relayer = scope.spawn(move || {
-            let until = Instant::now() + FIXTURE_LIMIT;
-            let mut caller = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                    Err(e) => panic!("fixture accept: {e}"),
-                }
-            };
-            let mut server = TcpStream::connect_timeout(&address, FIXTURE_LIMIT).unwrap();
-            for socket in [&caller, &server] {
-                socket.set_nodelay(true).unwrap();
-                socket.set_read_timeout(Some(FIXTURE_LIMIT)).unwrap();
-                socket.set_write_timeout(Some(FIXTURE_LIMIT)).unwrap();
-            }
-            let mut requests = caller.try_clone().unwrap();
-            let mut upstream = server.try_clone().unwrap();
-            thread::scope(|relay| {
-                relay.spawn(move || {
-                    let _ = io::copy(&mut requests, &mut upstream);
-                    let _ = upstream.shutdown(Shutdown::Both);
-                });
-                let result = relay_replies(&mut server, &mut caller, armed, held, wait_disconnect);
-                let _ = caller.shutdown(Shutdown::Both);
-                let _ = server.shutdown(Shutdown::Both);
-                result.unwrap();
+            relay(listener, address, |server, caller| {
+                relay_replies(server, caller, armed, held, wait_disconnect)
             });
         });
         let fence = &claim.fence;

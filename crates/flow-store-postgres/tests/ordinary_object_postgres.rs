@@ -1,7 +1,9 @@
 use std::{
     cell::Cell,
     collections::BTreeMap,
-    io::Cursor,
+    io::{self, Cursor, Write},
+    net::{SocketAddr, TcpListener},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -22,6 +24,11 @@ use flow_store::{
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
+
+#[path = "support/ack_relay.rs"]
+mod ack_relay;
+#[path = "support/renewal_ack.rs"]
+mod ack_wire;
 
 const CONTENT: &[u8] = b"retained shared object bytes";
 const BUCKET: &str = "object-plan-fixture";
@@ -118,6 +125,183 @@ fn bundle(value: ReturnValue) -> ResultBundle {
         },
     )
     .unwrap()
+}
+
+#[test]
+#[ignore = "requires a fresh disposable loopback PostgreSQL database; no S3 service required"]
+fn ordinary_exact_completion_replays_after_lost_commit_ack() {
+    use ack_relay::{FIXTURE_LIMIT, relay};
+    use ack_wire::{COMMIT, frame};
+
+    let address: SocketAddr = std::env::var("RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR")
+        .expect("fixture loopback address")
+        .parse()
+        .unwrap();
+    assert!(address.ip().is_loopback());
+    let connect = |addr: SocketAddr| {
+        connect(&format!(
+            "postgresql://postgres:fixture-only@{addr}/postgres?sslmode=disable"
+        ))
+    };
+    let mut admin = connect(address);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(address)));
+    let deployment = store.deployment().clone();
+    let plan = ObjectPlan {
+        outputs: BTreeMap::from([(
+            "producer".into(),
+            ObjectCodec {
+                id: CodecId::Json,
+                version: 1,
+                max_bytes: 256,
+                module: None,
+            },
+        )]),
+    };
+    let revision = blob_digest(b"ordinary completion ACK fixture");
+    let invocation = Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: revision.clone(),
+            task: "producer".into(),
+        },
+        definition: revision,
+        inputs: blob_digest(b"pinned input"),
+        output_contract: plan.digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    call(store.submit_shared_object_plan(
+        &[PreviewSubmission {
+            invocation: &invocation,
+            predecessors: &[],
+            retry: None,
+        }],
+        &plan,
+    ));
+    let worker = call(store.register_worker("completion-worker"));
+    let fence = call(store.claim(&invocation.id, &worker, 60_000))
+        .unwrap()
+        .fence;
+    let size = CONTENT.len() as u64;
+    let reference =
+        ArtifactRef::s3(NAMESPACE, &blob_digest(CONTENT), size, BUCKET, "original").unwrap();
+    let retained = bundle(ReturnValue::Artifact(reference.clone()));
+    let request = Completion {
+        commit: "fixture:exact-completion".into(),
+        fence,
+        outcome: retained.outcome_digest(),
+        status: OutcomeStatus::Succeeded,
+    };
+    let reader = Reader {
+        reference: &reference,
+        calls: Cell::new(0),
+        version: "original",
+        body: CONTENT,
+    };
+    let deadline = || Instant::now() + FIXTURE_LIMIT;
+    let mut stale = request.clone();
+    stale.fence.deployment.incarnation = "stale-incarnation".into();
+    assert!(matches!(
+        store.complete_s3_bundle(&stale, &retained, &reader, size, deadline()),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(reader.calls.get(), 0);
+
+    let listener = TcpListener::bind((address.ip(), 0)).unwrap();
+    let proxy = listener.local_addr().unwrap();
+    let (inserted, wait_inserted) = mpsc::sync_channel(1);
+    let (proceed, wait_proceed) = mpsc::sync_channel(1);
+    let (committed, wait_committed) = mpsc::sync_channel(1);
+    let (disconnect, wait_disconnect) = mpsc::sync_channel(1);
+    let reader = thread::scope(|scope| {
+        let relayer = scope.spawn(move || {
+            relay(listener, address, |server, caller| {
+                let mut wrote = false;
+                loop {
+                    let (header, body) = frame(server)?;
+                    if header[0] == b'C' && body == b"INSERT 0 1\0" && !wrote {
+                        // Attachment and preflight are read-only. Pause at
+                        // the acceptance insert before the caller can COMMIT.
+                        wrote = true;
+                        inserted.send(()).map_err(io::Error::other)?;
+                        wait_proceed
+                            .recv_timeout(FIXTURE_LIMIT)
+                            .map_err(io::Error::other)?;
+                    } else if wrote && header[0] == b'C' && body == COMMIT {
+                        let (ready, status) = frame(server)?;
+                        if ready[0] != b'Z' || status != b"I" {
+                            return Err(io::Error::other(
+                                "expected idle ReadyForQuery after COMMIT",
+                            ));
+                        }
+                        committed.send(()).map_err(io::Error::other)?;
+                        // Drop both replies by closing the fixture connection.
+                        return wait_disconnect
+                            .recv_timeout(FIXTURE_LIMIT)
+                            .map_err(io::Error::other);
+                    }
+                    caller.write_all(&header)?;
+                    caller.write_all(&body)?;
+                }
+            });
+        });
+        let (exact, exact_bundle) = (&request, &retained);
+        let caller = scope.spawn(move || {
+            let mut writer = call(PostgresTasks::attach(connect(proxy), deployment));
+            let result = writer.complete_s3_bundle(exact, exact_bundle, &reader, size, deadline());
+            (result, reader)
+        });
+        wait_inserted.recv_timeout(FIXTURE_LIMIT).unwrap();
+        assert!(call(store.lookup(&request.commit)).is_none());
+        assert!(call(store.pending_outcomes(16)).is_empty());
+        proceed.send(()).unwrap();
+        wait_committed.recv_timeout(FIXTURE_LIMIT).unwrap();
+        let receipt = call(store.lookup(&request.commit)).expect("independently visible commit");
+        assert_eq!(receipt.completion, request);
+        assert_eq!(
+            call(store.lookup_bundle(&request.commit)),
+            Some(retained.clone())
+        );
+        assert_eq!(
+            call(store.pending_outcomes(16)),
+            std::slice::from_ref(&request.commit)
+        );
+        disconnect.send(()).unwrap();
+        let (result, reader) = caller.join().unwrap();
+        assert!(matches!(result, Err(Error::Database(err)) if err.is_closed()));
+        relayer.join().unwrap();
+        reader
+    });
+
+    assert_eq!(reader.calls.get(), 1);
+    let replay = call(store.complete_s3_bundle(&request, &retained, &reader, 0, Instant::now()));
+    assert_eq!(replay.completion, request);
+    let changed_bundle = bundle(ReturnValue::Artifact(
+        ArtifactRef::s3(NAMESPACE, reference.blob_digest(), size, BUCKET, "changed").unwrap(),
+    ));
+    let changed = Completion {
+        outcome: changed_bundle.outcome_digest(),
+        ..request.clone()
+    };
+    assert!(matches!(
+        store.complete_s3_bundle(&changed, &changed_bundle, &reader, 0, Instant::now()),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(
+        reader.calls.get(),
+        1,
+        "neither replay can read artifact bytes"
+    );
+    assert!(call(store.claim(&invocation.id, &worker, 60_000)).is_none());
+    assert_eq!(call(store.lookup(&request.commit)), Some(replay));
+    assert_eq!(call(store.lookup_bundle(&request.commit)), Some(retained));
+    assert_eq!(call(store.pending_outcomes(16)), [request.commit]);
+    assert_eq!(
+        admin
+            .query_one("SELECT count(*) FROM flow_native_v1.attempt", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        1
+    );
 }
 
 #[test]

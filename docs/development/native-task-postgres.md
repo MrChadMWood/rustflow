@@ -199,6 +199,74 @@ This tests the preparation handoff, not bounded completion, provider I/O
 interruptibility, backend cleanup or remote TLS. Public PostgreSQL dispatch
 continues to leave renewal disabled.
 
+### Ordinary completion: lost COMMIT response
+
+Point `RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR` at a **fresh disposable**
+PostgreSQL 16+ loopback server, database and role `postgres`, fixture-only password
+`fixture-only`, and run:
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --test ordinary_object_postgres \
+  ordinary_exact_completion_replays_after_lost_commit_ack -- --ignored --exact
+```
+
+This test drives the existing `complete_s3_bundle` through a fixture-only relay
+and verifies exact versioned bytes with a deterministic reader (no S3 service
+or PUT). It pauses at the acceptance insert: a separate session sees neither a
+receipt nor an outbox entry, although the original transaction can still
+commit. The relay then observes `COMMIT` and idle `ReadyForQuery` but delivers
+neither. The independent session sees the exact receipt, canonical bundle and
+one outbox entry. Closing the relay returns a connection failure to the caller,
+not the definite native stale refusal exercised separately. The unchanged
+envelope replays without another GET, a changed version under the same commit
+ID conflicts, and no second attempt or outbox entry is created. Checked on
+cached PostgreSQL 16.4 with `fsync`, `full_page_writes` and `synchronous_commit`
+enabled. This is native R32-P03 evidence for a committed write with a lost
+response, not evidence for bounded synchronous completion, timeout cancellation,
+or backend cleanup.
+
+#### Minimal refactor for deadline ownership (not implemented)
+
+1. Extract the decision body of `checkpoint::accept_evidence` from
+   `PostgresTasks::command`. Give the extracted function the deployment, the
+   existing evidence route and prepared arguments, and a transaction-scoped
+   statement interface. Generalize `RenewalSql` and only the transitive helpers
+   reached by this decision and its preflight/replay snapshots. Today the
+   acceptance closure and helpers for object-plan pins, placement/routes,
+   coverage, consumption, scopes and finalization take the synchronous
+   `Transaction` type. A second ordinary-only implementation would duplicate
+   native authority. Keep the synchronous adapter calling the same decision;
+   preserve the deployed isolation, lock order, replay checks before and after
+   the invocation lock, database-clock fence checks and atomic outbox write.
+2. Split S3 preflight/exact replay, trusted byte verification, and final native
+   acceptance. In both transports, verification stays outside SQL with its own
+   I/O budget and the retained codec limit. For fresh acceptance, pass a private
+   verified value bound to the exact `Completion` and canonical bundle (commit,
+   fence, outcome and version included); never trust a caller-supplied flag.
+   Inline completion uses the same native decision with its existing route.
+   Run metadata preflight/replay and final acceptance on a reserved owned
+   connection, each with an absolute monotonic exchange deadline covering all
+   statements in that exchange, including startup when needed and final
+   acknowledgement. Renewals retain separate reserved capacity; neither a
+   transport deadline nor artifact I/O can extend the task cutoff or lease.
+3. Use `owned_control`'s driver ownership for the transport, not a timeout
+   around synchronous `PostgresTasks` or a detached database worker. Return
+   success only after confirmed commit and a timely final response; return a
+   native rejection such as stale after acknowledged rollback (or local
+   refusal before SQL). Timeouts or disconnects with no confirmed outcome
+   retire the session locally and return an unacknowledged result retaining the
+   original exact envelope. Reattach separately for metadata-only exact replay;
+   a lookup miss while the writer may still commit does not prove rollback.
+   If fresh acceptance of the same envelope is needed, arbitrate through the
+   same native lock/replay checks and require its exact trusted verification
+   evidence. A miss never grants another body, PUT, attempt or cleanup.
+
+Qualify the owned path separately with pre-commit lock waits, withheld
+`COMMIT`/`ReadyForQuery`, and acknowledged stale/rollback. Check cooperative
+return and retirement of the local socket/driver separately from backend
+teardown and capacity recovery; transport retirement does not establish either.
+No public shared dispatch is enabled by this plan.
+
 ## Restore a native metadata cut
 
 This operator workflow requires a **trusted, current-format full dump of a
