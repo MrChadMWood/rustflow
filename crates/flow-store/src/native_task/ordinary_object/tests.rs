@@ -6,7 +6,7 @@ use flow_model::{
     ordinary_object::CodecId,
     result_bundle::{ProposedOutcome, ReturnValue},
 };
-use std::{collections::BTreeMap, time::Instant};
+use std::{collections::BTreeMap, sync::mpsc, thread, time::Instant};
 
 fn plan(max_bytes: u64) -> ObjectPlan {
     ObjectPlan {
@@ -206,6 +206,169 @@ fn object_and_scalar_share_native_acceptance_and_exact_resume() {
         matches!(&snapshots[1].state, local_preview::TaskState::ObjectSucceeded { codec, .. }
             if codec == &objects.outputs["producer"])
     );
+}
+
+#[test]
+fn object_acceptance_resolves_lost_ack_on_the_original_fence() {
+    let scratch = Scratch::new("ordinary-object-completion-faults");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, local_preview::NAMESPACE).unwrap();
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let cas = LocalArtifacts::initialize(scratch.path(), local_preview::NAMESPACE).unwrap();
+    let objects = plan(4096);
+    let producer = task("producer", &objects);
+    let consumer = task("consumer", &objects);
+    let parents = [producer.id.task.clone()];
+    writer
+        .submit_local_object_plan(
+            &[submission(&producer, &[]), submission(&consumer, &parents)],
+            &objects,
+        )
+        .unwrap();
+    let worker = writer.register_worker("producer-worker").unwrap();
+    let recovery_worker = peer.register_worker("recovery-worker").unwrap();
+    let admitted = writer
+        .claim(&producer.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let timeout = Duration::from_secs(15);
+    let deadline = || Instant::now() + timeout;
+    // Stand in for already-prepared body output. Below, recovery uses only
+    // this exact metadata envelope; the store never executes the body.
+    let reference = cas.install(&b"object"[..], 4096, deadline()).unwrap();
+    let (request, bundle) = success(&admitted.fence, ReturnValue::Artifact(reference));
+    let assert_unpublished = |peer: &SqliteTaskStore| {
+        assert_eq!(peer.lookup(&request.commit).unwrap(), None);
+        assert!(peer.lookup_bundle(&request.commit).unwrap().is_none());
+        assert!(peer.pending_outcomes(64).unwrap().is_empty());
+        assert!(peer.ready(None, 64).unwrap().ready.is_empty());
+    };
+
+    // Veto the real COMMIT after acceptance has staged its writes. The
+    // SQLite commit-hook error establishes rollback, not the receipt miss.
+    writer.conn.commit_hook(Some(|| true)).unwrap();
+    assert!(matches!(
+        writer.complete_local_bundle(&request, &bundle, &cas, 4096, deadline()),
+        Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+            if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_COMMITHOOK
+    ));
+    writer.conn.commit_hook(None::<fn() -> bool>).unwrap();
+    assert_unpublished(&peer);
+    for id in [&producer.id, &consumer.id] {
+        assert!(
+            peer.claim(id, &recovery_worker, MAX_LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let (at_commit, precommit) = mpsc::channel();
+    let (allow_commit, commit_permitted) = mpsc::channel();
+    let (committed, before_ack) = mpsc::channel();
+    let (lose_ack, ack_lost) = mpsc::channel();
+    writer
+        .conn
+        .commit_hook(Some(move || {
+            at_commit.send(()).is_err() || commit_permitted.recv_timeout(timeout).is_err()
+        }))
+        .unwrap();
+    peer.conn.busy_timeout(Duration::ZERO).unwrap();
+    let expected = Receipt {
+        completion: request.clone(),
+    };
+    thread::scope(|scope| {
+        let (sent_request, sent_bundle, artifacts) = (&request, &bundle, &cas);
+        let accept = scope.spawn(move || {
+            // Test-only response wrapper: commit via production, then drop
+            // the successful reply without delivering a receipt or a rejection.
+            let _reply = writer
+                .complete_local_bundle(sent_request, sent_bundle, artifacts, 4096, deadline())
+                .unwrap();
+            committed.send(()).unwrap();
+            ack_lost.recv_timeout(timeout).unwrap();
+        });
+        // Release both waits on unwind, before the scope joins the writer.
+        let (allow_commit, lose_ack) = (allow_commit, lose_ack);
+        precommit.recv_timeout(timeout).unwrap();
+        // The first call can still commit. Unlike the veto above, this miss
+        // establishes neither rollback nor permission to rerun the producer.
+        assert_unpublished(&peer);
+        assert!(matches!(
+            peer.complete_local_bundle(&request, &bundle, &cas, 4096, deadline()),
+            Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy
+        ));
+        allow_commit.send(()).unwrap();
+        before_ack.recv_timeout(timeout).unwrap();
+
+        // The outbox and downstream admission need the commit, not the
+        // producer's acknowledgement of it.
+        assert_eq!(
+            peer.pending_outcomes(64).unwrap(),
+            std::slice::from_ref(&request.commit)
+        );
+        let dependent = peer
+            .claim(&consumer.id, &recovery_worker, MAX_LEASE_MS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            dependent.predecessors,
+            [PredecessorEvidence {
+                task: producer.id.task.clone(),
+                commit: request.commit.clone(),
+                outcome: request.outcome.clone(),
+            }]
+        );
+        lose_ack.send(()).unwrap();
+        accept.join().unwrap();
+    });
+
+    assert_eq!(
+        peer.lookup(&request.commit).unwrap(),
+        Some(expected.clone())
+    );
+    let retained = peer.lookup_bundle(&request.commit).unwrap().unwrap();
+    assert_eq!(retained.canonical_bytes(), bundle.canonical_bytes());
+    assert!(peer.acknowledge_outcome(&request.commit).unwrap());
+    assert_eq!(
+        peer.complete_local_bundle(&request, &bundle, &cas, 0, Instant::now())
+            .unwrap(),
+        expected
+    );
+    assert!(
+        peer.pending_outcomes(64).unwrap().is_empty(),
+        "replay must not re-enqueue delivery"
+    );
+    let mut changed = request.clone();
+    changed.fence.worker_incarnation = recovery_worker.clone();
+    assert!(matches!(
+        peer.complete_local_bundle(&changed, &bundle, &cas, 0, Instant::now()),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    // Historical replay is not renewed authority for the spent fence.
+    let mut late = request.clone();
+    late.commit = "late-object-commit".into();
+    assert!(matches!(
+        peer.complete_local_bundle(&late, &bundle, &cas, 4096, deadline()),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(peer.lookup(&late.commit).unwrap(), None);
+    assert_eq!(peer.lookup(&request.commit).unwrap(), Some(expected));
+    assert!(
+        peer.claim(&producer.id, &recovery_worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let producer_attempts: u32 = peer
+        .conn
+        .query_row(
+            "SELECT count(*) FROM attempt WHERE task = ?1",
+            [&producer.id.task],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(producer_attempts, 1);
 }
 
 #[test]
