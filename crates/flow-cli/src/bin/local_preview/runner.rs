@@ -814,7 +814,7 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
-            if plan.has_all_done() || plan.has_extended_retry() {
+            if plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines() {
                 return Err(Error::Contract);
             }
             if plan.placement.is_some() {
@@ -875,7 +875,7 @@ fn command() -> Result<u8> {
             workers,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
-            if plan.has_all_done() || plan.has_extended_retry() {
+            if plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines() {
                 return Err(Error::Contract);
             }
             if plan.placement.is_some() {
@@ -957,7 +957,7 @@ fn command() -> Result<u8> {
             environment,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
-            if (plan.has_all_done() || plan.has_extended_retry())
+            if (plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines())
                 && (!matches!(backend, Backend::Sqlite(_))
                     || plan.placement.is_some()
                     || plan.artifacts
@@ -1203,7 +1203,7 @@ fn resume_linked(
     root: Option<&Path>,
 ) -> Result<u8> {
     let mut plan = Plan::read(io::stdin().lock())?;
-    if plan.has_all_done() || plan.has_extended_retry() {
+    if plan.has_all_done() || plan.has_extended_retry() || plan.has_deadlines() {
         return Err(Error::Contract);
     }
     if plan.placement.is_some() {
@@ -1304,6 +1304,16 @@ where
         .map(|entry| entry.task.name.clone())
         .collect();
     all_done.sort_unstable();
+    let deadlines = graph
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .task
+                .deadline_at_ms
+                .map(|deadline| (entry.task.name.clone(), deadline))
+        })
+        .collect();
     let workers = match launch {
         Launch::Configured(mut placement) => {
             let (revision, incarnations) = store.configure_local_preview(
@@ -1328,10 +1338,12 @@ where
         }
         Launch::Unconfigured(workers, environment) => {
             match mode {
-                Mode::Run => store.submit_local_preview_plan(&tasks, environment, &all_done)?,
+                Mode::Run => {
+                    store.submit_local_preview_plan(&tasks, environment, &all_done, &deadlines)?
+                }
                 Mode::Resume => {
                     store
-                        .verify_local_preview_plan(&tasks, &all_done)
+                        .verify_local_preview_plan(&tasks, &all_done, &deadlines)
                         .map_err(|_| Error::ResumeMismatch)?;
                     if cas.is_some() {
                         preflight_artifacts(&store.snapshot()?, graph, cas)?;
@@ -2054,6 +2066,9 @@ enum Outcome {
     RetryWaiting {
         eligible_at_ms: i64,
     },
+    DeadlineExpired {
+        deadline_at_ms: i64,
+    },
     Cancelled,
     Held,
 }
@@ -2085,6 +2100,9 @@ fn report(
             }
             TaskState::InFlight => Outcome::Pending,
             TaskState::RetryWaiting { eligible_at_ms } => Outcome::RetryWaiting { eligible_at_ms },
+            TaskState::DeadlineExpired { deadline_at_ms } => {
+                Outcome::DeadlineExpired { deadline_at_ms }
+            }
             TaskState::Cancelled => Outcome::Cancelled,
             TaskState::Held => Outcome::Held,
             TaskState::Failed { worker } => Outcome::Failed { worker },
@@ -2109,9 +2127,13 @@ fn report(
                 let mut blocked = false;
                 for upstream in predecessors {
                     let state = tasks.get(upstream).ok_or(Error::Native)?;
-                    blocked |=
-                        matches!(state, Outcome::Blocked | Outcome::Cancelled | Outcome::Held)
-                            || (!all_done && matches!(state, Outcome::Failed { .. }));
+                    blocked |= matches!(
+                        state,
+                        Outcome::Blocked
+                            | Outcome::Cancelled
+                            | Outcome::Held
+                            | Outcome::DeadlineExpired { .. }
+                    ) || (!all_done && matches!(state, Outcome::Failed { .. }));
                 }
                 if blocked {
                     tasks.insert(name.clone(), Outcome::Blocked);

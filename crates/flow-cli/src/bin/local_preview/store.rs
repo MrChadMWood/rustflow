@@ -44,11 +44,13 @@ pub(super) trait PreviewStore: TaskCommands {
         tasks: &[PreviewSubmission<'_>],
         environment: Option<&PreviewEnvironment>,
         all_done: &[String],
+        deadlines: &BTreeMap<String, i64>,
     ) -> Result<()>;
     fn verify_local_preview_plan(
         &self,
         tasks: &[PreviewSubmission<'_>],
         all_done: &[String],
+        deadlines: &BTreeMap<String, i64>,
     ) -> Result<()>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
@@ -91,16 +93,18 @@ macro_rules! impl_preview_store {
                 tasks: &[PreviewSubmission<'_>],
                 environment: Option<&PreviewEnvironment>,
                 all_done: &[String],
+                deadlines: &BTreeMap<String, i64>,
             ) -> Result<()> {
-                $submit(self, tasks, environment, all_done)
+                $submit(self, tasks, environment, all_done, deadlines)
             }
 
             fn verify_local_preview_plan(
                 &self,
                 tasks: &[PreviewSubmission<'_>],
                 all_done: &[String],
+                deadlines: &BTreeMap<String, i64>,
             ) -> Result<()> {
-                $verify(self, tasks, all_done)
+                $verify(self, tasks, all_done, deadlines)
             }
 
             fn verify_local_preview_linked_resume(
@@ -161,9 +165,10 @@ fn submit_sqlite(
     tasks: &[PreviewSubmission<'_>],
     environment: Option<&PreviewEnvironment>,
     all_done: &[String],
+    deadlines: &BTreeMap<String, i64>,
 ) -> Result<()> {
     store
-        .submit_local_preview_plan_with_control(tasks, environment, all_done)
+        .submit_local_preview_plan_with_deadlines(tasks, environment, all_done, deadlines)
         .map_err(Into::into)
 }
 
@@ -171,9 +176,10 @@ fn verify_sqlite(
     store: &SqliteTaskStore,
     tasks: &[PreviewSubmission<'_>],
     all_done: &[String],
+    deadlines: &BTreeMap<String, i64>,
 ) -> Result<()> {
     store
-        .verify_local_preview_plan_with_control(tasks, all_done)
+        .verify_local_preview_plan_with_deadlines(tasks, all_done, deadlines)
         .map_err(Into::into)
 }
 
@@ -182,8 +188,9 @@ fn submit_postgres(
     tasks: &[PreviewSubmission<'_>],
     environment: Option<&PreviewEnvironment>,
     all_done: &[String],
+    deadlines: &BTreeMap<String, i64>,
 ) -> Result<()> {
-    if environment.is_some() || !all_done.is_empty() {
+    if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
     }
     store.submit_local_preview_plan(tasks).map_err(Into::into)
@@ -193,8 +200,9 @@ fn verify_postgres(
     store: &PostgresTasks,
     tasks: &[PreviewSubmission<'_>],
     all_done: &[String],
+    deadlines: &BTreeMap<String, i64>,
 ) -> Result<()> {
-    if !all_done.is_empty() {
+    if !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
     }
     store.verify_local_preview_plan(tasks).map_err(Into::into)
