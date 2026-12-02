@@ -46,7 +46,9 @@ class Journey:
         self.name = root.name
         self.flow = root / "venv/bin/flow"
 
-    def command(self, label, args, *, cwd=None, env=None, code=0, timeout=120):
+    def command(
+        self, label, args, *, cwd=None, env=None, code=0, timeout=120, error=None
+    ):
         result = subprocess.run(
             args,
             cwd=cwd or self.root,
@@ -69,6 +71,10 @@ class Journey:
             f"{label}: expected exit {code}, got {result.returncode}\n"
             f"stdout: {stdout}\nstderr: {stderr}",
         )
+        if error is not None:
+            require(
+                error in stderr, f"{label}: unexpected refusal diagnostic: {stderr}"
+            )
         return stdout
 
     def install(self, wheel):

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
@@ -145,9 +145,8 @@ def storage_for(journey, cwd, postgres):
     return ["--db", db], journey.env, snapshot
 
 
-def check_plan(journey, site_packages):
-    cwd, source = case(journey, "plan")
-    source.write_text(with_import_probe(DAG), encoding="utf-8")
+@contextmanager
+def native_probe(site_packages):
     # Hide the bundled binary and detect even a swallowed attempt to launch it.
     native = site_packages / "flow_sdk/_bin/flow-local"
     saved = native.with_name("flow-local.saved")
@@ -157,6 +156,15 @@ def check_plan(journey, site_packages):
             '#!/bin/sh\nprintf "native called\\n" > native.effect\nexit 9\n'
         )
         native.chmod(0o700)
+        yield
+    finally:
+        saved.replace(native)
+
+
+def check_plan(journey, site_packages):
+    cwd, source = case(journey, "plan")
+    source.write_text(with_import_probe(DAG), encoding="utf-8")
+    with native_probe(site_packages):
         # Run before PG starts, with server settings that cannot be used.
         env = {**journey.env, DSN: "host=/nonexistent/rustflow-control-socket"}
         for label, argv in (
@@ -170,8 +178,6 @@ def check_plan(journey, site_packages):
                 f"{label}: unexpected plan",
             )
             require(list(cwd.iterdir()) == [source], f"{label}: plan caused an effect")
-    finally:
-        saved.replace(native)
 
 
 def check_preflight(journey, postgres):
@@ -316,6 +322,34 @@ def check_retry(journey, postgres, *, succeed):
     check_effects(cwd, 2, succeeded=succeed)
 
 
+def install_import_probe(journey):
+    python = journey.flow.with_name("python")
+    site_packages = Path(
+        journey.command(
+            "locate installed packages",
+            [
+                python,
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+        ).strip()
+    ).resolve()
+    require(
+        site_packages.is_relative_to(journey.root / "venv"),
+        "SDK is not in the fresh venv",
+    )
+    probe = site_packages / "winsound.py"
+    with probe.open("x", encoding="utf-8") as stream:
+        stream.write('from pathlib import Path\nPath("import.effect").touch()\n')
+    cwd, _ = case(journey, "probe_check")
+    journey.command(
+        "verify module import probe", [python, "-I", "-c", IMPORT_PROBE], cwd=cwd
+    )
+    require((cwd / "import.effect").is_file(), "module import probe did not fire")
+    return site_packages
+
+
 def check_installed(root, wheel, postgres, image):
     docker = shutil.which("docker") if postgres else None
     if postgres:
@@ -330,27 +364,7 @@ def check_installed(root, wheel, postgres, image):
     journey = Journey(root, docker)
     journey.install(wheel)
     journey.sentinels += (SOURCE_SENTINEL, PATH_SENTINEL)
-    python = journey.flow.with_name("python")
-    site_packages = Path(
-        journey.command(
-            "locate installed packages",
-            [
-                python,
-                "-I",
-                "-c",
-                "import sysconfig; print(sysconfig.get_path('purelib'))",
-            ],
-        ).strip()
-    ).resolve()
-    require(site_packages.is_relative_to(root / "venv"), "SDK is not in the fresh venv")
-    probe = site_packages / "winsound.py"
-    with probe.open("x", encoding="utf-8") as stream:
-        stream.write('from pathlib import Path\nPath("import.effect").touch()\n')
-    cwd, _ = case(journey, "probe_check")
-    journey.command(
-        "verify module import probe", [python, "-I", "-c", IMPORT_PROBE], cwd=cwd
-    )
-    require((cwd / "import.effect").is_file(), "module import probe did not fire")
+    site_packages = install_import_probe(journey)
 
     check_plan(journey, site_packages)
     with journey.server(image) if postgres else nullcontext():
