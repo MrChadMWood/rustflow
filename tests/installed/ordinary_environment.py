@@ -1,4 +1,4 @@
-"""Verify source-free diagnostics and relocated SQLite resume from an installed wheel."""
+"""Verify live and retained launch diagnostics and relocated SQLite resume."""
 
 import argparse
 import json
@@ -26,9 +26,23 @@ ENV_SENTINEL = "rf-private-value-07e382"
 
 SDK_ENVIRONMENT = """\
 import json
-from flow_sdk.local import environment
+import sys
+from flow_sdk.local import LocalCommandError, environment
 
-print(json.dumps(environment()))
+try:
+    report = environment(db=sys.argv[1]) if len(sys.argv) == 2 else environment()
+except LocalCommandError as error:
+    print(error, file=sys.stderr)
+    sys.exit(2)
+print(json.dumps(report))
+"""
+
+UNTRACKED_SOURCE = """\
+from flow_sdk.local import COMPLETED_EMPTY, task
+
+@task(assets=["namespace:key"])
+def producer():
+    return COMPLETED_EMPTY
 """
 
 # Install a temporary startup observer in the private venv for both the real
@@ -58,9 +72,34 @@ sys.addaudithook(observe)
 """
 
 
-def check_diagnostics(flow, env, cwd):
+def diagnostic_command(label, argv, cwd, env, *, code=0, private=()):
+    result = subprocess.run(
+        argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=30
+    )
+    require(
+        not any(
+            token in result.stdout or token in result.stderr
+            for token in (HOST_SENTINEL, ENV_SENTINEL, *private)
+        ),
+        f"{label}: diagnostics leaked a private sentinel",
+    )
+    require(
+        result.returncode == code, f"{label}: expected exit {code}, got {result.returncode}"
+    )
+    return result.stdout
+
+
+def check_environment_report(label, stdout, expected):
+    report = json.loads(stdout)
+    require(
+        report == expected and type(report["version"]) is int,
+        f"{label}: unexpected v1 diagnostic fields or values",
+    )
+
+
+def check_diagnostics(flow, env, cwd, *, distinguish=False):
     python = flow.with_name("python")
-    site_dir, version = json.loads(
+    site_dir, metadata_path, version = json.loads(
         command(
             "locate installed distribution",
             [
@@ -68,7 +107,11 @@ def check_diagnostics(flow, env, cwd):
                 "-I",
                 "-c",
                 "import importlib.metadata as m, json, sys, sysconfig; "
-                "print(json.dumps([sysconfig.get_path('purelib'), m.version(sys.argv[1])]))",
+                "d = m.distribution(sys.argv[1]); "
+                "p = next(p for p in d.files if p.name == 'METADATA' "
+                "and p.parent.suffix == '.dist-info'); "
+                "print(json.dumps([sysconfig.get_path('purelib'), "
+                "str(d.locate_file(p)), d.version]))",
                 DISTRIBUTION,
             ],
             cwd,
@@ -78,6 +121,19 @@ def check_diagnostics(flow, env, cwd):
     site = Path(site_dir).resolve()
     venv = flow.parent.parent
     require(site.is_relative_to(venv), "probe must stay within the private venv")
+    if distinguish:
+        # Modify only the second installation's diagnostic metadata. Leave the
+        # installed package, interpreter, and native executable byte-identical.
+        path = Path(metadata_path).resolve()
+        require(path.is_relative_to(site), "metadata must stay within the private venv")
+        changed = "999999+relocated"
+        contents = path.read_bytes()
+        header = f"\nVersion: {version}\n".encode()
+        require(
+            contents.count(header) == 1 and changed != version, "ambiguous version header"
+        )
+        path.write_bytes(contents.replace(header, f"\nVersion: {changed}\n".encode(), 1))
+        version = changed
     expected = {
         "version": 1,
         "python": {
@@ -98,31 +154,26 @@ def check_diagnostics(flow, env, cwd):
         "RUSTFLOW_POSTGRES_DSN": ENV_SENTINEL,
         "VIRTUAL_ENV": str(venv),
     }
-    sentinels = (HOST_SENTINEL, ENV_SENTINEL, str(cwd), str(venv.parent))
+    private = (str(cwd), str(venv.parent))
     before = {path.name: path.read_bytes() for path in cwd.iterdir()}
     try:
-        for label, argv in (
-            ("flow environment", [flow, "environment"]),
-            ("local.environment()", [python, "-IB", "-c", SDK_ENVIRONMENT]),
+        for label, argv, code in (
+            ("flow environment", [flow, "environment"], 0),
+            ("local.environment()", [python, "-IB", "-c", SDK_ENVIRONMENT], 0),
+            ("refuse PostgreSQL selector", [flow, "environment", "--postgres"], 2),
         ):
             log.unlink(missing_ok=True)
-            result = subprocess.run(
-                argv, cwd=cwd, env=diag_env, capture_output=True, text=True, timeout=30
+            stdout = diagnostic_command(
+                label, argv, cwd, diag_env, code=code, private=private
             )
-            require(
-                not any(token in result.stdout or token in result.stderr for token in sentinels),
-                f"{label}: diagnostics leaked a private sentinel",
-            )
-            require(result.returncode == 0, f"{label}: exit {result.returncode}")
             require(
                 log.read_text() == "ready\n",
                 f"{label}: unexpected source access, DB access or process startup",
             )
-            report = json.loads(result.stdout)
-            require(
-                report == expected and type(report["version"]) is int,
-                f"{label}: unexpected v1 diagnostic fields or values",
-            )
+            if code == 0:
+                check_environment_report(label, stdout, expected)
+            else:
+                require(not stdout.strip(), f"{label}: refusal returned a diagnostic report")
             require(
                 {path.name: path.read_bytes() for path in cwd.iterdir()} == before,
                 f"{label}: diagnostics changed the working directory",
@@ -133,6 +184,50 @@ def check_diagnostics(flow, env, cwd):
     return expected
 
 
+def check_retained(context, flow, env, db, *, expected=None):
+    cwd = db.parent
+    python = flow.with_name("python")
+    before = db_snapshot(db, ignore_empty_wal=True) if db.exists() else None
+    code = 2 if expected is None else 0
+    private = (str(cwd), str(flow.parent.parent.parent)) if code == 0 else ()
+    diag_env = {**env, "HOSTNAME": HOST_SENTINEL, "RUSTFLOW_POSTGRES_DSN": ENV_SENTINEL}
+    for surface, argv in (
+        ("flow environment --db", [flow, "environment", "--db", db]),
+        ("local.environment(db=...)", [python, "-IB", "-c", SDK_ENVIRONMENT, db]),
+    ):
+        label = f"{context}: {surface}"
+        stdout = diagnostic_command(label, argv, cwd, diag_env, code=code, private=private)
+        if expected is None:
+            require(not stdout.strip(), f"{label}: refusal returned a diagnostic report")
+        else:
+            check_environment_report(label, stdout, expected)
+        if before is None:
+            require(not list(cwd.glob(db.name + "*")), f"{label}: created a missing store")
+        else:
+            require(
+                db_snapshot(db, ignore_empty_wal=True) == before,
+                f"{label}: diagnostic read changed durable SQLite contents",
+            )
+
+
+def check_untracked_materialization(root, flow, env):
+    cwd = root / "untracked"
+    cwd.mkdir()
+    source, db = cwd / "dag.py", cwd / "run.sqlite"
+    source.write_text(UNTRACKED_SOURCE, encoding="utf-8")
+    report = json.loads(
+        command(
+            "materialize without launch diagnostics",
+            [flow, "materialize", source, "--db", db, "--completed-empty"],
+            cwd,
+            env,
+        )
+    )
+    require(report.get("status") == "succeeded", "untracked control did not materialize")
+    source.unlink()
+    check_retained("untracked materialization", flow, env, db)
+
+
 def check_journey(root, wheel):
     first, second, cwd = (root / name for name in ("first-install", "new-install", "work"))
     for directory in (first, second, cwd):
@@ -141,6 +236,7 @@ def check_journey(root, wheel):
     flow_b, env_b = install_sqlite_venv(second, wheel)
     source, db = cwd / "dag.py", cwd / "run.sqlite"
     initial_environment = check_diagnostics(flow_a, env_a, cwd)
+    check_retained("missing database", flow_a, env_a, db)
 
     source.write_text(RECOVER, encoding="utf-8")
     storage = ["--db", db]
@@ -158,13 +254,14 @@ def check_journey(root, wheel):
     check_effects(cwd, effects)
     namespace, run, revision, receipts = facts(db)
     require(receipts.keys() == accepted.keys(), "missing baseline acceptance receipts")
+    check_retained("fresh run", flow_a, env_a, db, expected=initial_environment)
 
     # The old executable paths are no longer usable. Keep all DAG and SQLite
     # paths fixed to isolate the change in installation path.
     first.rename(root / "retired-install")
     require(
-        check_diagnostics(flow_b, env_b, cwd) == initial_environment,
-        "the diagnostic changed after reinstalling the same wheel",
+        check_diagnostics(flow_b, env_b, cwd, distinguish=True) != initial_environment,
+        "replacement venv must have a distinguishable live diagnostic",
     )
     retained = db_snapshot(db, ignore_empty_wal=True)
     wait_until_eligible(deadline)
@@ -198,10 +295,12 @@ def check_journey(root, wheel):
     latest_namespace, latest_run, latest_revision, latest_receipts = facts(db)
     require(
         (latest_namespace, latest_run, latest_revision) == (namespace, run, revision)
+        and latest_receipts.keys() == expected.keys()
         and all(latest_receipts.get(name) == receipt for name, receipt in receipts.items()),
         "resume replaced a run identity or a committed predecessor result",
     )
     source.unlink()
+    check_retained("source-free after retry", flow_b, env_b, db, expected=initial_environment)
     inspect = [flow_b, "inspect", *storage]
     require(
         check_report(command("source-free inspect", inspect, cwd, env_b), expected)
@@ -209,6 +308,7 @@ def check_journey(root, wheel):
         "resumed report did not persist",
     )
     check_effects(cwd, {**effects, "recover": 2})
+    check_untracked_materialization(root, flow_b, env_b)
 
 
 def main():
