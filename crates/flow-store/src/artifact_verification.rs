@@ -3,7 +3,10 @@ use flow_model::{
     Error, artifact_ref::ArtifactRef, identity::BlobHasher,
     native_selection::PendingCaptureSelection,
 };
-use std::{io::Read, time::Instant};
+use std::{
+    io::{self, Read, Write},
+    time::Instant,
+};
 
 /// Verify a full stream from its start through EOF. A successful check means
 /// exact bytes were observed, not that the object was durable or reachable.
@@ -14,7 +17,7 @@ pub fn verify_content(
     byte_limit: u64,
     deadline: Instant,
 ) -> Result<(), Error> {
-    verify_stream(reference, body, byte_limit, deadline, |_| {})
+    verify_stream(reference, body, byte_limit, deadline, |_| Ok(()))
 }
 
 fn verify_stream(
@@ -22,7 +25,7 @@ fn verify_stream(
     mut body: impl Read,
     byte_limit: u64,
     deadline: Instant,
-    mut capture: impl FnMut(&[u8]),
+    mut capture: impl FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut remaining = reference.byte_count();
     if remaining > byte_limit {
@@ -46,7 +49,7 @@ fn verify_stream(
             .ok_or(Error("ARTIFACT_LENGTH_MISMATCH"))?;
         let chunk = buffer.get(..count).ok_or(Error("ARTIFACT_IO"))?;
         hasher.update(chunk)?;
-        capture(chunk);
+        capture(chunk)?;
     }
     if remaining != 0 {
         return Err(Error("ARTIFACT_LENGTH_MISMATCH"));
@@ -139,8 +142,58 @@ pub fn read_configured_s3_version(
         .map_err(|_| Error("RESOURCE_LIMIT"))?;
     verify_stream(reference, body, byte_limit, deadline, |chunk| {
         bytes.extend_from_slice(chunk);
+        Ok(())
     })?;
     Ok(bytes)
+}
+
+/// Stream one exact-version GET into an owned, disposable private sink. Uses a
+/// fixed buffer; the payload limit excludes the one-byte EOF probe.
+///
+/// Only trusted staging code may supply the reader, reference, and sink. Pass
+/// a fresh, exclusively owned sink that preserves bytes as written and is
+/// inaccessible to tasks and consumers.
+/// The sink can contain unverified bytes during this call. It is returned only
+/// after full verification and flush; on any error, discard the entire stage
+/// (including any backing file). Success does not seal, sync, publish or accept
+/// an input. Both the transport and sink must bound their blocking operations;
+/// the deadline is checked around I/O, not enforced by interrupting it.
+pub fn read_configured_s3_version_into<W: Write>(
+    reader: &impl S3VersionReader,
+    reference: &ArtifactRef,
+    byte_limit: u64,
+    deadline: Instant,
+    mut private_sink: W,
+) -> Result<W, Error> {
+    let body = configured_s3_body(reader, reference, byte_limit, deadline)?
+        .ok_or(Error("ARTIFACT_UNAVAILABLE"))?;
+    verify_stream(reference, body, byte_limit, deadline, |chunk| {
+        write_private_chunk(&mut private_sink, chunk, deadline)
+    })?;
+    check_deadline(deadline)?;
+    let flushed = private_sink.flush();
+    check_deadline(deadline)?;
+    flushed.map_err(|_| Error("ARTIFACT_IO"))?;
+    Ok(private_sink)
+}
+
+fn write_private_chunk(
+    sink: &mut impl Write,
+    mut chunk: &[u8],
+    deadline: Instant,
+) -> Result<(), Error> {
+    while !chunk.is_empty() {
+        check_deadline(deadline)?;
+        let written = sink.write(chunk);
+        check_deadline(deadline)?;
+        match written {
+            Ok(0) => return Err(Error("ARTIFACT_IO")),
+            Ok(count) => chunk = chunk.get(count..).ok_or(Error("ARTIFACT_IO"))?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Error("ARTIFACT_IO")),
+        }
+    }
+    Ok(())
 }
 
 /// Observe an exact version at the configured endpoint, without retention claims.
