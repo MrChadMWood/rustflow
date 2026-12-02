@@ -2,11 +2,13 @@
 
 import io
 import os
+import select
 import shutil
 import socket
 import subprocess
 import sys
 from contextlib import ExitStack
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -42,8 +44,14 @@ def listener(case, deadline):
     import role_support as role
 
     upload = case.startswith("upload-")
-    wrong_peer = case in ("wrong-peer", "upload-wrong-peer")
-    verify_upload = case in ("upload-verified", "upload-corrupt")
+    stage = case.startswith("upload-stage-")
+    wrong_peer = case.endswith("wrong-peer")
+    verify_upload = case in (
+        "upload-verified", "upload-corrupt", "upload-stage-zero", "upload-stage-prefix",
+        "upload-stage-cap", "upload-stage-corrupt",
+    )
+    payload = b"" if case == "upload-stage-zero" else role.DATA
+    digest = sha256(payload)
     uid = role.TASK if wrong_peer else role.PROVIDER
     role.check(os.getresuid() == (uid,) * 3, "wrong listener credentials")
     gets, puts, versions = [], [], {}
@@ -53,7 +61,7 @@ def listener(case, deadline):
         data = b"".join(iter(lambda: source.read(65536), b""))
         puts.append((data, digest, count))
         versions[(digest, count, role.VERSION)] = data
-        if case == "upload-unknown":
+        if case in ("upload-unknown", "upload-stage-unknown"):
             raise RuntimeError("fake write took effect but acknowledgement was lost")
         return role.VERSION
 
@@ -62,7 +70,7 @@ def listener(case, deadline):
         if case == "missing":
             return ipc.ReadStatus.MISSING
         data = versions[identity] if upload else role.DATA
-        if case in ("corrupt", "upload-corrupt"):
+        if case in ("corrupt", "upload-corrupt", "upload-stage-corrupt"):
             data = b"!" + data[1:]
         return ipc.ProviderRead(role.VERSION, io.BytesIO(data))
 
@@ -86,15 +94,22 @@ def listener(case, deadline):
                     ipc.serve_provider_once(
                         conn,
                         ipc.DeploymentRoles(role.PROVIDER, role.CALLER, role.TASK),
-                        byte_limit=len(role.DATA),
+                        byte_limit=len(payload) - (case == "upload-stage-refused"),
                         deadline=deadline,
                         put=put if upload else None,
                         get_exact=get_exact if verify_upload or not upload else None,
                     )
-    expected = (f"sha256:{role.DIGEST.hexdigest()}", len(role.DATA), role.VERSION)
+        if stage:
+            # Keep listening through caller exit, even for unknown PUT.
+            while not (endpoint / "caller-done").exists():
+                pending, _, _ = select.select([server], [], [], min(0.01, role.remaining(deadline)))
+                role.check(not pending, "stage bridge repeated an exchange")
+            role.check(not select.select([server], [], [], 0)[0], "stage bridge repeated an exchange")
+    expected = (f"sha256:{digest.hexdigest()}", len(payload), role.VERSION)
     expected_gets = [expected] if verify_upload or not (upload or wrong_peer) else []
     expected_puts = (
-        [(role.DATA, *expected[:2])] if verify_upload or case == "upload-unknown" else []
+        [(payload, *expected[:2])]
+        if verify_upload or case in ("upload-unknown", "upload-stage-unknown") else []
     )
     role.check(gets == expected_gets, "wrong exact GETs")
     role.check(puts == expected_puts, "wrong fake puts or payload")
@@ -120,6 +135,10 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         ),
         "supervised": SUPERVISED_CASES,
         "fenced": FENCED_CASES,
+        "stage": (
+            "upload-stage-zero", "upload-stage-prefix", "upload-stage-cap", "upload-stage-corrupt",
+            "upload-stage-refused", "upload-stage-unknown", "upload-stage-wrong-peer",
+        ),
     }[mode]
     supervised = mode in ("supervised", "fenced")
     test = {
@@ -127,6 +146,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
         "upload": "provider_native_upload_role",
         "supervised": "provider_native_upload_role",
         "fenced": "fenced_native_caller",
+        "stage": "runner::object_io::provider::tests::stage_native_caller",
     }[mode]
     pg_fd = None if pg_fd is None else int(pg_fd)
     with TemporaryDirectory(prefix=f".native-provider-{mode}-", dir=".") as directory:
@@ -211,7 +231,7 @@ def run_case(scratch, role, test, case, supervised, workspace, pg_fd, index):
             role.CALLER, env, pass_fds=() if pg_fd is None else (pg_fd,),
         )
         role.check(native.wait(timeout=role.remaining(deadline)) == 0, f"native {case} failed")
-        if supervised:
+        if supervised or case.startswith("upload-stage-"):
             (endpoint / "caller-done").touch()
         for provider in providers:
             role.check(provider.wait(timeout=role.remaining(deadline)) == 0, f"provider {case} failed")

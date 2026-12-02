@@ -646,7 +646,7 @@ mod tests {
 
     fn mapped_stages(launch: Launch<'_>, release: &Path, value: u8) {
         use crate::runner::{
-            object_io::StagedObject,
+            object_io::{InputResolver, StagedObject},
             wire::{ObjectFile, ObjectIo},
         };
         use flow_model::ordinary_object::{CodecId, ObjectCodec};
@@ -661,7 +661,8 @@ mod tests {
             LocalArtifacts::initialize(&root, "workspace:r128:0123456789abcdef0123456789abcdef")
                 .unwrap();
         let reference = cas.install(&[value][..], 1, deadline).unwrap();
-        let input = StagedObject::input(&cas, &reference, 8, deadline).unwrap();
+        let input =
+            StagedObject::input(InputResolver::Local(&cas), &reference, 8, deadline).unwrap();
         let output = StagedObject::output(8).unwrap();
         let codec = ObjectCodec {
             id: CodecId::Custom,
@@ -731,7 +732,11 @@ def consumer(b, a):
             Some(PIPE_LIMIT),
         );
         assert!(matches!(reply, Ok(AttemptReply::Object(6))), "{reply:?}");
-        let reference = output.install(&cas, 8, 6, deadline).unwrap();
+        let reference = output
+            .freeze(8, 6)
+            .unwrap()
+            .install(&cas, deadline)
+            .unwrap();
         assert_eq!(
             cas.read_verified(&reference, 8, deadline).unwrap(),
             &[value, 0, 0, 0, 0, 255]

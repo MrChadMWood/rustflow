@@ -1,5 +1,5 @@
-//! Attempt-owned anonymous stages, never CAS inodes. Only the existing CAS
-//! installer makes bytes durable; native acceptance remains separate.
+//! Attempt-owned anonymous stages, never durable storage inodes. Native
+//! acceptance is separate from preparing or uploading bytes.
 
 use super::{Error, Result};
 use flow_model::{artifact_ref::ArtifactRef, ordinary_object::ObjectFailure};
@@ -17,6 +17,17 @@ use std::{
 
 const EXTENT_SEALS: SealFlags = SealFlags::GROW.union(SealFlags::SHRINK);
 const CONTENT_SEALS: SealFlags = SealFlags::WRITE.union(EXTENT_SEALS).union(SealFlags::SEAL);
+
+#[path = "object_io/provider.rs"]
+pub(super) mod provider;
+
+#[derive(Clone, Copy)]
+pub(super) enum InputResolver<'a> {
+    Local(&'a LocalArtifacts),
+    // There is no trusted deployment selector in this cut.
+    #[allow(dead_code, reason = "private bridge; shared dispatch is not activated")]
+    Provider(&'a provider::ProviderObjects),
+}
 
 pub(super) struct StagedObject(File);
 
@@ -39,17 +50,22 @@ impl StagedObject {
     }
 
     pub(super) fn input(
-        cas: &LocalArtifacts,
+        resolver: InputResolver<'_>,
         reference: &ArtifactRef,
         limit: u64,
         deadline: Instant,
-    ) -> Result<Self> {
-        let stage = Self::new()?;
-        cas.copy_verified(reference, &stage.0, limit, deadline)
-            .map_err(|_| Error::Artifact)?;
-        fs::fcntl_add_seals(&stage.0, CONTENT_SEALS).map_err(|_| Error::Artifact)?;
+    ) -> std::result::Result<Self, flow_model::Error> {
+        let stage = Self::new().map_err(|_| flow_model::Error("ARTIFACT_IO"))?;
+        match resolver {
+            InputResolver::Local(cas) => cas.copy_verified(reference, &stage.0, limit, deadline)?,
+            InputResolver::Provider(provider) => {
+                provider.copy_input(reference, &stage.0, limit, deadline)?;
+            }
+        }
+        fs::fcntl_add_seals(&stage.0, CONTENT_SEALS)
+            .map_err(|_| flow_model::Error("ARTIFACT_IO"))?;
         if Instant::now() >= deadline {
-            return Err(Error::Artifact);
+            return Err(flow_model::Error("ARTIFACT_DEADLINE"));
         }
         Ok(stage)
     }
@@ -69,13 +85,11 @@ impl StagedObject {
         rustix::io::fcntl_dupfd_cloexec(&self.0, 0).map_err(|_| Error::Artifact)
     }
 
-    pub(super) fn install(
+    pub(super) fn freeze(
         self,
-        cas: &LocalArtifacts,
         limit: u64,
         size: u64,
-        deadline: Instant,
-    ) -> std::result::Result<ArtifactRef, ObjectFailure> {
+    ) -> std::result::Result<FrozenPrefix, ObjectFailure> {
         if size > limit {
             return Err(ObjectFailure::SizeLimit);
         }
@@ -92,32 +106,47 @@ impl StagedObject {
         {
             return Err(ObjectFailure::OutputWrite);
         }
-        cas.install(
-            Prefix {
-                file: self.0,
-                offset: 0,
-                size,
-            },
-            size,
-            deadline,
-        )
-        .map_err(|_| ObjectFailure::OutputWrite)
+        Ok(FrozenPrefix { file: self.0, size })
     }
 }
 
-struct Prefix {
+/// The only readable representation of a task output: a logical prefix of
+/// an irreversible, fixed-capacity inode. Reads never use the worker cursor.
+pub(super) struct FrozenPrefix {
     file: File,
-    offset: u64,
     size: u64,
 }
 
-impl Read for Prefix {
+impl FrozenPrefix {
+    fn reader(&self) -> PrefixReader<'_> {
+        PrefixReader {
+            prefix: self,
+            offset: 0,
+        }
+    }
+
+    pub(super) fn install(
+        self,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> std::result::Result<ArtifactRef, ObjectFailure> {
+        cas.install(self.reader(), self.size, deadline)
+            .map_err(|_| ObjectFailure::OutputWrite)
+    }
+}
+
+struct PrefixReader<'a> {
+    prefix: &'a FrozenPrefix,
+    offset: u64,
+}
+
+impl Read for PrefixReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let want = (self.size - self.offset).min(buf.len() as u64) as usize;
+        let want = (self.prefix.size - self.offset).min(buf.len() as u64) as usize;
         if want == 0 {
             return Ok(0);
         }
-        let count = self.file.read_at(&mut buf[..want], self.offset)?;
+        let count = self.prefix.file.read_at(&mut buf[..want], self.offset)?;
         if count == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -184,7 +213,8 @@ mod tests {
         let payload = (0..131_078).map(|i| (i % 251) as u8).collect::<Vec<_>>();
         let limit = payload.len() as u64;
         let reference = cas.install(&payload[..], limit, deadline()).unwrap();
-        let input = StagedObject::input(&cas, &reference, limit, deadline()).unwrap();
+        let resolver = InputResolver::Local(&cas);
+        let input = StagedObject::input(resolver, &reference, limit, deadline()).unwrap();
         assert!(
             rustix::io::fcntl_getfd(&input.0)
                 .unwrap()
@@ -213,12 +243,12 @@ mod tests {
 
         // Requesting an oversized or same-length corrupted CAS object never
         // returns a stage that the caller could pass to a worker.
-        assert!(StagedObject::input(&cas, &reference, limit - 1, deadline()).is_err());
+        assert!(StagedObject::input(resolver, &reference, limit - 1, deadline()).is_err());
         let blob = scratch.blob(&reference);
         std::fs::remove_file(&blob).unwrap();
         std::fs::write(&blob, vec![0; payload.len()]).unwrap();
         std::fs::set_permissions(&blob, Permissions::from_mode(0o400)).unwrap();
-        assert!(StagedObject::input(&cas, &reference, limit, deadline()).is_err());
+        assert!(StagedObject::input(resolver, &reference, limit, deadline()).is_err());
     }
 
     #[test]
@@ -261,14 +291,14 @@ mod tests {
         assert!(worker.set_len(0).is_err());
         assert!(worker.write_at(b"!", 8).is_err());
         assert!(matches!(
-            oversized.install(&cas, 8, 9, deadline()),
+            oversized.freeze(8, 9),
             Err(ObjectFailure::SizeLimit)
         ));
         assert_eq!(std::fs::read_dir(scratch.0.join(WS)).unwrap().count(), 0);
 
         let expired = StagedObject::output(8).unwrap();
         assert!(matches!(
-            expired.install(&cas, 8, 0, Instant::now()),
+            expired.freeze(8, 0).unwrap().install(&cas, Instant::now()),
             Err(ObjectFailure::OutputWrite)
         ));
         assert_eq!(std::fs::read_dir(scratch.0.join(WS)).unwrap().count(), 0);
@@ -278,7 +308,11 @@ mod tests {
         worker.write_all(b"\0\xffoutput").unwrap();
         worker.write_all(b"discard").unwrap();
         let cursor = worker.stream_position().unwrap();
-        let reference = output.install(&cas, 16, 8, deadline()).unwrap();
+        let reference = output
+            .freeze(16, 8)
+            .unwrap()
+            .install(&cas, deadline())
+            .unwrap();
         assert_eq!(worker.stream_position().unwrap(), cursor);
         assert!(worker.write_all(b"!").is_err());
         assert!(worker.set_len(0).is_err());
@@ -289,7 +323,9 @@ mod tests {
 
         let empty = StagedObject::output(8)
             .unwrap()
-            .install(&cas, 8, 0, deadline())
+            .freeze(8, 0)
+            .unwrap()
+            .install(&cas, deadline())
             .unwrap();
         assert_eq!(cas.read_verified(&empty, 8, deadline()).unwrap(), b"");
     }
@@ -297,7 +333,7 @@ mod tests {
     #[test]
     fn live_writable_mapping_prevents_install() {
         let scratch = Scratch::new();
-        let cas = scratch.cas();
+        let _cas = scratch.cas();
         let output = StagedObject::output(8).unwrap();
         let mut holder = Command::new("python3")
             .args(["-I", "-S", "-c", "import mmap, time; view = mmap.mmap(0, 8); print('ready', flush=True); time.sleep(5)"])
@@ -305,12 +341,12 @@ mod tests {
             .spawn().unwrap();
         let mut ready = String::new();
         let result = BufReader::new(holder.stdout.take().unwrap()).read_line(&mut ready);
-        let install = output.install(&cas, 8, 1, deadline());
+        let frozen = output.freeze(8, 1);
         let _ = holder.kill();
         holder.wait().unwrap();
         result.unwrap();
         assert_eq!(ready, "ready\n");
-        assert_eq!(install, Err(ObjectFailure::OutputWrite));
+        assert!(matches!(frozen, Err(ObjectFailure::OutputWrite)));
         assert_eq!(std::fs::read_dir(scratch.0.join(WS)).unwrap().count(), 0);
     }
 }

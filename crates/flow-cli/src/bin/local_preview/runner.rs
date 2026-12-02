@@ -2186,7 +2186,7 @@ fn execute<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
-    use object_io::StagedObject;
+    use object_io::{InputResolver, StagedObject};
 
     check_claim(entry, claim)?;
     let deadline = timing.staging_deadline();
@@ -2239,7 +2239,7 @@ where
         };
         remaining = left;
         let Ok(stage) = StagedObject::input(
-            cas.ok_or(Error::Artifact)?,
+            InputResolver::Local(cas.ok_or(Error::Artifact)?),
             reference,
             codec.max_bytes,
             deadline,
@@ -2321,8 +2321,12 @@ where
     match reply {
         AttemptReply::Object(size) => {
             let (stage, codec) = output.ok_or(Error::Child)?;
+            let cas = cas.ok_or(Error::Artifact)?;
             Ok(
-                match stage.install(cas.ok_or(Error::Artifact)?, codec.max_bytes, size, deadline) {
+                match stage
+                    .freeze(codec.max_bytes, size)
+                    .and_then(|prefix| prefix.install(cas, deadline))
+                {
                     Ok(reference) => AttemptResult::Finished(
                         ReturnValue::Artifact(reference),
                         Some(codec.max_bytes),
