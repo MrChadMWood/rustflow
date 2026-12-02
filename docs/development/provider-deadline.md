@@ -536,8 +536,9 @@ Unconfirmed cleanup retains debt; unknown effects do not authorize repeat.
 
 There is no seeded predecessor. After one sealed PUT of `{"count":41}` at
 version `produced+1/=`, the original caller uses a private one-shot port to a
-deployment owner. The owner binds the exact prepared envelope under the
-confirmed renewed live fence, publishes through the restricted peer-authenticated
+deployment owner. Under the confirmed renewed live fence, the owner creates a
+fresh publisher role, binds the exact prepared envelope and enables login in
+one acknowledged transaction, then publishes through the restricted peer-authenticated
 login in the [fixture inventory](ordinary-prepared-completion-recovery.md), and
 retires that login and binding. Only a fresh ACK opens the final acceptance
 path. The fixture first refuses an expired acceptance budget without a GET or

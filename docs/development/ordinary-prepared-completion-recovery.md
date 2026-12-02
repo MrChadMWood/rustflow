@@ -75,10 +75,11 @@ SQL errors fail closed and are not treated as misses.
 ## Deployment-owned publication binding (internal contract)
 
 The role-bound adapter is exercised on Unix PostgreSQL but is not selected by
-installed commands. `bind_original` takes a deployment-owned endpoint and a
-dedicated, pre-provisioned publisher login. The trusted original control owner
-supplies the *acknowledged* native `Admission`, its already-chosen stable commit
-key, and the exact envelope it prepares after obtaining the provisional version.
+installed commands. `allocate_original_publisher` takes a deployment-owned
+endpoint and a fresh publisher name chosen by that owner. The original control
+owner supplies the *acknowledged* native `Admission`, its already-chosen stable
+commit key, and the exact envelope it prepares after obtaining the provisional
+version.
 None of these authority inputs comes from a task, provider request, recovery
 selector, or caller-supplied pin. An issuer cannot use a deserialized admission
 as proof of a fresh claim response.
@@ -86,17 +87,19 @@ as proof of a fresh claim response.
 Binding compares the full fence and stable commit with the canonical envelope.
 Under existing native deployment, invocation and attempt locks it rechecks the
 ordinary route, original invocation and exact live fence (including the worker
-incarnation). It neither claims nor renews. In that transaction it inserts the
-immutable binding of the role OID **and** name to the original deployment,
-attempt, commit key and SHA-256 of the exact envelope. One role, one scoped
-attempt and one scoped commit can participate only once. It checks `fsync`,
-requires synchronous COMMIT acknowledgment, and uses one absolute deadline
-through startup, native checks and COMMIT. An uncertain bind stops the original
-send path even if the binding was retained; do not automatically bind again.
+incarnation). It neither claims nor renews. In that transaction it creates a
+fresh `NOLOGIN` role, grants its scoped permissions, inserts the immutable
+binding of the role OID **and** name to the original deployment, attempt,
+commit key and SHA-256 of the exact envelope, and only then enables `LOGIN`.
+No existing role is adopted. One role, one scoped attempt and one scoped
+commit can participate only once. It checks `fsync`, requires synchronous
+COMMIT acknowledgment, and uses one absolute deadline through startup, native
+checks and COMMIT. Unknown allocation stops the original send path even if
+the allocation committed; do not reissue it.
 
-The deployment provisions the role and authentication before use. Give the
-publisher only schema `USAGE` and `EXECUTE` on `publish(bytea)`, not table,
-schema-creation, helper-function, native, or role-grant privileges. The protected
+The fixture preconfigures only a peer-authentication mapping, not the login.
+Allocation grants `CONNECT`, schema `USAGE` and `EXECUTE` on `publish(bytea)`,
+not table, schema-creation, helper-function, native, or role-grant privileges. The protected
 function uses `session_user` to find the authorization, not a role, key, fence
 or label supplied by the client. It checks length and the exact granted digest,
 then shares the same bounded inventory decision as the privileged older fixture.
@@ -162,8 +165,8 @@ The port is preassigned to one trusted producer process, not a way to present a
 serialized admission as proof of a claim or renewal. It takes one bounded
 request with the original admission, confirmed window and canonical envelope;
 the deployment owner chooses the publisher login and stable commit. It runs
-the native live-fence bind, then publishes as the independently authenticated
-restricted role only after the binding COMMIT is acknowledged. Startup, SQL
+the native live-fence allocation, then publishes as the independently authenticated
+restricted role only after the allocation COMMIT is acknowledged. Startup, SQL
 and local request/reply have explicit deadlines, clipped to the confirmed
 window. Only a fresh acknowledged publication permits the original send path;
 an unknown or late reply, malformed request or exact repeat never permits it.
@@ -171,7 +174,7 @@ No port or role is reused. The launcher preassigns one owner process, the
 caller retains its publication reservation, and the owner does not recycle any
 of its fixture connections as available backend capacity.
 
-After an acknowledged bind the owner uses a separately bounded retirement
+After an acknowledged allocation the owner uses a separately bounded retirement
 transaction, even if the publication reply was lost. A fresh independently
 provisioned deployment owner can use the same operation against the trusted
 original database. It takes only the original namespace, incarnation, attempt
@@ -192,19 +195,27 @@ nor discovery authorizes acceptance or repetition, proves backend cleanup,
 releases capacity, cancels a native attempt, or deletes a binding, pin or
 artifact.
 
-This recovery is **only for already-bound publishers**. A missing binding
-cannot distinguish an unallocated role from a pre-binding loss or a binding
-COMMIT that has not become visible. Do not sweep roles, infer their ownership by
-name, or re-grant anything. The mapped owner reports unknown on an unacknowledged
-bind without guessing at retirement. On fixture failure the disposable server
-is torn down rather than recycling its resources.
+For a publisher issued through this transaction, either no role and binding
+commit, or the enabled role and exact binding commit together. Lost allocation
+ACK does not affect that invariant. A missing binding can still race an in-flight
+allocation COMMIT: it means no retirement decision, not proof of rollback or
+permission to reissue. This does not recover externally provisioned unbound
+roles. Do not sweep roles, infer ownership by name, or re-grant anything.
+The mapped owner reports unknown on unacknowledged allocation; a fresh owner
+can retire a visible exact binding. The disposable server is torn down on
+fixture failure rather than recycling its resources.
 
 ## Blockers to installed wiring
 
-Installed wiring still needs supported deployment identity and provisioner
-allocation (including loss before a durable publisher binding, and provisioning
-the trusted original scope for a replacement owner),
-production admission capacity, and bounded authenticated remote transport.
+Installed wiring still needs production principals/capabilities for the allocator
+and independent retirement owner, including how the latter obtains trusted
+original database and operation scope after owner loss. PostgreSQL roles are
+cluster-wide; production must define exclusive role naming, privilege and
+database access isolation, and retain exact role/binding identity across failure
+and restore. The fixture uses deployment-admin catalog/DDL access and pre-mapped
+Unix peers; a remote provisioner outside the database transaction would need
+its own durable ownership-before-enable guarantee. Installed wiring also needs
+production admission capacity and bounded authenticated remote transport.
 A deployment row match is not authentication, and a writer with unrestricted
 SQL access can bypass the adapter. The mapped role and one-process port policies
 are disposable fixture policies rather than a general authorization model.
@@ -249,34 +260,36 @@ Four CAS/record tests, the shared startup-without-ReadyForQuery test, and the
 opt-in cases above passed. The PostgreSQL runs used separate disposable
 tmpfs-backed instances, limited to one CPU and 320 MiB each.
 
-For the role-bound cases use a fresh instance per case, with the `postgres`
-deployment owner authenticated by peer mapping from the test runner's kernel
-UID and all other logins authenticated by SCRAM (not `trust`):
+For the role-bound cases use a fresh instance per case. Map the test runner's
+kernel UID to the admin and listed fixture-only peer roles; use SCRAM, not
+`trust`, for the unrelated logins:
 
 ```text
-local all postgres peer map=inventory_admin
-local all all      scram-sha-256
+local all postgres,rf_publisher,inv_abandoned,inv_allocated,inv_allocation_replacement peer map=inventory_admin
+local all all scram-sha-256
 ```
 
-The server must resolve the runner UID to the system user in the
-`pg_ident.conf` entry `inventory_admin RUNNER_SYSTEM_USER postgres`. With the
-cached container, map the host UID in its passwd database if necessary, and
-reload both auth files before any tests. The scoped fixture uses random login
-secrets held in the Rust test process, not task artifacts or argv. Its SQL
-setup is skipped by normal tests. Run separately against each fresh socket:
+The server must resolve the runner UID to the system user in one
+`pg_ident.conf` entry `inventory_admin RUNNER_SYSTEM_USER SQL_ROLE` per mapped
+role. With the cached container, map the host UID in its passwd database if
+necessary, and reload both auth files before any tests. The publishers and the
+allocation-loss owners need no password; unrelated SCRAM test logins use
+disposable secrets. The SQL setup is skipped by normal tests. Run separately
+against each fresh socket:
 
 ```sh
 case=postgres_inventory_reconcile_retirement_ack_loss
 # Or postgres_inventory_operation_bound_roles[_lost_ack].
+# Or postgres_inventory_allocation_lost_before_commit / _lost_after_commit.
 RUSTFLOW_TEST_PREPARED_INVENTORY_SOCKET_DIR="$fresh_socket_dir" timeout 30s \
   cargo test -j 2 --offline --locked -p flow-cli --bin flow-local \
   "runner::recovery::prepared_ordinary::inventory::tests::$case" -- --ignored --exact
 ```
 
-These cases verify a real acknowledged claim, refusal of worker substitution
-and rebinding, rejection of commit/deployment/version changes with the real
-publisher login, refusal to impersonate it at startup, and denial for the
-read-only, task, provider and unbound logins at the relevant SQL boundaries.
+The operation-bound cases verify a real acknowledged claim, refusal of worker
+substitution and rebinding, rejection of commit/deployment/version changes with
+the real publisher login, and denial for the read-only, task, provider and
+unbound logins at the relevant SQL boundaries.
 The read-only role sees the original bytes after publication. In the ACK-loss
 case it sees them while the real COMMIT and idle ReadyForQuery are withheld;
 the publisher retires at its cutoff before relay release and never sends
@@ -299,8 +312,21 @@ The fresh owner confirms `AlreadyRetired` from scope and durable metadata alone.
 Fresh publisher login fails and the previously established session still runs
 SQL but cannot publish the same envelope. An unrelated unbound login remains
 enabled. One retired binding and one native attempt remain, with no pin, native
-acceptance or outbox row. This is a post-COMMIT reply-loss test, not an owner
-process crash, a pre-COMMIT fault, or a production provisioning test.
+acceptance or outbox row. This is a post-COMMIT retirement reply-loss test, not
+an owner process crash or a production provisioning test.
+
+The allocation-loss cases use the same cached PostgreSQL 16.4 with peer
+authentication and no passwords. Before COMMIT, the relay withholds the final
+`ALTER ROLE` response and in-transaction ReadyForQuery. A separate connection
+sees neither role nor binding. Once the bounded owner closes, a catalog lock
+synchronizes with rollback and both are still absent. Exact retirement reports
+no binding. After COMMIT, the relay withholds the actual allocation reply and
+idle ReadyForQuery; a separate connection sees both the enabled role and its
+exact binding. After the original connection is gone, a different deployment
+principal retires it using only original scope. Fresh publisher startup fails
+in both cases; the unrelated role stays enabled. Neither case publishes a pin,
+accepts a result, or emits an outbox event. These tests simulate owner loss by
+closing the bounded exchange, not by crashing PostgreSQL or qualifying restore.
 
 The race observes both competing publishers waiting on a real PostgreSQL lock.
 The reader misses the uncommitted pin, then reopens the winner; exact repeat

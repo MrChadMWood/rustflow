@@ -43,17 +43,15 @@ fn replacement_provision() {
     inventory::initialize(&mut tx).unwrap();
     tx.batch_execute("CREATE ROLE rf_native LOGIN;
         CREATE ROLE rf_discovery LOGIN;
-        CREATE ROLE rf_publisher LOGIN;
         REVOKE ALL ON DATABASE fenced_0 FROM PUBLIC;
-        GRANT CONNECT ON DATABASE fenced_0 TO rf_native, rf_discovery, rf_publisher;
+        GRANT CONNECT ON DATABASE fenced_0 TO rf_native, rf_discovery;
         GRANT USAGE ON SCHEMA flow_native_v1 TO rf_native, rf_discovery;
         GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO rf_native, rf_discovery;
         GRANT UPDATE (singleton) ON flow_native_v1.deployment TO rf_discovery;
         GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA flow_native_v1 TO rf_native;
         REVOKE INSERT, UPDATE, DELETE ON flow_native_v1.deployment, flow_native_v1.deployment_incarnation FROM rf_native;
         GRANT UPDATE (singleton) ON flow_native_v1.deployment TO rf_native;
-        GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO rf_publisher, rf_discovery;
-        GRANT EXECUTE ON FUNCTION flow_prepared_ordinary_test.publish(bytea) TO rf_publisher;
+        GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO rf_discovery;
         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO rf_discovery;")
         .unwrap();
     tx.commit().unwrap();
@@ -174,7 +172,7 @@ fn replacement_publisher() {
         }
         let prepared = PreparedOrdinary::decode(request.record.as_bytes())
             .map_err(|_| InventoryError::InvalidRecord)?;
-        inventory::bind_original(
+        inventory::allocate_original_publisher(
             &owner,
             LOGIN,
             &request.admission,
@@ -203,9 +201,9 @@ fn replacement_publisher() {
             publish(&socket)
         }
     })();
-    // Separate bounded retirement after an acknowledged bind, even if the
-    // publication is ambiguous. If bind was not acknowledged, report the
-    // unknown exchange without guessing which role to retire.
+    // Separate bounded retirement after acknowledged allocation, even if
+    // publication is ambiguous. If allocation was unacknowledged, report
+    // unknown. A replacement owner can reconcile by exact original scope.
     if let Some((deployment, attempt)) = bound_scope {
         inventory::retire_bound_publisher(
             &owner,

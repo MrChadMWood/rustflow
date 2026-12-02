@@ -3,7 +3,7 @@
 use super::*;
 use flow_model::native_task::Admission;
 use flow_store_postgres::owned_control::{
-    FixtureMode, FixtureSql, fixture_bind_original_ordinary, fixture_transaction,
+    FixtureMode, FixtureSql, fixture_allocate_original_ordinary, fixture_transaction,
 };
 use std::path::Path;
 use tokio_postgres::Config;
@@ -84,10 +84,10 @@ pub(in crate::runner) fn initialize(client: &mut impl postgres::GenericClient) -
     Ok(())
 }
 
-/// Deployment-owner inputs only. The original control owner keeps the
-/// acknowledged admission and its stable commit outside task/provider data.
-/// Its pre-provisioned publisher login is dedicated to this one operation.
-pub(in crate::runner) fn bind_original(
+/// Deployment-owner inputs only. Allocate a fresh, peer-mapped role under the
+/// native live fence, bind it to the exact operation and only then enable login.
+/// An uncertain result cannot authorize publication or another allocation.
+pub(in crate::runner) fn allocate_original_publisher(
     owner: &Inventory<'_>,
     publisher_login: &str,
     admission: &Admission,
@@ -96,7 +96,17 @@ pub(in crate::runner) fn bind_original(
     prepared: &PreparedOrdinary,
     until: Instant,
 ) -> Result<()> {
-    if prepared.completion.fence != admission.fence || prepared.completion.commit != stable_commit {
+    // PostgreSQL truncates identifiers past 63 bytes. Accept only exact ASCII
+    // fixture names and quote them even though the grammar is restricted.
+    let name = publisher_login.as_bytes();
+    if name.len() > 63
+        || !name.first().is_some_and(u8::is_ascii_lowercase)
+        || !name
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+        || prepared.completion.fence != admission.fence
+        || prepared.completion.commit != stable_commit
+    {
         return Err(InventoryError::Denied);
     }
     let record = prepared
@@ -104,7 +114,7 @@ pub(in crate::runner) fn bind_original(
         .map_err(|_| InventoryError::InvalidRecord)?;
     let digest = identity::sha256_bytes(&record);
     let deployment = &admission.fence.deployment;
-    fixture_bind_original_ordinary(
+    fixture_allocate_original_ordinary(
         owner.socket,
         owner.config,
         admission,
@@ -112,11 +122,25 @@ pub(in crate::runner) fn bind_original(
         until,
         |tx, expires| {
             durable(tx)?;
+            // Plain CREATE, never adopt or re-enable a preexisting role. All
+            // role/catalog mutations and the binding share the same COMMIT.
+            let role = format!("\"{publisher_login}\"");
+            tx.batch_execute(&format!("CREATE ROLE {role} NOLOGIN"))?;
+            let row = tx.query_one(
+                "SELECT pg_catalog.quote_ident(pg_catalog.current_database())",
+                &[],
+            )?;
+            let database: &str = row.try_get(0)?;
+            tx.batch_execute(&format!(
+                "GRANT CONNECT ON DATABASE {database} TO {role};
+                 GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO {role};
+                 GRANT EXECUTE ON FUNCTION flow_prepared_ordinary_test.publish(bytea) TO {role}"
+            ))?;
             let inserted = tx.execute(
             "INSERT INTO flow_prepared_ordinary_test.publisher
                 (role_oid, role_name, namespace, incarnation, attempt, commit_key, digest, expires_ms)
              SELECT r.oid, r.rolname, $2, $3, $4, $5, $6, $7 FROM pg_catalog.pg_roles r
-             WHERE r.rolname::text = $1 AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole
+             WHERE r.rolname::text COLLATE \"C\" = $1 AND NOT r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole
                AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls
                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = r.oid OR roleid = r.oid)",
             &[&publisher_login, &deployment.namespace, &deployment.incarnation, &admission.fence.attempt, &stable_commit, &&digest[..], &expires],
@@ -124,6 +148,7 @@ pub(in crate::runner) fn bind_original(
             if inserted != 1 {
                 return Err(InventoryError::Denied);
             }
+            tx.batch_execute(&format!("ALTER ROLE {role} LOGIN"))?;
             Ok(())
         },
     )
@@ -159,7 +184,7 @@ pub(in crate::runner) fn retire_bound_publisher(
         |tx| {
             durable(tx)?;
             // Order against both publication (FOR SHARE) and another retire.
-            // A miss may be pre-binding or race its COMMIT. Never guess a role.
+            // A miss may race allocation's COMMIT. Never guess a role.
             let Some(binding) = tx.query_opt(
                 "SELECT role_oid, role_name::text, retired FROM flow_prepared_ordinary_test.publisher
                  WHERE namespace = $1 AND incarnation = $2 AND attempt = $3 AND commit_key = $4

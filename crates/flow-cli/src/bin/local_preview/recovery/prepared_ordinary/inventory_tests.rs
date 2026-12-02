@@ -202,14 +202,20 @@ fn acl_client(dir: &Path, config: &Config) -> Client {
     config.connect(NoTls).unwrap()
 }
 
+fn peer_login(role: &str) -> Config {
+    let mut config = config(role);
+    config.user(role);
+    config
+}
+
 #[test]
-#[ignore = "requires fresh PostgreSQL with peer admin and SCRAM for every other local login"]
+#[ignore = "requires fresh PostgreSQL with peer admin/publisher and SCRAM for unrelated logins"]
 fn postgres_inventory_operation_bound_roles() {
     bound_roles(false);
 }
 
 #[test]
-#[ignore = "requires fresh PostgreSQL with peer admin and SCRAM for every other local login"]
+#[ignore = "requires fresh PostgreSQL with peer admin/publisher and SCRAM for unrelated logins"]
 fn postgres_inventory_operation_bound_roles_lost_ack() {
     bound_roles(true);
 }
@@ -233,7 +239,7 @@ fn bound_roles(lose_ack: bool) {
         GRANT EXECUTE ON FUNCTION flow_prepared_ordinary_test.publish(bytea) TO {role}"
         )
     };
-    let writer = login(&mut admin, "rf_publisher", &publication_acl("rf_publisher"));
+    let writer = peer_login("rf_publisher");
     let blank = login(&mut admin, "inv_unbound", &publication_acl("inv_unbound"));
     let reader = login(&mut admin, "inv_reader", "GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO inv_reader;
         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO inv_reader");
@@ -250,8 +256,8 @@ fn bound_roles(lose_ack: bool) {
     let observe = || reopen(&discovery, &fence.deployment, stable_commit, until()).unwrap();
     let mut other_op = make(fence, "original");
     other_op.completion.commit = "another-operation".into();
-    let bind = |login, admission: &Admission, commit, prepared| {
-        bind_original(
+    let allocate = |login, admission: &Admission, commit, prepared| {
+        allocate_original_publisher(
             &owner,
             login,
             admission,
@@ -262,14 +268,14 @@ fn bound_roles(lose_ack: bool) {
         )
     };
     assert!(matches!(
-        bind("rf_publisher", &admission, stable_commit, &other_op),
+        allocate("rf_publisher", &admission, stable_commit, &other_op),
         Err(InventoryError::Denied)
     ));
     let mut false_admission = admission.clone();
     false_admission.fence.worker_incarnation = work.register_worker("different-worker").unwrap();
     let false_prepared = make(&false_admission.fence, "original");
     assert!(matches!(
-        bind(
+        allocate(
             "rf_publisher",
             &false_admission,
             stable_commit,
@@ -280,10 +286,10 @@ fn bound_roles(lose_ack: bool) {
     assert!(observe().is_none());
     assert!(matches!(
         publish_bound(&author, &original, until()),
-        Err(InventoryError::Denied)
+        Err(InventoryError::Unacknowledged)
     ));
     assert!(matches!(
-        bind_original(
+        allocate_original_publisher(
             &owner,
             "rf_publisher",
             &admission,
@@ -294,7 +300,7 @@ fn bound_roles(lose_ack: bool) {
         ),
         Err(InventoryError::Denied)
     ));
-    bind("rf_publisher", &admission, stable_commit, &original).unwrap();
+    allocate("rf_publisher", &admission, stable_commit, &original).unwrap();
     assert_eq!(
         admin
             .query_one(
@@ -305,9 +311,15 @@ fn bound_roles(lose_ack: bool) {
             .get::<_, i64>(0),
         admission.lease_until_ms
     );
-    assert!(bind("rf_publisher", &admission, "another-operation", &other_op).is_err());
-    assert!(bind("inv_unbound", &admission, stable_commit, &original).is_err());
-    assert!(bind("inv_unbound", &admission, "another-operation", &other_op).is_err());
+    assert!(allocate("rf_publisher", &admission, "another-operation", &other_op).is_err());
+    assert!(allocate("inv_new_role", &admission, stable_commit, &original).is_err());
+    assert!(allocate("inv_unbound", &admission, "another-operation", &other_op).is_err());
+    assert!(
+        admin
+            .query_opt("SELECT 1 FROM pg_roles WHERE rolname = 'inv_new_role'", &[])
+            .unwrap()
+            .is_none()
+    );
     let bytes = original.canonical_bytes().unwrap();
     let privilege = |err: postgres::Error| {
         assert_eq!(
@@ -384,20 +396,8 @@ fn bound_roles(lose_ack: bool) {
     ));
     assert!(observe().is_none());
     assert!(work.lookup(stable_commit).unwrap().is_none());
-    // Actual startup authentication, not only SET ROLE or an application name.
-    let mut impersonate = blank.clone();
-    impersonate.user("rf_publisher");
-    assert!(matches!(
-        publish_bound(
-            &Inventory {
-                socket: &socket,
-                config: &impersonate
-            },
-            &original,
-            until()
-        ),
-        Err(InventoryError::Unacknowledged)
-    ));
+    // The mapped subprocess fixture tests startup denial across kernel UIDs.
+    // This SQL-only fixture uses one runner UID for the peer-mapped logins.
 
     if lose_ack {
         let proxy = dir.join("bound-publication-relay");
@@ -497,14 +497,162 @@ fn bound_roles(lose_ack: bool) {
         Cancellation::HeldForRecovery
     );
     assert!(matches!(
-        bind("inv_unbound", &admission, "another-operation", &other_op),
+        allocate("inv_new_role", &admission, "another-operation", &other_op),
         Err(InventoryError::Denied)
     ));
     assert_eq!(observe().as_ref(), Some(&original));
 }
 
 #[test]
-#[ignore = "requires fresh PostgreSQL with peer admin and SCRAM for every other local login"]
+#[ignore = "requires fresh PostgreSQL with peer-mapped admin, publisher and replacement owner"]
+fn postgres_inventory_allocation_lost_before_commit() {
+    allocation_owner_loss(false);
+}
+
+#[test]
+#[ignore = "requires fresh PostgreSQL with peer-mapped admin, publisher and replacement owner"]
+fn postgres_inventory_allocation_lost_after_commit() {
+    allocation_owner_loss(true);
+}
+
+fn allocation_owner_loss(committed: bool) {
+    let dir = socket_dir();
+    let (mut admin, work, admission) = setup_admission(&dir);
+    assert_eq!(
+        admin
+            .query_one("SHOW server_version_num", &[])
+            .unwrap()
+            .get::<_, &str>(0),
+        "160004"
+    );
+    let socket = dir.join(".s.PGSQL.5432");
+    let commit = "inventory:original";
+    let deployment = admission.fence.deployment.clone();
+    let attempt = admission.fence.attempt.clone();
+    admin
+        .batch_execute(
+            "REVOKE ALL ON DATABASE postgres FROM PUBLIC;
+        CREATE ROLE inv_allocation_replacement LOGIN SUPERUSER;
+        CREATE ROLE inv_unrelated LOGIN;",
+        )
+        .unwrap();
+    let proxy = dir.join("allocation-relay");
+    let listener = UnixListener::bind(&proxy).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (held, wait_held) = mpsc::sync_channel(1);
+    let (closed, wait_closed) = mpsc::sync_channel(1);
+    let (release, wait_release) = mpsc::sync_channel(1);
+    let allocation_state = |client: &mut Client| {
+        let row = client.query_one("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'inv_allocated'),
+            EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'inv_allocated' AND rolcanlogin),
+            EXISTS (SELECT 1 FROM flow_prepared_ordinary_test.publisher p JOIN pg_roles r
+                ON r.oid = p.role_oid AND r.rolname = p.role_name WHERE r.rolname = 'inv_allocated'
+                AND p.namespace = $1 AND p.incarnation = $2 AND p.attempt = $3 AND p.commit_key = $4 AND NOT p.retired)",
+                &[&deployment.namespace, &deployment.incarnation, &attempt, &commit]).unwrap();
+        [0, 1, 2].map(|i| row.get::<_, bool>(i))
+    };
+    {
+        let prepared = make(&admission.fence, "original");
+        let issuer = config("allocation-original-owner");
+        let target = if committed {
+            // First COMMIT is read-only native deployment attachment.
+            (fixture::COMMIT, b'I', 2)
+        } else {
+            // The last DDL ran, but the client cannot send COMMIT before
+            // it receives this simple-query reply and ReadyForQuery.
+            (b"ALTER ROLE\0".as_slice(), b'T', 1)
+        };
+        thread::scope(|scope| {
+            let upstream = &socket;
+            let relayer = scope.spawn(move || {
+                relay::at_command(listener, upstream, target, closed, |_, _| {
+                    held.send(()).unwrap();
+                    wait_release.recv_timeout(Duration::from_secs(6)).unwrap();
+                });
+            });
+            let caller = scope.spawn(move || {
+                allocate_original_publisher(
+                    &Inventory {
+                        socket: &proxy,
+                        config: &issuer,
+                    },
+                    "inv_allocated",
+                    &admission,
+                    admission.lease_until_ms,
+                    commit,
+                    &prepared,
+                    Instant::now() + Duration::from_millis(900),
+                )
+            });
+            wait_held.recv_timeout(Duration::from_secs(4)).unwrap();
+            assert_eq!(allocation_state(&mut admin), [committed; 3]);
+            assert!(matches!(
+                caller.join().unwrap(),
+                Err(InventoryError::Unacknowledged)
+            ));
+            assert!(wait_closed.recv_timeout(Duration::from_secs(4)).unwrap());
+            release.send(()).unwrap();
+            relayer.join().unwrap();
+        });
+    }
+    if !committed {
+        // Synchronize with rollback of the abandoned role DDL, not merely
+        // a snapshot that cannot yet see the pending transaction.
+        admin
+            .batch_execute(
+                "BEGIN; LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE; COMMIT",
+            )
+            .unwrap();
+        assert_eq!(allocation_state(&mut admin), [false; 3]);
+    }
+    // Fresh owner has trusted scope and its own authentication only. It
+    // does not get the publisher identity, original admission or envelope.
+    let replacement = peer_login("inv_allocation_replacement");
+    let retirement = retire_bound_publisher(
+        &Inventory {
+            socket: &socket,
+            config: &replacement,
+        },
+        &deployment,
+        &attempt,
+        commit,
+        Instant::now() + Duration::from_secs(3),
+    );
+    if committed {
+        assert_eq!(retirement.unwrap(), Retirement::Retired);
+    } else {
+        assert!(matches!(
+            retirement,
+            Err(InventoryError::NoPublisherBinding)
+        ));
+    }
+    let mut startup = postgres::Config::from(peer_login("inv_allocated"));
+    startup
+        .host_path(&dir)
+        .connect_timeout(Duration::from_secs(2));
+    assert_eq!(
+        startup
+            .connect(NoTls)
+            .err()
+            .expect("publisher startup denied")
+            .code(),
+        Some(&postgres::error::SqlState::INVALID_AUTHORIZATION_SPECIFICATION)
+    );
+    let row = admin.query_one("SELECT (SELECT count(*) FROM flow_prepared_ordinary_test.publisher),
+         (SELECT count(*) FROM flow_prepared_ordinary_test.publisher WHERE retired),
+         (SELECT count(*) FROM flow_prepared_ordinary_test.pin), (SELECT count(*) FROM flow_native_v1.attempt),
+         (SELECT count(*) FROM flow_native_v1.acceptance), (SELECT count(*) FROM flow_native_v1.outcome_outbox),
+         (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'inv_unrelated')", &[]).unwrap();
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5].map(|i| row.get::<_, i64>(i)),
+        [i64::from(committed), i64::from(committed), 0, 1, 0, 0]
+    );
+    assert!(row.get::<_, bool>(6));
+    assert!(work.lookup(commit).unwrap().is_none());
+}
+
+#[test]
+#[ignore = "requires fresh PostgreSQL with peer admin/publisher and SCRAM for unrelated logins"]
 fn postgres_inventory_reconcile_retirement_ack_loss() {
     let dir = socket_dir();
     let (mut admin, work, admission) = setup_admission(&dir);
@@ -520,12 +668,7 @@ fn postgres_inventory_reconcile_retirement_ack_loss() {
         "inv_replacement_owner",
         "ALTER ROLE inv_replacement_owner SUPERUSER",
     );
-    let writer = login(
-        &mut admin,
-        "inv_abandoned",
-        "GRANT USAGE ON SCHEMA flow_prepared_ordinary_test TO inv_abandoned;
-        GRANT EXECUTE ON FUNCTION flow_prepared_ordinary_test.publish(bytea) TO inv_abandoned",
-    );
+    let writer = peer_login("inv_abandoned");
     login(&mut admin, "inv_not_bound", "");
     let recover = |deployment: &Deployment, attempt: &str, commit: &str| {
         retire_bound_publisher(
@@ -545,11 +688,11 @@ fn postgres_inventory_reconcile_retirement_ack_loss() {
     ));
     let prepared = make(&admission.fence, "original");
     let bytes = prepared.canonical_bytes().unwrap();
-    let mut established = acl_client(&dir, &writer);
+    let mut established;
     {
         let (admission, prepared) = (admission, prepared);
         let issuer = config("original-inventory-owner");
-        bind_original(
+        allocate_original_publisher(
             &Inventory {
                 socket: &socket,
                 config: &issuer,
@@ -562,6 +705,7 @@ fn postgres_inventory_reconcile_retirement_ack_loss() {
             until(),
         )
         .unwrap();
+        established = acl_client(&dir, &writer);
         // Prove this exact established session and envelope can publish before
         // retirement. Roll back the probe to recover an abandoned binding with
         // no discoverable pin or acceptance, not a completed operation.

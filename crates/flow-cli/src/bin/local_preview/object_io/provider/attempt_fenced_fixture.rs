@@ -766,7 +766,6 @@ def missing(value):
         // either inventory table. These are actual PostgreSQL ACL checks.
         for statement in [
             "CREATE ROLE rf_should_not_exist",
-            "SET ROLE rf_publisher",
             "UPDATE flow_native_v1.deployment SET active = false",
             "INSERT INTO flow_prepared_ordinary_test.publisher DEFAULT VALUES",
         ] {
@@ -775,6 +774,14 @@ def missing(value):
                 Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
             );
         }
+        assert!(
+            sql.query_one(
+                "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'rf_publisher')",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        );
         let (dir, config) = pg_endpoint();
         for role in ["postgres", "rf_publisher"] {
             let denied = Config::from(publisher_owner::with_user(config.clone(), role))

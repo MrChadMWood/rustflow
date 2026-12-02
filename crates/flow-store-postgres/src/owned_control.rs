@@ -196,16 +196,17 @@ pub fn fixture_transaction<T, E: From<Error>>(
 }
 
 /// Deployment-owner provisioning only, after an acknowledged ordinary claim.
-/// Run the side-table bind under the native locks, without renewing, claiming
-/// or accepting. Never pass admissions reconstructed from untrusted requests.
+/// Run the role allocation and side-table bind under the native locks and in
+/// one commit, without renewing, claiming or accepting. Never pass admissions
+/// reconstructed from untrusted requests.
 #[cfg(feature = "unix-control-test")]
-pub fn fixture_bind_original_ordinary<E: From<Error>>(
+pub fn fixture_allocate_original_ordinary<E: From<Error>>(
     path: &Path,
     config: &Config,
     admission: &Admission,
     confirmed_until_ms: i64,
     until: Instant,
-    bind: impl FnOnce(&mut dyn FixtureSql, i64) -> Result<(), E>,
+    allocate: impl FnOnce(&mut dyn FixtureSql, i64) -> Result<(), E>,
 ) -> Result<(), E> {
     let fence = &admission.fence;
     validate(valid_fence(fence) && admission.invocation.id == fence.invocation)?;
@@ -234,7 +235,7 @@ pub fn fixture_bind_original_ordinary<E: From<Error>>(
     {
         return Err(Error::Rejected(Rejection::Stale).into());
     }
-    bind(&mut tx, confirmed_until_ms)?;
+    allocate(&mut tx, confirmed_until_ms)?;
     tx.commit()?;
     Ok(())
 }

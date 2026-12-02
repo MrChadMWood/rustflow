@@ -43,6 +43,24 @@ pub fn at_commit(
     closed: mpsc::SyncSender<bool>,
     after_commit: impl FnOnce(&mut UnixStream, [u8; 5]),
 ) {
+    at_command(
+        listener,
+        upstream,
+        (COMMIT, b'I', commit_number),
+        closed,
+        after_commit,
+    );
+}
+
+/// Withhold a specific simple-query CommandComplete and its ReadyForQuery.
+/// `ready` distinguishes a transaction still open (`T`) from idle (`I`).
+pub fn at_command(
+    listener: UnixListener,
+    upstream: &Path,
+    target: (&[u8], u8, usize),
+    closed: mpsc::SyncSender<bool>,
+    after_command: impl FnOnce(&mut UnixStream, [u8; 5]),
+) {
     const IO_LIMIT: Duration = Duration::from_secs(6);
     let until = Instant::now() + IO_LIMIT;
     let mut caller = loop {
@@ -61,27 +79,28 @@ pub fn at_commit(
     }
     let mut requests = caller.try_clone().unwrap();
     let mut upstream = server.try_clone().unwrap();
+    let (command, ready, occurrence) = target;
     thread::scope(|scope| {
         let pump = scope.spawn(move || {
             let eof = io::copy(&mut requests, &mut upstream).is_ok();
             let _ = closed.send(eof);
         });
-        let mut commits = 0;
+        let mut seen = 0;
         let header = loop {
             let (header, body) = frame(&mut server).unwrap();
-            if header[0] == b'C' && body == COMMIT {
-                commits += 1;
-                if commits == commit_number {
+            if header[0] == b'C' && body == command {
+                seen += 1;
+                if seen == occurrence {
                     let (ready_header, ready_body) = frame(&mut server).unwrap();
                     assert_eq!(ready_header[0], b'Z');
-                    assert_eq!(ready_body, b"I");
+                    assert_eq!(ready_body, [ready]);
                     break header;
                 }
             }
             caller.write_all(&header).unwrap();
             caller.write_all(&body).unwrap();
         };
-        after_commit(&mut caller, header);
+        after_command(&mut caller, header);
         caller.shutdown(Shutdown::Both).ok();
         server.shutdown(Shutdown::Both).ok();
         pump.join().unwrap();
