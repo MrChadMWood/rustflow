@@ -1819,40 +1819,31 @@ where
                 Err(error) => return Err(error),
             };
             ran = true;
-            let result = if let Some(objects) = &graph.objects {
-                execute_object(
-                    &mut store,
-                    python,
-                    entry,
-                    &claim,
-                    started,
-                    cas.ok_or(Error::Artifact)?,
-                    objects,
-                )
-            } else {
-                match execute(&store, python, entry, &claim, started, cas) {
-                    Ok(AttemptReply::Succeeded(value)) => {
-                        finish(&mut store, &claim, Some(value), cas, started)
-                    }
-                    Ok(AttemptReply::Failed) => finish(&mut store, &claim, None, cas, started),
-                    Ok(AttemptReply::Retryable) => {
-                        // Do not issue a second mutation on an unknown recording
-                        // result: cancelling by invocation could target a newer attempt.
-                        if store.record_preview_retry(&claim.fence)? {
-                            Ok(())
-                        } else {
-                            finish(&mut store, &claim, None, cas, started)
-                        }
-                    }
-                    Ok(
-                        AttemptReply::Materialized(_)
-                        | AttemptReply::CompletedEmpty
-                        | AttemptReply::Object
-                        | AttemptReply::ObjectFailed(_)
-                        | AttemptReply::Mixed { .. },
-                    ) => Err(Error::Child),
-                    Err(error) => Err(error),
+            let result = match execute(
+                &store,
+                python,
+                entry,
+                &claim,
+                started,
+                cas,
+                graph.objects.as_ref(),
+            ) {
+                Ok(AttemptResult::Finished(value, limit)) => {
+                    finish(&mut store, &claim, Some(value), None, cas, limit, started).map(|_| ())
                 }
+                Ok(AttemptResult::Failed(stage)) => {
+                    finish(&mut store, &claim, None, stage, cas, None, started).map(|_| ())
+                }
+                Ok(AttemptResult::Retryable) => {
+                    // Do not issue a second mutation on an unknown recording
+                    // result: cancelling by invocation could target a newer attempt.
+                    if graph.objects.is_none() && store.record_preview_retry(&claim.fence)? {
+                        Ok(())
+                    } else {
+                        finish(&mut store, &claim, None, None, cas, None, started).map(|_| ())
+                    }
+                }
+                Err(error) => Err(error),
             };
             if let Err(error) = result {
                 // No more authority is granted after an uncertain exchange or
@@ -1906,35 +1897,21 @@ fn object_reference(bundle: &ResultBundle) -> Result<&flow_model::artifact_ref::
     }
 }
 
-fn accept_object_failure<S: PreviewStore>(
-    store: &mut S,
-    claim: &Admission,
-    stage: ObjectFailure,
-) -> Result<()>
-where
-    Error: From<S::Error>,
-{
-    let completion = Completion {
-        fence: claim.fence.clone(),
-        commit: format!("local:{}", claim.fence.attempt),
-        status: OutcomeStatus::Failed,
-        outcome: stage.digest(),
-    };
-    if store.complete(&completion)?.completion != completion {
-        return Err(Error::Native);
-    }
-    Ok(())
+enum AttemptResult {
+    Finished(ReturnValue, Option<u64>),
+    Failed(Option<ObjectFailure>),
+    Retryable,
 }
 
-fn execute_object<S: PreviewStore>(
-    store: &mut S,
+fn execute<S: PreviewStore>(
+    store: &S,
     python: &Path,
     entry: &Entry<'_>,
     claim: &Admission,
     started: Instant,
-    cas: &LocalArtifacts,
-    objects: &ObjectPlan,
-) -> Result<()>
+    cas: Option<&LocalArtifacts>,
+    objects: Option<&ObjectPlan>,
+) -> Result<AttemptResult>
 where
     Error: From<S::Error>,
 {
@@ -1943,10 +1920,15 @@ where
     check_claim(entry, claim)?;
     let deadline = started + Duration::from_secs(30);
     let mut stages = BTreeMap::new();
-    let mut scalars = BTreeMap::new();
+    let mut inline: BTreeMap<_, _> = entry
+        .retained
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.clone()))
+        .collect();
     let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
     for evidence in &claim.predecessors {
-        verify_predecessor(store, claim, evidence, false)?;
+        verify_predecessor(store, claim, evidence, entry.task.trigger_rule.is_some())?;
+        // Control-only edges carry no result data.
         if !entry
             .task
             .inputs
@@ -1956,18 +1938,31 @@ where
             continue;
         }
         let bundle = predecessor_bundle(store, evidence)?;
-        if let Some(codec) = objects.outputs.get(&evidence.task) {
+        if let Some(codec) = objects.and_then(|plan| plan.outputs.get(&evidence.task)) {
             let reference = object_reference(&bundle)?;
             let Some(left) = remaining.checked_sub(reference.byte_count()) else {
-                return accept_object_failure(store, claim, ObjectFailure::SizeLimit);
+                return Ok(AttemptResult::Failed(Some(ObjectFailure::SizeLimit)));
             };
             remaining = left;
-            let Ok(stage) = StagedObject::input(cas, reference, codec.max_bytes, deadline) else {
-                return accept_object_failure(store, claim, ObjectFailure::InputRead);
+            let Ok(stage) = StagedObject::input(
+                cas.ok_or(Error::Artifact)?,
+                reference,
+                codec.max_bytes,
+                deadline,
+            ) else {
+                return Ok(AttemptResult::Failed(Some(ObjectFailure::InputRead)));
             };
             stages.insert(evidence.task.as_str(), (stage, codec));
         } else {
-            scalars.insert(evidence.task.as_str(), Scalar::from_bundle(&bundle)?);
+            let value = if let Some(reference) = preview_artifact(&bundle) {
+                if objects.is_some() {
+                    return Err(Error::Native);
+                }
+                read_artifact(cas, reference, deadline)?
+            } else {
+                WireValue::Scalar(Scalar::from_bundle(&bundle)?)
+            };
+            inline.insert(evidence.task.as_str(), value);
         }
     }
     let mut inputs = BTreeMap::new();
@@ -1984,13 +1979,13 @@ where
         } else {
             inputs.insert(
                 name.as_str(),
-                WireValue::Scalar(*scalars.get(upstream.as_str()).ok_or(Error::Native)?),
+                inline.get(upstream.as_str()).ok_or(Error::Native)?.clone(),
             );
         }
     }
     let output = if let Some(codec) = &entry.task.output_codec {
         let Ok(stage) = StagedObject::output() else {
-            return accept_object_failure(store, claim, ObjectFailure::OutputWrite);
+            return Ok(AttemptResult::Failed(Some(ObjectFailure::OutputWrite)));
         };
         Some((stage, codec))
     } else {
@@ -2001,14 +1996,14 @@ where
         source: entry.source,
         task: &entry.task.name,
         inputs,
-        object_io: Some(wire::ObjectIo {
+        object_io: objects.map(|_| wire::ObjectIo {
             inputs: files,
             output: output.as_ref().map(|(stage, codec)| wire::ObjectFile {
                 path: stage.worker_path(),
                 codec,
             }),
         }),
-        artifacts: false,
+        artifacts: objects.is_none() && cas.is_some(),
         materialization_assets: &[],
         requested_asset: None,
         requested_assets: None,
@@ -2018,98 +2013,25 @@ where
     match child::run(python, &request, started, claim.lease_until_ms)? {
         AttemptReply::Object => {
             let (stage, codec) = output.ok_or(Error::Child)?;
-            let reference = match stage.install(cas, codec.max_bytes, deadline) {
-                Ok(reference) => reference,
-                Err(stage) => return accept_object_failure(store, claim, stage),
-            };
-            let bundle = ResultBundle::new(
-                NAMESPACE,
-                ProposedOutcome::Succeeded {
-                    returned: Some(ReturnValue::Artifact(reference)),
-                    outputs: vec![],
-                    checks: vec![],
+            Ok(
+                match stage.install(cas.ok_or(Error::Artifact)?, codec.max_bytes, deadline) {
+                    Ok(reference) => AttemptResult::Finished(
+                        ReturnValue::Artifact(reference),
+                        Some(codec.max_bytes),
+                    ),
+                    Err(stage) => AttemptResult::Failed(Some(stage)),
                 },
             )
-            .map_err(|_| Error::Native)?;
-            let completion = Completion {
-                fence: claim.fence.clone(),
-                commit: format!("local:{}", claim.fence.attempt),
-                status: OutcomeStatus::Succeeded,
-                outcome: bundle.outcome_digest(),
-            };
-            match store.complete_object(&completion, &bundle, cas, codec.max_bytes, deadline) {
-                Ok(receipt) if receipt.completion == completion => Ok(()),
-                // Only a definite pre-transaction storage refusal can be reported
-                // as a known stage failure. An unknown acceptance is not retried.
-                Err(Error::Artifact) => {
-                    accept_object_failure(store, claim, ObjectFailure::OutputWrite)
-                }
-                Ok(_) => Err(Error::Native),
-                Err(error) => Err(error),
-            }
         }
-        AttemptReply::ObjectFailed(stage) => accept_object_failure(store, claim, stage),
-        AttemptReply::Succeeded(value @ WireValue::Scalar(_)) => {
-            finish(store, claim, Some(value), None, started)
-        }
-        AttemptReply::Failed | AttemptReply::Retryable => finish(store, claim, None, None, started),
+        AttemptReply::ObjectFailed(stage) => Ok(AttemptResult::Failed(Some(stage))),
+        AttemptReply::Succeeded(value) => Ok(AttemptResult::Finished(
+            stage_wire_return(value, cas, deadline)?,
+            None,
+        )),
+        AttemptReply::Failed => Ok(AttemptResult::Failed(None)),
+        AttemptReply::Retryable => Ok(AttemptResult::Retryable),
         _ => Err(Error::Child),
     }
-}
-
-fn execute<S: PreviewStore>(
-    store: &S,
-    python: &Path,
-    entry: &Entry<'_>,
-    claim: &Admission,
-    started: Instant,
-    cas: Option<&LocalArtifacts>,
-) -> Result<AttemptReply>
-where
-    Error: From<S::Error>,
-{
-    check_claim(entry, claim)?;
-    let data_producers: BTreeSet<_> = entry.task.inputs.values().collect();
-    let mut by_task: BTreeMap<&str, WireValue> = entry
-        .retained
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.clone()))
-        .collect();
-    for evidence in &claim.predecessors {
-        verify_predecessor(store, claim, evidence, entry.task.trigger_rule.is_some())?;
-        // Control-only edges never pass result data to the worker.
-        if !data_producers.contains(&evidence.task) {
-            continue;
-        }
-        let bundle = predecessor_bundle(store, evidence)?;
-        let value = if let Some(reference) = preview_artifact(&bundle) {
-            read_artifact(cas, reference, started + Duration::from_secs(30))?
-        } else {
-            WireValue::Scalar(Scalar::from_bundle(&bundle)?)
-        };
-        by_task.insert(evidence.task.as_str(), value);
-    }
-    let mut inputs = BTreeMap::new();
-    for (parameter, upstream) in &entry.task.inputs {
-        inputs.insert(
-            parameter.as_str(),
-            by_task.get(upstream.as_str()).ok_or(Error::Native)?.clone(),
-        );
-    }
-    let request = Request {
-        version: 1,
-        source: entry.source,
-        task: &entry.task.name,
-        inputs,
-        object_io: None,
-        artifacts: cas.is_some(),
-        materialization_assets: &[],
-        requested_asset: None,
-        requested_assets: None,
-        completed_empty: false,
-        empty_asset: None,
-    };
-    child::run(python, &request, started, claim.lease_until_ms)
 }
 
 fn verify_predecessor<S: PreviewStore>(
@@ -2156,17 +2078,21 @@ fn predecessor_bundle<S: PreviewStore>(
     Ok(bundle)
 }
 
-fn finish<S: PreviewStore>(
-    store: &mut S,
-    claim: &Admission,
-    value: Option<WireValue>,
+fn stage_wire_return(
+    value: WireValue,
     cas: Option<&LocalArtifacts>,
-    started: Instant,
-) -> Result<()>
-where
-    Error: From<S::Error>,
-{
-    accept_return(store, claim, value, cas, started).map(|_| ())
+    deadline: Instant,
+) -> Result<ReturnValue> {
+    match value {
+        WireValue::Scalar(value) => Ok(value.into_return()),
+        value => {
+            let bytes = value.into_bytes().ok_or(Error::Artifact)?;
+            cas.ok_or(Error::Artifact)?
+                .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
+                .map(ReturnValue::Artifact)
+                .map_err(|_| Error::Artifact)
+        }
+    }
 }
 
 fn accept_return<S: PreviewStore>(
@@ -2180,24 +2106,40 @@ where
     Error: From<S::Error>,
 {
     let deadline = started + Duration::from_secs(30);
-    let proposal = match value {
-        None => None,
-        Some(WireValue::Scalar(value)) => Some(value.proposal()),
-        Some(value) => {
-            let cas = cas.ok_or(Error::Artifact)?;
-            let bytes = value.into_bytes().ok_or(Error::Artifact)?;
-            let reference = cas
-                .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
-                .map_err(|_| Error::Artifact)?;
-            Some(ProposedOutcome::Succeeded {
-                returned: Some(ReturnValue::Artifact(reference)),
-                outputs: vec![],
-                checks: vec![],
-            })
-        }
+    let value = value
+        .map(|value| stage_wire_return(value, cas, deadline))
+        .transpose()?;
+    finish(store, claim, value, None, cas, None, started)
+}
+
+fn finish<S: PreviewStore>(
+    store: &mut S,
+    claim: &Admission,
+    value: Option<ReturnValue>,
+    stage: Option<ObjectFailure>,
+    cas: Option<&LocalArtifacts>,
+    object_limit: Option<u64>,
+    started: Instant,
+) -> Result<Option<flow_model::artifact_ref::ArtifactRef>>
+where
+    Error: From<S::Error>,
+{
+    let deadline = started + Duration::from_secs(30);
+    let artifact = match &value {
+        Some(ReturnValue::Artifact(reference)) => Some(reference.clone()),
+        _ => None,
     };
-    let bundle = proposal
-        .map(|proposal| ResultBundle::new(NAMESPACE, proposal))
+    let bundle = value
+        .map(|returned| {
+            ResultBundle::new(
+                NAMESPACE,
+                ProposedOutcome::Succeeded {
+                    returned: Some(returned),
+                    outputs: vec![],
+                    checks: vec![],
+                },
+            )
+        })
         .transpose()
         .map_err(|_| Error::Native)?;
     let completion = Completion {
@@ -2208,14 +2150,35 @@ where
         } else {
             OutcomeStatus::Failed
         },
-        outcome: bundle
-            .as_ref()
-            .map_or_else(failed_outcome, ResultBundle::outcome_digest),
+        outcome: bundle.as_ref().map_or_else(
+            || stage.map_or_else(failed_outcome, ObjectFailure::digest),
+            ResultBundle::outcome_digest,
+        ),
     };
-    let artifact = bundle.as_ref().and_then(preview_artifact).cloned();
     let receipt = match bundle {
-        Some(bundle) if preview_artifact(&bundle).is_some() => {
-            store.complete_artifact(&completion, &bundle, cas.ok_or(Error::Artifact)?, deadline)?
+        Some(bundle) if artifact.is_some() => {
+            match store.complete_artifact(
+                &completion,
+                &bundle,
+                cas.ok_or(Error::Artifact)?,
+                object_limit,
+                deadline,
+            ) {
+                Err(Error::Artifact) if object_limit.is_some() => {
+                    // A definite pre-transaction storage refusal can become a stage
+                    // failure. An unknown acceptance is never retried here.
+                    return finish(
+                        store,
+                        claim,
+                        None,
+                        Some(ObjectFailure::OutputWrite),
+                        cas,
+                        None,
+                        started,
+                    );
+                }
+                result => result?,
+            }
         }
         Some(bundle) => store.complete_bundle(&completion, &bundle)?,
         None => store.complete(&completion)?,

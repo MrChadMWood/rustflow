@@ -37,6 +37,11 @@ not decoder meaning or logical asset coverage. Native gives the worker only
 attempt-local file handles and bounded metadata. Inputs are verified and sealed
 before decoding; output scratch is not the CAS. The runner writes and verifies
 durable bytes before native acceptance. Inspection reads only retained metadata.
+The ordinary runner resolves predecessor receipts, exchanges with the worker,
+and finalizes each attempt once through the common lifecycle. Inline values,
+legacy bounded bytes and managed files are adapted at the transport and storage
+boundaries. The legacy bytes adapter remains until its installed uses can be
+covered by this mechanism; it does not define a second object lifecycle.
 
 First cut: unconfigured ordinary Python SQLite `run`/exact `resume` with an
 explicit private `--artifact-root`. `--workers 1 --max-attempts 1` lets the

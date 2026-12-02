@@ -97,7 +97,12 @@ checkpoints retain their separate progress contract.
 RustFlow retains an immutable, versioned output contract alongside exact native
 receipt and byte identity. It resolves the same decoder and compatibility
 requirements in dependency binding, retry, resume, selected rerun and checkpoint
-re-entry. Use bounded control messages and a separately bounded managed artifact
+re-entry. Ordinary scalar, structured and custom results use the same input
+resolution, scheduling, placement, acceptance and recovery semantics. Small
+inline values and external artifacts are representations, not separate execution
+routes. Retire superseded preview handling as the shared implementation replaces
+it, preserving the existing integrity guarantees. Use bounded control messages
+and a separately bounded managed artifact
 stream; encode and verify durable bytes before native acceptance. Required
 outputs commit atomically. Exact replay compares retained metadata without
 repeating I/O or codec work. Known loading, encoding and storage failures are

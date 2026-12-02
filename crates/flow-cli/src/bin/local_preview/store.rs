@@ -68,22 +68,15 @@ pub(super) trait PreviewStore: TaskCommands {
         completion: &Completion,
         bundle: &ResultBundle,
         cas: &LocalArtifacts,
+        object_limit: Option<u64>,
         deadline: Instant,
     ) -> Result<Receipt>;
     fn has_work(&self) -> Result<bool>;
-    fn complete_object(
-        &mut self,
-        completion: &Completion,
-        bundle: &ResultBundle,
-        cas: &LocalArtifacts,
-        limit: u64,
-        deadline: Instant,
-    ) -> Result<Receipt>;
     fn snapshot(&self) -> Result<Vec<TaskSnapshot>>;
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty, $submit:ident, $verify:ident, $complete_object:ident) => {
+    ($store:ty, $submit:ident, $verify:ident) => {
         impl PreviewStore for $store {
             fn configure_local_preview(
                 &mut self,
@@ -153,6 +146,7 @@ macro_rules! impl_preview_store {
                 completion: &Completion,
                 bundle: &ResultBundle,
                 cas: &LocalArtifacts,
+                object_limit: Option<u64>,
                 deadline: Instant,
             ) -> Result<Receipt> {
                 <$store>::complete_local_bundle(
@@ -160,25 +154,20 @@ macro_rules! impl_preview_store {
                     completion,
                     bundle,
                     cas,
-                    MAX_ARTIFACT_BYTES,
+                    object_limit.unwrap_or(MAX_ARTIFACT_BYTES),
                     deadline,
                 )
-                .map_err(|_| Error::Artifact)
+                .map_err(|error| {
+                    if object_limit.is_some() {
+                        error.into()
+                    } else {
+                        Error::Artifact
+                    }
+                })
             }
 
             fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
                 self.local_preview_snapshot().map_err(Into::into)
-            }
-
-            fn complete_object(
-                &mut self,
-                completion: &Completion,
-                bundle: &ResultBundle,
-                cas: &LocalArtifacts,
-                limit: u64,
-                deadline: Instant,
-            ) -> Result<Receipt> {
-                $complete_object(self, completion, bundle, cas, limit, deadline)
             }
         }
     };
@@ -246,51 +235,14 @@ fn verify_postgres(
     store.verify_local_preview_plan(tasks).map_err(Into::into)
 }
 
-fn complete_sqlite_object(
-    store: &mut SqliteTaskStore,
-    completion: &Completion,
-    bundle: &ResultBundle,
-    cas: &LocalArtifacts,
-    limit: u64,
-    deadline: Instant,
-) -> Result<Receipt> {
-    store
-        .complete_local_bundle(completion, bundle, cas, limit, deadline)
-        .map_err(|error| match error {
-            // The local artifact verifier runs before the acceptance transaction.
-            CommandError::Artifact(_) => Error::Artifact,
-            other => other.into(),
-        })
-}
-
-fn refuse_postgres_object(
-    _: &mut PostgresTasks,
-    _: &Completion,
-    _: &ResultBundle,
-    _: &LocalArtifacts,
-    _: u64,
-    _: Instant,
-) -> Result<Receipt> {
-    Err(Error::Usage)
-}
-
-impl_preview_store!(
-    SqliteTaskStore,
-    submit_sqlite,
-    verify_sqlite,
-    complete_sqlite_object
-);
-impl_preview_store!(
-    PostgresTasks,
-    submit_postgres,
-    verify_postgres,
-    refuse_postgres_object
-);
+impl_preview_store!(SqliteTaskStore, submit_sqlite, verify_sqlite);
+impl_preview_store!(PostgresTasks, submit_postgres, verify_postgres);
 
 impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {
         match error {
             CommandError::PlacementDenied(reason) => Self::PlacementDenied(reason),
+            CommandError::Artifact(_) => Self::Artifact,
             _ => Self::Native,
         }
     }

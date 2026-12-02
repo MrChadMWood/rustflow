@@ -503,16 +503,11 @@ impl Scalar {
         }
     }
 
-    pub fn proposal(self) -> ProposedOutcome {
-        let value = match self {
+    pub fn into_return(self) -> ReturnValue {
+        match self {
             Self::Null => ReturnValue::Null,
             Self::Bool(value) => ReturnValue::Bool(value),
             Self::Integer(value) => ReturnValue::Integer(value),
-        };
-        ProposedOutcome::Succeeded {
-            returned: Some(value),
-            outputs: vec![],
-            checks: vec![],
         }
     }
 }
