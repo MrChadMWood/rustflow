@@ -168,6 +168,16 @@ fn installed_publication_owner_tls_postgres() {
     run_fixture("replacement-ssh-tls-lost");
 }
 
+#[cfg(feature = "remote-pg-inventory-test")]
+#[test]
+#[ignore = "requires cached PostgreSQL/MinIO, installed owner, OpenSSH and provisioned Botocore"]
+fn installed_publication_owner_tls_https_replacement() {
+    let path = env::var_os("RF_M201_INSTALLED_OWNER").expect("set isolated installed owner");
+    assert!(Path::new(&path).is_absolute() && Path::new(&path).is_file());
+    run_fixture("replacement-ssh-tls-https");
+    run_fixture("replacement-ssh-tls-https-lost");
+}
+
 #[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_replacement_publication_lost_postgres() {
@@ -290,7 +300,10 @@ fn check_replacement_replay(prepared: &PreparedOrdinary, owner: &mut Acceptance,
     let reference = object_reference(bundle).unwrap();
     assert_eq!(reference.blob_digest(), blob_digest(PRODUCED));
     assert_eq!(reference.byte_count(), PRODUCED.len() as u64);
-    assert_eq!(reference.s3_object().unwrap().version_id, "produced+1/=");
+    assert_eq!(
+        reference.s3_object().unwrap().version_id,
+        env::var("RF_M201_EXPECT_VERSION").unwrap_or_else(|_| "produced+1/=".into())
+    );
     let receipt = prepared.replay(owner, until).unwrap();
     if publication_lost() {
         assert!(receipt.is_none());
@@ -847,6 +860,7 @@ pub(super) fn replacement(
     assert_eq!(rustix::process::geteuid().as_raw(), 2);
     assert_eq!(rustix::process::getegid().as_raw(), 2);
     assert!(File::open("/run/rfpg/client").is_err());
+    assert!(File::open("../live-s3/config").is_err());
     assert_eq!(
         fs::read_dir("../shared-versions").unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
@@ -892,6 +906,7 @@ def check_role():
     assert builtins.fixture_task_startup_verified
     assert not os.access({shared:?}, os.X_OK)
     assert not os.access("/run/rfpg/client", os.R_OK)
+    assert not os.access({provider_config:?}, os.R_OK)
 
 @task(output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
 def produce():
@@ -911,6 +926,7 @@ def missing(value):
     raise AssertionError("body must not run when the exact input version is missing")
 "#,
         shared = root.parent().unwrap().join("shared-versions"),
+        provider_config = root.parent().unwrap().join("live-s3/config"),
     );
     let tasks = NAMES.map(|name| {
         serde_json::from_value::<Task>(serde_json::json!({
@@ -1132,8 +1148,12 @@ def missing(value):
             assert_ne!(retained.completion.fence.worker_incarnation, worker);
             let bundle = predecessor_bundle(&observer, producer).unwrap();
             let reference = object_reference(&bundle).unwrap().clone();
-            assert_eq!(reference, expected(PRODUCED, "produced+1/="));
-            println!("{case}: pinned produced+1/= {}", reference.blob_digest());
+            let version = reference.s3_object().unwrap().version_id;
+            if env::var_os("RF_M201_REAL_S3").is_none() {
+                assert_eq!(version, "produced+1/=");
+            }
+            assert_eq!(reference, expected(PRODUCED, version));
+            println!("{case}: pinned {version} {}", reference.blob_digest());
             [("produce", reference)].into()
         }
         _ => panic!("wrong native predecessor evidence"),
@@ -1153,6 +1173,7 @@ def missing(value):
     assert!(observer.lookup_bundle(commit).unwrap().is_none());
     let mut pending = observer.pending_outcomes(16).unwrap();
     pending.sort_unstable();
+    let use_real = env::var_os("RF_M201_REAL_S3").is_some();
     assert_eq!(
         pending,
         match index {
@@ -1180,6 +1201,7 @@ def missing(value):
     let provider_attempt::Staged::Uploaded(upload) = result.unwrap() else {
         panic!("expected ordinary object return");
     };
+    let real_version = upload.reference().s3_object().unwrap().version_id;
     if let Some(cutoff) = native_cutoff {
         let (until_ms, stop_at) = upload.window().unwrap().acknowledged_cutoffs();
         let server_now: i64 = connect()
@@ -1200,9 +1222,23 @@ def missing(value):
     assert_eq!(
         upload.reference(),
         &if index == 0 {
-            expected(PRODUCED, "produced+1/=")
+            expected(
+                PRODUCED,
+                if use_real {
+                    real_version
+                } else {
+                    "produced+1/="
+                },
+            )
         } else {
-            expected(CONSUMED, "consumed+1/=")
+            expected(
+                CONSUMED,
+                if use_real {
+                    real_version
+                } else {
+                    "consumed+1/="
+                },
+            )
         }
     );
     let envelope = envelope(&claim, upload.reference(), commit);

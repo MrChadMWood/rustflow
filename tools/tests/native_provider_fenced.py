@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -56,7 +57,8 @@ def main(binary, workspace, mode="fenced"):
                  "replacement-publication-lost": 1, "replacement-assignment-mismatch": 1,
                  "replacement-assignment-ambiguous": 1, "replacement-ssh": 1,
                  "replacement-ssh-lost": 1, "replacement-ssh-tls": 1,
-                 "replacement-ssh-tls-lost": 1}[mode]
+                 "replacement-ssh-tls-lost": 1, "replacement-ssh-tls-https": 1,
+                 "replacement-ssh-tls-https-lost": 1}[mode]
     with TemporaryDirectory(prefix="rf-fenced-") as directory:
         journey = Journey(Path(directory).resolve(), Path(docker).resolve())
         namespace = ("unshare", "--user", "--map-root-user", "--map-auto", "--net")
@@ -81,17 +83,23 @@ def main(binary, workspace, mode="fenced"):
             # across unshare, then only to the native caller (not the provider).
             fd = os.open(journey.socket, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
             try:
-                subprocess.run(
-                    [
-                        *namespace, *(["--mount", "--pid", "--fork", "--kill-child"] if ssh else []),
-                        sys.executable, "-B", "-m", "tools.tests.native_provider_read_subprocess",
-                        binary, mode, workspace, str(fd),
-                    ],
-                    cwd=root, pass_fds=(fd,), check=True, timeout=55,
-                    env={**os.environ, **({"RF_M201_SSH_SOCKET": str(journey.socket)} if ssh else {}),
-                         **({"RF_M201_TLS_DIRECTORY": str(tls_directory)}
-                            if tls else {})},
-                )
+                with ExitStack() as stack:
+                    https_env = {}
+                    if "-https" in mode:
+                        from tools.tests.versioned_https_fixture import server
+
+                        https = stack.enter_context(server(journey, tls_directory, workspace))
+                        https_env["RF_M201_HTTPS_DIRECTORY"] = str(https)
+                    subprocess.run(
+                        [
+                            *namespace, *(["--mount", "--pid", "--fork", "--kill-child"] if ssh else []),
+                            sys.executable, "-B", "-m", "tools.tests.native_provider_read_subprocess",
+                            binary, mode, workspace, str(fd),
+                        ],
+                        cwd=root, pass_fds=(fd,), check=True, timeout=55,
+                        env={**os.environ, **https_env, **({"RF_M201_SSH_SOCKET": str(journey.socket)} if ssh else {}),
+                             **({"RF_M201_TLS_DIRECTORY": str(tls_directory)} if tls else {})},
+                    )
             finally:
                 os.close(fd)
 

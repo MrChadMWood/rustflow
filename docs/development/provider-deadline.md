@@ -406,6 +406,29 @@ of those native bootstrap/inspection operations, and live object storage on
 independently provisioned hosts. No public selector, host provisioning,
 inventory installer, or connection-failure fallback is enabled here.
 
+The adjacent `installed_publication_owner_tls_https_replacement` fixture
+keeps the same launcher, issuer, TLS SQL owners and native lifecycle, but
+uses stock Botocore 1.44.10 with cached MinIO `RELEASE.2024-08-17T01-24-54Z`.
+MinIO shares the disposable PostgreSQL container's network-disabled namespace
+and binds only loopback. A private byte relay joins the worker namespace
+without terminating HTTPS or publishing a host port. The provider uses an
+explicit CA and IP SAN, SigV4, the unchanged expected-owner request header,
+one attempt, and a separate key limited to bucket-versioning read, scoped PUT
+and exact-version GET. The key and configuration are not available to the
+native caller or task. This does not establish AWS account-ownership
+semantics for MinIO or qualify a cross-host topology.
+
+The scoped operator oracle compares the actual stored version with the
+provider trace and TLS-replayed pin after the producer is reaped and its
+attempt directory removed. It inserts an identical-byte latest version; the
+replacement still reads the retained version and verifies its own return
+with one exact GET. Deletion of only the accepted version (a disposable
+negative test, not a retention procedure) leaves the latest decoy in place
+and refuses before the next consumer body. Withholding the publication reply
+retains one provisional PUT and its pin, without verification GET, final
+acceptance or repeat. The older lost native-acceptance ACK oracle remains
+separate; this case does not inject that fault over TLS.
+
 #### Dedicated SQL epoch maintenance (internal)
 
 `tools/deployment_maintenance.py` wraps the same assignment store in a durable

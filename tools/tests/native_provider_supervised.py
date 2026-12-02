@@ -1,6 +1,7 @@
 """Offline S3 transport and one fresh pidfd bootstrap per native exchange."""
 
 import os
+import json
 import select
 import signal
 import socket
@@ -38,7 +39,7 @@ REPLACEMENT_VERSIONS = {
 }
 
 
-def listener(case, step, deadline, workspace=None, *, provisioned=None):
+def listener(case, step, deadline, workspace=None, *, provisioned=None, live=False):
     role.check(os.getresuid() == (role.PROVIDER,) * 3, "wrong supervised listener UID")
     binding = BINDING if workspace is None else replace(BINDING, workspace_id=workspace)
     baseline = set(os.listdir("/proc/self/fd"))
@@ -153,6 +154,35 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None):
 
     def make_client():
         record("factory")
+        if live:
+            role.check(replacement and provisioned, "live storage requires the supervised replacement path")
+            from tools.tests.versioned_https_fixture import client
+
+            config = json.loads(Path("live-s3/config").read_text())
+            s3 = client(config["endpoint"], Path("live-s3/ca.pem").resolve(), "fixture-provider", config["secret"])
+
+            def observe(request, **_):
+                url = urlsplit(request.url)
+                role.check(request.headers["x-amz-expected-bucket-owner"] == binding.expected_owner.encode(),
+                           "wrong expected owner")
+                if url.query == "versioning":
+                    record("versioning")
+                else:
+                    record(request.method)
+                    if request.method == "GET":
+                        params = parse_qs(url.query, strict_parsing=True)
+                        role.check(set(params) == {"versionId"}, "GET did not select exact version")
+                        [version] = params["versionId"]
+                        record(f"exact-version {version}")
+
+            def observe_put(parsed, **_):
+                if "VersionId" in parsed:
+                    record(f"version {parsed['VersionId']}")
+
+            for op in ("GetBucketVersioning", "PutObject", "GetObject"):
+                s3.meta.events.register(f"before-send.s3.{op}", observe)
+            s3.meta.events.register("after-call.s3.PutObject", observe_put)
+            return s3
         try:
             client = offline_client()
         except Exception:

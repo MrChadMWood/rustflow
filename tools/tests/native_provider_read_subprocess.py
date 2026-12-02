@@ -35,6 +35,7 @@ def stage_supervised(scratch, tools, role):
         "provider_upload_ipc.py", "s3_provider.py", "s3_provider_ipc.py",
         "s3_provider_supervisor.py", "tests/s3_provider_offline.py",
         "tests/native_provider_supervised.py",
+        "tests/versioned_https_fixture.py",
     ):
         dest = scratch / "tools" / name
         dest.parent.mkdir(exist_ok=True)
@@ -146,7 +147,7 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
 
     role.check_namespace()
     ssh_mode = mode.startswith("replacement-ssh")
-    withhold_publication = mode in ("replacement-publication-lost", "replacement-ssh-lost", "replacement-ssh-tls-lost")
+    withhold_publication = (mode.endswith("-lost") and ssh_mode) or mode == "replacement-publication-lost"
     assignment_fault = mode.removeprefix("replacement-assignment-") if mode.startswith("replacement-assignment-") else ""
     if withhold_publication or assignment_fault or ssh_mode:
         mode = "replacement"
@@ -296,10 +297,20 @@ def run_replacement(role, test, pg, withhold_publication, assignment_fault, *, s
     directory = os.environ.get("RF_M201_TLS_DIRECTORY")
     with ExitStack() as stack:
         tls = stack.enter_context(publication_tls_fixture.mapped(Path(directory), Path.cwd(), role.CALLER)) if directory else None
-        run_replacement_inner(role, test, pg, withhold_publication, assignment_fault, ssh, tls)
+        https = os.environ.get("RF_M201_HTTPS_DIRECTORY")
+        if https:
+            from tools.tests.versioned_https_fixture import provision
+
+            # Import only the offline-provisioned stock packages. The SDK
+            # transport is not substituted in this fixture.
+            sys.path.append(str(Path.cwd() / "deps"))
+            live = stack.enter_context(provision(Path(https), Path.cwd(), role.PROVIDER))
+        else:
+            live = None
+        run_replacement_inner(role, test, pg, withhold_publication, assignment_fault, ssh, tls, live)
 
 
-def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault, ssh, tls):
+def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault, ssh, tls, live):
     from tools.deployment_assignment import AssignmentError, AssignmentPlan, AssignmentStore
 
     setup_env = replacement_db_env(pg)
@@ -330,7 +341,21 @@ def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault
     newer = versions / "produced-v2"
     run_cleanup_case(role, test, producer, handoff=True, pg=pg,
                      withhold_publication=withhold_publication, assignment_slot=(assignments, 0),
-                     assignment_fault=assignment_fault, ssh=ssh, tls_env=tls_env, tls_relay=bool(tls))
+                     assignment_fault=assignment_fault, ssh=ssh, tls_env=tls_env, extra_relays=bool(tls) + bool(live),
+                     live=bool(live))
+    if live:
+        from tools.tests.versioned_https_fixture import BUCKET, PRODUCED, CONSUMED, key, versions as listed
+
+        admin = live[0]
+        workspace = identity["namespace"]
+        stored = listed(admin, workspace, PRODUCED)
+        [pinned] = stored
+        role.check(stored[pinned] and not listed(admin, workspace, CONSUMED), "unexpected producer versions")
+        role.check((Path(producer) / "data/put.trace").read_text().splitlines()[-1] == f"version {pinned}",
+                   "real bucket version differs from provider reply")
+        if not withhold_publication:
+            role.check((Path(producer) / "data/get.trace").read_text().splitlines()[-1] == f"exact-version {pinned}",
+                       "verification did not GET the PUT version")
     reopened = AssignmentStore(Path.cwd() / "assignments", plan)
     try:
         reopened.debit(0, cutoff_ns=monotonic_ns() + 1_000_000_000)
@@ -358,6 +383,8 @@ def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault
     # New caller, no provider or task rendezvous, no producer files or envelope.
     env = replacement_db_env(pg)
     env.update(tls_env)
+    if live:
+        env["RF_M201_EXPECT_VERSION"] = pinned
     if tls:
         env.pop("NATIVE_PROVIDER_FIXTURE_PG_FD")
         from tools.tests.publication_tls_fixture import ROLES, credentials
@@ -390,19 +417,38 @@ def run_replacement_inner(role, test, pg, withhold_publication, assignment_fault
     else:
         recover()
     if withhold_publication:
-        role.check(set(versions.iterdir()) == {exact}, "lost publication entered another PUT")
+        if not live:
+            role.check(set(versions.iterdir()) == {exact}, "lost publication entered another PUT")
         return
     # A second version of the same content-addressed key deliberately has
     # identical bytes. Checking just the digest cannot distinguish it.
-    newer.write_bytes(exact.read_bytes())
-    os.chown(newer, role.PROVIDER, role.PROVIDER)
-    run_cleanup_case(role, test, consumer, handoff=True, pg=pg, ssh=ssh, tls_env=tls_env, tls_relay=bool(tls),
-                     assignment_slot=(assignments, 1) if tls else None)
-    exact.unlink()
-    run_cleanup_case(role, test, missing, handoff=True, pg=pg, ssh=ssh, tls_env=tls_env, tls_relay=bool(tls),
-                     assignment_slot=(assignments, 2) if tls else None)
-    role.check(set(versions.iterdir()) == {newer, versions / "consumed-v1"},
-               "unexpected offline object versions")
+    if live:
+        key_name = key(workspace, PRODUCED)
+        decoy = admin.put_object(Bucket=BUCKET, Key=key_name, Body=PRODUCED)["VersionId"]
+        role.check(decoy != pinned and listed(admin, workspace, PRODUCED) == {pinned: False, decoy: True},
+                   "equal-byte decoy is not latest")
+    else:
+        newer.write_bytes(exact.read_bytes())
+        os.chown(newer, role.PROVIDER, role.PROVIDER)
+    run_cleanup_case(role, test, consumer, handoff=True, pg=pg, ssh=ssh, tls_env=tls_env,
+                     extra_relays=bool(tls) + bool(live), live=bool(live),
+                     assignment_slot=(assignments, 1) if tls else None, expected_input=pinned if live else None)
+    if live:
+        [consumed] = listed(admin, workspace, CONSUMED)
+        role.check((Path(consumer) / "data/get.trace").read_text().splitlines()[-1] == f"exact-version {consumed}",
+                   "consumer verification selected another version")
+        admin.delete_object(Bucket=BUCKET, Key=key_name, VersionId=pinned)
+        role.check(listed(admin, workspace, PRODUCED) == {decoy: True}, "negative fixture removed the wrong version")
+    else:
+        exact.unlink()
+    run_cleanup_case(role, test, missing, handoff=True, pg=pg, ssh=ssh, tls_env=tls_env,
+                     extra_relays=bool(tls) + bool(live), live=bool(live),
+                     assignment_slot=(assignments, 2) if tls else None, expected_input=pinned if live else None)
+    if live:
+        role.check(listed(admin, workspace, CONSUMED) == {consumed: True}, "missing input wrote an output")
+    else:
+        role.check(set(versions.iterdir()) == {newer, versions / "consumed-v1"},
+                   "unexpected offline object versions")
 
 
 def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fds, cutoff, role, ssh):
@@ -454,7 +500,8 @@ def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fd
 
 
 def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False,
-                     assignment_slot=None, assignment_fault="", ssh=None, tls_env=None, tls_relay=False):
+                     assignment_slot=None, assignment_fault="", ssh=None, tls_env=None, extra_relays=0,
+                     live=False, expected_input=None):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -499,19 +546,19 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
         "import os, sys, traceback\n"
         "sys.path.insert(0, '/proc/self/cwd')\n"
         "sys.path.append('/proc/self/cwd/deps')\n"
-        "case, workspace, op, fd, ready, cutoff = sys.argv[1:]\n"
+        "case, workspace, live, op, fd, ready, cutoff = sys.argv[1:]\n"
         "try:\n"
         " observed = {n for n in os.listdir('/proc/self/fd') if os.path.islink('/proc/self/fd/'+n)}\n"
         " assert observed == {'0', '1', '2', fd, ready}, observed\n"
         " from tools.tests.native_provider_supervised import listener\n"
         " listener(case, 'get' if op == 'G' else 'put', float(cutoff), workspace or None, "
-        "provisioned=(op, int(fd), int(ready)))\n"
+        "provisioned=(op, int(fd), int(ready)), live=live == 'yes')\n"
         "except Exception:\n"
         " with open(f'{case}/data/boot-error', 'w') as log: traceback.print_exc(file=log)\n"
         " raise\n"
     )
     launch = ProviderLaunch(
-        (sys.executable, "-I", "-S", "-B", "-c", setup, case, pg[2] if pg else ""),
+        (sys.executable, "-I", "-S", "-B", "-c", setup, case, pg[2] if pg else "", "yes" if live else "no"),
         role.PROVIDER, role.PROVIDER, role.CALLER, role.CALLER, role.TASK, role.TASK,
     )
     def probe_task():
@@ -528,6 +575,8 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
         paths = [f"/proc/self/cwd/{case}/endpoint"]
         if tls_env:
             paths.append(tls_env["RF_M201_TLS_PRIVATE"])
+        if live:
+            paths.append("/proc/self/cwd/live-s3")
         if assignment:
             paths.append("/proc/self/cwd/assignments")
         subprocess.run(
@@ -557,6 +606,8 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
         if replacement:
             env.update(replacement_db_env(pg))
             env.update(tls_env or {})
+            if live:
+                env["RF_M201_REAL_S3"] = "1"
             if tls_env and case != "replacement-producer":
                 env["RF_M201_TLS_CALLER_STARTS"] = str(assignment.sql_starts)
             if assignment_fault:
@@ -708,7 +759,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             # The enclosing fixture owns the one daemon independently. Keep
             # checking for unaccounted per-attempt children, including zombies.
             _, server, _ = ssh
-            role.check(server.poll() is None and len(Path("/proc/thread-self/children").read_text().split()) == 1 + tls_relay,
+            role.check(server.poll() is None and len(Path("/proc/thread-self/children").read_text().split()) == 1 + extra_relays,
                        "owner left a child beyond the separately supervised SSH fixture server")
         else:
             try:
@@ -718,7 +769,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             else:
                 raise RuntimeError("owner left a child")
         if replacement:
-            assert_replacement_trace(role, case, data, withhold_publication)
+            assert_replacement_trace(role, case, data, withhold_publication, live=live, exact_input=expected_input)
             print(f"{case}: reaped native worker pid={native.pid}", flush=True)
             return
         if case == "cleanup-queued":
@@ -752,9 +803,26 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
           "owned bootstrap, no extra exchange", flush=True)
 
 
-def assert_replacement_trace(role, case, data, withhold_publication):
+def assert_replacement_trace(role, case, data, withhold_publication, *, live=False, exact_input=None):
     producer, consumer, missing = REPLACEMENT_CASES
     put = data / "put.trace"
+    if live:
+        get = data / "get.trace"
+        if case == missing:
+            role.check(not put.exists(), "missing exact version entered PUT")
+            role.check(get.read_text().splitlines() == ["factory", "GET", f"exact-version {exact_input}"],
+                       "missing input did not make exactly one pinned GET")
+            return
+        events = put.read_text().splitlines()
+        role.check(events[:3] == ["factory", "versioning", "PUT"] and len(events) == 4
+                   and events[3].startswith("version "), "expected exactly one HTTPS PUT")
+        if withhold_publication:
+            role.check(case == producer and not get.exists(), "lost publication entered verification GET")
+            return
+        verify = ["factory", "GET", "exact-version " + events[3].removeprefix("version ")]
+        expected = verify if case == producer else ["factory", "GET", f"exact-version {exact_input}", *verify]
+        role.check(get.read_text().splitlines() == expected, "wrong real HTTPS exact GET trace")
+        return
     if case == missing:
         role.check(not put.exists(), "missing exact version entered PUT")
     else:

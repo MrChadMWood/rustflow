@@ -61,26 +61,41 @@ def configure(journey):
         if monotonic() >= limit:
             raise RuntimeError("disposable PostgreSQL did not enable TLS")
         sleep(.03)
+    (directory / "relay-loader").write_text(loader)
+    container_relay(journey, directory, "relay", 5432)
+    return directory
+
+
+def container_relay(journey, directory, name, port):
+    installed = "/run/rustflow/tls-fixture"
+    loader = (directory / "relay-loader").read_text()
     journey.command("start isolated container TLS relay", [*journey.docker, "exec", "-d", "--user",
         str(os.getuid()), journey.name, f"{installed}/{loader}", "--library-path", installed,
-        f"{installed}/socat", "UNIX-LISTEN:/run/rustflow/tls-fixture/relay,mode=0600,fork,max-children=8",
-        "TCP:127.0.0.1:5432,connect-timeout=2"], timeout=5)
-    while not (directory / "relay").exists():
-        if monotonic() >= limit:
+        f"{installed}/socat", f"UNIX-LISTEN:{installed}/{name},mode=0600,fork,max-children=8",
+        f"TCP:127.0.0.1:{port},connect-timeout=2"], timeout=5)
+    until = monotonic() + 4
+    while not (directory / name).exists():
+        if monotonic() >= until:
             raise RuntimeError("disposable container TLS relay did not start")
         sleep(.03)
-    return directory
 
 
 @contextmanager
 def mapped(directory, scratch, caller):
+    with mapped_relay(directory / "relay") as (port, relay):
+        work = credentials(directory, scratch / "native-tls", caller, ROLES[:3])
+        yield work, port, relay
+
+
+@contextmanager
+def mapped_relay(unix_path):
     # The existing SSH fixture initialized the worker's isolated loopback.
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     relay = subprocess.Popen([shutil.which("socat"),
         f"TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork,max-children=8",
-        f"UNIX-CONNECT:{directory / 'relay'}"], stdin=subprocess.DEVNULL)
+        f"UNIX-CONNECT:{unix_path}"], stdin=subprocess.DEVNULL)
     try:
         until = monotonic() + 2
         while monotonic() < until:
@@ -92,8 +107,7 @@ def mapped(directory, scratch, caller):
             sleep(.03)
         else:
             raise RuntimeError("mapped TLS relay did not start")
-        work = credentials(directory, scratch / "native-tls", caller, ROLES[:3])
-        yield work, port, relay
+        yield port, relay
     finally:
         relay.terminate()
         relay.wait(timeout=3)
