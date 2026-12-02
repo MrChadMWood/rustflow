@@ -284,7 +284,12 @@
         "R32-M3-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "python3.14 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl",
+        "covers": "Select successful B with --include-downstream in A → B → C plus independent D. Preview selects exactly B/C and pins A's accepted receipt; changed live A input does not affect rerun values. Only B/C execute and accept fresh receipts in a linked target. Source-free inspection and refusal to replace the target preserve durable parent and target history.",
+        "limitations": "Installed ordinary Python scalar DAG on local SQLite only. No PostgreSQL, YAML, artifact-backed prerequisite, dynamic mapping or code-change coverage in this case.",
+        "inputs": "Matching Linux x86_64 CPython 3.14 preview wheel and fresh private local storage."
+      }
     },
     {
       "acceptance_id": "R32-S03",

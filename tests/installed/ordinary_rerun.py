@@ -62,6 +62,43 @@ def Kept():
     return 47
 """
 
+SUCCESSFUL_CHAIN = b'''\
+"""Installed selected-rerun fixture: import probe 86d71120."""
+
+from pathlib import Path
+
+from flow_sdk.local import task
+
+
+def record(name):
+    with Path(f"{name}.effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+
+
+@task
+def A():
+    record("A")
+    return int(Path("a-value").read_text())
+
+
+@task(inputs={"a": "A"})
+def B(a):
+    record("B")
+    return a + int(Path("b-offset").read_text())
+
+
+@task(inputs={"b": "B"})
+def C(b):
+    record("C")
+    return b + 1
+
+
+@task
+def D():
+    record("D")
+    return -9
+'''
+
 SDK = """\
 import json
 import sys
@@ -413,6 +450,110 @@ def check_accepted_success(root, flow, env):
     )
 
 
+def check_successful_downstream(root, flow, env):
+    cwd = root / "successful-downstream"
+    cwd.mkdir()
+    source, parent, target = (
+        cwd / path for path in ("dag.py", "original.sqlite", "target.sqlite")
+    )
+    source.write_bytes(SUCCESSFUL_CHAIN)
+    a_value, b_offset = cwd / "a-value", cwd / "b-offset"
+    a_value.write_text("10", encoding="utf-8")
+    b_offset.write_text("1", encoding="utf-8")
+
+    def invoke(label, argv, *, code=0):
+        return command(label, argv, cwd, env, code=code)
+
+    original = invoke("successful parent", [flow, "run", source, "--db", parent])
+    check_report(
+        original,
+        {
+            "A": ("succeeded", 10),
+            "B": ("succeeded", 11),
+            "C": ("succeeded", 12),
+            "D": ("succeeded", -9),
+        },
+    )
+    initial_effects = dict.fromkeys("ABCD", 1)
+    check_effects(cwd, initial_effects)
+    retained = db_snapshot(parent, ignore_empty_wal=True)
+    identity, run, revision, receipts = facts(parent)
+    require(receipts.keys() == initial_effects.keys(), "expected four parent receipts")
+    imports = cwd / "source-imports"
+    initial_imports = imports.read_bytes()
+    require(initial_imports, "import probe missed the successful parent")
+
+    # A would now return 100, but only B and C should execute. Changing the
+    # offset independently distinguishes their new results from the old ones.
+    a_value.write_text("100", encoding="utf-8")
+    b_offset.write_text("5", encoding="utf-8")
+    cli = [
+        flow, "rerun", source, "--from-db", parent, "--task", "B", "--include-downstream"
+    ]
+    dry = json.loads(invoke("successful B downstream dry-run", [*cli, "--dry-run"]))
+    selected = ["B", "C"]
+    lineage = check_plan(dry, identity, revision, selected, {"B": {"A": receipts["A"]}})
+    require(not list(cwd.glob("target.sqlite*")), "planning created the target")
+    require(imports.read_bytes() == initial_imports, "planning imported source")
+    require(
+        db_snapshot(parent, ignore_empty_wal=True) == retained, "planning wrote to parent"
+    )
+    check_effects(cwd, initial_effects)
+
+    execute = [*cli, "--db", target]
+    executed = json.loads(invoke("rerun successful B downstream", execute))
+    require(
+        executed.pop("rerun") == lineage,
+        "execution did not install the previewed lineage",
+    )
+    check_report(json.dumps(executed), {"B": ("succeeded", 15), "C": ("succeeded", 16)})
+    expected_effects = {**initial_effects, "B": 2, "C": 2}
+    check_effects(cwd, expected_effects)
+    target_identity, target_run, target_revision, target_receipts = facts(target)
+    require(
+        target_run == run
+        and target_revision == lineage["revision"]
+        and target_identity["namespace"] == identity["namespace"]
+        and target_identity["incarnation"] != identity["incarnation"],
+        "target is not a distinct linked revision of the parent run",
+    )
+    require(
+        target_receipts.keys() == set(selected)
+        and all(
+            target_receipts[name][field]
+            and target_receipts[name][field] != receipts[name][field]
+            for name in selected
+            for field in ("commit", "outcome")
+        ),
+        "target did not accept new receipts for exactly B and C",
+    )
+    durable_target = db_snapshot(target, ignore_empty_wal=True)
+    executed_imports = imports.read_bytes()
+    invoke("rerun cannot replace accepted target", execute, code=2)
+    require(
+        imports.read_bytes() == executed_imports, "occupied target refusal imported source"
+    )
+
+    source.unlink()
+    for db, expected in (
+        (parent, json.loads(original)),
+        (target, {**executed, "rerun": lineage}),
+    ):
+        actual = json.loads(invoke("source-free inspect", [flow, "inspect", "--db", db]))
+        require(
+            actual == expected,
+            f"source-free inspect changed the report for {db.name}",
+        )
+    require(
+        db_snapshot(parent, ignore_empty_wal=True) == retained, "parent history changed"
+    )
+    require(
+        db_snapshot(target, ignore_empty_wal=True) == durable_target,
+        "accepted target history changed after refusal or inspect",
+    )
+    check_effects(cwd, expected_effects)
+
+
 def check_closure(root, flow, python, env):
     cwd = root / "closure"
     cwd.mkdir()
@@ -667,6 +808,7 @@ def main():
             )
             check_selection(root, flow, python, env, "integer", 2**63 - 1)
             check_accepted_success(root, flow, env)
+            check_successful_downstream(root, flow, env)
             check_closure(root, flow, python, env)
             check_held(root, flow, python, env)
     except (
