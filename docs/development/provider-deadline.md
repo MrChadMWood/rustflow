@@ -307,13 +307,31 @@ checks the real client and forced-command adapters with a durable canary
 standing in for the issuer: exact scope and fresh reply, wrong host or client
 key, attempted command, stale fence or database mismatch, remote spend replay,
 repeat, withheld reply after the canary write, and local deadline expiry.
-This is **not** SQL composition or evidence of a production SSH service. The
-remaining join is an operator-managed endpoint whose forced command can receive
-the exact already-acknowledged scope from trusted provisioning and invoke a
-packaged DB-host mediator for the existing issuer, with distinct Unix peer
-principals where required. The retained store cut `1075b0f1` supplies the SQL
-seam, not that executable or endpoint. Do not expose the test canary, establish
-scope from the request itself, or enable acceptance on this evidence alone.
+The separate `deployment_owned_replacement_ssh_postgres` case composes this
+delivery with the mapped producer and disposable PostgreSQL 16.4. The
+operator syncs the exact acknowledged scope before enabling the one forced
+key. The launcher broker owns SSH; the trusted native caller keeps its
+existing private Unix port. The forced command opens the fixed PostgreSQL
+directory on the DB-host side, invokes the existing bounded issuer, and
+spends three pre-debited one-use starts: exact allocation, restricted
+publication as a different kernel UID via Unix peer, and exact retirement.
+The scope, authentication key and role choices are not selected by the request.
+Withholding the SSH reply after the real publication and retirement keeps the
+pin, role tombstone and original attempt but opens neither verification GET
+nor native acceptance. Fresh delivery reaches the existing acceptance and
+replacement tests; the provider transport is still offline.
+
+This uses mapped namespace root for the disposable issuer command and a
+distinct mapped publisher. It is not a production SSH account policy, a
+packaged executable, a cross-host setup, or a qualification against live
+versioned storage. The remaining install/delivery join is an operator-managed
+endpoint that durably installs the exact acknowledged scope, constrained
+forced key and one-use allowances on its DB host, plus an installed mediator
+entry under the distinct local peer authorities. It must also consume the
+transport sibling's configured TLS path for native claim and acceptance; the
+mapped replacement fixture still uses Unix native sessions. Do not invoke
+the ignored Rust test binary, rely on mapped root SSH or infer authorization
+from this fixture in an installed deployment.
 
 #### Dedicated SQL epoch maintenance (internal)
 

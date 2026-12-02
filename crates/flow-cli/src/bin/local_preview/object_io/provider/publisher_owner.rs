@@ -2,20 +2,24 @@
 //! deployment owner. No SQL authority or credential is delivered to the caller.
 
 use super::*;
-use inventory::{Inventory, InventoryError, Publication};
+use flow_store_postgres::owned_control::{PeerStartup, StartupAllowance};
+use inventory::{InventoryError, Publication};
 use rustix::{
     io::{FdFlags, fcntl_setfd},
     time::{ClockId, clock_gettime},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    io,
+    io::{self, Read, Write},
+    os::unix::process::CommandExt,
     os::{fd::AsFd, unix::net::UnixDatagram},
+    process::Stdio,
 };
 
 const LOGIN: &str = "rf_publisher";
 const MAX_FRAME: usize = 8192;
 const PORT_BUDGET: Duration = Duration::from_secs(3);
+const PEER_CASE: &str = "runner::object_io::provider::attempt_fenced_fixture::publisher_owner::ssh_restricted_publisher";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +66,14 @@ fn replacement_provision() {
         GRANT SELECT ON flow_prepared_ordinary_test.deployment, flow_prepared_ordinary_test.pin TO rf_discovery;")
         .unwrap();
     tx.commit().unwrap();
+    let cluster: String = admin
+        .query_one(
+            "SELECT system_identifier::text FROM pg_control_system()",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    println!("ASSIGNMENT_CLUSTER {cluster}");
     println!(
         "ASSIGNMENT_DEPLOYMENT {}",
         serde_json::to_string(&deployment).unwrap()
@@ -149,6 +161,94 @@ pub(super) fn assignment_fault() -> String {
     env::var("NATIVE_PROVIDER_FIXTURE_ASSIGNMENT_FAULT").unwrap_or_default()
 }
 
+#[test]
+#[ignore = "distinct mapped Unix peer for the authenticated publication fixture"]
+fn ssh_restricted_publisher() {
+    assert_eq!(rustix::process::geteuid().as_raw(), 31);
+    let cutoff: u64 = env::var("RF_M201_SSH_LOCAL_CUTOFF_NS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let until = Instant::now() + Duration::from_nanos(cutoff.saturating_sub(monotonic_ns()));
+    let (dir, config) = pg_endpoint();
+    let socket = dir.join(".s.PGSQL.5432");
+    let config = with_user(config, LOGIN);
+    assert_eq!(env::var("RF_M201_SSH_PUBLISH_STARTS").as_deref(), Ok("1"));
+    let mut bytes = Vec::new();
+    io::stdin().take(4097).read_to_end(&mut bytes).unwrap();
+    let prepared = PreparedOrdinary::decode(&bytes).unwrap();
+    let mut allowance = StartupAllowance::provisioned_once();
+    let result = inventory::publish_bound(
+        PeerStartup::guarded(&socket, &config, &mut allowance),
+        &prepared,
+        until,
+    );
+    assert!(allowance.is_spent());
+    if matches!(result, Ok(Publication::Fresh)) {
+        println!("RF_SSH_PEER_FRESH");
+    }
+}
+
+fn publish_ssh_peer(
+    prepared: &PreparedOrdinary,
+    until: Instant,
+) -> Result<Publication, InventoryError> {
+    let ns = monotonic_ns().saturating_add(
+        u64::try_from(
+            remaining(until)
+                .map_err(|_| InventoryError::Unacknowledged)?
+                .as_nanos(),
+        )
+        .unwrap(),
+    );
+    // The scoped descriptor was opened on the DB host, not sent over SSH.
+    // Explicitly preserve it for this one privilege-dropped child.
+    let mut child = Command::new("/usr/bin/timeout")
+        .args(["-k", "0.1s", "2s"])
+        .uid(31)
+        .gid(31)
+        .arg(env::current_exe().unwrap())
+        .args(["--ignored", "--exact", PEER_CASE, "--nocapture"])
+        .env_clear()
+        .env(
+            "NATIVE_PROVIDER_FIXTURE_PG_FD",
+            env::var_os("NATIVE_PROVIDER_FIXTURE_PG_FD").unwrap(),
+        )
+        .env(
+            "NATIVE_PROVIDER_FIXTURE_PG_DB",
+            env::var_os("NATIVE_PROVIDER_FIXTURE_PG_DB").unwrap(),
+        )
+        .env("RF_M201_SSH_LOCAL_CUTOFF_NS", ns.to_string())
+        .env("RF_M201_SSH_PUBLISH_STARTS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| InventoryError::Unacknowledged)?;
+    let written = child.stdin.take().unwrap().write_all(
+        &prepared
+            .canonical_bytes()
+            .map_err(|_| InventoryError::InvalidRecord)?,
+    );
+    let output = child
+        .wait_with_output()
+        .map_err(|_| InventoryError::Unacknowledged)?;
+    if written.is_ok()
+        && output.status.success()
+        && Instant::now() < until
+        && output
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter(|l| *l == b"RF_SSH_PEER_FRESH")
+            .count()
+            == 1
+    {
+        Ok(Publication::Fresh)
+    } else {
+        Err(InventoryError::Unacknowledged)
+    }
+}
+
 pub(super) fn publish(
     port: UnixDatagram,
     upload: &UploadedReturn<'_>,
@@ -197,16 +297,18 @@ fn replacement_publisher() {
     let (dir, config) = pg_endpoint();
     let socket = dir.join(".s.PGSQL.5432");
     let issuer = with_user(config.clone(), "postgres");
-    let owner = Inventory {
-        socket: &socket,
-        config: &issuer,
-    };
     let config = with_user(config, LOGIN);
-    let cutoff_ns = env::var("NATIVE_PROVIDER_FIXTURE_CUTOFF")
-        .unwrap()
-        .parse::<u64>()
-        .unwrap()
-        * 1_000_000_000;
+    let ssh_cutoff = env::var("RF_M201_SSH_LOCAL_CUTOFF_NS").ok();
+    let cutoff_ns = ssh_cutoff.as_ref().map_or_else(
+        || {
+            env::var("NATIVE_PROVIDER_FIXTURE_CUTOFF")
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+                * 1_000_000_000
+        },
+        |value| value.parse().unwrap(),
+    );
     let deadline =
         |ns: u64| Instant::now() + Duration::from_nanos(ns.saturating_sub(monotonic_ns()));
     let mut frame = [0; MAX_FRAME + 1];
@@ -242,8 +344,9 @@ fn replacement_publisher() {
             return Err(InventoryError::Denied);
         }
         starts.take().ok_or(InventoryError::Denied)?;
+        let mut allocation = StartupAllowance::provisioned_once();
         inventory::allocate_original_publisher(
-            &owner,
+            PeerStartup::guarded(&socket, &issuer, &mut allocation),
             LOGIN,
             &request.admission,
             request.confirmed_until_ms,
@@ -255,11 +358,11 @@ fn replacement_publisher() {
         bound_scope = Some((fence.deployment, fence.attempt));
         let publish = |path| {
             starts.take().ok_or(InventoryError::Denied)?;
+            if ssh_cutoff.is_some() {
+                return publish_ssh_peer(&prepared, until.min(Instant::now() + SQL_BUDGET));
+            }
             inventory::publish_bound(
-                &Inventory {
-                    socket: path,
-                    config: &config,
-                },
+                PeerStartup::guarded(path, &config, &mut StartupAllowance::provisioned_once()),
                 &prepared,
                 until.min(Instant::now() + SQL_BUDGET),
             )
@@ -277,12 +380,13 @@ fn replacement_publisher() {
     // unknown. A replacement owner can reconcile by exact original scope.
     if let Some((deployment, attempt)) = bound_scope {
         starts.take().expect("assigned retirement startup");
+        let mut retirement = StartupAllowance::provisioned_once();
         inventory::retire_bound_publisher(
-            &owner,
+            PeerStartup::guarded(&socket, &issuer, &mut retirement),
             &deployment,
             &attempt,
             &scope.commit,
-            Instant::now() + SQL_BUDGET,
+            deadline(cutoff_ns).min(Instant::now() + SQL_BUDGET),
         )
         .unwrap();
     }

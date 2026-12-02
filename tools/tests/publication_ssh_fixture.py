@@ -64,7 +64,7 @@ def forced(case):
     return 0
 
 
-def main():
+def isolate_host():
     # Require the namespace PID 1 caller so the private mounts cannot touch
     # host account files. The invocation also owns disposal of descendants.
     assert os.getpid() == 1 and os.geteuid() == 0
@@ -82,6 +82,10 @@ def main():
     for mount in ("/run", "/var/empty"):
         command("mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", mount)
     command("ip", "link", "set", "lo", "up")
+
+
+def main():
+    isolate_host()
     HOME.mkdir(mode=0o755)
     tools = HOME / "code/tools"
     (tools / "tests").mkdir(parents=True)

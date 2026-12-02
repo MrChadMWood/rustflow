@@ -145,9 +145,10 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
     from tools.tests import provider_upload_ipc_subprocess as role
 
     role.check_namespace()
-    withhold_publication = mode == "replacement-publication-lost"
+    ssh_mode = mode.startswith("replacement-ssh")
+    withhold_publication = mode in ("replacement-publication-lost", "replacement-ssh-lost")
     assignment_fault = mode.removeprefix("replacement-assignment-") if mode.startswith("replacement-assignment-") else ""
-    if withhold_publication or assignment_fault:
+    if withhold_publication or assignment_fault or ssh_mode:
         mode = "replacement"
     fixture = Path(__file__).resolve()
     cases = {
@@ -223,7 +224,14 @@ def main(binary, mode="read", workspace=None, pg_fd=None):
                 (scratch / name).chmod(0o555 if name == "client" else 0o444)
         if mode == "replacement":
             with chdir(scratch):
-                run_replacement(role, test, (pg_fd, "fenced_0", workspace), withhold_publication, assignment_fault)
+                if ssh_mode:
+                    from tools.tests.publication_ssh_postgres import endpoint
+
+                    with endpoint(scratch / "client", os.environ["RF_M201_SSH_SOCKET"], withhold_publication) as ssh:
+                        run_replacement(role, test, (pg_fd, "fenced_0", workspace),
+                                        withhold_publication, assignment_fault, ssh=ssh)
+                else:
+                    run_replacement(role, test, (pg_fd, "fenced_0", workspace), withhold_publication, assignment_fault)
             return
         assignments = None
         if mode == "handoff":
@@ -282,7 +290,7 @@ def queue_client(case, deadline):
             role.check(observed.recv(1) == b"", "terminal acknowledged with a retained right")
 
 
-def run_replacement(role, test, pg, withhold_publication, assignment_fault):
+def run_replacement(role, test, pg, withhold_publication, assignment_fault, *, ssh=None):
     from tools.deployment_assignment import AssignmentError, AssignmentPlan, AssignmentStore
 
     setup = subprocess.run(publisher_test("replacement_provision"), env=replacement_db_env(pg),
@@ -290,6 +298,10 @@ def run_replacement(role, test, pg, withhold_publication, assignment_fault):
                            stdout=subprocess.PIPE, text=True)
     [identity] = [json.loads(line.removeprefix("ASSIGNMENT_DEPLOYMENT "))
                   for line in setup.stdout.splitlines() if line.startswith("ASSIGNMENT_DEPLOYMENT ")]
+    if ssh is not None:
+        [cluster] = [line.removeprefix("ASSIGNMENT_CLUSTER ") for line in setup.stdout.splitlines()
+                     if line.startswith("ASSIGNMENT_CLUSTER ")]
+        ssh = (*ssh, cluster)
     plan = AssignmentPlan(identity["namespace"], identity["incarnation"], "mapped-replacement", 1,
                           13, 256 * 1024**2, 256)
     assignments = AssignmentStore(Path.cwd() / "assignments", plan)
@@ -302,7 +314,7 @@ def run_replacement(role, test, pg, withhold_publication, assignment_fault):
     newer = versions / "produced-v2"
     run_cleanup_case(role, test, producer, handoff=True, pg=pg,
                      withhold_publication=withhold_publication, assignment_slot=(assignments, 0),
-                     assignment_fault=assignment_fault)
+                     assignment_fault=assignment_fault, ssh=ssh)
     reopened = AssignmentStore(Path.cwd() / "assignments", plan)
     try:
         reopened.debit(0, cutoff_ns=monotonic_ns() + 1_000_000_000)
@@ -346,14 +358,14 @@ def run_replacement(role, test, pg, withhold_publication, assignment_fault):
     # identical bytes. Checking just the digest cannot distinguish it.
     newer.write_bytes(exact.read_bytes())
     os.chown(newer, role.PROVIDER, role.PROVIDER)
-    run_cleanup_case(role, test, consumer, handoff=True, pg=pg)
+    run_cleanup_case(role, test, consumer, handoff=True, pg=pg, ssh=ssh)
     exact.unlink()
-    run_cleanup_case(role, test, missing, handoff=True, pg=pg)
+    run_cleanup_case(role, test, missing, handoff=True, pg=pg, ssh=ssh)
     role.check(set(versions.iterdir()) == {newer, versions / "consumed-v1"},
                "unexpected offline object versions")
 
 
-def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fds, cutoff, role):
+def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fds, cutoff, role, ssh):
     from tools.deployment_assignment import AssignmentError
 
     with port:
@@ -384,6 +396,12 @@ def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fd
         def spawn(bound):
             if bound != (deployment["namespace"], deployment["incarnation"], fence["attempt"], scope["commit"]):
                 raise AssignmentError("issuer scope differs from the durable binding")
+            if ssh is not None:
+                from tools.tests.publication_ssh_postgres import start_broker
+
+                ssh_root, _, cluster = ssh
+                return start_broker(ssh_root, scope, cluster, directory, port,
+                                    starts=ISSUER_STARTS, cutoff=cutoff)
             # Python timeout mode sets O_NONBLOCK on this description; the
             # issuer sets bounded SO_RCVTIMEO/SO_SNDTIMEO instead.
             port.setblocking(True)
@@ -396,7 +414,7 @@ def bind_replacement_assignment(assignment, fault, port, directory, env, pass_fd
 
 
 def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publication=False,
-                     assignment_slot=None, assignment_fault=""):
+                     assignment_slot=None, assignment_fault="", ssh=None):
     from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch, ProvisioningError
 
     base = Path.cwd() / case
@@ -567,7 +585,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             process.callback(stop)
             if publisher_port is not None:
                 publisher = bind_replacement_assignment(assignment, assignment_fault, owner_port,
-                                                        publisher_dir, env, pass_fds, cutoff, role)
+                                                        publisher_dir, env, pass_fds, cutoff, role, ssh)
                 if publisher is None:
                     role.check(native.wait(timeout=role.remaining(cutoff)) == 0, "refused caller failed")
                     role.check(not select.select([task_listener], [], [], 0)[0], "refusal entered task launch")
@@ -641,12 +659,19 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
             role.check(task_observer.returncode == expected_status,
                        f"task wrapper was not reaped with expected status: {task_observer.returncode}")
         role.check(not list(endpoint.iterdir()), "owner left a listener path")
-        try:
-            os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except ChildProcessError:
-            pass
+        if ssh is not None:
+            # The enclosing fixture owns the one daemon independently. Keep
+            # checking for unaccounted per-attempt children, including zombies.
+            _, server, _ = ssh
+            role.check(server.poll() is None and len(Path("/proc/thread-self/children").read_text().split()) == 1,
+                       "owner left a child beyond the separately supervised SSH fixture server")
         else:
-            raise RuntimeError("owner left a child")
+            try:
+                os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                pass
+            else:
+                raise RuntimeError("owner left a child")
         if replacement:
             assert_replacement_trace(role, case, data, withhold_publication)
             print(f"{case}: reaped native worker pid={native.pid}", flush=True)

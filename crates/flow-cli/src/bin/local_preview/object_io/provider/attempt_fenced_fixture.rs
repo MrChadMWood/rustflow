@@ -92,6 +92,13 @@ fn deployment_owned_replacement_postgres() {
 }
 
 #[test]
+#[ignore = "requires cached postgres:16.4, Linux namespaces, stock OpenSSH and offline Botocore"]
+fn deployment_owned_replacement_ssh_postgres() {
+    run_fixture("replacement-ssh");
+    run_fixture("replacement-ssh-lost");
+}
+
+#[test]
 #[ignore = "requires cached postgres:16.4, Linux mapped roles and offline Botocore"]
 fn deployment_owned_replacement_publication_lost_postgres() {
     run_fixture("replacement-publication-lost");
@@ -113,6 +120,7 @@ fn publication_lost() -> bool {
 fn replacement_receipt_caller() {
     assert_eq!(rustix::process::geteuid().as_raw(), 2);
     assert_eq!(rustix::process::getegid().as_raw(), 2);
+    assert!(File::open("/run/rfpg/client").is_err());
     assert!(!Path::new("replacement-producer").try_exists().unwrap());
     assert_eq!(
         Path::new("shared-versions").read_dir().unwrap_err().kind(),
@@ -708,6 +716,7 @@ pub(super) fn replacement(
     assert_eq!(root.file_name().unwrap(), case);
     assert_eq!(rustix::process::geteuid().as_raw(), 2);
     assert_eq!(rustix::process::getegid().as_raw(), 2);
+    assert!(File::open("/run/rfpg/client").is_err());
     assert_eq!(
         fs::read_dir("../shared-versions").unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
@@ -745,6 +754,7 @@ def check_role():
     import builtins, os
     assert builtins.fixture_task_startup_verified
     assert not os.access({shared:?}, os.X_OK)
+    assert not os.access("/run/rfpg/client", os.R_OK)
 
 @task(output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
 def produce():
