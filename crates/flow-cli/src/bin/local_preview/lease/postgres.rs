@@ -12,7 +12,7 @@ use tokio_postgres::Config;
 
 const EXCHANGE_BUDGET: Duration = Duration::from_millis(900);
 // The Unix socket and headroom for the current-thread reactor's descriptors.
-const CONTROL_FDS: u64 = 8;
+pub(in crate::runner) const CONTROL_FDS: u64 = 8;
 
 pub(in crate::runner) struct ReservedControl {
     control: Control,

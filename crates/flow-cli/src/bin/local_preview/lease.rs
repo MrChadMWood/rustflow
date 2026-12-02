@@ -27,6 +27,11 @@ pub(super) struct Window {
 }
 
 impl Window {
+    #[cfg(test)]
+    pub(super) fn acknowledged_cutoffs(self) -> (i64, Instant) {
+        (self.until_ms, self.stop_at)
+    }
+
     fn new(started: Instant, until_ms: i64, stop_at: Instant) -> Self {
         Self {
             // Sample before the command. Transaction/ack latency never counts

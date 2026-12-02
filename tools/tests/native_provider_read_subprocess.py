@@ -305,7 +305,8 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None):
         os.chown(gate, role.CALLER, role.CALLER)
     # Linux monotonic epoch, exactly representable in both languages at this
     # precision. Includes caller startup, bind, exec, accept and SDK work.
-    cutoff = monotonic_ns() // 1_000_000_000 + (3 if case in ("cleanup-unknown", "cleanup-task-aborted") else 8)
+    budget = {"replacement-producer": 22, "cleanup-unknown": 3, "cleanup-task-aborted": 3}
+    cutoff = monotonic_ns() // 1_000_000_000 + budget.get(case, 8)
     setup = (
         "import os, sys, traceback\n"
         "sys.path.insert(0, '/proc/self/cwd')\n"

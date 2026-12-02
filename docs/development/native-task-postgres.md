@@ -273,6 +273,11 @@ miss while the first writer is unresolved, and a separately acknowledged stale
 rejection after native cancellation. It uses a deterministic reader, with no
 S3 service or PUT, and checks that replay adds no attempts or outbox events.
 
+The [role-separated provider replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-ordinary-return-opt-in)
+also joins these owners in one producer attempt: a timely renewal during the
+Python body, a single exact provider verification, and metadata-only resolution
+after the final acceptance acknowledgement is withheld.
+
 ## Restore a native metadata cut
 
 This operator workflow requires a **trusted, current-format full dump of a

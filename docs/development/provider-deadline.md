@@ -452,9 +452,24 @@ Use the command above with the exact test name
 `runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_postgres`.
 This case starts with an empty database and empty offline object store. A native
 worker submits the graph and runs its ordinary producer under the existing
-deployment-owned Python launch. One sealed PUT and one exact verifier GET
-precede PostgreSQL acceptance of `{"count":41}` at version `produced+1/=`.
-There is no seeded predecessor.
+deployment-owned Python launch. The producer keeps its original 22-second
+fixture cutoff inside its first acknowledged lease and runs long enough for a
+real renewal on the reserved PostgreSQL control owner. Preparation checks the
+existing lease watch as well as the fixed cutoff; the watch can stop it earlier,
+not extend provider or task-launch permission. The renewed lease is acknowledged
+before acceptance and SQL confirms it was capped at the original persisted task
+deadline. This does not demonstrate provider work beyond the first lease.
+
+One sealed PUT and one exact verifier GET precede PostgreSQL acceptance of
+`{"count":41}` at version `produced+1/=`. There is no seeded predecessor. The
+fixture withholds only the final acceptance connection's `COMMIT` response and
+`ReadyForQuery` after PostgreSQL commits. The caller reports unacknowledged, not
+success or rollback. The retired connection cannot be used again. An independent
+observer sees the receipt and bundle, and a separately reserved owner resolves
+the same in-memory completion and bundle from metadata alone. The fixture checks
+one native attempt, one producer outbox entry, one PUT and one output GET. The
+renewal, acceptance and resolution slots remain charged; local socket closure
+does not prove server cleanup or refund capacity.
 
 The fixture waits for the producer worker to exit and reaps it, checks its
 caller-private marker, and removes the entire producer attempt directory. It
@@ -465,7 +480,8 @@ resolves the input solely from the acknowledged claim and verified producer
 receipt/bundle. The GET selects the accepted version and digest even though
 another version of the same key contains identical bytes. The ordinary Python
 consumer checks it received a `dict` with integer `41` and returns
-`{"count":42}`, which is separately uploaded, verified and accepted.
+`{"count":42}`, which is separately uploaded, verified and accepted with a
+timely final response on its own deadline-owned connection.
 
 For the refusal, the fixture removes only the accepted version and starts
 another fresh worker for a distinct downstream task, not a retry. It claims
@@ -479,4 +495,5 @@ The provider (UID 1) alone among subprocess roles accesses the versioned
 fixture files. The Python task (UID 3) has no PostgreSQL socket FD or direct
 artifact-store access. This is a local opt-in worker replacement fixture, not
 same-UID sandboxing, installed or cross-host qualification, a live S3 test,
-remote TLS, or a solution for bounded PostgreSQL acknowledgements.
+remote TLS, durable completion spooling, confirmed PostgreSQL backend cleanup,
+or a claim of aggregate admission across workers.

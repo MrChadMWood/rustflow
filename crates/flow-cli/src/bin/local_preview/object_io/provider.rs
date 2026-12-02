@@ -173,6 +173,15 @@ impl ProviderObjects {
         limit: u64,
         deadline: Instant,
     ) -> Result<Receipt, PgError> {
+        let reader = self.acceptance_reader(permit, bundle)?;
+        store.complete_s3_bundle(completion, bundle, &reader, limit, deadline)
+    }
+
+    pub(in crate::runner) fn acceptance_reader<'a>(
+        &'a self,
+        permit: &'a ProviderPermit<'a>,
+        bundle: &'a ResultBundle,
+    ) -> Result<impl S3VersionReader + 'a, PgError> {
         let ProposedOutcome::Succeeded {
             returned: Some(ReturnValue::Artifact(reference)),
             ..
@@ -182,7 +191,7 @@ impl ProviderObjects {
         };
         let mut reader = self.reader(permit, reference).map_err(PgError::Artifact)?;
         reader.require_cleanup = true;
-        store.complete_s3_bundle(completion, bundle, &reader, limit, deadline)
+        Ok(reader)
     }
 
     fn reader<'a>(
@@ -374,6 +383,15 @@ mod tests {
     }
 
     fn admission(cap: u64, tasks: u64) -> (LocalAdmission, Demand) {
+        admission_with_control(cap, tasks, 1, 1)
+    }
+
+    fn admission_with_control(
+        cap: u64,
+        tasks: u64,
+        control_slots: u64,
+        control_fds: u64,
+    ) -> (LocalAdmission, Demand) {
         let task: Task = serde_json::from_value(serde_json::json!({
             "name": "out", "inputs": {},
             "output_codec": {"id": "json", "version": 1, "max_bytes": cap},
@@ -387,8 +405,8 @@ mod tests {
             stage_bytes: 2 * cap * tasks,
             fds: 64,
             providers: tasks,
-            control_slots: 1,
-            control_fds: 1,
+            control_slots,
+            control_fds,
             attempt_fds: 8,
             provider_fds: 8,
         })
@@ -691,7 +709,12 @@ mod tests {
             for fd in ["0", "1", "2", pg_fd.as_str()] {
                 assert!(baseline.iter().any(|(name, _)| name == fd));
             }
-            let (pool, _) = admission(192_000, 1);
+            let (pool, _) = admission_with_control(
+                192_000,
+                1,
+                3,
+                3 * crate::runner::lease::postgres::CONTROL_FDS,
+            );
             super::attempt_fenced_fixture::replacement(&case, &provider, handoff.unwrap(), &pool);
             assert_eq!(fds(), baseline);
             return;

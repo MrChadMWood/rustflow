@@ -89,18 +89,7 @@ impl UploadedReturn<'_> {
         byte_limit: u64,
         deadline: Instant,
     ) -> Result<flow_model::native_task::Receipt, flow_store_postgres::Error> {
-        use flow_model::{
-            native_task::Rejection,
-            result_bundle::{ProposedOutcome, ReturnValue},
-        };
-
-        if completion.fence != self.claim.fence
-            || !matches!(bundle.proposal(), ProposedOutcome::Succeeded {
-                returned: Some(ReturnValue::Artifact(reference)), ..
-            } if reference == &self.reference)
-        {
-            return Err(Rejection::Invalid.into());
-        }
+        self.check_envelope(completion, bundle)?;
         // Replay remains metadata-only even once this attempt loses local
         // authority; an expired verification deadline prevents even a
         // zero-byte fresh GET.
@@ -117,6 +106,56 @@ impl UploadedReturn<'_> {
             self.limit.min(byte_limit),
             deadline,
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn complete_owned(
+        &self,
+        store: &mut flow_store_postgres::owned_control::Acceptance,
+        completion: &flow_model::native_task::Completion,
+        bundle: &flow_model::result_bundle::ResultBundle,
+        preflight: Instant,
+        acceptance: Instant,
+    ) -> Result<flow_model::native_task::Receipt, flow_store_postgres::Error> {
+        use flow_store_postgres::{Error as PgError, owned_control::CompletionDeadlines};
+
+        self.check_envelope(completion, bundle)?;
+        self.check().map_err(|_| PgError::ControlUnacknowledged)?;
+        let reader = self.provider.acceptance_reader(&self.permit, bundle)?;
+        store.complete_s3_bundle(
+            completion,
+            bundle,
+            &reader,
+            self.limit,
+            CompletionDeadlines {
+                // The cleanup owner requires its exact attached deadline, not
+                // a second conversion of the deployment's monotonic cutoff.
+                artifact: self.deadline,
+                preflight: preflight.min(self.deadline),
+                acceptance: acceptance.min(self.deadline),
+            },
+        )
+    }
+
+    #[cfg(test)]
+    fn check_envelope(
+        &self,
+        completion: &flow_model::native_task::Completion,
+        bundle: &flow_model::result_bundle::ResultBundle,
+    ) -> Result<(), flow_store_postgres::Error> {
+        use flow_model::{
+            native_task::Rejection,
+            result_bundle::{ProposedOutcome, ReturnValue},
+        };
+
+        if completion.fence != self.claim.fence
+            || !matches!(bundle.proposal(), ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(reference)), ..
+            } if reference == &self.reference)
+        {
+            return Err(Rejection::Invalid.into());
+        }
+        Ok(())
     }
 }
 
@@ -142,11 +181,33 @@ pub(super) fn prepare(
 pub(super) fn stage<'a>(
     pool: &'a LocalAdmission,
     entry: &Entry<'_>,
+    authority: (&'a Admission, Instant),
+    inputs: ResolvedInputs<'_>,
+    objects: &ObjectPlan,
+    provider: (&'a ProviderObjects, ProviderHandoff),
+    launch: child::Launch<'_>,
+) -> Result<Staged<'a>, Failure> {
+    stage_with(
+        pool,
+        entry,
+        authority,
+        inputs,
+        objects,
+        provider,
+        (launch, || true),
+    )
+}
+
+/// An additional authority check can stop preparation earlier but cannot widen
+/// the original fixed provider budget, even after an acknowledged renewal.
+pub(super) fn stage_with<'a>(
+    pool: &'a LocalAdmission,
+    entry: &Entry<'_>,
     (claim, claim_started): (&'a Admission, Instant),
     inputs: ResolvedInputs<'_>,
     objects: &ObjectPlan,
     (provider, handoff): (&'a ProviderObjects, ProviderHandoff),
-    launch: child::Launch<'_>,
+    (launch, authorized): (child::Launch<'_>, impl Fn() -> bool),
 ) -> Result<Staged<'a>, Failure> {
     check_claim(entry, claim).map_err(Failure::ChildOrAuthority)?;
     if matches!(launch, child::Launch::Direct(_))
@@ -175,7 +236,7 @@ pub(super) fn stage<'a>(
     let deadline = provider
         .attach(handoff, &mut provider_permit)
         .map_err(Failure::Admission)?;
-    let live = || live(claim, claim_started, deadline);
+    let live = || authorized() && live(claim, claim_started, deadline);
     let check = || check(&provider_permit, live);
     let mut child_slot = ChildSlot {
         permit: Some(local),

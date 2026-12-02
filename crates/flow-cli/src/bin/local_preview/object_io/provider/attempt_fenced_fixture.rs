@@ -2,26 +2,42 @@
 
 use super::{S3VersionRead, S3VersionReadError, S3VersionReader};
 use crate::runner::{
-    Entry, child, object_reference, predecessor_bundle, provider_attempt::UploadedReturn,
+    Entry,
+    admission::LocalAdmission,
+    child,
+    lease::postgres::{CONTROL_FDS, ReservedControl},
+    object_reference, predecessor_bundle,
+    provider_attempt::UploadedReturn,
     verify_predecessor,
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
-    native_task::{Admission, Cancellation, Completion, OutcomeStatus, Rejection, TaskCommands},
+    native_task::{
+        Admission, Cancellation, Completion, Deployment, OutcomeStatus, Receipt, Rejection,
+        TaskCommands,
+    },
     ordinary_object::ObjectPlan,
     preview_submission::PreviewSubmission,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::NAMESPACE;
-use flow_store_postgres::{Error, PostgresTasks};
+use flow_store_postgres::{Error, PostgresTasks, owned_control::Acceptance};
 use postgres::{Client, Config, NoTls};
 use std::{
     env,
-    path::Path,
+    os::unix::net::UnixListener,
+    path::{Path, PathBuf},
     process::Command,
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
+
+#[path = "../../../../../../flow-store-postgres/tests/support/renewal_ack.rs"]
+mod fixture;
+#[path = "../../../../../../flow-store-postgres/tests/support/hold_commit.rs"]
+mod relay;
 
 const RETAINED_COMMIT: &str = "fixture:retained";
 const OUTPUT_COMMIT: &str = "fixture:ordinary-return";
@@ -51,21 +67,124 @@ fn run_fixture(mode: &str) {
     assert!(status.success());
 }
 
-fn connect() -> Client {
+fn pg_endpoint() -> (PathBuf, tokio_postgres::Config) {
     let fd = env::var("NATIVE_PROVIDER_FIXTURE_PG_FD")
         .unwrap()
         .parse::<u32>()
         .unwrap();
     let db = env::var("NATIVE_PROVIDER_FIXTURE_PG_DB").unwrap();
     assert!(matches!(db.as_str(), "fenced_0" | "fenced_1"));
-    Config::new()
-        .host(&format!("/proc/self/fd/{fd}"))
+    let mut config = tokio_postgres::Config::new();
+    config
+        .ssl_mode(tokio_postgres::config::SslMode::Disable)
         .user("postgres")
-        .dbname(&db)
+        .dbname(&db);
+    (PathBuf::from(format!("/proc/self/fd/{fd}")), config)
+}
+
+fn connect() -> Client {
+    let (dir, config) = pg_endpoint();
+    Config::from(config)
+        .host_path(dir)
         .connect_timeout(Duration::from_secs(3))
         .options("-c lock_timeout=3000 -c statement_timeout=5000")
         .connect(NoTls)
         .expect("disposable fixture's PostgreSQL Unix socket")
+}
+
+fn attach_acceptance(
+    pool: &LocalAdmission,
+    path: &Path,
+    config: &tokio_postgres::Config,
+    deployment: &Deployment,
+    cutoff: Instant,
+) -> Acceptance {
+    // Each test owner gets its own slot, even for metadata resolution. Socket
+    // EOF, or a successful reply, is not a backend cleanup acknowledgement.
+    pool.try_control(CONTROL_FDS).unwrap().retain();
+    Acceptance::attach(
+        path,
+        config,
+        deployment.clone(),
+        cutoff.min(Instant::now() + Duration::from_millis(900)),
+    )
+    .unwrap()
+}
+
+fn accept_replacement(
+    pool: &LocalAdmission,
+    observer: &PostgresTasks,
+    upload: &UploadedReturn<'_>,
+    (completion, bundle): (&Completion, &ResultBundle),
+    cutoff: Instant,
+    withhold: bool,
+) -> Receipt {
+    let (dir, config) = pg_endpoint();
+    let upstream = dir.join(".s.PGSQL.5432");
+    let attach = |path| attach_acceptance(pool, path, &config, observer.deployment(), cutoff);
+    let complete = |owner: &mut Acceptance| {
+        let now = Instant::now();
+        upload.complete_owned(
+            owner,
+            completion,
+            bundle,
+            cutoff.min(now + Duration::from_millis(900)),
+            cutoff.min(now + Duration::from_secs(3)),
+        )
+    };
+    if !withhold {
+        return complete(&mut attach(&upstream)).unwrap();
+    }
+
+    let path = Path::new("private/acceptance.sock");
+    let listener = UnixListener::bind(path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let receipt = thread::scope(|scope| {
+        let (held, wait_held) = mpsc::sync_channel(1);
+        let (closed, wait_closed) = mpsc::sync_channel(1);
+        let (release, wait_release) = mpsc::sync_channel(1);
+        // Attach snapshot, preflight snapshot, then final acceptance.
+        let relay =
+            scope.spawn(|| relay::hold_commit(listener, &upstream, 3, held, closed, wait_release));
+        let mut owner = attach(path);
+        let result = complete(&mut owner);
+        assert!(
+            matches!(result, Err(Error::ControlUnacknowledged)),
+            "{result:?}"
+        );
+        let io_limit = Duration::from_secs(1);
+        wait_held.recv_timeout(io_limit).unwrap();
+        assert!(wait_closed.recv_timeout(io_limit).unwrap());
+        assert!(matches!(
+            owner.replay_s3_bundle(completion, bundle, cutoff),
+            Err(Error::ControlUnacknowledged)
+        ));
+        let persisted = observer.lookup(&completion.commit).unwrap().unwrap();
+        assert_eq!(persisted.completion, *completion);
+        assert_eq!(
+            observer.lookup_bundle(&completion.commit).unwrap().as_ref(),
+            Some(bundle)
+        );
+        let mut resolution = attach(&upstream);
+        assert_eq!(
+            resolution
+                .replay_s3_bundle(completion, bundle, cutoff)
+                .unwrap(),
+            Some(persisted.clone())
+        );
+        drop(resolution);
+        drop(owner);
+        // Renewal, acceptance and resolution were distinct, retained charges.
+        assert!(pool.try_control(CONTROL_FDS).is_err());
+        release.send(()).unwrap();
+        relay.join().unwrap();
+        println!(
+            "replacement-producer: final COMMIT unacknowledged; exact metadata-only resolution"
+        );
+        persisted
+    });
+    std::fs::remove_file(path).unwrap();
+    receipt
 }
 
 /// Seed only the already-retained predecessor from the same preloaded offline
@@ -278,7 +397,7 @@ pub(super) fn replacement(
     case: &str,
     provider: &super::ProviderObjects,
     handoff: crate::runner::admission::provider_handoff::ProviderHandoff,
-    pool: &crate::runner::admission::LocalAdmission,
+    pool: &LocalAdmission,
 ) {
     use crate::runner::{provider_attempt, wire::Task};
     use flow_model::{
@@ -324,6 +443,8 @@ def check_role():
 @task(output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
 def produce():
     check_role()
+    import time
+    time.sleep(12)  # exercise the real renewal cadence during the Python body
     return {{"count": 41}}
 
 @task(inputs={{"value":"produce"}}, output_codec={{"id":"json", "version":1, "max_bytes":{CAP}}})
@@ -376,27 +497,49 @@ def missing(value):
         retained: Default::default(),
         retained_objects: Default::default(),
     });
-    let mut store = if index == 0 {
-        let mut store = PostgresTasks::initialize_local_preview(connect()).unwrap();
+    let provider_cutoff = handoff.deadline().unwrap();
+    let (mut store, native_cutoff) = if index == 0 {
+        let mut admin = connect();
+        let (version, now): (String, i64) = {
+            let row = admin.query_one(
+                "SELECT current_setting('server_version_num'), floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint", &[],
+            ).unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(version, "160004");
+        let cutoff = now + 42_000;
+        let mut store = PostgresTasks::initialize_local_preview(admin).unwrap();
         store
-            .submit_shared_object_plan(
+            .submit_shared_object_plan_with_deadlines(
                 &entries.each_ref().map(|entry| PreviewSubmission {
                     invocation: &entry.invocation,
                     predecessors: &entry.predecessors,
                     retry: None,
                 }),
                 &objects,
+                &[(NAMES[0].into(), cutoff)].into(),
             )
             .unwrap();
-        store
+        (store, Some(cutoff))
     } else {
-        PostgresTasks::open_local_preview(connect()).unwrap()
+        (PostgresTasks::open_local_preview(connect()).unwrap(), None)
     };
     let observer = PostgresTasks::open_local_preview(connect()).unwrap();
     let entry = &entries[index];
     let commit = COMMITS[index];
     assert!(observer.lookup(commit).unwrap().is_none());
     let worker = store.register_worker(case).unwrap();
+    let control = native_cutoff.map(|_| {
+        let (dir, config) = pg_endpoint();
+        ReservedControl::attach(
+            pool,
+            &dir.join(".s.PGSQL.5432"),
+            &config,
+            store.deployment().clone(),
+            provider_cutoff,
+        )
+        .unwrap()
+    });
     let started = Instant::now();
     let claim = store
         .claim(&entry.invocation.id, &worker, child::LEASE_MS)
@@ -429,15 +572,34 @@ def missing(value):
     };
     let address = env::var("NATIVE_PROVIDER_FIXTURE_TASK_ADDRESS").unwrap();
     let exchange = child::DeploymentExchange::receive(&address);
-    let result = provider_attempt::stage(
-        pool,
-        entry,
-        (&claim, started),
-        (Default::default(), inputs),
-        &objects,
-        (provider, handoff),
-        child::Launch::DeploymentFixture(&exchange),
-    );
+    let stage = |watch: Option<&crate::runner::lease::Watch>| {
+        provider_attempt::stage_with(
+            pool,
+            entry,
+            (&claim, started),
+            (Default::default(), inputs),
+            &objects,
+            (provider, handoff),
+            (child::Launch::DeploymentFixture(&exchange), || {
+                watch.is_none_or(|watch| watch.check().is_ok())
+            }),
+        )
+    };
+    let result = if let Some(control) = control {
+        let (result, window) = control
+            .supervise(&claim, started, |watch| Ok(stage(Some(watch))))
+            .unwrap();
+        let (until_ms, stop_at) = window.acknowledged_cutoffs();
+        assert!(until_ms > claim.lease_until_ms);
+        assert_eq!(Some(until_ms), native_cutoff);
+        assert_eq!(stop_at, provider_cutoff);
+        println!(
+            "{case}: timely renewal capped at original native cutoff; provider cutoff unchanged"
+        );
+        result
+    } else {
+        stage(None)
+    };
     assert!(observer.lookup(commit).unwrap().is_none());
     assert!(observer.lookup_bundle(commit).unwrap().is_none());
     let mut pending = observer.pending_outcomes(16).unwrap();
@@ -474,15 +636,14 @@ def missing(value):
         }
     );
     let (completion, bundle) = envelope(&claim, upload.reference(), commit);
-    let receipt = upload
-        .complete(
-            &mut store,
-            &completion,
-            &bundle,
-            CAP,
-            started + Duration::from_millis(u64::from(child::LEASE_MS)),
-        )
-        .unwrap();
+    let receipt = accept_replacement(
+        pool,
+        &observer,
+        &upload,
+        (&completion, &bundle),
+        provider_cutoff,
+        index == 0,
+    );
     assert_eq!(receipt.completion, completion);
     assert_eq!(observer.lookup(commit).unwrap(), Some(receipt));
     assert_eq!(observer.lookup_bundle(commit).unwrap(), Some(bundle));
@@ -491,6 +652,24 @@ def missing(value):
     let mut observed = observer.pending_outcomes(16).unwrap();
     observed.sort_unstable();
     assert_eq!(observed, pending);
+    if let Some(cutoff) = native_cutoff {
+        let id = &claim.invocation.id;
+        // One dispatch, one accepted result, no native or local repeat.
+        let mut sql = connect();
+        let rows = sql.query(
+            "SELECT a.id, a.deadline_ms, a.state, i.deadline_at_ms
+             FROM flow_native_v1.attempt a JOIN flow_native_v1.invocation i USING (run, revision, task)
+             WHERE a.run = $1 AND a.revision = $2 AND a.task = $3",
+            &[&id.run, &id.revision, &id.task],
+        ).unwrap();
+        let [row] = rows.as_slice() else {
+            panic!("expected exactly one producer attempt")
+        };
+        assert_eq!(row.get::<_, String>(0), claim.fence.attempt);
+        assert_eq!(row.get::<_, i64>(1), cutoff);
+        assert_eq!(row.get::<_, &str>(2), "complete");
+        assert_eq!(row.get::<_, i64>(3), cutoff);
+    }
     println!(
         "{case}: SQL accepted {commit}, {}",
         upload.reference().blob_digest()

@@ -31,6 +31,11 @@ pub(in crate::runner) struct ProviderHandoff {
 }
 
 impl ProviderHandoff {
+    #[cfg(test)]
+    pub(in crate::runner) fn deadline(&self) -> Result<Instant, Refusal> {
+        cutoff(self.cutoff_ns)
+    }
+
     pub(in crate::runner) fn receive(
         self,
         permit: &mut ProviderPermit<'_>,
