@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import shutil
 import socket
 import subprocess
@@ -16,11 +17,25 @@ from tools.tests.publication_ssh_postgres import start_broker
 from tools.tests.versioned_https_fixture import BUCKET, CONSUMED, PRODUCED, key, versions
 
 
+def check_before_spawn(stdin, selection_path, grant, transferred):
+    fields = ("plan_sha256", "invocation", "worker", "commit", "cutoff_ns", "deployment", "starts", "stage_bytes", "fds")
+    assert json.loads(selection_path.read_bytes()) == {field: grant[field] for field in fields}
+    assert all(end.fileno() == -1 for end in transferred)
+    # Do not peek SCM_RIGHTS (a peek can duplicate rights). Readability and
+    # hangup together mean data is already queued and the writer is gone.
+    poll = select.poll()
+    poll.register(stdin, select.POLLIN | select.POLLHUP)
+    [(fd, events)] = poll.poll(0)
+    assert fd == stdin.fileno() and events & select.POLLIN and events & select.POLLHUP
+
+
 def journey(role, pg, identity, cluster, assignments, ssh, tls, admin):
     from tools.tests.native_provider_read_subprocess import replacement_db_env
     from tools.tests.publication_tls_fixture import ROLES, credentials
 
     root = Path.cwd()
+    assert len({os.geteuid(), role.CALLER, role.PROVIDER, role.TASK, 31, 32}) == 6
+    (root / "shared-versions").mkdir(mode=0o700)  # recovery sees no provider files
     source = '''from flow_sdk.local import task
 import builtins
 import os
@@ -96,6 +111,8 @@ def consume(value):
                 "stage_bytes": 256 * 1024**2, "fds": 256, "address": f"127.0.0.1:{tls[1]}",
                 "server_name": "db.fixture.invalid", "database": pg[1], "ca_der": ca, **logins}
             def spawn_worker(stdin):
+                check_before_spawn(stdin, root / "assignments" / f"slot-{slot}-selection", grant,
+                                   (task, provider, publisher))
                 return subprocess.Popen([binary, "--assigned-stdio", str(os.geteuid()), str(os.getegid())],
                     stdin=stdin, user=role.CALLER, group=role.CALLER, extra_groups=(),
                     env={}, cwd=case_path, close_fds=True)
@@ -133,14 +150,39 @@ def consume(value):
                 result = child.wait(timeout=max(.01, cutoff + 1 - monotonic()))
                 assert result == 0, (child.pid, result, [path.name for path in data.iterdir()])
             assert not list(endpoint.iterdir())
+            scope_file = json.loads((ssh / f"owner-scope-{publisher_role}").read_text())
+            assert scope_file["fence"] == fence and scope_file["publisher_role"] == publisher_role
+            assert scope_file["scope"] == {**identity, "database": pg[1], "cluster": cluster,
+                                           "attempt": fence["attempt"], "commit": assignment.commit}
+            assert (ssh / f"spend-{publisher_role}/ssh-spent").read_text() == assignment.commit
+            assert assignments.read_binding(slot) == (identity["namespace"], identity["incarnation"],
+                                                       fence["attempt"], assignment.commit)
         return assignment.commit, (data / "put.trace").read_text().splitlines(), (data / "get.trace").read_text().splitlines()
 
     workspace = identity["namespace"]
+    recovery_cfg = credentials(Path(os.environ["RF_M201_TLS_DIRECTORY"]), root / "installed-recovery-tls", 32, ROLES[3:])
+    from tools.deployment_assignment import AssignmentPlan, AssignmentStore
+
+    recovery = AssignmentStore(root / "installed-recovery-assignments", AssignmentPlan(
+        workspace, identity["incarnation"], "installed-replay", 2, 2, 1, 32))
+    recovery.initialize()
+
+    def replay(slot, task, commit, version):
+        grant = recovery.debit(slot, cutoff_ns=monotonic_ns() + 8_000_000_000)
+        env = {"RF_M201_TLS_PRIVATE": str(recovery_cfg), "RF_M201_TLS_PORT": str(tls[1]),
+               "RF_M201_TLS_DEPLOYMENT": json.dumps(identity), "RF_M201_TLS_CALLER_STARTS": str(grant.sql_starts),
+               "NATIVE_PROVIDER_FIXTURE_RECOVERY_COMMIT": commit, "RF_M201_EXPECT_VERSION": version,
+               "RF_M201_EXPECT_TASK": task}
+        grant.start_caller(lambda: subprocess.run([root / "client", "--ignored", "--exact",
+            "runner::object_io::provider::attempt_fenced_fixture::replacement_receipt_caller", "--nocapture"],
+            user=32, group=32, extra_groups=(), stdin=subprocess.DEVNULL, env=env, timeout=8, check=True))
+
     producer, put, get = execute(0, "replacement-producer", "produce", "rf_publisher")
     [pinned] = versions(admin, workspace, PRODUCED)
     assert put == ["factory", "versioning", "PUT", f"version {pinned}"]
     assert get == ["factory", "GET", f"exact-version {pinned}"]
     shutil.rmtree(root / "replacement-producer")
+    replay(0, "produce", producer, pinned)
     newest = admin.put_object(Bucket=BUCKET, Key=key(workspace, PRODUCED), Body=PRODUCED)["VersionId"]
     assert versions(admin, workspace, PRODUCED) == {newest: True, pinned: False}
     consumer, put, get = execute(1, "replacement-consumer", "consume", "rf_replacement")
@@ -148,6 +190,9 @@ def consume(value):
     assert put == ["factory", "versioning", "PUT", f"version {returned}"]
     assert get == ["factory", "GET", f"exact-version {pinned}", "factory", "GET", f"exact-version {returned}"]
     assert producer != consumer
+    assert (ssh / "rf_publisher.pub").read_bytes() != (ssh / "rf_replacement.pub").read_bytes()
+    shutil.rmtree(root / "replacement-consumer")
+    replay(1, "consume", consumer, returned)
     print("PASS installed operator attempts: separate native commits and scoped SSH publisher ACKs; exact pinned HTTPS input", flush=True)
 
 

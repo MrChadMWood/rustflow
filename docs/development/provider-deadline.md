@@ -485,18 +485,56 @@ disposable fixture stages the qualified SDK wheel in a new venv and uses
 local setup for the exact plan and registrations, then exercises both installed
 programs against PostgreSQL and HTTPS versioned storage.
 
-Install `flow-shared-worker` with `cargo install --offline --locked --debug
---path crates/flow-cli --bin flow-shared-worker --features operator-shared-worker
---root "$fixture/install"`. With the provisioned fixture inputs above, set
-`RF_M201_INSTALLED_WORKER`, `RF_M201_INSTALLED_OWNER` and
-`RF_M201_INSTALLED_SDK` to the installed binaries and the qualified SDK wheel
-respectively, then run:
+For the successor exact-cut run (only after the coordinator releases the
+fixture resources), build all three artifacts from the clean successor
+checkout. Set `BOTOCORE_INPUT` to the absolute path of a separately provisioned,
+read-only Botocore 1.44.10 package directory including dependencies; do not
+use a frozen job's input, installation, Cargo target or scratch. Use a
+resolved absolute CPython 3.14 executable. Example from the successor root:
 
 ```sh
+set -eu
+unset PYTHONPATH PYTHONHOME PYTHONOPTIMIZE DOCKER_HOST DOCKER_CONTEXT
+export RF_M201_SOURCE=$(git rev-parse HEAD)
+test -z "$(git status --porcelain=v1 --untracked-files=all)"
+export RF_M201_RUN_ROOT=$(mktemp -d /tmp/opencode/m201-provisioning-successor.XXXXXX)
+chmod 755 "$RF_M201_RUN_ROOT"
+cd "$(git rev-parse --show-toplevel)"
+r=$RF_M201_RUN_ROOT
+mkdir "$r/fixture" "$r/build-tmp" "$r/inputs"
+chmod 755 "$r/fixture"
+cp -a "$BOTOCORE_INPUT" "$r/inputs/botocore-packages"
+export NATIVE_PROVIDER_FIXTURE_DEPS="$r/inputs/botocore-packages"
+export NATIVE_PROVIDER_FIXTURE_PYTHON=$(realpath /usr/bin/python3.14)
+export CARGO_TARGET_DIR="$r/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export TMPDIR="$r/build-tmp"
+cargo install --offline --locked --debug -j2 --path crates/flow-cli \
+  --features operator-shared-worker --bin flow-shared-worker --bin flow-publication-owner --root "$r/install"
+"$NATIVE_PROVIDER_FIXTURE_PYTHON" -B tools/build_local_preview.py --offline --jobs 2 --out-dir "$r/wheel"
+export RF_M201_INSTALLED_WORKER="$r/install/bin/flow-shared-worker"
+export RF_M201_INSTALLED_OWNER="$r/install/bin/flow-publication-owner"
+set -- "$r"/wheel/*.whl
+test "$#" = 1 && test -f "$1"
+export RF_M201_INSTALLED_SDK="$1"
+export RF_M201_INSTALLED_WORKER_SHA256=$(sha256sum "$RF_M201_INSTALLED_WORKER" | cut -d' ' -f1)
+export RF_M201_INSTALLED_OWNER_SHA256=$(sha256sum "$RF_M201_INSTALLED_OWNER" | cut -d' ' -f1)
+export RF_M201_INSTALLED_SDK_SHA256=$(sha256sum "$RF_M201_INSTALLED_SDK" | cut -d' ' -f1)
+export TMPDIR="$r/fixture"
 cargo test --offline --locked -p flow-cli --features remote-pg-inventory-test \
-  --bin flow-local -- --ignored --exact \
+  -j2 --bin flow-local -- --ignored --exact \
   runner::object_io::provider::attempt_fenced_fixture::installed_shared_worker_postgres --nocapture
 ```
+
+The existing fixture preflights the exact clean source, actual three artifact
+digests, SDK source provenance and module bytes, and successor-only scratch
+and target before Docker starts. The hashes bind inputs to this run; trusted
+local build commands, not the hashes alone, establish binary provenance. Before
+each actual worker exec the fixture checks the durable record and readiness of
+the queued grant with its sending end closed, without consuming rights. It
+checks distinct forced keys and exact scoped owner files/spends, then reopens
+each pin and accepted receipt by TLS under the separate recovery UID after
+removing each attempt directory. Neither an earlier installed result nor a
+pass of the preflight's unit tests covers this exact composed run.
 
 #### Dedicated SQL epoch maintenance (internal)
 

@@ -295,11 +295,17 @@ fn replacement_receipt_caller() {
 
 fn check_replacement_replay(prepared: &PreparedOrdinary, owner: &mut Acceptance, until: Instant) {
     let (completion, bundle) = prepared.envelope();
-    assert_eq!(completion.fence.invocation.task, "produce");
+    let task = env::var("RF_M201_EXPECT_TASK").unwrap_or_else(|_| "produce".into());
+    let payload: &[u8] = match task.as_str() {
+        "produce" => PRODUCED,
+        "consume" => br#"{"count":42}"#,
+        _ => panic!("unexpected fixture replay task"),
+    };
+    assert_eq!(completion.fence.invocation.task, task);
     assert_eq!(completion.fence.epoch, 1);
     let reference = object_reference(bundle).unwrap();
-    assert_eq!(reference.blob_digest(), blob_digest(PRODUCED));
-    assert_eq!(reference.byte_count(), PRODUCED.len() as u64);
+    assert_eq!(reference.blob_digest(), blob_digest(payload));
+    assert_eq!(reference.byte_count(), payload.len() as u64);
     assert_eq!(
         reference.s3_object().unwrap().version_id,
         env::var("RF_M201_EXPECT_VERSION").unwrap_or_else(|_| "produced+1/=".into())

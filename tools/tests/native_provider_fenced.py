@@ -46,6 +46,12 @@ def main(binary, workspace, mode="fenced"):
     # Share the existing local-Docker, socket-only fixture without invoking any
     # installed-preview tests or passing a caller-supplied DB address.
     root = Path(__file__).resolve().parents[2]
+    if os.environ.get("RF_M201_INSTALLED_WORKER"):
+        from tools.tests.installed_shared_preflight import preflight
+        import json
+
+        assert mode == "replacement-ssh-tls-https"
+        print("Successor fixture inputs: " + json.dumps(preflight(root, binary), sort_keys=True), flush=True)
     sys.path.insert(0, str(root / "tests/installed"))
     from postgres_preview import Journey
     from preview_matrix import POSTGRES_IMAGE
