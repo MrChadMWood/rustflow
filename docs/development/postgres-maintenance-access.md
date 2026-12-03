@@ -1,7 +1,6 @@
 # Stale access across dedicated PostgreSQL maintenance
 
-R32-M2-01 / R32-M3-03, source reviewed at `34fc8ea759e95dda0e2e40827c5189011420d451`.
-This is the access-lifecycle plan for the [finite installed shared
+R32-M2-01 / R32-M3-03. This is the access-lifecycle plan for the [finite installed shared
 profile](provider-deadline.md#first-installed-shared-deployment). It is a stop/start
 of the **same dedicated persistent cluster, database and native incarnation**.
 The service generation changes; native history and the original attempt/commit
@@ -39,11 +38,60 @@ Missing binding can race allocation; if no binding is visible, the retirement
 API cannot certify one. Unavailable required evidence leaves the route closed
 rather than manufacturing a retirement result.
 
+## PostgreSQL 16 observation contract
+
+`PostgresMaintenanceControl` checks the operator's `PostgresFenceScope` against
+typed `PostgresObservations` inside the existing barrier. This is one transition
+with a known bound publisher, not a role sweep. Build the scope from retained
+operator provisioning and the original durable `read_binding`: exact old
+`ServiceRun` and supervisor boundary, PostgreSQL system identifier and database
+OID/name, native namespace/incarnation, every old endpoint + login OID/name,
+every assigned non-SQL owner boundary, exact publisher OID/name and binding,
+and B's independent recovery endpoint + login OID/name. The launcher must
+derive the native identity from the same plan as `SqlEpochAdmission`. A route
+ID binds the transport, endpoint and authorized source or peer mapping; it is
+not supplied by a connecting caller. Keep configuration and lifecycle changes
+under exclusive operator control through activation.
+
+| Evidence | Source requirements |
+| --- | --- |
+| `PostgresIngressFence` | Verify the old run in its supervisor, inhibit automatic restart and other starts, and block **all** old SQL startup paths before stop. On TCP, close the assigned ingress before authentication (an HBA edit cannot distinguish an unauthenticated socket). On Unix, gate the assigned socket directory/listener and peer owner paths. Separately verify each launcher/publication/issuer owner exited with its channels accounted for, or enforce isolation from its old authority while holding any unresolved local charges. |
+| `PostgresProcessStop` | Use PostgreSQL 16 [fast shutdown](https://www.postgresql.org/docs/16/server-shutdown.html) on the exact dedicated postmaster (e.g. `pg_ctl -D "$PGDATA" -m fast -w -t 10 stop`, with the utility and outer wait bounded by the remaining cutoff). This is the mode that interrupts active transactions and ends attached sessions. Corroborate with the supervisor's exact postmaster exit/reap and an empty dedicated process boundary that contains all its children, including backends still starting or authenticating. The command result, PID-file removal, signal delivery, `pg_terminate_backend` and `pg_stat_activity` are insufficient on their own. A `pg_ctl` wait timeout can leave shutdown in progress. |
+| `PostgresRestart` | Keep serving authority closed and start under the same exclusive supervisor, with a fresh, nonreused generation tied to its observed process start. Through an authenticated operator connection to the assigned database, use `SELECT system_identifier FROM pg_control_system()` and `SELECT oid, datname FROM pg_database WHERE datname = current_database()` and verify the retained native identity. Correlate `pg_postmaster_start_time()` with the supervised run; a timestamp, cluster label or copied system identifier alone does not uniquely identify a process or instance. |
+| `PostgresAccessConfirmation` | In the fresh run, exercise every old SQL route and observe deliberate denial of its exact principal; test B through its separately provisioned recovery route against the same run/database and native identity. Check `session_user` and its `pg_roles` OID, with a timely successful metadata-only read. Confirm the exact publisher retirement on this database by acknowledged `Retired`/`AlreadyRetired` or independent exact observation of the tombstone and matching `NOLOGIN` role. A miss or ambiguous result is unavailable. |
+
+For the restarted PostgreSQL 16 service, use first-match
+[`pg_hba.conf`](https://www.postgresql.org/docs/16/auth-pg-hba-conf.html) `reject`
+records covering old login names across the reopened `host` and `local` paths
+before any accepting entries (e.g. `host all a_old,a_publisher all reject` and
+`local all a_old,a_publisher reject` for those exact fixture roles). Install
+them before startup; `pg_hba_file_rules` describes the file, not proof it is
+active. The bounded deployment has no old replication, alternate role,
+proxy/pooler or other listener bypass. Match each A probe to the active
+enforcement point and fresh server run; a timeout, TLS failure, password
+failure, or blanket outage is not specific denial. A retired publisher's
+`NOLOGIN` and durable binding can deny a new login or publication, but only the
+completed process stop observes that an existing SQL session is gone. Preserve
+old-specific denial across activation.
+
+Provision B before maintenance, with a distinct role name **and** OID, its own
+TLS/SCRAM or peer binding and operator-budgeted recovery capacity. Neither A
+nor its owners can authenticate as B, inherit B's access, or assume B via role
+membership; B has neither the serving nor operator role. Reserve the B probe
+and operator/retirement starts separately from the old and fresh serving
+budgets. B's authenticated read is a recovery-lane check; exact native receipt
+replay still uses its separately provisioned oracle. The types carry evidence
+only: there are no credentials, subprocess calls, or live observation sources
+in the verifier. Return unavailable on partial, late, or unattributable
+observations. On re-entry require retained, exact evidence of the original
+stop and recheck the restarted run and current controls; do not substitute a
+second restart or use a new cutoff to extend the original task's deadline.
+
 ## Existing call sites and production handoff
 
 | Boundary | Source owner / production join still needed |
 | --- | --- |
-| Durable release and scope | `tools/deployment_maintenance.py`: `SqlEpochAdmission.maintain`, `_gate`, `read_binding`; `tools/deployment_assignment.py`: `AssignmentStore.debit`, `LaunchAssignment.start_preselected`, `bind_acknowledged`, `allocate_publisher`. The operator launcher must use `current_assignments()` for production releases. Bind the actual acknowledged attempt before allocation; `read_binding` returns namespace/incarnation/attempt/commit, **not** a cluster, database, service or channel identity. Recover those from the retained operator provisioning, never from the wire. `ServiceControl` has no production adapter; `DisposableService` in `tools/tests/test_deployment_maintenance.py` only fences a socket-only test service. |
+| Durable release and scope | `tools/deployment_maintenance.py`: `SqlEpochAdmission.maintain`, `_gate`, `read_binding`, `PostgresMaintenanceControl`; `tools/deployment_assignment.py`: `AssignmentStore.debit`, `LaunchAssignment.start_preselected`, `bind_acknowledged`, `allocate_publisher`. The operator launcher must use `current_assignments()` for production releases. Bind the actual acknowledged attempt before allocation; `read_binding` returns namespace/incarnation/attempt/commit. `DisposableService` in `tools/tests/test_deployment_maintenance.py` only fences a socket-only test service. A production `PostgresObservations` source remains unwired. |
 | Native PostgreSQL starts and attached sessions | `crates/flow-cli/src/bin/local_preview/operator_worker.rs`: `run` imports the preselected budget, attaches `ReservedControl`, claims, and uses separate discovery/replay and acceptance owners. `crates/flow-store-postgres/src/owned_control/remote.rs`: `Session::connect_tls`; `owned_control.rs`: `Session::connect_peer` spends the guarded peer allowance before dial, and `Control::renew` retires the local owner on error. `owned_control/acceptance.rs`: `Acceptance::exchange` owns its bounded session. These connections verify their configured transport/native identity or exact scoped command. They do not observe a maintenance generation, recall delivered allowances or report server-side departure. The deployment operator must join actual ingress/peer fencing and stop evidence to these owners, including reserved recovery and operator starts. Do not add a reconnect or fallback. |
 | Publication channel and SQL role | `operator_worker::run` awaits the bind reply (`A`) and a fresh publication (`F`) over the private port before acceptance. `tools/deployment_assignment.py::LaunchAssignment.start_preselected` transfers one private publication endpoint among its three FDs; `tools/tests/native_provider_read_subprocess.py::bind_replacement_assignment` is fixture-side mediation. `tools/publication_ssh.py::PublicationPort.from_assignment` gates creation, but `PublicationPort.publish` on an already issued port does not consult the epoch again; forced-command scope and spend (`serve_preassigned` in the Python seam) do not certify remote owner exit. `crates/flow-cli/src/bin/publication_owner/runner.rs::issue` and `publish_child` own the assigned DB-host exchange; `issue` uses `allocate_cluster_publisher`, `publish_bound` (via `child`), then `retire_bound_publisher` within its original budget. Production needs the bounded owner/ingress lifecycle and independently callable exact retirement for owner loss. `run` has `--assigned` and `--peer-child`, no separate installed retirement entry. Do not call `issue` again to recover retirement. |
 | Established publisher refusal | `crates/flow-cli/src/bin/local_preview/recovery/prepared_ordinary/inventory.rs::retire_bound_publisher` locks the exact binding, verifies role OID **and** name and atomically records `NOLOGIN` plus `retired`. `inventory.sql::publish` selects by `session_user` and checks the live role and nonretired exact binding under lock. The [retirement fixture](ordinary-prepared-completion-recovery.md#focused-evidence) observed an already attached session still running SQL but being refused publication. This is scoped command denial; the service owner still owns backend stop. There is no blanket retirement-by-name or arbitrary admin API. |
@@ -101,12 +149,29 @@ python3 -B -m unittest -v tools.tests.test_maintenance_access_policy \
   tools.tests.test_deployment_maintenance.AdmissionBarrier
 ```
 
-The policy fixture uses real local assignment files and a scripted trusted
-adapter. It checks close/stop/start/confirm ordering, refusal on stale handles
-and missing or wrong observations, and fresh release with the historical
-producer binding. Its recovery callback consumes that scope only. The fixture
-does not observe a PostgreSQL process, authenticated credential refusal, kernel
-channel or native receipt; those are the production evidence gaps above. This
-is focused policy evidence for the R32-P03/P22 boundary, with the shared-access
-side relevant to R32-WP05. It does not qualify cross-host execution, release
-activation or restore.
+The policy fixture uses real local assignment files and scripted evidence at the
+`PostgresObservations` boundary. It checks close/stop/start/confirm ordering,
+old A refusal with independently bound B recovery, same-principal rejection,
+and refusal on missing or wrong observations (including postmaster exit with
+unaccounted processes and a restart without retained old stop evidence).
+Fresh release carries the historical producer binding and leaves the old debit
+record intact. The fixture does not observe PostgreSQL processes, authenticated
+credential refusal, kernel channels or native receipts. This is focused
+R32-P03/P22 policy evidence with a shared-access boundary relevant to R32-WP05.
+
+The next live validation requires authorization to create, start and stop a
+dedicated disposable PostgreSQL 16 cluster under a local supervisor with access
+to its complete process boundary, to provision fixture-only TLS and Unix peer
+roles, and to control the private test listeners and DB-host owner channels.
+The existing socket-only baseline can then be run with
+`RUSTFLOW_TEST_SQL_EPOCH=1 python3 -B -m unittest -v tools.tests.test_deployment_maintenance.PersistentMaintenance`
+(local Docker, cached `postgres:16.4`). To validate the typed contract, wire
+those service owners to `PostgresObservations` in a disposable variant: hold
+open one authenticated A TLS session, one mapped A peer session and one
+pre-authentication startup at the close marker; run the controlled stop and
+collect independent supervisor evidence before restarting. On the restarted
+listeners exercise the first-match rejection of A and the authenticated B read,
+then release the fresh assignment and run the original-key receipt assertions
+above. Repeat on separate disposable allocations with the complete-stop
+observation withheld and with B's authentication unavailable; both must leave
+`run-1` absent. This live sequence is unrun here.
