@@ -62,7 +62,7 @@ struct Grant {
     provider_path: PathBuf,
     provider_uid: u32,
     task_uid: u32,
-    starts: u8,
+    startup_budget: StartupBudget,
     stage_bytes: u64,
     fds: u64,
     address: SocketAddr,
@@ -74,6 +74,60 @@ struct Grant {
     acceptance: Login,
     discovery: Login,
     replay: Login,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct StartupBudget {
+    renewal: u8,
+    claim: u8,
+    discovery: u8,
+    replay: u8,
+    acceptance: u8,
+}
+
+struct OperationStarts {
+    renewal: StartupAllowance,
+    claim: StartupAllowance,
+    predecessor: Option<PredecessorStarts>,
+    acceptance: StartupAllowance,
+}
+
+struct PredecessorStarts {
+    discovery: StartupAllowance,
+    replay: StartupAllowance,
+}
+
+impl StartupBudget {
+    // Import only the exact suballocation of the durable debit for the
+    // selected graph entry. There is no pool to draw replacement starts from.
+    fn import(&self, predecessors: usize) -> Result<OperationStarts> {
+        let input = match predecessors {
+            0 => 0,
+            1 => 1,
+            _ => return Err(()),
+        };
+        if *self
+            != (Self {
+                renewal: 1,
+                claim: 1,
+                discovery: input,
+                replay: input,
+                acceptance: 1,
+            })
+        {
+            return Err(());
+        }
+        Ok(OperationStarts {
+            renewal: StartupAllowance::provisioned_once(),
+            claim: StartupAllowance::provisioned_once(),
+            predecessor: (input == 1).then(|| PredecessorStarts {
+                discovery: StartupAllowance::provisioned_once(),
+                replay: StartupAllowance::provisioned_once(),
+            }),
+            acceptance: StartupAllowance::provisioned_once(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -193,9 +247,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn shared_plan_refuses_retry_on_any_task() {
-        let plan = json!({
+    fn two_task_plan() -> serde_json::Value {
+        json!({
             "version": 1, "source": "...", "artifacts": true,
             "tasks": [
                 {"name": "producer", "inputs": {},
@@ -203,7 +256,80 @@ mod tests {
                 {"name": "consumer", "inputs": {"value": "producer"},
                  "output_codec": {"id": "json", "version": 1, "max_bytes": 4096}}
             ]
-        });
+        })
+    }
+
+    #[test]
+    fn startup_budget_matches_selected_graph_and_never_replenishes() {
+        let raw = two_task_plan().to_string();
+        let plan = read_shared_plan(raw.as_bytes()).unwrap();
+        let graph = Graph::new(&plan).unwrap();
+        for (name, input) in [("producer", 0), ("consumer", 1)] {
+            let entry = graph
+                .entries
+                .iter()
+                .find(|entry| entry.task.name == name)
+                .unwrap();
+            let count = entry.predecessors.len();
+            assert_eq!(count, input);
+            let exact = json!({"renewal": 1, "claim": 1, "discovery": input,
+                               "replay": input, "acceptance": 1});
+            let validate = |value| {
+                serde_json::from_value::<StartupBudget>(value)
+                    .map_err(|_| ())?
+                    .import(count)
+            };
+            let mut starts = validate(exact.clone()).unwrap();
+            assert_eq!(starts.predecessor.is_some(), input == 1);
+
+            // No dial: exercise the exact spend primitive used by transport.
+            // Each second spend fails while other operations still have starts.
+            let until = Instant::now() + Duration::from_secs(5);
+            let spend_once = |start: &mut StartupAllowance| {
+                assert!(!start.is_spent());
+                start.begin(until).unwrap();
+                assert!(matches!(
+                    start.begin(until),
+                    Err(flow_store_postgres::Error::StartupExhausted)
+                ));
+            };
+            spend_once(&mut starts.claim);
+            if let Some(input) = starts.predecessor.as_mut() {
+                spend_once(&mut input.discovery);
+                spend_once(&mut input.replay);
+            }
+            spend_once(&mut starts.renewal);
+            spend_once(&mut starts.acceptance);
+
+            for role in ["renewal", "claim", "discovery", "replay", "acceptance"] {
+                let mut missing = exact.clone();
+                missing.as_object_mut().unwrap().remove(role);
+                assert!(validate(missing).is_err(), "missing {role}");
+                let mut wrong = exact.clone();
+                wrong[role] = if exact[role] == json!(0) {
+                    json!(1)
+                } else {
+                    json!(0)
+                };
+                assert!(validate(wrong).is_err(), "wrong count for {role}");
+            }
+            let mut shifted = exact.clone();
+            shifted["acceptance"] = json!(0);
+            shifted["claim"] = json!(2);
+            assert!(validate(shifted).is_err(), "same total, wrong operations");
+            let mut extra = exact.clone();
+            extra["issuer"] = json!(1);
+            assert!(validate(extra).is_err());
+            assert!(validate(json!(3 + 2 * input)).is_err());
+            let budget = serde_json::from_value::<StartupBudget>(exact).unwrap();
+            assert!(budget.import(1 - count).is_err());
+            assert!(budget.import(2).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_plan_refuses_retry_on_any_task() {
+        let plan = two_task_plan();
         assert!(read_shared_plan(plan.to_string().as_bytes()).is_ok());
 
         // A launcher can select the producer alone, but the consumer is still
@@ -272,7 +398,6 @@ pub(crate) fn run() -> Result<()> {
         || !(11_000..=35_000).contains(&g.lease_ms)
         || !(128..=1024).contains(&g.fds)
         || g.stage_bytes > 256 * 1024 * 1024
-        || g.starts > 13
     {
         return Err(());
     }
@@ -295,17 +420,16 @@ pub(crate) fn run() -> Result<()> {
         .ok_or(())?;
     if entry.task.output_codec.is_none()
         || !entry.task.after.is_empty()
-        || entry.predecessors.len() > 1
         || objects.outputs.values().any(|c| c.id != CodecId::Json)
         || entry
             .task
             .inputs
             .values()
             .any(|name| !objects.outputs.contains_key(name))
-        || g.starts < (3 + 2 * entry.predecessors.len()) as u8
     {
         return Err(());
     }
+    let mut starts = g.startup_budget.import(entry.predecessors.len())?;
     let pool = LocalAdmission::new(Limits {
         tasks: 1,
         stage_bytes: g.stage_bytes,
@@ -317,8 +441,6 @@ pub(crate) fn run() -> Result<()> {
         provider_fds: 24,
     })
     .map_err(|_| ())?;
-    let mut reserved = (0..g.starts).map(|_| StartupAllowance::provisioned_once());
-    let mut allowance = || reserved.next().ok_or(());
     let binding = ProviderObjects::new(
         &g.provider_path.join("put"),
         &g.provider_path.join("get"),
@@ -331,20 +453,18 @@ pub(crate) fn run() -> Result<()> {
         &g.bucket,
     )
     .map_err(|_| ())?;
-    let mut renewal_start = allowance()?;
     let control = ReservedControl::attach_tls(
         &pool,
         &g.endpoint(&g.renewal),
-        &mut renewal_start,
+        &mut starts.renewal,
         g.deployment.clone(),
         cutoff,
     )
     .map_err(|_| eprintln!("shared worker: renewal attach unconfirmed"))?;
-    let mut claim_start = allowance()?;
     let attempt = provider_attempt::claim_with(&pool, entry, objects, |id| {
         claim_ordinary_once_tls(
             &g.endpoint(&g.claim),
-            &mut claim_start,
+            &mut starts.claim,
             &g.deployment,
             id,
             &g.worker,
@@ -368,10 +488,11 @@ pub(crate) fn run() -> Result<()> {
     .inspect_err(|_| eprintln!("shared worker: scope bind unconfirmed"))?;
     let mut inputs = BTreeMap::new();
     for pin in &claim.predecessors {
+        let predecessor = starts.predecessor.as_mut().ok_or(())?;
         pool.try_control(CONTROL_FDS).map_err(|_| ())?.retain();
         let until = cutoff.min(Instant::now() + SQL);
         let prepared = inventory::reopen(
-            FixtureEndpoint::Tls(&g.endpoint(&g.discovery), &mut allowance()?),
+            FixtureEndpoint::Tls(&g.endpoint(&g.discovery), &mut predecessor.discovery),
             &g.deployment,
             &pin.commit,
             until,
@@ -380,7 +501,7 @@ pub(crate) fn run() -> Result<()> {
         .ok_or(())?;
         let mut replay = Acceptance::attach_tls(
             &g.endpoint(&g.replay),
-            &mut allowance()?,
+            &mut predecessor.replay,
             g.deployment.clone(),
             until,
         )
@@ -473,7 +594,7 @@ pub(crate) fn run() -> Result<()> {
     let until = cutoff.min(window.io_deadline());
     let mut accept = Acceptance::attach_tls(
         &g.endpoint(&g.acceptance),
-        &mut allowance()?,
+        &mut starts.acceptance,
         g.deployment.clone(),
         until.min(Instant::now() + SQL),
     )

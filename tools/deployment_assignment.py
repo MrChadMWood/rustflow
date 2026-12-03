@@ -249,18 +249,33 @@ class LaunchAssignment:
         # still checks the original cutoff; the caller has that same cutoff.
         return caller
 
-    def start_preselected(self, *, plan_digest, invocation, worker, grant, endpoints, start, decoder_sha256=None):
+    def preselected_startup_budget(self, predecessors):
+        """Describe the exact worker suballocation; this does not release a start."""
+        if type(predecessors) is not int or predecessors not in (0, 1):
+            raise AssignmentError("unsupported preselected predecessor count")
+        budget = {"renewal": 1, "claim": 1, "discovery": predecessors,
+                  "replay": predecessors, "acceptance": 1}
+        if sum(budget.values()) > self.sql_starts - _ISSUER_STARTS:
+            raise AssignmentError("preselected startup allowance unavailable")
+        # The whole slot stays debited, including any unused worker capacity.
+        return budget
+
+    def start_preselected(self, *, plan_digest, invocation, worker, predecessors, grant, endpoints, start,
+                          decoder_sha256=None):
         """Sync and queue one exact launch; start receives only the private stdin socket.
 
         Takes ownership of the three worker-side endpoints. The trusted caller
         supplies fresh pairs without aliases; it retains only their peer ends.
-        No delivery/reconnect handle is exposed, even on interruption.
+        It supplies the selected predecessor count independently of the grant;
+        the worker checks it against the retained graph. No delivery/reconnect
+        handle is exposed, even on interruption.
         """
         with ExitStack() as owned:
             ports = tuple(owned.enter_context(endpoint) for endpoint in endpoints)
-            return self._start_preselected(plan_digest, invocation, worker, grant, ports, start, decoder_sha256)
+            return self._start_preselected(plan_digest, invocation, worker, predecessors, grant, ports, start,
+                                           decoder_sha256)
 
-    def _start_preselected(self, plan_digest, invocation, worker, grant, ports, start, decoder_sha256):
+    def _start_preselected(self, plan_digest, invocation, worker, predecessors, grant, ports, start, decoder_sha256):
         with self._store._admission():
             self._take("caller", caller_required=False)
             if (not isinstance(invocation, dict) or set(invocation) != {"run", "revision", "task"}
@@ -271,14 +286,12 @@ class LaunchAssignment:
             policy = self._store._plan
             expected = {**json.loads(selection), "commit": self.commit, "cutoff_ns": self.cutoff_ns,
                         "deployment": {"namespace": policy.namespace, "incarnation": policy.incarnation},
-                        "starts": self.sql_starts - _ISSUER_STARTS,
+                        "startup_budget": self.preselected_startup_budget(predecessors),
                         "stage_bytes": policy.stage_bytes_per_slot, "fds": policy.fds_per_slot}
             if decoder_sha256 is not None:
                 if not isinstance(decoder_sha256, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", decoder_sha256):
                     raise AssignmentError("invalid provisioned decoder identity")
                 expected["decoder_sha256"] = decoder_sha256
-            if not 3 <= expected["starts"] <= 13:
-                raise AssignmentError("preselected startup allowance unavailable")
             # Snapshot exactly once. The persisted selection and sent bytes
             # are checked against this same snapshot, not against mutable input
             # after the spawn callback (or after a second encoding).
@@ -287,6 +300,8 @@ class LaunchAssignment:
                 if len(frame) > _MAX_LAUNCH:
                     raise AssignmentError("oversize preselected grant")
                 frozen = json.loads(frame)
+                if "starts" in frozen:
+                    raise AssignmentError("aggregate startup grant is not supported")
                 if ("decoder_sha256" in frozen) != (decoder_sha256 is not None):
                     raise AssignmentError("decoder identity missing from selection or grant")
                 delivered = _encode({key: frozen[key] for key in expected})

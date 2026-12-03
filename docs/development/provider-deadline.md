@@ -487,10 +487,16 @@ declaration anywhere in the plan, including an unselected task or explicit
 default policy, is refused before TLS startup. The grant pins plan bytes/digest,
 invocation, deployment and worker incarnation,
 the stable assigned key, cutoff, trusted roles and paths, bounded stage/FD
-headroom and pre-debited starts. Renewal, claim and acceptance each consume
-one startup; an input additionally consumes inventory and native replay
-starts. A missing or mismatched grant, insufficient allowance, stale claim,
-unknown publication or bad predecessor is not a fresh acceptance.
+headroom and pre-debited starts. The durable selection records exactly one
+start each for renewal, claim and acceptance, and one each for discovery and
+replay only when the selected task has a predecessor. The worker checks these
+counts against the retained plan before the first TLS dial. Each operation
+spends only its own one-use allowance; unused capacity stays charged and
+cannot be borrowed, retried or refunded. The issuer's three starts and the
+separate recovery debit are unchanged. These counts do not provision reserved
+PostgreSQL connection capacity. A missing or mismatched grant, insufficient
+allowance, stale claim, unknown publication or bad predecessor is not a fresh
+acceptance.
 
 The worker returns the exact acknowledged fence over its preconnected private
 publisher port before entering staging. Both producing assignments must have

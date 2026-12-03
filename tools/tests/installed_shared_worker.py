@@ -18,7 +18,8 @@ from tools.tests.versioned_https_fixture import BUCKET, CONSUMED, PRODUCED, key,
 
 
 def check_before_spawn(stdin, selection_path, grant, transferred):
-    fields = ("plan_sha256", "invocation", "worker", "commit", "cutoff_ns", "deployment", "starts", "stage_bytes", "fds")
+    fields = ("plan_sha256", "invocation", "worker", "commit", "cutoff_ns", "deployment",
+              "startup_budget", "stage_bytes", "fds")
     if "decoder_sha256" in grant:
         fields += ("decoder_sha256",)
     assert json.loads(selection_path.read_bytes()) == {field: grant[field] for field in fields}
@@ -69,10 +70,11 @@ def consume(value):
     private_paths = [cfg / "credentials.json", root / "live-s3/config", Path("/run/rfpg/client")]
     source = source.replace("CONFIG_PATHS_LITERAL", repr(list(map(str, private_paths))))
     codec = {"id": "json", "version": 1, "max_bytes": 96000}
-    raw = json.dumps({"version": 1, "source": source, "artifacts": True, "tasks": [
+    plan = {"version": 1, "source": source, "artifacts": True, "tasks": [
         {"name": "produce", "inputs": {}, "output_codec": codec},
         {"name": "consume", "inputs": {"value": "produce"}, "output_codec": codec},
-    ]})
+    ]}
+    raw = json.dumps(plan)
     path = root / "operator-plan"
     path.write_text(raw)
     path.chmod(0o400)
@@ -102,6 +104,8 @@ def consume(value):
         cutoff_ns = monotonic_ns() + 24_000_000_000
         cutoff = cutoff_ns / 10**9
         assignment = assignments.debit(slot, cutoff_ns=cutoff_ns)
+        selected = next(task for task in plan["tasks"] if task["name"] == bound[name]["invocation"]["task"])
+        predecessors = len(set(selected["inputs"].values()))  # this fixture has only input dependencies
         ticket = os.urandom(16)
         with ExitStack() as owned:
             def pair(kind):
@@ -115,7 +119,7 @@ def consume(value):
                 **bound[name], "deployment": identity, "commit": assignment.commit,
                 "cutoff_ns": cutoff_ns, "lease_ms": 12000, "ticket": list(ticket),
                 "bucket": BUCKET, "provider_path": "/proc/self/cwd/endpoint", "provider_uid": role.PROVIDER,
-                "task_uid": role.TASK, "starts": assignment.sql_starts - 3,
+                "task_uid": role.TASK, "startup_budget": assignment.preselected_startup_budget(predecessors),
                 "stage_bytes": 256 * 1024**2, "fds": 256, "address": f"127.0.0.1:{tls[1]}",
                 "server_name": "db.fixture.invalid", "database": pg[1], "ca_der": ca, **logins}
             def spawn_worker(stdin):
@@ -127,6 +131,7 @@ def consume(value):
 
             worker = assignment.start_preselected(plan_digest="sha256:" + sha256(raw.encode()).hexdigest(),
                                                  **bound[name], grant=grant, decoder_sha256=decoder,
+                                                 predecessors=predecessors,
                                                  endpoints=(task, provider, publisher), start=spawn_worker)
             owned.callback(reap, worker)
             publisher_owner.settimeout(3)
