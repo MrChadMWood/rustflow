@@ -12,6 +12,7 @@ pub mod cycle_diagnostic;
 pub mod expansion;
 pub mod normalize;
 pub mod observation;
+pub mod ordinary_named;
 pub mod output_schema_check;
 pub mod partition;
 pub mod reuse;
