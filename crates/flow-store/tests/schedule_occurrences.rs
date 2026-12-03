@@ -1315,7 +1315,10 @@ fn ordinary_pending_skips_schedules_before_limit() {
             .iter()
             .any(|entry| entry.trigger == "daily" && entry.request == *waiting)
     );
-    assert_eq!(store.ready(None, 1).unwrap().ready, [first.clone()]);
+    assert_eq!(
+        store.ready(None, 1).unwrap().ready,
+        std::slice::from_ref(&first)
+    );
     assert_eq!(admit(&mut store, 1).unwrap(), ScheduleAdmission::Waiting);
     assert_eq!(
         store.cancel(&first).unwrap(),
@@ -1516,7 +1519,10 @@ fn scheduled_restore_validates_order_and_preserves_slot() {
         Err(CommandError::Rejected(Rejection::Inactive))
     ));
     let mut copy = SqliteTaskStore::open(&copied).unwrap();
-    assert_eq!(copy.ready(None, 4).unwrap().ready, [queued.clone()]);
+    assert_eq!(
+        copy.ready(None, 4).unwrap().ready,
+        std::slice::from_ref(&queued)
+    );
     assert_eq!(admit(&mut copy, 1).unwrap(), ScheduleAdmission::Waiting);
     assert_eq!(
         admit(&mut copy, 2).unwrap(),
@@ -1647,7 +1653,10 @@ fn schedule_admission_serializes_distinct_wakes_and_requires_durable_settlement(
         | (ScheduleAdmission::Waiting, ScheduleAdmission::Admitted(id)) => id,
         other => panic!("expected one winner: {other:?}"),
     };
-    assert_eq!(store.ready(None, 8).unwrap().ready, [id.clone()]);
+    assert_eq!(
+        store.ready(None, 8).unwrap().ready,
+        std::slice::from_ref(&id)
+    );
     assert!(store.pending_trigger_requests(8).unwrap().is_empty());
     assert!(
         store

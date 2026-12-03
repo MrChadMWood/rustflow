@@ -147,6 +147,17 @@ fn exact_local_result_acceptance_rolls_back_without_publishing_the_installed_byt
         error.extended_code,
         rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
     );
+    assert!(matches!(
+        SqliteTaskStore::open(&path),
+        Err(CommandError::Format)
+    ));
+    control
+        .execute_batch(
+            "DROP TRIGGER fixture_commit_failure;
+             DROP TABLE fixture_failure;
+             DROP TABLE fixture_parent;",
+        )
+        .unwrap();
     let mut observer = SqliteTaskStore::open(&path).unwrap();
     assert!(observer.lookup(&request.commit).unwrap().is_none());
     assert!(observer.lookup_bundle(&request.commit).unwrap().is_none());
@@ -159,13 +170,6 @@ fn exact_local_result_acceptance_rolls_back_without_publishing_the_installed_byt
         PAYLOAD
     );
 
-    control
-        .execute_batch(
-            "DROP TRIGGER fixture_commit_failure;
-             DROP TABLE fixture_failure;
-             DROP TABLE fixture_parent;",
-        )
-        .unwrap();
     let receipt = publish(&mut store, &request).unwrap();
     drop(store);
     assert_eq!(

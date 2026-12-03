@@ -1600,7 +1600,9 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
         assert_unaccepted();
 
         // Abort the final audit insert after acceptance, progress, and release
-        // have been staged. A separate reader must see none of those changes.
+        // have been staged. Open the independent verifier on the canonical
+        // schema first; new connections must reject the injected trigger.
+        let mut fault_verifier = open_verifier();
         let control = rusqlite::Connection::open(&native_path).unwrap();
         control
             .execute_batch(
@@ -1611,17 +1613,21 @@ fn exercise_combined_reconciliation(case: ProvenanceCase) {
         assert!(matches!(
             store.reconcile_combined_consumption(
                 &request,
-                verify,
+                |candidate| fault_verifier.verify_original(candidate).is_ok(),
                 &fixture.artifacts,
                 OUTPUT_BYTES,
                 deadline()
             ),
             Err(CommandError::Sqlite(_))
         ));
-        assert_unaccepted();
+        assert!(matches!(
+            SqliteTaskStore::open_read_only(&native_path),
+            Err(CommandError::Format)
+        ));
         control
             .execute_batch("DROP TRIGGER fail_combined_resolution")
             .unwrap();
+        assert_unaccepted();
     }
 
     let socket = fixture.root.join("combined.sock");

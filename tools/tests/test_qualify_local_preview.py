@@ -47,7 +47,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(len(pool), 17)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
 
-    def test_postgres_object_harness_provisions_both_databases_once(self):
+    def test_postgres_object_harness_provisions_distinct_databases(self):
         (spec,) = [
             spec
             for spec in dict(qualify.NATIVE)["native-postgres"]
@@ -56,8 +56,44 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(spec.args[-2:], ("--", "--ignored"))
         self.assertEqual(
             dict(spec.databases),
-            {"OBJECT_PLAN": "object_plan", "OBJECT_CUTOFF": "object_cutoff"},
+            {
+                "OBJECT_PLAN": "object_plan",
+                "OBJECT_CUTOFF": "object_cutoff",
+                "COMBINED_FORMAT": "combined_format",
+            },
         )
+        self.assertTrue(spec.completion_fixture)
+
+    def test_completion_fixture_refuses_non_loopback_port_and_releases_container(self):
+        for endpoint in ("127.0.0.1:39214", "0.0.0.0:39214"):
+            with self.subTest(endpoint=endpoint):
+                removed = []
+
+                @contextlib.contextmanager
+                def container(root, label, log, *argv):
+                    self.assertIn("127.0.0.1::5432", argv)
+                    self.assertIn("POSTGRES_PASSWORD=fixture-only", argv)
+                    try:
+                        yield "private-fixture"
+                    finally:
+                        removed.append(label)
+
+                self.gate.docker = ("docker",)
+                with (
+                    patch.object(self.gate, "container", side_effect=container),
+                    patch.object(self.gate, "command", side_effect=[
+                        SimpleNamespace(returncode=0), SimpleNamespace(stdout=endpoint),
+                        SimpleNamespace(stdout="160004"),
+                    ]),
+                ):
+                    if endpoint.startswith("127."):
+                        with self.gate.completion_postgres(self.root) as address:
+                            self.assertEqual(address, endpoint)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "not loopback-only"):
+                            with self.gate.completion_postgres(self.root):
+                                self.fail("unsafe fixture reached test")
+                self.assertEqual(removed, ["postgres-completion"])
 
     def test_missing_deadline_refuses_before_interpreter_or_native(self):
         with (
