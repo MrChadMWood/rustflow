@@ -7,6 +7,9 @@ use std::{
     io::{self, Write},
 };
 
+#[path = "workflow_partitions/ports.rs"]
+pub mod ports;
+
 #[derive(Debug)]
 pub struct TaskPartitionAssignments {
     // The admitted JSON map already visits keys in canonical sorted order.

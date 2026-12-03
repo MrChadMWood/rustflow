@@ -1,10 +1,219 @@
 //! Single-root planning against an exact retained, authoritative catalog cut.
 
-use super::super::{Invocation, TaskPlacement, read_invocation};
-use super::{dispatch::read_binding, *};
+use super::super::{Invocation, TaskPlacement, read_invocation, require_active};
+use super::{
+    dispatch::{insert_run, mark_delivered, read_binding},
+    *,
+};
+use flow_core::schedule::{
+    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingSchedulePage, ScheduleAdmission,
+    admission_evidence, reserves_schedule_delivery,
+};
 use flow_model::{native_task::trigger_run_id, native_trigger::CatalogTaskCut};
 
 impl SqliteTaskStore {
+    /// Discover pending occurrences in a bounded revision seek on this
+    /// registered trigger. Zero starts the sweep; follow `next` even on an
+    /// empty page. This snapshot neither admits nor acknowledges delivery.
+    pub fn pending_daily_schedule_occurrences(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        after_revision: i64,
+        limit: u32,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<PendingSchedulePage> {
+        require(after_revision >= 0 && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&limit))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let trigger = schedule.trigger();
+        read_registration(&tx, trigger)?
+            .ok_or(Rejection::Stale)?
+            .require_match(schedule)?;
+        require_schedule_cut(&tx, schedule)?;
+        let (rows, last) = {
+            // LIMIT the evaluation seek, not the qualifying requests. Each
+            // retained evaluation has at most 64 indexed request links.
+            let mut seek = tx.prepare(
+                "SELECT revision, evaluation_id FROM trigger_evaluation
+                WHERE trigger_key = ?1 AND revision > ?2 ORDER BY revision LIMIT ?3",
+            )?;
+            let mut links = tx.prepare(
+                "SELECT i.request_key FROM trigger_evaluation_request e
+                JOIN trigger_request_intent i USING (trigger_key, request_key)
+                WHERE (e.trigger_key, e.evaluation_id) = (?1, ?2) AND i.pending = 1",
+            )?;
+            let page = seek.query_map(params![trigger, after_revision, limit], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut rows = Vec::new();
+            let mut last = None;
+            let mut scanned = 0;
+            for row in page {
+                let (revision, id) = row?;
+                scanned += 1;
+                last = Some(revision);
+                let keys = links
+                    .query_map(params![trigger, id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+                if !keys.is_empty() {
+                    let evaluation =
+                        read_evaluation(&tx, trigger, &id)?.ok_or(CommandError::Format)?;
+                    rows.push((evaluation, keys));
+                }
+            }
+            (rows, last.filter(|_| scanned == limit))
+        };
+        tx.commit()?;
+        let mut occurrences = Vec::new();
+        for (evaluation, keys) in rows {
+            schedule
+                .collect_pending_occurrences(
+                    evaluation,
+                    |r| keys.contains(&r.key),
+                    &mut occurrences,
+                    charge,
+                )
+                .map_err(CommandError::Schedule)?;
+        }
+        Ok(PendingSchedulePage {
+            occurrences,
+            next: last,
+        })
+    }
+
+    /// Trusted deployment writer only. Bind one schedule to an already
+    /// published exact cut. Re-registration is exact replay, never an edit.
+    pub fn register_daily_schedule(&mut self, schedule: &DailyCivilSchedule<'_>) -> Result<()> {
+        self.write(|tx, deployment| {
+            require_schedule_store(tx, deployment)?;
+            require_schedule_cut(tx, schedule)?;
+            let trigger = schedule.trigger();
+            if let Some(registration) = read_registration(tx, trigger)? {
+                return registration.require_match(schedule);
+            }
+            if tx.query_row("SELECT EXISTS (SELECT 1 FROM trigger_logical_run WHERE trigger_key = ?1)", [trigger], |row| row.get::<_, bool>(0))? {
+                return Err(Rejection::Conflict.into());
+            }
+            tx.execute(
+                "INSERT INTO daily_schedule_registration (trigger_key, schedule_pin, target_digest) VALUES (?1, ?2, ?3)",
+                params![trigger, schedule.pin().as_slice(), schedule.target_digest()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Atomically admit and acknowledge one retained occurrence. The supplied
+    /// schedule is a reconstruction input, not authority to register or run.
+    pub fn admit_daily_schedule_occurrence(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        request_key: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission> {
+        require(valid_key(evaluation_id) && valid_key(request_key))?;
+        self.write(|tx, deployment| {
+            require_schedule_store(tx, deployment)?;
+            let trigger = schedule.trigger();
+            let registration = read_registration(tx, trigger)?.ok_or(Rejection::Stale)?;
+            registration.require_match(schedule)?;
+            require_schedule_cut(tx, schedule)?;
+            let evaluation =
+                read_evaluation(tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
+            schedule
+                .verify_occurrence_content(&evaluation, request_key, charge)
+                .map_err(CommandError::Schedule)?;
+            let request = evaluation
+                .requests
+                .iter()
+                .find(|r| r.key == request_key)
+                .ok_or(CommandError::Format)?;
+            let binding = read_binding(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
+            let id = trigger_run_id(&deployment.namespace, trigger, request_key)
+                .ok_or(Rejection::Invalid)?;
+            let (task, placement) = catalog_root(schedule.target(), &id)?;
+            let last = tx.query_row("SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission
+                WHERE trigger_key = ?1 ORDER BY ordinal DESC LIMIT 1", [trigger], RetainedAdmission::from_row).optional()?;
+            if last.as_ref().map(|row| &row.key) != registration.latest.as_ref() {
+                return Err(CommandError::Format);
+            }
+            if binding.payload != request.payload {
+                return Err(CommandError::Format);
+            }
+            if let Some(stored_id) = binding.run_id {
+                if id != stored_id || binding.pending {
+                    return Err(CommandError::Format);
+                }
+                let retained = tx.query_row(
+                    "SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission WHERE (trigger_key, request_key) = (?1, ?2)",
+                    params![trigger, request_key], RetainedAdmission::from_row,
+                ).optional()?.ok_or(CommandError::Format)?;
+                retained.check_replay(&deployment.namespace, &registration, &evaluation)?;
+                check_planned(tx, &task, &placement)?;
+                return Ok(ScheduleAdmission::Admitted(task.id));
+            }
+            if !binding.pending {
+                return Err(CommandError::Format);
+            }
+            if let Some(retained) = &last {
+                retained.check_retained(tx, &deployment.namespace, trigger, &registration)?;
+                let prior = read_binding(tx, trigger, &retained.key)?.ok_or(CommandError::Format)?;
+                let expected = trigger_run_id(&deployment.namespace, trigger, &retained.key)
+                    .ok_or(CommandError::Format)?;
+                if prior.run_id.as_deref() != Some(&expected) || prior.pending {
+                    return Err(CommandError::Format);
+                }
+                let (prior, placement) = catalog_root(schedule.target(), &expected)?;
+                check_planned(tx, &prior, &placement)?;
+                if !settled(tx, &prior)? {
+                    return Ok(ScheduleAdmission::Waiting);
+                }
+            }
+            insert_run(tx, &id, trigger, request_key)?;
+            insert_task(tx, &task, &placement)?;
+            check_planned(tx, &task, &placement)?;
+            let ordinal = last.map_or(0, |row| row.ordinal).checked_add(1).ok_or(CommandError::Format)?;
+            let evidence = admission_evidence(&deployment.namespace, schedule.pin(), schedule.target_digest(), ordinal, &evaluation, request_key).ok_or(CommandError::Format)?;
+            tx.execute("INSERT INTO daily_schedule_admission (trigger_key, ordinal, request_key, evaluation_id, evidence) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![trigger, ordinal, request_key, evaluation_id, evidence.as_slice()])?;
+            if mark_delivered(tx, trigger, request_key)? != 1 || tx.execute(
+                "UPDATE daily_schedule_registration SET latest_request = ?2 WHERE trigger_key = ?1",
+                params![trigger, request_key],
+            )? != 1 {
+                return Err(CommandError::Format);
+            }
+            Ok(ScheduleAdmission::Admitted(task.id))
+        })
+    }
+
+    /// Resolve only the exact published cut for a canonical occurrence in a
+    /// retained evaluation. The schedule must come from trusted configuration.
+    /// `None` means the exact cut is not published. This read neither admits
+    /// work nor grants delivery, and must not be used as an overlap check.
+    pub fn resolve_schedule_occurrence_target(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        request_key: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<Option<CatalogTaskCut>> {
+        require(valid_key(evaluation_id) && valid_key(request_key))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let evaluation =
+            read_evaluation(&tx, schedule.trigger(), evaluation_id)?.ok_or(Rejection::Stale)?;
+        let cut = read_cut(&tx, schedule.target_digest())?;
+        tx.commit()?;
+
+        schedule
+            .verify_occurrence_content(&evaluation, request_key, charge)
+            .map_err(CommandError::Schedule)?;
+        if cut.as_ref().is_some_and(|cut| cut != schedule.target()) {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(cut)
+    }
+
     /// Publish an immutable catalog fact as a trusted catalog writer. This is
     /// not authority to run a task or mutate an existing catalog cut.
     pub fn publish_catalog_task_cut(&mut self, cut: &CatalogTaskCut) -> Result<String> {
@@ -42,6 +251,7 @@ impl SqliteTaskStore {
         let pin = run.request.catalog_cut()?.ok_or(Rejection::Invalid)?;
         require(run.request.is_valid())?;
         self.write(|tx, deployment| {
+            require_generic_delivery(tx, &run.trigger, &run.request)?;
             #[cfg(target_os = "linux")]
             if deployment.namespace == super::super::local_preview::NAMESPACE
                 && super::super::preview_retry::has_extended_retry(tx)?
@@ -51,20 +261,258 @@ impl SqliteTaskStore {
             if super::super::predecessors::closed_preview_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }
-            let expected = trigger_run_id(&deployment.namespace, &run.trigger, &run.request.key).ok_or(Rejection::Invalid)?;
-            let binding = read_binding(tx, &run.trigger, &run.request.key)?.ok_or(Rejection::Stale)?;
+            let expected = trigger_run_id(&deployment.namespace, &run.trigger, &run.request.key)
+                .ok_or(Rejection::Invalid)?;
+            let binding =
+                read_binding(tx, &run.trigger, &run.request.key)?.ok_or(Rejection::Stale)?;
             let stored = binding.run_id.ok_or(Rejection::Stale)?;
-            if expected != stored { return Err(CommandError::Format); }
-            if stored != run.id || run.request.payload != binding.payload { return Err(Rejection::Conflict.into()); }
-            let Some((task, placement)) = pinned_task(tx, run, pin)? else { return Ok(None) };
-            let id = &task.id;
-            tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7) ON CONFLICT (run, revision, task) DO NOTHING",
-                params![id.run, id.revision, id.task, task.definition, task.inputs, task.output_contract, placement])?;
+            if expected != stored {
+                return Err(CommandError::Format);
+            }
+            if stored != run.id || run.request.payload != binding.payload {
+                return Err(Rejection::Conflict.into());
+            }
+            let Some((task, placement)) = pinned_task(tx, run, pin)? else {
+                return Ok(None);
+            };
+            insert_task(tx, &task, &placement)?;
             check_planned(tx, &task, &placement)?;
             Ok(Some(task))
         })
     }
+}
+
+struct Registration {
+    pin: Vec<u8>,
+    digest: String,
+    latest: Option<String>,
+}
+
+struct RetainedAdmission {
+    ordinal: i64,
+    key: String,
+    evaluation_id: String,
+    evidence: Vec<u8>,
+}
+
+impl RetainedAdmission {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            ordinal: row.get(0)?,
+            key: row.get(1)?,
+            evaluation_id: row.get(2)?,
+            evidence: row.get(3)?,
+        })
+    }
+
+    fn check_replay(
+        &self,
+        namespace: &str,
+        registration: &Registration,
+        evaluation: &TriggerEvaluation,
+    ) -> Result<()> {
+        if self.evaluation_id != evaluation.id {
+            return Err(Rejection::Conflict.into());
+        }
+        self.check_evidence(namespace, registration, evaluation)
+    }
+
+    fn check_retained(
+        &self,
+        tx: &Connection,
+        namespace: &str,
+        trigger: &str,
+        registration: &Registration,
+    ) -> Result<()> {
+        let evaluation =
+            read_evaluation(tx, trigger, &self.evaluation_id)?.ok_or(CommandError::Format)?;
+        self.check_evidence(namespace, registration, &evaluation)
+    }
+
+    fn check_evidence(
+        &self,
+        namespace: &str,
+        registration: &Registration,
+        evaluation: &TriggerEvaluation,
+    ) -> Result<()> {
+        // read_evaluation joins the retained request link to the exact intent.
+        if admission_evidence(
+            namespace,
+            &registration.pin,
+            &registration.digest,
+            self.ordinal,
+            evaluation,
+            &self.key,
+        )
+        .as_ref()
+        .map(|v| v.as_slice())
+            != Some(self.evidence.as_slice())
+        {
+            return Err(CommandError::Format);
+        }
+        Ok(())
+    }
+}
+
+impl Registration {
+    fn require_match(&self, schedule: &DailyCivilSchedule<'_>) -> Result<()> {
+        if self.pin != schedule.pin() || self.digest != schedule.target_digest() {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+}
+
+fn read_registration(tx: &Connection, trigger: &str) -> Result<Option<Registration>> {
+    Ok(tx.query_row("SELECT schedule_pin, target_digest, latest_request FROM daily_schedule_registration WHERE trigger_key = ?1", [trigger], |row| {
+        Ok(Registration { pin: row.get(0)?, digest: row.get(1)?, latest: row.get(2)? })
+    }).optional()?)
+}
+
+pub(super) fn require_generic_delivery(
+    tx: &Connection,
+    trigger: &str,
+    request: &TriggerRequest,
+) -> Result<()> {
+    if reserves_schedule_delivery(request) || read_registration(tx, trigger)?.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::native_task) fn validate_schedule_history(
+    tx: &Connection,
+    namespace: &str,
+) -> Result<()> {
+    use flow_core::schedule::{SCHEDULE_REQUEST_PREFIX, SCHEDULE_TICK_KEY_PREFIX};
+    let bad: bool = tx.query_row(
+        "SELECT EXISTS (
+        SELECT 1 FROM trigger_request_intent i
+        LEFT JOIN daily_schedule_registration s USING (trigger_key)
+        LEFT JOIN trigger_logical_run r USING (trigger_key, request_key)
+        LEFT JOIN daily_schedule_admission a USING (trigger_key, request_key)
+        WHERE (s.trigger_key IS NOT NULL OR substr(CAST(i.request_key AS BLOB), 1, length(?1)) = ?1
+               OR substr(i.payload, 1, length(?2)) = ?2)
+          AND (a.ordinal IS NULL) != (i.pending = 1 AND r.run_id IS NULL)
+        UNION ALL SELECT 1 FROM trigger_request_intent i
+          JOIN daily_schedule_registration s USING (trigger_key)
+          WHERE i.pending = 1 AND (i.trigger_key, i.request_key) NOT IN (
+              SELECT e.trigger_key, e.request_key FROM trigger_evaluation_request e
+              JOIN daily_schedule_registration s USING (trigger_key)
+          )
+        UNION ALL SELECT 1 FROM invocation i WHERE substr(i.run, 1, length(?3)) = ?3
+          AND NOT EXISTS (SELECT 1 FROM trigger_logical_run r WHERE r.run_id = i.run)
+    )",
+        params![
+            SCHEDULE_TICK_KEY_PREFIX.as_bytes(),
+            SCHEDULE_REQUEST_PREFIX,
+            flow_model::native_task::TRIGGER_RUN_PREFIX
+        ],
+        |row| row.get(0),
+    )?;
+    if bad {
+        return Err(CommandError::Format);
+    }
+    let mut registrations = tx.prepare("SELECT trigger_key, schedule_pin, target_digest, latest_request FROM daily_schedule_registration")?;
+    let mut registrations = registrations.query([])?;
+    let mut history = tx.prepare("SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission WHERE trigger_key = ?1 ORDER BY ordinal")?;
+    while let Some(row) = registrations.next()? {
+        let trigger: String = row.get(0)?;
+        let registration = Registration {
+            pin: row.get(1)?,
+            digest: row.get(2)?,
+            latest: row.get(3)?,
+        };
+        let cut = read_cut(tx, &registration.digest)?.ok_or(CommandError::Format)?;
+        if !valid_key(&trigger)
+            || registration.pin.len() != 32
+            || super::super::late_report::is_pin(&cut.output_contract)
+            || namespace == super::super::local_preview::NAMESPACE
+        {
+            return Err(CommandError::Format);
+        }
+        let mut rows = history.query([&trigger])?;
+        let mut last = None;
+        let mut ordinal = 0i64;
+        let mut prior_settled = true;
+        while let Some(row) = rows.next()? {
+            ordinal = ordinal.checked_add(1).ok_or(CommandError::Format)?;
+            let retained = RetainedAdmission::from_row(row)?;
+            if !prior_settled || ordinal != retained.ordinal {
+                return Err(CommandError::Format);
+            }
+            retained.check_retained(tx, namespace, &trigger, &registration)?;
+            let key = retained.key;
+            let binding = read_binding(tx, &trigger, &key)?.ok_or(CommandError::Format)?;
+            let run = trigger_run_id(namespace, &trigger, &key).ok_or(CommandError::Format)?;
+            if binding.pending || binding.run_id.as_deref() != Some(&run) {
+                return Err(CommandError::Format);
+            }
+            let (root, placement) = catalog_root(&cut, &run)?;
+            check_planned(tx, &root, &placement)?;
+            if !tx.query_row("SELECT scope_count = 0 AND named_only = 0 AND retry_delay_ms IS NULL AND epoch <= 1
+                 FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![root.id.run, root.id.revision, root.id.task], |r| r.get::<_, bool>(0))? {
+                return Err(CommandError::Format);
+            }
+            prior_settled = settled(tx, &root)?;
+            last = Some(key);
+        }
+        if last != registration.latest {
+            return Err(CommandError::Format);
+        }
+    }
+    Ok(())
+}
+
+fn require_schedule_store(tx: &Connection, deployment: &super::super::Deployment) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if deployment.namespace == super::super::local_preview::NAMESPACE
+        || super::super::preview_materialization::exists(tx)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    let _ = deployment;
+    if super::super::predecessors::closed_preview_graph(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn require_schedule_cut(tx: &Connection, schedule: &DailyCivilSchedule<'_>) -> Result<()> {
+    let cut = read_cut(tx, schedule.target_digest())?.ok_or(Rejection::Stale)?;
+    if &cut != schedule.target() || super::super::late_report::is_pin(&cut.output_contract) {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn settled(tx: &Connection, task: &Invocation) -> Result<bool> {
+    let id = &task.id;
+    let (state, epoch, accepted): (String, i64, bool) = tx.query_row(
+        "SELECT i.state, i.epoch, EXISTS (
+             SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
+             WHERE (a.run, a.revision, a.task, a.epoch) = (i.run, i.revision, i.task, i.epoch)
+                   AND t.state = 'accepted')
+         FROM invocation i WHERE (i.run, i.revision, i.task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    match (state.as_str(), epoch, accepted) {
+        ("cancelled", 0, false) => Ok(true),
+        ("accepted", 1, true) => Ok(true),
+        ("ready", 0, false) | ("claimed" | "held" | "cancel_held", 1, false) => Ok(false),
+        _ => Err(CommandError::Format),
+    }
+}
+
+fn insert_task(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<()> {
+    let id = &task.id;
+    tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7) ON CONFLICT (run, revision, task) DO NOTHING",
+        params![id.run, id.revision, id.task, task.definition, task.inputs, task.output_contract, placement])?;
+    Ok(())
 }
 
 fn read_cut(tx: &Connection, digest: &str) -> Result<Option<CatalogTaskCut>> {
@@ -88,13 +536,17 @@ fn pinned_task(
     let Some(cut) = read_cut(tx, pin)? else {
         return Ok(None);
     };
-    let invocation = cut.invocation(&run.id).ok_or(CommandError::Format)?;
+    Ok(Some(catalog_root(&cut, &run.id)?))
+}
+
+fn catalog_root(cut: &CatalogTaskCut, run: &str) -> Result<(Invocation, Vec<u8>)> {
+    let invocation = cut.invocation(run).ok_or(CommandError::Format)?;
     let placement = TaskPlacement {
-        task: cut.task,
+        task: cut.task.clone(),
         capabilities: Default::default(),
     }
     .encode_for_submit()?;
-    Ok(Some((invocation, placement)))
+    Ok((invocation, placement))
 }
 
 fn check_planned(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<()> {

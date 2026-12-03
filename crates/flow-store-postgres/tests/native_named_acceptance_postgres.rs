@@ -1,0 +1,616 @@
+#![cfg(unix)]
+
+use flow_model::{
+    Limits,
+    artifact_ref::ArtifactRef,
+    identity::blob_digest,
+    native_task::{
+        Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+    },
+    ordinary_object::{CodecId, ObjectCodec},
+    result_bundle::{
+        NamedReturnBundle, NamedReturnContract, ProposedOutcome, ResultBundle, ReturnValue,
+    },
+    workflow::partitions::ports::TaskOwner,
+};
+use flow_store::artifact_verification::{
+    S3VersionRead, S3VersionReadError, S3VersionReader, named_returns::NamedReturnStorage,
+};
+use flow_store_postgres::PostgresTasks;
+use postgres::{Client, Config, NoTls};
+use std::{
+    cell::Cell,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const WS: &str = "workspace:r128:aa23456789abcdef0123456789abcdef";
+const BUCKET: &str = "managed-bucket";
+fn connect(socket: &Path, db: &str) -> Client {
+    Config::new()
+        .host_path(socket)
+        .user("postgres")
+        .dbname(db)
+        .connect(NoTls)
+        .unwrap()
+}
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(15)
+}
+fn contract(max_bytes: u64) -> NamedReturnContract {
+    NamedReturnContract::new(
+        TaskOwner::new(
+            &format!("definition:{}", blob_digest(b"definition")),
+            "producer",
+            Limits {
+                bytes: 128,
+                depth: 4,
+                nodes: 32,
+                integer_digits: 20,
+            },
+        )
+        .unwrap(),
+        ["a", "b"]
+            .into_iter()
+            .map(|n| {
+                (
+                    n.into(),
+                    ObjectCodec {
+                        id: CodecId::Json,
+                        version: 1,
+                        max_bytes,
+                        module: None,
+                    },
+                )
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+fn reference(bytes: &[u8], version: &str) -> ArtifactRef {
+    ArtifactRef::s3(WS, &blob_digest(bytes), bytes.len() as u64, BUCKET, version).unwrap()
+}
+fn proposal(contract: &NamedReturnContract, a: &ArtifactRef, b: &ArtifactRef) -> NamedReturnBundle {
+    NamedReturnBundle::new_named(
+        WS,
+        contract,
+        vec![("b".into(), b.clone()), ("a".into(), a.clone())],
+    )
+    .unwrap()
+}
+
+struct Reader<F> {
+    mode: Cell<bool>,
+    calls: Cell<usize>,
+    on_open: F,
+}
+impl<F: Fn()> S3VersionReader for Reader<F> {
+    type Body = &'static [u8];
+    fn workspace(&self) -> &str {
+        WS
+    }
+    fn bucket(&self) -> &str {
+        BUCKET
+    }
+    fn get_version(
+        &self,
+        _: &str,
+        version: &str,
+        _: u64,
+        _: Instant,
+    ) -> Result<S3VersionRead<Self::Body>, S3VersionReadError> {
+        self.calls.set(self.calls.get() + 1);
+        (self.on_open)();
+        let body = match version {
+            "version-a" => &b"1"[..],
+            "version-b" => &b"2"[..],
+            _ => panic!("unexpected version"),
+        };
+        let returned = if version == "version-b" && self.mode.get() {
+            "wrong-version"
+        } else {
+            version
+        };
+        Ok(S3VersionRead {
+            returned_version_id: Some(returned.into()),
+            body,
+        })
+    }
+}
+
+#[test]
+#[ignore = "requires a dedicated disposable PostgreSQL cluster via M402_ISOLATED_PG_SOCKET"]
+fn native_named_acceptance_postgres() {
+    let socket = std::env::var_os("M402_ISOLATED_PG_SOCKET")
+        .expect("set to a dedicated disposable PG cluster's socket directory");
+    let socket = Path::new(&socket);
+    let mut cluster = connect(socket, "postgres");
+    let db = format!("m402_named_source_{}", std::process::id());
+    let copy_db = format!("m402_named_copy_{}", std::process::id());
+    cluster
+        .batch_execute(&format!("CREATE DATABASE {db}"))
+        .unwrap();
+    let mut sql = connect(socket, &db);
+    let deployment = Deployment {
+        namespace: WS.into(),
+        incarnation: "named-deployment".into(),
+    };
+    PostgresTasks::initialize(&mut sql, &deployment).unwrap();
+    let mut store = PostgresTasks::attach(connect(socket, &db), deployment.clone()).unwrap();
+    let pinned = contract(2);
+    let changed = contract(3);
+    let inv = Invocation {
+        id: InvocationId {
+            run: "named".into(),
+            revision: "run-revision".into(),
+            task: "producer".into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"inputs"),
+        output_contract: pinned.digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    let mut wrong = inv.clone();
+    wrong.definition = blob_digest(b"other-definition");
+    assert!(store.submit_named_returns(&wrong, &pinned).is_err());
+    wrong = inv.clone();
+    wrong.id.task = "other-task".into();
+    assert!(store.submit_named_returns(&wrong, &pinned).is_err());
+    assert!(store.submit_named_returns(&inv, &changed).is_err());
+    assert!(store.ready(None, 10).unwrap().ready.is_empty());
+    store.submit_named_returns(&inv, &pinned).unwrap();
+    store.submit_named_returns(&inv, &pinned).unwrap();
+    assert!(store.submit(&inv).is_err());
+    let worker = store.register_worker("worker").unwrap();
+    let fence = store
+        .claim(&inv.id, &worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let a = reference(b"1", "version-a");
+    let b = reference(b"2", "version-b");
+    let bundle = proposal(&pinned, &a, &b);
+    let request = Completion {
+        fence,
+        commit: "named-ok".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    assert!(store.complete(&request).is_err());
+    let reader = Reader {
+        mode: Cell::new(true),
+        calls: Cell::new(0),
+        on_open: || {},
+    };
+    for returned in [ReturnValue::Null, ReturnValue::Artifact(a.clone())] {
+        let single = ResultBundle::new(
+            WS,
+            ProposedOutcome::Succeeded {
+                returned: Some(returned),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        let mut attempt = request.clone();
+        attempt.outcome = single.outcome_digest();
+        if matches!(
+            single.proposal(),
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Artifact(_)),
+                ..
+            }
+        ) {
+            assert!(
+                store
+                    .complete_s3_bundle(&attempt, &single, &reader, 2, deadline())
+                    .is_err()
+            );
+        } else {
+            assert!(store.complete_bundle(&attempt, &single).is_err());
+        }
+    }
+    assert!(sql.execute("INSERT INTO flow_native_v1.acceptance (commit_id,run,revision,task,attempt,succeeded,outcome) VALUES ('old-writer','named','run-revision','producer',$1,true,$2)", &[&request.fence.attempt,&request.outcome]).is_err());
+    assert!(NamedReturnBundle::new_named(WS, &pinned, vec![("a".into(), a.clone())]).is_err());
+    let storage = NamedReturnStorage::default().with_s3(&reader);
+    let wrong_bundle = proposal(&changed, &a, &b);
+    let mut wrong_request = request.clone();
+    wrong_request.outcome = wrong_bundle.outcome_digest();
+    reader.calls.set(0);
+    assert!(
+        store
+            .complete_named_bundle(&wrong_request, &wrong_bundle, &storage, 2, deadline())
+            .is_err()
+    );
+    assert_eq!(reader.calls.get(), 0);
+    assert!(
+        store
+            .complete_named_bundle(&request, &bundle, &storage, 2, deadline())
+            .is_err()
+    );
+    assert_eq!(reader.calls.get(), 2);
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+    assert!(store.lookup(&request.commit).unwrap().is_none());
+    reader.mode.set(false);
+    // Simulate pin corruption between preflight and the locked acceptance;
+    // the internally valid new bytes and pin cannot accept the old proof.
+    let pin_writer = std::cell::RefCell::new(connect(socket, &db));
+    let pin_reader = Reader {
+        mode: Cell::new(false),
+        calls: Cell::new(0),
+        on_open: || {
+            pin_writer.borrow_mut().execute(
+                "UPDATE flow_native_v1.invocation SET named_returns = $1, output_contract = $2 WHERE run = 'named'",
+                &[&changed.canonical_bytes(), &changed.digest()],
+            ).unwrap();
+        },
+    };
+    assert!(
+        store
+            .complete_named_bundle(
+                &request,
+                &bundle,
+                &NamedReturnStorage::default().with_s3(&pin_reader),
+                2,
+                deadline()
+            )
+            .is_err()
+    );
+    assert_eq!(pin_reader.calls.get(), 2);
+    assert!(store.lookup(&request.commit).unwrap().is_none());
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+    drop(pin_writer);
+    sql.execute("UPDATE flow_native_v1.invocation SET named_returns = $1, output_contract = $2 WHERE run = 'named'", &[&pinned.canonical_bytes(), &pinned.digest()]).unwrap();
+    sql.batch_execute("CREATE FUNCTION flow_native_v1.refuse_named() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END; $$;
+      CREATE TRIGGER refuse_named AFTER UPDATE OF state ON flow_native_v1.invocation FOR EACH ROW WHEN (NEW.state = 'complete') EXECUTE FUNCTION flow_native_v1.refuse_named();").unwrap();
+    assert!(
+        store
+            .complete_named_bundle(&request, &bundle, &storage, 2, deadline())
+            .is_err()
+    );
+    assert!(store.lookup(&request.commit).unwrap().is_none());
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+    sql.batch_execute("DROP TRIGGER refuse_named ON flow_native_v1.invocation; DROP FUNCTION flow_native_v1.refuse_named()").unwrap();
+    let receipt = store
+        .complete_named_bundle(&request, &bundle, &storage, 2, deadline())
+        .unwrap();
+    assert_eq!(store.pending_outcomes(10).unwrap(), ["named-ok"]);
+    assert!(store.lookup_bundle(&request.commit).unwrap().is_none());
+
+    let mut stale = inv.clone();
+    stale.id.run = "stale".into();
+    store.submit_named_returns(&stale, &pinned).unwrap();
+    let stale_request = Completion {
+        fence: store
+            .claim(&stale.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "stale".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let cancelling_reader = Reader {
+        mode: Cell::new(false),
+        calls: Cell::new(0),
+        on_open: || {
+            let mut other =
+                PostgresTasks::attach(connect(socket, &db), deployment.clone()).unwrap();
+            other.cancel(&stale.id).unwrap();
+        },
+    };
+    assert!(
+        store
+            .complete_named_bundle(
+                &stale_request,
+                &bundle,
+                &NamedReturnStorage::default().with_s3(&cancelling_reader),
+                2,
+                deadline()
+            )
+            .is_err()
+    );
+    assert_eq!(cancelling_reader.calls.get(), 2);
+    assert!(store.lookup("stale").unwrap().is_none());
+    assert_eq!(store.pending_outcomes(10).unwrap(), ["named-ok"]);
+
+    let no_storage = NamedReturnStorage::default();
+    assert_eq!(
+        store
+            .complete_named_bundle(&request, &bundle, &no_storage, 0, Instant::now())
+            .unwrap(),
+        receipt
+    );
+    let mut wrong_receipt = request.clone();
+    wrong_receipt.fence.worker_incarnation = "wrong-worker".into();
+    assert!(
+        store
+            .complete_named_bundle(&wrong_receipt, &bundle, &no_storage, 0, Instant::now())
+            .is_err()
+    );
+    assert!(
+        store
+            .complete_named_bundle(
+                &wrong_request,
+                &wrong_bundle,
+                &no_storage,
+                0,
+                Instant::now()
+            )
+            .is_err()
+    );
+    drop(store);
+    drop(sql);
+    cluster
+        .batch_execute(&format!("CREATE DATABASE {copy_db} TEMPLATE {db}"))
+        .unwrap();
+    let mut copy = connect(socket, &copy_db);
+    PostgresTasks::stage_restore(&mut copy, &deployment).unwrap();
+    PostgresTasks::validate_restore(&mut copy, &deployment).unwrap();
+    let mut restored =
+        PostgresTasks::attach(connect(socket, &copy_db), deployment.clone()).unwrap();
+    assert_eq!(
+        restored.lookup_named_bundle("named-ok").unwrap(),
+        Some((receipt, bundle.clone()))
+    );
+    assert!(
+        restored
+            .complete_named_bundle(&request, &bundle, &no_storage, 0, Instant::now())
+            .is_err()
+    );
+    copy.execute(
+        "UPDATE flow_native_v1.invocation SET named_returns = $1 WHERE run = 'named'",
+        &[&changed.canonical_bytes()],
+    )
+    .unwrap();
+    assert!(restored.lookup_named_bundle("named-ok").is_err());
+    assert!(PostgresTasks::validate_restore(&mut copy, &deployment).is_err());
+    copy.execute(
+        "UPDATE flow_native_v1.invocation SET named_returns = $1 WHERE run = 'named'",
+        &[&pinned.canonical_bytes()],
+    )
+    .unwrap();
+    let mut noncanonical = bundle.canonical_bytes().to_vec();
+    noncanonical.push(b' ');
+    copy.execute(
+        "UPDATE flow_native_v1.acceptance SET bundle = $1",
+        &[&noncanonical],
+    )
+    .unwrap();
+    assert!(PostgresTasks::validate_restore(&mut copy, &deployment).is_err());
+}
+
+#[test]
+#[ignore = "requires a dedicated disposable PostgreSQL cluster via M402_ISOLATED_PG_SOCKET"]
+fn native_named_pin_and_trigger_integrity_postgres() {
+    use flow_store_postgres::Error;
+    let socket =
+        std::env::var_os("M402_ISOLATED_PG_SOCKET").expect("set disposable cluster socket");
+    let socket = Path::new(&socket);
+    let mut cluster = connect(socket, "postgres");
+    let db = format!("m402_review_source_{}", std::process::id());
+    cluster
+        .batch_execute(&format!("CREATE DATABASE {db}"))
+        .unwrap();
+    let mut sql = connect(socket, &db);
+    let deployment = Deployment {
+        namespace: WS.into(),
+        incarnation: "named-integrity".into(),
+    };
+    PostgresTasks::initialize(&mut sql, &deployment).unwrap();
+    let trigger = |name: &str, sql: &mut Client| -> String {
+        sql.query_one("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'flow_native_v1.acceptance'::regclass AND tgname = $1", &[&name]).unwrap().get(0)
+    };
+    let function = |name: &str, sql: &mut Client| -> String {
+        sql.query_one("SELECT pg_get_functiondef(to_regprocedure($1))", &[&name])
+            .unwrap()
+            .get(0)
+    };
+    let named = trigger("acceptance_named_bundle", &mut sql);
+    let outbox = trigger("accepted_outbox", &mut sql);
+    let guard = function("flow_native_v1.require_named_bundle()", &mut sql);
+    let enqueue = function("flow_native_v1.enqueue_outcome()", &mut sql);
+    let assert_attach_refused = || {
+        assert!(matches!(
+            PostgresTasks::attach(connect(socket, &db), deployment.clone()),
+            Err(Error::UnsupportedFormat)
+        ));
+    };
+    for (name, original, substitute) in [
+        (
+            "accepted_outbox",
+            &outbox,
+            "CREATE TRIGGER accepted_outbox AFTER UPDATE ON flow_native_v1.acceptance FOR EACH ROW EXECUTE FUNCTION flow_native_v1.enqueue_outcome()",
+        ),
+        (
+            "accepted_outbox",
+            &outbox,
+            "CREATE TRIGGER accepted_outbox AFTER INSERT ON flow_native_v1.acceptance FOR EACH ROW WHEN (NEW.succeeded) EXECUTE FUNCTION flow_native_v1.enqueue_outcome()",
+        ),
+        (
+            "acceptance_named_bundle",
+            &named,
+            "CREATE TRIGGER acceptance_named_bundle BEFORE INSERT ON flow_native_v1.acceptance FOR EACH ROW WHEN (NOT NEW.succeeded) EXECUTE FUNCTION flow_native_v1.require_named_bundle()",
+        ),
+        (
+            "acceptance_named_bundle",
+            &named,
+            "CREATE TRIGGER acceptance_named_bundle AFTER INSERT ON flow_native_v1.acceptance FOR EACH ROW WHEN (NEW.succeeded) EXECUTE FUNCTION flow_native_v1.require_named_bundle()",
+        ),
+    ] {
+        sql.batch_execute(&format!("DROP TRIGGER {name} ON flow_native_v1.acceptance"))
+            .unwrap();
+        assert_attach_refused();
+        sql.batch_execute(substitute).unwrap();
+        assert_attach_refused();
+        sql.batch_execute(&format!(
+            "DROP TRIGGER {name} ON flow_native_v1.acceptance; {original}"
+        ))
+        .unwrap();
+    }
+    let bad_guard = "CREATE OR REPLACE FUNCTION flow_native_v1.require_named_bundle() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$BEGIN RETURN NEW; END;$$";
+    let bad_enqueue = "CREATE OR REPLACE FUNCTION flow_native_v1.enqueue_outcome() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$BEGIN RETURN NULL; END;$$";
+    for (substitute, original) in [(bad_guard, guard.as_str()), (bad_enqueue, enqueue.as_str())] {
+        sql.batch_execute(substitute).unwrap(); // preserves the function OID
+        assert_attach_refused();
+        sql.batch_execute(original).unwrap();
+    }
+    let wrong_target = enqueue.replace("outcome_outbox", "outcome_outb0x");
+    assert_eq!(wrong_target.len(), enqueue.len());
+    sql.batch_execute(&wrong_target).unwrap();
+    assert_attach_refused();
+    sql.batch_execute(&enqueue).unwrap();
+    sql.batch_execute("ALTER TABLE flow_native_v1.acceptance DISABLE TRIGGER accepted_outbox")
+        .unwrap();
+    assert_attach_refused();
+    sql.batch_execute("ALTER TABLE flow_native_v1.acceptance ENABLE TRIGGER accepted_outbox")
+        .unwrap();
+    let mut store = PostgresTasks::attach(connect(socket, &db), deployment.clone()).unwrap();
+    let pinned = contract(2);
+    let inv = Invocation {
+        id: InvocationId {
+            run: "ordinary".into(),
+            revision: "revision".into(),
+            task: "producer".into(),
+        },
+        definition: blob_digest(b"definition"),
+        inputs: blob_digest(b"input"),
+        output_contract: pinned.digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    let worker = store.register_worker("worker").unwrap();
+    store.submit(&inv).unwrap();
+    let bundle = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let ordinary = Completion {
+        fence: store
+            .claim(&inv.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "ordinary-ok".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    assert_eq!(
+        store.complete_bundle(&ordinary, &bundle).unwrap(),
+        store.lookup(&ordinary.commit).unwrap().unwrap()
+    );
+    assert_eq!(store.pending_outcomes(8).unwrap(), ["ordinary-ok"]);
+    let mut work = Vec::new();
+    for run in ["pending", "failed"] {
+        let mut invocation = inv.clone();
+        invocation.id.run = run.into();
+        store.submit_named_returns(&invocation, &pinned).unwrap();
+        let request = Completion {
+            fence: store
+                .claim(&invocation.id, &worker, 60_000)
+                .unwrap()
+                .unwrap()
+                .fence,
+            commit: run.into(),
+            status: OutcomeStatus::Failed,
+            outcome: blob_digest(b"failure"),
+        };
+        if run == "failed" {
+            store.complete(&request).unwrap();
+            assert!(store.lookup(&request.commit).unwrap().is_some());
+            assert!(
+                store
+                    .lookup_named_bundle(&request.commit)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        work.push((invocation, request));
+    }
+    assert!(
+        sql.execute(
+            "UPDATE flow_native_v1.invocation SET named_returns = NULL WHERE named_only",
+            &[]
+        )
+        .is_err()
+    );
+    // Test-only relaxation of the SQL constraint: exercise the independent
+    // application check on bad retained rows rather than testing CHECK twice.
+    sql.batch_execute("ALTER TABLE flow_native_v1.invocation DROP CONSTRAINT invocation_named_returns_v2;
+        ALTER TABLE flow_native_v1.invocation ADD CONSTRAINT invocation_named_returns_v2 CHECK (true)").unwrap();
+    for (invocation, original) in &work {
+        sql.execute(
+            "UPDATE flow_native_v1.invocation SET named_returns = NULL WHERE run = $1",
+            &[&invocation.id.run],
+        )
+        .unwrap();
+        if original.commit == "pending" {
+            let mut request = original.clone();
+            request.status = OutcomeStatus::Succeeded;
+            assert!(store.submit(invocation).is_err());
+            assert!(store.submit_named_returns(invocation, &pinned).is_err());
+            assert!(store.complete(&request).is_err());
+            request.outcome = bundle.outcome_digest();
+            assert!(store.complete_bundle(&request, &bundle).is_err());
+            assert!(store.lookup(&request.commit).unwrap().is_none());
+        } else {
+            assert!(store.complete(original).is_err());
+            assert!(store.lookup(&original.commit).is_err());
+            assert!(store.lookup_bundle(&original.commit).is_err());
+            assert!(store.lookup_named_bundle(&original.commit).is_err());
+        }
+        sql.execute(
+            "UPDATE flow_native_v1.invocation SET named_returns = $1 WHERE run = $2",
+            &[&pinned.canonical_bytes(), &invocation.id.run],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        store.pending_outcomes(8).unwrap(),
+        ["failed", "ordinary-ok"]
+    );
+    drop(store);
+    drop(sql);
+    let copy_db = format!("m402_review_clone_{}", std::process::id());
+    cluster
+        .batch_execute(&format!("CREATE DATABASE {copy_db} TEMPLATE {db}"))
+        .unwrap();
+    let mut copy = connect(socket, &copy_db);
+    // Malformed schemas are refused both before staging and after staging an
+    // otherwise valid copy. No call here activates a deployment.
+    copy.batch_execute(bad_guard).unwrap();
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut copy, &deployment),
+        Err(Error::UnsupportedFormat)
+    ));
+    copy.batch_execute(&guard).unwrap();
+    PostgresTasks::stage_restore(&mut copy, &deployment).unwrap();
+    PostgresTasks::validate_restore(&mut copy, &deployment).unwrap();
+    copy.batch_execute(bad_enqueue).unwrap();
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut copy, &deployment),
+        Err(Error::UnsupportedFormat)
+    ));
+    copy.batch_execute(&enqueue).unwrap();
+    for (invocation, _) in work {
+        copy.execute(
+            "UPDATE flow_native_v1.invocation SET named_returns = NULL WHERE run = $1",
+            &[&invocation.id.run],
+        )
+        .unwrap();
+        assert!(matches!(
+            PostgresTasks::validate_restore(&mut copy, &deployment),
+            Err(Error::Invariant)
+        ));
+        copy.execute(
+            "UPDATE flow_native_v1.invocation SET named_returns = $1 WHERE run = $2",
+            &[&pinned.canonical_bytes(), &invocation.id.run],
+        )
+        .unwrap();
+    }
+    PostgresTasks::validate_restore(&mut copy, &deployment).unwrap();
+}

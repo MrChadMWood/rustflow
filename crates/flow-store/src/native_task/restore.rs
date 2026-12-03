@@ -26,7 +26,7 @@ impl SqliteTaskStore {
     /// metadata, and publish without replacing an existing destination.
     /// The destination's parent must be trusted and already provisioned.
     /// Installed configured and dedicated materialization previews do not
-    /// support restore, nor do ordinary object previews.
+    /// support restore, nor do ordinary object previews or private named graphs.
     pub fn restore_inactive(source: &Path, destination: &Path) -> Result<Self> {
         let mut source = Self::open(source)?;
         let snapshot = source
@@ -41,6 +41,7 @@ impl SqliteTaskStore {
             || super::preview_placement::installed(&snapshot)?.is_some()
             || super::preview_materialization::exists(&snapshot)?
             || predecessors::object_graph(&snapshot)?
+            || super::named_returns::local_graph(&snapshot)?
         {
             return Err(Rejection::Conflict.into());
         }
@@ -76,6 +77,7 @@ impl SqliteTaskStore {
             || super::preview_placement::installed(&tx)?.is_some()
             || super::preview_materialization::exists(&tx)?
             || predecessors::object_graph(&tx)?
+            || super::named_returns::local_graph(&tx)?
         {
             return Err(Rejection::Conflict.into());
         }
@@ -242,6 +244,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
+    trigger::validate_schedule_history(conn, &namespace)?;
     if predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {
             return Err(CommandError::Format);
@@ -271,11 +274,12 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     super::combined_provenance::validate_history(conn, &namespace)?;
     super::reconciliation::validate_history(conn, &namespace)?;
     super::retention_gap::validate_history(conn, &namespace)?;
+    super::named_returns::validate_history(conn, &namespace)?;
     let mut bundles = conn.prepare(
         "SELECT a.bundle, a.succeeded, coalesce(c.batch_digest, a.digest), c.batch_digest IS NOT NULL
             FROM accepted a JOIN invocation i USING (run,revision,task)
             LEFT JOIN source_capture c USING (commit_id) WHERE a.bundled = 1 AND i.combined_plan IS NULL
-              AND i.output_contract != ?1",
+              AND i.output_contract != ?1 AND i.named_only = 0",
     )?;
     // Coverage history validates late bundles against their separate route.
     let mut rows = bundles.query([flow_model::result_bundle::late_reported_output_contract()])?;

@@ -6,6 +6,7 @@ use flow_store::native_task::local_preview::{
     NAMESPACE, RUN, artifact_output_contract, failed_outcome, preview_artifact,
 };
 use flow_store::native_task::preview_materialization::preview_outputs;
+use named_returns::evidence::Evidence as NamedEvidence;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
@@ -126,6 +127,7 @@ impl PostgresTasks {
             Some(bundle),
             None,
             Evidence::VerifiedCheckedS3,
+            None,
         )
     }
 
@@ -140,6 +142,7 @@ impl PostgresTasks {
             Some(bundle),
             None,
             Evidence::VerifiedS3Return,
+            None,
         )
     }
 
@@ -156,6 +159,7 @@ impl PostgresTasks {
                 None,
                 Some(bundle.canonical_bytes()),
                 None,
+                false,
             )?
             .ok_or(Error::Invariant)?;
             ordinary_object::validate_replay(tx, &self.deployment, completion, Some(bundle), true)?;
@@ -174,6 +178,7 @@ impl PostgresTasks {
             Some(bundle),
             None,
             Evidence::VerifiedLateS3,
+            None,
         )
     }
 
@@ -190,6 +195,7 @@ impl PostgresTasks {
                 None,
                 Some(bundle.canonical_bytes()),
                 None,
+                false,
             )?
             .ok_or(Error::Invariant)?;
             if !materialization::late_route(tx, &completion.fence.invocation)? {
@@ -212,6 +218,7 @@ impl PostgresTasks {
             bundle,
             confirmation,
             Evidence::Standard,
+            None,
         )
     }
 
@@ -227,6 +234,7 @@ impl PostgresTasks {
             Some(bundle),
             None,
             Evidence::VerifiedLocalReturn,
+            None,
         )
     }
 
@@ -241,6 +249,7 @@ impl PostgresTasks {
             Some(bundle),
             None,
             Evidence::VerifiedLocalMaterialization,
+            None,
         )
     }
 
@@ -265,6 +274,7 @@ impl PostgresTasks {
                 None,
                 Some(bundle.canonical_bytes()),
                 None,
+                false,
             )?;
             if replay.is_none() {
                 active_fence(tx, invocation.as_ref(), fence)?;
@@ -284,6 +294,7 @@ impl PostgresTasks {
             Some(bundle),
             None,
             Evidence::VerifiedLocalMixed,
+            None,
         )
     }
 
@@ -307,9 +318,25 @@ impl PostgresTasks {
                 None,
                 Some(bundle.canonical_bytes()),
                 None,
+                false,
             )?
             .ok_or(Error::Invariant)
         })
+    }
+
+    pub(super) fn accept_named(
+        &self,
+        completion: &Completion,
+        named: NamedEvidence<'_>,
+    ) -> Result<Receipt, Error> {
+        self.accept_evidence(
+            completion,
+            None,
+            None,
+            None,
+            Evidence::Standard,
+            Some(named),
+        )
     }
 
     fn accept_evidence(
@@ -319,11 +346,17 @@ impl PostgresTasks {
         bundle: Option<&ResultBundle>,
         confirmation: Option<&ConsumptionConfirmation>,
         route: Evidence,
+        named: Option<NamedEvidence<'_>>,
     ) -> Result<Receipt, Error> {
         validate(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
                 && valid_digest(&completion.outcome)
+                && (named.is_none()
+                    || (route == Evidence::Standard
+                        && bundle.is_none()
+                        && capture.is_none()
+                        && confirmation.is_none()))
                 && bundle.and_then(preview_artifact).is_some()
                     == (route == Evidence::VerifiedLocalReturn)
                 && bundle.and_then(preview_outputs).is_some()
@@ -365,11 +398,11 @@ impl PostgresTasks {
             .transpose()?;
 
         self.command(|tx| {
-            let bytes = bundle.map(ResultBundle::canonical_bytes);
+            let bytes = bundle.map(ResultBundle::canonical_bytes).or_else(|| named.as_ref().map(|n| n.bundle().canonical_bytes()));
             let consumed = confirmation.map(ConsumptionConfirmation::canonical_json);
             let ordinary = capture.is_none() && confirmation.is_none();
             let replay = |tx: &mut Transaction<'_>| {
-                let prior = replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref())?;
+                let prior = replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref(), named.is_some())?;
                 if prior.is_some() {
                     if route == Evidence::VerifiedLateS3 && !materialization::late_route(tx, &completion.fence.invocation)? {
                         return Err(Error::Invariant);
@@ -441,6 +474,13 @@ impl PostgresTasks {
             // Sample the database clock *after* the source lock wait, not before it.
             let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
             let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
+            let contract = named_returns::read_contract(tx, id)?;
+            match (&contract, &named) {
+                (Some(contract), Some(named)) => named.check_verified(contract).map_err(Error::Artifact)?,
+                (Some(_), None) if completion.status == OutcomeStatus::Failed && bundle.is_none() && ordinary => (),
+                (None, None) => (),
+                _ => return Err(Rejection::Conflict.into()),
+            }
             ordinary_object::validate_completion(tx, &self.deployment, invocation, completion, bundle, ordinary)?;
             if let Some(head) = materialization_head {
                 use preview_materialization::Role;
@@ -494,8 +534,8 @@ impl PostgresTasks {
             let [run, rev, task] = params(id);
             let inserted = tx.execute(
                 "INSERT INTO flow_native_v1.acceptance
-                   (commit_id, run, revision, task, attempt, succeeded, outcome, captured, bundle, bundled, consumption)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (commit_id) DO NOTHING",
+                   (commit_id, run, revision, task, attempt, succeeded, outcome, captured, bundle, bundled, consumption, named_bundle)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (commit_id) DO NOTHING",
                 &[
                     &completion.commit,
                     run,
@@ -508,6 +548,7 @@ impl PostgresTasks {
                     &bytes,
                     &bytes.is_some(),
                     &consumed,
+                    &named.is_some(),
                 ],
             )?;
             if inserted == 0 {
@@ -517,6 +558,9 @@ impl PostgresTasks {
             }
             if let Some(confirmation) = confirmation {
                 consumption::record(tx, &completion.commit, confirmation, protected_consumption)?;
+            }
+            if let (Some(contract), Some(named)) = (&contract, &named) {
+                named.check_verified(contract).map_err(Error::Artifact)?;
             }
             // Competing inserts may have waited on receipt or application keys.
             if clock_ms(tx)? >= attempt.deadline {
@@ -594,6 +638,7 @@ fn replay_completion(
     capture: Option<&EmptyCapture>,
     bundle: Option<&[u8]>,
     consumption: Option<&str>,
+    named: bool,
 ) -> Result<Option<Receipt>, Error> {
     let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
         return Ok(None);
@@ -608,6 +653,9 @@ fn replay_completion(
     }
     let accepted = receipt(row, namespace);
     if &accepted.completion != requested || captured != capture.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
+    if named_returns::read_accepted(tx, &requested.commit, namespace)?.is_some() != named {
         return Err(Rejection::Conflict.into());
     }
     if let Some(capture) = capture {

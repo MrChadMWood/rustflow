@@ -145,7 +145,7 @@ impl PostgresTasks {
     }
 }
 
-fn read_evaluation(
+pub(super) fn read_evaluation(
     tx: &mut Transaction<'_>,
     trigger: &str,
     id: &str,

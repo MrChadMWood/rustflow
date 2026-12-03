@@ -11,6 +11,8 @@ pub use flow_model::native_trigger::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 mod catalog;
+#[cfg(target_os = "linux")]
+pub(super) use catalog::validate_schedule_history;
 mod dispatch;
 pub use dispatch::TriggerRun;
 

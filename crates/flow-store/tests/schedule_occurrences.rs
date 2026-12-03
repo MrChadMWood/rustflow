@@ -1,0 +1,1356 @@
+use flow_core::schedule::{
+    DailyCivilSchedule, DailyCivilSpec, PreparedSchedulePage, SCHEDULE_REQUEST_PREFIX,
+    SCHEDULE_TICK_KEY_PREFIX, ScheduleAdmission, ScheduleWake, TickDecision,
+};
+use flow_model::{
+    Error, Limits,
+    calendar::PinnedCalendar,
+    identity::blob_digest,
+    native_task::{
+        Cancellation, Completion, OutcomeStatus, Recovery, Rejection, TaskCommands, trigger_run_id,
+    },
+    native_trigger::{
+        CatalogTaskCut, MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
+        TriggerRun,
+    },
+};
+use flow_store::native_task::{CommandError, SqliteTaskStore, TaskPlacement};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::Barrier,
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const DAY: i64 = 86_400;
+const LIMITS: Limits = Limits {
+    bytes: 16_384,
+    depth: 32,
+    nodes: 4096,
+    integer_digits: 64,
+};
+
+fn calendar(offset: i32) -> PinnedCalendar {
+    // Synthetic, entirely pinned TZif v1: forward at epoch, back at day 2.
+    let mut raw = b"TZif\0".to_vec();
+    raw.extend_from_slice(&[0; 15]);
+    for n in [0u32, 0, 0, 4, 2, 8] {
+        raw.extend_from_slice(&n.to_be_bytes());
+    }
+    for n in [-2 * DAY, 0, 2 * DAY, 400 * DAY] {
+        raw.extend_from_slice(&(n as i32).to_be_bytes());
+    }
+    raw.extend_from_slice(&[0, 1, 0, 0]);
+    raw.extend_from_slice(&0i32.to_be_bytes());
+    raw.extend_from_slice(&[0, 0]);
+    raw.extend_from_slice(&offset.to_be_bytes());
+    raw.extend_from_slice(&[1, 4]);
+    raw.extend_from_slice(b"STD\0DST\0");
+    PinnedCalendar::from_tzif(&raw, -2 * DAY, 400 * DAY, LIMITS, &mut |_| Ok(())).unwrap()
+}
+
+fn target(definition: &[u8]) -> CatalogTaskCut {
+    CatalogTaskCut {
+        task: "sync".into(),
+        definition: blob_digest(definition),
+        inputs: blob_digest(b"inputs"),
+        output_contract: blob_digest(b"outputs"),
+    }
+}
+
+fn spec() -> DailyCivilSpec {
+    DailyCivilSpec {
+        first_day: 0,
+        last_day: 3,
+        second_of_day: 1800,
+        max_lateness_seconds: 90_000,
+    }
+}
+
+fn page(wake: ScheduleWake) -> PreparedSchedulePage {
+    match wake {
+        ScheduleWake::Prepared(page) => page,
+        other => panic!("expected a prepared schedule page, got {other:?}"),
+    }
+}
+
+// Model an ACK only in pure planner tests; the SQLite test below uses the
+// actual native compare/write and retained envelope.
+fn accepted(page: &PreparedSchedulePage) -> TriggerCursor {
+    TriggerCursor {
+        revision: page.evaluation.validated_next_revision().unwrap(),
+        value: page.evaluation.next_cursor.clone(),
+    }
+}
+
+#[test]
+fn civil_gap_fold_and_deadline_boundaries_are_explicit() {
+    let calendar = calendar(3600);
+    let mut meter = |_| Ok(());
+    let planner = DailyCivilSchedule::new(
+        "daily",
+        spec(),
+        &calendar,
+        &target(b"v1"),
+        LIMITS,
+        &mut meter,
+    )
+    .unwrap();
+    let initial = TriggerCursor::default();
+    let prep = |cursor: &TriggerCursor, cut, cap| {
+        planner.prepare(cursor, cut, cap, &mut |_| Ok(())).unwrap()
+    };
+    assert_eq!(
+        prep(&initial, 1799, 1),
+        ScheduleWake::NotDue {
+            eligible_at_utc: 1800
+        }
+    );
+    let gap = page(prep(&initial, 1800, 4));
+    assert_eq!(
+        gap.decisions,
+        [TickDecision::CivilGap { settled_utc: 1800 }]
+    );
+    assert!(gap.evaluation.requests.is_empty());
+    let gap_cursor = accepted(&gap);
+    assert_eq!(
+        prep(&gap_cursor, 1800, 2),
+        ScheduleWake::NotDue {
+            eligible_at_utc: DAY - 1800
+        }
+    );
+
+    let fold_first = 2 * DAY - 1800;
+    let fold_second = 2 * DAY + 1800;
+    let earlier = page(prep(&gap_cursor, fold_first, 3));
+    assert_eq!(
+        earlier.decisions,
+        [
+            TickDecision::Request {
+                due_utc: DAY - 1800
+            },
+            TickDecision::Request {
+                due_utc: fold_first
+            },
+        ]
+    );
+    let later = page(prep(&gap_cursor, fold_second, 3));
+    assert_ne!(earlier.evaluation.id, later.evaluation.id);
+    assert_eq!(earlier.evaluation.requests, later.evaluation.requests);
+    assert_eq!(
+        later.evaluation.requests[1].key,
+        format!("schedule-tick-v1:{fold_second}")
+    );
+    assert_eq!(
+        prep(&accepted(&earlier), fold_second, 1),
+        ScheduleWake::NotDue {
+            eligible_at_utc: 3 * DAY + 1800
+        }
+    );
+    let one_past_deadline = page(prep(&gap_cursor, fold_second + 1, 3));
+    assert_eq!(
+        one_past_deadline.decisions,
+        [
+            TickDecision::MissedDeadline {
+                due_utc: DAY - 1800
+            },
+            TickDecision::Request {
+                due_utc: fold_first
+            },
+        ]
+    );
+    assert_eq!(
+        one_past_deadline.evaluation.requests,
+        [earlier.evaluation.requests[1].clone()]
+    );
+    assert_eq!(initial, TriggerCursor::default());
+}
+
+#[test]
+fn bounded_downtime_drains_explicit_misses_then_one_current_tick() {
+    let calendar = calendar(3600);
+    let first_day = 4;
+    let last_day = 399;
+    let spec = DailyCivilSpec {
+        first_day,
+        last_day,
+        max_lateness_seconds: 0,
+        ..spec()
+    };
+    let planner = DailyCivilSchedule::new(
+        "daily",
+        spec,
+        &calendar,
+        &target(b"v1"),
+        LIMITS,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let cut = last_day * DAY + 1800;
+    let mut cursor = TriggerCursor::default();
+    let mut next = first_day;
+    let mut prepared_requests = Vec::new();
+    while next <= last_day {
+        let mut budget = 45_000usize;
+        let plan = page(
+            planner
+                .prepare(&cursor, cut, MAX_TRIGGER_REQUESTS, &mut |n| {
+                    budget = budget.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        assert_eq!(plan.first_day, next);
+        assert_eq!(
+            plan.decisions.len(),
+            ((last_day - next + 1) as usize).min(MAX_TRIGGER_REQUESTS)
+        );
+        for decision in &plan.decisions {
+            let due_utc = next * DAY + 1800;
+            assert_eq!(
+                *decision,
+                if due_utc == cut {
+                    TickDecision::Request { due_utc }
+                } else {
+                    TickDecision::MissedDeadline { due_utc }
+                }
+            );
+            next += 1;
+        }
+        prepared_requests.extend(plan.evaluation.requests.iter().cloned());
+        cursor = accepted(&plan);
+    }
+    assert_eq!(prepared_requests.len(), 1);
+    assert_eq!(
+        planner
+            .prepare(&cursor, i64::MAX, 1, &mut |_| Ok(()))
+            .unwrap(),
+        ScheduleWake::Exhausted
+    );
+}
+
+#[test]
+fn refuses_bad_cursor_horizon_configuration_and_insufficient_work() {
+    let zone = calendar(3600);
+    let wide = calendar(DAY as i32);
+    let mut meter = |_| Ok(());
+    let original = target(b"v1");
+    let create = |zone, spec, target| {
+        DailyCivilSchedule::new("daily", spec, zone, target, LIMITS, &mut |_| Ok(()))
+    };
+    assert_eq!(
+        create(
+            &wide,
+            DailyCivilSpec {
+                first_day: 1,
+                ..spec()
+            },
+            &original
+        )
+        .err(),
+        Some(Error("UNSUPPORTED_SCHEDULE_OFFSET_SPAN"))
+    );
+    assert_eq!(
+        create(
+            &zone,
+            DailyCivilSpec {
+                last_day: 400,
+                ..spec()
+            },
+            &original
+        )
+        .err(),
+        Some(Error("CALENDAR_HORIZON_UNPROVEN"))
+    );
+    assert_eq!(
+        create(
+            &zone,
+            DailyCivilSpec {
+                first_day: 4,
+                ..spec()
+            },
+            &original
+        )
+        .err(),
+        Some(Error("INVALID_SCHEDULE_RANGE"))
+    );
+    assert_eq!(
+        create(
+            &zone,
+            DailyCivilSpec {
+                second_of_day: DAY as u32,
+                ..spec()
+            },
+            &original
+        )
+        .err(),
+        Some(Error("INVALID_DAILY_SCHEDULE"))
+    );
+    let planner = create(&zone, spec(), &original).unwrap();
+    let replacement = create(&zone, spec(), &target(b"v2")).unwrap();
+    let initial = TriggerCursor::default();
+    assert_eq!(
+        planner.prepare(&initial, DAY, 0, &mut meter),
+        Err(Error("INVALID_SCHEDULE_PAGE_SIZE"))
+    );
+    assert_eq!(
+        planner.prepare(&initial, DAY, MAX_TRIGGER_REQUESTS + 1, &mut meter),
+        Err(Error("INVALID_SCHEDULE_PAGE_SIZE"))
+    );
+    let cut = DAY;
+    let mut measured = 0;
+    let prior = page(
+        planner
+            .prepare(&initial, cut, 2, &mut |n| {
+                measured += n;
+                Ok(())
+            })
+            .unwrap(),
+    );
+    let mut one_short = measured - 1;
+    assert_eq!(
+        planner.prepare(&initial, cut, 2, &mut |n| {
+            one_short = one_short.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
+            Ok(())
+        }),
+        Err(Error("RESOURCE_LIMIT"))
+    );
+    let cursor = accepted(&prior);
+    assert_eq!(
+        replacement.prepare(&cursor, cut, 2, &mut meter),
+        Err(Error("SCHEDULE_PIN_MISMATCH"))
+    );
+    let changed = page(replacement.prepare(&initial, cut, 2, &mut meter).unwrap());
+    assert_eq!(
+        prior.evaluation.requests[0].key,
+        changed.evaluation.requests[0].key
+    );
+    assert_ne!(
+        prior.evaluation.requests[0].payload,
+        changed.evaluation.requests[0].payload
+    );
+    assert_eq!(
+        planner.prepare(&cursor, cut - 1, 2, &mut meter),
+        Err(Error("SCHEDULE_WAKE_REGRESSED"))
+    );
+    for broken in [
+        TriggerCursor {
+            revision: 1,
+            value: vec![],
+        },
+        TriggerCursor {
+            revision: 0,
+            value: cursor.value.clone(),
+        },
+        TriggerCursor {
+            revision: 1,
+            value: cursor.value[..cursor.value.len() - 1].to_vec(),
+        },
+    ] {
+        assert_eq!(
+            planner.prepare(&broken, cut, 2, &mut meter),
+            Err(Error("INVALID_SCHEDULE_CURSOR"))
+        );
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn join_scratch() -> Scratch {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("schedule-join-{}-{nonce}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    Scratch(dir)
+}
+
+#[test]
+fn schedule_target_join_requires_retained_evaluation_and_exact_published_cut() {
+    let scratch = join_scratch();
+    let path = scratch.0.join("native.sqlite");
+    let mut writer = SqliteTaskStore::initialize(&path, "schedule-join").unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let cal = calendar(3600);
+    let exact = target(b"v1");
+    let mut config = exact.clone();
+    let bind = |trigger, daily, target: &CatalogTaskCut| {
+        DailyCivilSchedule::new(trigger, daily, &cal, target, LIMITS, &mut |_| Ok(())).unwrap()
+    };
+    let schedule = bind("daily", spec(), &config);
+    config.definition = blob_digest(b"v2");
+    writer.publish_catalog_task_cut(&config).unwrap();
+
+    let gap = page(
+        schedule
+            .prepare(&TriggerCursor::default(), 1800, 1, &mut |_| Ok(()))
+            .unwrap(),
+    )
+    .evaluation;
+    let cursor = writer.accept_trigger_evaluation(&gap).unwrap();
+    let earliest_fold = 2 * DAY - 1800;
+    let proposed = page(
+        schedule
+            .prepare(&cursor, earliest_fold, 2, &mut |_| Ok(()))
+            .unwrap(),
+    )
+    .evaluation;
+    let request = &proposed.requests[1];
+    let resolve = |binding: &DailyCivilSchedule<'_>, id: &str, key: &str| {
+        reader.resolve_schedule_occurrence_target(binding, id, key, &mut |_| Ok(()))
+    };
+    assert!(matches!(
+        resolve(&schedule, &proposed.id, &request.key),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    writer.accept_trigger_evaluation(&proposed).unwrap();
+    assert_eq!(
+        resolve(&schedule, &proposed.id, &request.key).unwrap(),
+        None
+    );
+    writer.publish_catalog_task_cut(&exact).unwrap();
+    assert_eq!(
+        resolve(&schedule, &proposed.id, &request.key).unwrap(),
+        Some(exact.clone())
+    );
+    assert!(matches!(
+        resolve(&schedule, "not-accepted", &request.key),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        resolve(
+            &bind("other-trigger", spec(), &exact),
+            &proposed.id,
+            &request.key
+        ),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let changed_spec = DailyCivilSpec {
+        max_lateness_seconds: 90_001,
+        ..spec()
+    };
+    for changed in [
+        bind("daily", spec(), &config),
+        bind("daily", changed_spec, &exact),
+    ] {
+        assert!(matches!(
+            resolve(&changed, &proposed.id, &request.key),
+            Err(CommandError::Schedule(Error("SCHEDULE_PIN_MISMATCH")))
+        ));
+    }
+    assert!(matches!(
+        resolve(&schedule, &gap.id, "schedule-tick-v1:1800"),
+        Err(CommandError::Schedule(Error(
+            "SCHEDULE_OCCURRENCE_MISMATCH"
+        )))
+    ));
+    assert!(matches!(
+        reader.resolve_schedule_occurrence_target(
+            &schedule,
+            &proposed.id,
+            &request.key,
+            &mut |_| { Err(Error("RESOURCE_LIMIT")) }
+        ),
+        Err(CommandError::Schedule(Error("RESOURCE_LIMIT")))
+    ));
+    assert!(
+        reader
+            .lookup_trigger_run("daily", &request.key)
+            .unwrap()
+            .is_none()
+    );
+    assert!(reader.pending_trigger_requests(4).unwrap().is_empty());
+    assert_eq!(reader.discover_trigger_requests(0, 4).unwrap().len(), 2);
+    assert_eq!(reader.ready(None, 1).unwrap().scanned, 0);
+}
+
+#[test]
+fn schedule_target_join_refuses_retained_later_fold_and_gap_requests() {
+    let cal = calendar(3600);
+    let exact = target(b"v1");
+    let schedule =
+        DailyCivilSchedule::new("daily", spec(), &cal, &exact, LIMITS, &mut |_| Ok(())).unwrap();
+    let later_fold = 2 * DAY + 1800;
+    let canonical = page(
+        schedule
+            .prepare(&TriggerCursor::default(), later_fold, 3, &mut |_| Ok(()))
+            .unwrap(),
+    )
+    .evaluation;
+    for (namespace, gap) in [("fold-join", false), ("gap-join", true)] {
+        let scratch = join_scratch();
+        let mut store =
+            SqliteTaskStore::initialize(&scratch.0.join("native.sqlite"), namespace).unwrap();
+        store.publish_catalog_task_cut(&exact).unwrap();
+        store.register_daily_schedule(&schedule).unwrap();
+
+        let mut evaluation = canonical.clone();
+        let last = evaluation.requests.last_mut().unwrap();
+        let due_end = last.payload.len() - schedule.target_digest().len();
+        let due = if gap {
+            // Invent a UTC instant for the gap and keep the target pin.
+            last.key = "schedule-tick-v1:1800".into();
+            last.payload[due_end - 16..due_end - 8].copy_from_slice(&1800_i64.to_be_bytes());
+            1800
+        } else {
+            later_fold
+        };
+        last.payload[due_end - 8..due_end].copy_from_slice(&due.to_be_bytes());
+        let key = last.key.clone();
+        // Generic acceptance retains opaque bytes; it knows neither the fold
+        // rule nor the gap. Even an exact evaluation ID and cut cannot bless it.
+        store.accept_trigger_evaluation(&evaluation).unwrap();
+        assert!(matches!(
+            store.resolve_schedule_occurrence_target(&schedule, &evaluation.id, &key, &mut |_| Ok(
+                ()
+            )),
+            Err(CommandError::Schedule(Error(
+                "SCHEDULE_OCCURRENCE_MISMATCH"
+            )))
+        ));
+        assert!(matches!(
+            store.admit_daily_schedule_occurrence(&schedule, &evaluation.id, &key, &mut |_| Ok(())),
+            Err(CommandError::Schedule(Error(
+                "SCHEDULE_OCCURRENCE_MISMATCH"
+            )))
+        ));
+        assert!(store.lookup_trigger_run("daily", &key).unwrap().is_none());
+        assert!(store.pending_trigger_requests(4).unwrap().is_empty());
+        assert_eq!(store.discover_trigger_requests(0, 4).unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn restart_discovers_verified_pending_schedule_pages() {
+    let scratch = join_scratch();
+    let path = scratch.0.join("discovery.sqlite");
+    let mut writer = SqliteTaskStore::initialize(&path, "restart-discovery").unwrap();
+    let cal = calendar(3600);
+    let target = target(b"v1");
+    let schedule =
+        DailyCivilSchedule::new("daily", spec(), &cal, &target, LIMITS, &mut |_| Ok(())).unwrap();
+    writer.publish_catalog_task_cut(&target).unwrap();
+    assert!(matches!(
+        writer.pending_daily_schedule_occurrences(&schedule, 0, 1, &mut |_| Ok(())),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    writer.register_daily_schedule(&schedule).unwrap();
+    let gap = page(
+        schedule
+            .prepare(&TriggerCursor::default(), 1800, 1, &mut |_| Ok(()))
+            .unwrap(),
+    );
+    let cursor = writer.accept_trigger_evaluation(&gap.evaluation).unwrap();
+    let opaque = TriggerRequest {
+        key: "opaque".into(),
+        payload: b"test".to_vec(),
+    };
+    let mut foreign = TriggerEvaluation {
+        trigger: "daily".into(),
+        id: "foreign".into(),
+        expected_revision: cursor.revision,
+        next_cursor: cursor.value,
+        requests: vec![opaque.clone()],
+    };
+    let cursor = writer.accept_trigger_evaluation(&foreign).unwrap();
+    let accepted = page(schedule.prepare(&cursor, DAY, 1, &mut |_| Ok(())).unwrap()).evaluation;
+    let head = writer.accept_trigger_evaluation(&accepted).unwrap();
+    foreign.trigger = "ordinary".into();
+    foreign.expected_revision = 0;
+    foreign.next_cursor.clear();
+    writer.accept_trigger_evaluation(&foreign).unwrap();
+    drop(writer);
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let discover = |after, limit| {
+        reader
+            .pending_daily_schedule_occurrences(&schedule, after, limit, &mut |_| Ok(()))
+            .unwrap()
+    };
+    let gap = discover(0, 1);
+    assert!(gap.occurrences.is_empty());
+    assert_eq!(gap.next, Some(1));
+    let skipped = discover(1, 1);
+    assert!(skipped.occurrences.is_empty());
+    assert_eq!(skipped.next, Some(2));
+    let found = discover(2, 1);
+    assert_eq!(found, discover(2, 1));
+    assert_eq!(found.next, Some(3));
+    assert_eq!(discover(3, 1).next, None);
+    assert_eq!(found.occurrences.len(), 1);
+    let hint = &found.occurrences[0];
+    assert_eq!(hint.evaluation_id, accepted.id);
+    assert_eq!(hint.request, accepted.requests[0]);
+    assert_eq!(reader.trigger_cursor("daily").unwrap(), head);
+    assert!(
+        reader
+            .lookup_trigger_run("daily", &hint.request.key)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reader.pending_trigger_requests(1).unwrap()[0].trigger,
+        "ordinary"
+    );
+    assert!(reader.ready(None, 1).unwrap().ready.is_empty());
+    assert!(matches!(
+        reader.pending_daily_schedule_occurrences(&schedule, 2, 1, &mut |_| Err(Error(
+            "RESOURCE_LIMIT"
+        ))),
+        Err(CommandError::Schedule(Error("RESOURCE_LIMIT")))
+    ));
+    let mut reopened = SqliteTaskStore::open(&path).unwrap();
+    assert!(matches!(
+        reopened
+            .admit_daily_schedule_occurrence(
+                &schedule,
+                &hint.evaluation_id,
+                &hint.request.key,
+                &mut |_| Ok(())
+            )
+            .unwrap(),
+        ScheduleAdmission::Admitted(_)
+    ));
+    assert!(discover(2, 1).occurrences.is_empty());
+}
+
+#[test]
+fn ordinary_pending_skips_schedules_before_limit() {
+    let scratch = join_scratch();
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.0.join("native.sqlite"), "pending").unwrap();
+    let cal = calendar(3600);
+    let cut = target(b"v1");
+    let schedule =
+        DailyCivilSchedule::new("daily", spec(), &cal, &cut, LIMITS, &mut |_| Ok(())).unwrap();
+    store.publish_catalog_task_cut(&cut).unwrap();
+    store.register_daily_schedule(&schedule).unwrap();
+    let evaluation = page(
+        schedule
+            .prepare(
+                &TriggerCursor::default(),
+                2 * DAY - 1800,
+                3,
+                &mut |_| Ok(()),
+            )
+            .unwrap(),
+    )
+    .evaluation;
+    let cursor = store.accept_trigger_evaluation(&evaluation).unwrap();
+    let admit = |store: &mut SqliteTaskStore, index: usize| {
+        store.admit_daily_schedule_occurrence(
+            &schedule,
+            &evaluation.id,
+            &evaluation.requests[index].key,
+            &mut |_| Ok(()),
+        )
+    };
+    let ScheduleAdmission::Admitted(first) = admit(&mut store, 0).unwrap() else {
+        panic!("first occurrence")
+    };
+    let waiting = &evaluation.requests[1];
+    assert_eq!(admit(&mut store, 1).unwrap(), ScheduleAdmission::Waiting);
+
+    let markerless = TriggerRequest {
+        key: "ordinary-looking".into(),
+        payload: b"opaque".to_vec(),
+    };
+    let key_only = TriggerRequest {
+        key: format!("{SCHEDULE_TICK_KEY_PREFIX}42"),
+        payload: b"opaque".to_vec(),
+    };
+    let payload_only = TriggerRequest {
+        key: "payload-only".into(),
+        payload: SCHEDULE_REQUEST_PREFIX.to_vec(),
+    };
+    let ordinary = ["z-first", "a-next"].map(|key| TriggerRequest {
+        key: key.into(),
+        payload: b"opaque".to_vec(),
+    });
+    for (trigger, revision, requests) in [
+        ("daily", cursor.revision, vec![markerless.clone()]),
+        ("marked", 0, vec![key_only.clone(), payload_only.clone()]),
+        ("ordinary", 0, ordinary.to_vec()),
+    ] {
+        store
+            .accept_trigger_evaluation(&TriggerEvaluation {
+                trigger: trigger.into(),
+                id: "intents".into(),
+                expected_revision: revision,
+                next_cursor: if trigger == "daily" {
+                    cursor.value.clone()
+                } else {
+                    vec![]
+                },
+                requests,
+            })
+            .unwrap();
+    }
+    let before = store.trigger_cursor("daily").unwrap();
+    for expected in &ordinary {
+        let pending = store.pending_trigger_requests(1).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            (&*pending[0].trigger, &pending[0].request),
+            ("ordinary", expected)
+        );
+        let run = store
+            .create_or_get_trigger_run("ordinary", expected)
+            .unwrap();
+        assert_eq!(store.pending_trigger_requests(1).unwrap(), pending);
+        store.acknowledge_trigger_request(&run).unwrap();
+    }
+    assert!(store.pending_trigger_requests(1).unwrap().is_empty());
+    let scheduled_run = store
+        .lookup_trigger_run("daily", &evaluation.requests[0].key)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        store.acknowledge_trigger_request(&scheduled_run),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    for (trigger, request) in [
+        ("daily", waiting),
+        ("daily", &markerless),
+        ("marked", &key_only),
+        ("marked", &payload_only),
+    ] {
+        assert!(matches!(
+            store.create_or_get_trigger_run(trigger, request),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            store
+                .lookup_trigger_run(trigger, &request.key)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(store.trigger_cursor("daily").unwrap(), before);
+    assert_eq!(
+        store
+            .lookup_trigger_evaluation("daily", &evaluation.id)
+            .unwrap()
+            .as_ref(),
+        Some(&evaluation)
+    );
+    assert!(
+        store
+            .discover_trigger_requests(0, 10)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.trigger == "daily" && entry.request == *waiting)
+    );
+    assert_eq!(store.ready(None, 1).unwrap().ready, [first.clone()]);
+    assert_eq!(admit(&mut store, 1).unwrap(), ScheduleAdmission::Waiting);
+    assert_eq!(
+        store.cancel(&first).unwrap(),
+        Cancellation::CancelledBeforeDispatch
+    );
+    let ScheduleAdmission::Admitted(next) = admit(&mut store, 1).unwrap() else {
+        panic!("waiting intent must still be unacknowledged")
+    };
+    assert_ne!(next, first);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scheduled_restore_validates_order_and_preserves_slot() {
+    let scratch = join_scratch();
+    let path = scratch.0.join("source.sqlite");
+    let mut store = SqliteTaskStore::initialize(&path, "schedule-restore").unwrap();
+    let cal = calendar(3600);
+    let cut = target(b"v1");
+    let schedule = DailyCivilSchedule::new(
+        "daily",
+        DailyCivilSpec {
+            last_day: 3,
+            max_lateness_seconds: (4 * DAY) as u32,
+            ..spec()
+        },
+        &cal,
+        &cut,
+        LIMITS,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    store.publish_catalog_task_cut(&cut).unwrap();
+    store.register_daily_schedule(&schedule).unwrap();
+    let initial = TriggerCursor::default();
+    let gap = page(
+        schedule
+            .prepare(&initial, 1800, 1, &mut |_| Ok(()))
+            .unwrap(),
+    );
+    let mut cursor = store.accept_trigger_evaluation(&gap.evaluation).unwrap();
+    let eval = page(
+        schedule
+            .prepare(&cursor, 3 * DAY + 1800, 4, &mut |_| Ok(()))
+            .unwrap(),
+    )
+    .evaluation;
+    cursor.revision = store.accept_trigger_evaluation(&eval).unwrap().revision;
+    // Generic evaluation acceptance can retain a second canonical page for
+    // the same bytes; it is not an exact replay of the admitting evaluation.
+    let other = page(
+        schedule
+            .prepare(&cursor, 3 * DAY + 1800, 3, &mut |_| Ok(()))
+            .unwrap(),
+    )
+    .evaluation;
+    assert_ne!(other.id, eval.id);
+    assert_eq!(other.requests, eval.requests);
+    let head = store.accept_trigger_evaluation(&other).unwrap();
+    let pending_only = TriggerEvaluation {
+        trigger: "daily".into(),
+        id: "pending-only".into(),
+        expected_revision: head.revision,
+        next_cursor: head.value,
+        requests: vec![TriggerRequest {
+            key: "pending-only".into(),
+            payload: b"opaque".to_vec(),
+        }],
+    };
+    store.accept_trigger_evaluation(&pending_only).unwrap();
+    let admit = |store: &mut SqliteTaskStore, index: usize| {
+        store.admit_daily_schedule_occurrence(
+            &schedule,
+            &eval.id,
+            &eval.requests[index].key,
+            &mut |_| Ok(()),
+        )
+    };
+    // Admit day 3 before day 1. Neither time nor key order is admission order.
+    let ScheduleAdmission::Admitted(first) = admit(&mut store, 2).unwrap() else {
+        panic!("first root")
+    };
+    let worker = store.register_worker("worker").unwrap();
+    let grant = store.claim(&first, &worker, 60_000).unwrap().unwrap();
+    let completion = Completion {
+        fence: grant.fence,
+        commit: "schedule-prior".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: blob_digest(b"settled"),
+    };
+    let receipt = store.complete(&completion).unwrap();
+    assert!(matches!(
+        store.admit_daily_schedule_occurrence(
+            &schedule,
+            &other.id,
+            &eval.requests[2].key,
+            &mut |_| Ok(())
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    let evidence: Vec<u8> = sql
+        .query_row(
+            "SELECT evidence FROM daily_schedule_admission WHERE ordinal = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    sql.execute(
+        "UPDATE daily_schedule_admission SET evidence = zeroblob(32) WHERE ordinal = 1",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(admit(&mut store, 2), Err(CommandError::Format)));
+    assert!(matches!(admit(&mut store, 0), Err(CommandError::Format)));
+    assert!(
+        store
+            .lookup_trigger_run("daily", &eval.requests[0].key)
+            .unwrap()
+            .is_none()
+    );
+    sql.execute(
+        "UPDATE daily_schedule_admission SET evidence = ?1 WHERE ordinal = 1",
+        [&evidence],
+    )
+    .unwrap();
+    sql.execute("DELETE FROM trigger_evaluation_request WHERE trigger_key = 'daily' AND evaluation_id = ?1 AND ordinal = 1", [&eval.id]).unwrap();
+    assert!(matches!(
+        store.admit_daily_schedule_occurrence(
+            &schedule,
+            &other.id,
+            &eval.requests[0].key,
+            &mut |_| Ok(())
+        ),
+        Err(CommandError::Format)
+    ));
+    sql.execute("INSERT INTO trigger_evaluation_request (trigger_key, evaluation_id, ordinal, request_key) VALUES ('daily', ?1, 1, ?2)", rusqlite::params![eval.id, eval.requests[1].key]).unwrap();
+    assert_eq!(
+        admit(&mut store, 2).unwrap(),
+        ScheduleAdmission::Admitted(first.clone())
+    );
+    let ScheduleAdmission::Admitted(queued) = admit(&mut store, 0).unwrap() else {
+        panic!("queued root")
+    };
+    store.deactivate().unwrap();
+
+    let old = store.deployment().clone();
+    let invalid = scratch.0.join("invalid.sqlite");
+    sql.execute(
+        "UPDATE daily_schedule_registration SET latest_request = ?1",
+        [&eval.requests[2].key],
+    )
+    .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &invalid),
+        Err(CommandError::Format)
+    ));
+    assert!(!invalid.exists());
+    sql.execute(
+        "UPDATE daily_schedule_registration SET latest_request = ?1",
+        [&eval.requests[0].key],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE trigger_request_intent SET pending = 0 WHERE request_key = ?1",
+        [&eval.requests[1].key],
+    )
+    .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &invalid),
+        Err(CommandError::Format)
+    ));
+    sql.execute(
+        "UPDATE trigger_request_intent SET pending = 1 WHERE request_key = ?1",
+        [&eval.requests[1].key],
+    )
+    .unwrap();
+    // This link is not part of an admitted page checksum.
+    assert_eq!(sql.execute("DELETE FROM trigger_evaluation_request WHERE trigger_key = 'daily' AND request_key = 'pending-only'", []).unwrap(), 1);
+    assert!(matches!(
+        SqliteTaskStore::restore_inactive(&path, &invalid),
+        Err(CommandError::Format)
+    ));
+    assert!(!invalid.exists());
+    sql.execute("INSERT INTO trigger_evaluation_request (trigger_key, evaluation_id, ordinal, request_key) VALUES ('daily', 'pending-only', 0, 'pending-only')", []).unwrap();
+    drop(sql);
+
+    let copied = scratch.0.join("copy.sqlite");
+    let mut copy = SqliteTaskStore::restore_inactive(&path, &copied).unwrap();
+    assert_eq!(
+        copy.lookup(&completion.commit).unwrap(),
+        Some(receipt.clone())
+    );
+    let fresh = copy.activate_restored().unwrap();
+    assert_ne!(fresh.incarnation, old.incarnation);
+    assert!(matches!(
+        admit(&mut copy, 1),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let mut copy = SqliteTaskStore::open(&copied).unwrap();
+    assert_eq!(copy.ready(None, 4).unwrap().ready, [queued.clone()]);
+    assert_eq!(admit(&mut copy, 1).unwrap(), ScheduleAdmission::Waiting);
+    assert_eq!(
+        admit(&mut copy, 2).unwrap(),
+        ScheduleAdmission::Admitted(first)
+    );
+    let worker = copy.register_worker("worker").unwrap();
+    let past_grant = copy.claim(&queued, &worker, 60_000).unwrap().unwrap();
+    copy.deactivate().unwrap();
+    let held = scratch.0.join("held.sqlite");
+    SqliteTaskStore::restore_inactive(&copied, &held)
+        .unwrap()
+        .activate_restored()
+        .unwrap();
+    let mut held = SqliteTaskStore::open(&held).unwrap();
+    assert!(held.ready(None, 4).unwrap().ready.is_empty());
+    assert_eq!(held.recover_expired(&queued).unwrap(), Recovery::Held);
+    assert_eq!(admit(&mut held, 1).unwrap(), ScheduleAdmission::Waiting);
+    assert_eq!(held.lookup(&completion.commit).unwrap(), Some(receipt));
+    assert!(
+        held.complete(&Completion {
+            fence: past_grant.fence,
+            commit: "stale".into(),
+            ..completion
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn schedule_admission_serializes_distinct_wakes_and_requires_durable_settlement() {
+    let scratch = join_scratch();
+    let path = scratch.0.join("native.sqlite");
+    let mut store = SqliteTaskStore::initialize(&path, "admission").unwrap();
+    let cal = calendar(3600);
+    let cut = target(b"v1");
+    let spec = DailyCivilSpec {
+        last_day: 5,
+        max_lateness_seconds: (7 * DAY) as u32,
+        ..spec()
+    };
+    let bind = |spec, cut: &CatalogTaskCut| {
+        DailyCivilSchedule::new("daily", spec, &cal, cut, LIMITS, &mut |_| Ok(())).unwrap()
+    };
+    let schedule = bind(spec, &cut);
+    let prepare = |cursor: &TriggerCursor, wake, size| {
+        page(
+            schedule
+                .prepare(cursor, wake, size, &mut |_| Ok(()))
+                .unwrap(),
+        )
+        .evaluation
+    };
+    let first = prepare(&TriggerCursor::default(), DAY, 2);
+    let cursor = store.accept_trigger_evaluation(&first).unwrap();
+    let next = prepare(&cursor, 5 * DAY + 1800, 4);
+    let admit = |store: &mut SqliteTaskStore,
+                 evaluation: &flow_model::native_trigger::TriggerEvaluation,
+                 index: usize| {
+        store.admit_daily_schedule_occurrence(
+            &schedule,
+            &evaluation.id,
+            &evaluation.requests[index].key,
+            &mut |_| Ok(()),
+        )
+    };
+    assert!(matches!(
+        store.register_daily_schedule(&schedule),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    store.publish_catalog_task_cut(&cut).unwrap();
+    assert!(matches!(
+        admit(&mut store, &first, 0),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    store.register_daily_schedule(&schedule).unwrap();
+    store.register_daily_schedule(&schedule).unwrap();
+    assert!(matches!(
+        admit(&mut store, &next, 0),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let changed_cut = target(b"v2");
+    store.publish_catalog_task_cut(&changed_cut).unwrap();
+    for changed in [
+        bind(spec, &changed_cut),
+        bind(
+            DailyCivilSpec {
+                last_day: 4,
+                ..spec
+            },
+            &cut,
+        ),
+    ] {
+        assert!(matches!(
+            store.register_daily_schedule(&changed),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            store.admit_daily_schedule_occurrence(
+                &changed,
+                &first.id,
+                &first.requests[0].key,
+                &mut |_| Ok(())
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    store.accept_trigger_evaluation(&next).unwrap();
+
+    let barrier = Barrier::new(2);
+    let race = |evaluation| {
+        let mut contender = SqliteTaskStore::open(&path).unwrap();
+        barrier.wait();
+        admit(&mut contender, evaluation, 0).unwrap()
+    };
+    let (results, (winner, loser)) = thread::scope(|scope| {
+        let a = scope.spawn(|| race(&first));
+        let b = scope.spawn(|| race(&next));
+        let results = (a.join().unwrap(), b.join().unwrap());
+        let pair = if results.0 == ScheduleAdmission::Waiting {
+            (&next, &first)
+        } else {
+            (&first, &next)
+        };
+        (results, pair)
+    });
+    let id = match results {
+        (ScheduleAdmission::Admitted(id), ScheduleAdmission::Waiting)
+        | (ScheduleAdmission::Waiting, ScheduleAdmission::Admitted(id)) => id,
+        other => panic!("expected one winner: {other:?}"),
+    };
+    assert_eq!(store.ready(None, 8).unwrap().ready, [id.clone()]);
+    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
+    assert!(
+        store
+            .lookup_trigger_run("daily", &loser.requests[0].key)
+            .unwrap()
+            .is_none()
+    );
+    let run = store
+        .lookup_trigger_run("daily", &winner.requests[0].key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(id.run, run.id);
+    assert!(matches!(
+        store.acknowledge_trigger_request(&run),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.create_or_get_trigger_run("daily", &loser.requests[0]),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let worker = store.register_worker("worker").unwrap();
+    let grant = store.claim(&id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(
+        admit(&mut store, loser, 0).unwrap(),
+        ScheduleAdmission::Waiting
+    );
+    assert_eq!(
+        admit(&mut store, winner, 0).unwrap(),
+        ScheduleAdmission::Admitted(id.clone())
+    );
+    store
+        .complete(&Completion {
+            fence: grant.fence,
+            commit: "scheduled-success".into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"completed"),
+        })
+        .unwrap();
+    let ScheduleAdmission::Admitted(second) = admit(&mut store, loser, 0).unwrap() else {
+        panic!("receipt settles prior run")
+    };
+    assert_eq!(
+        store.cancel(&second).unwrap(),
+        Cancellation::CancelledBeforeDispatch
+    );
+    let ScheduleAdmission::Admitted(third) = admit(&mut store, &next, 1).unwrap() else {
+        panic!("never-dispatched cancellation settles prior run")
+    };
+    let lost = store.claim(&third, &worker, 60_000).unwrap().unwrap();
+    // Advance just the fixture's lease deadline; native recovery does the transition.
+    assert_eq!(
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+                [&lost.fence.attempt],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        admit(&mut store, &next, 2).unwrap(),
+        ScheduleAdmission::Waiting
+    );
+    assert_eq!(store.recover_expired(&third).unwrap(), Recovery::Held);
+    assert_eq!(
+        admit(&mut store, &next, 2).unwrap(),
+        ScheduleAdmission::Waiting
+    );
+    assert_eq!(store.cancel(&third).unwrap(), Cancellation::HeldForRecovery);
+    assert_eq!(
+        admit(&mut store, &next, 2).unwrap(),
+        ScheduleAdmission::Waiting
+    );
+    assert_eq!(
+        admit(&mut store, winner, 0).unwrap(),
+        ScheduleAdmission::Admitted(id)
+    );
+    assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
+    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
+}
+
+#[test]
+fn native_sqlite_is_the_only_progress_boundary_and_replay_keeps_exact_intents() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "daily-civil-trigger-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let scratch = Scratch(dir);
+    let path = scratch.0.join("native.sqlite");
+    let store = SqliteTaskStore::initialize(&path, "schedule-test").unwrap();
+    let initial = store.trigger_cursor("daily").unwrap();
+    let calendar = calendar(3600);
+    let cut = 2 * DAY + 1800;
+    let prepare = |cursor, cut, cap| {
+        let mut meter = |_| Ok(());
+        DailyCivilSchedule::new(
+            "daily",
+            DailyCivilSpec {
+                last_day: 4,
+                ..spec()
+            },
+            &calendar,
+            &target(b"v1"),
+            LIMITS,
+            &mut meter,
+        )
+        .unwrap()
+        .prepare(cursor, cut, cap, &mut meter)
+        .unwrap()
+    };
+    let wakes = [cut, cut - 1].map(|cut| page(prepare(&initial, cut, 3)).evaluation);
+    assert_eq!(wakes[0], page(prepare(&initial, cut, 3)).evaluation);
+    assert_ne!(wakes[0].id, wakes[1].id);
+    assert_eq!(wakes[0].requests, wakes[1].requests);
+    assert_eq!(store.trigger_cursor("daily").unwrap(), initial);
+    assert!(store.discover_trigger_requests(0, 10).unwrap().is_empty());
+    let barrier = Barrier::new(2);
+    let left = SqliteTaskStore::open(&path).unwrap();
+    let right = SqliteTaskStore::open(&path).unwrap();
+    let results = thread::scope(|scope| {
+        let submit = |mut peer: SqliteTaskStore, wake| {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                peer.accept_trigger_evaluation(wake)
+            })
+        };
+        let left = submit(left, &wakes[0]);
+        let right = submit(right, &wakes[1]);
+        [left.join().unwrap(), right.join().unwrap()]
+    });
+    let winner = match results {
+        [Ok(_), Err(CommandError::Rejected(Rejection::Stale))] => 0,
+        [Err(CommandError::Rejected(Rejection::Stale)), Ok(_)] => 1,
+        unexpected => panic!("one acceptance and one stale wake required: {unexpected:?}"),
+    };
+    let first = &wakes[winner];
+    let competing = &wakes[1 - winner];
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let receipt = store.trigger_cursor("daily").unwrap();
+    assert_eq!(receipt.revision, 1);
+    assert_eq!(receipt.value, first.next_cursor);
+    assert_eq!(
+        store.lookup_trigger_evaluation("daily", &first.id).unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(store.accept_trigger_evaluation(first).unwrap(), receipt);
+    assert!(matches!(
+        store.accept_trigger_evaluation(competing),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        store
+            .lookup_trigger_evaluation("daily", &competing.id)
+            .unwrap(),
+        None
+    );
+    let mut changed = first.clone();
+    changed.requests[0].payload.push(0);
+    assert!(matches!(
+        store.accept_trigger_evaluation(&changed),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let discovered = store.discover_trigger_requests(0, 10).unwrap();
+    assert_eq!(
+        discovered
+            .iter()
+            .map(|row| row.request.clone())
+            .collect::<Vec<_>>(),
+        first.requests
+    );
+    for request in &first.requests {
+        assert_eq!(request.catalog_cut(), Ok(None));
+        assert_eq!(
+            store.lookup_trigger_run("daily", &request.key).unwrap(),
+            None
+        );
+    }
+    let target = target(b"v1");
+    assert_eq!(
+        store.publish_catalog_task_cut(&target).unwrap(),
+        target.digest().unwrap()
+    );
+    let request = &first.requests[0];
+    assert!(matches!(
+        store.create_or_get_trigger_run("daily", request),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let run = TriggerRun {
+        id: trigger_run_id("schedule-test", "daily", &request.key).unwrap(),
+        trigger: "daily".into(),
+        request: request.clone(),
+    };
+    assert!(matches!(
+        store.plan_catalog_trigger_task(&run),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let disguised = TriggerRun {
+        request: TriggerRequest::for_catalog_task(&request.key, &target).unwrap(),
+        ..run.clone()
+    };
+    assert!(matches!(
+        store.plan_catalog_trigger_task(&disguised),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let invocation = target.invocation(&run.id).unwrap();
+    let placement = TaskPlacement {
+        task: target.task,
+        capabilities: Default::default(),
+    };
+    for submission in [
+        store.submit(&invocation),
+        store.submit_placed(&invocation, &placement),
+        store.submit_after(&invocation, Some(&placement), &[]),
+    ] {
+        assert!(matches!(
+            submission,
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    assert!(store.ready(None, 10).unwrap().ready.is_empty());
+    assert!(store.pending_trigger_requests(10).unwrap().is_empty());
+    assert_eq!(store.discover_trigger_requests(0, 10).unwrap(), discovered);
+
+    assert_eq!(
+        prepare(&receipt, cut, 3),
+        ScheduleWake::NotDue {
+            eligible_at_utc: 3 * DAY + 1800
+        }
+    );
+    assert_eq!(store.trigger_cursor("daily").unwrap(), receipt);
+    let late = 3 * DAY + 1800 + 90_001;
+    let missed = page(prepare(&receipt, late, 1));
+    assert_eq!(
+        missed.decisions,
+        [TickDecision::MissedDeadline {
+            due_utc: 3 * DAY + 1800
+        }]
+    );
+    assert!(missed.evaluation.requests.is_empty());
+    let progress = store.accept_trigger_evaluation(&missed.evaluation).unwrap();
+    assert_eq!(progress.revision, 2);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(store.trigger_cursor("daily").unwrap(), progress);
+    let last = page(prepare(&progress, late, 1));
+    assert_eq!(last.first_day, 4);
+    assert_eq!(
+        last.decisions,
+        [TickDecision::Request {
+            due_utc: 4 * DAY + 1800
+        }]
+    );
+    let end = store.accept_trigger_evaluation(&last.evaluation).unwrap();
+    assert_eq!(prepare(&end, late, 3), ScheduleWake::Exhausted);
+    assert_eq!(store.accept_trigger_evaluation(first).unwrap(), receipt);
+    assert_eq!(store.trigger_cursor("daily").unwrap(), end);
+    let final_requests = store.discover_trigger_requests(0, 10).unwrap();
+    assert_eq!(final_requests[..2], discovered);
+    assert_eq!(final_requests.len(), 3);
+    assert_eq!(final_requests[2].request, last.evaluation.requests[0]);
+    assert_eq!(store.ready(None, 10).unwrap().scanned, 0);
+}

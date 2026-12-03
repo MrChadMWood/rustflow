@@ -1,4 +1,6 @@
 //! Exact-byte checks, intentionally separate from metadata acceptance and fetch authority.
+pub mod named_returns;
+
 use flow_model::{
     Error, artifact_ref::ArtifactRef, identity::BlobHasher,
     native_selection::PendingCaptureSelection,

@@ -38,6 +38,138 @@ values, credentials, raw errors, paths, or signed URLs. No authentication
 material belongs in artifacts or identity fields either; shape checks are
 not secret screening. Proposals are not accepted by serializing or hashing them.
 
+## Required named ordinary returns (R32-M4-02 native embedding)
+
+`NamedReturnContract` pins one definition revision and exact task path, and
+retains 1–64 required ordinary output names with a separate `ObjectCodec` for
+each (format, version, byte limit, and import module where applicable). Retain
+the canonical contract bytes with their digest. `result` remains reserved for
+the existing single ordinary return; a task using this named-only contract
+does not also return `result`. The existing single-return `ObjectPlan` and
+its digest are unchanged.
+
+`NamedReturnBundle` is the opt-in named proposal type of `ResultBundle`. It
+uses the existing `result-bundle-v1` envelope, with `returned.kind` set to
+`named_artifacts` and `returned` binding the exact task, contract digest, and
+name-to-`ArtifactRef` map. Both asset `outputs` and `checks` must be empty.
+Slot order is immaterial. Empty, missing, duplicate, extra, cross-workspace,
+and over-limit slot proposals are refused. The legacy bundle parser refuses
+the named kind; the named parser requires the full retained contract and
+does not accept a single-return or failed bundle in its place. This is a
+terminal success proposal, not a failure handler or evidence of acceptance.
+
+**Trusted native embedding.** Both stores' `submit_named_returns` atomically
+retain the named-only route and, separately, the canonical contract bytes on
+one standalone ordinary invocation. Missing bytes do not turn named work
+into legacy ordinary work, even on a pending or failed invocation.
+The task path must exactly match the native task key; the `definition:`
+qualified owner must carry the invocation's exact definition digest (not the
+run revision), and the contract digest must equal `Invocation.output_contract`.
+Exact resubmission compares the full invocation and canonical contract. An
+otherwise identical generic submission is not this route. The trusted
+submitter chooses the route when creating the invocation; the generic store
+cannot identify the preimage of an opaque output-contract digest. There is
+no provision to retrofit an already submitted invocation. This embedding
+uses hold-on-loss, without placement, predecessor bindings or checkpoint pins.
+
+`complete_named_bundle` checks the request against active authority and the
+retained contract, then uses deployment-configured `NamedReturnStorage`
+outside SQL. SQLite can use Linux local CAS and/or configured S3; PostgreSQL
+requires versioned shared S3 references. Verify each distinct full reference
+within one aggregate payload budget (plus one EOF probe per distinct object)
+and one absolute deadline. A deployment must bound blocking I/O and protect
+configured immutable storage from collection; S3 objects must already be
+uploaded durably. No decoder runs.
+
+Only a complete `VerifiedNamedReturns` can enter fresh acceptance. The
+existing completion transaction rechecks the live fence, retained contract,
+and proof before atomically accepting the canonical named bundle, original
+receipt and outcome outbox event. Digest-only, inline, and single-artifact
+success cannot satisfy a named-only pin; ordinary terminal failure carries
+no bundle. An exact replay checks the original fenced command and retained
+metadata, with no new storage I/O. `lookup_named_bundle` returns the original
+receipt with the typed bundle even on an inactive copy. Inactive validation
+checks canonical contract/bundle bytes, bindings and receipt history, not
+present artifact availability. The legacy bundle lookup does not interpret
+named returns as a single result or asset evidence.
+
+The acceptance and outbox triggers are part of the native format. SQLite
+compares the owned schema at open and restore. PostgreSQL attach and restore
+compare the two acceptance triggers' exact bounded definitions and function
+bodies against the shipped DDL, including timing, event, and condition. A
+different catalog rendering is refused rather than presumed equivalent. These
+are format checks, not protection against privileged DDL after a handle has
+attached. Keep native schemas unchanged while their handles are in use.
+
+For dependency binding, pin an exact producer `TaskPort::named_output` in the
+original plan. It uses the same `TaskOwner` as the asset planner, but its port
+kind is distinct from an asset output even at the same owner and name. After
+authenticating the accepted producer invocation and receipt, `resolve_port`
+checks the complete bundle and returns the exact port's retained codec and full
+reference. Do not use asset/slice materialization lookup or substitute task
+success, `latest`, `result`, or a recomputation when an exact pin is missing.
+
+The private Linux ordinary runner supports one SQLite Python producer with
+exactly two required JSON-v1 slots, optionally followed by one consumer with
+one named input and an inline ordinary return. Its private declaration verifier matches
+the literal source declaration against the executable plan before native
+submission. The definition digest covers the source and both descriptors;
+ordinary single-result plans retain their original encoding and digest. The
+child rechecks the two descriptor bindings and requires a dict with the exact
+slot names. It encodes each value once into its existing sealed-extent stage;
+the sum of the two declared ceilings is at most 64 MiB. The native claim
+transaction matches the entire invocation and retained contract before the
+runner receives an in-memory attempt handle owning both stages. Ordinary and
+protected reservation cannot claim this root. Fresh completion accepts only
+the bundle derived from sealing and installing that handle's two reported
+prefixes into local CAS, not caller-assembled references. A definitive failure
+also uses the admitted handle. This is a trusted runner boundary, not a sandbox
+or protection against a privileged database writer. Failure to encode or
+install either value never accepts a named success. An earlier installed object can remain as an unreferenced CAS object.
+
+The graph installs both invocations atomically, using the native required-success
+edge. The consumer input digest commits to the exact run/revision/task, owner,
+named-port kind and name, and argument. The trusted runner supplies the same
+verified plan on resume. Consumer admission joins that pin to the exact native
+predecessor receipt and complete canonical bundle, then resolves only the
+specified named reference and its codec. The runner verifies the bytes while
+copying them into a sealed read-only input stage; the child decodes that stage
+before invoking the consumer with an ordinary keyword argument. No slot,
+result, asset, or producer rerun is substituted.
+
+The consumer acceptance row retains a canonical input record: the native
+producer receipt captured at admission, the selected named port and full
+reference, and the exact consumer completion and input pin. The record commits
+with the receipt and outbox without changing ordinary result bytes. On terminal
+failure it records the selected input, not proof that decode or user code ran.
+Completed resume and private replay check this record against the plan and
+canonical predecessor metadata without opening CAS. Missing, changed, or
+malformed records are refused. Passive receipt lookup is unchanged; neither
+fresh completion nor completion replay can acknowledge a private task without
+private authority. Generic readiness excludes private invocations before
+pagination. The private runner uses the same readiness predicates scoped to its
+exact revision.
+
+Resume may launch a still-unclaimed consumer against the retained producer, in
+which case that argument's exact bytes are required.
+An unconfirmed exit is not terminal failure or permission to rerun; the
+existing hold-on-loss fence retains dispatch until expiry/recovery. No public
+CLI or SDK selector exposes this path. Read-only lookup remains available, but
+SQLite preview cancellation and generic restore/activation refuse this private
+route. YAML, other named graph shapes, shared dispatch, pickle/custom slots,
+optional/subset returns and checkpoints are out of scope. Focused checks:
+
+```sh
+cargo test --locked -p flow-model --test named_returns --test result_bundle
+cargo test --locked -p flow-store --test named_return_verification --test native_named_acceptance
+# Python must import this source checkout under isolated mode (-I).
+M402_NAMED_PYTHON=/path/to/isolated/python cargo test --locked -p flow-cli \
+  --bin flow-local named_root_tests -- --ignored
+# Explicit Unix socket of a dedicated disposable PostgreSQL cluster, not a shared fixture.
+M402_ISOLATED_PG_SOCKET=/path/to/socket cargo test --locked -p flow-store-postgres \
+  --test native_named_acceptance_postgres -- --ignored
+```
+
 ## SQLite ordinary result acceptance
 
 `status()` and `outcome_digest()` match the existing [native command

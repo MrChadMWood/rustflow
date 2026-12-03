@@ -1,10 +1,15 @@
 //! Fenced outcome acceptance. Artifact verification stays outside SQL.
 
+#[cfg(target_os = "linux")]
+use super::local_named_attempt::Authority as PrivateAuthority;
+use super::named_return_evidence::Evidence as NamedEvidence;
 use super::{
     CommandError, Completion, OutcomeStatus, Receipt, Rejection, Result, SqliteTaskStore,
     active_deadline, cap_lease, lookup, now, require, valid_digest, valid_fence, valid_key,
 };
 use flow_model::native_task::EmptyCapture;
+#[cfg(not(target_os = "linux"))]
+type PrivateAuthority<'a> = &'a std::convert::Infallible;
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use rusqlite::{OptionalExtension, params};
 
@@ -89,6 +94,9 @@ impl SqliteTaskStore {
                 && bundle.outcome_digest() == completion.outcome,
         )?;
         let reference = artifact_return(bundle).ok_or(Rejection::Invalid)?;
+        if super::named_returns::private_task(&self.conn, &completion.fence.invocation)? {
+            return Err(Rejection::Conflict.into());
+        }
         if completion.fence.invocation.run == super::preview_materialization::RUN {
             require(
                 super::local_preview::preview_artifact(bundle).is_some()
@@ -102,7 +110,7 @@ impl SqliteTaskStore {
         // The transaction still rechecks deployment authority and compares the
         // entire command. Accepted rows are immutable and never removed.
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
-            return self.complete_with(completion, Some(bundle), None, None, true);
+            return self.complete_with(completion, Some(bundle), None, None, true, None, None);
         }
         let byte_limit = if let Some(plan) = super::ordinary_object::read(&self.conn)? {
             let codec = plan
@@ -116,7 +124,7 @@ impl SqliteTaskStore {
         artifacts
             .verify_durable(reference, byte_limit, deadline)
             .map_err(CommandError::Artifact)?;
-        self.complete_with(completion, Some(bundle), None, None, true)
+        self.complete_with(completion, Some(bundle), None, None, true, None, None)
     }
 
     /// Accept one explicitly pinned standalone mixed batch. Reject wrong kinds
@@ -161,7 +169,7 @@ impl SqliteTaskStore {
         if !replay {
             super::materialization::verify_local_outputs(bundle, cas, byte_limit, deadline)?;
         }
-        self.complete_with(completion, Some(bundle), None, None, true)
+        self.complete_with(completion, Some(bundle), None, None, true, None, None)
     }
 
     /// Read a verified canonical bundle by commit ID, including while inactive.
@@ -180,13 +188,17 @@ impl SqliteTaskStore {
         conn: &rusqlite::Connection,
         commit: &str,
     ) -> Result<Option<ResultBundle>> {
+        if super::named_returns::read_accepted(conn, commit, &self.deployment.namespace)?.is_some()
+        {
+            return Ok(None);
+        }
         let stored = conn
             .query_row(
                 "SELECT a.run,a.revision,a.task,a.bundle,a.succeeded,coalesce(c.batch_digest,a.digest),i.combined_plan,a.consumption,
                     i.output_contract,a.captured = 0 AND a.reconciled = 0 AND c.commit_id IS NULL
                  FROM accepted a JOIN invocation i USING (run,revision,task)
                  LEFT JOIN source_capture c USING (commit_id)
-                 WHERE a.commit_id = ?1 AND a.bundle IS NOT NULL",
+                 WHERE a.commit_id = ?1 AND a.bundle IS NOT NULL AND i.named_only = 0 AND a.named_bundle = 0",
                 [commit],
                 |row| Ok((super::read_id(row)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, bool>(4)?,
                     row.get::<_, String>(5)?, row.get::<_, Option<String>>(6)?, row.get::<_, Option<String>>(7)?,
@@ -268,25 +280,46 @@ impl SqliteTaskStore {
         capture: Option<&EmptyCapture>,
         confirmation: Option<&flow_model::native_consumption::ConsumptionConfirmation>,
     ) -> Result<Receipt> {
-        self.complete_with(completion, bundle, capture, confirmation, false)
+        self.complete_with(completion, bundle, capture, confirmation, false, None, None)
     }
 
-    fn complete_with(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "shared native completion evidence seam"
+    )]
+    pub(super) fn complete_with(
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
         capture: Option<&EmptyCapture>,
         confirmation: Option<&flow_model::native_consumption::ConsumptionConfirmation>,
-        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] local_artifact: bool,
+        local_artifact: bool,
+        named: Option<NamedEvidence<'_>>,
+        private: Option<PrivateAuthority<'_>>,
     ) -> Result<Receipt> {
         require(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
-                && valid_digest(&completion.outcome),
+                && valid_digest(&completion.outcome)
+                && (named.is_none()
+                    || (bundle.is_none()
+                        && capture.is_none()
+                        && confirmation.is_none()
+                        && !local_artifact)),
         )?;
         self.write(|tx, deployment| {
-            let bytes = bundle.map(ResultBundle::canonical_bytes);
+            let bytes = bundle.map(ResultBundle::canonical_bytes).or_else(|| named.as_ref().map(|n| n.bundle().canonical_bytes()));
             let consumed = confirmation.map(|value| value.canonical_json());
+            let fence = &completion.fence;
+            let private_task = super::named_returns::private_task(tx, &fence.invocation)?;
+            if private_task != private.is_some() { return Err(Rejection::Conflict.into()); }
+            let named_contract = super::named_returns::read_contract(tx, &fence.invocation)?;
+            #[cfg(target_os = "linux")]
+            let link = private.as_ref().map(|authority| {
+                authority.check(tx, completion, named_contract.as_ref(), named.as_ref().map(NamedEvidence::bundle), bundle)
+            }).transpose()?.flatten();
+            #[cfg(not(target_os = "linux"))]
+            let link: Option<Vec<u8>> = None;
             if let Some(receipt) = lookup(tx, &deployment.namespace, &completion.commit)? {
                 // Compare the full fenced command and the exact canonical bytes (or
                 // their absence); a digest-only acceptance cannot later gain a bundle.
@@ -301,6 +334,16 @@ impl SqliteTaskStore {
                 if reconciled {
                     return Err(Rejection::Conflict.into());
                 }
+                let accepted = super::named_returns::read_accepted(tx, &completion.commit, &deployment.namespace)?;
+                match (accepted, &named) {
+                    (None, None) => (),
+                    (Some((accepted, bundle)), Some(named)) if accepted == receipt && &bundle == named.bundle() => (),
+                    _ => return Err(Rejection::Conflict.into()),
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(link) = &link {
+                    super::local_named_input::verify_link(tx, &completion.commit, link)?;
+                }
                 let retained = super::checkpoint::lookup_capture(tx, &completion.commit)?;
                 if captured != retained.is_some() {
                     return Err(CommandError::Format);
@@ -311,8 +354,15 @@ impl SqliteTaskStore {
                     Err(Rejection::Conflict.into())
                 };
             }
-            let fence = &completion.fence;
             let lease = active_deadline(tx, deployment, fence, now(tx)?)?;
+            match (&named_contract, &named) {
+                (Some(contract), Some(named)) => named.check_verified(contract).map_err(CommandError::Artifact)?,
+                (Some(_), None) if super::named_returns::matches_failure(&fence.invocation, &completion.outcome)
+                    && completion.status == OutcomeStatus::Failed
+                    && bundle.is_none() && capture.is_none() && confirmation.is_none() => (),
+                (None, None) => (),
+                _ => return Err(Rejection::Conflict.into()),
+            }
             #[cfg(target_os = "linux")]
             let objects = super::ordinary_object::read(tx)?;
             #[cfg(target_os = "linux")]
@@ -401,13 +451,17 @@ impl SqliteTaskStore {
             } else {
                 None
             };
+            if let (Some(contract), Some(named)) = (&named_contract, &named) {
+                named.check_verified(contract).map_err(CommandError::Artifact)?;
+                active_deadline(tx, deployment, fence, now(tx)?)?;
+            }
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             tx.execute(
-                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled, consumption, cutoff_accepted_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled, consumption, cutoff_accepted_at_ms, named_bundle, named_input)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![completion.commit, id.run, id.revision, id.task, fence.epoch,
-                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed, cutoff_accepted_at_ms],
+                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed, cutoff_accepted_at_ms, named.is_some(), link],
             )?;
             if let Some(confirmation) = confirmation {
                 super::consumption::record(tx, &completion.commit, confirmation)?;

@@ -2,22 +2,36 @@ use super::{
     CommandError, DiscoveredTriggerRequest, MAX_DISCOVERY_PAGE, Rejection, Result, SqliteTaskStore,
     TriggerRequest, read_requests, require, valid_key,
 };
+use flow_core::schedule::{SCHEDULE_REQUEST_PREFIX, SCHEDULE_TICK_KEY_PREFIX};
 use flow_model::native_task::trigger_run_id;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use flow_model::native_trigger::TriggerRun;
 
 impl SqliteTaskStore {
-    /// Read the oldest pending intents, including any whose run already exists.
+    /// Read the oldest pending ordinary intents, including any whose run already exists.
+    /// Schedule-marked requests and registered schedule triggers are excluded.
     /// This is not a claim. Poll again after processing; never persist a scan
     /// position as a delivery watermark.
     pub fn pending_trigger_requests(&self, limit: u32) -> Result<Vec<DiscoveredTriggerRequest>> {
         require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
         let mut query = self.conn.prepare(
-            "SELECT position, trigger_key, request_key, payload FROM trigger_request_intent
-             WHERE pending = 1 ORDER BY position LIMIT ?1",
+            "SELECT position, trigger_key, request_key, payload FROM trigger_request_intent i
+             WHERE pending = 1
+               AND substr(CAST(request_key AS BLOB), 1, length(?2)) <> ?2
+               AND substr(payload, 1, length(?3)) <> ?3
+               AND NOT EXISTS (SELECT 1 FROM daily_schedule_registration s
+                               WHERE s.trigger_key = i.trigger_key)
+             ORDER BY position LIMIT ?1",
         )?;
-        read_requests(&mut query, [limit])
+        read_requests(
+            &mut query,
+            params![
+                limit,
+                SCHEDULE_TICK_KEY_PREFIX.as_bytes(),
+                SCHEDULE_REQUEST_PREFIX
+            ],
+        )
     }
 
     /// Create or return the same logical run for an accepted request. The
@@ -33,8 +47,10 @@ impl SqliteTaskStore {
         let id = trigger_run_id(&self.deployment.namespace, trigger, &request.key)
             .ok_or(Rejection::Invalid)?;
         self.write(|tx, _| {
-            let Binding { payload, run_id } =
-                read_binding(tx, trigger, &request.key)?.ok_or(Rejection::Stale)?;
+            super::catalog::require_generic_delivery(tx, trigger, request)?;
+            let Binding {
+                payload, run_id, ..
+            } = read_binding(tx, trigger, &request.key)?.ok_or(Rejection::Stale)?;
             if payload != request.payload {
                 return Err(Rejection::Conflict.into());
             }
@@ -43,16 +59,7 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
             } else {
-                // Never adopt unrelated invocations that already use this ID.
-                let inserted = tx.execute(
-                    "INSERT INTO trigger_logical_run (run_id, trigger_key, request_key)
-                     SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM invocation WHERE run = ?1)
-                     ON CONFLICT (run_id) DO NOTHING",
-                    params![id, trigger, request.key],
-                )?;
-                if inserted != 1 {
-                    return Err(Rejection::Conflict.into());
-                }
+                insert_run(tx, &id, trigger, &request.key)?;
             }
             Ok(TriggerRun {
                 id,
@@ -74,6 +81,7 @@ impl SqliteTaskStore {
         let Some(Binding {
             payload,
             run_id: Some(id),
+            ..
         }) = read_binding(&self.conn, trigger, request_key)?
         else {
             return Ok(None);
@@ -97,8 +105,10 @@ impl SqliteTaskStore {
     pub fn acknowledge_trigger_request(&mut self, run: &TriggerRun) -> Result<()> {
         require(valid_key(&run.trigger) && valid_key(&run.id) && run.request.is_valid())?;
         self.write(|tx, deployment| {
-            let Binding { payload, run_id } =
-                read_binding(tx, &run.trigger, &run.request.key)?.ok_or(Rejection::Stale)?;
+            super::catalog::require_generic_delivery(tx, &run.trigger, &run.request)?;
+            let Binding {
+                payload, run_id, ..
+            } = read_binding(tx, &run.trigger, &run.request.key)?.ok_or(Rejection::Stale)?;
             let id = run_id.ok_or(Rejection::Stale)?;
             if trigger_run_id(&deployment.namespace, &run.trigger, &run.request.key).as_deref()
                 != Some(id.as_str())
@@ -111,19 +121,38 @@ impl SqliteTaskStore {
             if let Some(pin) = run.request.catalog_cut()? {
                 super::catalog::require_planned(tx, run, pin)?;
             }
-            tx.execute(
-                "UPDATE trigger_request_intent SET pending = 0
-                 WHERE (trigger_key, request_key) = (?1, ?2) AND pending = 1",
-                params![run.trigger, run.request.key],
-            )?;
+            mark_delivered(tx, &run.trigger, &run.request.key)?;
             Ok(())
         })
     }
 }
 
+pub(super) fn insert_run(tx: &Connection, id: &str, trigger: &str, key: &str) -> Result<()> {
+    // Never adopt unrelated invocations that already use this ID.
+    if tx.execute(
+        "INSERT INTO trigger_logical_run (run_id, trigger_key, request_key)
+         SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM invocation WHERE run = ?1)
+         ON CONFLICT (run_id) DO NOTHING",
+        params![id, trigger, key],
+    )? != 1
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+pub(super) fn mark_delivered(tx: &Connection, trigger: &str, key: &str) -> Result<usize> {
+    Ok(tx.execute(
+        "UPDATE trigger_request_intent SET pending = 0
+         WHERE (trigger_key, request_key) = (?1, ?2) AND pending = 1",
+        params![trigger, key],
+    )?)
+}
+
 pub(super) struct Binding {
     pub(super) payload: Vec<u8>,
     pub(super) run_id: Option<String>,
+    pub(super) pending: bool,
 }
 
 pub(super) fn read_binding(
@@ -133,7 +162,7 @@ pub(super) fn read_binding(
 ) -> Result<Option<Binding>> {
     Ok(conn
         .query_row(
-            "SELECT i.payload, r.run_id FROM trigger_request_intent i
+            "SELECT i.payload, r.run_id, i.pending FROM trigger_request_intent i
          LEFT JOIN trigger_logical_run r USING (trigger_key, request_key)
          WHERE (i.trigger_key, i.request_key) = (?1, ?2)",
             params![trigger, request],
@@ -141,6 +170,7 @@ pub(super) fn read_binding(
                 Ok(Binding {
                     payload: row.get(0)?,
                     run_id: row.get(1)?,
+                    pending: row.get(2)?,
                 })
             },
         )

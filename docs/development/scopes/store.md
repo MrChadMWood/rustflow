@@ -379,8 +379,12 @@ dispatch needs its own protocol boundary; no legacy route is activated.
 ### Native request delivery
 
 `pending_trigger_requests(limit)` returns a bounded page of
-unacknowledged intents, even when their logical run already exists. This is not
-a claim. Poll again after processing a page; acknowledgements apply to individual
+unacknowledged ordinary intents, even when their logical run already exists.
+Before applying the limit, it excludes schedule-marked keys or payloads and
+all intents under a registered schedule trigger, as generic delivery does.
+Those intents remain visible through retained evaluation lookup and history
+discovery. This is not a claim. Poll again after processing a page;
+acknowledgements apply to individual
 requests, not to a scan position or cumulative delivery watermark.
 SQLite orders by insertion position; PostgreSQL orders by binary intent key.
 

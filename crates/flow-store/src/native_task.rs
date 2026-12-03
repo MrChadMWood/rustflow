@@ -17,6 +17,19 @@ pub use catalog_read::{
     CatalogAcceptedRun, CatalogAcceptedTask, CatalogInvocationEvidence, CatalogRecoveryHold,
     MAX_CATALOG_BATCHES,
 };
+#[cfg(target_os = "linux")]
+mod local_named_attempt;
+#[doc(hidden)]
+pub mod named_return_evidence;
+mod named_returns;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use local_named_attempt::LocalNamedAttempt;
+#[cfg(target_os = "linux")]
+mod local_named_input;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use local_named_input::{LocalNamedConsumer, LocalNamedInput};
 mod checkpoint;
 mod consumption;
 pub use consumption::CombinedConsumptionHold;
@@ -76,7 +89,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 60;
+const FORMAT_VERSION: i32 = 66;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {
@@ -86,6 +99,7 @@ pub enum CommandError {
     Io(std::io::Error),
     Artifact(flow_model::Error),
     Selection(flow_model::Error),
+    Schedule(flow_model::Error),
     Format,
 }
 
@@ -104,6 +118,7 @@ impl fmt::Display for CommandError {
             Self::Sqlite(_) => f.write_str("native task SQLite operation failed"),
             Self::Io(_) => f.write_str("native task database filesystem operation failed"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
+            Self::Schedule(reason) => write!(f, "native schedule verification failed: {reason}"),
             Self::Artifact(reason) => {
                 write!(f, "native task artifact verification failed: {reason}")
             }
@@ -183,6 +198,9 @@ impl SqliteTaskStore {
             return Err(CommandError::Format);
         }
         check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
+        let tx = conn.unchecked_transaction()?;
+        restore::validate_schema(&tx)?;
+        tx.commit()?;
         Self::load(conn)
     }
 
@@ -260,18 +278,36 @@ impl SqliteTaskStore {
     }
 }
 
+const ORDINARY_READY_SQL: &str = include_str!("native_task/ready.sql");
+
 fn ready_page(
     conn: &Connection,
     sql: &str,
     after: Option<&InvocationId>,
     limit: u32,
 ) -> Result<ReadyPage> {
+    ready_page_scoped(conn, sql, after, limit, None)
+}
+
+fn ready_page_scoped(
+    conn: &Connection,
+    sql: &str,
+    after: Option<&InvocationId>,
+    limit: u32,
+    private_revision: Option<&str>,
+) -> Result<ReadyPage> {
     require((1..=MAX_DISCOVERY_PAGE).contains(&limit) && after.is_none_or(InvocationId::is_valid))?;
     let (run, revision, task) = after.map_or(("", "", ""), |id| {
         (id.run.as_str(), id.revision.as_str(), id.task.as_str())
     });
     let mut stmt = conn.prepare(sql)?;
-    let candidates = stmt.query_map(params![run, revision, task, limit], |row| {
+    let bindings: [&dyn rusqlite::ToSql; 5] = [&run, &revision, &task, &limit, &private_revision];
+    let bindings = if sql == ORDINARY_READY_SQL {
+        &bindings[..]
+    } else {
+        &bindings[..4]
+    };
+    let candidates = stmt.query_map(bindings, |row| {
         Ok((
             read_id(row)?,
             row.get::<_, bool>(3)?,
@@ -537,12 +573,7 @@ impl TaskCommands for SqliteTaskStore {
     }
 
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
-        ready_page(
-            &self.conn,
-            include_str!("native_task/ready.sql"),
-            after,
-            limit,
-        )
+        ready_page(&self.conn, ORDINARY_READY_SQL, after, limit)
     }
 
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>> {
@@ -622,7 +653,11 @@ impl TaskCommands for SqliteTaskStore {
 
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>> {
         require(valid_key(commit))?;
-        lookup(&self.conn, &self.deployment.namespace, commit)
+        let tx = self.conn.unchecked_transaction()?;
+        named_returns::read_accepted(&tx, commit, &self.deployment.namespace)?;
+        let receipt = lookup(&tx, &self.deployment.namespace, commit)?;
+        tx.commit()?;
+        Ok(receipt)
     }
 }
 
@@ -640,6 +675,9 @@ fn register_worker_in_transaction(
 }
 
 fn cancel_in_transaction(tx: &Connection, id: &InvocationId) -> Result<Cancellation> {
+    if named_returns::private_task(tx, id)? {
+        return Err(Rejection::Conflict.into());
+    }
     #[cfg(target_os = "linux")]
     if preview_materialization::standalone_coverage_route(tx, id)? {
         return Err(Rejection::Conflict.into());

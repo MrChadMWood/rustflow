@@ -3,6 +3,9 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
+    Named(&'a flow_model::result_bundle::NamedReturnContract),
+    NamedConsumer,
+    NamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
     LateReport,
     #[cfg(target_os = "linux")]
     PreviewRetry(RetryPolicy),
@@ -134,6 +137,24 @@ impl SqliteTaskStore {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
+        let named =
+            if let Some(CompletionPin::Named(contract) | CompletionPin::NamedPreview(contract)) =
+                &pin
+            {
+                require(
+                    (invocation.id.run == super::named_returns::LOCAL_RUN)
+                        == matches!(pin, Some(CompletionPin::NamedPreview(_)))
+                        && super::named_return_evidence::matches_invocation(contract, invocation)
+                        && placement.is_none()
+                        && predecessors.is_empty()
+                        && writes.is_none()
+                        && output_contract.is_none(),
+                )?;
+                Some(contract.canonical_bytes())
+            } else {
+                None
+            };
+        let named_consumer = matches!(&pin, Some(CompletionPin::NamedConsumer));
         let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
         let combined_plan = match &pin {
             Some(CompletionPin::Combined { plan, .. }) => Some(*plan),
@@ -186,7 +207,13 @@ impl SqliteTaskStore {
                 | CompletionPin::PreviewMaterialization
                 | CompletionPin::PreviewMaterializationFollower,
             ) => (None, None, None, None, false, None),
-            Some(CompletionPin::LateReport) | None => (None, None, None, None, false, None),
+            Some(
+                CompletionPin::LateReport
+                | CompletionPin::Named(_)
+                | CompletionPin::NamedPreview(_)
+                | CompletionPin::NamedConsumer,
+            )
+            | None => (None, None, None, None, false, None),
         };
         Ok(move |tx: &Connection, deployment: &Deployment| {
             #[cfg(target_os = "linux")]
@@ -195,7 +222,7 @@ impl SqliteTaskStore {
             {
                 return Err(Rejection::Conflict.into());
             }
-            if predecessors::closed_preview_graph(tx)? {
+            if predecessors::closed_preview_graph(tx)? && !named_consumer {
                 return Err(Rejection::Conflict.into());
             }
             if let Some(writes) = writes {
@@ -211,6 +238,7 @@ impl SqliteTaskStore {
                     && stored.placement.as_deref() == placement
                     && stored.predecessors == keys
                     && stored.retry == retry
+                    && super::named_returns::read_raw(tx, id)?.as_deref() == named
                     && write_scope::matches_declaration(tx, id, writes)?
                     && coverage::read_contract(tx, id)?.as_deref() == output_contract
                     && checkpoint::read_contract(tx, id)?.as_deref() == capture_contract
@@ -243,12 +271,12 @@ impl SqliteTaskStore {
                 )?;
                 require(found == predecessors.len() as i64)?;
             }
-            if tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan, retry_delay_ms, retry_max, retry_exponential)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)", params![id.run, id.revision, id.task, invocation.definition,
+            if tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan, retry_delay_ms, retry_max, retry_exponential, named_returns, named_only)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
                  writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only, combined_plan,
                  retry.map(|policy| policy.delay_ms), retry.map(|policy| policy.max_retries),
-                 retry.map(|policy| policy.backoff == RetryBackoff::Exponential)])? != 1 {
+                 retry.map(|policy| policy.backoff == RetryBackoff::Exponential), named, named.is_some()])? != 1 {
                 return Err(CommandError::Format);
             }
             if let Some(writes) = writes {

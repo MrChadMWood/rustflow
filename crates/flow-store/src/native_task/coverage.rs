@@ -353,7 +353,8 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         "SELECT i.run,i.revision,i.task,i.output_contract,i.required_outputs,
         a.succeeded,a.bundle,a.digest,coalesce(a.captured,0) = 0 AND a.consumption IS NULL AND coalesce(a.reconciled,0) = 0
         FROM invocation i LEFT JOIN accepted a USING (run,revision,task)
-        WHERE i.output_contract = ?1 OR (i.combined_plan IS NULL AND (i.required_outputs IS NOT NULL OR a.bundle IS NOT NULL))",
+        WHERE i.named_only = 0 AND coalesce(a.named_bundle, 0) = 0
+          AND (i.output_contract = ?1 OR (i.combined_plan IS NULL AND (i.required_outputs IS NOT NULL OR a.bundle IS NOT NULL)))",
     )?;
     let late_pin = flow_model::result_bundle::late_reported_output_contract();
     let mut rows = stmt.query([&late_pin])?;

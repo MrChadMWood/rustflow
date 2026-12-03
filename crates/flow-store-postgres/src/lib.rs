@@ -22,6 +22,7 @@ mod coverage;
 mod held_resolution;
 mod hold;
 mod local_preview;
+mod named_returns;
 mod retention_gap;
 pub use flow_store::native_task::{PendingCapturePage, RetentionDecision, RetentionGap};
 mod materialization;
@@ -58,6 +59,7 @@ pub enum Error {
     UnsupportedFormat,
     Artifact(flow_model::Error),
     Selection(flow_model::Error),
+    Schedule(flow_model::Error),
     PreviewSelection(flow_store::native_task::local_preview::PreviewRerunError),
     /// A database invariant was violated; not a domain rejection.
     Invariant,
@@ -86,6 +88,7 @@ impl fmt::Display for Error {
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
+            Self::Schedule(reason) => write!(f, "native schedule verification failed: {reason}"),
             Self::PreviewSelection(_) => f.write_str("PostgreSQL preview selection refused"),
             Self::Artifact(reason) => {
                 write!(f, "native task artifact verification failed: {reason}")
@@ -275,12 +278,17 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                   WHERE attrelid = to_regclass('flow_native_v1.placement_head')
                     AND attname = 'installed_preview' AND NOT attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.invocation')
+                   AND conname = 'invocation_named_returns_v2' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
                AND to_regclass('flow_native_v1.history_batch') IS NOT NULL
                AND to_regclass('flow_native_v1.history_open') IS NOT NULL
                AND to_regclass('flow_native_v1.history_pending') IS NOT NULL
                AND to_regclass('flow_native_v1.history_members') IS NOT NULL
+               AND to_regclass('flow_native_v1.daily_schedule_registration') IS NOT NULL
+               AND to_regclass('flow_native_v1.daily_schedule_admission') IS NOT NULL
                AND to_regclass('flow_native_v1.capture_source') IS NOT NULL
                AND to_regclass('flow_native_v1.source_capture') IS NOT NULL
                AND to_regclass('flow_native_v1.consumed_input') IS NOT NULL
@@ -312,9 +320,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
                    AND attname = 'captured' AND NOT attisdropped)
-               AND 4 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 5 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
-                   AND attname IN ('bundle', 'bundled', 'consumption', 'reconciled') AND NOT attisdropped)
+                   AND attname IN ('bundle', 'bundled', 'consumption', 'reconciled', 'named_bundle') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
@@ -325,9 +333,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.attempt')
                    AND conname = 'attempt_ordinary_retry' AND contype = 'c')
-               AND 10 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 12 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms') AND NOT attisdropped)
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns') AND NOT attisdropped)
                AND 4 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
                    AND conname IN ('invocation_state_v3', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry') AND contype = 'c')",
@@ -336,6 +344,61 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
         .get(0);
     if !current {
         return Err(Error::UnsupportedFormat);
+    }
+    check_acceptance_triggers(tx)
+}
+
+/// Strict catalog identity for the two triggers in the receipt transaction.
+/// Both callers set the same pg_catalog-only search path for deparsing. Compare
+/// the bodies to the setup DDL, not to catalog names or function OIDs alone.
+fn check_acceptance_triggers(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    const CHECK: &str = "SELECT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = to_regclass('flow_native_v1.acceptance') AND t.tgname = $1
+          AND t.tgfoid = to_regprocedure($2) AND NOT t.tgisinternal
+          AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
+          AND t.tgtype = $3 AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
+          AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
+          AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
+          AND p.prokind = 'f' AND p.pronargs = 0 AND p.prorettype = 'pg_catalog.trigger'::regtype
+          AND NOT p.prosecdef AND NOT p.proisstrict AND NOT p.proretset AND p.provolatile = 'v'
+          AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+          AND p.proconfig = ARRAY['search_path=pg_catalog']
+          AND CASE WHEN octet_length(p.prosrc) = octet_length($4::text)
+              THEN p.prosrc COLLATE \"C\" = $4 ELSE false END
+          AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
+              THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
+    )";
+    const REQUIRED: [(&str, &str, i16, &str, &str); 2] = [
+        (
+            "acceptance_named_bundle",
+            "flow_native_v1.require_named_bundle()",
+            7,
+            "CREATE TRIGGER acceptance_named_bundle BEFORE INSERT ON flow_native_v1.acceptance FOR EACH ROW WHEN (new.succeeded) EXECUTE FUNCTION flow_native_v1.require_named_bundle()",
+            include_str!("task_v1.sql"),
+        ),
+        (
+            "accepted_outbox",
+            "flow_native_v1.enqueue_outcome()",
+            5,
+            "CREATE TRIGGER accepted_outbox AFTER INSERT ON flow_native_v1.acceptance FOR EACH ROW EXECUTE FUNCTION flow_native_v1.enqueue_outcome()",
+            include_str!("outbox.sql"),
+        ),
+    ];
+    for (name, procedure, events, definition, ddl) in REQUIRED {
+        let body = ddl
+            .split_once(procedure)
+            .and_then(|(_, tail)| tail.split_once("AS $$"))
+            .and_then(|(_, tail)| tail.split_once("$$;"))
+            .map(|(body, _)| body)
+            .ok_or(Error::Invariant)?;
+        if !tx
+            .query_one(CHECK, &[&name, &procedure, &events, &body, &definition])?
+            .try_get::<_, bool>(0)?
+        {
+            return Err(Error::UnsupportedFormat);
+        }
     }
     Ok(())
 }
@@ -530,7 +593,7 @@ fn set_invocation_state(
 }
 
 const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epoch,
-                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption, ac.reconciled
+                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption, ac.reconciled, ac.named_bundle
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.worker w ON a.worker = w.incarnation
@@ -712,6 +775,7 @@ impl TaskCommands for PostgresTasks {
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Error> {
         validate(valid_key(commit))?;
         self.inspect(|tx| {
+            named_returns::read_accepted(tx, commit, &self.deployment.namespace)?;
             Ok(tx
                 .query_opt(LOOKUP, &[&commit])?
                 .map(|row| receipt(row, &self.deployment.namespace)))

@@ -10,6 +10,9 @@ pub mod native_artifacts;
 pub mod native_history;
 pub mod native_task;
 #[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod ordinary_output_stage;
+#[cfg(target_os = "linux")]
 mod owner;
 #[cfg(target_os = "linux")]
 mod path;
