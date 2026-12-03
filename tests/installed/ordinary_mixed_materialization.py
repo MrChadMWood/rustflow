@@ -180,7 +180,7 @@ def publication(rows, pg):
     )
 
 
-def check_native(db, pg, live, status, batch, empty):
+def check_native(db, pg, live, status, batch, empty, *, fault_installed=True):
     # Rebuild exact public asset/coordinate/binding identities independently.
     def rows(fields, table, order=""):
         return native_rows(db, pg, fields, table, order)
@@ -271,8 +271,8 @@ def check_native(db, pg, live, status, batch, empty):
         else:
             require(
                 rows("name", "sqlite_schema", "WHERE name='journey_rollback'")
-                == [("journey_rollback",)],
-                "SQLite rollback trigger was not installed",
+                == ([("journey_rollback",)] if fault_installed else []),
+                "unexpected SQLite rollback trigger state",
             )
         return
     commit = f"local:{attempt}"
@@ -631,6 +631,21 @@ def check_journey(root, flow, python, env, pg=None):
             cas.rmdir()
             copy.unlink()
         require(snapshot(db) == before, f"{label}: refusal changed storage")
+        if not pg and status == "rollback":
+            # While the fault trigger is installed, the database does not have
+            # the canonical schema required by passive inspection. Remove only
+            # the fixture trigger before checking the retained attempt.
+            for via_sdk in (False, True):
+                require(
+                    not inspect(db, A, via_sdk=via_sdk, code=2),
+                    "inspection reported a fault-injection schema",
+                )
+            require(snapshot(db) == before, "schema refusal changed storage")
+            with closing(sqlite3.connect(db)) as fixture:
+                fixture.execute("DROP TRIGGER journey_rollback")
+                fixture.commit()
+            check_native(db, pg, live, status, batch, empty, fault_installed=False)
+            before = snapshot(db)
         if pg:
             if label in ("cli", "sdk", "loss", "rollback"):
                 pg.crash_and_reopen()
