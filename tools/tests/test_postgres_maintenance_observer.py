@@ -91,6 +91,9 @@ def require_hba_rejection(result):
 class PeerObservations(DockerEpochFixture):
     """Container PID 1 is PostgreSQL; host pidfd observes PID namespace teardown."""
 
+    identity_table = "epoch_metadata"
+    receipt_query = "SELECT namespace, incarnation, attempt, commit_key FROM epoch_metadata"
+
     def __init__(self, root):
         self.serving = root / "serving"
         # The outer TemporaryDirectory is host-owner-only. PostgreSQL needs to
@@ -144,7 +147,7 @@ class PeerObservations(DockerEpochFixture):
         row = self.sql(cutoff, f"SELECT system_identifier, {STAMP},"
                        " current_setting('server_version_num'), current_setting('listen_addresses'),"
                        f" (SELECT oid FROM {DATABASE}), current_database(), namespace, incarnation"
-                       " FROM pg_control_system(), epoch_metadata")
+                       f" FROM pg_control_system(), {self.identity_table}")
         system, stamp, version, listeners, oid, name, namespace, incarnation = row.split("|")
         postmaster_pid = self.call(cutoff, "exec", self.cid, "sh", "-ec", 'head -n1 "$PGDATA/postmaster.pid"')
         if (version != "160004" or listeners or supervisor.stopped or postmaster_pid != "1"
@@ -245,17 +248,27 @@ class PeerObservations(DockerEpochFixture):
         restarted, _ = self.observe(cutoff)
         return restarted
 
-    def recover(self, cutoff, *, commit=None):
+    def recover(self, cutoff, *, commit):
+        if not re.fullmatch(r"[0-9a-f]{64}", commit):
+            raise AssignmentError("invalid fixture recovery key")
         query = (f"SELECT {STAMP}, (SELECT oid FROM {DATABASE}), current_database(),"
                  " (SELECT oid FROM pg_roles WHERE rolname = session_user), session_user,"
-                 " namespace, incarnation, attempt, commit_key FROM epoch_metadata")
-        if commit is not None:
-            if not re.fullmatch(r"[0-9a-f]{64}", commit):
-                raise AssignmentError("invalid fixture recovery key")
-            query += f" WHERE commit_key = '{commit}'"
+                 f" namespace, incarnation, attempt, commit_key FROM ({self.receipt_query}) AS receipt"
+                 f" WHERE commit_key = '{commit}'")
         row = self.call(cutoff, *self.sql_args(query, user="daemon", role=B, path=SERVING))
         stamp, db_oid, name, role_oid, user, *binding = row.split("|")
         return stamp, int(db_oid), name, PostgresAccess(B_ROUTE, PostgresRole(int(role_oid), user)), tuple(binding)
+
+    def retired_publisher(self, cutoff):
+        # Fixture-only tombstone: no native tables or publication code here.
+        self.sql(cutoff, "BEGIN; ALTER ROLE epoch_a NOLOGIN;"
+                 " UPDATE epoch_metadata SET retired = true WHERE publisher = "
+                 " (SELECT oid FROM pg_roles WHERE rolname = 'epoch_a'); COMMIT")
+        row = self.sql(cutoff, "SELECT r.oid, r.rolname, namespace, incarnation, attempt, commit_key"
+                       " FROM epoch_metadata JOIN pg_roles r ON r.oid = publisher"
+                       " WHERE retired AND NOT r.rolcanlogin AND r.rolname = 'epoch_a'")
+        oid, name, *binding = row.split("|")
+        return PublisherRetirement(PostgresRole(int(oid), name), tuple(binding))
 
     def confirm_fenced(self, previous, current, cutoff):
         observed, supervisor = self.observe(cutoff)
@@ -265,16 +278,8 @@ class PeerObservations(DockerEpochFixture):
         refusal = self.call(cutoff, *self.sql_args("SELECT 1", user="nobody", role=A, path=SERVING),
                             check=False)
         require_hba_rejection(refusal)
-        # Fixture-only tombstone: no native tables or publication code here.
-        self.sql(cutoff, "BEGIN; ALTER ROLE epoch_a NOLOGIN;"
-                 " UPDATE epoch_metadata SET retired = true WHERE publisher = "
-                 " (SELECT oid FROM pg_roles WHERE rolname = 'epoch_a'); COMMIT")
-        row = self.sql(cutoff, "SELECT r.oid, r.rolname, namespace, incarnation, attempt, commit_key"
-                       " FROM epoch_metadata JOIN pg_roles r ON r.oid = publisher"
-                       " WHERE retired AND NOT r.rolcanlogin AND r.rolname = 'epoch_a'")
-        oid, name, *binding = row.split("|")
-        retired = PublisherRetirement(PostgresRole(int(oid), name), tuple(binding))
-        stamp, db_oid, db_name, recovery, original = self.recover(cutoff)
+        retired = self.retired_publisher(cutoff)
+        stamp, db_oid, db_name, recovery, original = self.recover(cutoff, commit=retired.binding[-1])
         db = observed.database
         if ((stamp, db_oid, db_name, original) != (observed.run.generation, db.oid, db.name, retired.binding)
                 or self.inspect(cutoff) != supervisor):
@@ -284,7 +289,141 @@ class PeerObservations(DockerEpochFixture):
                                           recovery, retired)
 
 
+class NativePeerObservations(PeerObservations):
+    identity_table = "flow_native_v1.deployment"
+    receipt_query = ("SELECT namespace, incarnation, attempt, commit_id AS commit_key "
+                     "FROM flow_native_v1.deployment, flow_native_v1.acceptance "
+                     "WHERE active AND succeeded AND bundled")
+    case = "runner::recovery::prepared_ordinary::inventory::tests::maintenance_fixture"
+    binary = "/tmp/epoch-native-fixture"
+
+    def native(self, cutoff, name, *, user="postgres", payload=None):
+        result = self.call(cutoff, "exec", "-i", "--user", user, self.cid, self.binary,
+                           "--ignored", "--exact", f"{self.case}::{name}", "--nocapture",
+                           check=False,
+                           input_text=payload if payload is not None else "")
+        summary = r"^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;"
+        if result.returncode or not re.search(summary, result.stdout, re.MULTILINE):
+            raise AssignmentError(f"native fixture {name}: exact test did not pass (exit {result.returncode})")
+        return result.stdout
+
+    def prepare_report(self, stdout):
+        marker = "EPOCH_FIXTURE "
+        progress = f"test {self.case}::prepare ... "
+        records = [line.removeprefix(progress).removeprefix(marker) for line in stdout.split("\n")
+                   if line.startswith((marker, progress + marker))]
+        if len(records) != 1:
+            reason = "duplicate frames" if records else "missing frame"
+            raise AssignmentError(f"native fixture prepare: {reason}")
+        [record] = records
+        if len(record.encode("utf-8")) > 4096:
+            raise AssignmentError("native fixture prepare: frame exceeds handoff limit")
+        try:
+            admission, prepared = json.loads(record)
+            fence = admission["fence"]
+            deployment = fence["deployment"]
+            keys = (deployment["namespace"], deployment["incarnation"], fence["attempt"])
+            if not isinstance(prepared, str) or not all(isinstance(key, str) for key in keys):
+                raise TypeError
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise AssignmentError("native fixture prepare: malformed frame") from None
+        return record, keys, prepared
+
+    def install_fixture(self, cutoff, binary):
+        self.call(cutoff, "cp", str(binary), f"{self.cid}:{self.binary}")
+        self.call(cutoff, "exec", self.cid, "chmod", "0755", self.binary)
+        self.native(cutoff, "initialize_store")
+
+    def produce(self, cutoff, grant):
+        report = grant.start_caller(lambda: self.native(cutoff, "prepare", payload=json.dumps(grant.commit)))
+        record, keys, prepared = self.prepare_report(report)
+        binding = (*keys, grant.commit)
+        grant.bind_acknowledged(namespace=binding[0], incarnation=binding[1], attempt=binding[2], commit=binding[3])
+        grant.allocate_publisher(lambda _: self.native(cutoff, "provision_publisher", payload=record))
+        self.native(cutoff, "produce", user="nobody", payload=prepared)
+        return binding
+
+    def retired_publisher(self, cutoff):
+        self.native(cutoff, "retire", payload=json.dumps(self.original))
+        row = self.sql(cutoff, "SELECT r.oid, r.rolname, p.namespace, p.incarnation, p.attempt, p.commit_key"
+                       " FROM flow_prepared_ordinary_test.publisher p JOIN pg_roles r ON r.oid = p.role_oid"
+                       " WHERE p.retired AND NOT r.rolcanlogin AND r.rolname = p.role_name")
+        oid, name, *binding = row.split("|")
+        return PublisherRetirement(PostgresRole(int(oid), name), tuple(binding))
+
+    def counts(self, cutoff):
+        row = self.sql(cutoff, "SELECT (SELECT count(*) FROM flow_native_v1.attempt),"
+                       " (SELECT count(*) FROM flow_native_v1.acceptance),"
+                       " (SELECT count(*) FROM flow_native_v1.outcome_outbox),"
+                       " (SELECT count(*) FROM flow_prepared_ordinary_test.pin)")
+        return tuple(map(int, row.split("|")))
+
+    def replay_original(self, cutoff, grant, original):
+        if grant.sql_starts < 2 or grant.commit == original[-1]:
+            raise AssignmentError("native fixture recovery requires two starts and a distinct debit")
+        grant.start_caller(lambda: self.native(min(cutoff, grant.cutoff_ns), "replay", user="daemon",
+                                               payload=json.dumps(original)))
+
+
 class ObservationDecisions(unittest.TestCase):
+    def test_native_prepare_accepts_exact_pretty_progress_prefix_before_binding(self):
+        fixture = NativePeerObservations.__new__(NativePeerObservations)
+        record = json.dumps([{"fence": {"deployment": {"namespace": "workspace", "incarnation": "original"},
+                                        "attempt": "attempt"}}, "prepared record"])
+        frame = f"EPOCH_FIXTURE {record}\n"
+        for prefix in ("", f"test {fixture.case}::prepare ... "):
+            with self.subTest(prefix=prefix):
+                fixture.native = Mock(side_effect=[f"\nrunning 1 test\n{prefix}{frame}ok\n", "", ""])
+                grant = Mock(commit="original-commit")
+                grant.start_caller.side_effect = lambda start: start()
+                grant.allocate_publisher.side_effect = lambda allocate: allocate(None)
+                cutoff = deadline()
+                self.assertEqual(fixture.produce(cutoff, grant), ("workspace", "original", "attempt", grant.commit))
+                grant.bind_acknowledged.assert_called_once_with(
+                    namespace="workspace", incarnation="original", attempt="attempt", commit=grant.commit)
+                self.assertEqual(fixture.native.call_args_list[1].kwargs, {"payload": record})
+                self.assertEqual(fixture.native.call_args_list[2].kwargs,
+                                 {"user": "nobody", "payload": "prepared record"})
+
+    def test_native_prepare_rejects_ambiguous_or_invalid_frames_without_printing_payload(self):
+        fixture = NativePeerObservations.__new__(NativePeerObservations)
+        secret = "private-prepared-payload"
+        marker = f"EPOCH_FIXTURE {secret}\n"
+        for stdout, error in (
+            (f"test {fixture.case}::retire ... {marker}", "missing frame"),
+            (marker + marker, "duplicate frames"),
+            (marker, "malformed frame"),
+            (f"EPOCH_FIXTURE {secret * 200}\n", "frame exceeds handoff limit"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(AssignmentError, error) as raised:
+                fixture.prepare_report(stdout)
+            self.assertNotIn(secret, str(raised.exception))
+
+    def test_native_failure_reports_phase_and_status_without_raw_output(self):
+        fixture = NativePeerObservations.__new__(NativePeerObservations)
+        fixture.cid = "fixture"
+        fixture.call = Mock(return_value=Mock(returncode=101, stdout="private report", stderr="private error"))
+        with self.assertRaisesRegex(AssignmentError, r"prepare: exact test did not pass \(exit 101\)") as raised:
+            fixture.native(deadline(), "prepare", payload="private input")
+        self.assertNotIn("private", str(raised.exception))
+        self.assertIn("--exact", fixture.call.call_args.args)
+        self.assertIn(f"{fixture.case}::prepare", fixture.call.call_args.args)
+
+    def test_native_replay_handoff_uses_only_the_original_durable_scope(self):
+        fixture = NativePeerObservations.__new__(NativePeerObservations)
+        fixture.native = Mock()
+        original = ("workspace", "incarnation", "original-attempt", "original-commit")
+        grant = Mock(sql_starts=2, commit="recovery-commit", cutoff_ns=deadline())
+        grant.start_caller.side_effect = lambda operation: operation()
+        cutoff = deadline()
+        fixture.replay_original(cutoff, grant, original)
+        fixture.native.assert_called_once_with(grant.cutoff_ns, "replay", user="daemon",
+                                               payload=json.dumps(original))
+        with self.assertRaisesRegex(AssignmentError, "distinct debit"):
+            fixture.replay_original(cutoff, Mock(sql_starts=2, commit=original[-1]), original)
+        with self.assertRaisesRegex(AssignmentError, "two starts"):
+            fixture.replay_original(cutoff, Mock(sql_starts=1, commit=grant.commit), original)
+
     def test_namespace_init_requires_exact_host_pid_and_nested_pid_one(self):
         self.assertTrue(is_namespace_init("Name:\tpostgres\nNSpid:\t42\t1\n", 42))
         for status in ("NSpid:\t42\n", "NSpid:\t43\t1\n", "NSpid:\t42\t2\n",
@@ -361,12 +500,25 @@ class ObservationDecisions(unittest.TestCase):
                      "requires reserved local Docker and host PID namespace access")
 class PostgresMaintenanceObserver(unittest.TestCase):
     def test_attached_and_pending_a_stop_before_fresh_b_recovery(self):
+        self.run_observer()
+
+    @unittest.skipUnless(os.environ.get("RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY"),
+                         "requires a container-compatible flow-local test binary")
+    def test_native_receipt_replays_after_old_backend_stop(self):
+        binary = Path(os.environ["RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY"])
+        self.assertTrue(binary.is_absolute() and binary.is_file())
+        self.run_observer(binary)
+
+    def run_observer(self, binary=None):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rf-epoch-peer-"))).resolve()
-        fixture = PeerObservations(root)
+        fixture = NativePeerObservations(root) if binary else PeerObservations(root)
         self.addCleanup(fixture.remove)
         fixture.call(deadline(20), "start", fixture.cid)
         fixture.wait_ready(deadline(20))
-        fixture.sql(deadline(), """
+        if binary:
+            fixture.install_fixture(deadline(30), binary)
+        else:
+            fixture.sql(deadline(), """
             CREATE ROLE epoch_a LOGIN;
             CREATE ROLE epoch_b LOGIN;
             CREATE TABLE epoch_metadata (
@@ -377,7 +529,8 @@ class PostgresMaintenanceObserver(unittest.TestCase):
             GRANT SELECT ON epoch_metadata TO epoch_b;
         """)
         old, _ = fixture.observe(deadline())
-        plan = AssignmentPlan("workspace", "fixture-incarnation", old.run.generation, 2, 3, 4096, 32)
+        plan = AssignmentPlan(old.database.namespace, old.database.incarnation, old.run.generation,
+                              2, 8 if binary else 3, 4096, 32)
         path = root / "epochs"
         barrier = SqlEpochAdmission(path, plan, old.run, epochs=2)
         barrier.initialize()
@@ -386,10 +539,16 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         unused = assignments.debit(1, cutoff_ns=deadline(110))
         client_args = fixture.sql_args("SELECT pg_sleep(120) /* attached A */",
                                        user="nobody", role=A, path=SERVING, application="epoch-live-a")
-        client = grant.start_caller(lambda: subprocess.Popen(
-            [*fixture.command, *client_args],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        ))
+        def launch():
+            return subprocess.Popen([*fixture.command, *client_args],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        if binary:
+            fixture.original = fixture.produce(deadline(25), grant)
+            self.assertEqual(fixture.counts(deadline()), (1, 1, 1, 1))
+            client = launch()
+        else:
+            client = grant.start_caller(launch)
 
         def reap():
             if client.poll() is None:
@@ -401,12 +560,16 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         while (attached := fixture.active_a(limit)) is None:
             sleep(0.05)
         fixture.attached = attached
-        grant.bind_acknowledged(namespace=plan.namespace, incarnation=plan.incarnation,
-                                attempt="original-attempt", commit=grant.commit)
+        if not binary:
+            grant.bind_acknowledged(namespace=plan.namespace, incarnation=plan.incarnation,
+                                    attempt="original-attempt", commit=grant.commit)
         original = barrier.read_binding(0, 0)
         publisher = fixture.role(deadline(), A)
-        fixture.sql(deadline(), f"UPDATE epoch_metadata SET attempt = 'original-attempt',"
-                    f" commit_key = '{grant.commit}', publisher = {publisher.oid}")
+        if binary:
+            self.assertEqual(fixture.original, original)
+        else:
+            fixture.sql(deadline(), f"UPDATE epoch_metadata SET attempt = 'original-attempt',"
+                        f" commit_key = '{grant.commit}', publisher = {publisher.oid}")
         recovery = PostgresAccess(B_ROUTE, fixture.role(deadline(), B))
         scope = PostgresFenceScope(old.run, old.control, old.database, frozenset({PostgresAccess(A_ROUTE, publisher)}),
                                    frozenset(), recovery, PublisherRetirement(publisher, original))
@@ -420,7 +583,13 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         self.assertEqual(debit.read_bytes(), original_debit)
         with self.assertRaisesRegex(AssignmentError, "closed"):
             unused.start_caller(lambda: self.fail("old assignment released"))
-        replacement = barrier.current_assignments().debit(0, cutoff_ns=deadline())
+        replacement = barrier.current_assignments().debit(0, cutoff_ns=deadline(10))
         self.assertNotEqual(replacement.commit, grant.commit)
-        self.assertEqual(replacement.start_caller(lambda: fixture.recover(deadline(), commit=original[-1])[-2:]),
-                         (recovery, original))
+        if binary:
+            fixture.replay_original(deadline(10), replacement, original)
+            self.assertEqual(fixture.observe(deadline())[0].run, fresh)
+            self.assertEqual(fixture.counts(deadline()), (1, 1, 1, 1))
+            self.assertEqual(barrier.read_binding(0, 0), original)
+        else:
+            self.assertEqual(replacement.start_caller(lambda: fixture.recover(deadline(), commit=original[-1])[-2:]),
+                             (recovery, original))

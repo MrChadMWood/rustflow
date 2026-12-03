@@ -69,11 +69,11 @@ class DockerEpochFixture:
                               "--mount", f"type=bind,src={self.control},dst=/fixture,readonly",
                               *mounts, "--entrypoint=sh", "postgres:16.4", "-ec", entrypoint)
 
-    def call(self, cutoff, *args, check=True):
+    def call(self, cutoff, *args, check=True, input_text=None):
         left = (cutoff - monotonic_ns()) / 10**9
         if left <= 0:
             raise TimeoutError("disposable service observation expired")
-        result = subprocess.run([*self.command, *args], capture_output=True, text=True, timeout=left,
+        result = subprocess.run([*self.command, *args], input=input_text, capture_output=True, text=True, timeout=left,
                                 check=False)
         if not check:
             return result
