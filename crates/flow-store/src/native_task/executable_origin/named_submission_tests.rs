@@ -348,6 +348,26 @@ fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmi
                 raw.execute_batch("DROP TRIGGER fail_accept").unwrap();
             }
             "replay" => {
+                let not_accepted = Receipt {
+                    completion: Completion {
+                        fence: attempt.admission().fence.clone(),
+                        commit: commit.clone(),
+                        status: OutcomeStatus::Succeeded,
+                        outcome: blob_digest(b"not accepted"),
+                    },
+                };
+                assert!(
+                    store
+                        .claim_local_named_origin_consumer(
+                            &authority,
+                            tuple,
+                            &not_accepted,
+                            &worker,
+                            1_000,
+                        )
+                        .unwrap()
+                        .is_none()
+                );
                 let receipt = store
                     .complete_local_named_origin_staged(&mut attempt, reply, &cas, deadline)
                     .unwrap();
@@ -364,8 +384,9 @@ fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmi
                         .complete_local_named_origin_staged(&mut attempt, reply, &cas, deadline)
                         .is_err()
                 );
-                drop(cas);
-                std::fs::remove_dir_all(&cas_root).unwrap();
+                probe_origin_consumer(
+                    &mut store, &raw, &cas, &cas_root, tuple, &receipt, &bundle, &worker,
+                );
                 assert_eq!(store.replay_local_named_origin(&attempt).unwrap(), receipt);
                 raw.execute(
                     "UPDATE invocation SET executable_origin = x'00' WHERE task = 'down'",
@@ -412,6 +433,178 @@ fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmi
             (0, "dispatch".into(), "claimed".into(), "ready".into())
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_origin_consumer(
+    store: &mut SqliteTaskStore,
+    raw: &Connection,
+    cas: &crate::native_artifacts::LocalArtifacts,
+    cas_root: &std::path::Path,
+    tuple: NamedOriginSubmission<'_>,
+    receipt: &Receipt,
+    bundle: &flow_model::result_bundle::NamedReturnBundle,
+    worker: &str,
+) {
+    use std::time::{Duration, Instant};
+    let (origin, source, producer, contract, consumer, input) = tuple;
+    let authority = store.deployment().clone();
+    let claim = |store: &mut SqliteTaskStore, expected: &Receipt| {
+        store.claim_local_named_origin_consumer(&authority, tuple, expected, worker, 30_000)
+    };
+    assert!(store.claim(&consumer.id, worker, 1_000).unwrap().is_none());
+    assert!(
+        store
+            .claim_local_named_consumer(consumer, input, worker, 1_000)
+            .unwrap()
+            .is_none()
+    );
+    let mut wrong = receipt.clone();
+    wrong.completion.fence.attempt = "other-producer-attempt".into();
+    wrong.completion.commit = "local:other-producer-attempt".into();
+    assert!(matches!(
+        claim(store, &wrong),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let sibling = LocalNamedInput::new("payload", &producer.id, contract, "left").unwrap();
+    let mut wrong_consumer = consumer.clone();
+    wrong_consumer.inputs = sibling.digest();
+    assert!(matches!(
+        store.claim_local_named_origin_consumer(
+            &authority,
+            (
+                origin,
+                source,
+                producer,
+                contract,
+                &wrong_consumer,
+                &sibling
+            ),
+            receipt,
+            worker,
+            30_000,
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let canonical = named_pin(tuple).unwrap();
+    raw.execute(
+        "UPDATE invocation SET executable_origin = x'00' WHERE task = 'down'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        claim(store, receipt),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    raw.execute(
+        "UPDATE invocation SET executable_origin = ?1 WHERE task = 'down'",
+        [&canonical],
+    )
+    .unwrap();
+
+    // A conflicting complete canonical bundle with the same attempt and
+    // commit is still not the exact accepted outcome supplied by the runner.
+    let left = bundle.proposal().slots()["left"].clone();
+    let swapped = flow_model::result_bundle::NamedReturnBundle::new_named(
+        NAMESPACE,
+        contract,
+        vec![("left".into(), left.clone()), ("right".into(), left)],
+    )
+    .unwrap();
+    raw.execute(
+        "UPDATE accepted SET bundle = ?1, digest = ?2",
+        params![swapped.canonical_bytes(), swapped.outcome_digest()],
+    )
+    .unwrap();
+    assert!(matches!(
+        claim(store, receipt),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    raw.execute(
+        "UPDATE accepted SET bundle = ?1, digest = ?2",
+        params![bundle.canonical_bytes(), bundle.outcome_digest()],
+    )
+    .unwrap();
+
+    raw.execute_batch(
+        "CREATE TRIGGER fail_link BEFORE UPDATE OF named_input ON attempt
+        BEGIN SELECT RAISE(ABORT,'fixture'); END",
+    )
+    .unwrap();
+    assert!(matches!(
+        claim(store, receipt),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM attempt", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    raw.execute_batch("DROP TRIGGER fail_link").unwrap();
+    let attempt = claim(store, receipt).unwrap().unwrap();
+    let (parameter, slot, accepted, codec, reference) = attempt.argument();
+    assert_eq!((parameter, slot, accepted), ("payload", "right", receipt));
+    assert_eq!(codec, &contract.slots()["right"]);
+    assert_eq!(reference, &bundle.proposal().slots()["right"]);
+    let link: Vec<u8> = raw
+        .query_row(
+            "SELECT named_input FROM attempt WHERE task = 'down'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let wire: serde_json::Value = serde_json::from_slice(&link).unwrap();
+    assert_eq!(
+        wire["consumer"],
+        serde_json::json!(attempt.admission().fence)
+    );
+    assert_eq!(wire["producer"], serde_json::json!(receipt));
+    assert_eq!(wire["reference"], reference.to_value());
+    assert_eq!(wire["parameter"], "payload");
+    assert_eq!(wire["port"]["name"], "right");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert_eq!(
+        store
+            .read_local_named_origin_argument(&attempt, cas, deadline)
+            .unwrap(),
+        b"20"
+    );
+    raw.execute(
+        "UPDATE attempt SET named_input = x'00' WHERE task = 'down'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.read_local_named_origin_argument(&attempt, cas, deadline),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    raw.execute(
+        "UPDATE attempt SET named_input = ?1 WHERE task = 'down'",
+        [&link],
+    )
+    .unwrap();
+    std::fs::remove_dir_all(cas_root).unwrap();
+    assert!(matches!(
+        store.read_local_named_origin_argument(&attempt, cas, deadline),
+        Err(CommandError::Artifact(_))
+    ));
+    assert!(claim(store, receipt).unwrap().is_none());
+    raw.execute("UPDATE attempt SET deadline = 0 WHERE task = 'down'", [])
+        .unwrap();
+    assert!(matches!(
+        store.read_local_named_origin_argument(&attempt, cas, deadline),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    store.recover_expired(&consumer.id).unwrap();
+    assert!(claim(store, receipt).unwrap().is_none());
+    let completion = Completion {
+        fence: attempt.admission().fence.clone(),
+        commit: format!("local:{}", attempt.admission().fence.attempt),
+        status: OutcomeStatus::Failed,
+        outcome: local_preview::failed_outcome(),
+    };
+    assert!(store.complete(&completion).is_err());
+    assert!(store.lookup(&completion.commit).unwrap().is_none());
 }
 
 fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginSubmission<'_>) {

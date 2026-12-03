@@ -58,7 +58,7 @@ to the asset planner or invent an acceptance cut for it.
    the requested active deployment. It writes both rows, their ordinary
    named contract and predecessor edge, and the same canonical named graph
    pin on both rows at `submit_local_named_dependency`'s transaction boundary.
-   SQLite format 68 and its schema are unchanged. Exact pending replay and
+   Exact pending replay and
    `verify_local_named_origin` compare both rows and pins in a single
    snapshot. An incomplete graph, a missing or changed pin, or an existing
    unbound graph refuses rather than being repaired. The caller supplies the
@@ -70,7 +70,7 @@ to the asset planner or invent an acceptance cut for it.
    builder tuple, then compares both retained rows, pins, named contract and
    exact edge at the existing attempt insert, in the same SQLite writer as
    the registered-worker, lease and first-epoch transition. Only the
-   producer can claim; neither ordinary nor unbound named claim can use this
+   producer can claim before its successful receipt; neither ordinary nor unbound named claim can use this
    marker. `verify_local_named_origin_attempt` rechecks the original graph
    identity, still-pending consumer, and live producer fence in one snapshot.
    This check does not attest a running interpreter. Only the private
@@ -103,20 +103,31 @@ to the asset planner or invent an acceptance cut for it.
    source, stages or CAS. It cannot publish an absent receipt or retry an
    unknown exchange. A producer with no confirmed reply must not relend or
    submit fabricated lengths; the native loss policy still applies.
-3. **Consumer and replay.** At `LocalNamedInput::resolve` use the same native
-   claim snapshot to join the producer’s retained origin/contract to the
-   planned edge and accepted receipt; don't resolve in a separate read before
-   claiming. Reuse the existing reference verification, decode and canonical
-   `named_input` link. Exact completion/reopen checks the immutable pins and
-   link without reopening source, staging, or CAS; a new claim needing the
-   argument still needs its verified bytes. Unknown replies do not authorize
-   a new attempt.
+3. **Consumer handoff.** `claim_local_named_origin_consumer` uses the existing
+   native attempt writer and `LocalNamedInput::resolve` to join the exact
+   retained pair, complete named contract/bundle and independently supplied
+   original producer receipt. It resolves only the planned slot and persists
+   the canonical link on the consumer attempt in the same transaction as the
+   first claim. The link reuses the existing input provenance fields, with
+   the consumer fence rather than a nonexistent terminal completion.
+   Fresh SQLite development format 69 adds `attempt.named_input`: format 68
+   only had an acceptance-row link and could not retain this observation at
+   claim time without fabricating a consumer acceptance. Old format and
+   altered schema are refused. No migration is supported.
+
+   `read_local_named_origin_argument` checks the live fence, exact original
+   link and receipt under one snapshot, reads only the selected reference
+   through verified local CAS outside SQLite, then rechecks the snapshot
+   before handing bytes to the trusted caller for decode. Unavailable bytes
+   are not substituted or grounds for relaunch; the existing hold-on-loss
+   fence governs the attempt. Producer replay still works after the dependent
+   is claimed or held, without reopening source or CAS.
 
 The coordinator owns `Graph` / worker protocol, `executable_origin`, the claim
 and submission seams, and any persistence/format changes. Do not combine the
 v1 scalar origin and named pins by simply removing their mutually exclusive
-guards. This proposal does not enable public dispatch, origin-bound named
-acceptance, historical reuse, asset publication, PostgreSQL or restore.
+guards. This fixture does not enable consumer execution or acceptance,
+public dispatch, historical reuse, asset publication, PostgreSQL or restore.
 
 ## Test boundary
 
@@ -160,10 +171,11 @@ fail live re-verification. The scalar origin builder still refuses this graph.
 The subprocess fixture uses the same exported workspace and
 `RF_PORT_ORIGIN_PYTHON` / `RF_PORT_ORIGIN_WRONG_PYTHON` (isolated CPython
 3.13 and 3.11 with this checkout's SDK). Run
-`cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_stages_and_accepts_exact_slots -- --ignored`.
+`cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_accepts_and_resolves_exact_planned_slot -- --ignored`.
 It sees `false` and `20` in separate extents, accepts both under the original
-fence, and replays from reopened SQLite with captured source and CAS files
-unavailable. No consumer runs. Changed
+fence, claims the exact `right → payload` handoff and decodes `20` from
+verified bytes. The producer replays from reopened SQLite with captured
+source and CAS files unavailable. No consumer body runs. Changed
 source, callable, wrong actual interpreter, changed codec/slot, missing or
 substituted descriptor, and the ordinary worker are refused with no task
 reply and untouched original extents. The native test refuses lending on
@@ -172,9 +184,13 @@ refuse a false length, incomplete or duplicate reply, expired fence, damaged
 peer pin and unbound acceptance; transaction abort retains neither receipt,
 outbox nor terminal progress, even with independently readable CAS bytes.
 
-At the next boundary, join the planned consumer to the exact original
-accepted receipt without treating named result success as asset evidence.
-Confirm
-metadata-only reopen/replay with source and CAS unavailable. Test historical
-cut refusal separately from the cut-free planned path; do not claim a positive
-historical reader or installed/public qualification from these tests.
+Native controls additionally refuse a wrong sibling, attempt, reference,
+graph, damaged admission link or unavailable object, no predecessor
+receipt, and ordinary/unbound or repeated consumer claims. An injected
+link-write abort rolls back its attempt and leaves the producer receipt
+intact. Consumer stale/expiry recovery gives no repeat permission.
+
+The next boundary needs independently attested consumer callable and
+interpreter evidence before any body launch. The producer's verified source
+and planned edge do not confer that authority. Consumer acceptance and
+historical cutoff semantics remain separate.

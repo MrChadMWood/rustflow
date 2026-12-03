@@ -291,23 +291,46 @@ impl<'a> CheckedNamedOrigin<'a> {
         self.submission.2
     }
 
+    pub(super) fn consumer(&self) -> &Invocation {
+        self.submission.4
+    }
+
+    pub(super) fn input(&self) -> &LocalNamedInput {
+        self.submission.5
+    }
+
     /// The shared attempt insert calls this under the same writer transaction.
     pub(super) fn check_first_claim(&self, conn: &Connection, id: &InvocationId) -> Result<()> {
-        if &self.producer().id != id || !self.matches(conn, 0, "ready")? {
+        if &self.producer().id != id || !self.matches(conn, (0, "ready"), Some((0, "ready")))? {
             return Err(Rejection::Conflict.into());
         }
         Ok(())
     }
 
     pub(super) fn matches_live_producer(&self, conn: &Connection) -> Result<bool> {
-        self.matches(conn, 1, "claimed")
+        self.matches(conn, (1, "claimed"), Some((0, "ready")))
     }
 
     pub(super) fn matches_accepted_producer(&self, conn: &Connection) -> Result<bool> {
-        self.matches(conn, 1, "accepted")
+        // Exact producer replay compares immutable graph identity, not the
+        // current dependent lifecycle after the producer has accepted.
+        self.matches(conn, (1, "accepted"), None)
     }
 
-    fn matches(&self, conn: &Connection, epoch: i64, state: &str) -> Result<bool> {
+    pub(super) fn matches_consumer(&self, conn: &Connection, live: bool) -> Result<bool> {
+        self.matches(
+            conn,
+            (1, "accepted"),
+            Some(if live { (1, "claimed") } else { (0, "ready") }),
+        )
+    }
+
+    fn matches(
+        &self,
+        conn: &Connection,
+        producer_state: (i64, &str),
+        consumer_state: Option<(i64, &str)>,
+    ) -> Result<bool> {
         let (_, _, producer, contract, consumer, input) = self.submission;
         matches_named_in_state(
             conn,
@@ -316,7 +339,8 @@ impl<'a> CheckedNamedOrigin<'a> {
             consumer,
             input,
             &self.canonical,
-            (epoch, state),
+            producer_state,
+            consumer_state,
         )
     }
 }
@@ -479,10 +503,15 @@ pub(super) fn matches_named(
         input,
         canonical,
         (0, "ready"),
+        Some((0, "ready")),
     )
 }
 
 #[cfg(target_os = "linux")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compare exact pair, edge and both lifecycle phases"
+)]
 fn matches_named_in_state(
     conn: &Connection,
     producer: &Invocation,
@@ -491,6 +520,7 @@ fn matches_named_in_state(
     input: &LocalNamedInput,
     canonical: &[u8],
     producer_state: (i64, &str),
+    consumer_state: Option<(i64, &str)>,
 ) -> Result<bool> {
     match (
         read_invocation(conn, &producer.id)?,
@@ -502,11 +532,12 @@ fn matches_named_in_state(
     }
     for invocation in [producer, consumer] {
         let id = &invocation.id;
-        let (epoch, state) = if id == &producer.id {
-            producer_state
+        let phase = if id == &producer.id {
+            Some(producer_state)
         } else {
-            (0, "ready")
+            consumer_state
         };
+        let (epoch, state) = phase.unwrap_or((-1, ""));
         let attempt_state = if state == "claimed" {
             "dispatch"
         } else {
@@ -514,10 +545,10 @@ fn matches_named_in_state(
         };
         let exact = conn.query_row(
             "SELECT origin_required = 1 AND executable_origin IS ?4
-               AND epoch = ?5 AND state = ?6
+               AND (?5 = -1 OR (epoch = ?5 AND state = ?6
                AND NOT EXISTS (SELECT 1 FROM attempt a WHERE (run,revision,task) = (?1,?2,?3)
                    AND (?5 = 0 OR a.epoch <> ?5 OR a.state <> ?7
-                        OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))
+                        OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))))
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
             params![
                 id.run,

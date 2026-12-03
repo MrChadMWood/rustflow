@@ -1,5 +1,7 @@
 //! The one supported named input of a private SQLite ordinary graph.
+use super::executable_origin::{CheckedNamedOrigin, NamedOriginSubmission, require_deployment};
 use super::*;
+use crate::native_artifacts::LocalArtifacts;
 use flow_model::{
     artifact_ref::ArtifactRef,
     ordinary_object::{ObjectCodec, ObjectFailure},
@@ -14,6 +16,32 @@ pub(super) struct ResolvedInput {
     receipt: Receipt,
     codec: ObjectCodec,
     reference: ArtifactRef,
+}
+
+/// Only claimed input evidence. This is not consumer execution or completion
+/// authority; the producer's pin does not attest a consumer interpreter.
+#[doc(hidden)]
+pub struct LocalNamedOriginConsumer<'a> {
+    admission: Admission,
+    origin: CheckedNamedOrigin<'a>,
+    resolved: ResolvedInput,
+}
+
+impl LocalNamedOriginConsumer<'_> {
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    pub fn argument(&self) -> (&str, &str, &Receipt, &ObjectCodec, &ArtifactRef) {
+        let input = self.origin.input();
+        (
+            input.parameter(),
+            input.slot(),
+            &self.resolved.receipt,
+            &self.resolved.codec,
+            &self.resolved.reference,
+        )
+    }
 }
 
 #[doc(hidden)]
@@ -128,8 +156,21 @@ impl LocalNamedInput {
         })
     }
     fn canonical_link(&self, consumer: &Completion, resolved: &ResolvedInput) -> Result<Vec<u8>> {
+        self.link("local-named-input-v1", consumer, resolved)
+    }
+
+    fn admission_link(&self, consumer: &Fence, resolved: &ResolvedInput) -> Result<Vec<u8>> {
+        self.link("local-named-input-admission-v1", consumer, resolved)
+    }
+
+    fn link(
+        &self,
+        format: &str,
+        consumer: &impl serde::Serialize,
+        resolved: &ResolvedInput,
+    ) -> Result<Vec<u8>> {
         let wire = serde_json::json!({
-            "format": "local-named-input-v1",
+            "format": format,
             "consumer": consumer,
             "input": self.digest(),
             "parameter": self.parameter,
@@ -173,6 +214,30 @@ impl LocalNamedInput {
             &self.canonical_link(&receipt.completion, &resolved)?,
         )
     }
+}
+
+pub(super) fn retain_origin_admission_link(
+    tx: &Connection,
+    origin: &CheckedNamedOrigin<'_>,
+    expected: &Receipt,
+    fence: &Fence,
+    predecessors: &[PredecessorEvidence],
+) -> Result<ResolvedInput> {
+    let resolved = origin.input().resolve(tx, predecessors)?;
+    if &resolved.receipt != expected
+        || resolved.receipt.completion.fence.deployment != fence.deployment
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    let canonical = origin.input().admission_link(fence, &resolved)?;
+    if tx.execute(
+        "UPDATE attempt SET named_input = ?2 WHERE id = ?1 AND named_input IS NULL",
+        params![fence.attempt, canonical],
+    )? != 1
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(resolved)
 }
 
 #[doc(hidden)]
@@ -226,6 +291,101 @@ pub(super) fn verify_link(tx: &Connection, commit: &str, expected: &[u8]) -> Res
 }
 
 impl SqliteTaskStore {
+    /// Claim one exact consumer against a known producer receipt. Absence of
+    /// eligible predecessor evidence never grants a replacement attempt.
+    #[doc(hidden)]
+    pub fn claim_local_named_origin_consumer<'a>(
+        &mut self,
+        expected: &Deployment,
+        submission: NamedOriginSubmission<'a>,
+        producer: &Receipt,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<LocalNamedOriginConsumer<'a>>> {
+        require_deployment(&self.deployment, expected)?;
+        let origin = CheckedNamedOrigin::new(submission)?;
+        let complete = &producer.completion;
+        require(
+            complete.status == OutcomeStatus::Succeeded
+                && valid_fence(&complete.fence)
+                && complete.fence.deployment == *expected
+                && complete.fence.invocation == origin.producer().id
+                && complete.fence.epoch == 1
+                && complete.commit == format!("local:{}", complete.fence.attempt)
+                && valid_digest(&complete.outcome),
+        )?;
+        let mut resolved = None;
+        let admission = self.claim_inner(
+            &origin.consumer().id,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::NamedOriginConsumer {
+                origin: &origin,
+                producer,
+                resolved: &mut resolved,
+            },
+        )?;
+        match (admission, resolved) {
+            (Some(admission), Some(resolved)) => Ok(Some(LocalNamedOriginConsumer {
+                admission,
+                origin,
+                resolved,
+            })),
+            (None, None) => Ok(None),
+            _ => Err(CommandError::Format),
+        }
+    }
+
+    /// Verify exact admission provenance, read only the selected verified
+    /// bytes without a SQL transaction, then recheck the live admission.
+    #[doc(hidden)]
+    pub fn read_local_named_origin_argument(
+        &self,
+        attempt: &LocalNamedOriginConsumer<'_>,
+        cas: &LocalArtifacts,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<u8>> {
+        self.verify_local_named_origin_consumer(attempt)?;
+        let bytes = cas
+            .read_verified(
+                &attempt.resolved.reference,
+                attempt.resolved.codec.max_bytes,
+                deadline,
+            )
+            .map_err(CommandError::Artifact)?;
+        self.verify_local_named_origin_consumer(attempt)?;
+        Ok(bytes)
+    }
+
+    fn verify_local_named_origin_consumer(
+        &self,
+        attempt: &LocalNamedOriginConsumer<'_>,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let fence = &attempt.admission.fence;
+        active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
+        placement::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
+        let input = attempt.origin.input();
+        if !attempt.origin.matches_consumer(&tx, true)?
+            || input.resolve(&tx, &attempt.admission.predecessors)? != attempt.resolved
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let expected = input.admission_link(fence, &attempt.resolved)?;
+        let retained: Option<Vec<u8>> = tx.query_row(
+            "SELECT CASE WHEN length(named_input) BETWEEN 1 AND 8192 THEN named_input END FROM attempt WHERE id = ?1",
+            [&fence.attempt], |row| row.get(0),
+        )?;
+        if retained.as_deref() != Some(expected.as_slice()) {
+            return Err(Rejection::Conflict.into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn submit_local_named_dependency(
         &mut self,
@@ -238,7 +398,7 @@ impl SqliteTaskStore {
     }
 
     /// Retain a checked named-origin graph in the existing named submission
-    /// transaction. Both rows remain inert: this is not claim authority.
+    /// transaction. Submission itself is not claim authority.
     #[doc(hidden)]
     pub fn submit_local_named_origin(
         &mut self,

@@ -261,6 +261,10 @@ CREATE TABLE attempt (
     placement_revision INTEGER REFERENCES placement_policy (revision),
     dispatch_gate TEXT CHECK (dispatch_gate IN ('reserved', 'authorized', 'sealed_without_authorization')),
     state TEXT NOT NULL CHECK (state IN ('dispatch', 'expired', 'held', 'accepted', 'retry_failed')),
+    -- Claim-time provenance for the origin-bound named consumer only.
+    named_input BLOB CHECK (named_input IS NULL OR (
+        run = 'local-preview-v1' AND epoch = 1 AND placement_revision IS NULL
+        AND dispatch_gate IS NULL AND length(named_input) BETWEEN 1 AND 8192)),
     PRIMARY KEY (run, revision, task, epoch),
     FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
 ) STRICT, WITHOUT ROWID;

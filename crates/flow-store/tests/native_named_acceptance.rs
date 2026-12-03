@@ -131,8 +131,8 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
     let version: i32 = sql
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 68);
-    for parent in [60, 64, 65, 66, 67] {
+    assert_eq!(version, 69);
+    for parent in [60, 64, 65, 66, 67, 68] {
         sql.pragma_update(None, "user_version", parent).unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&db),
@@ -140,7 +140,17 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
         ));
     }
     sql.pragma_update(None, "user_version", version).unwrap();
+    sql.execute_batch("ALTER TABLE attempt RENAME COLUMN named_input TO missing_claim_link")
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::open_read_only(&db),
+        Err(CommandError::Format)
+    ));
+    // Use a fresh canonical file for the positive work, not an altered
+    // schema text manufactured by renaming the column back.
     drop(sql);
+    let db = root.join("canonical.db");
+    drop(SqliteTaskStore::initialize(&db, WS).unwrap());
 
     let mut store = SqliteTaskStore::open(&db).unwrap();
     let cas_root = root.join("cas");

@@ -46,6 +46,12 @@ pub(super) enum ClaimRoute<'a> {
     #[cfg(target_os = "linux")]
     LocalNamedOrigin(&'a super::executable_origin::CheckedNamedOrigin<'a>),
     #[cfg(target_os = "linux")]
+    NamedOriginConsumer {
+        origin: &'a super::executable_origin::CheckedNamedOrigin<'a>,
+        producer: &'a Receipt,
+        resolved: &'a mut Option<super::local_named_input::ResolvedInput>,
+    },
+    #[cfg(target_os = "linux")]
     LocalNamed {
         invocation: &'a Invocation,
         contract: &'a flow_model::result_bundle::NamedReturnContract,
@@ -70,6 +76,8 @@ enum AttemptOrigin<'a> {
     Scalar(&'a ExecutableOriginPin),
     #[cfg(target_os = "linux")]
     Named(&'a super::executable_origin::CheckedNamedOrigin<'a>),
+    #[cfg(target_os = "linux")]
+    NamedConsumer(&'a super::executable_origin::CheckedNamedOrigin<'a>),
 }
 
 impl SqliteTaskStore {
@@ -165,6 +173,8 @@ impl SqliteTaskStore {
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(*pin)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(*pin)),
+                #[cfg(target_os = "linux")]
+                ClaimRoute::NamedOriginConsumer { origin, .. } => Some(AttemptOrigin::NamedConsumer(*origin)),
                 _ => None,
             };
             if state != "ready" {
@@ -181,6 +191,13 @@ impl SqliteTaskStore {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalNamedOrigin(pin) => {
                     if !private || &invocation != pin.producer() {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    true
+                }
+                #[cfg(target_os = "linux")]
+                ClaimRoute::NamedOriginConsumer { origin, .. } => {
+                    if !private || &invocation != origin.consumer() {
                         return Err(Rejection::Conflict.into());
                     }
                     true
@@ -434,6 +451,12 @@ impl SqliteTaskStore {
                 private_admitted,
                 origin,
             )?;
+            #[cfg(target_os = "linux")]
+            if let ClaimRoute::NamedOriginConsumer { origin, producer, resolved } = &mut route {
+                **resolved = Some(super::local_named_input::retain_origin_admission_link(
+                    tx, origin, producer, &fence, &predecessors,
+                )?);
+            }
             if scoped {
                 write_scope::reserve(tx, id, epoch)?;
             }
@@ -508,6 +531,18 @@ fn begin_attempt_until(
                 return Err(Rejection::Conflict.into());
             }
             pin.check_first_claim(conn, id)?;
+        }
+        #[cfg(target_os = "linux")]
+        Some(AttemptOrigin::NamedConsumer(pin)) => {
+            if epoch != 1
+                || !private_admitted
+                || gate.is_some()
+                || placement_revision.is_some()
+                || &pin.consumer().id != id
+                || !pin.matches_consumer(conn, false)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
         }
         None if super::executable_origin::guarded(conn, id)? => {
             return Err(Rejection::Conflict.into());

@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real exported named workspace and isolated CPython 3.13/3.11 with checkout SDK"]
-    fn admitted_named_origin_child_stages_and_accepts_exact_slots() {
+    fn admitted_named_origin_child_accepts_and_resolves_exact_planned_slot() {
         let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
         let python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
         let wrong_python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_WRONG_PYTHON").unwrap());
@@ -534,6 +534,43 @@ mod tests {
                 }
                 assert!(store.materializations(&commit).unwrap().is_empty());
                 assert!(store.ready(None, 10).unwrap().ready.is_empty());
+                let consumer = store
+                    .claim_local_named_origin_consumer(
+                        &deployment,
+                        built.submission(),
+                        &receipt,
+                        &worker,
+                        30_000,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let (parameter, slot, original, codec, reference) = consumer.argument();
+                assert_eq!((parameter, slot, original), ("payload", "right", &receipt));
+                assert_eq!(codec, &built.contract.slots()["right"]);
+                assert_eq!(reference, &bundle.proposal().slots()["right"]);
+                let bytes = store
+                    .read_local_named_origin_argument(&consumer, &cas, deadline)
+                    .unwrap();
+                assert_eq!(bytes, b"20");
+                assert_eq!(serde_json::from_slice::<i64>(&bytes).unwrap(), 20);
+                assert!(
+                    store
+                        .claim_local_named_origin_consumer(
+                            &deployment,
+                            built.submission(),
+                            &receipt,
+                            &worker,
+                            30_000,
+                        )
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(
+                    store
+                        .lookup(&format!("local:{}", consumer.admission().fence.attempt))
+                        .unwrap()
+                        .is_none()
+                );
                 drop(store);
                 drop(cas);
                 std::fs::remove_dir_all(&cas_root).unwrap();

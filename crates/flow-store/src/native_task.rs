@@ -38,7 +38,7 @@ pub use local_named_attempt::{
 mod local_named_input;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use local_named_input::{LocalNamedConsumer, LocalNamedInput};
+pub use local_named_input::{LocalNamedConsumer, LocalNamedInput, LocalNamedOriginConsumer};
 mod checkpoint;
 mod consumption;
 pub use consumption::CombinedConsumptionHold;
@@ -98,7 +98,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 68;
+const FORMAT_VERSION: i32 = 69;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

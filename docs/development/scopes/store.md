@@ -71,7 +71,7 @@ binds that invocation in the local native namespace to the registered plan,
 definition, port/asset binding, source, callable and portable Python
 requirement. It retains no source bytes and does not prove worker compatibility.
 
-Development SQLite format 68 retains the pin and invocation in one native transaction.
+Development SQLite retains the pin and invocation in one native transaction.
 `submit_local_executable_origin` permits exact replay only, and
 `verify_local_executable_origin` compares the trusted pin and declaration in a
 single read snapshot: absent invocation is distinct from missing/wrong retained
@@ -95,12 +95,13 @@ can retain an inline scalar or definitive failure through the existing
 acceptance transaction. Exact replay checks only retained metadata. Ordinary
 completion cannot use this fence.
 
-Restore and activation refuse origin-bound state. Format 67 is not interpreted
-as 68; use a fresh database from this development cut to exercise the widened
-epoch constraint. Ordered, schedule and named shapes are otherwise unchanged.
+Restore and activation refuse origin-bound state. Use a fresh format 69
+database: the [private named consumer](../named-executable-origin.md)
+adds claim-time provenance in `attempt.named_input`; predecessor formats
+are refused. The scalar origin encoding and lifecycle are unchanged.
 PostgreSQL has no producer, reader or dispatch route for this pin. The
-worker check is exercised by the private fixture; no public dispatch or
-named/asset acceptance is enabled.
+scalar worker check is exercised by the private fixture, not public dispatch
+or asset acceptance.
 
 ### Ordered capture history reads
 
