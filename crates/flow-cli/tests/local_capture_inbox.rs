@@ -1,0 +1,327 @@
+#![cfg(target_os = "linux")]
+
+use flow_model::{
+    identity::blob_digest,
+    native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
+    native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
+    native_task::{
+        Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+    },
+    protected_admission::{StableKey, WriteScope, WriteSet},
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle,
+    },
+};
+use flow_store::{
+    destination_inbox::Inbox,
+    native_artifacts::LocalArtifacts,
+    native_task::{SqliteTaskStore, local_preview::NAMESPACE},
+};
+use serde_json::json;
+use std::{
+    fs,
+    num::NonZeroU64,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
+    let parent = Path::new("/tmp/opencode");
+    let parent = if parent.is_dir() {
+        parent.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+    .canonicalize()
+    .unwrap();
+    let root = Scratch(parent.join(format!("rf-inbox-cli-{}", std::process::id())));
+    fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
+    let db = root.0.join("native.sqlite");
+    let cas_path = root.0.join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
+    let cas = LocalArtifacts::initialize(&cas_path, NAMESPACE).unwrap();
+    let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+    let worker = store.register_worker("capture-test").unwrap();
+    let slot = EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:{}", blob_digest(b"orders")),
+        binding: format!("asset_binding:{}", blob_digest(b"binding")),
+        asset: "landing:orders".into(),
+    };
+    let outputs = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let artifact = cas.install(&b"{}"[..], 2, deadline()).unwrap();
+    let schema = blob_digest(b"schema");
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(artifact),
+            }],
+        },
+    )
+    .unwrap();
+    for expected in 0..4 {
+        let batch = expected != 1;
+        let capture = EmptyCapture {
+            source: "orders".into(),
+            expected_revision: expected,
+            next_cursor: blob_digest(&expected.to_le_bytes()),
+            window: blob_digest(b"window"),
+            schema: schema.clone(),
+        };
+        let invocation = Invocation {
+            id: InvocationId {
+                run: "capture".into(),
+                revision: "fixture".into(),
+                task: format!("poll-{expected}"),
+            },
+            definition: blob_digest(b"definition"),
+            inputs: blob_digest(b"inputs"),
+            output_contract: if batch {
+                outputs.digest()
+            } else {
+                capture.contract_digest().unwrap()
+            },
+            loss_policy: LossPolicy::Hold,
+        };
+        if batch {
+            store
+                .submit_capture_batch(&invocation, &outputs, "orders", expected)
+                .unwrap();
+        } else {
+            store.submit(&invocation).unwrap();
+        }
+        let fence = store
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        let completion = Completion {
+            fence,
+            commit: format!("capture-{expected}"),
+            status: OutcomeStatus::Succeeded,
+            outcome: if batch {
+                capture
+                    .batch_outcome_digest(&bundle.outcome_digest())
+                    .unwrap()
+            } else {
+                capture.outcome_digest().unwrap()
+            },
+        };
+        if batch {
+            store
+                .complete_local_capture_batch(&completion, &bundle, &capture, &cas, 2, deadline())
+                .unwrap();
+        } else {
+            store.complete_empty_capture(&completion, &capture).unwrap();
+        }
+    }
+    let batches = store.capture_batches("orders", 4, 0, 3).unwrap().batches;
+    let first = [batches[0].materializations[0].id.clone()];
+    let later = [batches[1].materializations[0].id.clone()];
+    let last = [batches[2].materializations[0].id.clone()];
+    let policy = blob_digest(b"policy");
+    let readers = [(schema, blob_digest(b"reader"))].into();
+    let request = |consumer, after, ids| CaptureSelectionRequest {
+        consumer,
+        target: "warehouse",
+        target_incarnation: "warehouse-v1",
+        generation: NonZeroU64::MIN,
+        policy: &policy,
+        source: "orders",
+        cut: 4,
+        after,
+        limit: 1,
+        readers: &readers,
+        exact_inputs: Some(ids),
+    };
+    let scope_for = |consumer| {
+        ConsumptionScope::new(
+            NAMESPACE,
+            consumer,
+            "warehouse",
+            "warehouse-v1",
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let ordered_scope = scope_for("ordered");
+    let other_scope = scope_for("independent");
+    let writes_for = |resource| {
+        WriteSet::new(
+            StableKey::new(NAMESPACE).unwrap(),
+            &[WriteScope::Resource(StableKey::new(resource).unwrap())],
+        )
+        .unwrap()
+    };
+    let ordered_path = root.0.join("ordered.sqlite");
+    let other_path = root.0.join("independent.sqlite");
+    let ordered_inbox = Inbox::initialize(
+        &ordered_path,
+        &ordered_scope.digest(),
+        &writes_for("ordered"),
+    )
+    .unwrap();
+    let other_inbox = Inbox::initialize(
+        &other_path,
+        &other_scope.digest(),
+        &writes_for("independent"),
+    )
+    .unwrap();
+    let config = root.0.join("delivery.json");
+    let descriptor = |consumer, resource, path: &Path, revision, after, ids| {
+        json!({"version":1,"native_db":db,"inbox_db":path,"artifact_root":cas_path,
+        "namespace":NAMESPACE,"incarnation":store.deployment().incarnation,"revision":revision,"task":"deliver",
+        "selection":ExactCaptureRequest::from_request(&request(consumer, after, ids)).unwrap().canonical_json(),
+        "destination_scope":scope_for(consumer).digest(),"resource":resource,"byte_limit":4096})
+    };
+    let mut origin = descriptor("ordered", "ordered", &ordered_path, "first-run", 0, &first);
+    origin["order"] = json!({"kind":"initial","first":{"commit":"capture-0","revision":1}});
+    let mut next = descriptor("ordered", "ordered", &ordered_path, "next-run", 1, &later);
+    next["order"] = json!({"kind":"after","prior":{"commit":"capture-0","revision":1},"first":{"commit":"capture-2","revision":3}});
+    let other = descriptor(
+        "independent",
+        "independent",
+        &other_path,
+        "other-run",
+        0,
+        &first,
+    );
+    let alternate = descriptor(
+        "ordered",
+        "ordered",
+        &ordered_path,
+        "alternate-run",
+        1,
+        &later,
+    );
+    let engine = std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_flow-local").into());
+    let call = |descriptor: &serde_json::Value, mode: &str, expected: i32| {
+        fs::write(&config, serde_json::to_vec(descriptor).unwrap()).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        let output = Command::new(&engine)
+            .args(["operator-inbox-delivery", mode])
+            .arg(&config)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if expected == 2 {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&output.stdout).unwrap()
+        }
+    };
+    call(&next, "run", 2); // missing exact invocation cannot create a recipe
+    assert_eq!(call(&origin, "bind", 0)["status"], "bound");
+    call(&next, "submit", 0);
+    assert_eq!(call(&next, "run", 1)["status"], "not_admitted");
+    assert_eq!(call(&next, "resolve", 1)["status"], "unconfirmed");
+    assert_eq!(ordered_inbox.effect_count().unwrap(), 0);
+    assert!(
+        store
+            .consumed_input(&ordered_scope, &later[0])
+            .unwrap()
+            .is_none()
+    );
+    call(&alternate, "submit", 0);
+    assert_eq!(call(&alternate, "run", 1)["status"], "not_admitted");
+    call(&other, "submit", 0);
+    assert_eq!(call(&other, "run", 0)["status"], "accepted");
+    assert_eq!(other_inbox.effect_count().unwrap(), 1);
+    assert_eq!(ordered_inbox.effect_count().unwrap(), 0);
+    call(&origin, "submit", 0);
+    assert_eq!(call(&origin, "run", 0)["status"], "accepted");
+    assert!(
+        store
+            .consumed_input(&ordered_scope, &first[0])
+            .unwrap()
+            .is_some()
+    );
+    let receipt = call(&next, "run", 0);
+    assert_eq!(receipt["status"], "accepted");
+    let retained = store
+        .lookup(receipt["commit"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.completion.fence.epoch, 1); // waiting spent no attempt or repeat key
+    assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
+    assert_eq!(store.checkpoint("orders").unwrap().revision, 4);
+    let mut changed = next.clone();
+    changed["order"]["prior"]["commit"] = json!("wrong");
+    call(&changed, "resolve", 2);
+    next["artifact_root"] = json!(root.0.join("unavailable-cas"));
+    next["inbox_db"] = json!(root.0.join("unavailable-inbox"));
+    assert_eq!(call(&next, "resolve", 0), receipt);
+    assert_eq!(call(&next, "run", 0), receipt);
+    assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
+
+    let mut lost = descriptor("ordered", "ordered", &ordered_path, "lost-run", 3, &last);
+    lost["order"] = json!({"kind":"after","prior":{"commit":"capture-2","revision":3},"first":{"commit":"capture-3","revision":4}});
+    call(&lost, "submit", 0);
+    let id = InvocationId {
+        run: "local-preview-inbox-v1".into(),
+        revision: "lost-run".into(),
+        task: "deliver".into(),
+    };
+    let selection = store
+        .plan_capture_inputs(&request("ordered", 3, &last))
+        .unwrap();
+    let operation = ordered_scope.application_digest(&last[0]).unwrap();
+    let writes = writes_for("ordered");
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation).unwrap();
+    let declaration = protected_admission(&selection, &operation, writes.clone()).unwrap();
+    let fence = store
+        .reserve_ordered_gated_consumption(&id, &worker, 500, &declaration, &intent)
+        .unwrap()
+        .unwrap();
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    // Durable inbox application followed by loss before native acceptance.
+    Inbox::open_writer(&ordered_path, &ordered_scope.digest(), &writes)
+        .unwrap()
+        .apply(&intent, &writes)
+        .unwrap();
+    let until = deadline();
+    while !store.expired(10).unwrap().contains(&id) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        store.recover_expired(&id).unwrap(),
+        flow_model::native_task::Recovery::Held
+    );
+    assert_eq!(call(&lost, "resolve", 1)["status"], "unconfirmed");
+    assert_eq!(
+        call(&lost, "observe", 1)["status"],
+        "held_delivery_verified"
+    );
+    assert_eq!(call(&lost, "run", 1)["status"], "not_admitted");
+    assert!(
+        store
+            .consumed_input(&ordered_scope, &last[0])
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.inspect_hold(&id).unwrap().is_some());
+    assert_eq!(ordered_inbox.effect_count().unwrap(), 3);
+}

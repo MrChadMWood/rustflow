@@ -32,6 +32,8 @@ use std::{
 
 #[path = "child.rs"]
 mod child;
+#[path = "inbox_delivery.rs"]
+mod inbox_delivery;
 #[path = "lease.rs"]
 mod lease;
 #[path = "materialize.rs"]
@@ -82,6 +84,8 @@ enum Error {
     PlacementDenied(PlacementDenial),
     PlacementUnsupported,
     Recovery,
+    InboxConfig,
+    InboxUnconfirmed,
 }
 
 impl Error {
@@ -124,6 +128,8 @@ impl Error {
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement is available only for ordinary scalar/control run and resume",
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
+            Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
+            Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
         }.into()
     }
 }
@@ -779,6 +785,10 @@ pub fn main() -> ExitCode {
 fn command() -> Result<u8> {
     let mut args = std::env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("operator-inbox-delivery") => {
+            args.next();
+            return inbox_delivery::execute(args);
+        }
         Some("explain") => {
             args.next();
             return explain(args, io::stdin().lock());

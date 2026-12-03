@@ -1,0 +1,298 @@
+//! Trusted, SQLite-only join for delivery of one exact pending capture input.
+//! No scheduling, eligibility discovery, or automatic replacement.
+
+use crate::{
+    destination_inbox::{InboxRecovery, InboxWriter},
+    protected_consumption::{
+        self, DestinationLookup, Dispatch, DispatchError, DispatchResult, HeldLookup,
+        ProtectedDestination,
+    },
+};
+use flow_model::{
+    Error,
+    native_consumption::{ConsumptionConfirmation, ConsumptionScope, ProtectedConsumptionIntent},
+    native_selection::{CaptureSelection, ExactCaptureRequest},
+    native_task::{Deployment, InvocationId, OutcomeStatus, Receipt, Rejection, TaskCommands},
+    protected_admission::WriteSet,
+};
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{CommandError, OrderedCaptureBoundary, SqliteTaskStore},
+};
+use std::{io, path::Path, time::Instant};
+
+/// Configuration comes from the deployment, not from the invocation, task
+/// body or recovered database fields. Provision the inbox before use and
+/// never replace it under the same destination incarnation.
+pub struct InboxBinding<'a> {
+    pub deployment: &'a Deployment,
+    pub path: &'a Path,
+    pub scope: &'a ConsumptionScope,
+    pub writes: &'a WriteSet,
+}
+
+/// One planned protected delivery. The caller retains the exact trusted
+/// preimage (including reader policy) for recovery by invocation ID.
+pub struct InboxDelivery<'a> {
+    binding: InboxBinding<'a>,
+    id: InvocationId,
+    exact: ExactCaptureRequest,
+    operation: String,
+    ordered: bool,
+}
+
+impl<'a> InboxDelivery<'a> {
+    pub fn submit(
+        store: &mut SqliteTaskStore,
+        binding: InboxBinding<'a>,
+        id: InvocationId,
+        definition: String,
+        exact: &ExactCaptureRequest,
+    ) -> Result<Self, CommandError> {
+        let operation = binding.operation(store, exact)?;
+        store.submit_planned_gated_consumption(
+            id.clone(),
+            definition,
+            &[],
+            &exact.as_request(),
+            &operation,
+            binding.writes,
+        )?;
+        Ok(Self {
+            binding,
+            id,
+            exact: exact.clone(),
+            operation,
+            ordered: false,
+        })
+    }
+
+    pub fn submit_ordered(
+        store: &mut SqliteTaskStore,
+        binding: InboxBinding<'a>,
+        id: InvocationId,
+        definition: String,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+    ) -> Result<Self, CommandError> {
+        let operation = binding.operation(store, exact)?;
+        store.submit_ordered_gated_consumption(
+            id.clone(),
+            definition,
+            binding.scope,
+            exact,
+            boundary,
+            binding.writes,
+        )?;
+        Ok(Self {
+            binding,
+            id,
+            exact: exact.clone(),
+            operation,
+            ordered: true,
+        })
+    }
+
+    /// Recover by exact ID; never reselect pending work after possible dispatch.
+    pub fn recover(
+        store: &SqliteTaskStore,
+        binding: InboxBinding<'a>,
+        id: &InvocationId,
+        exact: &ExactCaptureRequest,
+    ) -> Result<Option<Self>, CommandError> {
+        let operation = binding.operation(store, exact)?;
+        let Some(retained) = store.recover_planned_gated_consumption(
+            id,
+            &operation,
+            &binding.scope.digest(),
+            binding.writes,
+        )?
+        else {
+            return Ok(None);
+        };
+        if &retained != exact {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(Some(Self {
+            binding,
+            id: id.clone(),
+            exact: retained,
+            operation,
+            ordered: false,
+        }))
+    }
+
+    pub fn run(
+        &self,
+        store: &mut SqliteTaskStore,
+        worker: &str,
+        lease_ms: u32,
+        artifacts: &LocalArtifacts,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<DispatchResult, DispatchError<CommandError>> {
+        self.binding
+            .check_store(store)
+            .map_err(DispatchError::Preflight)?;
+        let scope = self.binding.scope.digest();
+        let writer = InboxWriter::open(self.binding.path, &scope, self.binding.writes.clone())
+            .map_err(DispatchError::InvalidIntent)?;
+        let recovery = self
+            .binding
+            .reader()
+            .map_err(DispatchError::InvalidIntent)?;
+        let mut destination = VerifiedInbox {
+            writer,
+            recovery,
+            observed: None,
+        };
+        let request = self.exact.as_request();
+        let dispatch = Dispatch {
+            id: &self.id,
+            worker,
+            lease_ms,
+            request: &request,
+            operation: &self.operation,
+            writes: self.binding.writes,
+        };
+        let available = |selection: &CaptureSelection| {
+            let [batch] = selection.batches() else {
+                return false;
+            };
+            let [input] = batch.batch.materializations.as_slice() else {
+                return false;
+            };
+            artifacts
+                .copy_verified(&input.artifact, io::sink(), byte_limit, deadline)
+                .is_ok()
+        };
+        if self.ordered {
+            protected_consumption::dispatch_with_reservation(
+                store,
+                &mut destination,
+                dispatch,
+                available,
+                |store, d, declaration, intent| {
+                    store.reserve_ordered_gated_consumption(
+                        d.id,
+                        d.worker,
+                        d.lease_ms,
+                        declaration,
+                        intent,
+                    )
+                },
+            )
+        } else {
+            protected_consumption::dispatch_gated(store, &mut destination, dispatch, available)
+        }
+    }
+
+    /// Resolve the exact accepted invocation from native metadata only. A
+    /// different invocation's confirmation of the same input is not replay.
+    pub fn accepted(&self, store: &SqliteTaskStore) -> Result<Option<Receipt>, CommandError> {
+        self.binding.check_store(store)?;
+        let request = self.exact.as_request();
+        let Some([input]) = request.exact_inputs else {
+            return Err(CommandError::Format);
+        };
+        let Some(commit) = store.consumed_input(self.binding.scope, input)? else {
+            return Ok(None);
+        };
+        let receipt = store.lookup(&commit)?.ok_or(CommandError::Format)?;
+        if receipt.completion.status != OutcomeStatus::Succeeded {
+            return Err(CommandError::Format);
+        }
+        if receipt.completion.fence.invocation != self.id {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(Some(receipt))
+    }
+
+    /// Observe an unresolved prior attempt without reapplying or releasing.
+    pub fn observe_hold(&self, store: &SqliteTaskStore) -> Result<HeldLookup, CommandError> {
+        self.binding.check_store(store)?;
+        let mut reader = self.binding.reader().map_err(CommandError::Selection)?;
+        protected_consumption::lookup_held(store, &mut reader, &self.id)
+    }
+}
+
+impl InboxBinding<'_> {
+    fn check_store(&self, store: &SqliteTaskStore) -> Result<(), CommandError> {
+        if store.deployment() != self.deployment
+            || self.writes.namespace().as_str() != self.deployment.namespace
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+
+    fn operation(
+        &self,
+        store: &SqliteTaskStore,
+        exact: &ExactCaptureRequest,
+    ) -> Result<String, CommandError> {
+        self.check_store(store)?;
+        let request = exact.as_request();
+        let scope = ConsumptionScope::new(
+            &self.deployment.namespace,
+            request.consumer,
+            request.target,
+            request.target_incarnation,
+            request.generation,
+        )
+        .map_err(CommandError::Selection)?;
+        if &scope != self.scope {
+            return Err(Rejection::Conflict.into());
+        }
+        let Some([id]) = request.exact_inputs else {
+            return Err(Rejection::Invalid.into());
+        };
+        // Stable per-input logical operation; a different window/page cannot
+        // create permission to redeliver the same application.
+        scope
+            .application_digest(id)
+            .map_err(CommandError::Selection)
+    }
+
+    fn reader(&self) -> Result<InboxRecovery, Error> {
+        InboxRecovery::open(self.path, &self.scope.digest(), self.writes.clone())
+    }
+}
+
+struct VerifiedInbox {
+    writer: InboxWriter,
+    recovery: InboxRecovery,
+    observed: Option<(ProtectedConsumptionIntent, WriteSet)>,
+}
+
+impl DestinationLookup for VerifiedInbox {
+    fn lookup_original(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+    ) -> Option<ConsumptionConfirmation> {
+        self.observed = Some((intent.clone(), writes.clone()));
+        self.recovery.lookup_original(intent, writes)
+    }
+
+    fn verify_confirmation(&mut self, confirmation: &ConsumptionConfirmation) -> Result<(), Error> {
+        let (intent, writes) = self
+            .observed
+            .as_ref()
+            .ok_or(Error("DESTINATION_INBOX_UNCONFIRMED"))?;
+        self.recovery
+            .verify_exact_delivery(intent, writes, confirmation)
+    }
+}
+
+impl ProtectedDestination for VerifiedInbox {
+    fn apply_once(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        selection: &CaptureSelection,
+        writes: &WriteSet,
+    ) -> Option<ConsumptionConfirmation> {
+        self.observed = Some((intent.clone(), writes.clone()));
+        self.writer.apply_once(intent, selection, writes)
+    }
+}

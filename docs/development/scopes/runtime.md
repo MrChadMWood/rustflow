@@ -429,6 +429,36 @@ destination effects; it does not enable a public mutation command.
 
 ### SQLite materialization inbox destination
 
+The internal Linux wheel binary supports
+`flow-local operator-inbox-delivery bind|submit|run|resolve|observe CONFIG`.
+Run it only as the deployment account. The owner-only version-1 JSON config
+names the pre-existing `native_db`, `inbox_db`, and `artifact_root` by absolute
+path, the native `namespace` and `incarnation`, invocation `revision` and
+`task`, the exact canonical `selection` as a JSON string, the provisioned
+`destination_scope` digest, the single complete `resource` write declaration,
+and `byte_limit` (1–1048576). It does not provision either database, discover
+work, or expose a Python/public runner route.
+
+Omit `order` for the existing unordered route. For ordered singleton
+consumption, `bind` requires `"order":{"kind":"initial","first":PIN}`
+on a fresh consumption domain; a `PIN` is `{"revision":N,"commit":"KEY"}`.
+For each successor, retain `"order":{"kind":"after","prior":PIN,"first":PIN}`
+with the exact adjacent nonempty acceptances. Submit each plan before `run`.
+An ordered run lacking predecessor confirmation returns `not_admitted`
+without spending a native attempt or application key. The ordered reservation
+does not grant dispatch; the common dispatch gate still must acknowledge a
+fresh grant before the inbox writer can act. A separate read-only connection
+checks exact destination delivery before native acceptance.
+
+`resolve` returns an accepted commit only for the exact retained invocation.
+Ordered resolution proves the invocation exists and uses native exact submission
+replay to authenticate its pins; that check takes a writer transaction but
+does not insert work or open the inbox or CAS. `observe` may report verified
+delivery on the original hold but never accepts or releases it. Absence or an
+unconfirmed response is not permission to retry or replace. Grouped ordered
+delivery, transfers and ordered restore remain unsupported. This integration
+does not alter the capture builder or select any public activation path.
+
 The inbox is a narrowly scoped destination: its effect is durable delivery of
 exact materialization IDs into an append-only table, not a merge of artifact
 contents. Deployment configuration pins one destination scope (including target
