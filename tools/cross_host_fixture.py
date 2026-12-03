@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 HOSTS = ("producer", "replacement")
 SERVING_ROLES = ("launcher", "claim", "renewal", "acceptance", "provider", "publication")
 RECOVERY_ROLES = ("recovery-launcher", "discovery", "replay")
+REPLACEMENT_INPUT_ROLES = ("input-discovery", "input-replay")
 LINKS = (
     "producer:postgres", "producer:objects", "producer:publication",
     "replacement:postgres", "replacement:objects", "replacement:publication",
@@ -103,7 +104,7 @@ def preflight(value, *, expected_source=None):
         require(host["sdk"] == data["sdk"], f"{name}: not the independently approved SDK")
         runtime_origins.append(digest(host["decoder_origin"], f"{name}.decoder_origin"))
         installations.append(digest(host["install_review"], f"{name}.install_review"))
-        roles = SERVING_ROLES + (RECOVERY_ROLES if name == "replacement" else ())
+        roles = SERVING_ROLES + (REPLACEMENT_INPUT_ROLES + RECOVERY_ROLES if name == "replacement" else ())
         bindings.extend(label(binding, f"{name}.binding") for binding in fields(host["bindings"], roles, name).values())
     require(len(set(host_ids)) == 2, "require two distinct host allocations")
     require(roots[0] != roots[1] and not roots[0].is_relative_to(roots[1]) and not roots[1].is_relative_to(roots[0]),
@@ -131,7 +132,94 @@ def preflight(value, *, expected_source=None):
             "shared": ["one PostgreSQL database/deployment/server run", "one versioned HTTPS bucket"],
             "launch": ["producer on first host", "recovery and fresh consumer on second host"],
             "reserved_starts": totals, "overhead_starts": overhead,
-            "cases": ["exact", "wrong-version", "unknown"], "live_ready": False}
+             "cases": ["exact", "wrong-version", "unknown"], "live_ready": False}
+
+
+def handoff(data, *, expected_source=None):
+    """Project a validated mapping into offline requirements for the exact case."""
+    verified = preflight(data, expected_source=expected_source)
+    pg, objects = (data["services"][service] for service in ("postgres", "objects"))
+    assignments = data["start_assignments"]
+    # The owner must resolve these reviewed references to the same actual
+    # deployment on both hosts. They are not native identity or TLS fields.
+    scope_refs = {field: pg[field] for field in ("namespace", "incarnation", "server_run")}
+
+    def serve(host, task, slot, predecessors):
+        worker = assignments[f"{host}-worker"]
+        publication = assignments[f"{host}-publication"]
+        return {
+            "task": task,
+            "predecessors": predecessors,
+            "worker_assignment_ref": worker["id"],
+            "publication_assignment_ref": publication["id"],
+            "slot": slot,
+            "assignment_plan": {
+                "scope_refs": scope_refs,
+                "slots": slot + 1,
+                "sql_starts_per_slot": worker["starts"] + publication["starts"],
+                "stage_bytes_per_slot": 256 * 1024**2,
+                "fds_per_slot": 256,
+            },
+            "worker_startup_budget": {
+                "renewal": 1, "claim": 1, "discovery": predecessors,
+                "replay": predecessors, "acceptance": 1,
+            },
+            "publication_starts": publication["starts"],
+        }
+
+    def host_inputs(host, roles, links):
+        installed = data["hosts"][host]
+        return {
+            "host": installed["id"],
+            "bindings": {local: installed["bindings"][ref] for local, ref in roles.items()},
+            "route_reviews": {link: data["links"][f"{host}:{link}"] for link in links},
+        }
+
+    def installation(host):
+        return {field: data["hosts"][host][field] for field in
+                ("root", "python", "platform", "python_version", "install_review", "decoder_origin")}
+
+    serving = {role: role for role in SERVING_ROLES}
+    serving_links = ("postgres", "objects", "publication")
+    return {
+        "kind": verified["kind"],
+        "source": verified["source"],
+        "case": "exact",
+        "live_ready": False,
+        "shared": {"plan": data["plan"], "sdk": data["sdk"], "codec": data["codec"],
+                   "isolation_review": data["isolation_review"], "postgres_refs": pg, "object_refs": objects},
+        "order": ["producer", "recovery", "consumer"],
+        "producer": {
+            **host_inputs("producer", serving, serving_links),
+            "installation": installation("producer"),
+            **serve("producer", "produce", 0, 0),
+            "retain": "original deployment, invocation and commit; accepted receipt and exact object identity",
+            "before_recovery": "reap producer and remove its private attempt directory",
+        },
+        "recovery": {
+            **host_inputs("replacement", {role: role for role in RECOVERY_ROLES}, ("recovery-postgres",)),
+            "assignment_ref": assignments["replacement-recovery"]["id"],
+            "slot": 2,
+            "assignment_plan": {
+                "scope_refs": scope_refs,
+                "slots": 3,
+                "sql_starts_per_slot": assignments["replacement-recovery"]["starts"],
+                "stage_bytes_per_slot": 1,
+                "fds_per_slot": 32,
+            },
+            "startup_budget": {"discovery": 1, "replay": 1},
+            "lookup": "original producer deployment and commit, never the recovery slot's commit",
+            "before_consumer": "exact native receipt replay confirmed; no artifact I/O",
+        },
+        "consumer": {
+            **host_inputs("replacement", {**serving, "discovery": "input-discovery", "replay": "input-replay"},
+                          serving_links),
+            "installation": installation("replacement"),
+            **serve("replacement", "consume", 1, 1),
+            "input": {"value": "produce"},
+            "lookup": "native claim predecessor; join exact receipt before GET by retained version",
+        },
+    }
 
 
 def expected(case, pin):
@@ -161,7 +249,7 @@ def example():
     def h(n):
         return "sha256:" + f"{n:064x}"
     return {
-        "kind": "synthetic-example", "source": "34fc8ea759e95dda0e2e40827c5189011420d451",
+        "kind": "synthetic-example", "source": "2f52889a8625bbf2c642dc2890f3d5d524181a01",
         "plan": h(1), "sdk": h(2), "isolation_review": h(3),
         "codec": {"id": "json", "version": 1, "max_bytes": 96000},
         "services": {
@@ -176,7 +264,8 @@ def example():
                    "platform": "linux-x86_64", "python_version": "3.14.7", "sdk": h(2),
                    "decoder_origin": h(10 + i), "install_review": h(20 + i),
                    "bindings": {role: f"{name}-{role}" for role in
-                                SERVING_ROLES + (RECOVERY_ROLES if name == "replacement" else ())}}
+                                 SERVING_ROLES + (REPLACEMENT_INPUT_ROLES + RECOVERY_ROLES
+                                                  if name == "replacement" else ())}}
             for i, (name, root) in enumerate(zip(HOSTS, ("/opt/fixture-a", "/srv/fixture-b"), strict=True))
         },
         "links": {link: h(30 + i) for i, link in enumerate(LINKS)},
@@ -191,13 +280,16 @@ def main():
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--example", action="store_true", help="print an explicitly synthetic manifest")
     options.add_argument("--demo", action="store_true", help="print the offline handoff and refusal vectors")
+    parser.add_argument("--handoff", action="store_true", help="project an input or --example into offline host actions")
     args = parser.parse_args()
     if args.input and (args.example or args.demo):
         parser.error("choose an input file or a synthetic option")
     if args.source and not args.input:
         parser.error("--source requires an input file")
+    if args.handoff and not (args.input or args.example):
+        parser.error("--handoff requires an input file or --example")
     if args.example:
-        result = example()
+        result = handoff(example()) if args.handoff else example()
     elif args.demo:
         pin = {"commit": "producer-commit-example", "version": "version-example",
                "key": "fixture/example-object", "bytes": 12,
@@ -208,7 +300,8 @@ def main():
         result = {"live_ready": False, "missing_assigned_inputs": BLOCKERS}
     else:
         try:
-            result = preflight(read_input(args.input), expected_source=args.source)
+            check = handoff if args.handoff else preflight
+            result = check(read_input(args.input), expected_source=args.source)
         except (ValueError, OSError, RecursionError) as error:
             parser.error(str(error) if type(error) is ValueError else "invalid or unreadable manifest")
     print(json.dumps(result, indent=2))
