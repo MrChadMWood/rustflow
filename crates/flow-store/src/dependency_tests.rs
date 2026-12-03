@@ -2044,6 +2044,22 @@ fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_or
                 let bytes = fs::read(&captured_file).unwrap();
                 let mut changed = bytes.clone();
                 changed[0] = b'#';
+                assert_eq!(exact.callable(), ("rustflow_captured", "up.__wrapped__"));
+                exact
+                    .verify_source_and_callable(&bytes, "rustflow_captured", "up.__wrapped__")
+                    .unwrap();
+                assert_eq!(
+                    exact.verify_source_and_callable(
+                        &changed,
+                        "rustflow_captured",
+                        "up.__wrapped__"
+                    ),
+                    Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
+                );
+                assert_eq!(
+                    exact.verify_source_and_callable(&bytes, "_flow_local_source", "up"),
+                    Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"))
+                );
                 fs::write(&captured_file, changed).unwrap();
                 let rejected = reader.read_admitted_port_origin(command, &binding_id);
                 fs::write(&captured_file, bytes).unwrap();

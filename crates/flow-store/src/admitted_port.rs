@@ -18,7 +18,10 @@ pub struct RegisteredPortOrigin {
     admission_digest: String,
     admitted_plan_id: String,
     source_digest: String,
+    source_len: usize,
     environment_id: String,
+    callable_module: String,
+    callable_qualname: String,
     port: TaskPort,
     slice: AssetSlice,
     slot: EmptyOutputSlot,
@@ -44,6 +47,27 @@ impl RegisteredPortOrigin {
     }
     pub fn environment_id(&self) -> &str {
         &self.environment_id
+    }
+    /// The exact workspace selector, not a name inferred from the task path.
+    pub fn callable(&self) -> (&str, &str) {
+        (&self.callable_module, &self.callable_qualname)
+    }
+
+    /// This checks two prerequisites only. It does not establish the native
+    /// environment, plan authority, or an invocation association.
+    pub fn verify_source_and_callable(
+        &self,
+        source: &[u8],
+        module: &str,
+        qualname: &str,
+    ) -> Result<(), Error> {
+        if source.len() != self.source_len || identity::blob_digest(source) != self.source_digest {
+            return Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"));
+        }
+        if (module, qualname) != self.callable() {
+            return Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"));
+        }
+        Ok(())
     }
     pub fn port(&self) -> &TaskPort {
         &self.port
@@ -241,7 +265,16 @@ impl Snapshot<'_> {
             admission_digest,
             admitted_plan_id: admitted_plan_id.into(),
             source_digest: source_digest.into(),
+            source_len,
             environment_id: producer.environment_id,
+            callable_module: context["callable"]["module"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .into(),
+            callable_qualname: context["callable"]["qualname"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .into(),
             port,
             slice,
             slot,

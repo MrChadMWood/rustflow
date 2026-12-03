@@ -115,6 +115,29 @@ origin (or check its actual source, callable and environment against that
 origin) before binding it to a native invocation. Retain the resulting
 association with the exact planned edges and verify it on replay and restore.
 
+The private native builder preflight uses the fresh `Graph::new` entry and its
+own `InvocationId`; it does not accept an invocation to attach. The workspace
+origin compares the entry's actual source bytes and exact executor selector.
+The current preview worker executes the bare function name in
+`_flow_local_source`, not the admitted module/qualified callable (including
+`.__wrapped__` where declared). Even where the source and selector match,
+the builder has no authenticated execution environment to compare: a preview
+environment report, interpreter path, or placement policy is not that proof.
+Preflight can only refuse; there is no successful join or command exposing it.
+
+The proposed shared consumer relation is
+`(workspace_id, workspace_admission_digest, definition_id, task_path) ↔`
+`(native_namespace, invocation_id, executable_revision)`. A trusted builder
+must create it from the checked entry and its actual bound environment, never
+from two caller-selected identities. Private named output consumers use the
+relation to identify the invocation that owns their accepted output contract;
+planned port consumers additionally join that invocation's exact port and slice
+to its retained native slot and stable write scope. The relation would establish
+neither a materialization nor dispatch authority, and would pin no registry
+sequence or acceptance cut. Do not add a native retention field or rely on this
+relation until one executable route actually enforces the admitted selector and
+environment.
+
 Once that bridge is agreed, the coordinated integration needs to:
 
 1. Extend the shared native plan submission to atomically retain the canonical
