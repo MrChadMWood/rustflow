@@ -51,7 +51,8 @@ class InstalledSharedPreflight(unittest.TestCase):
 
     def test_spawn_oracle_never_consumes_queued_message(self):
         selection = dict.fromkeys(("plan_sha256", "invocation", "worker", "commit", "cutoff_ns",
-                                   "deployment", "starts", "stage_bytes", "fds"), "fixture")
+                                   "deployment", "stage_bytes", "fds"), "fixture")
+        selection["startup_budget"] = dict(renewal=1, claim=1, discovery=0, replay=0, acceptance=1)
         path = self.root / "selection"
         path.write_text(json.dumps(selection))
         sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -62,6 +63,9 @@ class InstalledSharedPreflight(unittest.TestCase):
                 check_before_spawn(receiver, path, selection, ())  # sender not retired yet
             sender.close()
             check_before_spawn(receiver, path, selection, ())
+            with self.assertRaises(AssertionError):
+                budget = {**selection["startup_budget"], "acceptance": 0, "claim": 2}
+                check_before_spawn(receiver, path, {**selection, "startup_budget": budget}, ())
             self.assertEqual(receiver.recv(256), b"one immutable grant")
             with self.assertRaises(AssertionError):
                 check_before_spawn(receiver, path, {**selection, "worker": "other"}, ())

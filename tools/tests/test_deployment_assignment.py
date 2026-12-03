@@ -73,18 +73,19 @@ class DeploymentAssignments(unittest.TestCase):
         self.assertNotEqual(grant.commit, unused.commit)
         self.assertEqual(launches, ["caller", "task launcher"])
 
-    def preselected(self, assignment, owned):
+    def preselected(self, assignment, owned, predecessors=0):
         ports, peers = zip(*(tuple(owned.enter_context(s) for s in socket.socketpair(socket.AF_UNIX, kind))
                              for kind in (socket.SOCK_SEQPACKET, socket.SOCK_SEQPACKET, socket.SOCK_DGRAM)))
         plan = '{"source":"original"}'
         selection = {"plan_digest": "sha256:" + hashlib.sha256(plan.encode()).hexdigest(),
                      "invocation": {"run": "run", "revision": "revision", "task": "producer"},
-                     "worker": "assigned-worker"}
+                     "worker": "assigned-worker", "predecessors": predecessors}
         grant = {"plan": plan, "plan_sha256": selection["plan_digest"],
                  "invocation": dict(selection["invocation"]), "worker": selection["worker"],
                  "deployment": {"namespace": self.plan.namespace, "incarnation": self.plan.incarnation},
                  "commit": assignment.commit, "cutoff_ns": assignment.cutoff_ns,
-                 "starts": assignment.sql_starts - 3, "stage_bytes": self.plan.stage_bytes_per_slot,
+                 "startup_budget": dict(renewal=1, claim=1, discovery=predecessors, replay=predecessors, acceptance=1),
+                 "stage_bytes": self.plan.stage_bytes_per_slot,
                  "fds": self.plan.fds_per_slot, "claim": {"password": "never-on-disk"}}
         return selection, grant, ports, peers
 
@@ -140,7 +141,10 @@ class DeploymentAssignments(unittest.TestCase):
                              ("invocation", {"run": "run", "revision": "revision", "task": "different"}),
                              ("commit", "another-commit"), ("cutoff_ns", 42),
                              ("deployment", {"namespace": "workspace", "incarnation": "elsewhere"}),
-                             ("starts", 13), ("stage_bytes", 4097), ("fds", 33)):
+                             ("startup_budget", dict(renewal=0, claim=2, discovery=0, replay=0, acceptance=1)),
+                             ("startup_budget", dict(renewal=1, claim=1, discovery=1, replay=1, acceptance=1)),
+                             ("startup_budget", dict(renewal=True, claim=1, discovery=0, replay=0, acceptance=1)),
+                             ("stage_bytes", 4097), ("fds", 33)):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as directory, ExitStack() as owned:
                 store = AssignmentStore(Path(directory).resolve() / "assignments", self.plan)
                 store.initialize()
@@ -156,6 +160,42 @@ class DeploymentAssignments(unittest.TestCase):
                                                  start=lambda _: self.fail("refused slot redelivered"))
                 with self.assertRaises(AssignmentError):
                     store.debit(0, cutoff_ns=_deadline())
+
+    def test_preselected_one_predecessor_uses_only_worker_share(self):
+        assignment = self.store.debit(0, cutoff_ns=_deadline())  # exactly five after the issuer's three
+        with ExitStack() as owned:
+            selection, grant, ports, _ = self.preselected(assignment, owned, predecessors=1)
+            budget = grant["startup_budget"]
+            self.assertEqual(assignment.preselected_startup_budget(1), budget)
+
+            def spawn(_stdin):
+                saved = json.loads((self.path / "slot-0-selection").read_bytes())
+                self.assertEqual(saved["startup_budget"], budget)
+
+            assignment.start_preselected(**selection, grant=grant, endpoints=ports, start=spawn)
+
+    def test_preselected_cannot_borrow_issuer_starts(self):
+        path = self.path.with_name("smaller-assignments")
+        store = AssignmentStore(path, replace(self.plan, sql_starts_per_slot=7))
+        store.initialize()
+        assignment = store.debit(0, cutoff_ns=_deadline())
+        with ExitStack() as owned:
+            selection, grant, ports, _ = self.preselected(assignment, owned, predecessors=1)
+            with self.assertRaisesRegex(AssignmentError, "startup allowance unavailable"):
+                assignment.start_preselected(**selection, grant=grant, endpoints=ports,
+                                             start=lambda _: self.fail("borrowed issuer capacity"))
+        self.assertFalse((path / "slot-0-selection").exists())
+        with self.assertRaises(AssignmentError):
+            store.debit(0, cutoff_ns=_deadline())
+
+    def test_preselected_refuses_aggregate_grant(self):
+        assignment = self.store.debit(0, cutoff_ns=_deadline())
+        with ExitStack() as owned:
+            selection, grant, ports, _ = self.preselected(assignment, owned)
+            with self.assertRaisesRegex(AssignmentError, "aggregate startup grant"):
+                assignment.start_preselected(**selection, grant={**grant, "starts": 3}, endpoints=ports,
+                                             start=lambda _: self.fail("aggregate grant accepted"))
+        self.assertFalse((self.path / "slot-0-selection").exists())
 
     def test_preselected_queue_failure_preserves_debit_and_never_spawns(self):
         assignment = self.store.debit(0, cutoff_ns=_deadline())

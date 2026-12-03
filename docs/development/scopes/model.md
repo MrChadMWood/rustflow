@@ -116,6 +116,65 @@ byte identity from access, retention, and acceptance.
 The [proposed result bundle](../result-bundles.md) binds exact terminal content
 without granting acceptance authority.
 
+### Retained ordinary object decoder compatibility
+
+`ordinary_object_reuse::assess` compares one accepted ordinary object input
+with trusted evidence about one candidate launch. It uses the producer's exact
+`ObjectPlan` and output-contract digest, the source graph revision, and the
+receipt's outcome digest and full `ArtifactRef`. It checks the same canonical
+ordinary result envelope that acceptance and linked selection use. The caller
+must authenticate the receipt, graph and producer association; a matching
+digest is not a native receipt lookup.
+
+- **Verified exact:** a trusted candidate supports the pinned JSON descriptor,
+  has the exact source graph revision, and has verified the exact reference
+  through that candidate's authorized read path. The returned descriptor is
+  the retained one, not a newly selected codec.
+- **Incompatible:** retained pins disagree or a known graph, codec or scoped
+  access mismatch rules out the candidate. Known candidate mismatches outrank
+  missing candidate evidence once the retained pins are checked.
+- **Unavailable:** the exact pins or candidate evidence needed for verification
+  are missing. Another version with identical bytes does not prove access to
+  the retained version. A pickle or custom descriptor remains unavailable for
+  positive verification, even with matching module/version text and bytes.
+
+In ordinary exact resume, `Plan::digest` pins source and graph declarations and
+is recorded as the invocation revision/definition; native plan verification
+also checks the complete retained codec map. For a linked input, use the native
+verified `PreviewRerun.parent_revision`, not the derived target revision.
+`PreviewRetained` records the producer's commit, outcome and value from the
+source snapshot. Linked managed object selection remains SQLite/local JSON
+only. The graph pin is exact source/plan identity, not a portable package or
+environment identity. No host path comparison establishes equivalence.
+
+**Caller boundary at this cut:** passive inspection can report the retained
+link, plan and references but has no authenticated candidate launch identity,
+decoder capability or read authority. The SQLite `PreviewEnvironment` report
+is submitter diagnostics (Python, platform and distribution labels), not a
+worker- or attempt-bound attestation. Native exact-plan verification verifies
+metadata, not runtime support or access. A future trusted JSON caller can join
+that retained metadata to its verified launch plan, installed decoder policy
+and exact bounded read/staging result for the same launch. Access by the
+submitter, a passive observer or the producer is not access by the candidate;
+provider scope must bind the candidate's reader, including the versioned
+storage authority for S3. Do not copy provider credentials into model evidence.
+There is no such joint evidence in the current passive wire. To support
+executable decoders the owning wire/authority must also bind the retained
+executable codec and its required import/package closure to authenticated
+decoder and execution-environment evidence for that launch. A module name, a
+version integer or a launch path cannot substitute for either side.
+
+The [bounded internal operator fixture](../provider-deadline.md#internal-worker-installation-boundary)
+joins approved JSON v1 launch evidence to the native input pin and verified
+stage before sending child descriptors. Passive inspection still has no such
+evidence. Apply the result per candidate and required input; it neither grants
+dispatch nor authorizes a fallback decoder, mutable default or producer
+recomputation. Compatibility does not substitute for verified staging at use
+or for a load result. Run the
+focused model tests with `cargo test --locked -p flow-model --test
+ordinary_object_reuse`; they do not establish installed worker or cross-host
+access.
+
 ## Protected admission model
 
 `flow_model::protected_admission` is the operation-scoped model slice of

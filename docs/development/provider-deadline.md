@@ -463,15 +463,40 @@ acknowledgment must also match the selected invocation and worker before
 publisher allocation; this check does not replace the native fence or the
 independent fresh publication acknowledgment.
 
+The strict JSON v1 launcher also pins the installed decoder identity in the
+durable selection and the worker grant. The installed fixture's verification
+inputs must supply the expected SHA-256 of an independently selected, reviewed
+SDK wheel. The namespace launcher checks that exact wheel and verifies the
+installed SDK decoder component bytes against it while measuring the controlled
+venv entry and runtime. It returns a single `T2` packet with
+the plan digest, deployment, invocation, worker, commit, cutoff and measured
+decoder identity alongside the four task endpoints. The worker checks the
+whole binding before staging or sending any task descriptors; it does not
+accept the old bare marker or measurement-only `T1` on this route. PID 1 checks the same decoder
+identity again before invoking the chosen Python entry. No task output or
+codec label is evidence of what interpreter or SDK the launcher selected.
+
+The venv, base interpreter, executable paths, launcher and any import/site
+hooks or caches must stay operator-controlled until task exec, and must not
+redirect the worker module away from the selected installed SDK. This is a
+local launch binding, not an interpreter-tree fingerprint, a proof about
+untrusted plug-ins, or remote attestation.
+
 Scope is one strict JSON return with at most one staged predecessor. A retry
 declaration anywhere in the plan, including an unselected task or explicit
 default policy, is refused before TLS startup. The grant pins plan bytes/digest,
 invocation, deployment and worker incarnation,
 the stable assigned key, cutoff, trusted roles and paths, bounded stage/FD
-headroom and pre-debited starts. Renewal, claim and acceptance each consume
-one startup; an input additionally consumes inventory and native replay
-starts. A missing or mismatched grant, insufficient allowance, stale claim,
-unknown publication or bad predecessor is not a fresh acceptance.
+headroom and pre-debited starts. The durable selection records exactly one
+start each for renewal, claim and acceptance, and one each for discovery and
+replay only when the selected task has a predecessor. The worker checks these
+counts against the retained plan before the first TLS dial. Each operation
+spends only its own one-use allowance; unused capacity stays charged and
+cannot be borrowed, retried or refunded. The issuer's three starts and the
+separate recovery debit are unchanged. These counts do not provision reserved
+PostgreSQL connection capacity. A missing or mismatched grant, insufficient
+allowance, stale claim, unknown publication or bad predecessor is not a fresh
+acceptance.
 
 The worker returns the exact acknowledged fence over its preconnected private
 publisher port before entering staging. Both producing assignments must have
@@ -480,6 +505,25 @@ fresh authored-envelope publication ACK before opening native acceptance;
 the installed replacement does not use the older fixture's direct acceptance
 step. The SDK task receives the existing bounded frame and stage descriptors,
 not trust configuration or provider/SQL control descriptors.
+
+**Retained decoder join (R32-M3-02):** `check_claim` compares the full
+acknowledged invocation to the graph built from the authenticated grant,
+including its revision and `ObjectPlan` output-contract digest.
+`resolve_claimed_input` then matches the predecessor's exact envelope and
+native replay acknowledgment to that claim. `StagedObject::input` reads the
+exact version, verifies length and digest and seals the copied bytes before
+`stage_and_exchange` opens read-only descriptors for the child. This successful
+stage is evidence for the existing operator-mediated read path; the decoder
+join must not issue a second GET or infer that the child has provider access.
+
+The checked `T2` handoff binds strict JSON v1 support to the selected invocation
+and the same measured runtime and one-shot endpoints. A digest that merely
+matches a placeholder package cannot qualify it. The worker applies
+`ordinary_object_reuse::assess` after the exact sealed input stage succeeds,
+using the native claim's contract and replayed outcome pin and the checked
+launch's plan identity and approved decoder support. A mismatch sends neither
+the child frame nor the descriptors; no fallback, recomputation or additional
+GET is attempted. This is limited to the internal operator fixture.
 
 The cut remains an internal operator integration: no public dispatch selector,
 production bootstrap/SSH account installer or cross-host qualification. The
@@ -524,7 +568,10 @@ test "$#" = 1 && test -f "$1"
 export RF_M201_INSTALLED_SDK="$1"
 export RF_M201_INSTALLED_WORKER_SHA256=$(sha256sum "$RF_M201_INSTALLED_WORKER" | cut -d' ' -f1)
 export RF_M201_INSTALLED_OWNER_SHA256=$(sha256sum "$RF_M201_INSTALLED_OWNER" | cut -d' ' -f1)
-export RF_M201_INSTALLED_SDK_SHA256=$(sha256sum "$RF_M201_INSTALLED_SDK" | cut -d' ' -f1)
+# Supply this separately from the operator's review of the selected SDK wheel.
+# Do not create approval by hashing the candidate wheel here.
+: "${RF_M201_INSTALLED_SDK_SHA256:?set the independently approved SDK wheel digest}"
+export RF_M201_INSTALLED_SDK_SHA256
 export TMPDIR="$r/fixture"
 cargo test --offline --locked -p flow-cli --features remote-pg-inventory-test \
   -j2 --bin flow-local -- --ignored --exact \
