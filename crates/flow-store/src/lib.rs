@@ -34,8 +34,9 @@ pub use workspace::{
     ObservationOutcomeInput, OwnerStamp, PreparedKeyedDiscovery, PreparedKeyedExpansion,
     PreparedKeyedExpansions, PreparedSourceCapture, PreparedStageQuarantine,
     PreparedWorkflowKeyedExpansion, PreparedWorkflowKeyedExpansions, PublicationLookup,
-    PublicationPage, RetainedStageQuarantine, RetainedTaskStage, RetentionPinAction,
-    RetentionPinPreview, RetentionRoot, Snapshot, Store, TaskExecutionPermit, VirtualAliasProposal,
-    WorkflowInitialView, WorkflowProgressView, backup, initialize, inspect, observation_intent,
-    observation_physical_key, prepare_stage_quarantine, restore, source_capture_budget,
+    PublicationPage, RegisteredPortOrigin, RetainedStageQuarantine, RetainedTaskStage,
+    RetentionPinAction, RetentionPinPreview, RetentionRoot, Snapshot, Store, TaskExecutionPermit,
+    VirtualAliasProposal, WorkflowInitialView, WorkflowProgressView, backup, initialize, inspect,
+    observation_intent, observation_physical_key, prepare_stage_quarantine, restore,
+    source_capture_budget,
 };

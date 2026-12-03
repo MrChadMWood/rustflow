@@ -8,6 +8,7 @@ use flow_model::{
     partition::{MappingRelation, PartitionSubset, PinnedSpace, RelationBuilder, SubsetBuilder},
 };
 pub mod coverage;
+pub mod ports;
 pub mod predecessor;
 pub mod stable_write;
 pub mod window;

@@ -40,6 +40,8 @@ mod materialize;
 mod object_io;
 #[path = "placement.rs"]
 mod placement;
+#[path = "port_origin.rs"]
+mod port_origin;
 #[path = "recovery.rs"]
 mod recovery;
 #[path = "store.rs"]
@@ -1688,7 +1690,10 @@ struct Graph<'a> {
 
 impl<'a> Graph<'a> {
     fn new(plan: &'a Plan) -> Result<Self> {
-        let revision = plan.digest()?;
+        Self::build(plan, plan.digest()?)
+    }
+
+    fn build(plan: &'a Plan, revision: String) -> Result<Self> {
         let objects = plan.object_plan();
         let contract = if let Some(objects) = &objects {
             objects.digest()
