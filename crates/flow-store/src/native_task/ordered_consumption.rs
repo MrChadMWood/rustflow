@@ -44,6 +44,51 @@ struct Recipe {
 
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
+impl Recipe {
+    fn new(exact: &ExactCaptureRequest, boundary: OrderedCaptureBoundary<'_>) -> Self {
+        Self {
+            exact: exact.canonical_json(),
+            edge: match boundary {
+                OrderedCaptureBoundary::Initial => None,
+                OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
+            },
+        }
+    }
+
+    fn encode(&self) -> Result<String> {
+        serde_json::to_string(&(FORMAT, self)).map_err(|_| CommandError::Format)
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        if raw.len() > ExactCaptureRequest::MAX_BYTES {
+            return Err(CommandError::Format);
+        }
+        let (format, recipe): (&str, Self) =
+            serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
+        if format != FORMAT || recipe.encode()? != raw {
+            return Err(CommandError::Format);
+        }
+        Ok(recipe)
+    }
+}
+
+fn derive_intent(
+    selection: &flow_model::native_selection::CaptureSelection,
+    scope: &ConsumptionScope,
+    exact: &ExactCaptureRequest,
+) -> Result<ProtectedConsumptionIntent> {
+    let request = exact.as_request();
+    let Some([input]) = request.exact_inputs else {
+        return Err(Rejection::Invalid.into());
+    };
+    require(selection.scope() == scope)?;
+    let operation = scope
+        .application_digest(input)
+        .map_err(CommandError::Selection)?;
+    ProtectedConsumptionIntent::for_selection(selection, &operation)
+        .map_err(CommandError::Selection)
+}
+
 pub(super) fn is_ordered_recipe(raw: &str) -> bool {
     raw.strip_prefix("[\"")
         .and_then(|raw| raw.strip_prefix(FORMAT))
@@ -148,26 +193,12 @@ impl SqliteTaskStore {
         writes: &WriteSet,
     ) -> Result<()> {
         let request = exact.as_request();
-        let Some([input]) = request.exact_inputs else {
-            return Err(Rejection::Invalid.into());
-        };
         let selection = self.plan_capture_inputs(&request)?;
-        require(selection.scope() == scope)?;
-        let operation = scope
-            .application_digest(input)
+        let intent = derive_intent(&selection, scope, exact)?;
+        let admission = protected_admission(&selection, intent.operation(), writes.clone())
             .map_err(CommandError::Selection)?;
-        let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
-            .map_err(CommandError::Selection)?;
-        let admission = protected_admission(&selection, &operation, writes.clone())
-            .map_err(CommandError::Selection)?;
-        let recipe = Recipe {
-            exact: exact.canonical_json(),
-            edge: match boundary {
-                OrderedCaptureBoundary::Initial => None,
-                OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
-            },
-        };
-        let raw = serde_json::to_string(&(FORMAT, &recipe)).map_err(|_| CommandError::Format)?;
+        let recipe = Recipe::new(exact, boundary);
+        let raw = recipe.encode()?;
         require(raw.len() <= ExactCaptureRequest::MAX_BYTES)?;
         let invocation = Invocation {
             id,
@@ -198,6 +229,79 @@ impl SqliteTaskStore {
             submit(tx, deployment)
         })
     }
+
+    /// Match the exact trusted declaration without replaying submission. False
+    /// means the invocation is absent. No readiness or execution authority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matches_ordered_gated_consumption(
+        &self,
+        deployment: &Deployment,
+        id: &InvocationId,
+        definition: &str,
+        scope: &ConsumptionScope,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+        first: InitialBoundary<'_>,
+        writes: &WriteSet,
+    ) -> Result<bool> {
+        require(
+            id.is_valid()
+                && valid_digest(definition)
+                && valid_key(first.commit)
+                && first.revision > 0,
+        )?;
+        if deployment != &self.deployment
+            || !scope.is_in_namespace(&deployment.namespace)
+            || writes.namespace().as_str() != deployment.namespace
+            || writes.scopes().is_empty()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let expected = Recipe::new(exact, boundary).encode()?;
+        require(expected.len() <= ExactCaptureRequest::MAX_BYTES)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, deployment)?;
+        let Some(stored) = read_invocation(&tx, id)? else {
+            return Ok(false);
+        };
+        let raw = consumption::read_gated_recipe(&tx, id)?.ok_or(Rejection::Conflict)?;
+        if raw != expected
+            || stored.invocation.definition != definition
+            || stored.invocation.loss_policy != LossPolicy::Hold
+            || !protected::gated_route(&tx, id)?
+            || once::route(&tx, id)?
+            || !write_scope::matches_declaration(&tx, id, Some(writes))?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let recipe = Recipe::parse(&raw)?;
+        let active = binding(&tx, scope)?.ok_or(Rejection::Conflict)?;
+        let selection =
+            checkpoint::plan_capture_inputs(&tx, &deployment.namespace, &exact.as_request())?;
+        if !matches!(selection.batches(), [selected] if selected.batch.capture.revision() == Some(first.revision)
+            && selected.batch.commit == first.commit && selected.batch.materializations.len() == 1)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let expected_intent = derive_intent(&selection, scope, exact)?;
+        let (retained, _) = consumption::read_intent_pins(&tx, id, &deployment.namespace)?
+            .ok_or(CommandError::Format)?;
+        if retained != expected_intent {
+            return Err(Rejection::Conflict.into());
+        }
+        // The immutable edge and coverage must match, even if the predecessor
+        // is not confirmed yet. Recovery is not a readiness check.
+        check(
+            &tx,
+            &deployment.namespace,
+            &active,
+            &retained,
+            exact,
+            &recipe,
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
 }
 
 pub(super) fn allowed(
@@ -219,11 +323,7 @@ pub(super) fn allowed(
     if !ordered_route {
         return Ok(false);
     }
-    let (format, recipe): (&str, Recipe) =
-        serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
-    if format != FORMAT || serde_json::to_string(&(FORMAT, &recipe)).ok().as_deref() != Some(&raw) {
-        return Err(CommandError::Format);
-    }
+    let recipe = Recipe::parse(&raw)?;
     let exact =
         ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| CommandError::Format)?;
     check(conn, namespace, &active, intent, &exact, &recipe)

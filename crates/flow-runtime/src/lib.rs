@@ -3,6 +3,8 @@
 #[cfg(target_os = "linux")]
 mod candidate_slot;
 #[cfg(target_os = "linux")]
+pub mod capture_inbox;
+#[cfg(target_os = "linux")]
 pub mod combined_consumption;
 pub mod destination_inbox;
 pub mod driver_authority;

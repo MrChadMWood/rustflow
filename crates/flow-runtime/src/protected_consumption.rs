@@ -202,16 +202,32 @@ pub fn dispatch_gated<S: GatedConsumptionCommands>(
     dispatch: Dispatch<'_, '_>,
     inputs_available: impl FnOnce(&CaptureSelection) -> bool,
 ) -> Result<DispatchResult, DispatchError<S::Error>> {
+    dispatch_with_reservation(
+        store,
+        destination,
+        dispatch,
+        inputs_available,
+        |store, d, declaration, intent| {
+            store.reserve_gated_consumption(d.id, d.worker, d.lease_ms, declaration, intent)
+        },
+    )
+}
+
+pub(crate) fn dispatch_with_reservation<S: GatedConsumptionCommands>(
+    store: &mut S,
+    destination: &mut impl ProtectedDestination,
+    dispatch: Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+    reserve: impl FnOnce(
+        &mut S,
+        &Dispatch<'_, '_>,
+        &ProtectedAdmission,
+        &ProtectedConsumptionIntent,
+    ) -> Result<Option<Fence>, S::Error>,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
     let (selection, intent, declaration) = prepare(store, &dispatch, inputs_available)?;
-    let Some(fence) = store
-        .reserve_gated_consumption(
-            dispatch.id,
-            dispatch.worker,
-            dispatch.lease_ms,
-            &declaration,
-            &intent,
-        )
-        .map_err(DispatchError::Claim)?
+    let Some(fence) =
+        reserve(store, &dispatch, &declaration, &intent).map_err(DispatchError::Claim)?
     else {
         return Ok(DispatchResult::NotAdmitted);
     };

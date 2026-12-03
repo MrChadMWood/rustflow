@@ -222,6 +222,52 @@ fn ordered_claim_waits_then_reserves_after_exact_scoped_confirmation() {
             &writes,
         )
         .unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let match_recipe =
+        |id: &InvocationId, definition: &str, exact: &ExactCaptureRequest, writes: &WriteSet| {
+            reader.matches_ordered_gated_consumption(
+                &authority,
+                id,
+                definition,
+                &scope,
+                exact,
+                OrderedCaptureBoundary::After(edge),
+                edge.first,
+                writes,
+            )
+        };
+    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let writer = peer
+        .conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(match_recipe(&later_id, &definition, &exact_later, &writes).unwrap());
+    assert!(!match_recipe(&id("absent"), &definition, &exact_later, &writes).unwrap());
+    assert!(
+        match_recipe(
+            &later_id,
+            &blob_digest(b"different-definition"),
+            &exact_later,
+            &writes
+        )
+        .is_err()
+    );
+    assert!(
+        match_recipe(
+            &later_id,
+            &definition,
+            &ExactCaptureRequest::from_request(&earlier_req).unwrap(),
+            &writes
+        )
+        .is_err()
+    );
+    let wrong_writes = WriteSet::new(
+        StableKey::new(WS).unwrap(),
+        &[WriteScope::Resource(StableKey::new("other-inbox").unwrap())],
+    )
+    .unwrap();
+    assert!(match_recipe(&later_id, &definition, &exact_later, &wrong_writes).is_err());
+    writer.rollback().unwrap();
     let pins = |store: &SqliteTaskStore, request: &CaptureSelectionRequest| {
         let selection = store.plan_capture_inputs(request).unwrap();
         let operation = selection
