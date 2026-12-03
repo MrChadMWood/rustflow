@@ -320,7 +320,11 @@ impl SqliteTaskStore {
             let named_origin = matches!(private, Some(PrivateAuthority::OriginProducer(_)));
             #[cfg(not(target_os = "linux"))]
             let named_origin = false;
-            let origin = scalar_origin || named_origin;
+            #[cfg(target_os = "linux")]
+            let consumer_origin = matches!(private, Some(PrivateAuthority::OriginConsumer { .. }));
+            #[cfg(not(target_os = "linux"))]
+            let consumer_origin = false;
+            let origin = scalar_origin || named_origin || consumer_origin;
             if private_task != (private.is_some() && !scalar_origin)
                 || super::executable_origin::guarded(tx, &fence.invocation)? != origin
                 || (origin && (capture.is_some() || confirmation.is_some() || local_artifact))
@@ -471,6 +475,8 @@ impl SqliteTaskStore {
             };
             if let (Some(contract), Some(named)) = (&named_contract, &named) {
                 named.check_verified(contract).map_err(CommandError::Artifact)?;
+            }
+            if named.is_some() || consumer_origin {
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
             // The accepted-row insert also appends the outbox event via the schema

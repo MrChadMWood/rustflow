@@ -341,6 +341,10 @@ impl<'a> CheckedNamedOrigin<'a> {
         )
     }
 
+    pub(super) fn matches_accepted_consumer(&self, conn: &Connection) -> Result<bool> {
+        self.matches(conn, (1, "accepted"), Some((1, "accepted")))
+    }
+
     fn matches(
         &self,
         conn: &Connection,

@@ -312,6 +312,12 @@ fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmi
         "changed-pin",
         "rollback",
         "replay",
+        "consumer-stale",
+        "consumer-link",
+        "consumer-producer-receipt",
+        "consumer-malformed",
+        "consumer-rollback",
+        "consumer-replay",
     ] {
         let db = root.join(format!("accept-{label}.sqlite"));
         let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
@@ -400,7 +406,13 @@ fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmi
                 assert_eq!(cas.read_verified(&left, 5, deadline).unwrap(), b"false");
                 raw.execute_batch("DROP TRIGGER fail_accept").unwrap();
             }
-            "replay" => {
+            "replay"
+            | "consumer-stale"
+            | "consumer-link"
+            | "consumer-producer-receipt"
+            | "consumer-malformed"
+            | "consumer-rollback"
+            | "consumer-replay" => {
                 let not_accepted = Receipt {
                     completion: Completion {
                         fence: attempt.admission().fence.clone(),
@@ -437,6 +449,12 @@ fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmi
                         .complete_local_named_origin_staged(&mut attempt, reply, &cas, deadline)
                         .is_err()
                 );
+                if label != "replay" {
+                    probe_origin_consumer_completion(
+                        &mut store, &raw, tuple, &receipt, &worker, label,
+                    );
+                    continue;
+                }
                 probe_origin_consumer(
                     &mut store, &raw, &cas, &cas_root, tuple, &receipt, &bundle, &worker,
                 );
@@ -486,6 +504,209 @@ fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmi
             (0, "dispatch".into(), "claimed".into(), "ready".into())
         );
     }
+}
+
+fn probe_origin_consumer_completion(
+    store: &mut SqliteTaskStore,
+    raw: &Connection,
+    tuple: NamedOriginSubmission<'_>,
+    producer_receipt: &Receipt,
+    worker: &str,
+    label: &str,
+) {
+    use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
+
+    let deployment = store.deployment().clone();
+    let mut attempt = store
+        .claim_local_named_origin_consumer(&deployment, tuple, producer_receipt, worker, 30_000)
+        .unwrap()
+        .unwrap();
+    let scalar = |n| {
+        ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Integer(n)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let bundle = scalar(42);
+    let fence = attempt.admission().fence.clone();
+    let commit = format!("local:{}", fence.attempt);
+    let completion = Completion {
+        fence,
+        commit: commit.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    assert!(store.complete(&completion).is_err());
+    assert!(store.complete_bundle(&completion, &bundle).is_err());
+    assert!(
+        store
+            .complete_local_named_origin_consumer(&mut attempt, bundle.clone())
+            .is_err()
+    );
+    store
+        .begin_local_named_origin_consumer_exchange(&mut attempt)
+        .unwrap();
+    assert!(
+        store
+            .begin_local_named_origin_consumer_exchange(&mut attempt)
+            .is_err()
+    );
+
+    let changed_link = |table: &str| {
+        let sql = format!("SELECT named_input FROM {table} WHERE task = 'down'");
+        let retained: Vec<u8> = raw.query_row(&sql, [], |row| row.get(0)).unwrap();
+        let mut wrong: serde_json::Value = serde_json::from_slice(&retained).unwrap();
+        wrong["port"]["name"] = "left".into();
+        raw.execute(
+            &format!("UPDATE {table} SET named_input = ?1 WHERE task = 'down'"),
+            [serde_json::to_vec(&wrong).unwrap()],
+        )
+        .unwrap();
+        (retained, wrong)
+    };
+    let mut expected = Rejection::Conflict;
+    let mut proposed = bundle.clone();
+    match label {
+        "consumer-stale" => {
+            raw.execute("UPDATE attempt SET deadline = 0 WHERE task = 'down'", [])
+                .unwrap();
+            expected = Rejection::Stale;
+        }
+        "consumer-link" => {
+            changed_link("attempt");
+        }
+        "consumer-producer-receipt" => {
+            // The original bundle and its outcome still agree. Change only
+            // a retained field of the receipt after the consumer observed it.
+            let other = store.register_worker("different-worker").unwrap();
+            raw.execute("UPDATE attempt SET worker = ?1 WHERE task = 'up'", [other])
+                .unwrap();
+        }
+        "consumer-malformed" => {
+            proposed = ResultBundle::new(NAMESPACE, ProposedOutcome::Failed).unwrap();
+            expected = Rejection::Invalid;
+        }
+        "consumer-rollback" => raw
+            .execute_batch(
+                "CREATE TRIGGER fail_consumer_accept BEFORE UPDATE OF state ON invocation
+             WHEN NEW.task = 'down' AND NEW.state = 'accepted'
+             BEGIN SELECT RAISE(ABORT,'fixture'); END",
+            )
+            .unwrap(),
+        "consumer-replay" => (),
+        _ => unreachable!(),
+    }
+    let result = store.complete_local_named_origin_consumer(&mut attempt, proposed);
+    if label == "consumer-replay" {
+        let receipt = result.unwrap();
+        assert_eq!(receipt.completion, completion);
+        assert_eq!(store.lookup_bundle(&commit).unwrap(), Some(bundle.clone()));
+        raw.execute("UPDATE attempt SET deadline = 0 WHERE task = 'down'", [])
+            .unwrap();
+        assert_eq!(
+            store.replay_local_named_origin_consumer(&attempt).unwrap(),
+            receipt
+        );
+        assert!(store.complete_bundle(&completion, &bundle).is_err());
+        assert!(
+            store
+                .complete_local_named_origin_consumer(&mut attempt, scalar(43))
+                .is_err()
+        );
+        let (link, wrong) = changed_link("accepted");
+        assert_eq!(wrong["parameter"], "payload");
+        assert_eq!(wrong["producer"], serde_json::json!(producer_receipt));
+        assert_eq!(wrong["consumer"], serde_json::json!(completion));
+        assert!(store.replay_local_named_origin_consumer(&attempt).is_err());
+        raw.execute(
+            "UPDATE accepted SET named_input = ?1 WHERE task = 'down'",
+            [&link],
+        )
+        .unwrap();
+        raw.execute(
+            "UPDATE accepted SET bundle = ?1 WHERE task = 'down'",
+            [scalar(43).canonical_bytes()],
+        )
+        .unwrap();
+        assert!(store.replay_local_named_origin_consumer(&attempt).is_err());
+        raw.execute(
+            "UPDATE accepted SET bundle = ?1 WHERE task = 'down'",
+            [bundle.canonical_bytes()],
+        )
+        .unwrap();
+        assert_eq!(
+            store.replay_local_named_origin_consumer(&attempt).unwrap(),
+            receipt
+        );
+    } else {
+        if label == "consumer-rollback" {
+            assert!(matches!(result, Err(CommandError::Sqlite(_))));
+            raw.execute_batch("DROP TRIGGER fail_consumer_accept")
+                .unwrap();
+        } else {
+            assert!(
+                matches!(result, Err(CommandError::Rejected(reason)) if reason == expected),
+                "{label}: {result:?}"
+            );
+        }
+        assert!(store.replay_local_named_origin_consumer(&attempt).is_err());
+        assert!(
+            store
+                .complete_local_named_origin_consumer(&mut attempt, bundle)
+                .is_err()
+        );
+        assert!(store.lookup(&commit).unwrap().is_none());
+        assert!(store.lookup_bundle(&commit).unwrap().is_none());
+    }
+    if label == "consumer-producer-receipt" {
+        raw.execute("UPDATE attempt SET worker = ?1 WHERE task = 'up'", [worker])
+            .unwrap();
+    }
+    assert_eq!(
+        store
+            .lookup(&producer_receipt.completion.commit)
+            .unwrap()
+            .as_ref(),
+        Some(producer_receipt)
+    );
+    let accepted = label == "consumer-replay";
+    assert_eq!(
+        raw.query_row(
+            "SELECT (SELECT count(*) FROM accepted), (SELECT count(*) FROM outcome_outbox),
+                    (SELECT state FROM attempt WHERE task = 'down'),
+                    (SELECT state FROM invocation WHERE task = 'down')",
+            [],
+            |row| Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?
+            )),
+        )
+        .unwrap(),
+        if accepted {
+            (2, 2, "accepted".into(), "accepted".into())
+        } else {
+            (1, 1, "dispatch".into(), "claimed".into())
+        },
+        "{label}"
+    );
+    assert!(
+        store
+            .begin_local_named_origin_consumer_exchange(&mut attempt)
+            .is_err()
+    );
+    assert!(
+        store
+            .claim_local_named_origin_consumer(&deployment, tuple, producer_receipt, worker, 30_000)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

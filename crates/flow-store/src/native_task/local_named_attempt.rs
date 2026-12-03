@@ -137,10 +137,14 @@ impl LocalNamedAttempt {
     }
 }
 
-/// Only this module constructs the additional authority checked by the writer.
+/// The writer accepts private evidence only from the matching attempt route.
 pub(super) enum Authority<'a> {
     Producer(&'a LocalNamedAttempt),
     OriginProducer(&'a LocalNamedOriginAttempt<'a>),
+    OriginConsumer {
+        attempt: &'a LocalNamedOriginConsumer<'a>,
+        replay_only: bool,
+    },
     Consumer(&'a LocalNamedConsumer),
     ExecutableOrigin(&'a LocalExecutableAttempt<'a>),
 }
@@ -198,6 +202,12 @@ impl Authority<'_> {
             Self::Consumer(attempt) if contract.is_none() && named.is_none() => {
                 attempt.check(tx, completion, ordinary).map(Some)
             }
+            Self::OriginConsumer {
+                attempt,
+                replay_only,
+            } if contract.is_none() && named.is_none() && (!replay_only || replay) => attempt
+                .check_completion(tx, completion, ordinary, replay)
+                .map(Some),
             Self::ExecutableOrigin(attempt) if contract.is_none() && named.is_none() => {
                 attempt.check(tx, &completion.fence)?;
                 Ok(None)
@@ -493,7 +503,11 @@ impl SqliteTaskStore {
     }
 }
 
-fn completion(admission: &Admission, status: OutcomeStatus, outcome: String) -> Completion {
+pub(super) fn completion(
+    admission: &Admission,
+    status: OutcomeStatus,
+    outcome: String,
+) -> Completion {
     let fence = admission.fence.clone();
     let commit = format!("local:{}", fence.attempt);
     Completion {
