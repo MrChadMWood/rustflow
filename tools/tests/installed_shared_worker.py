@@ -33,10 +33,12 @@ def check_before_spawn(stdin, selection_path, grant, transferred):
 
 
 def journey(role, pg, identity, cluster, assignments, ssh, tls, admin):
+    from tools.tests import native_recovery_reserve as reserve
     from tools.tests.native_task_launch_fixture import approved_json_identity
     from tools.tests.native_provider_read_subprocess import replacement_db_env
     from tools.tests.publication_tls_fixture import ROLES, credentials
 
+    native_reserve = reserve.enabled()
     root = Path.cwd()
     task_python = root / "task-env/bin/python"
     sdk_wheel = os.environ["RF_M201_INSTALLED_SDK"]
@@ -66,7 +68,8 @@ def consume(value):
     assert type(value) is dict and value == {"count":41}
     return {"count":42}
 '''
-    cfg = credentials(Path(os.environ["RF_M201_TLS_DIRECTORY"]), root / "installed-native-tls", role.CALLER, ROLES)
+    cfg = credentials(Path(os.environ["RF_M201_TLS_DIRECTORY"]), root / "installed-native-tls", role.CALLER,
+                      ROLES[:3] if native_reserve else ROLES)
     private_paths = [cfg / "credentials.json", root / "live-s3/config", Path("/run/rfpg/client")]
     source = source.replace("CONFIG_PATHS_LITERAL", repr(list(map(str, private_paths))))
     codec = {"id": "json", "version": 1, "max_bytes": 96000}
@@ -86,6 +89,10 @@ def consume(value):
              if line.startswith("WORKER_ASSIGNMENT ") for v in [json.loads(line.removeprefix("WORKER_ASSIGNMENT "))]}
     ca = list((cfg / "ca.der").read_bytes())
     passwords = json.loads((cfg / "credentials.json").read_text())
+    # The producer has zero discovery/replay starts. Preserve the existing
+    # grant shape but do not disclose the recovery secrets in this slice.
+    if native_reserve:
+        passwords.update(dict.fromkeys(ROLES[3:], "unused-no-start"))
     logins = {key_: {"role": name, "password": passwords[name]} for key_, name in
               zip(("claim", "renewal", "acceptance", "discovery", "replay"), ROLES, strict=True)}
     binary = Path(os.environ["RF_M201_INSTALLED_WORKER"])
@@ -181,21 +188,29 @@ def consume(value):
         workspace, identity["incarnation"], "installed-replay", 2, 2, 1, 32))
     recovery.initialize()
 
-    def replay(slot, task, commit, version):
+    def replay(slot, task, commit, version, *, reserve_case=None):
         grant = recovery.debit(slot, cutoff_ns=monotonic_ns() + 8_000_000_000)
         env = {"RF_M201_TLS_PRIVATE": str(recovery_cfg), "RF_M201_TLS_PORT": str(tls[1]),
                "RF_M201_TLS_DEPLOYMENT": json.dumps(identity), "RF_M201_TLS_CALLER_STARTS": str(grant.sql_starts),
                "NATIVE_PROVIDER_FIXTURE_RECOVERY_COMMIT": commit, "RF_M201_EXPECT_VERSION": version,
                "RF_M201_EXPECT_TASK": task}
-        grant.start_caller(lambda: subprocess.run([root / "client", "--ignored", "--exact",
+        result = grant.start_caller(lambda: subprocess.run([root / "client", "--ignored", "--exact",
             "runner::object_io::provider::attempt_fenced_fixture::replacement_receipt_caller", "--nocapture"],
-            user=32, group=32, extra_groups=(), stdin=subprocess.DEVNULL, env=env, timeout=8, check=True))
+            user=32, group=32, extra_groups=(), stdin=subprocess.DEVNULL, env=env, timeout=8,
+            check=reserve_case is None, capture_output=reserve_case is not None, text=reserve_case is not None))
+        if reserve_case is not None:
+            reserve.assert_result(result, wrong_version=reserve_case)
 
     producer, put, get = execute(0, "replacement-producer", "produce", "rf_publisher")
     [pinned] = versions(admin, workspace, PRODUCED)
     assert put == ["factory", "versioning", "PUT", f"version {pinned}"]
     assert get == ["factory", "GET", f"exact-version {pinned}"]
     shutil.rmtree(root / "replacement-producer")
+    if native_reserve:
+        reserve.run(root, pg, tls[1], Path(os.environ["RF_M201_TLS_DIRECTORY"]) / "ca.pem",
+                    lambda slot, wrong: replay(slot, "produce", producer, reserve.WRONG_VERSION if wrong else pinned,
+                                               reserve_case=wrong))
+        return
     replay(0, "produce", producer, pinned)
     newest = admin.put_object(Bucket=BUCKET, Key=key(workspace, PRODUCED), Body=PRODUCED)["VersionId"]
     assert versions(admin, workspace, PRODUCED) == {newest: True, pinned: False}
