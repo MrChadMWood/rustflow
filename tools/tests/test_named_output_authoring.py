@@ -28,10 +28,17 @@ def definition(source):
     exec(compile(source, "named_example.py", "exec"), module.__dict__)
     context = {
         "module_name": module.__name__,
-        "implementation_identity": f"sha256:{sha256(source.encode()).hexdigest()}",
-        "environment_id": "environment:test",
-        "policy_id": "policy:test",
-        "resources": {},
+        "implementation_identity": f"source_snapshot:sha256:{sha256(source.encode()).hexdigest()}",
+        "environment_id": "environment:sha256:" + "2" * 64,
+        "policy_id": "policy:sha256:" + "3" * 64,
+        "resources": {
+            "workers": "1",
+            "cpu_units": "1",
+            "memory_bytes": "1000",
+            "staging_bytes": "0",
+            "log_bytes": "0",
+            "external": {},
+        },
     }
     return definition_from_module(module, context), context
 

@@ -91,15 +91,25 @@ environment identities. These fields describe the selected implementation;
 the trusted builder must authenticate the context and implementation before
 binding native invocations.
 
-The smallest ordinary lowering for this example is one no-input producer,
-two required named slots and one in-plan consumer with an explicit keyword
-binding. Normalize each declaration independently to the existing
-`ObjectCodec` (`id: json`, `version: 1`, `max_bytes: 16777216`, no module).
-Use the existing ordinary default for each byte limit: graph `Output` has
-no per-slot JSON byte-limit field. Use the ordinary strict JSON encoder on
-each value of the returned mapping, whose keys must match the two declared
-slots. The workspace graph SDK's tagged JSON Result representation is a
-different execution contract; its records are not ordinary object bytes.
+`flow_core::ordinary_named::lower_definition` checks the existing Definition
+envelope and content ID after SDK construction. It uses the shared Definition
+graph validator to join the binding, DATA edge and declared port. It accepts
+one flat no-input producer with two required named JSON slots and one in-plan
+consumer with one unmapped keyword binding and the SDK's default `result`
+declaration. Both task paths match their declared top-level `.__wrapped__`
+selectors, with the same module, source and environment and required-success
+control. The lowering refuses other output shapes, mapped inputs and richer
+declarations such as assets and checks.
+
+The in-memory `NamedPlan` keeps the Definition ID and declared implementation
+selectors, a sorted producer slot map and the exact `(producer, selected_slot,
+consumer, parameter)`. Each entry is the existing `ObjectCodec`
+(`id: json`, `version: 1`, `max_bytes: 16777216`, no module). The ordinary
+default applies per slot: graph `Output` has no per-slot JSON byte-limit
+field. This plan contains no bytes or output receipt. During execution, the
+ordinary strict JSON encoder must encode each value of a mapping whose keys
+match the complete declared slot set. The workspace SDK's tagged JSON Result
+records are not ordinary object bytes.
 
 At the builder seam, take both declarations and the exact edge from one
 checked Definition. Pin the executable source, selectors, environment,
@@ -117,37 +127,42 @@ artifact reference. Both required slots must accept together; the consumer
 receives JSON `20`, with expected result `42`. Neither planned bindings nor
 ordinary named acceptance provide asset coverage.
 
-Two interfaces are still missing:
+Executable integration still needs two interfaces:
 
-- The graph SDK emits a workspace Definition. `flow_sdk.local.plan` and its
-  ordinary native wire carry at most one `output_codec` per task and
-  parameter-to-task bindings. There is no checked lowering from the SDK
-  Definition to a named ordinary executable plan. The private builder
-  requires its own admitted producer, independently checked consumer and
-  captured source declaration. It does not run these decorated callables.
-  The SDK Definition also describes the consumer's default `result` as
-  managed JSON; an ordinary builder must explicitly establish the consumer
-  completion contract before it can use the private slice's inline scalar
-  acceptance. Retain the named declarations and slot-qualified binding
-  through that checked seam before enabling dispatch.
-- Ordinary YAML admits `{task: producer, output: result}` and projects it
-  to a task-only binding. It rejects a producer `outputs` field and a
-  named `output: right`. Its Python lowering accepts only unadorned
-  functions. YAML parity needs the existing parser and projection to
-  preserve both per-slot codec declarations and the slot-qualified binding
-  into the same checked ordinary plan. This example establishes the Python
-  authoring boundary.
+- The executable builder needs to authenticate the exact source, callable
+  selectors and environment for both tasks and establish the consumer's native
+  completion contract. Its SDK `result` declaration is managed JSON. This
+  lowering does not infer the private slice's inline scalar contract. The
+  private builder requires its own admitted producer, independently checked
+  consumer and captured source declaration; those checks do not authorize
+  these SDK callables.
+- `flow_sdk.local.plan` and native `wire::Plan` carry at most one
+  `output_codec` per task and parameter-to-task bindings. Passing only those
+  fields to `Graph::build` erases the selected slot. The executable plan needs
+  to carry both checked producer slot declarations and the full input edge
+  into its revision and invocation binding, before deriving `TaskOwner`,
+  `NamedReturnContract` and `LocalNamedInput`. This projection has no
+  serialized form and cannot enter the execution routes.
 
-The focused source test exercises real SDK construction and normalization
-without dispatch:
+Ordinary YAML admits `{task: producer, output: result}` and projects it to
+a task-only binding. It rejects a producer `outputs` field and a named
+`output: right`. Its Python lowering accepts only unadorned functions.
+YAML parity needs the existing parser and projection to preserve both
+per-slot codec declarations and the slot-qualified binding into the same
+checked ordinary plan.
+
+The focused tests exercise real SDK construction and the checked planner
+lowering without dispatch:
 
 ```sh
 python3 -B tools/project.py test-tools --module test_named_output_authoring.py
+cargo test --offline --locked -p flow-core --test ordinary_named -- --ignored
 ```
 
-This covers the authoring part of the named R32-A adjustment. Installed
-execution and R32-S06 atomic acceptance and metadata replay are separate
-checks.
+The Rust test calls local `python3` to construct both SDK Definitions and
+runs the existing Definition normalization before lowering. It covers the
+authoring part of the named R32-A adjustment. Installed execution and
+R32-S06 atomic acceptance and metadata replay are separate checks.
 
 ### Local preview deployment recovery
 
