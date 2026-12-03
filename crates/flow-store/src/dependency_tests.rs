@@ -1221,11 +1221,26 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
 }
 
 fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8]) {
-    genuine_fixture_mode(settings, profile_bytes, false);
+    genuine_fixture_mode(settings, profile_bytes, None);
 }
 
 #[test]
 fn native_port_registry_reads_exact_admitted_named_output() {
+    port_origin_fixture(PortOriginFixture::Scalar);
+}
+
+#[test]
+fn native_port_registry_exports_admitted_named_builder_fixture() {
+    port_origin_fixture(PortOriginFixture::Named);
+}
+
+#[derive(Clone, Copy)]
+enum PortOriginFixture {
+    Scalar,
+    Named,
+}
+
+fn port_origin_fixture(fixture: PortOriginFixture) {
     genuine_fixture_mode(
         FixtureSettings {
             pure: false,
@@ -1242,7 +1257,7 @@ fn native_port_registry_reads_exact_admitted_named_output() {
             discovery_inputs: &[],
         },
         TASK_CANDIDATE_PROFILE,
-        true,
+        Some(fixture),
     );
 }
 
@@ -1597,7 +1612,12 @@ fn native_executable_origin_attempt(
     );
 }
 
-fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_origin: bool) {
+fn genuine_fixture_mode(
+    settings: FixtureSettings,
+    profile_bytes: &[u8],
+    origin_fixture: Option<PortOriginFixture>,
+) {
+    let port_origin = origin_fixture.is_some();
     let cleanup_control = cleanup::controls::requested();
     let invocation_control = invocation_segments::controls::requested();
     let FixtureSettings {
@@ -1700,10 +1720,15 @@ fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_or
             .register_source_capture_policy(&owner, &event("command", 2), &policy)
             .unwrap();
         let captured = CapturedSource::capture(
-            if port_origin {
-                b"def up(): return 20\ndef down(x, y): return x + y + 2\n"
-            } else {
-                b"def up(context): return None\ndef down(context): return None\n"
+            match origin_fixture {
+                Some(PortOriginFixture::Scalar) => {
+                    b"def up(): return 20\ndef down(x, y): return x + y + 2\n"
+                }
+                Some(PortOriginFixture::Named) => br#"# rustflow-private-named-v1: {"producer":"up","slots":{"left":{"id":"json","version":1,"max_bytes":16},"right":{"id":"json","version":1,"max_bytes":32}}}
+def up(): return {"left": False, "right": 20}
+def down(payload): return payload + 22
+"#,
+                None => b"def up(context): return None\ndef down(context): return None\n",
             },
             "python",
             policy["record_id"].as_str().unwrap(),
@@ -2412,13 +2437,22 @@ fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_or
                 assert_eq!(state(&store.connection).unwrap(), state_before);
                 let bytes = fs::read(&captured_file).unwrap();
                 let mut changed = bytes.clone();
-                changed[0] = b'#';
+                changed[0] = if changed[0] == b'#' { b'!' } else { b'#' };
                 assert_eq!(exact.callable(), ("rustflow_captured", "up"));
                 assert_eq!(exact.portable_python(), Some((3, 13)));
                 exact
                     .verify_source_and_callable(&bytes, "rustflow_captured", "up")
                     .unwrap();
-                native_executable_origin_round_trip(&exact, std::str::from_utf8(&bytes).unwrap());
+                let export = match origin_fixture.unwrap() {
+                    PortOriginFixture::Scalar => {
+                        native_executable_origin_round_trip(
+                            &exact,
+                            std::str::from_utf8(&bytes).unwrap(),
+                        );
+                        "RF_PORT_ORIGIN_FIXTURE"
+                    }
+                    PortOriginFixture::Named => "RF_NAMED_ORIGIN_FIXTURE",
+                };
                 assert_eq!(
                     exact.verify_source_and_callable(&changed, "rustflow_captured", "up"),
                     Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
@@ -2437,7 +2471,7 @@ fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_or
                         .unwrap(),
                     exact
                 );
-                if let Some(destination) = std::env::var_os("RF_PORT_ORIGIN_FIXTURE") {
+                if let Some(destination) = std::env::var_os(export) {
                     let destination = std::path::PathBuf::from(destination);
                     assert!(!destination.exists());
                     fs::write(path.join("port-origin-test.json"), object!({"binding":binding_id,"command":command,"source":String::from_utf8(fs::read(&captured_file).unwrap()).unwrap()}).to_string()).unwrap();
