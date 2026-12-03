@@ -53,10 +53,10 @@ class AdmissionBarrier(unittest.TestCase):
                 self.assertFalse((path / "assignments-1").exists())
 
 
-class DisposableService:
+class DockerEpochFixture:
     """Only a freshly created network-disabled fixture container, never a DSN."""
 
-    def __init__(self, root):
+    def __init__(self, root, entrypoint, *, mounts=()):
         docker = shutil.which("docker")
         if docker is None:
             raise RuntimeError("cached Docker PostgreSQL fixture required")
@@ -64,26 +64,10 @@ class DisposableService:
         self.name = f"rf-sql-epoch-{uuid4().hex}"
         self.control = root / "fixture-control"
         self.control.mkdir(mode=0o755)
-        self.generation_file = self.control / "socket"
-        self.generation_file.write_text("old\n", encoding="ascii")
-        self.incomplete = False
-        self.socket = "old"
         self.cid = self.call(deadline(25), "create", "--pull=never", "--network=none", "--name", self.name,
-                             "--restart=no", "--cpus=1", "--memory=320m",
-                             "--mount", f"type=bind,src={self.control},dst=/fixture,readonly",
-                             "--entrypoint=sh", "postgres:16.4", "-ec", '''
-            install -d -m 0700 -o postgres -g postgres "$PGDATA"
-            if [ ! -s "$PGDATA/PG_VERSION" ]; then
-                gosu postgres initdb --auth-local=trust --auth-host=reject -D "$PGDATA" >/dev/null
-            fi
-            install -d -m 0755 /run/epoch
-            install -d -m 0755 -o postgres -g postgres /run/epoch/old
-            install -d -m 0700 -o postgres -g postgres /run/epoch/new
-            socket=$(cat /fixture/socket)
-            if [ "$socket" = new ]; then chmod 0700 /run/epoch/old; fi
-            exec gosu postgres postgres -D "$PGDATA" -c listen_addresses= \
-                -c unix_socket_directories=/run/epoch/"$socket"
-        ''')
+                              "--restart=no", "--cpus=1", "--memory=320m",
+                              "--mount", f"type=bind,src={self.control},dst=/fixture,readonly",
+                              *mounts, "--entrypoint=sh", "postgres:16.4", "-ec", entrypoint)
 
     def call(self, cutoff, *args, check=True):
         left = (cutoff - monotonic_ns()) / 10**9
@@ -99,6 +83,27 @@ class DisposableService:
 
     def remove(self):
         self.call(deadline(15), "rm", "-fv", self.cid)
+
+
+class DisposableService(DockerEpochFixture):
+    def __init__(self, root):
+        super().__init__(root, '''
+            install -d -m 0700 -o postgres -g postgres "$PGDATA"
+            if [ ! -s "$PGDATA/PG_VERSION" ]; then
+                gosu postgres initdb --auth-local=trust --auth-host=reject -D "$PGDATA" >/dev/null
+            fi
+            install -d -m 0755 /run/epoch
+            install -d -m 0755 -o postgres -g postgres /run/epoch/old
+            install -d -m 0700 -o postgres -g postgres /run/epoch/new
+            socket=$(cat /fixture/socket)
+            if [ "$socket" = new ]; then chmod 0700 /run/epoch/old; fi
+            exec gosu postgres postgres -D "$PGDATA" -c listen_addresses= \
+                -c unix_socket_directories=/run/epoch/"$socket"
+        ''')
+        self.generation_file = self.control / "socket"
+        self.generation_file.write_text("old\n", encoding="ascii")
+        self.incomplete = False
+        self.socket = "old"
 
     def sql_args(self, user, socket, sql):
         return ("exec", "--user", user, self.cid, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-h",
