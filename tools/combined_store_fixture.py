@@ -1,0 +1,177 @@
+"""Run one affected check on the frozen combined-store cut, or print its plan."""
+
+import argparse
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from time import sleep
+
+SOURCE = "3c6414e22c025fe962902f0eeb6c51c85258d71b"
+PG = "postgres:16.4"
+MINIO = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
+CASES = {
+    "format": ("ordinary_object_postgres", "combined_format_requires_enabled_exact_graph_marker",
+               "RUSTFLOW_TEST_POSTGRES_COMBINED_FORMAT"),
+    "cutoff": ("ordinary_object_postgres", "shared_object_cutoff_caps_renewal_and_is_rechecked_after_acceptance_wait",
+               "RUSTFLOW_TEST_POSTGRES_OBJECT_CUTOFF"),
+    "named": ("native_named_acceptance_postgres", None, "M402_ISOLATED_PG_SOCKET"),
+    "ordered": ("s3_bundle_postgres", "ordered_capture::strict_order_checks_scoped_confirmation_and_native_write_anchors",
+                "RUSTFLOW_TEST_POSTGRES"),
+}
+
+
+def check_output(args, **kwargs):
+    return subprocess.check_output(args, text=True, timeout=10, **kwargs).strip()
+
+
+def verify_source(repo):
+    def git(*args):
+        return check_output(["git", "--no-optional-locks", "-C", repo, *args])
+
+    if git("rev-parse", "--show-toplevel") != str(repo) or git("rev-parse", "HEAD") != SOURCE:
+        raise ValueError(f"use a separate execution checkout at {SOURCE}")
+    if git("status", "--porcelain=v1", "--untracked-files=all"):
+        raise ValueError("execution checkout must be clean")
+
+
+def test_args(case):
+    target, test, _ = CASES[case]
+    runner = [test, "--", "--ignored", "--exact"] if test else ["--", "--ignored", "--test-threads=1"]
+    return ["--offline", "--locked", "-j2", "-p", "flow-store-postgres", "--test", target], runner
+
+
+def run_env(root):
+    # Keep toolchain/cache discovery, not inherited databases, proxies,
+    # target/runners, Docker endpoints, or credentials.
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME") if key in os.environ}
+    return {**env, "TMPDIR": str(root), "CARGO_TARGET_DIR": str(root / "target"),
+            "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+
+
+def cargo_run(args, repo, env, timeout):
+    with subprocess.Popen(args, cwd=repo, env=env, start_new_session=True) as process:
+        try:
+            code = process.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Cargo can have a compiler or the test executable as a child.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        if code:
+            raise subprocess.CalledProcessError(code, args)
+
+
+@contextmanager
+def minio(journey, image):
+    cidfile = journey.root / "minio-id"
+    name = journey.name + "-minio"
+    network = journey.name + "-objects"
+    network_id = journey.command("create private MinIO network", [*journey.docker, "network", "create",
+                                 "--driver", "bridge", network], timeout=10).strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", network_id):
+        raise ValueError(f"unconfirmed MinIO network identity; reconcile {network}")
+    try:
+        (journey.root / "minio-network-id").write_text(network_id + "\n")
+        journey.command("start private MinIO", [*journey.docker, "run", "-d", "--pull=never",
+                        "--name", name, "--cidfile", cidfile, "--memory=256m", "--cpus=1",
+                        "--network", network_id, "--tmpfs", "/data", "-p", "127.0.0.1::9000",
+                        "-e", "MINIO_ROOT_USER=fixture-user", "-e", "MINIO_ROOT_PASSWORD=fixture-password",
+                        image, "server", "/data"], timeout=20)
+        cid = cidfile.read_text().strip()
+        address = journey.command("read MinIO port", [*journey.docker, "port", cid, "9000/tcp"], timeout=5).strip()
+        match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", address)
+        if not match or int(match[1]) > 65535:
+            raise ValueError("expected one Docker-assigned IPv4 loopback port")
+        endpoint = f"http://{address}"
+        for _ in range(30):
+            if subprocess.run(["curl", "-qfsS", "--noproxy", "*", "--max-time", "1",
+                               endpoint + "/minio/health/ready"], env=journey.env, timeout=2,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                yield endpoint
+                return
+            sleep(0.2)
+        raise ValueError("private MinIO did not become ready")
+    finally:
+        if cidfile.is_file():
+            journey.command("remove private MinIO", [*journey.docker, "rm", "-fv",
+                            cidfile.read_text().strip()], timeout=30)
+        journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id], timeout=15)
+
+
+def run(repo, case):
+    # Deliberately import the existing socket-only server helper from the
+    # exact execution cut, not a modified/reimplemented setup.
+    sys.path.insert(0, str(repo / "tests/installed"))
+    from postgres_preview import Journey
+
+    docker = shutil.which("docker")
+    if docker is None or not shutil.which("cargo"):
+        raise ValueError("need local Docker and the provisioned Rust toolchain")
+    if case == "ordered":
+        curl = shutil.which("curl")
+        if curl is None or "--aws-sigv4" not in check_output([curl, "-q", "--help", "all"]):
+            raise ValueError("ordered requires curl with AWS SigV4")
+    identity = {}
+    for tag in (PG, MINIO) if case == "ordered" else (PG,):
+        image = check_output([docker, "--host=unix:///var/run/docker.sock", "image", "inspect", "--format", "{{.Id}}", tag])
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            raise ValueError(f"missing unambiguous local image identity: {tag}")
+        identity[tag] = image
+        print(f"stock image {tag}: {image}", flush=True)
+
+    root = Path(tempfile.mkdtemp(prefix="rf-combined-", dir="/tmp/opencode"))
+    print(f"private allocation: {root} (retain for evidence and cleanup checks)", flush=True)
+    env = run_env(root)
+    build, runner = test_args(case)
+    command = ["cargo", "test", *build]
+    cargo_run([*command, "--no-run"], repo, env, timeout=600)
+    verify_source(repo)
+    journey = Journey(root, Path(docker).resolve())
+    # Journey's PostgreSQL server has no published port and uses a tmpfs.
+    with journey.server(identity[PG], expected_major=16) as version:
+        if version != "160004":
+            raise ValueError(f"expected PostgreSQL 16.4, got {version}")
+        if not (journey.socket / ".s.PGSQL.5432").is_socket():
+            raise ValueError("host-visible fixture socket unavailable")
+        with minio(journey, identity[MINIO]) if case == "ordered" else nullcontext() as endpoint:
+            _, _, key = CASES[case]
+            env[key] = (str(journey.socket) if case == "named" else
+                        f"host={journey.socket} user=postgres dbname=postgres")
+            if endpoint is not None:
+                inbox = root / "inbox"
+                inbox.mkdir(mode=0o700)
+                env.update(RUSTFLOW_TEST_MINIO=endpoint, RUSTFLOW_TEST_ORDERED_SCRATCH=str(inbox))
+            cargo_run([*command, *runner], repo, env, timeout=180)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=CASES)
+    parser.add_argument("execution_checkout", type=Path)
+    parser.add_argument("--run-authorized", action="store_true", help="start new local services after coordinator approval")
+    args = parser.parse_args()
+    try:
+        if any(key.startswith("GIT_") for key in os.environ):
+            raise ValueError("unset ambient GIT_* overrides")
+        repo = args.execution_checkout.resolve(strict=True)
+        verify_source(repo)
+        build, runner = test_args(args.case)
+        print(f"source {SOURCE}; {'cargo test ' + ' '.join(build + runner)}", flush=True)
+        if args.run_authorized:
+            if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT")):
+                raise ValueError("unset ambient Docker endpoint overrides")
+            run(repo, args.case)
+    except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"combined store fixture: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
