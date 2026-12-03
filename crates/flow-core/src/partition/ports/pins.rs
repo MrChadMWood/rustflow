@@ -1,5 +1,5 @@
 //! Canonical native input pins, not an admission token or a caller decoder.
-use super::{Domain, Evidence, PortPlan, Requirements, Selection};
+use super::{Domain, Evidence, PortPlan, PortPlanBasis, Requirements, Selection};
 use flow_model::{
     Error, Limits,
     identity::{BlobHasher, CanonicalValue},
@@ -12,12 +12,14 @@ use serde::Serialize;
 use std::io::{self, Write};
 
 const FORMAT: &str = "rustflow/exact-port-pins/v1";
+const NEW_SUBMISSION_FORMAT: &str = "rustflow/new-submission-port-pins/v1";
 
 #[derive(Serialize)]
 struct Payload<'a> {
     format: &'static str,
     namespace: &'a str,
-    cut: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut: Option<String>,
     invocations: Vec<Node<'a>>,
 }
 
@@ -175,10 +177,14 @@ impl<'a> SubmissionPins<'a> {
             });
         }
         invocations.sort_unstable_by_key(|node| node.invocation);
+        let (format, namespace, cut) = match plan.basis() {
+            PortPlanBasis::AtCut(cut) => (FORMAT, cut.namespace, Some(cut.sequence.to_string())),
+            PortPlanBasis::NewSubmission { namespace } => (NEW_SUBMISSION_FORMAT, namespace, None),
+        };
         let payload = Payload {
-            format: FORMAT,
-            namespace: plan.cut.namespace,
-            cut: plan.cut.sequence.to_string(),
+            format,
+            namespace,
+            cut,
             invocations,
         };
         // Bound the borrowed serializer before creating any decoded JSON tree;
@@ -190,13 +196,13 @@ impl<'a> SubmissionPins<'a> {
         serde_json::to_writer(&mut writer, &payload).map_err(|_| Error("RESOURCE_LIMIT"))?;
         let bytes = CanonicalValue::new(&json::parse(&writer.bytes, limits)?, limits)?;
         let mut digest = BlobHasher::default();
-        digest.update(FORMAT.as_bytes())?;
+        digest.update(format.as_bytes())?;
         digest.update(b"\0")?;
         digest.update(bytes.as_bytes())?;
         Ok(Self {
             bytes,
             digest: digest.finish().0,
-            namespace: plan.cut.namespace,
+            namespace,
             invocations: payload
                 .invocations
                 .iter()

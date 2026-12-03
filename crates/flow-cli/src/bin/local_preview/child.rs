@@ -362,13 +362,39 @@ impl RequestWriter {
     }
 }
 
-fn exchange(
+pub(super) fn exchange(
+    launch: Launch<'_>,
+    module: &str,
+    frame: &[u8],
+    stages: Vec<OwnedFd>,
+    live: impl Fn() -> bool,
+    pipe_limit: Option<Duration>,
+) -> Result<Vec<u8>> {
+    exchange_inner(launch, module, frame, stages, live, pipe_limit, None)
+}
+
+#[cfg(test)]
+pub(super) fn admitted_fixture(python: &Path, frame: &[u8]) -> Result<Vec<u8>> {
+    let until = Instant::now() + PIPE_LIMIT;
+    exchange_inner(
+        Launch::Direct(python),
+        "flow_sdk._local_worker",
+        frame,
+        Vec::new(),
+        || Instant::now() < until,
+        Some(PIPE_LIMIT),
+        Some("--admitted-scalar-fixture"),
+    )
+}
+
+fn exchange_inner(
     launch: Launch<'_>,
     module: &str,
     frame: &[u8],
     mut stages: Vec<OwnedFd>,
     live: impl Fn() -> bool,
     pipe_limit: Option<Duration>,
+    fixture_arg: Option<&str>,
 ) -> Result<Vec<u8>> {
     if frame.len() > MAX_REQUEST_BYTES || stages.len() > MAX_STAGE_FDS || !live() {
         return Err(Error::Child);
@@ -381,6 +407,7 @@ fn exchange(
             command
                 .args(["-I", "-m", module])
                 .args(socket_mode.then_some(STAGE_ARG))
+                .args(fixture_arg)
                 .env_clear()
                 .stderr(Stdio::null());
             (command, Ownership::Direct)

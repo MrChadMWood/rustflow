@@ -331,7 +331,7 @@ fn validate_shared_records(body: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-fn admission_record<'a>(body: &'a Value, field: &str) -> &'a Value {
+pub(super) fn admission_record<'a>(body: &'a Value, field: &str) -> &'a Value {
     if !body["context"]["workflow_scope"].is_null() && SHARED_WORKFLOW_RECORDS.contains(&field) {
         &body["context"]["workflow_scope"][field]
     } else {

@@ -1221,6 +1221,32 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
 }
 
 fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8]) {
+    genuine_fixture_mode(settings, profile_bytes, false);
+}
+
+#[test]
+fn native_port_registry_reads_exact_admitted_named_output() {
+    genuine_fixture_mode(
+        FixtureSettings {
+            pure: false,
+            value_len: 64,
+            file_completion_abort: None,
+            mapped: false,
+            diagnostic_budget: None,
+            completion_scope: false,
+            task_candidate: true,
+            cancellation_controls: false,
+            sealing: false,
+            guard_measurement: false,
+            discovery: None,
+            discovery_inputs: &[],
+        },
+        TASK_CANDIDATE_PROFILE,
+        true,
+    );
+}
+
+fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_origin: bool) {
     let cleanup_control = cleanup::controls::requested();
     let invocation_control = invocation_segments::controls::requested();
     let FixtureSettings {
@@ -1323,7 +1349,11 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
             .register_source_capture_policy(&owner, &event("command", 2), &policy)
             .unwrap();
         let captured = CapturedSource::capture(
-            b"def up(context): return None\ndef down(context): return None\n",
+            if port_origin {
+                b"def up(): return 20\ndef down(x, y): return x + y + 2\n"
+            } else {
+                b"def up(context): return None\ndef down(context): return None\n"
+            },
             "python",
             policy["record_id"].as_str().unwrap(),
             p.limits,
@@ -1361,7 +1391,7 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
         let sdk = b"native fixture SDK observation";
         let environment = record(
             "environment",
-            object!({"interpreter_identity":interpreter,"interpreter_digest":interpreter_digest,"abi":"fixture-abi","platform_profile_id":p.profile_id,
+            object!({"interpreter_identity":interpreter,"interpreter_digest":interpreter_digest,"abi":if port_origin { "cpython-313-fixture" } else { "fixture-abi" },"platform_profile_id":p.profile_id,
             "dependency_files":[{"path":"builtin:flow_sdk/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
             {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
             {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
@@ -1457,11 +1487,11 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
                     .to_string()
                     .into();
             }
-            let mut result = object!({"path":name,"implementation":{"kind":"python","module":"rustflow_captured","qualname":format!("{name}.__wrapped__"),"source_identity":implementation,"environment_id":environment["record_id"]},
+            let mut result = object!({"path":name,"implementation":{"kind":"python","module":"rustflow_captured","qualname":if port_origin { name.to_owned() } else { format!("{name}.__wrapped__") },"source_identity":implementation,"environment_id":environment["record_id"]},
             "bindings":bindings,"outputs":[{"name":"result","optional":false,"codec":if file {"file"} else {"json"},"codec_version":"1","schema_id":null,"managed":true}],"control_rule":"all_success",
             "effect_contract":{"kind":if pure {"PURE"} else {"OPAQUE"},"adapter_id":null,"scope_id":null,"dedup_contract_id":null},"dependency_contract":{"mode":if pure {"DECLARED_TRUSTED"} else {"OPAQUE_NONCACHEABLE"},"code_ids":[implementation],"environment_id":environment["record_id"],"context_fields":[],"scope_observation_ids":[]},
             "configuration":{"tag":"map","entries":{}},"execution_policy_id":execution["record_id"],"resources":task_resources,"mapping_id":null,"partition_policy_id":null,"branch_contract_id":null,"continuation_contract_id":null,"required_validator_ids":[]});
-            if mapped && name != "down" {
+            if (mapped && name != "down") || (port_origin && name == "up") {
                 result["outputs"].as_array_mut().unwrap().insert(0,
                     object!({"name":"other","optional":false,"codec":"json","codec_version":"1","schema_id":null,"managed":true}));
             }
@@ -1764,128 +1794,148 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
                 assert_eq!(state(&store.connection).unwrap(), before_selection);
             }
         }
-        for commands in [
-            object!({"down":event("command",20)}),
+        if !port_origin {
+            for commands in [
+                object!({"down":event("command",20)}),
+                if mapped || with_asset_reads {
+                    object!({"down":event("command",20),"up":event("command",10),"unknown":event("command",15)})
+                } else {
+                    object!({"down":event("command",20),"up":event("command",10),"unused":event("command",15)})
+                },
+            ] {
+                assert_eq!(
+                    store.begin_workflow(&workflow_command, &event("run", 9), &commands),
+                    Err(Error("INVALID_WORKFLOW_SCOPE"))
+                );
+                assert_eq!(state(&store.connection).unwrap(), before_selection);
+            }
+            let mut children = object!({"down":event("command",20),"up":event("command",10)});
+            declared_expansion_controls::commands(&mut children);
+            if collection_controls::requested() {
+                children["collector"] = event("command", 30).into();
+            }
             if mapped || with_asset_reads {
-                object!({"down":event("command",20),"up":event("command",10),"unknown":event("command",15)})
-            } else {
-                object!({"down":event("command",20),"up":event("command",10),"unused":event("command",15)})
-            },
-        ] {
-            assert_eq!(
-                store.begin_workflow(&workflow_command, &event("run", 9), &commands),
-                Err(Error("INVALID_WORKFLOW_SCOPE"))
-            );
-            assert_eq!(state(&store.connection).unwrap(), before_selection);
-        }
-        let mut children = object!({"down":event("command",20),"up":event("command",10)});
-        declared_expansion_controls::commands(&mut children);
-        if collection_controls::requested() {
-            children["collector"] = event("command", 30).into();
-        }
-        if mapped || with_asset_reads {
-            children["unused"] = event("command", 15).into();
-        }
-        let operation =
-            read_operation::Operation::begin(&store.connection, &p, Instant::now()).unwrap();
-        let work = read_operation::remaining_work(&store.connection);
-        workflows::arm_preparation_probe();
-        let probed = store.begin_workflow(&workflow_command, &event("run", 9), &children);
-        assert_eq!(probed, Err(Error("WORKFLOW_PREPARATION_PROBE")));
-        let preparation_cost =
-            work - workflows::take_preparation_remaining().expect("real pre-write gate reached");
-        assert_eq!(
-            operation.finish(&store.connection, probed),
-            Err(Error("WORKFLOW_PREPARATION_PROBE"))
-        );
-        assert_eq!(state(&store.connection).unwrap(), before_selection);
-        for allowed in [preparation_cost - 1, 0] {
+                children["unused"] = event("command", 15).into();
+            }
             let operation =
                 read_operation::Operation::begin(&store.connection, &p, Instant::now()).unwrap();
-            read_operation::step(&store.connection, work - allowed).unwrap();
-            let refused = store.begin_workflow(&workflow_command, &event("run", 9), &children);
-            assert_eq!(refused, Err(Error("RESOURCE_LIMIT")));
+            let work = read_operation::remaining_work(&store.connection);
+            workflows::arm_preparation_probe();
+            let probed = store.begin_workflow(&workflow_command, &event("run", 9), &children);
+            assert_eq!(probed, Err(Error("WORKFLOW_PREPARATION_PROBE")));
+            let preparation_cost = work
+                - workflows::take_preparation_remaining().expect("real pre-write gate reached");
             assert_eq!(
-                operation.finish(&store.connection, refused),
-                Err(Error("RESOURCE_LIMIT"))
+                operation.finish(&store.connection, probed),
+                Err(Error("WORKFLOW_PREPARATION_PROBE"))
             );
             assert_eq!(state(&store.connection).unwrap(), before_selection);
-        }
-        let operation =
-            read_operation::Operation::begin(&store.connection, &p, Instant::now()).unwrap();
-        read_operation::step(&store.connection, work - preparation_cost).unwrap();
-        let began = store
-            .begin_workflow(&workflow_command, &event("run", 9), &children)
-            .unwrap();
-        operation.finish(&store.connection, Ok(())).unwrap();
-        assert_eq!(began["command"], workflow_command);
-        if discovery.is_some() {
-            let before = state(&store.connection).unwrap();
-            assert_eq!(
-                store
-                    .prepare_workflow_keyed_expansion(&workflow_id, "down", &event("command", 244))
-                    .err()
-                    .map(|e| e.0),
-                Some("WORKFLOW_PARENT_NOT_COMPLETE")
-            );
-            assert_eq!(state(&store.connection).unwrap(), before);
-        }
-        if cancellation_controls {
-            let measured = cancellation_controls::measure(&mut store, &workflow_id, "up");
-            // Test-only diagnostic ceilings, not valid successor profiles or a
-            // claim to support smaller public transaction envelopes.
-            batch_short.payload["limits"]["transaction_batch_bytes"] =
-                (measured.batch_bytes - 1).to_string().into();
-            batch_exact.payload["limits"]["transaction_batch_bytes"] =
-                measured.batch_bytes.to_string().into();
-            cancellation_controls::verify(
-                &mut store,
-                &p,
-                &batch_short,
-                &batch_exact,
-                &workflow_id,
-                "up",
-                measured,
-            );
-            break 'native_fixture;
-        }
-        let operation =
-            read_operation::Operation::begin(&store.connection, &p, Instant::now()).unwrap();
-        let initial_work = read_operation::remaining_work(&store.connection);
-        let initial_proof = workflows::initial(&store.connection, &p, &workflow_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            initial_proof["records"]["plan"]["payload"]["selected_units"]
-                .as_array()
-                .unwrap()
-                .len(),
-            workflow_command["arguments"]["targets"]
-                .as_array()
-                .unwrap()
-                .len()
-        );
-        let plan_cost = initial_work - read_operation::remaining_work(&store.connection);
-        operation.finish(&store.connection, Ok(())).unwrap();
-        let before_budget = state(&store.connection).unwrap();
-        for allowed in [plan_cost - 1, 0] {
+            for allowed in [preparation_cost - 1, 0] {
+                let operation =
+                    read_operation::Operation::begin(&store.connection, &p, Instant::now())
+                        .unwrap();
+                read_operation::step(&store.connection, work - allowed).unwrap();
+                let refused = store.begin_workflow(&workflow_command, &event("run", 9), &children);
+                assert_eq!(refused, Err(Error("RESOURCE_LIMIT")));
+                assert_eq!(
+                    operation.finish(&store.connection, refused),
+                    Err(Error("RESOURCE_LIMIT"))
+                );
+                assert_eq!(state(&store.connection).unwrap(), before_selection);
+            }
             let operation =
                 read_operation::Operation::begin(&store.connection, &p, Instant::now()).unwrap();
-            read_operation::step(&store.connection, initial_work - allowed).unwrap();
-            let refused = workflows::initial(&store.connection, &p, &workflow_id);
-            assert!(refused.is_err());
-            assert_eq!(
-                operation.finish(&store.connection, refused).map(|_| ()),
-                Err(Error("RESOURCE_LIMIT"))
-            );
-            assert_eq!(state(&store.connection).unwrap(), before_budget);
-        }
-        assert_eq!(
-            workflows::initial(&store.connection, &p, &workflow_id)
+            read_operation::step(&store.connection, work - preparation_cost).unwrap();
+            let began = store
+                .begin_workflow(&workflow_command, &event("run", 9), &children)
+                .unwrap();
+            operation.finish(&store.connection, Ok(())).unwrap();
+            assert_eq!(began["command"], workflow_command);
+            if discovery.is_some() {
+                let before = state(&store.connection).unwrap();
+                assert_eq!(
+                    store
+                        .prepare_workflow_keyed_expansion(
+                            &workflow_id,
+                            "down",
+                            &event("command", 244)
+                        )
+                        .err()
+                        .map(|e| e.0),
+                    Some("WORKFLOW_PARENT_NOT_COMPLETE")
+                );
+                assert_eq!(state(&store.connection).unwrap(), before);
+            }
+            if cancellation_controls {
+                let measured = cancellation_controls::measure(&mut store, &workflow_id, "up");
+                // Test-only diagnostic ceilings, not valid successor profiles or a
+                // claim to support smaller public transaction envelopes.
+                batch_short.payload["limits"]["transaction_batch_bytes"] =
+                    (measured.batch_bytes - 1).to_string().into();
+                batch_exact.payload["limits"]["transaction_batch_bytes"] =
+                    measured.batch_bytes.to_string().into();
+                cancellation_controls::verify(
+                    &mut store,
+                    &p,
+                    &batch_short,
+                    &batch_exact,
+                    &workflow_id,
+                    "up",
+                    measured,
+                );
+                break 'native_fixture;
+            }
+            let operation =
+                read_operation::Operation::begin(&store.connection, &p, Instant::now()).unwrap();
+            let initial_work = read_operation::remaining_work(&store.connection);
+            let initial_proof = workflows::initial(&store.connection, &p, &workflow_id)
                 .unwrap()
-                .unwrap(),
-            initial_proof
-        );
+                .unwrap();
+            assert_eq!(
+                initial_proof["records"]["plan"]["payload"]["selected_units"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                workflow_command["arguments"]["targets"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            );
+            let plan_cost = initial_work - read_operation::remaining_work(&store.connection);
+            operation.finish(&store.connection, Ok(())).unwrap();
+            let before_budget = state(&store.connection).unwrap();
+            for allowed in [plan_cost - 1, 0] {
+                let operation =
+                    read_operation::Operation::begin(&store.connection, &p, Instant::now())
+                        .unwrap();
+                read_operation::step(&store.connection, initial_work - allowed).unwrap();
+                let refused = workflows::initial(&store.connection, &p, &workflow_id);
+                assert!(refused.is_err());
+                assert_eq!(
+                    operation.finish(&store.connection, refused).map(|_| ()),
+                    Err(Error("RESOURCE_LIMIT"))
+                );
+                assert_eq!(state(&store.connection).unwrap(), before_budget);
+            }
+            assert_eq!(
+                workflows::initial(&store.connection, &p, &workflow_id)
+                    .unwrap()
+                    .unwrap(),
+                initial_proof
+            );
+        }
+        let port_binding = port_origin.then(|| {
+            let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
+            let key = asset_record(&mut store, &owner, 380, "asset_key", object!({"namespace":"fixture","path":["named"]}));
+            let asset = asset_record(&mut store, &owner, 381, "asset_definition", object!({"asset_key_id":key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
+            let producer = asset_record(&mut store, &owner, 382, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":key,"asset_definition_id":asset,"output":{"task_path":"up","output_name":"other"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":[{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}));
+            let binding = asset_record(&mut store, &owner, 383, "asset_binding", object!({"asset_key_id":key,"asset_definition_id":asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":producer,"output":{"task_path":"up","output_name":"other"}}}));
+            let result_key = asset_record(&mut store, &owner, 384, "asset_key", object!({"namespace":"fixture","path":["ordinary"]}));
+            let result_asset = asset_record(&mut store, &owner, 385, "asset_definition", object!({"asset_key_id":result_key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
+            let result_producer = asset_record(&mut store, &owner, 386, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":result_key,"asset_definition_id":result_asset,"output":{"task_path":"up","output_name":"result"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":[{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}));
+            let result_binding = asset_record(&mut store, &owner, 387, "asset_binding", object!({"asset_key_id":result_key,"asset_definition_id":result_asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":result_producer,"output":{"task_path":"up","output_name":"result"}}}));
+            (key, binding, result_binding, scope, Snapshot::open(&path, &p).unwrap())
+        });
         let mut upstream = None;
         let mut downstream = String::new();
         let mut deferred_input_controls = None;
@@ -1893,7 +1943,9 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
             let command_id = event("command", n);
             let header = state(&store.connection).unwrap();
             let mut command = object!({"schema_version":1,"command_id":command_id,"workspace":header["workspace_id"],"operation":"run","arguments":{"construction_id":construction,"construction_request_digest":constructed["request_digest"],"task_path":name},"profile_id":p.profile_id,"trust_grants":[],"expected_incarnation":owner.incarnation});
-            command["arguments"]["workflow_id"] = workflow_id.clone().into();
+            if !port_origin {
+                command["arguments"]["workflow_id"] = workflow_id.clone().into();
+            }
             if let Some(assignments) = &assignments {
                 command["arguments"]["partition"] = assignments[name].clone();
             }
@@ -1934,7 +1986,11 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
                     selection: Selection {
                         interpreter_identity: &interpreter,
                         interpreter_digest: &interpreter_digest,
-                        abi: "fixture-abi",
+                        abi: if port_origin {
+                            "cpython-313-fixture"
+                        } else {
+                            "fixture-abi"
+                        },
                         profile_id: &p.profile_id,
                     },
                     binding: &binding,
@@ -1948,6 +2004,98 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
                 continue;
             }
             let admitted = admitted.unwrap_or_else(|error| panic!("admit {name}: {error:?}"));
+            if let Some((key, binding_id, result_binding, scope, old)) = port_binding {
+                assert_eq!(name, "up");
+                let command = command["command_id"].as_str().unwrap();
+                assert_eq!(
+                    old.read_admitted_port_origin(command, &binding_id),
+                    Err(Error("PORT_ADMISSION_NOT_AT_CUT"))
+                );
+                let reader = Snapshot::open(&path, &p).unwrap();
+                let state_before = state(&store.connection).unwrap();
+                let exact = reader
+                    .read_admitted_port_origin(command, &binding_id)
+                    .unwrap();
+                assert_eq!(
+                    reader.read_admitted_port_origin(command, &result_binding),
+                    Err(Error("RESERVED_RESULT_PORT"))
+                );
+                assert_eq!(
+                    exact,
+                    reader
+                        .read_admitted_port_origin(command, &binding_id)
+                        .unwrap()
+                );
+                assert_eq!(
+                    exact.port().owner().definition_id(),
+                    definition["record_id"]
+                );
+                assert_eq!(exact.port().owner().task_path(), "up");
+                assert_eq!(exact.port().name(), "other");
+                assert_eq!(
+                    exact.admitted_plan_id(),
+                    admitted.receipt()["plan"]["record_id"]
+                );
+                assert_eq!(
+                    exact.source_digest(),
+                    admitted.receipt()["context"]["source_digest"]
+                );
+                assert_eq!(exact.environment_id(), environment["record_id"]);
+                assert_eq!(exact.slice().asset_key_id(), key);
+                assert!(exact.slice().partition().is_none());
+                assert_eq!(exact.slot().binding, binding_id);
+                let coordinate = flow_model::release::AssetCoordinate {
+                    asset_key_id: key,
+                    scope: serde_json::from_value(scope).unwrap(),
+                    partition: None,
+                };
+                assert_eq!(exact.slot().coordinate, coordinate.id(p.limits).unwrap());
+                let contract = flow_model::result_bundle::MaterializedOutputContract::new(vec![
+                    exact.slot().clone(),
+                ])
+                .unwrap();
+                assert_eq!(
+                    contract.writes("fixture").unwrap().scopes(),
+                    std::slice::from_ref(exact.write_scope())
+                );
+                assert_eq!(state(&store.connection).unwrap(), state_before);
+                let bytes = fs::read(&captured_file).unwrap();
+                let mut changed = bytes.clone();
+                changed[0] = b'#';
+                assert_eq!(exact.callable(), ("rustflow_captured", "up"));
+                assert_eq!(exact.portable_python(), Some((3, 13)));
+                exact
+                    .verify_source_and_callable(&bytes, "rustflow_captured", "up")
+                    .unwrap();
+                assert_eq!(
+                    exact.verify_source_and_callable(&changed, "rustflow_captured", "up"),
+                    Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
+                );
+                assert_eq!(
+                    exact.verify_source_and_callable(&bytes, "_flow_local_source", "up"),
+                    Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"))
+                );
+                fs::write(&captured_file, changed).unwrap();
+                let rejected = reader.read_admitted_port_origin(command, &binding_id);
+                fs::write(&captured_file, bytes).unwrap();
+                assert_eq!(rejected, Err(Error("CORRUPT_SOURCE_BYTES")));
+                assert_eq!(
+                    reader
+                        .read_admitted_port_origin(command, &binding_id)
+                        .unwrap(),
+                    exact
+                );
+                if let Some(destination) = std::env::var_os("RF_PORT_ORIGIN_FIXTURE") {
+                    let destination = std::path::PathBuf::from(destination);
+                    assert!(!destination.exists());
+                    fs::write(path.join("port-origin-test.json"), object!({"binding":binding_id,"command":command,"source":String::from_utf8(fs::read(&captured_file).unwrap()).unwrap()}).to_string()).unwrap();
+                    drop(reader);
+                    drop(old);
+                    drop(store);
+                    fs::rename(&path, &destination).unwrap();
+                }
+                return;
+            }
             if guard_measurement && name == "up" {
                 discovery_controls::ordinary_guard_history_controls(
                     &mut store,

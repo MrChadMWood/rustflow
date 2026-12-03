@@ -15,6 +15,197 @@ so unrelated safe work remains runnable.
 See [worker placement predicates](../worker-policy.md) for the pure task-group
 and hard-eligibility API and its proposed claim integration boundary.
 
+### Exact asset-port planning (finite native slice)
+
+Authoring can lower to `flow_model::workflow::partitions::ports`: a `TaskOwner`
+is `(definition_id, task_path)`, and a `TaskPort` adds `(direction, name)`. The
+output name `result` is reserved for ordinary results; it cannot be a source of
+asset evidence. An `AssetSlice` is `(asset_key_id, Option<PartitionSelection>)`.
+`None` denotes **one unpartitioned slice**. Use an empty list for zero slices.
+
+`flow_core::partition::ports` takes one ordered slice list per output. An input
+names an exact upstream output port and selects its own ordered list, either
+explicitly or via `MappedPortInput` (input, upstream output, relation revision,
+target anchors). Target anchors do not have to be a subset of any output list.
+The finite relation is source-to-target; the planner traverses it backward at
+the original cut. It uses registered partition spaces and optional TIME pins;
+mapped slices use canonical source-member order, while explicit lists preserve
+caller order. A valid relation with no selected edges is `NoDependencies`; an
+unavailable relation, wrong revision, or inconsistent endpoint is a refusal.
+A required slice can remain `Missing` without erasing the dependency. Only an
+accepted materialization for the exact port and slice can satisfy a retained
+requirement; a selected in-plan producer instead leaves it `Planned`. Cycle
+checking uses those concrete invocation edges, so a dependency on an earlier
+slice of the same task can be acyclic.
+
+`ports::pins::SubmissionPins` encodes only a resolved plan. Version 1 is bounded
+canonical JSON: namespace and decimal cut, sorted native invocation identities
+and port names, and ordered slice arrays. Each mapped input retains its relation
+revision, anchors and both pinned domains, even when empty. `Planned` stores
+the exact producer invocation, not a temporary batch offset; `Accepted` stores
+the exact native commit and materialization ID, not an ordinary result ID.
+`verify_retained` compares bytes with an independently resolved plan. It does
+not decode an `Accepted` assertion into evidence. `bind_inputs` combines the
+plan digest with the invocation ID and the existing input digest; it does not
+overwrite the native ordinary output contract.
+
+`plan_new_submission` is the cut-free preparation path: every nonempty input
+must match an exact output on a producer in the same new batch. It refuses
+mapped inputs (even empty mappings) and dependencies outside the batch, and
+cannot call a history reader. Its separately versioned canonical pins omit the
+cut entirely. An explicitly empty exact list remains `NoDependencies`; it is
+not a way to encode a missing required slice.
+
+**Native persistence is not enabled.** SQLite and PostgreSQL currently retain
+an opaque `Invocation.inputs` digest and use task-success predecessor edges.
+`materializations(commit)` exposes accepted binding/coordinate projections,
+not an authenticated `(namespace, cut, producer port, slice)` lookup. Do not
+submit these pins through a regular command and mistake storage of the digest
+for enforcement.
+
+For planned-only submission, the missing decision is which existing trusted
+registration path supplies the binding from a native executable definition
+and task ID to its declared asset port and exact slice, and from that slice
+to its native output `(binding, coordinate)` and stable write scope. The
+workspace SQLite registry authenticates `ProducerBinding` and `AssetBinding`
+against workflow admission; it is not the `SqliteTaskStore` registration or
+transaction backing native claims, and `PostgresTasks` has no corresponding
+registry lookup. Native output contracts validate opaque IDs and stable scope
+keys; neither matching them transactionally nor hashing the port plan proves
+their association with the registry. The planned-only route needs a shared
+way to import or resolve those existing authenticated declarations into one
+immutable native submission, not a second caller-defined binding authority.
+Only then can claims use existing accepted bundles for in-batch producers
+without any historical acceptance cut.
+
+`Snapshot::read_admitted_port_origin` implements the workspace side of this
+bridge for one named, unpartitioned managed output. It reads the exact workspace
+admission and registered binding closure in one read transaction, checks the
+producer definition, environment, task and declared output, and derives the
+canonical coordinate and whole-asset write key. Registration must be visible
+at the original admission's registry cut. The registry sequence is not a
+native acceptance cut. Partitioned/TIME writes and the reserved ordinary
+`result` port are refused by this adapter.
+
+The workspace proof also requires the exact unmapped, unpartitioned `EXECUTE`
+unit in the authenticated workspace Plan. It binds that Plan to the admission's
+workspace, Definition, environment and source map, rereads and verifies the
+captured source bytes, and applies the existing prepared implementation and
+callable checks where supported. The returned Plan ID is a workspace identity
+only; the adapter neither interprets a native executable plan nor authorizes
+execution.
+
+The missing link is a **retained executable-origin association**: a native
+invocation row or immutable executable plan that binds its exact invocation
+and executable revision to the authenticated workspace admission digest and
+its Definition/task. The workspace admission already authenticates its own
+source, environment and callable. The local preview's native definition pin
+is instead the digest of the preview's `wire::Plan`. The executable entries
+in `local_preview::runner::Graph::new` come from that plan's source and task
+names, not from workspace-selected callables and admitted environments. The
+workspace runner uses its own admission and task permit, not a native
+`InvocationId`. Generic native submission and recovery retain only the
+executable digest. There is no production builder between those paths that
+derives or verifies the actual executable entry from the admitted source,
+callable and environment and assigns the exact native invocation. This is the
+missing producer of the association; equal task names or a pair of digests
+cannot supply it. Neither store consumes this origin or persists a partial
+association. The bridge must lower an executable entry from the authenticated
+origin (or check its actual source, callable and environment against that
+origin) before binding it to a native invocation. Retain the resulting
+association with the exact planned edges and verify it on replay and restore.
+
+The test-only `port_origin::prepare` experiment uses the same `Graph` builder
+and worker exchange as the local preview, with a distinct executable revision
+for the admitted selector. It checks captured source and the exact admitted
+`rustflow_captured` top-level callable against the builder's entry. The worker
+checks its own CPython language level before executing an import-free module
+of plain scalar functions; decorators, prepared SDK callables, and extra
+dependencies are not supported. Workspace bootstrap dependencies are not
+application imports on this route. The fixture's launch option is not emitted
+by normal commands, and the ordinary worker request rejects this frame. A
+check-only frame validates the declaration and the actual worker's language
+level without executing the module. No executable image digest, host tuple,
+or diagnostic `PreviewEnvironment` is used as compatibility evidence.
+
+The fixture first obtains the relation, then executes a workspace-admitted
+producer (`20`). The consumer selects `up.other` by the relation's exact
+invocation (not `up.result`) and passes it as `down(payload)` through the
+ordinary worker exchange (`42`). This tests an in-memory named selection, not
+named acceptance or a workspace-admitted consumer. For the native named
+consumer, use the M4-02 `named_dependency_exact_argument_and_metadata_only_resume`
+case: bind `consumer.payload` to `producer.right` from the relation's invocation,
+then load that slot from its exact accepted receipt under the retained named
+contract. Neither the producer's ordinary return nor a sibling slot qualifies.
+
+The proposed shared consumer relation is
+`(workspace_id, workspace_admission_digest, definition_id, task_path) ↔`
+`(native_namespace, invocation_id, executable_revision)`. A trusted builder
+must create it from the checked entry and its actual bound environment, never
+from two caller-selected identities. Private named output consumers use the
+relation to identify the invocation that owns their accepted output contract;
+planned port consumers additionally join that invocation's exact port and slice
+to its retained native slot and stable write scope. The relation would establish
+neither a materialization nor dispatch authority, and pins no registry
+sequence or acceptance cut. The fixture hands the relation and ordinary result
+to its consumer in memory. Neither store consumes it yet.
+
+Minimum producer-side retention handoff: the workspace already retains the
+admission digest, Definition/task, captured source identity/bytes, callable,
+and environment declaration. The native invocation already retains its ID,
+executable revision (`definition`), inputs digest and output-contract digest.
+Reuse those fields; add only one versioned immutable executable-origin pin
+to the native plan submission and exact invocation read/replay path. That pin
+names the authenticated workspace admission and verification rule and is bound
+to the invocation and executable revision in the same transaction. If recovery
+cannot independently load the pinned workspace registry/capture, retain the
+minimal verified executable selection (exact source reference, module, callable,
+and portable requirements) with that pin rather than relinking by task name.
+The worker observation is not a durable grant: compare the actual runtime again
+before the body on every attempt. Resume must match the retained origin and not
+fall back to the ordinary selector when absent or mismatched. Keep this route
+outside ordinary claim/resume until native enforcement, completion, and restore
+are composed together. No separate registration or historical cut is needed.
+
+The native owner should key the origin pin by native namespace and exact
+`(run, revision, task)`, and compare the pin alongside the full `Invocation`
+on replay. The v1 payload needs workspace ID, admission digest and a stable
+admission locator, Definition ID and task path, plus the selector and
+compatibility rule revision. Bind it to `Invocation.definition` (the executable
+revision); do not reinterpret that field as the workspace Definition ID. Use a
+single typed `submit` parameter and corresponding exact read result on both
+stores, rather than independent setters or a generic metadata map. If the read
+cannot reauthenticate the immutable workspace admission, include the verified
+source identity, module, qualified callable and Python requirement in the pin;
+access to the source bytes still has to be provisioned. Compare full canonical
+pin bytes on exact replay. For a route requiring the pin, absence or mismatch
+refuses before body selection; a plain invocation read or successful check-only
+frame is not a dispatch grant. Named consumers join by the same `TaskOwner` and
+`TaskPort::named_output`; asset planners refuse named outputs even when their
+owner and name match an asset port.
+
+Once that bridge is agreed, the coordinated integration needs to:
+
+1. Extend the shared native plan submission to atomically retain the canonical
+   pins with the invocation rows, verify their input-digest joins, and verify
+   exact replay. Authenticate port declarations, domains, mappings and TIME
+   bindings from retained definitions and registries (at the same cut for
+   historical planning, rather than supplying a synthetic cut for new work).
+2. Join the native accepted receipt and exact output slot back to its retained
+   producer port/slice, with visibility in the authoritative native acceptance
+   order used for the cut. Reuse the native receipt and history authority; an
+   unsequenced commit lookup, a task-success flag, and reported/foreign output
+   metadata cannot prove that join.
+3. Enforce exact asset readiness and output acceptance under the existing native
+   transactions on both stores. A planned edge needs the named invocation's
+   accepted slice, not just predecessor success. A missing historical slice
+   cannot be silently rebound to a later cut. Preserve these checks on replay
+   and restore and keep ordinary result contracts independent.
+
+Calendar data can compile a finite relation before planning, but sparse calendar
+membership does not itself prove expected coverage. No submission, claim, or
+acceptance path uses these pins yet.
+
 `partition::stable_write::bind_partition_write` derives a stable write scope
 for a single dynamic typed axis. The trusted planner supplies the asset's
 membership lineage anchor, the same revision or a validated direct successor,

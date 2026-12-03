@@ -2,7 +2,7 @@
 //! Result proves accepted asset evidence.
 use flow_model::{
     Error, Limits, asset,
-    native_task::InvocationId,
+    native_task::{InvocationId, valid_key},
     partition::{PartitionSelection, PartitionSubset, PinnedSpace, time::InvocationTimePin},
     workflow::partitions::ports::{
         AssetSlice, Direction, MappedPortInput, MaterializationPin, PortCut, TaskOwner, TaskPort,
@@ -197,15 +197,25 @@ pub enum Requirements<'a> {
 
 #[derive(Debug)]
 pub struct PortPlan<'a> {
-    cut: PortCut<'a>,
+    basis: PortPlanBasis<'a>,
     batch: &'a [InvocationPorts<'a>],
     /// One input-plan list per invocation, in batch order.
     inputs: Vec<Vec<InputPlan<'a>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortPlanBasis<'a> {
+    AtCut(PortCut<'a>),
+    /// No historical lookup or numeric acceptance cut. Dependencies can only
+    /// come from invocations in the same new submission.
+    NewSubmission {
+        namespace: &'a str,
+    },
+}
+
 impl<'a> PortPlan<'a> {
-    pub fn cut(&self) -> PortCut<'a> {
-        self.cut
+    pub fn basis(&self) -> PortPlanBasis<'a> {
+        self.basis
     }
     pub fn batch(&self) -> &'a [InvocationPorts<'a>] {
         self.batch
@@ -232,6 +242,44 @@ pub fn plan<'a>(
     ) -> Result<Option<MaterializationPin>, Error>,
 ) -> Result<PortPlan<'a>, Error> {
     cut.validate()?;
+    resolve(
+        batch,
+        declared_outputs,
+        PortPlanBasis::AtCut(cut),
+        max_entries,
+        &mut |port, slice| accepted(cut, port, slice),
+    )
+}
+
+/// Prepare only explicit dependencies on invocations in this new submission.
+/// There is no history reader and no cut to manufacture. A mapped input needs
+/// registered domains at a real cut, so this path refuses it even if empty.
+/// The store must still authenticate declarations and invocations at submission.
+pub fn plan_new_submission<'a>(
+    batch: &'a [InvocationPorts<'a>],
+    declared_outputs: &BTreeSet<TaskPort>,
+    namespace: &'a str,
+    max_entries: usize,
+) -> Result<PortPlan<'a>, Error> {
+    if !valid_key(namespace) || batch.is_empty() {
+        return Err(Error("INVALID_PORT_SUBMISSION"));
+    }
+    resolve(
+        batch,
+        declared_outputs,
+        PortPlanBasis::NewSubmission { namespace },
+        max_entries,
+        &mut |_, _| Err(Error("PORT_DEPENDENCY_OUTSIDE_SUBMISSION")),
+    )
+}
+
+fn resolve<'a>(
+    batch: &'a [InvocationPorts<'a>],
+    declared_outputs: &BTreeSet<TaskPort>,
+    basis: PortPlanBasis<'a>,
+    max_entries: usize,
+    accepted: &mut impl FnMut(&TaskPort, &AssetSlice) -> Result<Option<MaterializationPin>, Error>,
+) -> Result<PortPlan<'a>, Error> {
     let mut budget = max_entries;
     let mut charge = |count| {
         budget = budget.checked_sub(count).ok_or(Error("RESOURCE_LIMIT"))?;
@@ -286,8 +334,11 @@ pub fn plan<'a>(
             }
             let slices = match binding.selection {
                 Selection::Exact(slices) => slices,
+                Selection::Mapped(_) if matches!(basis, PortPlanBasis::NewSubmission { .. }) => {
+                    return Err(Error("PORT_MAPPING_REQUIRES_CUT"));
+                }
                 Selection::Mapped(selected)
-                    if selected.cut == cut
+                    if basis == PortPlanBasis::AtCut(selected.cut)
                         && selected.binding.input == binding.input
                         && selected.binding.upstream == binding.upstream =>
                 {
@@ -347,7 +398,7 @@ pub fn plan<'a>(
             if let Requirements::Required(required) = &mut input.requirements {
                 for (slice, evidence) in required {
                     if *evidence == Evidence::Missing
-                        && let Some(materialization) = accepted(cut, input.binding.upstream, slice)?
+                        && let Some(materialization) = accepted(input.binding.upstream, slice)?
                     {
                         *evidence = Evidence::Accepted(materialization);
                     }
@@ -356,7 +407,7 @@ pub fn plan<'a>(
         }
     }
     Ok(PortPlan {
-        cut,
+        basis,
         batch,
         inputs: plans,
     })
