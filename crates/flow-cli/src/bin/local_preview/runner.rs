@@ -40,6 +40,7 @@ mod materialize;
 mod object_io;
 #[path = "placement.rs"]
 mod placement;
+#[cfg(test)]
 #[path = "port_origin.rs"]
 mod port_origin;
 #[path = "recovery.rs"]

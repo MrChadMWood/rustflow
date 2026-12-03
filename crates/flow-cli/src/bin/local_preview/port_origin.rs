@@ -38,15 +38,14 @@ fn admitted_graph<'a>(plan: &'a Plan, origin: &RegisteredPortOrigin) -> Result<G
     Graph::build(plan, revision).map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))
 }
 
-/// Only takes the fresh plan that will be lowered by Graph::new. There is no
-/// invocation parameter from which to import a caller's claimed association.
-#[allow(dead_code)] // Private fixture seam; not reachable from commands.
-pub(super) fn execute(
+/// Validate the same worker selection without initializing the module. This
+/// does not prove compatibility of another worker or authorize an attempt.
+fn prepare(
     plan: &Plan,
     origin: &RegisteredPortOrigin,
     python: &Path,
     inputs: BTreeMap<&str, WireValue>,
-) -> Result<(ExecutableRelation, AttemptReply), Error> {
+) -> Result<(ExecutableRelation, Vec<u8>), Error> {
     let graph = admitted_graph(plan, origin)?;
     let entry = entry_for(&graph, origin.port().owner().task_path())?;
     if plan.artifacts
@@ -74,24 +73,22 @@ pub(super) fn execute(
     let python_level = origin
         .portable_python()
         .ok_or(Error("PORT_EXECUTABLE_ENVIRONMENT_UNSUPPORTED"))?;
-    let frame = serde_json::to_vec(&serde_json::json!({"version":1, "source":entry.source,
+    let mut request = serde_json::json!({"version":1, "source":entry.source,
         "task":entry.task.name,"inputs":inputs,"admitted":{"module":"rustflow_captured",
-        "qualname":entry.task.name,"python":python_level}}))
-    .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
-    let until = Instant::now() + Duration::from_secs(5);
-    let raw = child::exchange(
-        child::Launch::Direct(python),
-        "flow_sdk._local_worker",
-        &frame,
-        Vec::new(),
-        || Instant::now() < until,
-        Some(Duration::from_secs(5)),
-    )
-    .map_err(|_| Error("PORT_EXECUTABLE_WORKER_REFUSED"))?;
+        "qualname":entry.task.name,"python":python_level,"check_only":true}});
+    let encode = |request: &serde_json::Value| {
+        serde_json::to_vec(request).map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))
+    };
+    let raw = child::admitted_fixture(python, &encode(&request)?)
+        .map_err(|_| Error("PORT_EXECUTABLE_WORKER_REFUSED"))?;
     let reply = parse_reply(&raw).map_err(|_| Error("PORT_EXECUTABLE_WORKER_REFUSED"))?;
-    if !matches!(reply, AttemptReply::Succeeded(_)) {
+    if !matches!(
+        reply,
+        AttemptReply::Succeeded(WireValue::Scalar(super::Scalar::Bool(true)))
+    ) {
         return Err(Error("PORT_EXECUTABLE_WORKER_REFUSED"));
     }
+    request["admitted"]["check_only"] = false.into();
     Ok((
         ExecutableRelation {
             workspace: origin.workspace().into(),
@@ -102,7 +99,7 @@ pub(super) fn execute(
             invocation: entry.invocation.id.clone(),
             executable_revision: entry.invocation.definition.clone(),
         },
-        reply,
+        encode(&request)?,
     ))
 }
 
@@ -147,7 +144,7 @@ mod tests {
             Plan::read(serde_json::json!({"version":1,"source":source,"tasks":[{"name":"up","inputs":{}}]}).to_string().as_bytes()).unwrap()
         };
         assert!(matches!(
-            execute(
+            prepare(
                 &plan("def up(): return 21\n"),
                 &origin,
                 &python,
@@ -155,7 +152,7 @@ mod tests {
             ),
             Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
         ));
-        let (relation, reply) = execute(&plan(source), &origin, &python, BTreeMap::new()).unwrap();
+        let (relation, frame) = prepare(&plan(source), &origin, &python, BTreeMap::new()).unwrap();
         assert_eq!(
             relation.invocation,
             entry_for(&admitted_graph(&plan(source), &origin).unwrap(), "up")
@@ -166,7 +163,20 @@ mod tests {
         assert_eq!(relation.workspace, origin.workspace());
         assert_eq!(relation.admission_digest, origin.admission_digest());
         assert_ne!(relation.executable_revision, plan(source).digest().unwrap());
-        let AttemptReply::Succeeded(value) = reply else {
+        let until = Instant::now() + Duration::from_secs(5);
+        assert!(
+            child::exchange(
+                child::Launch::Direct(&python),
+                "flow_sdk._local_worker",
+                &frame,
+                Vec::new(),
+                || Instant::now() < until,
+                None
+            )
+            .is_err()
+        );
+        let result = child::admitted_fixture(&python, &frame).unwrap();
+        let AttemptReply::Succeeded(value) = parse_reply(&result).unwrap() else {
             panic!("missing producer value")
         };
         assert_eq!(serde_json::to_value(&value).unwrap(), 20);
@@ -174,24 +184,17 @@ mod tests {
             ("_flow_local_source", [3, 13]),
             ("rustflow_captured", [3, 14]),
         ] {
-            let mismatch = serde_json::to_vec(&serde_json::json!({"version":1,"source":source,"task":"up","inputs":{},"admitted":{"module":module,"qualname":"up","python":python_level}})).unwrap();
-            assert!(
-                child::exchange(
-                    child::Launch::Direct(&python),
-                    "flow_sdk._local_worker",
-                    &mismatch,
-                    Vec::new(),
-                    || true,
-                    Some(Duration::from_secs(2))
-                )
-                .is_err()
-            );
+            let mismatch = serde_json::to_vec(&serde_json::json!({"version":1,"source":source,"task":"up","inputs":{},"admitted":{"module":module,"qualname":"up","python":python_level,"check_only":false}})).unwrap();
+            assert!(child::admitted_fixture(&python, &mismatch).is_err());
         }
-        // Ordinary consumer shape, using the normal worker selection and
-        // argument handoff (not asserting a workspace admission for it).
-        let source = "from flow_sdk.local import task\n@task\ndef up(): return 0\n@task(inputs={'x':'up'})\ndef down(x): return x + 22\n";
+        // Named owner seam: the fixture labels its sole value with the exact
+        // declared port and builder invocation. This is not accepted storage.
+        let slots = BTreeMap::from([((&relation.invocation, origin.port().name()), value)]);
+        assert!(!slots.contains_key(&(&relation.invocation, "result")));
+        let payload = slots.get(&(&relation.invocation, "other")).unwrap();
+        let source = "from flow_sdk.local import task\n@task\ndef up(): return 0\n@task(inputs={'payload':'up'})\ndef down(payload): return payload + 22\n";
         let frame = serde_json::to_vec(
-            &serde_json::json!({"version":1,"source":source,"task":"down","inputs":{"x":value}}),
+            &serde_json::json!({"version":1,"source":source,"task":"down","inputs":{"payload":payload}}),
         )
         .unwrap();
         let until = Instant::now() + Duration::from_secs(5);

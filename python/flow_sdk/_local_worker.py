@@ -40,6 +40,7 @@ from .local import (
 _HEX_DIGITS = frozenset("0123456789abcdef")
 _NO_OBJECT_IO = object()
 _STAGE_ARG = "--attempt-descriptors"
+_ADMITTED_FIXTURE_ARG = "--admitted-scalar-fixture"
 _MAX_STAGE_FDS = _INPUT_LIMIT + 1
 _INT_BYTES = array.array("i").itemsize
 
@@ -153,7 +154,8 @@ def _admitted_request(message):
         raise ValueError("invalid admitted request")
     pin = message["admitted"]
     if (
-        type(pin) is not dict or pin.keys() != {"module", "qualname", "python"}
+        type(pin) is not dict or pin.keys() != {"module", "qualname", "python", "check_only"}
+        or type(pin["check_only"]) is not bool
         or pin["module"] != "rustflow_captured" or pin["qualname"] != message["task"]
         or not _identifier(pin["qualname"])
         or sys.implementation.name != "cpython"
@@ -183,10 +185,10 @@ def _admitted_request(message):
             selected = node
     if selected is None or inputs.keys() != {arg.arg for arg in selected.args.args}:
         raise ValueError("admitted callable or parameters not found")
-    return code, pin["qualname"], inputs, False, False, None, None, False, None, None, None, pin["module"]
+    return code, pin["qualname"], inputs, False, False, None, None, False, None, None, None, pin["module"], pin["check_only"]
 
 
-def _request(raw, stages=None):
+def _request(raw, stages=None, *, admitted_fixture=False):
     message = _decode(raw)
     if not _version_one(message):
         raise ValueError("invalid worker request")
@@ -194,7 +196,7 @@ def _request(raw, stages=None):
         stages = _Stages()
     if stages.fds and "object_io" not in message:
         raise ValueError("unexpected object descriptors")
-    if "admitted" in message:
+    if admitted_fixture:
         return _admitted_request(message)
     if "empty_asset" in message:
         if (
@@ -335,7 +337,12 @@ def _execute(
     object_io=None,
     stages=None,
     admitted_module=None,
+    check_only=False,
 ):
+    if check_only:
+        # _admitted_request has checked the runtime, the whole module grammar,
+        # and the exact top-level declaration. Do not initialize the module.
+        return {"version": 1, "status": "succeeded", "value": True}
     if object_io is not None:
         try:
             decoded = {}
@@ -457,7 +464,7 @@ def main():
         if sys.argv[1:] == [_STAGE_ARG]:
             with socket.socket(fileno=0) as endpoint:
                 raw = stages.read(endpoint)
-        elif not sys.argv[1:]:
+        elif not sys.argv[1:] or sys.argv[1:] == [_ADMITTED_FIXTURE_ARG]:
             raw = sys.stdin.buffer.read(_WIRE_LIMIT + 1)
         else:
             raise ValueError("invalid worker argument")
@@ -470,7 +477,7 @@ def main():
                 os.dup2(null, 0)
             finally:
                 os.close(null)
-        request = _request(raw, stages)
+        request = _request(raw, stages, admitted_fixture=sys.argv[1:] == [_ADMITTED_FIXTURE_ARG])
     except BaseException:
         # No user code ran. An invalid/missing protocol response is not a task
         # outcome; the native side decides how to record an ambiguous attempt.

@@ -115,24 +115,28 @@ origin (or check its actual source, callable and environment against that
 origin) before binding it to a native invocation. Retain the resulting
 association with the exact planned edges and verify it on replay and restore.
 
-The private `port_origin::execute` experiment uses the same `Graph` builder
+The test-only `port_origin::prepare` experiment uses the same `Graph` builder
 and worker exchange as the local preview, with a distinct executable revision
 for the admitted selector. It checks captured source and the exact admitted
 `rustflow_captured` top-level callable against the builder's entry. The worker
 checks its own CPython language level before executing an import-free module
 of plain scalar functions; decorators, prepared SDK callables, and extra
 dependencies are not supported. Workspace bootstrap dependencies are not
-application imports on this route. No executable image digest, host tuple, or
-diagnostic `PreviewEnvironment` is used as compatibility evidence.
+application imports on this route. The fixture's launch option is not emitted
+by normal commands, and the ordinary worker request rejects this frame. A
+check-only frame validates the declaration and the actual worker's language
+level without executing the module. No executable image digest, host tuple,
+or diagnostic `PreviewEnvironment` is used as compatibility evidence.
 
-The focused fixture executes a workspace-admitted producer (`20`) and passes
-its returned scalar to an ordinary consumer using the same native worker
-exchange (`42`). The consumer is not asserted to be workspace-admitted, and
-this fixture neither submits native rows nor verifies retained named outputs.
-It exposes no commands. For production, derive and verify the same selection
-before atomic submission, recheck worker compatibility before the body on
-every attempt, and keep this route inaccessible to ordinary claim/resume until
-that enforcement is joined. Do not execute a body merely to prepare pins.
+The fixture first obtains the relation, then executes a workspace-admitted
+producer (`20`). The consumer selects `up.other` by the relation's exact
+invocation (not `up.result`) and passes it as `down(payload)` through the
+ordinary worker exchange (`42`). This tests an in-memory named selection, not
+named acceptance or a workspace-admitted consumer. For the native named
+consumer, use the M4-02 `named_dependency_exact_argument_and_metadata_only_resume`
+case: bind `consumer.payload` to `producer.right` from the relation's invocation,
+then load that slot from its exact accepted receipt under the retained named
+contract. Neither the producer's ordinary return nor a sibling slot qualifies.
 
 The proposed shared consumer relation is
 `(workspace_id, workspace_admission_digest, definition_id, task_path) ↔`
@@ -145,6 +149,23 @@ to its retained native slot and stable write scope. The relation would establish
 neither a materialization nor dispatch authority, and pins no registry
 sequence or acceptance cut. The fixture hands the relation and ordinary result
 to its consumer in memory. Neither store consumes it yet.
+
+Minimum producer-side retention handoff: the workspace already retains the
+admission digest, Definition/task, captured source identity/bytes, callable,
+and environment declaration. The native invocation already retains its ID,
+executable revision (`definition`), inputs digest and output-contract digest.
+Reuse those fields; add only one versioned immutable executable-origin pin
+to the native plan submission and exact invocation read/replay path. That pin
+names the authenticated workspace admission and verification rule and is bound
+to the invocation and executable revision in the same transaction. If recovery
+cannot independently load the pinned workspace registry/capture, retain the
+minimal verified executable selection (exact source reference, module, callable,
+and portable requirements) with that pin rather than relinking by task name.
+The worker observation is not a durable grant: compare the actual runtime again
+before the body on every attempt. Resume must match the retained origin and not
+fall back to the ordinary selector when absent or mismatched. Keep this route
+outside ordinary claim/resume until native enforcement, completion, and restore
+are composed together. No separate registration or historical cut is needed.
 
 Once that bridge is agreed, the coordinated integration needs to:
 
