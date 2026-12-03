@@ -1,6 +1,7 @@
-//! The shared exporter must keep hold evidence outside the SQLite archive cut.
+//! SQLite history archive and static catalog composition fixtures.
 use super::*;
 use flow_model::{
+    native_history::BatchManifest,
     native_hold::StoppedAndAssessed,
     native_task::{Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands},
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -141,6 +142,129 @@ fn sqlite_acknowledged_export_does_not_include_recovery_hold() {
     };
     assert_eq!(manifest(&held), manifest(&released));
     drop(reader);
+    drop(writer);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
+    let mut nonce = [0; 16];
+    File::open("/dev/urandom")
+        .unwrap()
+        .read_exact(&mut nonce)
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("flow-catalog-retain-{}", identity::hex(&nonce)));
+    fs::create_dir(&root).unwrap();
+    let db = root.join("native.sqlite");
+    let archive_dir = root.join("archive");
+    let output = root.join("output");
+    fs::create_dir(&archive_dir).unwrap();
+    fs::create_dir(&output).unwrap();
+    let archive = HistoryArchive::open(&archive_dir).unwrap();
+    let mut writer = SqliteTaskStore::initialize(&db, "catalog-retain").unwrap();
+    let worker = writer.register_worker("worker").unwrap();
+    let reserve = |writer: &mut SqliteTaskStore, task: &str| {
+        let invocation = Invocation {
+            id: InvocationId {
+                run: "run".into(),
+                revision: "rev".into(),
+                task: task.into(),
+            },
+            definition: identity::blob_digest(b"definition"),
+            inputs: identity::blob_digest(b"inputs"),
+            output_contract: identity::blob_digest(b"contract"),
+            loss_policy: LossPolicy::Hold,
+        };
+        writer.submit(&invocation).unwrap();
+        let fence = writer
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        writer
+            .complete(&Completion {
+                fence,
+                commit: task.into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: identity::blob_digest(b"null"),
+            })
+            .unwrap();
+        writer.reserve_history(1).unwrap().unwrap()
+    };
+    let export = |batch_id: &str| {
+        execute(&[
+            "export-sqlite".into(),
+            db.as_os_str().into(),
+            output.as_os_str().into(),
+            "run".into(),
+            "--archive".into(),
+            archive_dir.as_os_str().into(),
+            batch_id.into(),
+        ])
+        .unwrap();
+        serde_json::from_slice::<Value>(&fs::read(output.join("catalog-v1.json")).unwrap()).unwrap()
+    };
+    let first = reserve(&mut writer, "first");
+    writer
+        .acknowledge_history(&archive.publish(&first).unwrap())
+        .unwrap();
+    let prior = export(&first.batch_id);
+    let next = reserve(&mut writer, "next");
+    writer
+        .acknowledge_history(&archive.publish(&next).unwrap())
+        .unwrap();
+    let pending = reserve(&mut writer, "pending");
+    let published = archive.publish(&pending).unwrap();
+    drop(writer); // Loss after publication, before SQL ACK.
+
+    let successor = export(&next.batch_id);
+    assert_ne!(prior["generation"], successor["generation"]);
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    let read_pins = |view: &Value, batch_id: &str| {
+        let batch = reader.history_batch(batch_id).unwrap().unwrap();
+        let pins = archive.read_batch_references(&batch).unwrap().unwrap();
+        let reference = &view["archives"][0];
+        let generation = view["generation"].as_str().unwrap();
+        let path =
+            catalog::member_path(generation, MemberKind::ArchiveManifest, reference).unwrap();
+        assert_eq!(
+            reference["sha256"],
+            &pins.manifest.sha256["sha256:".len()..]
+        );
+        assert_eq!(reference["size"], pins.manifest.size);
+        let bytes = flow_inspect::header::read_bounded(
+            File::open(output.join(path)).unwrap(),
+            pins.manifest.size as usize,
+        )
+        .unwrap();
+        let decoded = BatchManifest::decode_pinned(&pins.manifest, &bytes).unwrap();
+        assert!(decoded.matches(&batch));
+        assert_eq!(decoded.parquet, pins.parquet);
+        pins
+    };
+    let reader_pins = read_pins(&prior, &first.batch_id);
+    let successor_pins = read_pins(&successor, &next.batch_id);
+    let retained = reader.history_batch(&pending.batch_id).unwrap().unwrap();
+    assert_eq!(retained, pending);
+    let recovery_pins = archive.read_batch_references(&retained).unwrap().unwrap();
+    assert_eq!(
+        published.batch().manifest.as_ref(),
+        Some(&recovery_pins.manifest)
+    );
+    assert_ne!(recovery_pins.parquet, reader_pins.parquet);
+    assert_ne!(recovery_pins.parquet, successor_pins.parquet);
+    assert_ne!(reader_pins.parquet, successor_pins.parquet);
+    assert_eq!(
+        reader.history_batch(&pending.batch_id).unwrap(),
+        Some(pending)
+    );
+    drop(reader);
+
+    let mut writer = SqliteTaskStore::open(&db).unwrap();
+    assert_eq!(
+        archive.export_next(&mut writer, 1).unwrap(),
+        Some(recovery_pins.manifest)
+    );
     drop(writer);
     fs::remove_dir_all(root).unwrap();
 }

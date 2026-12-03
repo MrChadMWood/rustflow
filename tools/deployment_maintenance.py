@@ -39,6 +39,139 @@ class ServiceControl(Protocol):
     def confirm_fenced(self, previous: ServiceRun, current: ServiceRun, cutoff_ns: int) -> None: ...
 
 
+@dataclass(frozen=True)
+class PostgresRole:
+    oid: int
+    name: str
+
+
+@dataclass(frozen=True)
+class PostgresAccess:
+    endpoint: str  # Operator-assigned TCP/TLS or Unix peer route, including source binding.
+    role: PostgresRole
+
+
+@dataclass(frozen=True)
+class PostgresDatabase:
+    system_identifier: int
+    oid: int
+    name: str
+    namespace: str
+    incarnation: str
+
+
+@dataclass(frozen=True)
+class PublisherRetirement:
+    role: PostgresRole
+    binding: tuple[str, str, str, str]  # Namespace, incarnation, attempt, commit.
+
+
+@dataclass(frozen=True)
+class PostgresFenceScope:
+    run: ServiceRun
+    control: str  # Exact operator-managed service/process boundary.
+    database: PostgresDatabase
+    old_access: frozenset[PostgresAccess]
+    old_channel_owners: frozenset[str]
+    recovery: PostgresAccess
+    publisher: PublisherRetirement
+
+
+@dataclass(frozen=True)
+class PostgresIngressFence:
+    run: ServiceRun
+    control: str
+    blocked_starts: frozenset[PostgresAccess]
+    disarmed_channel_owners: frozenset[str]
+
+
+@dataclass(frozen=True)
+class PostgresProcessStop:
+    run: ServiceRun
+    control: str
+    postmaster_exited: bool
+    boundary_empty: bool
+    auto_restart_inhibited: bool
+
+
+@dataclass(frozen=True)
+class PostgresRestart:
+    run: ServiceRun
+    control: str
+    database: PostgresDatabase
+
+
+@dataclass(frozen=True)
+class PostgresAccessConfirmation:
+    previous: ServiceRun
+    current: ServiceRun
+    control: str
+    database: PostgresDatabase
+    denied: frozenset[PostgresAccess]
+    authenticated_recovery: PostgresAccess
+    retired_publisher: PublisherRetirement
+
+
+class PostgresObservations(Protocol):
+    """Trusted service/route owner, not a wire format; see postgres-maintenance-access.md.
+
+    Return None or raise on uncertainty. Never echo requested identities as evidence.
+    Keep ingress isolated through re-entry and obey each caller's cutoff.
+    """
+
+    def fence(self, run: ServiceRun, cutoff_ns: int) -> PostgresIngressFence | None: ...
+    def stop(self, run: ServiceRun, cutoff_ns: int) -> PostgresProcessStop | None: ...
+    def start(self, proof: CompleteStop, cutoff_ns: int) -> PostgresRestart | None: ...
+    def confirm_fenced(
+        self, previous: ServiceRun, current: ServiceRun, cutoff_ns: int
+    ) -> PostgresAccessConfirmation | None: ...
+
+
+class PostgresMaintenanceControl:
+    """Verify one provisioned PostgreSQL transition for SqlEpochAdmission."""
+
+    def __init__(self, scope: PostgresFenceScope, observe: PostgresObservations):
+        recovery = scope.recovery.role
+        if (not scope.old_access or scope.publisher.role not in {a.role for a in scope.old_access}
+                or any(recovery.oid == a.role.oid or recovery.name == a.role.name
+                       for a in scope.old_access)
+                or scope.publisher.binding[:2] != (scope.database.namespace, scope.database.incarnation)):
+            raise AssignmentError("invalid PostgreSQL maintenance principal or binding scope")
+        self._scope = scope
+        self._observe = observe
+
+    def fence(self, run: ServiceRun, cutoff_ns: int) -> None:
+        scope = self._scope
+        if run != scope.run:
+            raise AssignmentError("wrong PostgreSQL run for startup fence")
+        expected = PostgresIngressFence(run, scope.control, scope.old_access, scope.old_channel_owners)
+        if self._observe.fence(run, cutoff_ns) != expected:
+            raise AssignmentError("PostgreSQL startup fence or channel owner disposition unconfirmed")
+
+    def stop(self, run: ServiceRun, cutoff_ns: int) -> CompleteStop:
+        evidence = self._observe.stop(run, cutoff_ns)
+        if (not isinstance(evidence, PostgresProcessStop) or evidence.run != self._scope.run
+                or evidence.run != run or evidence.control != self._scope.control
+                or evidence.postmaster_exited is not True or evidence.boundary_empty is not True
+                or evidence.auto_restart_inhibited is not True):
+            raise AssignmentError("complete stop of the exact PostgreSQL process boundary unconfirmed")
+        return CompleteStop(run)
+
+    def start(self, proof: CompleteStop, cutoff_ns: int) -> ServiceRun:
+        evidence = self._observe.start(proof, cutoff_ns)
+        if (not isinstance(evidence, PostgresRestart) or evidence.control != self._scope.control
+                or evidence.database != self._scope.database):
+            raise AssignmentError("authenticated PostgreSQL restart or database identity unconfirmed")
+        return evidence.run
+
+    def confirm_fenced(self, previous: ServiceRun, current: ServiceRun, cutoff_ns: int) -> None:
+        scope = self._scope
+        expected = PostgresAccessConfirmation(previous, current, scope.control, scope.database,
+                                              scope.old_access, scope.recovery, scope.publisher)
+        if self._observe.confirm_fenced(previous, current, cutoff_ns) != expected:
+            raise AssignmentError("PostgreSQL stale access, publisher retirement or recovery unconfirmed")
+
+
 def _not_an_assignment():
     raise AssignmentError("maintenance root cannot issue launch grants")
 
