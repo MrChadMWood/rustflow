@@ -7,6 +7,8 @@ import shutil
 import socket
 import subprocess
 import sys
+from base64 import b64encode
+from dataclasses import asdict
 from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,6 +26,31 @@ ENV = {"LC_ALL": "C"}
 
 def run_as(uid):
     return dict(user=uid, group=role.FIXTURE_GID, extra_groups=(), env=ENV)
+
+
+def enroll_upload(producer, binding, raw):
+    """Called only by the fixture owner with its provisioned PUT-only client."""
+    from tools.s3_provider import S3ArtifactRef, _no_retry, _ok, _valid_version
+
+    digest = sha256(raw)
+    if (
+        binding.bucket != BUCKET or len(raw) != 633 or len(raw) > binding.byte_limit
+        or digest.hexdigest() != DIGEST
+    ):
+        raise ValueError("payload does not match the enrolled observation fixture")
+    # The fixture administrator enables and verifies versioning separately.
+    # Keep this principal PUT-only, with the existing no-redirect SDK guard.
+    producer.meta.events.register_first("needs-retry.s3.PutObject", _no_retry,
+                                        unique_id="rustflow-no-retry-PutObject")
+    reply = producer.put_object(
+        Bucket=binding.bucket, ExpectedBucketOwner=binding.expected_owner,
+        Key=key(binding.workspace_id, raw), Body=raw, ContentLength=len(raw),
+        ChecksumSHA256=b64encode(digest.digest()).decode("ascii"),
+    )
+    if not _ok(reply) or not _valid_version(reply.get("VersionId")):
+        raise ValueError("no usable upload acknowledgement")
+    return S3ArtifactRef(binding.workspace_id, "sha256:" + digest.hexdigest(),
+                         len(raw), binding.bucket, reply["VersionId"])
 
 
 def setup(phase, **fields):
@@ -101,14 +128,17 @@ def mapped_journey():
     initialized = setup("init")
     print("WORKSPACE " + initialized["workspace_id"], flush=True)
     supplied = json.loads(sys.stdin.readline(16384))
-    config = dict(supplied["reader"], workspace_id=initialized["workspace_id"], version=supplied["version"])
+    artifact = supplied["artifact"]
+    assert artifact["workspace_id"] == initialized["workspace_id"] and artifact["bucket"] == BUCKET
+    selection = setup("register", artifact=artifact)
+    raw = Path("payload").read_bytes()
+    config = dict(supplied["reader"], workspace_id=artifact["workspace_id"],
+                  version=artifact["version_id"], key=key(artifact["workspace_id"], raw))
     for name, contents in (("config", json.dumps(config)), ("ca.pem", supplied["ca"])):
         path = Path("p") / name
         path.write_text(contents)
         path.chmod(0o400)
         os.chown(path, role.PROVIDER, role.FIXTURE_GID)
-    selection = setup("register", workspace_id=initialized["workspace_id"], bucket=BUCKET,
-                      version=supplied["version"])
     frame = dict(version=1, workspace_path=str(Path("db/store").resolve()),
                  provider_path="/proc/self/cwd/p/s", bucket=BUCKET,
                  provider_uid=role.PROVIDER, task_uid=role.TASK, **initialized, **selection)
@@ -146,13 +176,12 @@ def mapped_journey():
     assert turn["receipt"] == fresh["receipt"]
     data = turn["record"]["payload"]["data"]
     assert data["status"] == "APPLIED"
-    raw = Path("payload").read_bytes()
     capture = data["capture_bytes"].encode("latin1")
     assert capture == raw
     assert data["file_witness"]["artifact"] == {
         "format":"artifact-ref-v1", "backend":"s3", "workspace_id":initialized["workspace_id"],
         "blob_digest":"sha256:" + DIGEST, "byte_count":"633",
-        "bucket":BUCKET, "version_id":supplied["version"],
+        "bucket":BUCKET, "version_id":artifact["version_id"],
     }
     assert [item["event_offset"] for item in data["occurrences"]] == ["0", "260", "442"]
     for row, record in zip(data["occurrences"], raw.splitlines(), strict=True):
@@ -165,7 +194,7 @@ def mapped_journey():
     assert any(c.get("state") == "COMPLETE" for c in view["diagnostics"]["contexts"])
     print("PASS installed sealed observation " + json.dumps({
         "workspace":initialized["workspace_id"], "key":config["key"],
-        "version":supplied["version"], "newer_version":supplied["newer_version"],
+        "version":artifact["version_id"], "newer_version":supplied["newer_version"],
         "receipt":fresh["receipt"], "exact_gets":1, "offline_replay":True,
     }), flush=True)
 
@@ -182,6 +211,7 @@ def main():
     deps = Path(os.environ["NATIVE_PROVIDER_FIXTURE_DEPS"]).resolve(strict=True)
     sys.path.insert(0, str(deps))
     from botocore import __version__ as botocore_version
+    from tools.s3_provider import StorageBinding
 
     assert botocore_version == "1.44.10"
     docker = shutil.which("docker")
@@ -232,11 +262,17 @@ def main():
                     put = client(endpoint, ca, "fixture-provider", (directory / "provider.secret").read_text())
                     admin = client(endpoint, ca, "fixture-admin", (directory / "root.secret").read_text())
                     try:
-                        pinned = put.put_object(Bucket=BUCKET, Key=managed, Body=raw)["VersionId"]
+                        binding = StorageBinding(workspace, BUCKET, OWNER, "us-west-2", "aws", len(raw))
+                        assert admin.get_bucket_versioning(
+                            Bucket=BUCKET, ExpectedBucketOwner=OWNER
+                        )["Status"] == "Enabled"
+                        artifact = enroll_upload(put, binding, raw)
                         newer = put.put_object(Bucket=BUCKET, Key=managed, Body=b"x" * len(raw))["VersionId"]
+                        pinned = artifact.version_id
                         assert pinned != newer and versions(admin, workspace, raw) == {pinned: False, newer: True}
-                        supplied = dict(version=pinned, newer_version=newer, ca=ca.read_text(), reader=dict(
-                            endpoint=endpoint, key=managed, secret=(directory / "reader.secret").read_text()))
+                        supplied = dict(artifact=asdict(artifact), newer_version=newer,
+                                        ca=ca.read_text(), reader=dict(endpoint=endpoint,
+                                        secret=(directory / "reader.secret").read_text()))
                         stdout, _ = mapped_process.communicate(json.dumps(supplied).encode() + b"\n", timeout=25)
                         assert mapped_process.returncode == 0
                         print(stdout.decode().strip())
