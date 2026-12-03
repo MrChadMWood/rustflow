@@ -177,6 +177,99 @@ fn report(output: &Output, exit: i32) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+#[test]
+fn ordinary_inspect_refuses_private_named_success() {
+    use flow_model::{
+        Limits,
+        ordinary_object::{CodecId, ObjectCodec},
+        result_bundle::NamedReturnContract,
+        workflow::partitions::ports::TaskOwner,
+    };
+    use flow_store::native_artifacts::LocalArtifacts;
+    use std::collections::BTreeMap;
+
+    let fixture = Fixture::new();
+    let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
+    let revision = blob_digest(b"private named preview");
+    let owner = TaskOwner::new(
+        &format!("definition:{revision}"),
+        "producer",
+        Limits {
+            bytes: 128,
+            depth: 4,
+            nodes: 32,
+            integer_digits: 20,
+        },
+    )
+    .unwrap();
+    let codec = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: 16,
+        module: None,
+    };
+    let contract = NamedReturnContract::new(
+        owner,
+        vec![("left".into(), codec.clone()), ("right".into(), codec)],
+    )
+    .unwrap();
+    let invocation = Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: revision.clone(),
+            task: "producer".into(),
+        },
+        definition: revision,
+        inputs: blob_digest(b"no inputs"),
+        output_contract: contract.digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    store
+        .submit_local_named_plan(&invocation, &contract)
+        .unwrap();
+    let worker = store.register_worker("fixture-worker").unwrap();
+    let mut attempt = store
+        .claim_local_named_plan(&invocation, &contract, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    for (fd, bytes) in attempt
+        .writers()
+        .unwrap()
+        .into_iter()
+        .zip([b"false".as_slice(), b"null"])
+    {
+        fs::File::from(fd).write_all(bytes).unwrap();
+    }
+    let cas = LocalArtifacts::initialize(&fixture.0, NAMESPACE).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    attempt
+        .install(
+            &BTreeMap::from([("left".into(), 5), ("right".into(), 4)]),
+            &cas,
+            deadline,
+        )
+        .unwrap();
+    let receipt = store
+        .complete_local_named_staged(&attempt, &cas, deadline)
+        .unwrap();
+    assert!(matches!(
+        store.local_preview_snapshot().unwrap()[0].state,
+        TaskState::NamedSucceeded { .. }
+    ));
+
+    let output = fixture.inspect();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        output.stderr,
+        b"flow-local: invalid version-1 ordinary DAG request\n"
+    );
+    assert_eq!(
+        store.lookup(&receipt.completion.commit).unwrap(),
+        Some(receipt)
+    );
+}
+
 fn assert_cancelled(output: Output, task: &str, disposition: &str) {
     assert_eq!(
         report(&output, 0),
