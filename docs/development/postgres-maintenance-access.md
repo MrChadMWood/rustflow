@@ -91,7 +91,7 @@ second restart or use a new cutoff to extend the original task's deadline.
 
 | Boundary | Source owner / production join still needed |
 | --- | --- |
-| Durable release and scope | `tools/deployment_maintenance.py`: `SqlEpochAdmission.maintain`, `_gate`, `read_binding`, `PostgresMaintenanceControl`; `tools/deployment_assignment.py`: `AssignmentStore.debit`, `LaunchAssignment.start_preselected`, `bind_acknowledged`, `allocate_publisher`. The operator launcher must use `current_assignments()` for production releases. Bind the actual acknowledged attempt before allocation; `read_binding` returns namespace/incarnation/attempt/commit. `DisposableService` in `tools/tests/test_deployment_maintenance.py` only fences a socket-only test service. A production `PostgresObservations` source remains unwired. |
+| Durable release and scope | `tools/deployment_maintenance.py`: `SqlEpochAdmission.maintain`, `_gate`, `read_binding`, `PostgresMaintenanceControl`; `tools/deployment_assignment.py`: `AssignmentStore.debit`, `LaunchAssignment.start_preselected`, `bind_acknowledged`, `allocate_publisher`. The operator launcher must use `current_assignments()` for production releases. Bind the actual acknowledged attempt before allocation; `read_binding` returns namespace/incarnation/attempt/commit. A disposable Unix peer observation fixture is below. A production `PostgresObservations` source remains unwired. |
 | Native PostgreSQL starts and attached sessions | `crates/flow-cli/src/bin/local_preview/operator_worker.rs`: `run` imports the preselected budget, attaches `ReservedControl`, claims, and uses separate discovery/replay and acceptance owners. `crates/flow-store-postgres/src/owned_control/remote.rs`: `Session::connect_tls`; `owned_control.rs`: `Session::connect_peer` spends the guarded peer allowance before dial, and `Control::renew` retires the local owner on error. `owned_control/acceptance.rs`: `Acceptance::exchange` owns its bounded session. These connections verify their configured transport/native identity or exact scoped command. They do not observe a maintenance generation, recall delivered allowances or report server-side departure. The deployment operator must join actual ingress/peer fencing and stop evidence to these owners, including reserved recovery and operator starts. Do not add a reconnect or fallback. |
 | Publication channel and SQL role | `operator_worker::run` awaits the bind reply (`A`) and a fresh publication (`F`) over the private port before acceptance. `tools/deployment_assignment.py::LaunchAssignment.start_preselected` transfers one private publication endpoint among its three FDs; `tools/tests/native_provider_read_subprocess.py::bind_replacement_assignment` is fixture-side mediation. `tools/publication_ssh.py::PublicationPort.from_assignment` gates creation, but `PublicationPort.publish` on an already issued port does not consult the epoch again; forced-command scope and spend (`serve_preassigned` in the Python seam) do not certify remote owner exit. `crates/flow-cli/src/bin/publication_owner/runner.rs::issue` and `publish_child` own the assigned DB-host exchange; `issue` uses `allocate_cluster_publisher`, `publish_bound` (via `child`), then `retire_bound_publisher` within its original budget. Production needs the bounded owner/ingress lifecycle and independently callable exact retirement for owner loss. `run` has `--assigned` and `--peer-child`, no separate installed retirement entry. Do not call `issue` again to recover retirement. |
 | Established publisher refusal | `crates/flow-cli/src/bin/local_preview/recovery/prepared_ordinary/inventory.rs::retire_bound_publisher` locks the exact binding, verifies role OID **and** name and atomically records `NOLOGIN` plus `retired`. `inventory.sql::publish` selects by `session_user` and checks the live role and nonretired exact binding under lock. The [retirement fixture](ordinary-prepared-completion-recovery.md#focused-evidence) observed an already attached session still running SQL but being refused publication. This is scoped command denial; the service owner still owns backend stop. There is no blanket retirement-by-name or arbitrary admin API. |
@@ -146,7 +146,8 @@ From the checkout root, with stock Python 3.11+:
 
 ```sh
 python3 -B -m unittest -v tools.tests.test_maintenance_access_policy \
-  tools.tests.test_deployment_maintenance.AdmissionBarrier
+  tools.tests.test_deployment_maintenance.AdmissionBarrier \
+  tools.tests.test_postgres_maintenance_observer.ObservationDecisions
 ```
 
 The policy fixture uses real local assignment files and scripted evidence at the
@@ -159,19 +160,41 @@ record intact. The fixture does not observe PostgreSQL processes, authenticated
 credential refusal, kernel channels or native receipts. This is focused
 R32-P03/P22 policy evidence with a shared-access boundary relevant to R32-WP05.
 
-The next live validation requires authorization to create, start and stop a
-dedicated disposable PostgreSQL 16 cluster under a local supervisor with access
-to its complete process boundary, to provision fixture-only TLS and Unix peer
-roles, and to control the private test listeners and DB-host owner channels.
-The existing socket-only baseline can then be run with
-`RUSTFLOW_TEST_SQL_EPOCH=1 python3 -B -m unittest -v tools.tests.test_deployment_maintenance.PersistentMaintenance`
-(local Docker, cached `postgres:16.4`). To validate the typed contract, wire
-those service owners to `PostgresObservations` in a disposable variant: hold
-open one authenticated A TLS session, one mapped A peer session and one
-pre-authentication startup at the close marker; run the controlled stop and
-collect independent supervisor evidence before restarting. On the restarted
-listeners exercise the first-match rejection of A and the authenticated B read,
-then release the fresh assignment and run the original-key receipt assertions
-above. Repeat on separate disposable allocations with the complete-stop
-observation withheld and with B's authentication unavailable; both must leave
-`run-1` absent. This live sequence is unrun here.
+## Disposable PostgreSQL peer observer
+
+Run only with the dedicated local fixture slot available:
+
+```sh
+TMPDIR=/tmp/opencode RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
+  python3 -B -m unittest -v \
+  tools.tests.test_postgres_maintenance_observer.PostgresMaintenanceObserver
+```
+
+The runner needs permission to create, start, inspect, exec, signal, wait for
+and remove its own container on the local Docker socket
+`/var/run/docker.sock`, with cached `postgres:16.4`, readable container logs,
+and a local bind-mountable scratch path short enough for a Unix socket.
+Run Python in the Docker host PID namespace on Linux with `pidfd_open` and
+permission to read `/proc/<container-host-pid>/status` and `ns/pid`
+(typically a privileged fixture operator; access to the Docker socket alone
+may be insufficient). The container must have a fresh private PID namespace,
+no automatic restart, and no network. It only uses the private operator Unix
+socket and the shared test socket with two OS-to-role peer mappings (`nobody`
+to A, `daemon` to B). It publishes no port or credential.
+
+The fixture attributes an authenticated A backend via `pg_stat_activity` and,
+separately, an accepted startup that sends no bytes via a new postmaster child
+and matching PostgreSQL connection log. The pending socket has no authenticated
+role. It closes A's ability to open the old socket and checks both server
+processes are still present before shutdown. It requires Docker to report
+clean exit for the same start and a separately opened pidfd for the
+postmaster that is PID 1 in the private namespace. Linux tears down that
+namespace's processes during PID 1 exit, before the pidfd becomes readable.
+Neither signal delivery, process sampling nor client disconnect can supply
+that stop proof. On the reopened socket the fixture checks explicit HBA
+denial of A while A still has `LOGIN`, confirms a fixture-only tombstone,
+and uses B's successful peer login to read the original binding. No native
+receipt, TLS route, SSH/publication owner, or production service is
+exercised. This live fixture was implemented and reviewed offline; it has not
+been run on this cut. The composed versioned-storage and receipt sequence
+above remains separate.
