@@ -37,7 +37,7 @@ pub(crate) fn preimport(
         .ok_or(Error("NAMED_NATIVE_PREIMPORT_NO_ATTEMPT"))?;
     crate::pause("NAMED_PREIMPORT_BEFORE_BIND", &Value::Null, 0)?;
     let bound = prepared.bind(&native, attempt)?;
-    crate::pause("NAMED_PREIMPORT_BOUND", &Value::Null, 0)?;
+    crate::pause("NAMED_PREIMPORT_BEFORE_RELEASE_CHECK", &Value::Null, 0)?;
     let evidence = bound
         .native()
         .verify(&native)

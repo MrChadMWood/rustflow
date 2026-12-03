@@ -82,13 +82,17 @@ class NamedPlanConstruction(unittest.TestCase):
                             if fault in (None, "lease-after-bind", "lost-owner"):
                                 child.stdin.write("release\n")
                                 child.stdin.flush()
-                                self.expect_preimport_state(child, "NAMED_PREIMPORT_BOUND")
+                                self.expect_preimport_state(
+                                    child, "NAMED_PREIMPORT_BEFORE_RELEASE_CHECK"
+                                )
                             if fault == "lost-owner":
                                 child.kill()
                                 child.communicate(timeout=20)
                             else:
                                 self.change_preimport_state(db, fault)
-                                stdout, stderr = child.communicate("release\n", timeout=20)
+                                child.stdin.write("release\n")
+                                child.stdin.flush()
+                                stdout, stderr = child.communicate(timeout=20)
                                 if fault is None:
                                     self.assertEqual(child.returncode, 0, stderr)
                                     result = json.loads(stdout)
