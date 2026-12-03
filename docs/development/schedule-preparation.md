@@ -228,27 +228,35 @@ records. As with other SQLite WAL readers, SQLite may coordinate through its
 sidecar files. Production provisioning and a PostgreSQL operator connection
 are outside this private check.
 
-#### Exact-wheel check (coordinator, after build capacity is free)
+#### Exact-wheel checks for the schedule and ordered inbox operators
 
-Use a clean checkout of the intended composed source, a new private absolute
-`SCRATCH` directory outside it, and CPython 3.13 with `venv` and `pip` available
-(3.14 is also supported by the wheel builder). Set `SOURCE` independently to
-the expected full commit. No service, worker, provider, or SDK import is needed.
-From that checkout:
+After the coordinator allocates capacity, use a clean checkout of the chosen
+composition **including these harnesses** and set `SOURCE` independently to
+its full commit. Use a new, empty, mode-0700 `SCRATCH` outside that checkout,
+under trusted Linux directories (for example `mktemp -d /tmp/opencode/rf-operators.XXXXXXXX`).
+Use standard CPython 3.13 with `venv` and `pip` available (3.14 is also
+supported). The offline wheel builder needs the cached locked Rust inputs.
+No PostgreSQL, MinIO, socket service, external worker, SDK import, or task
+launcher is needed. From that checkout:
 
 ```sh
 set -eu
 test "$(git rev-parse HEAD)" = "$SOURCE"
+test -z "$(git status --porcelain=v1 --untracked-files=all)"
+test -z "$(ls -A -- "$SCRATCH")"
+umask 077
 TMPDIR="$SCRATCH" python3.13 -B tools/build_local_preview.py --offline --jobs 2 --out-dir "$SCRATCH/wheel"
 python3.13 -m venv "$SCRATCH/venv"
 set -- "$SCRATCH"/wheel/*.whl
 test "$#" -eq 1
 "$SCRATCH/venv/bin/python" -m pip --isolated install --no-index --no-deps "$1"
-RF_M405_INSTALLED_FLOW_LOCAL=$("$SCRATCH/venv/bin/python" -I - "$SOURCE" "$1" <<'PY'
-import hashlib, importlib.metadata, json, os, sys, zipfile
+FLOW_LOCAL=$("$SCRATCH/venv/bin/python" -I - "$SOURCE" "$(git rev-parse 'HEAD^{tree}')" "$1" <<'PY'
+import hashlib, importlib.metadata, json, os, re, sys, zipfile
 from pathlib import Path
 
-source, wheel = sys.argv[1:]
+source, tree, wheel = sys.argv[1:]
+assert re.fullmatch(r"[0-9a-f]{40}", source)
+assert sys.prefix != sys.base_prefix
 member = "flow_sdk/_bin/flow-local"
 dist = importlib.metadata.distribution("rustflow-local-preview")
 with zipfile.ZipFile(wheel) as archive:
@@ -256,7 +264,7 @@ with zipfile.ZipFile(wheel) as archive:
     assert len(entries) == 1
     provenance = archive.read(entries[0])
     pin = json.loads(provenance)
-    assert pin["commit"] == source
+    assert pin["commit"] == source and pin["tree"] == tree
     binary = Path(dist.locate_file(member)).resolve(strict=True)
     assert binary.is_relative_to(Path(sys.prefix).resolve())
     assert dist.read_text("local-preview-source.json") == provenance.decode()
@@ -267,18 +275,35 @@ with zipfile.ZipFile(wheel) as archive:
 print(binary)
 PY
 )
-mkdir -m 700 "$SCRATCH/test-tmp"
-RF_M405_INSTALLED_FLOW_LOCAL="$RF_M405_INSTALLED_FLOW_LOCAL" \
-  TMPDIR="$SCRATCH/test-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
+sha256sum -- "$1" "$FLOW_LOCAL"
+mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/ordered-tmp"
+RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
+  TMPDIR="$SCRATCH/schedule-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
   wheel_installed_operator_wake_and_read_only_resolution -- --ignored --exact
+RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE="$FLOW_LOCAL" \
+  TMPDIR="$SCRATCH/ordered-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
+  cargo test --locked --offline -j 2 -p flow-cli --test local_capture_inbox \
+  wheel_installed_ordered_capture_and_read_only_resolution -- --ignored --exact
 ```
 
-The Rust test provisions an exact registered UTC calendar and catalog cut in
-its own SQLite fixture, then invokes the verified installed binary for wake
-and resolve. It checks retained duplicate refusal and exact resolution,
-waiting, wrong incarnation, unsafe profile permissions, changed schedule pin,
-and no replacement admission on an inconclusive resolve even with a free slot.
+The first harness provisions an exact registered UTC calendar and catalog cut
+in fresh SQLite, uses the installed executable to wake and admit, and
+independently reopens the retained evaluation, exact target, and root. It also
+checks exact recovery, duplicate and changed-binding refusals, and no
+replacement admission on an inconclusive resolve with a free slot.
+
+The second harness provisions a separate SQLite database, local CAS and two
+private inbox files. It verifies ordered capture waits for the retained
+predecessor, admits one successor with epoch one, and resolves its exact
+receipt without an inbox or CAS path. The resolve checks compare native and
+inbox database/WAL/journal bytes. The harness also distinguishes an
+unconfirmed held delivery from accepted consumption. Neither ignored test
+can fall back to a source-built executable; the Rust test binary is only the
+fixture provisioner and oracle. Run the two commands serially; report their
+results separately with the source, wheel and executable digests. These are
+focused SQLite operator controls and do not stand in for the maintained
+matrix, PostgreSQL, public activation, or restore qualification.
 
 ### Inactive restore
 
