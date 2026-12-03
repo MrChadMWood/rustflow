@@ -4,24 +4,13 @@ use super::{
     Entry, Graph, Plan, child,
     wire::{AttemptReply, WireValue, parse_reply},
 };
-use flow_model::{Error, native_task::InvocationId};
-use flow_store::RegisteredPortOrigin;
+use flow_model::Error;
+use flow_store::{RegisteredPortOrigin, native_task::ExecutableOriginPin};
 use std::{
     collections::BTreeMap,
     path::Path,
     time::{Duration, Instant},
 };
-
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
-pub(super) struct ExecutableRelation {
-    pub workspace: String,
-    pub admission_digest: String,
-    pub definition_id: String,
-    pub task_path: String,
-    pub native_namespace: &'static str,
-    pub invocation: InvocationId,
-    pub executable_revision: String,
-}
 
 fn admitted_graph<'a>(plan: &'a Plan, origin: &RegisteredPortOrigin) -> Result<Graph<'a>, Error> {
     let ordinary = plan
@@ -44,11 +33,11 @@ fn prepare(
     plan: &Plan,
     origin: &RegisteredPortOrigin,
     python: &Path,
-    inputs: BTreeMap<&str, WireValue>,
-) -> Result<(ExecutableRelation, Vec<u8>), Error> {
+) -> Result<(ExecutableOriginPin, Vec<u8>), Error> {
     let graph = admitted_graph(plan, origin)?;
     let entry = entry_for(&graph, origin.port().owner().task_path())?;
-    if plan.artifacts
+    if graph.entries.len() != 1
+        || plan.artifacts
         || plan.placement.is_some()
         || plan.repair_source.is_some()
         || entry.task.retry.is_some()
@@ -56,12 +45,7 @@ fn prepare(
         || entry.task.trigger_rule.is_some()
         || !entry.task.assets.is_empty()
         || !entry.task.after.is_empty()
-        || !entry
-            .task
-            .inputs
-            .keys()
-            .map(String::as_str)
-            .eq(inputs.keys().copied())
+        || !entry.task.inputs.is_empty()
     {
         return Err(Error("PORT_EXECUTABLE_PLAN_UNSUPPORTED"));
     }
@@ -74,7 +58,7 @@ fn prepare(
         .portable_python()
         .ok_or(Error("PORT_EXECUTABLE_ENVIRONMENT_UNSUPPORTED"))?;
     let mut request = serde_json::json!({"version":1, "source":entry.source,
-        "task":entry.task.name,"inputs":inputs,"admitted":{"module":"rustflow_captured",
+        "task":entry.task.name,"inputs":{},"admitted":{"module":"rustflow_captured",
         "qualname":entry.task.name,"python":python_level,"check_only":true}});
     let encode = |request: &serde_json::Value| {
         serde_json::to_vec(request).map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))
@@ -89,18 +73,8 @@ fn prepare(
         return Err(Error("PORT_EXECUTABLE_WORKER_REFUSED"));
     }
     request["admitted"]["check_only"] = false.into();
-    Ok((
-        ExecutableRelation {
-            workspace: origin.workspace().into(),
-            admission_digest: origin.admission_digest().into(),
-            definition_id: origin.port().owner().definition_id().into(),
-            task_path: entry.task.name.clone(),
-            native_namespace: super::NAMESPACE,
-            invocation: entry.invocation.id.clone(),
-            executable_revision: entry.invocation.definition.clone(),
-        },
-        encode(&request)?,
-    ))
+    let pin = ExecutableOriginPin::validate_local_scalar(origin, entry.source, &entry.invocation)?;
+    Ok((pin, encode(&request)?))
 }
 
 fn entry_for<'g, 'p>(graph: &'g Graph<'p>, path: &str) -> Result<&'g Entry<'p>, Error> {
@@ -118,12 +92,13 @@ fn entry_for<'g, 'p>(graph: &'g Graph<'p>, path: &str) -> Result<&'g Entry<'p>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flow_model::native_task::{Rejection, TaskCommands};
+    use flow_store::native_task::{CommandError, SqliteTaskStore};
+    use std::path::PathBuf;
 
-    #[test]
-    #[ignore = "requires isolated real workspace fixture and CPython 3.13 with the checkout SDK"]
-    fn admitted_producer_runs_and_feeds_existing_native_worker() {
-        let root = std::path::PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_FIXTURE").unwrap());
-        let python = std::path::PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
+    fn fixture() -> (PathBuf, PathBuf, String, RegisteredPortOrigin) {
+        let root = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_FIXTURE").unwrap());
+        let python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
         let profile = flow_model::profile::parse(
             include_bytes!("../../../../../profiles/candidates/builder-linux-dx008.json"),
             true,
@@ -139,30 +114,105 @@ mod tests {
                 fixture["binding"].as_str().unwrap(),
             )
             .unwrap();
-        let source = fixture["source"].as_str().unwrap();
-        let plan = |source: &str| {
-            Plan::read(serde_json::json!({"version":1,"source":source,"tasks":[{"name":"up","inputs":{}}]}).to_string().as_bytes()).unwrap()
+        (
+            root,
+            python,
+            fixture["source"].as_str().unwrap().to_owned(),
+            origin,
+        )
+    }
+
+    fn plan(source: &str) -> Plan {
+        Plan::read(
+            serde_json::json!({"version":1,"source":source,"tasks":[{"name":"up","inputs":{}}]})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires isolated real workspace fixture and CPython 3.13 with the checkout SDK"]
+    fn graph_origin_pin_reopens_before_body_and_never_claims() {
+        let (root, python, source, origin) = fixture();
+        let plan = plan(&source);
+        let (pin, _) = prepare(&plan, &origin, &python).unwrap(); // Never send an execute frame.
+        let ordinary = Graph::new(&plan).unwrap();
+        assert_eq!(
+            ExecutableOriginPin::validate_local_scalar(
+                &origin,
+                &source,
+                &entry_for(&ordinary, "up").unwrap().invocation
+            )
+            .unwrap_err(),
+            Error("PORT_EXECUTABLE_ENTRY_MISMATCH")
+        );
+        let db = root.parent().unwrap().join("builder-pin.sqlite");
+        let mut store = SqliteTaskStore::initialize(&db, super::super::NAMESPACE).unwrap();
+        let deployment = store.deployment().clone();
+        assert!(
+            !store
+                .verify_local_executable_origin(&deployment, &pin)
+                .unwrap()
+        );
+        store
+            .submit_local_executable_origin(&deployment, &pin)
+            .unwrap();
+        store
+            .submit_local_executable_origin(&deployment, &pin)
+            .unwrap();
+        drop(store);
+
+        let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+        let (rebuilt, _) = prepare(&plan, &origin, &python).unwrap();
+        assert_eq!(rebuilt, pin);
+        assert!(
+            reader
+                .verify_local_executable_origin(&deployment, &rebuilt)
+                .unwrap()
+        );
+        let wrong = flow_model::native_task::Deployment {
+            incarnation: "wrong-incarnation".into(),
+            ..deployment.clone()
         };
         assert!(matches!(
-            prepare(
-                &plan("def up(): return 21\n"),
-                &origin,
-                &python,
-                BTreeMap::new()
-            ),
+            reader.verify_local_executable_origin(&wrong, &rebuilt),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(reader.ready(None, 10).unwrap().ready.is_empty());
+        drop(reader);
+        let mut store = SqliteTaskStore::open(&db).unwrap();
+        let worker = store.register_worker("builder-fixture").unwrap();
+        assert!(
+            store
+                .claim(&rebuilt.invocation().id, &worker, 1000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .verify_local_executable_origin(&deployment, &rebuilt)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires isolated real workspace fixture and CPython 3.13 with the checkout SDK"]
+    fn admitted_producer_runs_and_feeds_existing_native_worker() {
+        let (_, python, source, origin) = fixture();
+        assert!(matches!(
+            prepare(&plan("def up(): return 21\n"), &origin, &python),
             Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
         ));
-        let (relation, frame) = prepare(&plan(source), &origin, &python, BTreeMap::new()).unwrap();
+        let (pin, frame) = prepare(&plan(&source), &origin, &python).unwrap();
         assert_eq!(
-            relation.invocation,
-            entry_for(&admitted_graph(&plan(source), &origin).unwrap(), "up")
+            pin.invocation().id,
+            entry_for(&admitted_graph(&plan(&source), &origin).unwrap(), "up")
                 .unwrap()
                 .invocation
                 .id
         );
-        assert_eq!(relation.workspace, origin.workspace());
-        assert_eq!(relation.admission_digest, origin.admission_digest());
-        assert_ne!(relation.executable_revision, plan(source).digest().unwrap());
+        assert_ne!(pin.invocation().definition, plan(&source).digest().unwrap());
         let until = Instant::now() + Duration::from_secs(5);
         assert!(
             child::exchange(
@@ -189,9 +239,10 @@ mod tests {
         }
         // Named owner seam: the fixture labels its sole value with the exact
         // declared port and builder invocation. This is not accepted storage.
-        let slots = BTreeMap::from([((&relation.invocation, origin.port().name()), value)]);
-        assert!(!slots.contains_key(&(&relation.invocation, "result")));
-        let payload = slots.get(&(&relation.invocation, "other")).unwrap();
+        let invocation = &pin.invocation().id;
+        let slots = BTreeMap::from([((invocation, origin.port().name()), value)]);
+        assert!(!slots.contains_key(&(invocation, "result")));
+        let payload = slots.get(&(invocation, "other")).unwrap();
         let source = "from flow_sdk.local import task\n@task\ndef up(): return 0\n@task(inputs={'payload':'up'})\ndef down(payload): return payload + 22\n";
         let frame = serde_json::to_vec(
             &serde_json::json!({"version":1,"source":source,"task":"down","inputs":{"payload":payload}}),
