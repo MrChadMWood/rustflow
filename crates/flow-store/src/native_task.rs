@@ -13,7 +13,7 @@ mod bundle;
 mod executable_origin;
 pub use executable_origin::ExecutableOriginPin;
 #[cfg(target_os = "linux")]
-pub use executable_origin::LocalExecutableAttempt;
+pub use executable_origin::{ExecutableWorkerPin, LocalExecutableAttempt};
 pub mod capture_order;
 mod ordered_consumption;
 pub use ordered_consumption::OrderedCaptureBoundary;

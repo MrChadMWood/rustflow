@@ -18,6 +18,20 @@ const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub struct ExecutableOriginPin {
     invocation: Invocation,
     canonical: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    worker: ExecutableWorkerPin,
+}
+
+/// The execution-relevant projection of the exact canonical origin. This is
+/// metadata for the trusted parent/child exchange, not a dispatch token.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[doc(hidden)]
+pub struct ExecutableWorkerPin {
+    source_digest: String,
+    module: String,
+    qualname: String,
+    python: (u8, u8),
 }
 
 /// Private in-memory binding to the normal SQLite attempt. Not a public
@@ -116,9 +130,21 @@ impl ExecutableOriginPin {
         if canonical.len() > MAX_PIN_BYTES {
             return Err(Error("RESOURCE_LIMIT"));
         }
+        #[cfg(target_os = "linux")]
+        let worker = {
+            let (module, qualname) = origin.callable();
+            ExecutableWorkerPin {
+                source_digest: origin.source_digest().into(),
+                module: module.into(),
+                qualname: qualname.into(),
+                python: portable_python,
+            }
+        };
         Ok(Self {
             invocation: invocation.clone(),
             canonical,
+            #[cfg(target_os = "linux")]
+            worker,
         })
     }
 
@@ -270,21 +296,23 @@ impl SqliteTaskStore {
         .map(|admission| admission.map(|admission| LocalExecutableAttempt { pin, admission }))
     }
 
-    /// Recheck the pin and the current native fence in one read snapshot.
-    /// Drops the snapshot before worker execution; does not renew the lease.
+    /// Recheck the pin and the current native fence in one read snapshot, then
+    /// return its exact worker projection. No source is retained or loaded.
+    /// The snapshot ends before worker execution; this does not renew the lease
+    /// or replace the child's checks of its bytes, callable and interpreter.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
-    pub fn verify_local_executable_attempt(
+    pub fn verify_local_executable_attempt<'pin>(
         &self,
-        attempt: &LocalExecutableAttempt<'_>,
-    ) -> Result<()> {
+        attempt: &LocalExecutableAttempt<'pin>,
+    ) -> Result<&'pin ExecutableWorkerPin> {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let fence = &attempt.admission.fence;
         active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
         attempt.check(&tx, fence)?;
         tx.commit()?;
-        Ok(())
+        Ok(&attempt.pin.worker)
     }
 
     /// Retain only a normal inline scalar receipt or a definitive task failure.

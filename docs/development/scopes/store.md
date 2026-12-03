@@ -40,8 +40,11 @@ claimable through ordinary dispatch. The private Linux
 the singleton revision at the normal attempt insert seam, within the same
 writer transaction as the first claim. Native lease, cancellation and hold
 rules still apply. `verify_local_executable_attempt` joins the same pin to the
-live deployment, worker, attempt, epoch and lease in a read snapshot; it is
-not permission to execute unchecked bytes. `complete_local_executable_attempt`
+live deployment, worker, attempt, epoch and lease in a read snapshot. It
+returns the exact origin's source digest, callable and CPython major/minor for
+the trusted parent-to-worker frame, not permission to execute unchecked bytes.
+The child must verify those fields itself before evaluating the source.
+`complete_local_executable_attempt`
 can retain an inline scalar or definitive failure through the existing
 acceptance transaction. Exact replay checks only retained metadata. Ordinary
 completion cannot use this fence.
