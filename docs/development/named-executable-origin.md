@@ -221,6 +221,109 @@ receipt, and ordinary/unbound or repeated consumer claims. An injected
 link-write abort rolls back its attempt and leaves the producer receipt
 intact. Consumer stale/expiry recovery gives no repeat permission.
 
+### Verify the wheel-installed SDK worker
+
+This check runs the named journey with wheel-installed Python modules and a
+source-built Rust test parent from the same commit. It verifies and installs
+the bundled `flow-local` executable but does not use it as the orchestrator.
+There is no public named execution entry point in this check.
+
+Run from a clean committed checkout on Linux x86-64 with cached locked Cargo
+inputs. Set `PYTHON313` and `PYTHON311` to absolute paths to ordinary CPython
+3.13 (with venv and pip) and 3.11. Use a scratch directory outside the checkout
+for the wheel, install, fixtures and private build target:
+
+```bash
+set -euo pipefail
+: "${PYTHON313:?absolute CPython 3.13 path}" "${PYTHON311:?absolute CPython 3.11 path}"
+unset PYTHONPATH PYTHONHOME
+repo=$PWD
+scratch=$(mktemp -d)
+export CARGO_TARGET_DIR="$scratch/harness-target"
+export RF_NAMED_ORIGIN_FIXTURE="$scratch/workspace"
+export RF_PORT_ORIGIN_PYTHON="$scratch/worker313/bin/python"
+export RF_PORT_ORIGIN_WRONG_PYTHON="$scratch/worker311/bin/python"
+wheel=$("$PYTHON313" -B tools/build_local_preview.py --out-dir "$scratch/wheel" --offline --jobs 2)
+"$PYTHON313" -m venv "$scratch/worker313"
+"$PYTHON311" -m venv --without-pip "$scratch/worker311"
+cd "$scratch"
+"$RF_PORT_ORIGIN_PYTHON" -IB -m pip --isolated install --no-index --no-deps "$wheel"
+"$RF_PORT_ORIGIN_PYTHON" -IB - "$repo" "$wheel" <<'PY'
+import gzip
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import sysconfig
+from zipfile import ZipFile
+
+repo, wheel = map(Path, sys.argv[1:])
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+commit = git("rev-parse", "HEAD").decode().strip()
+tree = git("rev-parse", "HEAD^{tree}").decode().strip()
+package = Path(sysconfig.get_path("purelib"))
+with ZipFile(wheel) as installed:
+    [info] = [name for name in installed.namelist()
+              if name.endswith(".dist-info/local-preview-source.json")]
+    provenance = json.loads(installed.read(info))
+    assert (package / info).read_bytes() == installed.read(info)
+    assert provenance["commit"] == commit and provenance["tree"] == tree
+    assert provenance["wheel_tag"] == "cp313-none-linux_x86_64"
+    assert provenance["cpython"] == ".".join(map(str, sys.version_info[:3]))
+    assert provenance["cargo_lock_sha256"] == digest(git("show", "HEAD:Cargo.lock"))
+    archive = wheel.with_name(f"rustflow-source-{commit}.tar.gz")
+    assert provenance["source_archive"] == archive.name
+    assert provenance["source_archive_sha256"] == digest(archive.read_bytes())
+    with gzip.open(archive, "rb") as source:
+        assert digest(source.read()) == digest(git("archive", "--format=tar", commit))
+    binary = "flow_sdk/_bin/flow-local"
+    assert provenance["native_sha256"] == digest(installed.read(binary))
+    assert (package / binary).read_bytes() == installed.read(binary)
+    for leaf in ("local", "_local_worker", "_local_object"):
+        member = f"flow_sdk/{leaf}.py"
+        module = importlib.import_module(f"flow_sdk.{leaf}")
+        assert Path(module.__file__) == package / member
+        assert Path(module.__file__).read_bytes() == installed.read(member) == git(
+            "show", f"HEAD:python/{member}"
+        )
+    print(json.dumps({
+        "commit": commit, "tree": tree, "wheel": wheel.name,
+        "wheel_sha256": digest(wheel.read_bytes()),
+        **{key: provenance[key] for key in
+           ("cpython", "source_archive_sha256", "cargo_lock_sha256", "native_sha256")},
+    }, sort_keys=True))
+PY
+# CPython 3.11 is outside the wheel tag. Copy only the installed SDK Python
+# files for the wrong-interpreter control; do not install the wheel there.
+mkdir "$scratch/worker311/lib/python3.11/site-packages/flow_sdk"
+cp "$scratch/worker313/lib/python3.13/site-packages/flow_sdk/"*.py \
+  "$scratch/worker311/lib/python3.11/site-packages/flow_sdk/"
+"$RF_PORT_ORIGIN_WRONG_PYTHON" -IB -c 'import flow_sdk._local_worker, sys; assert sys.version_info[:2] == (3, 11)'
+cd "$repo"
+cargo test --offline --locked -j2 -p flow-store --lib native_port_registry_exports_admitted_named_builder_fixture
+cargo test --offline --locked -j2 -p flow-store --lib named_origin_submission_and_first_claim_are_exact_and_atomic -- --ignored
+cargo test --offline --locked -j2 -p flow-store --test native_named_acceptance --test origin_named_contract
+cargo test --offline --locked -j2 -p flow-cli --bin flow-local \
+  admitted_named_builder_binds_exact_invocations_before_contract_and_input -- --ignored
+cargo test --offline --locked -j2 -p flow-cli --bin flow-local \
+  named_consumer_completion_requires_a_successful_inline_scalar_reply
+cargo test --offline --locked -j2 -p flow-cli --bin flow-local \
+  admitted_named_origin_child_runs_exact_constructed_consumer -- --ignored
+```
+
+The installed worker cases exercise exact `up.right = 20`, fenced consumer
+acceptance of `42`, pre-body refusals, and receipt replay with captured source
+and CAS unavailable. The separate native tests exercise rollback and
+provenance refusals at the Rust acceptance boundary.
+
 ## Workspace admission and native execution
 
 The workspace path cannot supply a second admission for this exact private
