@@ -5,9 +5,10 @@ use super::{
     dispatch::{insert_run, mark_delivered, read_binding},
     *,
 };
+use crate::schedule_wake::{DailyWakeStore, PreparedWake};
 use flow_core::schedule::{
-    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingSchedulePage, ScheduleAdmission,
-    admission_evidence, reserves_schedule_delivery,
+    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,
+    PendingSchedulePage, ScheduleAdmission, admission_evidence, reserves_schedule_delivery,
 };
 use flow_model::{native_task::trigger_run_id, native_trigger::CatalogTaskCut};
 
@@ -111,6 +112,17 @@ impl SqliteTaskStore {
         request_key: &str,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<ScheduleAdmission> {
+        self.admit_occurrence(schedule, evaluation_id, request_key, None, charge)
+    }
+
+    fn admit_occurrence(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        request_key: &str,
+        expected: Option<&TriggerRequest>,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission> {
         require(valid_key(evaluation_id) && valid_key(request_key))?;
         self.write(|tx, deployment| {
             require_schedule_store(tx, deployment)?;
@@ -128,6 +140,9 @@ impl SqliteTaskStore {
                 .iter()
                 .find(|r| r.key == request_key)
                 .ok_or(CommandError::Format)?;
+            if expected.is_some_and(|expected| expected != request) {
+                return Err(Rejection::Conflict.into());
+            }
             let binding = read_binding(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
             let id = trigger_run_id(&deployment.namespace, trigger, request_key)
                 .ok_or(Rejection::Invalid)?;
@@ -144,10 +159,7 @@ impl SqliteTaskStore {
                 if id != stored_id || binding.pending {
                     return Err(CommandError::Format);
                 }
-                let retained = tx.query_row(
-                    "SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission WHERE (trigger_key, request_key) = (?1, ?2)",
-                    params![trigger, request_key], RetainedAdmission::from_row,
-                ).optional()?.ok_or(CommandError::Format)?;
+                let retained = read_admission(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
                 retained.check_replay(&deployment.namespace, &registration, &evaluation)?;
                 check_planned(tx, &task, &placement)?;
                 return Ok(ScheduleAdmission::Admitted(task.id));
@@ -282,7 +294,100 @@ impl SqliteTaskStore {
     }
 }
 
-struct Registration {
+impl DailyWakeStore for SqliteTaskStore {
+    type Error = CommandError;
+
+    fn wake_deployment(&self) -> &super::super::Deployment {
+        &self.deployment
+    }
+
+    fn accept_daily_wake(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        wake: &PreparedWake,
+    ) -> Result<bool> {
+        let evaluation = wake
+            .evaluation_for(&self.deployment, schedule)
+            .ok_or(Rejection::Invalid)?;
+        self.accept_evaluation(evaluation, Some((schedule, wake.original_cursor())))
+            .map(|(_, fresh)| fresh)
+    }
+
+    fn lookup_daily_evaluation(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        id: &str,
+    ) -> Result<Option<TriggerEvaluation>> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        require_registration(&tx, schedule)?;
+        let result = read_evaluation(&tx, schedule.trigger(), id)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn discover_daily(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        after: i64,
+        limit: u32,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<PendingSchedulePage> {
+        self.pending_daily_schedule_occurrences(schedule, after, limit, charge)
+    }
+
+    fn admit_daily(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission> {
+        self.admit_occurrence(
+            schedule,
+            &occurrence.evaluation_id,
+            &occurrence.request.key,
+            Some(&occurrence.request),
+            charge,
+        )
+    }
+
+    fn lookup_daily_admission(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+    ) -> Result<Option<super::super::InvocationId>> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let registration = require_registration(&tx, schedule)?;
+        let trigger = schedule.trigger();
+        let key = &occurrence.request.key;
+        let Some(row) = read_admission(&tx, trigger, key)? else {
+            return Ok(None);
+        };
+        let evaluation =
+            read_evaluation(&tx, trigger, &occurrence.evaluation_id)?.ok_or(Rejection::Stale)?;
+        row.check_replay(&self.deployment.namespace, &registration, &evaluation)?;
+        let binding = read_binding(&tx, trigger, key)?.ok_or(CommandError::Format)?;
+        let run =
+            trigger_run_id(&self.deployment.namespace, trigger, key).ok_or(CommandError::Format)?;
+        if binding.pending
+            || binding.run_id.as_deref() != Some(&run)
+            || binding.payload != occurrence.request.payload
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let (root, placement) = catalog_root(schedule.target(), &run)?;
+        check_planned(&tx, &root, &placement)?;
+        tx.commit()?;
+        Ok(Some(root.id))
+    }
+}
+
+fn read_admission(tx: &Connection, trigger: &str, key: &str) -> Result<Option<RetainedAdmission>> {
+    Ok(tx.query_row("SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission WHERE (trigger_key, request_key) = (?1, ?2)", params![trigger, key], RetainedAdmission::from_row).optional()?)
+}
+
+pub(super) struct Registration {
     pin: Vec<u8>,
     digest: String,
     latest: Option<String>,
@@ -466,7 +571,10 @@ pub(in crate::native_task) fn validate_schedule_history(
     Ok(())
 }
 
-fn require_schedule_store(tx: &Connection, deployment: &super::super::Deployment) -> Result<()> {
+pub(super) fn require_schedule_store(
+    tx: &Connection,
+    deployment: &super::super::Deployment,
+) -> Result<()> {
     #[cfg(target_os = "linux")]
     if deployment.namespace == super::super::local_preview::NAMESPACE
         || super::super::preview_materialization::exists(tx)?
@@ -478,6 +586,16 @@ fn require_schedule_store(tx: &Connection, deployment: &super::super::Deployment
         return Err(Rejection::Conflict.into());
     }
     Ok(())
+}
+
+pub(super) fn require_registration(
+    tx: &Connection,
+    schedule: &DailyCivilSchedule<'_>,
+) -> Result<Registration> {
+    let registration = read_registration(tx, schedule.trigger())?.ok_or(Rejection::Stale)?;
+    registration.require_match(schedule)?;
+    require_schedule_cut(tx, schedule)?;
+    Ok(registration)
 }
 
 fn require_schedule_cut(tx: &Connection, schedule: &DailyCivilSchedule<'_>) -> Result<()> {

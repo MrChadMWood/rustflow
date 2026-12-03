@@ -107,6 +107,47 @@ cursor, acknowledges a request, creates a run, or grants dispatch.
 
 ## Internal no-overlap admission
 
+The internal `flow_store::schedule_wake` handoff uses the same native trigger
+and admission commands on both stores. A trusted caller prepares from the
+original cursor, explicit UTC cut, day allowance, and canonical evaluation ID
+(or no ID when preparation produces no page). It must retain those inputs and
+the original deployment identity before issuing `PreparedWake::wake`. Native
+acceptance checks the exact cursor on a fresh write. An exact evaluation replay
+returns without selecting more work. A fresh or no-page wake can examine at
+most one bounded discovery page and returns at most one selected occurrence.
+Retain that exact selection before explicitly invoking its admission. Other
+entries on the examined page remain pending; restart a later sweep from zero
+to revisit them. Neither a missed notification nor a read initiates admission.
+
+For a single trusted Linux caller, `CallerCommandFiles` uses the existing
+private-directory, no-replace file install and sync protocol. Provision a
+separate mode-0700 directory for each handoff and give it one writer; this
+helper is not a queue or a multi-writer lock. It retains `wake.command` before
+acceptance and `occurrence.command` before admission. After syncing the install,
+the caller checks file metadata and exact bytes through the same bounded read
+used on reopen; a failed check stops before the native write. Each is at most 5 KiB:
+versioned canonical framing of the deployment/incarnation, schedule pin and
+exact command inputs, with a corruption checksum. There are no credentials,
+opaque task inputs, working cursors, ACK flags or native receipts in these
+files. A no-page wake writes no command file. Existing slots (including
+interrupted `.pending` files) are not overwritten or automatically recycled.
+
+Reopen with independently trusted schedule and deployment inputs. The helper
+reconstructs and checks the evaluation or canonical request and only exposes
+read-only resolution of the original native result, not a writable decoded
+command. Acceptance cannot reconstruct a selection without its independently
+retained occurrence file. A checksum is not authentication; the trusted
+caller owns the directory, clock input, and lifecycle of the files. A changed
+incarnation is refused rather than implicitly rebinding a command.
+
+An acceptance or admission error may mean the write committed. Stop at that
+boundary. `resolve_acceptance` and `resolve_admission` only read exact retained
+evidence; a miss is inconclusive and does not retry, advance the cursor, or
+select another occurrence. A later explicit wake is separate from resolving
+an ambiguous command. Embeddings not using the private caller-file handoff
+must supply equivalent trusted retention. Do not resume from today's cursor
+after an uncertain outcome.
+
 On either native store, the trusted deployment writer uses
 `register_daily_schedule` after the exact `CatalogTaskCut` is published. The
 registration pins the schedule descriptor and references the immutable catalog
@@ -151,6 +192,93 @@ with a reserved trigger run ID does not bypass this rule. Installed preview
 stores do not expose this path. Use only binaries that enforce this route in
 the same deployment; mixed-version writers are unsupported. No installed
 scheduler, timer, or public activation is added.
+
+### Private operator entry
+
+The wheel's existing native `flow_sdk/_bin/flow-local` member accepts
+`__daily_schedule_operator wake-once CONFIG` and
+`__daily_schedule_operator resolve CONFIG`. Invoke that file directly, not
+the Python `flow` console script. Success is one JSON object on stdout;
+failure is a nonzero status with a diagnostic on stderr. This is for a
+trusted deployment UID, not a service for untrusted
+requests. Provision the original native database and a separate private
+handoff directory before calling it. An existing registration and published
+cut are required; this entry cannot install either. No timer, SDK, or public
+command advertises the route.
+
+The owner-private, bounded version-1 JSON profile supplies absolute `native_db`
+and `commands_dir` paths, `namespace`, `incarnation`, and `trigger`; the
+`first_day`, `last_day`, `second_of_day`, and `max_lateness_seconds`; exact
+`tzif` bytes as a byte array and `horizon_start_utc`/`horizon_end_utc`; and the
+published `task`, `definition`, `inputs`, and `output_contract` pins. Only a
+trusted provisioner may write the profile. `wake-once` requires a `wake` object
+with provisioned `observed_utc` (UTC epoch seconds), `page_days`,
+`after_revision`, and `evaluation_limit`. The operator must get the cut from a
+trusted clock; no ambient-clock, host-timezone, command-line cut, or fallback
+is used. `resolve` does not use a wake object and may omit it.
+
+Each invocation takes one nonblocking lock on the handoff directory. A wake
+may retain and accept one evaluation, read one discovery page, and retain and
+attempt one admission. `waiting` does not mean admission. `next` is a hint for
+a later explicit wake, not a delivery watermark. After an uncertain outcome,
+use `resolve` on the same handoff, not another `wake-once`. Resolution opens
+SQLite read-only and reports `retained` or `inconclusive` independently for
+acceptance and admission; it does not select, retry, or mutate native or caller
+records. As with other SQLite WAL readers, SQLite may coordinate through its
+sidecar files. Production provisioning and a PostgreSQL operator connection
+are outside this private check.
+
+#### Exact-wheel check (coordinator, after build capacity is free)
+
+Use a clean checkout of the intended composed source, a new private absolute
+`SCRATCH` directory outside it, and CPython 3.13 with `venv` and `pip` available
+(3.14 is also supported by the wheel builder). Set `SOURCE` independently to
+the expected full commit. No service, worker, provider, or SDK import is needed.
+From that checkout:
+
+```sh
+set -eu
+test "$(git rev-parse HEAD)" = "$SOURCE"
+TMPDIR="$SCRATCH" python3.13 -B tools/build_local_preview.py --offline --jobs 2 --out-dir "$SCRATCH/wheel"
+python3.13 -m venv "$SCRATCH/venv"
+set -- "$SCRATCH"/wheel/*.whl
+test "$#" -eq 1
+"$SCRATCH/venv/bin/python" -m pip --isolated install --no-index --no-deps "$1"
+RF_M405_INSTALLED_FLOW_LOCAL=$("$SCRATCH/venv/bin/python" -I - "$SOURCE" "$1" <<'PY'
+import hashlib, importlib.metadata, json, os, sys, zipfile
+from pathlib import Path
+
+source, wheel = sys.argv[1:]
+member = "flow_sdk/_bin/flow-local"
+dist = importlib.metadata.distribution("rustflow-local-preview")
+with zipfile.ZipFile(wheel) as archive:
+    entries = [n for n in archive.namelist() if n.endswith(".dist-info/local-preview-source.json")]
+    assert len(entries) == 1
+    provenance = archive.read(entries[0])
+    pin = json.loads(provenance)
+    assert pin["commit"] == source
+    binary = Path(dist.locate_file(member)).resolve(strict=True)
+    assert binary.is_relative_to(Path(sys.prefix).resolve())
+    assert dist.read_text("local-preview-source.json") == provenance.decode()
+    assert os.access(binary, os.X_OK)
+    installed = binary.read_bytes()
+    assert hashlib.sha256(installed).hexdigest() == pin["native_sha256"]
+    assert installed == archive.read(member)
+print(binary)
+PY
+)
+mkdir -m 700 "$SCRATCH/test-tmp"
+RF_M405_INSTALLED_FLOW_LOCAL="$RF_M405_INSTALLED_FLOW_LOCAL" \
+  TMPDIR="$SCRATCH/test-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
+  cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
+  wheel_installed_operator_wake_and_read_only_resolution -- --ignored --exact
+```
+
+The Rust test provisions an exact registered UTC calendar and catalog cut in
+its own SQLite fixture, then invokes the verified installed binary for wake
+and resolve. It checks retained duplicate refusal and exact resolution,
+waiting, wrong incarnation, unsafe profile permissions, changed schedule pin,
+and no replacement admission on an inconclusive resolve even with a free slot.
 
 ### Inactive restore
 

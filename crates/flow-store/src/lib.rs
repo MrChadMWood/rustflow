@@ -19,6 +19,8 @@ mod path;
 #[cfg(target_os = "linux")]
 pub mod protected_publication;
 pub mod publication_map;
+#[doc(hidden)]
+pub mod schedule_wake;
 pub mod sqlite;
 pub mod storage_format;
 #[cfg(all(test, target_os = "linux"))]

@@ -46,6 +46,15 @@ impl PostgresTasks {
         &self,
         evaluation: &TriggerEvaluation,
     ) -> Result<TriggerCursor, Error> {
+        self.accept_evaluation(evaluation, None)
+            .map(|(cursor, _)| cursor)
+    }
+
+    pub(super) fn accept_evaluation(
+        &self,
+        evaluation: &TriggerEvaluation,
+        schedule: Option<(&flow_core::schedule::DailyCivilSchedule<'_>, &TriggerCursor)>,
+    ) -> Result<(TriggerCursor, bool), Error> {
         let revision = evaluation
             .validated_next_revision()
             .ok_or(Rejection::Invalid)?;
@@ -66,15 +75,31 @@ impl PostgresTasks {
                     &[trigger],
                 )?
                 .try_get(0)?;
+            if let Some((schedule, _)) = schedule {
+                validate(schedule.trigger() == trigger)?;
+                self.require_schedule_store(tx)?;
+                super::catalog_task::require_registration(tx, schedule)?;
+            }
             // A separate READ COMMITTED statement sees the winner's evaluation
             // and full request list even if it committed during the lock wait.
-            if let Some(accepted) = read_evaluation(tx, trigger, &evaluation.id)? {
+            let fresh = if let Some(accepted) = read_evaluation(tx, trigger, &evaluation.id)? {
                 if &accepted != evaluation {
                     return Err(Rejection::Conflict.into());
                 }
+                false
             } else {
                 if current != evaluation.expected_revision {
                     return Err(Rejection::Stale.into());
+                }
+                if let Some((_, original)) = schedule {
+                    let value: Vec<u8> = if current == 0 {
+                        Vec::new()
+                    } else {
+                        tx.query_one("SELECT cursor FROM flow_native_v1.trigger_evaluation WHERE (trigger_key, revision) = ($1, $2)", &[&trigger, &current])?.try_get(0)?
+                    };
+                    if original.revision != current || original.value != value {
+                        return Err(Rejection::Stale.into());
+                    }
                 }
                 tx.execute(
                     "INSERT INTO flow_native_v1.trigger_evaluation
@@ -86,11 +111,15 @@ impl PostgresTasks {
                     "UPDATE flow_native_v1.trigger_head SET revision = $2 WHERE trigger_key = $1",
                     &[trigger, &revision],
                 )?;
-            }
-            Ok(TriggerCursor {
-                revision,
-                value: evaluation.next_cursor.clone(),
-            })
+                true
+            };
+            Ok((
+                TriggerCursor {
+                    revision,
+                    value: evaluation.next_cursor.clone(),
+                },
+                fresh,
+            ))
         })
     }
 

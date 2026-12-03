@@ -17,6 +17,7 @@ const CURSOR: &[u8] = b"rustflow/daily-civil-cursor/v1\0";
 /// Reserved delivery markers, shared with the native pending queries.
 pub const SCHEDULE_REQUEST_PREFIX: &[u8] = b"rustflow/daily-civil-request/v1\0";
 pub const SCHEDULE_TICK_KEY_PREFIX: &str = "schedule-tick-v1:";
+pub const SCHEDULE_EVALUATION_ID_PREFIX: &str = "schedule-eval-v1:";
 const HEADER: usize = 32 + 8 + 8;
 const ENTRY: usize = 1 + 8;
 pub const MAX_SCHEDULE_DISCOVERY_EVALUATIONS: u32 = 16;
@@ -224,6 +225,36 @@ impl<'a> DailyCivilSchedule<'a> {
         &self.pin
     }
 
+    /// Reconstruct one civil request from the exact tick key. This proves
+    /// content only, not a wake cut, accepted evaluation or pending status.
+    pub fn occurrence_request(
+        &self,
+        key: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<TriggerRequest, Error> {
+        let invalid = Error("INVALID_SCHEDULE_OCCURRENCE");
+        if !valid_key(key) {
+            return Err(invalid);
+        }
+        let local: i64 = key
+            .strip_prefix(SCHEDULE_TICK_KEY_PREFIX)
+            .and_then(|value| value.parse().ok())
+            .ok_or(invalid)?;
+        let day = local.div_euclid(DAY);
+        if !(self.spec.first_day..=self.spec.last_day).contains(&day)
+            || local.rem_euclid(DAY) != i64::from(self.spec.second_of_day)
+        {
+            return Err(invalid);
+        }
+        charge(512)?;
+        let candidates = self.calendar.resolve_local(local, charge)?;
+        let request = self.request(local, *candidates.first().ok_or(invalid)?);
+        if request.key != key {
+            return Err(invalid);
+        }
+        Ok(request)
+    }
+
     /// `observed_utc` is an explicit, inclusive wake cut in UTC epoch seconds.
     /// Repeat with the same inputs, or retain the exact evaluation for replay
     /// after an unknown acceptance outcome. Neither preparation nor `NotDue`
@@ -382,7 +413,10 @@ impl<'a> DailyCivilSchedule<'a> {
         id_material.extend_from_slice(&next_cursor);
         let evaluation = TriggerEvaluation {
             trigger: self.trigger.into(),
-            id: format!("schedule-eval-v1:{}", blob_digest(&id_material)),
+            id: format!(
+                "{SCHEDULE_EVALUATION_ID_PREFIX}{}",
+                blob_digest(&id_material)
+            ),
             expected_revision: revision,
             next_cursor,
             requests,

@@ -47,6 +47,8 @@ pub fn operation(args: &[OsString]) -> &'static str {
         Some("history") => "history",
         Some("recovery") => "recovery",
         Some("protected-plan") => "protected-plan",
+        #[cfg(target_os = "linux")]
+        Some("__daily_schedule_operator") => "__daily_schedule_operator",
         Some("init") => "init",
         Some("observation") => "observation",
         Some("run") => "run",
@@ -88,6 +90,13 @@ pub fn execute(args: &[OsString]) -> Result<Output, Error> {
 
 fn execute_inner(args: &[OsString]) -> Result<Success, Error> {
     let operation = operation(args);
+    #[cfg(target_os = "linux")]
+    if operation == "__daily_schedule_operator" {
+        return crate::schedule_operator::execute(&args[1..]).map(|data| Success {
+            data,
+            outcomes: command::no_domain_outcomes(),
+        });
+    }
     #[cfg(target_os = "linux")]
     if operation == "catalog" {
         return catalog::execute(&args[1..]);

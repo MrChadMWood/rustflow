@@ -529,6 +529,571 @@ fn schedule_target_join_refuses_retained_later_fold_and_gap_requests() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn restrictive_umask_blocks_both_caller_native_writes() {
+    use flow_store::schedule_wake::{
+        CallerCommandFiles, WakeError, WakeInput, WakeProgress, prepare_wake,
+    };
+    use rustix::{fs::Mode, process::umask};
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "RUSTFLOW_SCHEDULE_RETENTION_UMASK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "restrictive_umask_blocks_both_caller_native_writes",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    // Only this exact subprocess changes its mask. Preserve owner read so
+    // the test exercises Root's metadata check, even when run as root.
+    umask(Mode::from_raw_mode(0o077));
+    fn restrictive<T>(run: impl FnOnce() -> T) -> T {
+        let prior = umask(Mode::from_raw_mode(0o277));
+        let result = run();
+        umask(prior);
+        result
+    }
+
+    let scratch = join_scratch();
+    let path = scratch.0.join("umask.sqlite");
+    let mut store = SqliteTaskStore::initialize(&path, "umask-caller").unwrap();
+    let cal = calendar(3600);
+    let cut = target(b"v1");
+    let mut meter = |_| Ok(());
+    let schedule =
+        DailyCivilSchedule::new("daily", spec(), &cal, &cut, LIMITS, &mut meter).unwrap();
+    store.publish_catalog_task_cut(&cut).unwrap();
+    store.register_daily_schedule(&schedule).unwrap();
+    let deployment = store.deployment().clone();
+    let initial = TriggerCursor::default();
+    let prepared = page(schedule.prepare(&initial, DAY, 2, &mut meter).unwrap());
+    let wake = prepare_wake(
+        &deployment,
+        &schedule,
+        WakeInput {
+            original_cursor: &initial,
+            observed_utc: DAY,
+            page_days: 2,
+            evaluation_id: Some(&prepared.evaluation.id),
+        },
+        &mut meter,
+    )
+    .unwrap();
+    let directory = |name: &str| {
+        let dir = scratch.0.join(name);
+        fs::create_dir(&dir).unwrap();
+        dir
+    };
+
+    let wake_dir = directory("masked-wake");
+    let mut files = CallerCommandFiles::open(&wake_dir).unwrap();
+    let result = restrictive(|| files.wake(&wake, &mut store, &schedule, 0, 1, &mut meter));
+    assert!(
+        matches!(
+            result,
+            Err(WakeError::Retention(Error("UNSAFE_WORKSPACE_PATH")))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        fs::metadata(wake_dir.join("wake.command"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+    assert_eq!(store.trigger_cursor("daily").unwrap(), initial);
+    assert!(
+        store
+            .lookup_trigger_evaluation("daily", &prepared.evaluation.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        CallerCommandFiles::open(&wake_dir)
+            .unwrap()
+            .resolve_acceptance(&deployment, &schedule, &store, &mut meter),
+        Err(WakeError::Retention(Error("UNSAFE_WORKSPACE_PATH")))
+    ));
+
+    let positive_dir = directory("normal");
+    let mut positive = CallerCommandFiles::open(&positive_dir).unwrap();
+    let WakeProgress::Discovery {
+        selected: Some(selected),
+        ..
+    } = positive
+        .wake(&wake, &mut store, &schedule, 0, 1, &mut meter)
+        .unwrap()
+    else {
+        panic!("normal retained wake must accept")
+    };
+    assert!(
+        CallerCommandFiles::open(&positive_dir)
+            .unwrap()
+            .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
+            .unwrap()
+    );
+    let key = &selected.occurrence().request.key;
+    let admission_dir = directory("masked-admission");
+    let mut files = CallerCommandFiles::open(&admission_dir).unwrap();
+    let result = restrictive(|| files.admit(&selected, &mut store, &schedule, &mut meter));
+    assert!(
+        matches!(
+            result,
+            Err(WakeError::Retention(Error("UNSAFE_WORKSPACE_PATH")))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        fs::metadata(admission_dir.join("occurrence.command"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+    assert!(store.lookup_trigger_run("daily", key).unwrap().is_none());
+    assert!(store.ready(None, 1).unwrap().ready.is_empty());
+    assert!(matches!(
+        CallerCommandFiles::open(&admission_dir)
+            .unwrap()
+            .resolve_admission(&deployment, &schedule, &store, &mut meter),
+        Err(WakeError::Retention(Error("UNSAFE_WORKSPACE_PATH")))
+    ));
+
+    let ScheduleAdmission::Admitted(id) = positive
+        .admit(&selected, &mut store, &schedule, &mut meter)
+        .unwrap()
+    else {
+        panic!("normal retained occurrence must admit")
+    };
+    assert_eq!(
+        CallerCommandFiles::open(&positive_dir)
+            .unwrap()
+            .resolve_admission(&deployment, &schedule, &store, &mut meter)
+            .unwrap(),
+        Some(id)
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn caller_files_reopen_exact_commands_without_resuming_writes() {
+    use flow_store::schedule_wake::{
+        CallerCommandFiles, WakeError, WakeInput, WakeProgress, prepare_wake,
+    };
+    use std::os::unix::fs::DirBuilderExt;
+
+    let scratch = join_scratch();
+    let path = scratch.0.join("caller.sqlite");
+    let mut store = SqliteTaskStore::initialize(&path, "caller-files").unwrap();
+    let cal = calendar(3600);
+    let cut = target(b"v1");
+    let schedule =
+        DailyCivilSchedule::new("daily", spec(), &cal, &cut, LIMITS, &mut |_| Ok(())).unwrap();
+    let deployment = store.deployment().clone();
+    let mut meter = |_| Ok(());
+    let initial = TriggerCursor::default();
+    let expected = page(schedule.prepare(&initial, DAY, 2, &mut meter).unwrap());
+    let wake = prepare_wake(
+        &deployment,
+        &schedule,
+        WakeInput {
+            original_cursor: &initial,
+            observed_utc: DAY,
+            page_days: 2,
+            evaluation_id: Some(&expected.evaluation.id),
+        },
+        &mut meter,
+    )
+    .unwrap();
+    let directory = |name: &str| {
+        let path = scratch.0.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        path
+    };
+
+    store.publish_catalog_task_cut(&cut).unwrap();
+    let miss = directory("not-accepted");
+    assert!(matches!(
+        CallerCommandFiles::open(&miss)
+            .unwrap()
+            .wake(&wake, &mut store, &schedule, 0, 1, &mut meter),
+        Err(WakeError::Acceptance(CommandError::Rejected(
+            Rejection::Stale
+        )))
+    ));
+    // A native refusal still leaves the original command, written first.
+    assert!(miss.join("wake.command").is_file());
+    store.register_daily_schedule(&schedule).unwrap();
+    let mut files = CallerCommandFiles::open(&miss).unwrap();
+    assert!(
+        !files
+            .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
+            .unwrap()
+    );
+    assert!(matches!(
+        files.wake(&wake, &mut store, &schedule, 0, 1, &mut meter),
+        Err(WakeError::Retention(_))
+    ));
+    assert_eq!(store.trigger_cursor("daily").unwrap(), initial);
+
+    let dir = directory("retained-wake");
+    let mut files = CallerCommandFiles::open(&dir).unwrap();
+    let WakeProgress::Discovery {
+        selected: Some(selected),
+        ..
+    } = files
+        .wake(&wake, &mut store, &schedule, 0, 1, &mut meter)
+        .unwrap()
+    else {
+        panic!("expected retained occurrence")
+    };
+    drop(files);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let files = CallerCommandFiles::open(&dir).unwrap();
+    assert!(
+        files
+            .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
+            .unwrap()
+    );
+    assert!(
+        files
+            .resolve_admission(&deployment, &schedule, &store, &mut meter)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.ready(None, 4).unwrap().scanned, 0);
+
+    let no_page_dir = directory("read-only-wake");
+    let cursor = store.trigger_cursor("daily").unwrap();
+    let no_page = prepare_wake(
+        &deployment,
+        &schedule,
+        WakeInput {
+            original_cursor: &cursor,
+            observed_utc: DAY + 1,
+            page_days: 1,
+            evaluation_id: None,
+        },
+        &mut meter,
+    )
+    .unwrap();
+    let mut files = CallerCommandFiles::open(&no_page_dir).unwrap();
+    assert!(matches!(
+        files
+            .wake(&no_page, &mut store, &schedule, 0, 1, &mut meter)
+            .unwrap(),
+        WakeProgress::Discovery {
+            selected: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(fs::read_dir(&no_page_dir).unwrap().count(), 0);
+    assert_eq!(store.trigger_cursor("daily").unwrap(), cursor);
+    let interrupted = directory("interrupted-retention");
+    let pending = interrupted.join("wake.command.pending");
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&pending)
+        .unwrap();
+    let mut interrupted = CallerCommandFiles::open(&interrupted).unwrap();
+    assert!(
+        !interrupted
+            .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
+            .unwrap()
+    );
+    assert!(matches!(
+        interrupted.wake(&no_page, &mut store, &schedule, 0, 1, &mut meter),
+        Err(WakeError::Retention(_))
+    ));
+    assert!(pending.is_file());
+
+    let mut files = CallerCommandFiles::open(&dir).unwrap();
+    let ScheduleAdmission::Admitted(id) = files
+        .admit(&selected, &mut store, &schedule, &mut meter)
+        .unwrap()
+    else {
+        panic!("expected admission")
+    };
+    drop(files);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let mut files = CallerCommandFiles::open(&dir).unwrap();
+    assert_eq!(
+        files
+            .resolve_admission(&deployment, &schedule, &store, &mut meter)
+            .unwrap(),
+        Some(id.clone())
+    );
+    assert!(matches!(
+        files.admit(&selected, &mut store, &schedule, &mut meter),
+        Err(WakeError::Retention(_))
+    ));
+    let mut changed = deployment.clone();
+    changed.incarnation = "other".into();
+    assert!(matches!(
+        files.resolve_acceptance(&changed, &schedule, &store, &mut meter),
+        Err(WakeError::Retention(Error("DAILY_WAKE_BINDING_MISMATCH")))
+    ));
+    let changed = DailyCivilSchedule::new(
+        "daily",
+        DailyCivilSpec {
+            max_lateness_seconds: 90_001,
+            ..spec()
+        },
+        &cal,
+        &cut,
+        LIMITS,
+        &mut meter,
+    )
+    .unwrap();
+    assert!(matches!(
+        files.resolve_admission(&deployment, &changed, &store, &mut meter),
+        Err(WakeError::Retention(Error("DAILY_WAKE_BINDING_MISMATCH")))
+    ));
+
+    let command = dir.join("occurrence.command");
+    let bytes = fs::read(&command).unwrap();
+    fs::write(&command, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(matches!(
+        files.resolve_admission(&deployment, &schedule, &store, &mut meter),
+        Err(WakeError::Retention(_))
+    ));
+    let mut forged = bytes[..bytes.len() - 32].to_vec();
+    *forged.last_mut().unwrap() ^= 1;
+    let digest = flow_model::identity::sha256_bytes(&forged);
+    forged.extend_from_slice(&digest);
+    fs::write(&command, forged).unwrap();
+    assert!(matches!(
+        files.resolve_admission(&deployment, &schedule, &store, &mut meter),
+        Err(WakeError::Retention(_))
+    ));
+    assert_eq!(store.ready(None, 4).unwrap().ready, [id]);
+    let command = dir.join("wake.command");
+    let bytes = fs::read(&command).unwrap();
+    let mut trailing = bytes[..bytes.len() - 32].to_vec();
+    trailing.push(0);
+    let digest = flow_model::identity::sha256_bytes(&trailing);
+    trailing.extend_from_slice(&digest);
+    fs::write(command, trailing).unwrap();
+    assert!(matches!(
+        files.resolve_acceptance(&deployment, &schedule, &store, &mut meter),
+        Err(WakeError::Retention(_))
+    ));
+}
+
+#[test]
+fn explicit_wake_retains_exact_commands_across_unknown_replies() {
+    use flow_core::schedule::{PendingScheduleOccurrence, PendingSchedulePage};
+    use flow_model::native_task::{Deployment, InvocationId};
+    use flow_store::schedule_wake::{
+        DailyWakeStore, OccurrenceCommand, PreparedWake, WakeError, WakeInput, WakeProgress,
+        prepare_wake,
+    };
+
+    struct LostReplies {
+        native: SqliteTaskStore,
+        discoveries: usize,
+    }
+    impl DailyWakeStore for LostReplies {
+        type Error = CommandError;
+        fn wake_deployment(&self) -> &Deployment {
+            self.native.deployment()
+        }
+        fn accept_daily_wake(
+            &mut self,
+            s: &DailyCivilSchedule<'_>,
+            wake: &PreparedWake,
+        ) -> Result<bool, CommandError> {
+            self.native.accept_daily_wake(s, wake)?;
+            Err(CommandError::Io(std::io::ErrorKind::ConnectionReset.into()))
+        }
+        fn lookup_daily_evaluation(
+            &self,
+            schedule: &DailyCivilSchedule<'_>,
+            id: &str,
+        ) -> Result<Option<TriggerEvaluation>, CommandError> {
+            self.native.lookup_daily_evaluation(schedule, id)
+        }
+        fn discover_daily(
+            &self,
+            _: &DailyCivilSchedule<'_>,
+            _: i64,
+            _: u32,
+            _: &mut impl FnMut(usize) -> Result<(), Error>,
+        ) -> Result<PendingSchedulePage, CommandError> {
+            panic!("unknown acknowledgment must stop before discovery")
+        }
+        fn admit_daily(
+            &mut self,
+            s: &DailyCivilSchedule<'_>,
+            occurrence: &PendingScheduleOccurrence,
+            c: &mut impl FnMut(usize) -> Result<(), Error>,
+        ) -> Result<ScheduleAdmission, CommandError> {
+            self.discoveries += 1;
+            self.native.admit_daily(s, occurrence, c)?;
+            Err(CommandError::Io(std::io::ErrorKind::ConnectionReset.into()))
+        }
+        fn lookup_daily_admission(
+            &self,
+            s: &DailyCivilSchedule<'_>,
+            occurrence: &PendingScheduleOccurrence,
+        ) -> Result<Option<InvocationId>, CommandError> {
+            self.native.lookup_daily_admission(s, occurrence)
+        }
+    }
+
+    let scratch = join_scratch();
+    let path = scratch.0.join("wake.sqlite");
+    let mut native = SqliteTaskStore::initialize(&path, "wake-test").unwrap();
+    let cal = calendar(3600);
+    let target = target(b"v1");
+    let schedule =
+        DailyCivilSchedule::new("daily", spec(), &cal, &target, LIMITS, &mut |_| Ok(())).unwrap();
+    native.publish_catalog_task_cut(&target).unwrap();
+    let deployment = native.deployment().clone();
+    let prepare = |cursor: &TriggerCursor, cut, days| {
+        let expected = schedule
+            .prepare(cursor, cut, days, &mut |_| Ok(()))
+            .unwrap();
+        let id = if let ScheduleWake::Prepared(ref page) = expected {
+            Some(page.evaluation.id.as_str())
+        } else {
+            None
+        };
+        prepare_wake(
+            &deployment,
+            &schedule,
+            WakeInput {
+                original_cursor: cursor,
+                observed_utc: cut,
+                page_days: days,
+                evaluation_id: id,
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap()
+    };
+    let initial = TriggerCursor::default();
+    let wake = prepare(&initial, DAY, 2);
+    assert!(matches!(
+        wake.wake(&mut native, &schedule, 0, 1, &mut |_| Ok(())),
+        Err(WakeError::Acceptance(CommandError::Rejected(
+            Rejection::Stale
+        )))
+    ));
+    native.register_daily_schedule(&schedule).unwrap();
+    assert!(!wake.resolve_acceptance(&native, &schedule).unwrap());
+    let mut lost = LostReplies {
+        native,
+        discoveries: 0,
+    };
+    assert!(matches!(
+        wake.wake(&mut lost, &schedule, 0, 1, &mut |_| Ok(())),
+        Err(WakeError::Acceptance(CommandError::Io(_)))
+    ));
+    assert_eq!(lost.native.ready(None, 4).unwrap().scanned, 0);
+    assert!(
+        lost.native
+            .lookup_trigger_run("daily", &wake.evaluation().unwrap().requests[0].key)
+            .unwrap()
+            .is_none()
+    );
+    drop(lost);
+
+    let mut native = SqliteTaskStore::open(&path).unwrap();
+    let exact = prepare(&initial, DAY, 2);
+    assert!(exact.resolve_acceptance(&native, &schedule).unwrap());
+    assert!(matches!(
+        exact
+            .wake(&mut native, &schedule, 0, 1, &mut |_| Ok(()))
+            .unwrap(),
+        WakeProgress::EvaluationReplay
+    ));
+    assert_eq!(native.ready(None, 4).unwrap().scanned, 0);
+    let cursor = native.trigger_cursor("daily").unwrap();
+    // A later explicit wake (even before the next tick is due) may discover
+    // what the prior notification failed to deliver.
+    let wake = prepare(&cursor, DAY + 1, 1);
+    assert!(wake.evaluation().is_none());
+    let WakeProgress::Discovery {
+        selected: Some(selected),
+        ..
+    } = wake
+        .wake(&mut native, &schedule, 0, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("retained occurrence")
+    };
+    assert!(
+        selected
+            .resolve_admission(&native, &schedule)
+            .unwrap()
+            .is_none()
+    );
+    let retained = selected.occurrence().clone();
+    let mut lost = LostReplies {
+        native,
+        discoveries: 0,
+    };
+    assert!(matches!(
+        selected.admit(&mut lost, &schedule, &mut |_| Ok(())),
+        Err(WakeError::Admission(CommandError::Io(_)))
+    ));
+    assert_eq!(lost.discoveries, 1);
+    drop(lost);
+
+    let mut native = SqliteTaskStore::open(&path).unwrap();
+    let selected = OccurrenceCommand::from_retained(&deployment, *schedule.pin(), retained);
+    let first = selected
+        .resolve_admission(&native, &schedule)
+        .unwrap()
+        .unwrap();
+    assert_eq!(native.ready(None, 4).unwrap().ready, [first]);
+    let wake = prepare(&cursor, 2 * DAY, 1);
+    let WakeProgress::Discovery {
+        selected: Some(next),
+        ..
+    } = wake
+        .wake(&mut native, &schedule, 1, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("next occurrence")
+    };
+    assert_eq!(
+        next.admit(&mut native, &schedule, &mut |_| Ok(())).unwrap(),
+        ScheduleAdmission::Waiting
+    );
+    assert_eq!(native.trigger_cursor("daily").unwrap().revision, 2);
+    assert!(
+        next.resolve_admission(&native, &schedule)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(native.ready(None, 4).unwrap().scanned, 1);
+}
+
+#[test]
 fn restart_discovers_verified_pending_schedule_pages() {
     let scratch = join_scratch();
     let path = scratch.0.join("discovery.sqlite");

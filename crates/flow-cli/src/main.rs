@@ -4,6 +4,10 @@ mod bootstrap;
 mod commands;
 mod frontend_helper;
 mod global_args;
+#[cfg(target_os = "linux")]
+mod private_operator_config;
+#[cfg(target_os = "linux")]
+mod schedule_operator;
 
 use flow_model::{Error, command, identity};
 use serde_json::Value;

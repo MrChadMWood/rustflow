@@ -60,6 +60,72 @@ fn attach() -> PostgresTasks {
 
 #[test]
 #[ignore = "requires an independent fresh disposable PostgreSQL database"]
+fn explicit_wake_and_exact_continuation_postgres() {
+    use flow_store::schedule_wake::{WakeInput, WakeProgress, prepare_wake};
+    let connect = || session_from("RUSTFLOW_TEST_POSTGRES_SCHEDULE_WAKE");
+    let deployment = deployment();
+    PostgresTasks::initialize(&mut connect(), &deployment).unwrap();
+    let mut store = PostgresTasks::attach(connect(), deployment.clone()).unwrap();
+    let cal = calendar();
+    let schedule = planner(&cal);
+    store.publish_catalog_task_cut(&target()).unwrap();
+    store.register_daily_schedule(&schedule).unwrap();
+    let initial = TriggerCursor::default();
+    let ScheduleWake::Prepared(page) = schedule.prepare(&initial, DAY, 2, &mut |_| Ok(())).unwrap()
+    else {
+        panic!("expected page")
+    };
+    let wake = prepare_wake(
+        &deployment,
+        &schedule,
+        WakeInput {
+            original_cursor: &initial,
+            observed_utc: DAY,
+            page_days: 2,
+            evaluation_id: Some(&page.evaluation.id),
+        },
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let WakeProgress::Discovery {
+        selected: Some(selected),
+        ..
+    } = wake
+        .wake(&mut store, &schedule, 0, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("expected selection")
+    };
+    assert!(
+        selected
+            .resolve_admission(&store, &schedule)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.ready(None, 2).unwrap().scanned, 0);
+    drop(store);
+    let mut store = PostgresTasks::attach(connect(), deployment).unwrap();
+    assert!(wake.resolve_acceptance(&store, &schedule).unwrap());
+    assert!(matches!(
+        wake.wake(&mut store, &schedule, 0, 1, &mut |_| Ok(()))
+            .unwrap(),
+        WakeProgress::EvaluationReplay
+    ));
+    let ScheduleAdmission::Admitted(id) = selected
+        .admit(&mut store, &schedule, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("expected admission")
+    };
+    assert_eq!(
+        selected.resolve_admission(&store, &schedule).unwrap(),
+        Some(id)
+    );
+    assert_eq!(store.trigger_cursor(TRIGGER).unwrap().revision, 1);
+}
+
+#[test]
+#[ignore = "requires an independent fresh disposable PostgreSQL database"]
 fn restart_discovers_verified_pending_schedule_pages() {
     let connect = || session_from("RUSTFLOW_TEST_POSTGRES_SCHEDULE_DISCOVERY");
     PostgresTasks::initialize(&mut connect(), &deployment()).unwrap();

@@ -2,10 +2,11 @@
 
 use super::*;
 use flow_core::schedule::{
-    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingSchedulePage, ScheduleAdmission,
-    admission_evidence, reserves_schedule_delivery,
+    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,
+    PendingSchedulePage, ScheduleAdmission, admission_evidence, reserves_schedule_delivery,
 };
 use flow_model::native_task::trigger_run_id;
+use flow_store::schedule_wake::{DailyWakeStore, PreparedWake};
 use trigger_delivery::{insert_run, lock_request, mark_delivered, run_id};
 
 impl PostgresTasks {
@@ -105,6 +106,17 @@ impl PostgresTasks {
         request_key: &str,
         charge: &mut impl FnMut(usize) -> Result<(), flow_model::Error>,
     ) -> Result<ScheduleAdmission, Error> {
+        self.admit_occurrence(schedule, evaluation_id, request_key, None, charge)
+    }
+
+    fn admit_occurrence(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        request_key: &str,
+        expected: Option<&TriggerRequest>,
+        charge: &mut impl FnMut(usize) -> Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission, Error> {
         validate(valid_key(evaluation_id) && valid_key(request_key))?;
         self.command(|tx| {
             self.require_schedule_store(tx)?;
@@ -116,6 +128,9 @@ impl PostgresTasks {
             let evaluation = trigger::read_evaluation(tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
             schedule.verify_occurrence_content(&evaluation, request_key, charge).map_err(Error::Schedule)?;
             let request = evaluation.requests.iter().find(|r| r.key == request_key).ok_or(Error::Invariant)?;
+            if expected.is_some_and(|expected| expected != request) {
+                return Err(Rejection::Conflict.into());
+            }
             let id = trigger_run_id(&self.deployment.namespace, trigger, request_key).ok_or(Rejection::Invalid)?;
             let task = CatalogInvocation::from_cut(schedule.target(), &id, schedule.target_digest())?;
             let last = tx.query_opt("SELECT ordinal, request_key, evaluation_id, evidence FROM flow_native_v1.daily_schedule_admission
@@ -132,11 +147,8 @@ impl PostgresTasks {
                 if stored_id != id || pending || !task.is_persisted(tx)? {
                     return Err(Error::Invariant);
                 }
-                let row = tx.query_opt(
-                    "SELECT ordinal, request_key, evaluation_id, evidence FROM flow_native_v1.daily_schedule_admission WHERE (trigger_key, request_key) = ($1, $2)",
-                    &[&trigger, &request_key],
-                )?.ok_or(Error::Invariant)?;
-                RetainedAdmission::from_row(&row)?.check_replay(&self.deployment.namespace, &registration, &evaluation)?;
+                read_admission(tx, trigger, request_key)?.ok_or(Error::Invariant)?
+                    .check_replay(&self.deployment.namespace, &registration, &evaluation)?;
                 return Ok(ScheduleAdmission::Admitted(task.invocation.id));
             }
             if !pending {
@@ -171,7 +183,7 @@ impl PostgresTasks {
         })
     }
 
-    fn require_schedule_store(&self, tx: &mut Transaction<'_>) -> Result<(), Error> {
+    pub(super) fn require_schedule_store(&self, tx: &mut Transaction<'_>) -> Result<(), Error> {
         if self.deployment.namespace == flow_store::native_task::local_preview::NAMESPACE
             || local_preview::has_marker(tx)?
             || ordinary_object::exists(tx)?
@@ -251,7 +263,96 @@ impl PostgresTasks {
     }
 }
 
-struct Registration {
+impl DailyWakeStore for PostgresTasks {
+    type Error = Error;
+    fn wake_deployment(&self) -> &Deployment {
+        &self.deployment
+    }
+
+    fn accept_daily_wake(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        wake: &PreparedWake,
+    ) -> Result<bool, Error> {
+        let evaluation = wake
+            .evaluation_for(&self.deployment, schedule)
+            .ok_or(Rejection::Invalid)?;
+        self.accept_evaluation(evaluation, Some((schedule, wake.original_cursor())))
+            .map(|(_, fresh)| fresh)
+    }
+
+    fn lookup_daily_evaluation(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        id: &str,
+    ) -> Result<Option<TriggerEvaluation>, Error> {
+        self.inspect(|tx| {
+            require_active_snapshot(tx)?;
+            require_registration(tx, schedule)?;
+            trigger::read_evaluation(tx, schedule.trigger(), id)
+        })
+    }
+
+    fn discover_daily(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        after: i64,
+        limit: u32,
+        charge: &mut impl FnMut(usize) -> Result<(), flow_model::Error>,
+    ) -> Result<PendingSchedulePage, Error> {
+        self.pending_daily_schedule_occurrences(schedule, after, limit, charge)
+    }
+
+    fn admit_daily(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        charge: &mut impl FnMut(usize) -> Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission, Error> {
+        self.admit_occurrence(
+            schedule,
+            &occurrence.evaluation_id,
+            &occurrence.request.key,
+            Some(&occurrence.request),
+            charge,
+        )
+    }
+
+    fn lookup_daily_admission(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+    ) -> Result<Option<InvocationId>, Error> {
+        self.inspect(|tx| {
+            require_active_snapshot(tx)?;
+            let registration = require_registration(tx, schedule)?;
+            let trigger = schedule.trigger();
+            let key = &occurrence.request.key;
+            let Some(row) = read_admission(tx, trigger, key)? else { return Ok(None) };
+            let evaluation = trigger::read_evaluation(tx, trigger, &occurrence.evaluation_id)?.ok_or(Rejection::Stale)?;
+            row.check_replay(&self.deployment.namespace, &registration, &evaluation)?;
+            let accepted = evaluation.requests.iter().find(|r| &r.key == key).ok_or(Error::Invariant)?;
+            let run = trigger_run_id(&self.deployment.namespace, trigger, key).ok_or(Error::Invariant)?;
+            let pending = tx.query_one("SELECT pending FROM flow_native_v1.trigger_request_intent WHERE (trigger_key, request_key) = ($1, $2)", &[&trigger, &key])?.try_get::<_, bool>(0)?;
+            let task = CatalogInvocation::from_cut(schedule.target(), &run, schedule.target_digest())?;
+            if pending || run_id(tx, trigger, key)?.as_deref() != Some(&run) || accepted != &occurrence.request || !task.is_persisted(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
+            Ok(Some(task.invocation.id))
+        })
+    }
+}
+
+fn read_admission(
+    tx: &mut Transaction<'_>,
+    trigger: &str,
+    key: &str,
+) -> Result<Option<RetainedAdmission>, Error> {
+    tx.query_opt("SELECT ordinal, request_key, evaluation_id, evidence FROM flow_native_v1.daily_schedule_admission WHERE (trigger_key, request_key) = ($1, $2)", &[&trigger, &key])?
+        .as_ref().map(RetainedAdmission::from_row).transpose()
+}
+
+pub(super) struct Registration {
     pin: Vec<u8>,
     digest: String,
     latest: Option<String>,
@@ -495,6 +596,16 @@ fn require_schedule_cut(
         return Err(Rejection::Conflict.into());
     }
     Ok(())
+}
+
+pub(super) fn require_registration(
+    tx: &mut Transaction<'_>,
+    schedule: &DailyCivilSchedule<'_>,
+) -> Result<Registration, Error> {
+    let registration = read_registration(tx, schedule.trigger(), false)?.ok_or(Rejection::Stale)?;
+    registration.require_match(schedule)?;
+    require_schedule_cut(tx, schedule)?;
+    Ok(registration)
 }
 
 fn settled(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
