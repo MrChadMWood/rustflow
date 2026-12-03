@@ -1,7 +1,7 @@
 //! Local publication of a read-only native catalog projection.
 use super::Success;
 use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
-use flow_model::{Error, command, identity};
+use flow_model::{Error, command, identity, native_history::OutcomeBatch};
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{CatalogAcceptedRun, MAX_CATALOG_BATCHES, SqliteTaskStore},
@@ -11,10 +11,12 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
+const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
+const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
 #[cfg(test)]
 mod composition;
 mod observed;
@@ -131,8 +133,8 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
 }
 
 // The authenticated store read has already committed its read transaction.
-// No backend connection enters projection/publication. An archive root is
-// used only to verify the exact manifests already pinned by the store read.
+// No backend connection enters projection/publication. The matching archive
+// stays append-only; its directory handle is reused for both verifications.
 fn export_selected(
     backend: NativeBackend,
     destination: &Path,
@@ -142,7 +144,7 @@ fn export_selected(
     observation: Option<observed::Capture>,
 ) -> Result<Success, Error> {
     if archive_root.is_some() == read.archives.is_empty() {
-        return Err(Error("CATALOG_ARCHIVE_UNAVAILABLE"));
+        return Err(ARCHIVE_UNAVAILABLE);
     }
     let mut nonce = [0; 16];
     File::open("/dev/urandom")
@@ -150,13 +152,15 @@ fn export_selected(
         .map_err(|_| Error("ENTROPY_FAILED"))?;
     let generation = format!("native-{}", identity::hex(&nonce));
     let mut manifests = Vec::new();
-    if let Some(dir) = archive_root {
-        let error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
-        let archive = HistoryArchive::open(dir).map_err(|_| error)?;
+    let archive = archive_root
+        .map(HistoryArchive::open)
+        .transpose()
+        .map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    if let Some(archive) = &archive {
         for batch in &read.archives {
             let bytes = archive
                 .read_acknowledged_manifest(batch)
-                .map_err(|_| error)?;
+                .map_err(|_| ARCHIVE_UNAVAILABLE)?;
             let reference =
                 catalog::member_reference(&generation, MemberKind::ArchiveManifest, &bytes)?;
             manifests.push((bytes, reference));
@@ -249,7 +253,15 @@ fn export_selected(
                     "observed_watermark":null,"note":note},
         "observation":observation_cut,
         "archives":manifests.iter().map(|(_, r)| r).collect::<Vec<_>>(),"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
-    publish(destination, &generation, &pages, &manifests, &root)?;
+    let generation_dir = prepare_root(destination, &generation, &pages, &manifests, &root)?;
+    switch_root(
+        destination,
+        &generation_dir,
+        archive
+            .as_ref()
+            .map(|archive| (archive, read.archives.as_slice())),
+        sync_dir,
+    )?;
     Ok(Success {
         data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
             "coverage":root["coverage"]}),
@@ -294,13 +306,13 @@ fn sync_dir(path: &Path) -> Result<(), Error> {
     File::open(path).and_then(|f| f.sync_all()).map_err(|_| IO)
 }
 
-fn publish(
+fn prepare_root(
     destination: &Path,
     generation: &str,
     pages: &Pages,
     manifests: &[(Vec<u8>, Value)],
     root: &Value,
-) -> Result<(), Error> {
+) -> Result<PathBuf, Error> {
     // Destination must be an existing trusted dedicated directory. No writers
     // outside the exporter may modify paths served by the static host.
     if !fs::symlink_metadata(destination).map_err(|_| IO)?.is_dir() {
@@ -380,12 +392,37 @@ fn publish(
             create_file(&path, bytes)?;
         }
     }
+    let bytes = serde_json::to_vec(root).map_err(|_| IO)?;
+    let sealed = generation_dir.join("root.json");
+    create_file(&sealed, &bytes)?;
+    fs::hard_link(sealed, generation_dir.join("root.tmp")).map_err(|_| IO)?;
     for path in [&page_dir, &generation_dir, &dir, destination] {
         sync_dir(path)?;
     }
-    let bytes = serde_json::to_vec(root).map_err(|_| IO)?;
-    let temp = generation_dir.join("root.tmp");
-    create_file(&temp, &bytes)?;
-    fs::rename(temp, destination.join("catalog-v1.json")).map_err(|_| IO)?;
-    sync_dir(destination)
+    Ok(generation_dir)
+}
+
+fn switch_root(
+    destination: &Path,
+    generation_dir: &Path,
+    selection: Option<(&HistoryArchive, &[OutcomeBatch])>,
+    sync_destination: impl FnOnce(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if let Some((archive, batches)) = selection {
+        for batch in batches {
+            // The manifest pin binds the exact Parquet pin; the read verifies
+            // both objects. Visibility still relies on append-only writers.
+            archive
+                .read_acknowledged_manifest(batch)
+                .map_err(|_| ARCHIVE_UNAVAILABLE)?;
+        }
+    }
+    fs::rename(
+        generation_dir.join("root.tmp"),
+        destination.join("catalog-v1.json"),
+    )
+    .map_err(|_| IO)?;
+    // The new root may already have been served, even if the rename is not
+    // durable. Never infer rejection or clean up on a lost final sync.
+    sync_destination(destination).map_err(|_| PUBLICATION_UNKNOWN)
 }

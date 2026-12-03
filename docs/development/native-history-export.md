@@ -86,6 +86,32 @@ stores. The browser currently inspects catalog metadata only. A successor
 catalog can select a different manifest; its references cannot stand in for
 the earlier reader's references or for the pending export's batch record.
 
+## Local catalog publication handoff
+
+After the SQL read, the publisher keeps the same archive directory handle
+while preparing the catalog. It verifies the selected acknowledged manifest
+and Parquet bytes before staging their catalog references. It seals the exact
+candidate root at `generations/<generation>/root.json` and syncs it and its
+directory before exposing it as `catalog-v1.json` by atomic rename. A reader
+holding the earlier root can still resolve it and its generation-local copies
+after the current root changes. Existing acknowledged SQL batch records keep
+their pins; pending exports keep their own reservations and replay independently
+of the catalog switch.
+
+After preparation and before renaming, the publisher revalidates every
+selected manifest and its Parquet object against the same acknowledged SQL
+selection. `CATALOG_ARCHIVE_UNAVAILABLE` refuses the switch if that proof is
+missing or invalid, leaving the current root alone. The candidate root and
+members can still exist on disk. If the rename succeeds but the final
+destination sync fails, `CATALOG_PUBLICATION_UNKNOWN` means the new root may
+already have reached a reader, with crash durability unresolved. Retain the
+previous and candidate roots. On reopen, a byte-for-byte comparison against
+a known candidate can establish which root is current; an unequal head
+cannot establish whether the candidate was ever served. `root.json` by itself
+is only prepared content, not evidence of publication or a reader
+registration. The reader must pin the exact bytes of a root it actually
+observed, or obtain publication evidence from an authoritative writer.
+
 The next integration input is a registry cut, scoped to one archive, for a
 conditional generation switch: the expected current generation and its exact
 successor pins; each retained catalog generation's exact root bytes (or an
@@ -93,13 +119,17 @@ immutable locator, digest and size), native cut and archive pins; and the
 retained SQL batch identities and pins needed by replay and supported
 restores. Protect a catalog export's archive selection across the read-cut
 handoff to file publication and retain its registration through the
-supported reader-retention window. Fence new registrations and in-flight
-exports against the same switch decision, including reservations where no
-manifest is visible. Compare proposed retirements by archive scope and
-complete object pin against the union of those inputs. Today the catalog
-export commits its SQL read before file publication, and static root
-replacement only changes `catalog-v1.json`; neither step registers retained
-roots or provides that cut. Workspace `RetentionRoot` covers blobs,
+supported reader-retention window. The writer must record the exact
+candidate before replacement can expose it and keep that candidate
+protected while the result is unknown. Fence new registrations and
+in-flight exports against the same switch decision, including reservations
+where no manifest is visible. Compare proposed retirements by archive scope and
+complete object pin against the union of those inputs. The SQL read still
+commits before filesystem preparation, and root replacement is unconditional.
+The local check relies on append-only writers: it cannot exclude removal
+between verification and rename, identify a superseded but possibly served
+candidate after an ambiguous result, or enforce a reader-retention window.
+Workspace `RetentionRoot` covers blobs,
 acceptances, candidates and workflows; it does not supply these archive
 references. The adapter provides positive references for supplied records,
 with no complete inventory or unreferenced verdict.
@@ -112,8 +142,8 @@ public catalog wiring are outside this path.
 ## Focused verification
 
 ```sh
-cargo test --offline --locked -p flow-store --lib native_history::tests::
-cargo test --offline --locked -p flow-cli --bin flow \
+cargo test --offline --locked -j2 -p flow-store --lib native_history::tests::
+cargo test --offline --locked -j2 -p flow-cli --bin flow \
   successor_catalog_preserves_exact_reader_and_export_recovery_references
 ```
 
@@ -122,11 +152,14 @@ without a manifest, concurrent manifest publication, reopen before ACK,
 idempotent ACK, a corrupt final file that leaves the batch reserved,
 and recovery of both pending and acknowledged pins through inactive restore.
 The catalog fixture publishes two actual SQLite catalog generations with
-different acknowledged archive batches, retains the first root in memory,
-and validates its exact archive member after the successor is current. A
-third, pre-ACK manifest is independently required by export recovery, which
-replays and ACKs the same pin after reopen. This exercises the inputs to a
-future switch, without running a compactor or registering reader lifetime.
+different acknowledged archive batches, then reopens the first generation's
+sealed root and validates its exact archive member after the successor is
+current. It also simulates an unavailable Parquet path after preparation and
+an unknown result at the final directory sync; only the latter changes the
+visible root. A third, pre-ACK manifest is independently required by export
+recovery, which replays and ACKs the same pin after reopen. This exercises the
+inputs to a future switch, without running a compactor or registering reader
+lifetime.
 The [real PostgreSQL outbox
 fixture](native-task-postgres-outbox.md#standalone-real-server-verification)
 also exercises the late commit and acceptance rollback cases on this interface.

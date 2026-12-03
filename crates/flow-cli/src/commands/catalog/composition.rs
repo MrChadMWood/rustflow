@@ -209,6 +209,8 @@ fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
         .acknowledge_history(&archive.publish(&first).unwrap())
         .unwrap();
     let prior = export(&first.batch_id);
+    let prior_generation = prior["generation"].as_str().unwrap().to_owned();
+    let prior_root_bytes = fs::read(output.join("catalog-v1.json")).unwrap();
     let next = reserve(&mut writer, "next");
     writer
         .acknowledge_history(&archive.publish(&next).unwrap())
@@ -219,6 +221,16 @@ fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
 
     let successor = export(&next.batch_id);
     assert_ne!(prior["generation"], successor["generation"]);
+    let successor_root_bytes = fs::read(output.join("catalog-v1.json")).unwrap();
+    let stored_prior = fs::read(
+        output
+            .join("generations")
+            .join(prior_generation)
+            .join("root.json"),
+    )
+    .unwrap();
+    assert_eq!(stored_prior, prior_root_bytes);
+    let prior = serde_json::from_slice(&stored_prior).unwrap();
     let reader = SqliteTaskStore::open_read_only(&db).unwrap();
     let read_pins = |view: &Value, batch_id: &str| {
         let batch = reader.history_batch(batch_id).unwrap().unwrap();
@@ -257,6 +269,61 @@ fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
     assert_eq!(
         reader.history_batch(&pending.batch_id).unwrap(),
         Some(pending)
+    );
+
+    // Stage a candidate from the same real SQL batch and exact manifest.
+    let selected = reader.history_batch(&next.batch_id).unwrap().unwrap();
+    let manifest = archive.read_acknowledged_manifest(&selected).unwrap();
+    let generation = "publication-fault";
+    let reference =
+        catalog::member_reference(generation, MemberKind::ArchiveManifest, &manifest).unwrap();
+    let mut candidate = successor;
+    candidate["generation"] = generation.into();
+    candidate["archives"] = json!([reference]);
+    candidate["indexes"] = json!({"asset": [], "run": [], "observed": []});
+    let prepared = prepare_root(
+        &output,
+        generation,
+        &Vec::new(),
+        &[(manifest, reference)],
+        &candidate,
+    )
+    .unwrap();
+    let candidate_bytes = fs::read(prepared.join("root.json")).unwrap();
+    assert_eq!(
+        fs::read(output.join("catalog-v1.json")).unwrap(),
+        successor_root_bytes
+    );
+
+    // The manifest proof alone is insufficient. Preserve the Parquet bytes
+    // elsewhere while simulating an unavailable path at the switch boundary.
+    let parquet = archive_dir.join(&successor_pins.parquet.path);
+    let offline = root.join("offline.parquet");
+    fs::rename(&parquet, &offline).unwrap();
+    let selection = Some((&archive, std::slice::from_ref(&selected)));
+    assert_eq!(
+        switch_root(&output, &prepared, selection, |_| panic!("must not switch")).unwrap_err(),
+        ARCHIVE_UNAVAILABLE
+    );
+    assert_eq!(
+        fs::read(output.join("catalog-v1.json")).unwrap(),
+        successor_root_bytes
+    );
+    assert_eq!(
+        fs::read(prepared.join("root.json")).unwrap(),
+        candidate_bytes
+    );
+    fs::rename(&offline, &parquet).unwrap();
+
+    // Failure of the last directory sync is ambiguous: the root is already
+    // visible. Its exact bytes allow a current-head comparison after reopen.
+    assert_eq!(
+        switch_root(&output, &prepared, selection, |_| Err(IO)).unwrap_err(),
+        PUBLICATION_UNKNOWN
+    );
+    assert_eq!(
+        fs::read(output.join("catalog-v1.json")).unwrap(),
+        candidate_bytes
     );
     drop(reader);
 
