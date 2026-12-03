@@ -414,11 +414,15 @@ print(binary)
 PY
 )
 sha256sum -- "$1" "$FLOW_LOCAL"
-mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/ordered-tmp"
+mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/inspection-tmp" "$SCRATCH/ordered-tmp"
 RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/schedule-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
   wheel_installed_operator_wake_and_read_only_resolution -- --ignored --exact
+RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
+  TMPDIR="$SCRATCH/inspection-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
+  cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
+  wheel_installed_operator_inspects_exact_pending_occurrence_without_admitting_it -- --ignored --exact
 RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/ordered-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test local_capture_inbox \
@@ -431,14 +435,22 @@ independently reopens the retained evaluation, exact target, and root. It also
 checks exact recovery, duplicate and changed-binding refusals, and no
 replacement admission on an inconclusive resolve with a free slot.
 
-The second harness provisions a separate SQLite database, local CAS and two
+The inspection harness provisions a separate fresh SQLite deployment. After
+both wake processes exit and the writer closes, installed `inspect` returns
+the pending tick due at `172800` with its retained observation `172837` and
+exact published target pins and cut digest. It also checks the earlier page's
+own observation and refuses crossed evaluation/request keys and a different
+published cut. The slot is free throughout inspection; the pending request,
+cursor, database/WAL/journal bytes, and retained command bytes stay unchanged.
+
+The ordered inbox harness provisions a separate SQLite database, local CAS and two
 private inbox files. It verifies ordered capture waits for the retained
 predecessor, admits one successor with epoch one, and resolves its exact
 receipt without an inbox or CAS path. The resolve checks compare native and
 inbox database/WAL/journal bytes. The harness also distinguishes an
-unconfirmed held delivery from accepted consumption. Neither ignored test
+unconfirmed held delivery from accepted consumption. No ignored test
 can fall back to a source-built executable; the Rust test binary is only the
-fixture provisioner and oracle. Run the two commands serially; report their
+fixture provisioner and oracle. Run the commands serially; report their
 results separately with the source, wheel and executable digests. These are
 focused SQLite operator controls and do not stand in for the maintained
 matrix, PostgreSQL, public activation, or restore qualification.
