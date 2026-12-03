@@ -1,0 +1,233 @@
+"""Offline input contract for one disposable cross-host ordinary-object fixture."""
+
+import argparse
+import json
+import os
+import re
+import stat
+from pathlib import Path, PurePosixPath
+
+
+HOSTS = ("producer", "replacement")
+SERVING_ROLES = ("launcher", "claim", "renewal", "acceptance", "provider", "publication")
+RECOVERY_ROLES = ("recovery-launcher", "discovery", "replay")
+LINKS = (
+    "producer:postgres", "producer:objects", "producer:publication",
+    "replacement:postgres", "replacement:objects", "replacement:publication",
+    "replacement:recovery-postgres",
+)
+STARTS = {"producer-worker": 3, "producer-publication": 3, "replacement-worker": 5,
+          "replacement-publication": 3, "replacement-recovery": 2}
+BLOCKERS = (
+    "No independently allocated second Linux host, host-isolation review, or host-local installation inputs supplied.",
+    "No single disposable PostgreSQL cluster/run and versioned HTTPS object allocation with reviewed paths from both hosts supplied.",
+    "No owner-reviewed per-host publication transport, disjoint serving/recovery bindings, or reserved start allocations supplied.",
+    "The retained executable recovery fixture hard-codes loopback and the existing launcher assumes local mapped namespaces; "
+    "a coordinator-reviewed two-host driver/transport binding is still required.",
+)
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def fields(value, keys, where):
+    require(type(value) is dict and set(value) == set(keys), f"{where}: expected exact metadata fields")
+    return value
+
+
+def label(value, where):
+    # Opaque references to offline-reviewed inputs, not URLs, credentials,
+    # host commands, environment variables, or capability tokens.
+    require(isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", value),
+            f"{where}: expected an opaque fixture label")
+    return value
+
+
+def digest(value, where):
+    require(isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value),
+            f"{where}: expected a SHA-256 identifier")
+    return value
+
+
+def path(value, where):
+    require(isinstance(value, str) and len(value) <= 256 and not value.startswith("//")
+            and re.fullmatch(r"/[a-zA-Z0-9_./-]+", value), f"{where}: expected an absolute host-local path")
+    result = PurePosixPath(value)
+    require(str(result) == value and ".." not in result.parts and result != PurePosixPath("/"),
+            f"{where}: expected a normalized host-local path")
+    return result
+
+
+def preflight(value, *, expected_source=None):
+    data = fields(value, ("kind", "source", "plan", "sdk", "codec", "services", "hosts", "links", "start_assignments",
+                          "isolation_review"), "fixture")
+    require(data["kind"] in ("synthetic-example", "operator-input"), "fixture: unknown input kind")
+    require(isinstance(data["source"], str) and re.fullmatch(r"[0-9a-f]{40}", data["source"]),
+            "fixture: expected full source commit")
+    if data["kind"] == "operator-input" or expected_source is not None:
+        require(data["source"] == expected_source, "fixture: source differs from the independently selected cut")
+    for key in ("plan", "sdk", "isolation_review"):
+        digest(data[key], key)
+    codec = fields(data["codec"], ("id", "version", "max_bytes"), "codec")
+    require(codec["id"] == "json" and type(codec["version"]) is int and codec["version"] == 1
+            and type(codec["max_bytes"]) is int and codec["max_bytes"] == 96000,
+            "fixture: expected installed strict JSON v1 contract")
+
+    pg, objects = (fields(data["services"], ("postgres", "objects"), "services")[key]
+                   for key in ("postgres", "objects"))
+    fields(pg, ("allocation", "cluster", "database", "server_run", "namespace", "incarnation", "trust", "major",
+                "start_budget", "overhead_starts"), "postgres")
+    fields(objects, ("allocation", "bucket", "trust", "versioning"), "objects")
+    for key in ("allocation", "cluster", "database", "server_run", "namespace", "incarnation"):
+        label(pg[key], f"postgres.{key}")
+    for key in ("allocation", "bucket"):
+        label(objects[key], f"objects.{key}")
+    for service in (pg, objects):
+        digest(service["trust"], "service trust")
+    require(type(pg["major"]) is int and pg["major"] == 16 and objects["versioning"] == "enabled",
+            "expected stock PostgreSQL 16 and enabled versioning")
+
+    host_ids, roots, runtime_origins, installations, bindings = [], [], [], [], []
+    for name, host in fields(data["hosts"], HOSTS, "hosts").items():
+        fields(host, ("id", "root", "python", "platform", "python_version", "sdk", "decoder_origin",
+                      "install_review", "bindings"), name)
+        host_ids.append(label(host["id"], f"{name}.id"))
+        root = path(host["root"], f"{name}.root")
+        roots.append(root)
+        require(path(host["python"], f"{name}.python") == root / "venv/bin/python",
+                f"{name}: use its own installed venv entry")
+        require(host["platform"] == "linux-x86_64" and isinstance(host["python_version"], str)
+                and re.fullmatch(r"3\.14\.[0-9]+", host["python_version"]), f"{name}: expected the fixture's CPython 3.14/Linux input")
+        require(host["sdk"] == data["sdk"], f"{name}: not the independently approved SDK")
+        runtime_origins.append(digest(host["decoder_origin"], f"{name}.decoder_origin"))
+        installations.append(digest(host["install_review"], f"{name}.install_review"))
+        roles = SERVING_ROLES + (RECOVERY_ROLES if name == "replacement" else ())
+        bindings.extend(label(binding, f"{name}.binding") for binding in fields(host["bindings"], roles, name).values())
+    require(len(set(host_ids)) == 2, "require two distinct host allocations")
+    require(roots[0] != roots[1] and not roots[0].is_relative_to(roots[1]) and not roots[1].is_relative_to(roots[0]),
+            "require disjoint host runtime paths")
+    require(len(set(runtime_origins)) == 2, "require independently measured path-local decoder origins")
+    require(len(set(installations)) == 2, "require independent host installation reviews")
+    require(len(set(bindings)) == len(bindings), "serving and recovery bindings must be distinct")
+
+    for review in fields(data["links"], LINKS, "link reviews").values():
+        digest(review, "link review")
+    totals, slots = 0, set()
+    for operation, assignment in fields(data["start_assignments"], STARTS, "start assignments").items():
+        fields(assignment, ("id", "starts"), operation)
+        slot = label(assignment["id"], operation)
+        require(slot not in slots and slot not in bindings, "start assignments must be disjoint")
+        slots.add(slot)
+        require(type(assignment["starts"]) is int and assignment["starts"] == STARTS[operation],
+                f"{operation}: wrong physical startup allowance")
+        totals += assignment["starts"]
+    overhead, budget = pg["overhead_starts"], pg["start_budget"]
+    require(type(overhead) is int and type(budget) is int and 1 <= overhead <= budget <= 65535
+            and totals + overhead <= budget, "server-run budget must fit all assignments plus explicit setup/admin/health starts")
+    return {"kind": data["kind"], "source": data["source"],
+            "shape": "offline input metadata valid; not installed, connected or authorized",
+            "shared": ["one PostgreSQL database/deployment/server run", "one versioned HTTPS bucket"],
+            "launch": ["producer on first host", "recovery and fresh consumer on second host"],
+            "reserved_starts": totals, "overhead_starts": overhead,
+            "cases": ["exact", "wrong-version", "unknown"], "live_ready": False}
+
+
+def expected(case, pin):
+    """Synthetic fixture vectors, never an authority to run a task or replay."""
+    prefix = [("producer", "outcome-unknown" if case == "unknown" else "accepted", pin),
+              ("producer", "retired", None)]
+    if case == "unknown":
+        return prefix + [("recovery", "pin-present-receipt-unresolved", pin), ("fixture", "stop-no-repeat", None)]
+    require(case in ("exact", "wrong-version"), "unknown scenario")
+    replay = [("recovery", "exact-receipt-replayed-no-object-io", pin), ("replacement", "get-exact", pin)]
+    if case == "wrong-version":
+        # Same content identity; only the wire version differs.
+        other = {**pin, "version": pin["version"] + "-decoy"}
+        return prefix + replay + [("replacement", "provider-returned-wrong-version", other),
+                                  ("fixture", "stop-before-consumer-body", None)]
+    return prefix + replay + [("replacement", "provider-returned-exact", pin),
+                              ("replacement", "consumer-body", {"count": 41}),
+                              ("replacement", "consumer-accepted",
+                               {"commit": "consumer-commit-example", "value": {"count": 42}})]
+
+
+def verify_example(case, pin, observations):
+    require(observations == expected(case, pin), "fixture example differs from the exact handoff/refusal oracle")
+
+
+def example():
+    def h(n):
+        return "sha256:" + f"{n:064x}"
+    return {
+        "kind": "synthetic-example", "source": "34fc8ea759e95dda0e2e40827c5189011420d451",
+        "plan": h(1), "sdk": h(2), "isolation_review": h(3),
+        "codec": {"id": "json", "version": 1, "max_bytes": 96000},
+        "services": {
+            "postgres": {"allocation": "pg-example", "cluster": "cluster-example", "database": "fixture-db",
+                         "server_run": "run-example", "namespace": "fixture", "incarnation": "incarnation-example",
+                         "trust": h(4), "major": 16, "start_budget": 24, "overhead_starts": 8},
+            "objects": {"allocation": "objects-example", "bucket": "fixture-bucket", "trust": h(5),
+                        "versioning": "enabled"},
+        },
+        "hosts": {
+            name: {"id": f"example-host-{i}", "root": root, "python": root + "/venv/bin/python",
+                   "platform": "linux-x86_64", "python_version": "3.14.7", "sdk": h(2),
+                   "decoder_origin": h(10 + i), "install_review": h(20 + i),
+                   "bindings": {role: f"{name}-{role}" for role in
+                                SERVING_ROLES + (RECOVERY_ROLES if name == "replacement" else ())}}
+            for i, (name, root) in enumerate(zip(HOSTS, ("/opt/fixture-a", "/srv/fixture-b"), strict=True))
+        },
+        "links": {link: h(30 + i) for i, link in enumerate(LINKS)},
+        "start_assignments": {name: {"id": f"allowance-{name}", "starts": slots} for name, slots in STARTS.items()},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", nargs="?", type=Path, help="local JSON metadata only; never include secret values")
+    parser.add_argument("--source", help="independently selected full source commit (required for operator input)")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--example", action="store_true", help="print an explicitly synthetic manifest")
+    options.add_argument("--demo", action="store_true", help="print the offline handoff and refusal vectors")
+    args = parser.parse_args()
+    if args.input and (args.example or args.demo):
+        parser.error("choose an input file or a synthetic option")
+    if args.source and not args.input:
+        parser.error("--source requires an input file")
+    if args.example:
+        result = example()
+    elif args.demo:
+        pin = {"commit": "producer-commit-example", "version": "version-example",
+               "key": "fixture/example-object", "bytes": 12,
+               "digest": "sha256:9fbd205e5992699ce63d88741e36c73c06fb4435ccdbd91b45ba08ce1d875930"}
+        result = {**preflight(example()), "vectors": {case: expected(case, pin)
+                                                     for case in ("exact", "wrong-version", "unknown")}}
+    elif args.input is None:
+        result = {"live_ready": False, "missing_assigned_inputs": BLOCKERS}
+    else:
+        try:
+            result = preflight(read_input(args.input), expected_source=args.source)
+        except (ValueError, OSError, RecursionError) as error:
+            parser.error(str(error) if type(error) is ValueError else "invalid or unreadable manifest")
+    print(json.dumps(result, indent=2))
+
+
+def no_duplicates(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate manifest key")
+    return result
+
+
+def read_input(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        require(stat.S_ISREG(os.fstat(source.fileno()).st_mode), "input must be a local regular file")
+        raw = source.read(65537)
+    require(len(raw) <= 65536, "input exceeds 64 KiB")
+    return json.loads(raw, object_pairs_hook=no_duplicates)
+
+
+if __name__ == "__main__":
+    main()
