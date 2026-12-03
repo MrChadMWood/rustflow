@@ -170,11 +170,11 @@ impl SqliteTaskStore {
             };
             let origin = match &route {
                 #[cfg(target_os = "linux")]
-                ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(*pin)),
+                ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
                 #[cfg(target_os = "linux")]
-                ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(*pin)),
+                ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(pin)),
                 #[cfg(target_os = "linux")]
-                ClaimRoute::NamedOriginConsumer { origin, .. } => Some(AttemptOrigin::NamedConsumer(*origin)),
+                ClaimRoute::NamedOriginConsumer { origin, .. } => Some(AttemptOrigin::NamedConsumer(origin)),
                 _ => None,
             };
             if state != "ready" {
