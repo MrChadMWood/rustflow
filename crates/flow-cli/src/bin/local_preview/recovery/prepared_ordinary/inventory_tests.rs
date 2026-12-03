@@ -1,4 +1,5 @@
 use super::*;
+use crate::runner::postgres_test_support::{fixture, relay};
 use flow_model::{
     native_task::{
         Cancellation, Fence, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection,
@@ -20,11 +21,6 @@ use std::{
     cell::Cell, io::Cursor, os::unix::net::UnixListener, path::PathBuf, sync::mpsc, thread,
     time::Duration,
 };
-
-#[path = "../../../../../../flow-store-postgres/tests/support/renewal_ack.rs"]
-mod fixture;
-#[path = "../../../../../../flow-store-postgres/tests/support/hold_commit.rs"]
-mod relay;
 
 pub(super) struct Reader(pub(super) Cell<usize>);
 

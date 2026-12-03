@@ -1,6 +1,7 @@
 use super::*;
 use crate::runner::{
-    AttemptResult, Entry, Graph, Preparation, admission::Limits, child, execute, wire::Plan,
+    AttemptResult, Entry, Graph, Preparation, admission::Limits, child, execute,
+    postgres_test_support::fixture, wire::Plan,
 };
 use flow_model::{
     native_task::{Cancellation, TaskCommands},
@@ -22,9 +23,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio_postgres::config::SslMode;
-
-#[path = "../../../../../../flow-store-postgres/tests/support/renewal_ack.rs"]
-mod fixture;
 
 const TEST_LIMIT: Duration = Duration::from_secs(17);
 

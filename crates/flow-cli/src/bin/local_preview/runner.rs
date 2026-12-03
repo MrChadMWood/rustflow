@@ -49,6 +49,9 @@ mod object_io;
 pub(crate) mod operator_worker;
 #[path = "placement.rs"]
 mod placement;
+#[cfg(test)]
+#[path = "postgres_test_support.rs"]
+mod postgres_test_support;
 #[path = "provider_attempt.rs"]
 #[allow(dead_code, reason = "no installed shared preparation route")]
 mod provider_attempt;

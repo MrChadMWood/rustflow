@@ -6,7 +6,9 @@ use crate::runner::{
     admission::{Demand, LocalAdmission, Refusal},
     child,
     lease::postgres::{CONTROL_FDS, ReservedControl},
-    object_reference, predecessor_bundle,
+    object_reference,
+    postgres_test_support::relay,
+    predecessor_bundle,
     provider_attempt::{self, ClaimFailure, ClaimedAttempt, UploadedReturn},
     recovery::prepared_ordinary::{PreparedOrdinary, inventory},
     verify_predecessor,
@@ -40,12 +42,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../../../../../../flow-store-postgres/tests/support/renewal_ack.rs"]
-mod fixture;
 #[path = "publisher_owner.rs"]
 mod publisher_owner;
-#[path = "../../../../../../flow-store-postgres/tests/support/hold_commit.rs"]
-mod relay;
 
 const RETAINED_COMMIT: &str = "fixture:retained";
 const OUTPUT_COMMIT: &str = "fixture:ordinary-return";
@@ -1251,7 +1249,7 @@ def missing(value):
     let address = env::var("NATIVE_PROVIDER_FIXTURE_TASK_ADDRESS").unwrap();
     let exchange = child::DeploymentExchange::receive(&address);
     let authority = control.map_or(provider_attempt::Authority::Initial, |control| {
-        provider_attempt::Authority::Renewable(control, first_lease_ms)
+        provider_attempt::Authority::Renewable(Box::new(control), first_lease_ms)
     });
     let result = provider_attempt::stage_with(
         attempt,

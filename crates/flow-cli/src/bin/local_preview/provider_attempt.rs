@@ -30,7 +30,8 @@ const PROVIDER_IO: Duration = Duration::from_secs(3);
 pub(super) enum Authority {
     Initial,
     #[cfg(any(test, feature = "operator-shared-worker"))]
-    Renewable(super::lease::postgres::ReservedControl, u32),
+    // The box changes layout only: the reservation still has one owner.
+    Renewable(Box<super::lease::postgres::ReservedControl>, u32),
 }
 
 #[derive(Debug)]

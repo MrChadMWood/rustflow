@@ -403,7 +403,7 @@ pub(crate) fn run() -> Result<()> {
         (&binding, handoff),
         (
             child::Launch::DeploymentFixture(&launcher),
-            Authority::Renewable(control, g.lease_ms),
+            Authority::Renewable(Box::new(control), g.lease_ms),
         ),
     )
     .map_err(|error| {
