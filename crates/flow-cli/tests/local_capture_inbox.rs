@@ -37,14 +37,46 @@ impl Drop for Scratch {
 
 #[test]
 fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
-    let parent = Path::new("/tmp/opencode");
-    let parent = if parent.is_dir() {
-        parent.to_path_buf()
-    } else {
-        std::env::temp_dir()
-    }
-    .canonicalize()
-    .unwrap();
+    let engine = std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_flow-local").into());
+    inbox_journey(Path::new(&engine));
+}
+
+#[test]
+#[ignore = "requires the independently verified wheel-installed flow-local executable"]
+fn wheel_installed_ordered_capture_and_read_only_resolution() {
+    let engine = PathBuf::from(
+        std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
+            .expect("exact wheel-installed executable required"),
+    );
+    assert!(engine.is_absolute() && engine.ends_with("flow_sdk/_bin/flow-local"));
+    assert!(fs::symlink_metadata(&engine).unwrap().is_file());
+    assert_ne!(
+        engine.canonicalize().unwrap(),
+        Path::new(env!("CARGO_BIN_EXE_flow-local"))
+            .canonicalize()
+            .unwrap()
+    );
+    inbox_journey(&engine);
+}
+
+// Compare durable bytes; SQLite readers may update rebuildable WAL shared memory.
+fn durable_database_bytes(path: &Path) -> [Option<Vec<u8>>; 3] {
+    ["", "-wal", "-journal"].map(|suffix| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        match fs::read(name) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if !suffix.is_empty() && error.kind() == std::io::ErrorKind::NotFound => {
+                None
+            }
+            Err(error) => panic!("database snapshot failed: {error}"),
+        }
+    })
+}
+
+fn inbox_journey(engine: &Path) {
+    let parent = std::env::temp_dir().canonicalize().unwrap();
     let root = Scratch(parent.join(format!("rf-inbox-cli-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
     let db = root.0.join("native.sqlite");
@@ -210,14 +242,14 @@ fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
         1,
         &later,
     );
-    let engine = std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_flow-local").into());
     let call = |descriptor: &serde_json::Value, mode: &str, expected: i32| {
         fs::write(&config, serde_json::to_vec(descriptor).unwrap()).unwrap();
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-        let output = Command::new(&engine)
+        let output = Command::new(engine)
             .args(["operator-inbox-delivery", mode])
             .arg(&config)
+            .current_dir(&root.0)
+            .env_remove("PYTHONPATH")
             .output()
             .unwrap();
         assert_eq!(
@@ -267,6 +299,8 @@ fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
     assert_eq!(retained.completion.fence.epoch, 1); // waiting spent no attempt or repeat key
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
     assert_eq!(store.checkpoint("orders").unwrap().revision, 4);
+    let ordered_bytes = durable_database_bytes(&ordered_path);
+    let native_bytes = durable_database_bytes(&db);
     let mut changed = next.clone();
     changed["order"]["prior"]["commit"] = json!("wrong");
     call(&changed, "resolve", 2);
@@ -279,6 +313,14 @@ fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
     changed["selection"] = origin["selection"].clone();
     call(&changed, "resolve", 2);
     assert_eq!(call(&next, "resolve", 0), receipt);
+    assert!(
+        durable_database_bytes(&db) == native_bytes,
+        "resolution changed native durable bytes"
+    );
+    assert!(
+        durable_database_bytes(&ordered_path) == ordered_bytes,
+        "resolution changed inbox durable bytes"
+    );
     assert_eq!(call(&next, "run", 0), receipt);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
 

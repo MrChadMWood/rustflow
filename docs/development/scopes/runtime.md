@@ -451,17 +451,17 @@ fresh grant before the inbox writer can act. A separate read-only connection
 checks exact destination delivery before native acceptance.
 
 `resolve` returns an accepted commit only for the exact retained invocation.
-Ordered resolution proves the invocation exists and uses native exact submission
-replay to authenticate its pins; that check takes a writer transaction but
-does not insert work or open the inbox or CAS. `observe` may report verified
+Ordered recovery matches the exact invocation, definition, capture recipe and
+declared writes in one read-only native snapshot. `resolve` does not replay
+submission or open the inbox or artifact store. `observe` may report verified
 delivery on the original hold but never accepts or releases it. Absence or an
-unconfirmed response is not permission to retry or replace. Ordered recovery
-matches the exact invocation, definition, capture recipe and declared writes in
-one read-only native snapshot. `resolve` does not replay submission or open the
-inbox or artifact store. `observe` and `run` use the same native pre-read;
+unconfirmed response is not permission to retry or replace. `observe` and
+`run` use the same native pre-read;
 only `run` can proceed to fresh reservation and dispatch. Grouped ordered
 delivery, transfers and ordered restore remain unsupported. This integration
 does not alter the capture builder or select any public activation path.
+See the [exact-wheel operator checks](../schedule-preparation.md#exact-wheel-checks-for-the-schedule-and-ordered-inbox-operators)
+for the independent SQLite fixture and read-only resolution controls.
 
 The inbox is a narrowly scoped destination: its effect is durable delivery of
 exact materialization IDs into an append-only table, not a merge of artifact

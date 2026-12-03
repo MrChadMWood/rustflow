@@ -1,9 +1,12 @@
 #![cfg(target_os = "linux")]
 
-use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec};
+use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec, ScheduleWake};
 use flow_model::{
-    Limits, calendar::PinnedCalendar, identity::blob_digest, native_task::TaskCommands,
-    native_trigger::CatalogTaskCut,
+    Limits,
+    calendar::PinnedCalendar,
+    identity::blob_digest,
+    native_task::TaskCommands,
+    native_trigger::{CatalogTaskCut, TriggerCursor},
 };
 use flow_store::native_task::SqliteTaskStore;
 use serde_json::{Value, json};
@@ -157,6 +160,41 @@ fn operator_journey(binary: &Path) {
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 0);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(run("wake-once", &config, true)["status"], "admitted");
+    let ScheduleWake::Prepared(expected) = schedule
+        .prepare(&TriggerCursor::default(), DAY, 1, &mut charge)
+        .unwrap()
+    else {
+        panic!("expected the first daily tick")
+    };
+    let evaluation = expected.evaluation;
+    let request = &evaluation.requests[0];
+    let reopened = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(
+        reopened
+            .lookup_trigger_evaluation("daily", &evaluation.id)
+            .unwrap()
+            .as_ref(),
+        Some(&evaluation)
+    );
+    assert_eq!(
+        reopened
+            .resolve_schedule_occurrence_target(
+                &schedule,
+                &evaluation.id,
+                &request.key,
+                &mut charge
+            )
+            .unwrap(),
+        Some(cut.clone())
+    );
+    let run_binding = reopened
+        .lookup_trigger_run("daily", &request.key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(&run_binding.request, request);
+    let root = cut.invocation(&run_binding.id).unwrap();
+    assert_eq!(reopened.ready(None, 8).unwrap().ready, [root.id]);
+    drop(reopened);
     let before = store.ready(None, 8).unwrap().ready;
     assert_eq!(before.len(), 1);
     let commands =
