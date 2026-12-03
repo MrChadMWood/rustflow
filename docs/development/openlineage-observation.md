@@ -176,11 +176,11 @@ version, the provisioned endpoint, partition and expected bucket owner.
 Do not reuse the ordinary fixture's combined PUT/GET credentials. A separate
 producer uploads [the immutable 633-byte JSONL fixture](../../crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl)
 (`sha256:0fed740036f4d17a3f2cfe03fb603e0353c77b195b7bc7df1ef218d102bd697f`)
-and retains its returned version; then it can place a newer version at the
-same key. Observe exactly one GET for the retained version, three occurrence
-receipts at offsets 0/260/442, passive `COMPLETE`, and exact receipt recovery
-after removing the reader endpoint. The owner of the live fixture must supply
-the launcher, registration setup, role credentials and protected socket;
+through the deployment-owned procedure below; the fixture then places a newer
+version at the same key. Observe exactly one GET for the retained version,
+three occurrence receipts at offsets 0/260/442, passive `COMPLETE`, and exact
+receipt recovery after removing the reader endpoint. The owner of the live
+fixture must supply the launcher, registration setup, role credentials and protected socket;
 the no-service test substitutes only the deployment connection and does not
 qualify those provisioned boundaries. No arbitrary S3 keys, latest fallback,
 or installed live result are implied.
@@ -237,9 +237,10 @@ export RF_M501_SETUP_SHA256=$(sha256sum "$RF_M501_SETUP" | cut -d' ' -f1)
   'import sys; sys.path.insert(0, "."); from tools.tests.installed_observation_reader import main; main()'
 ```
 
-The fixture verifies the 633-byte payload before upload, checks that the two
-provider versions are distinct and only the second is latest, and requires one
-actual GET with the older `versionId` and expected-owner header. It verifies
+The live fixture first checks bucket versioning as administrator and verifies
+the 633-byte payload before upload. It checks that the two provider versions
+are distinct and only the second is latest, and requires one actual GET with
+the older `versionId` and expected-owner header. It verifies
 the exact bytes and digests of all three indexed occurrences and replays the
 same receipt after the provider exits and its socket is removed. It does not
 probe denied writes or issue an unversioned GET.
@@ -284,25 +285,79 @@ profile. The caller gets the entire bounded response or a refusal, never a
 silently truncated result. The aggregate turn bound intentionally does not
 promise export for arbitrarily large catalogs or histories.
 
-### Proposed first supported integration: managed seal, passive reader
+### Deployment-owned upload-to-seal procedure
 
-Keep the write side deployment-owned. Expose the result through the existing
-read-only observation commands or the static catalog, with no provider
-credentials or provider access for the reader. The exact `04670f9a` installed
-proof covered the private Linux caller and HTTPS MinIO; use it as the precedent
-for this contract, not as evidence of a supported public writer.
+The first integration is one operator-approved producer and one immutable
+generation in one observation workspace. The deployment owns the producer
+credential, upload, registration and launcher. A separate passive reader uses
+the retained observation metadata. This procedure does not accept a producer's
+version report, even from a producer allowed to PUT to the bucket.
 
-For the first case, the deployment enrolls one producer for one observation
-workspace and versioned bucket. The producer uploads the 633-byte JSONL
-fixture to the managed key derived from workspace and digest, and the
-deployment retains the version returned by that upload, even if the key
-acquires a newer version. The deployment binds that exact reference and frame
-count `3` to a `SEALED_ATTEMPT/1` registration and singleton catalog using
-[`sealed_s3::register` and `ProviderSource::step`](../../crates/flow-runtime/src/observation/sealed_s3.rs).
-The provider binding is provisioned independently of the event and of any
-reader selections. The turn requests only the sealed version and records
-`APPLIED` with the original bytes, artifact witness and occurrence positions
-`0`, `260`, `442`.
+1. **Enroll before upload.** The deployment pins the producer principal and
+   observation `source_id`, `producer_registration_id`, `producer_id` and
+   `generation_id`. It selects the initialized workspace, the approved
+   nonsecret snapshot and framing, and the endpoint, CA, bucket, expected-owner
+   pin, region, partition and byte limit. In the fixture,
+   [`versioned_https_fixture.server`](../../tools/tests/versioned_https_fixture.py)
+   enables versioning and provisions `fixture-provider` (`PutObject` only) and
+   `fixture-reader` (`GetObjectVersion` only) on the digest-derived managed key.
+   The administrator checks `Enabled` before upload. The stock `client`
+   constructor supplies explicit credentials, pinned HTTPS/CA and one SDK
+   attempt. The endpoint/CA and custody of the producer-only credential establish
+   the fixture's trust boundary; the expected-owner request header is a pin,
+   not standalone proof of MinIO account identity.
+2. **Take the acknowledgement from the actual PUT.**
+   [`installed_observation_reader.main` / `enroll_upload`](../../tools/tests/installed_observation_reader.py)
+   owns the provisioned client and immutable bytes. The fixture derives the
+   digest, byte count and key from those bytes and the initialized workspace.
+   It uses the existing Botocore client for one `put_object` with the exact
+   bucket, owner, key, length and SHA-256 checksum. The provider's
+   `x-amz-version-id` is returned by Botocore as `VersionId`; take that value
+   only from the successful response on this call. A missing, empty, invalid
+   or literal `null` version, a timeout, or another unconfirmed reply yields no
+   seal. Do not infer that no version was created or automatically repeat the
+   PUT. ETags, list results, a HEAD of latest and caller assertions cannot
+   recover the acknowledgement. The fixture's later upload and administrative
+   listing only verify that the sealed version is no longer latest.
+3. **Bind the exact reference before launching the reader.** The owner passes
+   the acknowledged version together with the independently pinned workspace,
+   bucket, digest and byte count as typed `S3ArtifactRef` fields on its private
+   fixture pipe. That type represents coordinates; it carries no producer
+   authentication. The association is established by taking the response
+   inside the same trusted operation that selects the producer credential and
+   the request, not by parsing an externally supplied reference. The fixture
+   [`installed_observation_setup`](../../crates/flow-runtime/tests/installed_observation_setup.rs)
+   checks the payload identity and calls `ArtifactRef::s3`, `SealedS3::new`
+   with frame count `3`, `sealed_s3::register` and `indexed::catalog` for the
+   singleton catalog. Setup gets its source/producer/generation names from
+   trusted configuration (fixed fixture values here). The seal and catalog are
+   separate journal commands. If setup's reply is lost, reconcile the retained
+   intents and repeat only identical metadata setup as needed; a different
+   seal for the same generation conflicts.
+4. **Run the exact reader.** The deployment-owned read callback
+   `installed_observation_reader.provider` calls `serve_s3_once_supervised`
+   with operation `G`. `S3ProviderIPC.serve_once` uses `S3Provider.open_exact`
+   with the independently provisioned `StorageBinding`. The launcher carries
+   the catalog/source/turn intents only for observation selection. At
+   [`ProviderSource::step`](../../crates/flow-runtime/src/observation/sealed_s3.rs),
+   the retained seal supplies the only eligible reference. One bounded GET
+   requests its version even when a newer version exists. A fresh turn checks
+   the provider version, byte count and digest and records `APPLIED` with the
+   original 633 bytes, artifact witness and positions `0`, `260`, `442`.
+
+This is a deployment-side composition of existing seams. In particular,
+[`S3Provider.put`](../../tools/s3_provider.py) performs its own
+`GetBucketVersioning` before PUT, and
+[`ProviderUploadEndpoint::upload_once`](../../crates/flow-runtime/src/provider_upload.rs)
+returns a provisional version over authenticated private Linux IPC. Neither
+supplies a producer-enrollment receipt, and the fixture's PUT-only role does
+not have that versioning permission. Keep the administrator check and the
+owner's direct PUT with the existing SDK client and retry/redirect guard. A
+deployment that outsources PUT to a process outside this trust boundary needs
+an authenticated acknowledgement handoff of its own before it can enroll a
+seal. `ArtifactRef::s3` and `sealed_s3::register` cannot establish its origin.
+
+#### Metadata-only replay and refusal
 
 Once the provider is offline, a permitted operator can recover the exact
 receipt and compare its applied progress with the existing read commands:
@@ -323,44 +378,41 @@ Its separate observation cut must survive export independently of native
 catalog state. Raw receipt access is for authorized operators; the static
 projection exposes only the allowlisted claims and progress.
 
-The paired refusals are part of this case: adding credentials, an object key,
-a version override or `native_authority:true` to the private operator frame
-fails before provider binding. A source outside the selected catalog is refused.
+The enrollment procedure takes snapshot bytes from the approved source; a
+caller cannot supply a producer identity, object key or version. The private
+setup pipe is for its owning deployment process only; it refuses extra fields
+and registration refuses a reference from a different workspace. The reader's
+private frame independently refuses credentials, object keys, version and
+producer overrides, and `native_authority:true` before provider binding. A
+source outside the selected catalog is refused.
 A provider response for a different version fails even with the correct bytes;
 no turn or applied progress appears, and there is no latest fallback. Reopening
 an accepted receipt needs no provider. Neither the `COMPLETE` event nor its
 receipt can satisfy a native dependency, publish a materialization, or authorize
 a task; any future trusted readiness policy must be a separate declared path.
 
-**Ownership and integration.** R32-M5-01 owns producer enrollment and seal
-registration plus the existing `ProviderSource` and indexed journal
-composition. Deployment provisioning owns the authenticated upload-to-seal
-handoff, endpoints and least-privilege principals. The remaining decision
-before calling this a supported route is which deployment-owned operator
-procedure accepts the upload acknowledgement: it must establish the enrolled
-producer, configured endpoint/bucket, exact managed key, provider-returned
-non-null version, byte count and digest before writing the seal. A
-producer-supplied version string or event claim is not sufficient. Start with
-explicit operator provisioning of one approved seal; no public registration or
-ingest command is needed for the passive slice. Map passive reader access
-separately from ingestion. R32-M5-02/M5-04 consume the existing allowlisted
-handoff and own static integration, including preserving separate cuts. The
-coordinator integrates the fixture and verifies composed installed behavior on
+**Ownership and integration.** R32-M5-01 owns the enrollment and seal contract
+and its composition with `ProviderSource` and the observation journal. The
+deployment controls the credentials, private pipe and passive reader access.
+R32-M5-02/M5-04 own the static integration and its separate observation cut.
+The earlier installed evidence at `04670f9a` covers the private reader journey;
+the changed upload-to-seal fixture needs composed installed verification on
 its own exact cut.
 
-From the product root on the development integration cut, the focused
-no-service fixture and the affected local CLI regression are:
+Build and export `RF_M501_SETUP` using the setup-only Cargo and executable
+discovery commands above. With the provisioned Botocore 1.44.10 directory and
+no services, run the offline enrollment fixture and private reader regression:
 
 ```sh
+PYTHONPATH="$NATIVE_PROVIDER_FIXTURE_DEPS" python3 -B -m unittest -v \
+  tools.tests.observation_enrollment_offline
 cargo test --offline --locked -j2 -p flow-runtime --lib \
   --features operator-observation-reader provider_read::tests
-cargo build --offline --locked -j2 -p flow-cli --bin flow
-PYTHONPATH=python FLOW_BINARY=target/debug/flow python3 -B -m unittest \
-  tools.tests.test_standard_observation_journey
 ```
 
-The fixture uses the real private frame validation, exact-version IPC and
-SQLite journal with an in-process provider peer. It does not verify deployment
-enrollment, live credentials, an installed public interface, or the full
-R32-G / R32-S20 matrix. The separate exact installed recipe above remains the
-live provider check.
+The enrollment fixture substitutes an HTTP response before transport, exercises
+the actual SDK version parsing and registers the resulting seal in SQLite. The
+reader regression from `c1c89e27` exercises private frame validation,
+exact-version IPC and receipt replay with an in-process provider peer. These
+checks do not exercise live role credentials or the full R32-G / R32-S20
+matrix. The separate installed recipe remains the live provider check.

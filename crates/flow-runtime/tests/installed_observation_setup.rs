@@ -51,13 +51,20 @@ fn installed_observation_setup() {
             json!({"workspace_id":initialized["workspace_id"],"profile":std::str::from_utf8(&raw_profile).unwrap()})
         }
         "register" => {
+            // Only the deployment-owned fixture driver writes this pipe. A
+            // structurally valid version is not proof of any PUT by itself.
+            assert_eq!(args.as_object().unwrap().len(), 3);
+            let acknowledged = &args["artifact"];
+            assert_eq!(acknowledged.as_object().unwrap().len(), 5);
             let payload = include_bytes!("fixtures/sealed-openlineage.jsonl");
+            assert_eq!(acknowledged["blob_digest"], identity::blob_digest(payload));
+            assert_eq!(acknowledged["byte_count"], payload.len());
             let artifact = ArtifactRef::s3(
-                args["workspace_id"].as_str().unwrap(),
-                &identity::blob_digest(payload),
-                payload.len() as u64,
-                args["bucket"].as_str().unwrap(),
-                args["version"].as_str().unwrap(),
+                acknowledged["workspace_id"].as_str().unwrap(),
+                acknowledged["blob_digest"].as_str().unwrap(),
+                acknowledged["byte_count"].as_u64().unwrap(),
+                acknowledged["bucket"].as_str().unwrap(),
+                acknowledged["version_id"].as_str().unwrap(),
             )
             .unwrap();
             let support = standard_bundle_digest();
@@ -73,13 +80,13 @@ fn installed_observation_setup() {
             }), profile.limits).unwrap();
             let (source, catalog, turn) = (intent(2), intent(3), intent(4));
             let mut store = Store::open(dir, &profile).unwrap();
-            sealed_s3::register(
-                &mut store,
-                &source,
-                &registration,
-                &SealedS3::new(artifact, 3).unwrap(),
-            )
-            .unwrap();
+            let seal = SealedS3::new(artifact, 3).unwrap();
+            let registered =
+                sealed_s3::register(&mut store, &source, &registration, &seal).unwrap();
+            assert_eq!(
+                registered["record"]["payload"]["data"]["root"],
+                seal.witness()
+            );
             indexed::catalog(&mut store, &catalog, &[json!(source)]).unwrap();
             json!({"source_intent":source,"catalog_intent":catalog,"turn_intent":turn})
         }
