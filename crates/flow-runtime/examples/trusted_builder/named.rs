@@ -6,14 +6,19 @@ use flow_model::{
     value::exact_fields,
     workflow::partitions::ports::{TaskOwner, TaskPort},
 };
-use flow_store::Snapshot;
+use flow_runtime::{
+    python_builder,
+    sdk_bundle::{SdkPackage, send_descriptor},
+};
+use flow_store::{ConstructedNamedPlan, Snapshot};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{io::Write, os::unix::net::UnixStream, path::Path};
 
 pub(super) fn check(
     workspace: &Path,
     profile: &OperationalProfile,
     selector: &Value,
+    interpreter: Option<&Path>,
 ) -> Result<Value, Error> {
     exact_fields(
         selector.as_object().ok_or(Error("ARGUMENTS"))?,
@@ -52,6 +57,10 @@ pub(super) fn check(
     else {
         return Err(Error("UNEXPECTED_NAMED_CONSUMER_SELECTION"));
     };
+    drop(snapshot);
+    if let Some(interpreter) = interpreter {
+        send_loader_inputs(&proof, profile, interpreter)?;
+    }
     let retained = proof.construction();
     let source = proof.source().record();
     Ok(json!({
@@ -76,4 +85,82 @@ pub(super) fn check(
         "private_consumer_selection":error.0,
         "execution_authorized":false
     }))
+}
+
+// Private fixture transport over a local socketpair. The checked input does
+// not grant a worker launch or strengthen the existing import-free route.
+fn send_loader_inputs(
+    proof: &ConstructedNamedPlan,
+    profile: &OperationalProfile,
+    interpreter: &Path,
+) -> Result<(), Error> {
+    let source = std::str::from_utf8(proof.source().bytes())
+        .map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
+    let environment = python_builder::environment_for_source(interpreter, profile, source)?;
+    let payload = &proof.environment()["payload"];
+    for field in ["abi", "interpreter_identity", "interpreter_digest"] {
+        if payload[field] != environment["payload"][field] {
+            return Err(Error("NAMED_PLAN_INTERPRETER_MISMATCH"));
+        }
+    }
+    let package = SdkPackage::shipped(profile)?;
+    let mut sdk = package.description().clone();
+    let pin = proof.sdk_bundle();
+    if pin["digest"] != sdk["sha256"]
+        || pin["size_bytes"]
+            .as_str()
+            .and_then(|size| size.parse::<usize>().ok())
+            != Some(package.bytes().len())
+    {
+        return Err(Error("NAMED_PLAN_SDK_MISMATCH"));
+    }
+    let executable = interpreter
+        .canonicalize()
+        .map_err(|_| Error("INTERPRETER_IO"))?;
+    let root = executable
+        .ancestors()
+        .nth(2)
+        .ok_or(Error("INTERPRETER_LOCATION_MISMATCH"))?;
+    // Same isolated search path as the reviewed runtime. The existing SDK
+    // receiver checks it against the child before installing the bundle.
+    sdk["python_paths"] = json!(
+        [
+            "lib/python313.zip",
+            "lib/python3.13",
+            "lib/python3.13/lib-dynload"
+        ]
+        .map(|path| root.join(path))
+    );
+    let plan = proof.plan(profile)?;
+    let retained = proof.construction();
+    let frame = json!({
+        "sdk":sdk,
+        "abi":payload["abi"],
+        "interpreter_digest":payload["interpreter_digest"],
+        "task":{
+            "source_record":proof.source().record(),
+            "source_utf8":source,
+            "implementation_identity":plan.source_identity,
+            "implementation_descriptor":retained["implementation_descriptor"]
+        },
+        "selectors":[
+            {"module":plan.module,"qualname":plan.producer.qualname},
+            {"module":plan.module,"qualname":plan.consumer.qualname}
+        ],
+        "slots":plan.slots.keys().collect::<Vec<_>>(),
+        "parameter":plan.parameter,
+        "selected_slot":plan.selected_slot
+    });
+    let frame = flow_model::identity::canonical(&frame, profile.limits)?;
+    if frame.len() > 16_384 {
+        return Err(Error("RESOURCE_LIMIT"));
+    }
+    let file = package.sealed_file()?;
+    let fd = rustix::io::dup(std::io::stdin()).map_err(|_| Error("SDK_HANDLE_IO"))?;
+    let mut stream = UnixStream::from(fd);
+    stream
+        .write_all(&(frame.len() as u32).to_be_bytes())
+        .and_then(|_| stream.write_all(&frame))
+        .map_err(|_| Error("SDK_HANDLE_IO"))?;
+    send_descriptor(&stream, &file).map_err(|_| Error("SDK_HANDLE_IO"))
 }
