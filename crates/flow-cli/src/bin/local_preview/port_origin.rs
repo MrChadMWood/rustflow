@@ -1,16 +1,14 @@
-//! Private import-free scalar selection through the existing executable builder
-//! and worker. Relation is not a claim, acceptance, or resume token.
+//! Private, fenced, import-free scalar fixture through the existing builder and worker.
 use super::{
     Entry, Graph, Plan, child,
     wire::{AttemptReply, WireValue, parse_reply},
 };
 use flow_model::Error;
-use flow_store::{RegisteredPortOrigin, native_task::ExecutableOriginPin};
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    time::{Duration, Instant},
+use flow_store::{
+    RegisteredPortOrigin,
+    native_task::{ExecutableOriginPin, LocalExecutableAttempt, SqliteTaskStore},
 };
+use std::{path::Path, time::Duration};
 
 fn admitted_graph<'a>(plan: &'a Plan, origin: &RegisteredPortOrigin) -> Result<Graph<'a>, Error> {
     let ordinary = plan
@@ -27,13 +25,7 @@ fn admitted_graph<'a>(plan: &'a Plan, origin: &RegisteredPortOrigin) -> Result<G
     Graph::build(plan, revision).map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))
 }
 
-/// Validate the same worker selection without initializing the module. This
-/// does not prove compatibility of another worker or authorize an attempt.
-fn prepare(
-    plan: &Plan,
-    origin: &RegisteredPortOrigin,
-    python: &Path,
-) -> Result<(ExecutableOriginPin, Vec<u8>), Error> {
+fn build_pin(plan: &Plan, origin: &RegisteredPortOrigin) -> Result<ExecutableOriginPin, Error> {
     let graph = admitted_graph(plan, origin)?;
     let entry = entry_for(&graph, origin.port().owner().task_path())?;
     if graph.entries.len() != 1
@@ -49,32 +41,7 @@ fn prepare(
     {
         return Err(Error("PORT_EXECUTABLE_PLAN_UNSUPPORTED"));
     }
-    origin.verify_source_and_callable(
-        entry.source.as_bytes(),
-        "rustflow_captured",
-        &entry.task.name,
-    )?;
-    let python_level = origin
-        .portable_python()
-        .ok_or(Error("PORT_EXECUTABLE_ENVIRONMENT_UNSUPPORTED"))?;
-    let mut request = serde_json::json!({"version":1, "source":entry.source,
-        "task":entry.task.name,"inputs":{},"admitted":{"module":"rustflow_captured",
-        "qualname":entry.task.name,"python":python_level,"check_only":true}});
-    let encode = |request: &serde_json::Value| {
-        serde_json::to_vec(request).map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))
-    };
-    let raw = child::admitted_fixture(python, &encode(&request)?)
-        .map_err(|_| Error("PORT_EXECUTABLE_WORKER_REFUSED"))?;
-    let reply = parse_reply(&raw).map_err(|_| Error("PORT_EXECUTABLE_WORKER_REFUSED"))?;
-    if !matches!(
-        reply,
-        AttemptReply::Succeeded(WireValue::Scalar(super::Scalar::Bool(true)))
-    ) {
-        return Err(Error("PORT_EXECUTABLE_WORKER_REFUSED"));
-    }
-    request["admitted"]["check_only"] = false.into();
-    let pin = ExecutableOriginPin::validate_local_scalar(origin, entry.source, &entry.invocation)?;
-    Ok((pin, encode(&request)?))
+    ExecutableOriginPin::validate_local_scalar(origin, entry.source, &entry.invocation)
 }
 
 fn entry_for<'g, 'p>(graph: &'g Graph<'p>, path: &str) -> Result<&'g Entry<'p>, Error> {
@@ -89,11 +56,68 @@ fn entry_for<'g, 'p>(graph: &'g Graph<'p>, path: &str) -> Result<&'g Entry<'p>, 
     Ok(entry)
 }
 
+/// Build an execution frame only from a live native admission and the actual
+/// builder entry. The worker must compare its own bytes and interpreter to
+/// this projection; there is no check-only success or caller-supplied pin.
+fn attempt_frame(
+    store: &SqliteTaskStore,
+    entry: &Entry<'_>,
+    attempt: &LocalExecutableAttempt<'_>,
+) -> Result<Vec<u8>, Error> {
+    if entry.invocation != attempt.admission().invocation
+        || entry.task.name != entry.invocation.id.task
+    {
+        return Err(Error("PORT_EXECUTABLE_ENTRY_MISMATCH"));
+    }
+    let admitted = store
+        .verify_local_executable_attempt(attempt)
+        .map_err(|_| Error("PORT_EXECUTABLE_ATTEMPT_REFUSED"))?;
+    serde_json::to_vec(&serde_json::json!({
+        "version": 1,
+        "source": entry.source,
+        "task": entry.task.name,
+        "inputs": {},
+        "admitted": admitted,
+    }))
+    .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))
+}
+
+/// Transport the exact frame from the trusted parent. A missing or
+/// malformed reply leaves the native attempt unresolved (no failure receipt).
+fn execute_attempt(
+    store: &mut SqliteTaskStore,
+    attempt: &LocalExecutableAttempt<'_>,
+    python: &Path,
+    entry: &Entry<'_>,
+) -> Result<flow_model::native_task::Receipt, Error> {
+    use flow_model::result_bundle::{ProposedOutcome, ResultBundle};
+    let frame = attempt_frame(store, entry, attempt)?;
+    let raw = child::admitted_fixture(python, &frame, || {
+        store.verify_local_executable_attempt(attempt).is_ok()
+    })
+    .map_err(|_| Error("PORT_EXECUTABLE_WORKER_REFUSED"))?;
+    let bundle = match parse_reply(&raw).map_err(|_| Error("PORT_EXECUTABLE_WORKER_REFUSED"))? {
+        AttemptReply::Succeeded(WireValue::Scalar(value)) => Some(ResultBundle::new(
+            super::NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(value.into_return()),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )?),
+        AttemptReply::Failed => None,
+        _ => return Err(Error("PORT_EXECUTABLE_WORKER_REFUSED")),
+    };
+    store
+        .complete_local_executable_attempt(attempt, bundle.as_ref())
+        .map_err(|_| Error("PORT_EXECUTABLE_ACCEPTANCE_UNCONFIRMED"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use flow_model::native_task::{Rejection, TaskCommands};
-    use flow_store::native_task::{CommandError, SqliteTaskStore};
+    use flow_store::native_task::CommandError;
     use std::path::PathBuf;
 
     fn fixture() -> (PathBuf, PathBuf, String, RegisteredPortOrigin) {
@@ -133,10 +157,131 @@ mod tests {
 
     #[test]
     #[ignore = "requires isolated real workspace fixture and CPython 3.13 with the checkout SDK"]
-    fn graph_origin_pin_reopens_before_body_and_never_claims() {
+    fn native_attempt_rechecks_the_real_worker_and_accepts_only_the_exact_scalar() {
         let (root, python, source, origin) = fixture();
         let plan = plan(&source);
-        let (pin, _) = prepare(&plan, &origin, &python).unwrap(); // Never send an execute frame.
+        let graph = admitted_graph(&plan, &origin).unwrap();
+        let entry = entry_for(&graph, "up").unwrap();
+        let pin = build_pin(&plan, &origin).unwrap();
+        let db = root.parent().unwrap().join("worker-pin.sqlite");
+        let claim = |db: &Path| {
+            let mut store = SqliteTaskStore::initialize(db, super::super::NAMESPACE).unwrap();
+            let deployment = store.deployment().clone();
+            let worker = store.register_worker("worker-pin-fixture").unwrap();
+            store
+                .submit_local_executable_origin(&deployment, &pin)
+                .unwrap();
+            let attempt = store
+                .claim_local_executable_origin(&deployment, &pin, &worker, 30_000)
+                .unwrap()
+                .unwrap();
+            (store, attempt)
+        };
+        let (mut store, attempt) = claim(&db);
+        let frame = attempt_frame(&store, entry, &attempt).unwrap();
+        let wire: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+        let canonical: serde_json::Value = serde_json::from_slice(pin.canonical_bytes()).unwrap();
+        assert_eq!(
+            wire["source"].as_str().unwrap().as_bytes(),
+            source.as_bytes()
+        );
+        assert_eq!(wire["task"], canonical[1]["invocation"]["id"]["task"]);
+        assert_eq!(wire["inputs"], serde_json::json!({}));
+        assert_eq!(
+            wire["admitted"],
+            serde_json::json!({
+                "source_digest": canonical[1]["source"],
+                "module": canonical[1]["callable"][0],
+                "qualname": canonical[1]["callable"][1],
+                "python": canonical[1]["portable_python"],
+            })
+        );
+        let ordinary = Graph::new(&plan).unwrap();
+        assert!(matches!(
+            attempt_frame(&store, entry_for(&ordinary, "up").unwrap(), &attempt),
+            Err(Error("PORT_EXECUTABLE_ENTRY_MISMATCH"))
+        ));
+        // A refused exchange never establishes non-start. Each negative
+        // process control has its own attempt and is never dispatched again.
+        let reject = |label: &str,
+                      python: &Path,
+                      admitted: bool,
+                      change: &dyn Fn(&mut serde_json::Value)| {
+            let separate = root
+                .parent()
+                .unwrap()
+                .join(format!("refused-{label}.sqlite"));
+            let (store, attempt) = claim(&separate);
+            let frame = attempt_frame(&store, entry, &attempt).unwrap();
+            let mut wire = serde_json::from_slice(&frame).unwrap();
+            change(&mut wire);
+            let bytes = serde_json::to_vec(&wire).unwrap();
+            let live = || store.verify_local_executable_attempt(&attempt).is_ok();
+            let result = if admitted {
+                child::admitted_fixture(python, &bytes, live)
+            } else {
+                child::exchange(
+                    child::Launch::Direct(python),
+                    "flow_sdk._local_worker",
+                    &bytes,
+                    Vec::new(),
+                    live,
+                    Some(Duration::from_secs(5)),
+                )
+            };
+            assert!(result.is_err(), "accepted refused control {label}");
+            let commit = format!("local:{}", attempt.admission().fence.attempt);
+            assert!(store.lookup(&commit).unwrap().is_none());
+        };
+        reject("ordinary", &python, false, &|_| {});
+        // Tamper after the trusted parent created the frame: the actual child
+        // must refuse even when the changed source still returns the same value.
+        reject("source", &python, true, &|wire| {
+            wire["source"] = format!("{source}\n").into()
+        });
+        for (key, value) in [
+            ("module", serde_json::json!("_flow_local_source")),
+            ("qualname", serde_json::json!("down")),
+            ("python", serde_json::json!([3, 14])),
+        ] {
+            reject(key, &python, true, &|wire| {
+                wire["admitted"][key] = value.clone()
+            });
+        }
+        reject("unpinned", &python, true, &|wire| {
+            let metadata = wire["admitted"].as_object_mut().unwrap();
+            metadata.remove("source_digest");
+            metadata.insert("check_only".into(), false.into());
+        });
+        let wrong_python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_WRONG_PYTHON").unwrap());
+        reject("interpreter", &wrong_python, true, &|_| {});
+        let commit = format!("local:{}", attempt.admission().fence.attempt);
+        assert!(store.lookup(&commit).unwrap().is_none());
+        let receipt = execute_attempt(&mut store, &attempt, &python, entry).unwrap();
+        assert!(matches!(
+            attempt_frame(&store, entry, &attempt),
+            Err(Error("PORT_EXECUTABLE_ATTEMPT_REFUSED"))
+        ));
+        drop(store);
+        let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+        assert_eq!(reader.lookup(&commit).unwrap(), Some(receipt));
+        let bundle = reader.lookup_bundle(&commit).unwrap().unwrap();
+        assert_eq!(
+            super::super::Scalar::from_bundle(&bundle).unwrap(),
+            super::super::Scalar::Integer(20)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires isolated real workspace fixture and CPython 3.13 with the checkout SDK"]
+    fn graph_origin_pin_reopens_before_body_and_never_claims() {
+        let (root, _, source, origin) = fixture();
+        assert!(matches!(
+            build_pin(&plan("def up(): return 21\n"), &origin),
+            Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
+        ));
+        let plan = plan(&source);
+        let pin = build_pin(&plan, &origin).unwrap();
         let ordinary = Graph::new(&plan).unwrap();
         assert_eq!(
             ExecutableOriginPin::validate_local_scalar(
@@ -164,7 +309,7 @@ mod tests {
         drop(store);
 
         let reader = SqliteTaskStore::open_read_only(&db).unwrap();
-        let (rebuilt, _) = prepare(&plan, &origin, &python).unwrap();
+        let rebuilt = build_pin(&plan, &origin).unwrap();
         assert_eq!(rebuilt, pin);
         assert!(
             reader
@@ -194,74 +339,6 @@ mod tests {
                 .verify_local_executable_origin(&deployment, &rebuilt)
                 .unwrap()
         );
-    }
-
-    #[test]
-    #[ignore = "requires isolated real workspace fixture and CPython 3.13 with the checkout SDK"]
-    fn admitted_producer_runs_and_feeds_existing_native_worker() {
-        let (_, python, source, origin) = fixture();
-        assert!(matches!(
-            prepare(&plan("def up(): return 21\n"), &origin, &python),
-            Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
-        ));
-        let (pin, frame) = prepare(&plan(&source), &origin, &python).unwrap();
-        assert_eq!(
-            pin.invocation().id,
-            entry_for(&admitted_graph(&plan(&source), &origin).unwrap(), "up")
-                .unwrap()
-                .invocation
-                .id
-        );
-        assert_ne!(pin.invocation().definition, plan(&source).digest().unwrap());
-        let until = Instant::now() + Duration::from_secs(5);
-        assert!(
-            child::exchange(
-                child::Launch::Direct(&python),
-                "flow_sdk._local_worker",
-                &frame,
-                Vec::new(),
-                || Instant::now() < until,
-                None
-            )
-            .is_err()
-        );
-        let result = child::admitted_fixture(&python, &frame).unwrap();
-        let AttemptReply::Succeeded(value) = parse_reply(&result).unwrap() else {
-            panic!("missing producer value")
-        };
-        assert_eq!(serde_json::to_value(&value).unwrap(), 20);
-        for (module, python_level) in [
-            ("_flow_local_source", [3, 13]),
-            ("rustflow_captured", [3, 14]),
-        ] {
-            let mismatch = serde_json::to_vec(&serde_json::json!({"version":1,"source":source,"task":"up","inputs":{},"admitted":{"module":module,"qualname":"up","python":python_level,"check_only":false}})).unwrap();
-            assert!(child::admitted_fixture(&python, &mismatch).is_err());
-        }
-        // Named owner seam: the fixture labels its sole value with the exact
-        // declared port and builder invocation. This is not accepted storage.
-        let invocation = &pin.invocation().id;
-        let slots = BTreeMap::from([((invocation, origin.port().name()), value)]);
-        assert!(!slots.contains_key(&(invocation, "result")));
-        let payload = slots.get(&(invocation, "other")).unwrap();
-        let source = "from flow_sdk.local import task\n@task\ndef up(): return 0\n@task(inputs={'payload':'up'})\ndef down(payload): return payload + 22\n";
-        let frame = serde_json::to_vec(
-            &serde_json::json!({"version":1,"source":source,"task":"down","inputs":{"payload":payload}}),
-        )
-        .unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
-        let out = child::exchange(
-            child::Launch::Direct(&python),
-            "flow_sdk._local_worker",
-            &frame,
-            Vec::new(),
-            || Instant::now() < until,
-            None,
-        )
-        .unwrap();
-        let AttemptReply::Succeeded(value) = parse_reply(&out).unwrap() else {
-            panic!("missing consumer value")
-        };
-        assert_eq!(serde_json::to_value(value).unwrap(), 42);
     }
 
     #[test]

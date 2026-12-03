@@ -414,14 +414,18 @@ pub(super) fn exchange(
 }
 
 #[cfg(test)]
-pub(super) fn admitted_fixture(python: &Path, frame: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn admitted_fixture(
+    python: &Path,
+    frame: &[u8],
+    live: impl Fn() -> bool,
+) -> Result<Vec<u8>> {
     let until = Instant::now() + PIPE_LIMIT;
     exchange_inner(
         Launch::Direct(python),
         "flow_sdk._local_worker",
         frame,
         Vec::new(),
-        || Instant::now() < until,
+        || Instant::now() < until && live(),
         Some(PIPE_LIMIT),
         Some("--admitted-scalar-fixture"),
     )

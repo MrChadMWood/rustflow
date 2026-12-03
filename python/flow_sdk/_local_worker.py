@@ -2,6 +2,7 @@
 
 import array
 import ast
+import hashlib
 import os
 import socket
 import sys
@@ -14,6 +15,7 @@ from .local import (
     _ARTIFACT_LIMIT,
     _INPUT_LIMIT,
     _MATERIALIZATION_ASSET_LIMIT,
+    _SOURCE_LIMIT,
     _WIRE_LIMIT,
     _completed_empty_producer,
     _decode,
@@ -154,8 +156,7 @@ def _admitted_request(message):
         raise ValueError("invalid admitted request")
     pin = message["admitted"]
     if (
-        type(pin) is not dict or pin.keys() != {"module", "qualname", "python", "check_only"}
-        or type(pin["check_only"]) is not bool
+        type(pin) is not dict or pin.keys() != {"source_digest", "module", "qualname", "python"}
         or pin["module"] != "rustflow_captured" or pin["qualname"] != message["task"]
         or not _identifier(pin["qualname"])
         or sys.implementation.name != "cpython"
@@ -164,9 +165,17 @@ def _admitted_request(message):
     ):
         raise ValueError("admitted selector or environment mismatch")
     inputs = message["inputs"]
-    if type(inputs) is not dict or not all(map(_scalar, inputs.values())):
-        raise ValueError("admitted inputs must be inline scalars")
-    tree, code = _parse_source(message["source"])
+    if type(inputs) is not dict or inputs:
+        raise ValueError("admitted scalar entry must have no inputs")
+    source = message["source"]
+    if type(source) is not str:
+        raise ValueError("invalid admitted source")
+    source_bytes = source.encode("utf-8")
+    if not 0 < len(source_bytes) <= _SOURCE_LIMIT or b"\0" in source_bytes:
+        raise ValueError("invalid admitted source")
+    if pin["source_digest"] != "sha256:" + hashlib.sha256(source_bytes).hexdigest():
+        raise ValueError("admitted source digest mismatch")
+    tree, code = _parse_source(source)
     names = set()
     selected = None
     allowed = (ast.Return, ast.Constant, ast.Name, ast.Load, ast.BinOp,
@@ -178,14 +187,16 @@ def _admitted_request(message):
             or node.args.posonlyargs or node.args.vararg or node.args.kwarg
             or node.args.kwonlyargs or any(arg.annotation for arg in node.args.args)
             or len(node.body) != 1 or not isinstance(node.body[0], ast.Return)
-            or any(not isinstance(part, allowed) for part in ast.walk(node.body[0]))):
+            or any(not isinstance(part, allowed)
+                   or (isinstance(part, ast.Constant) and not _scalar(part.value))
+                   for part in ast.walk(node.body[0]))):
             raise ValueError("unsupported admitted scalar source")
         names.add(node.name)
         if node.name == pin["qualname"]:
             selected = node
-    if selected is None or inputs.keys() != {arg.arg for arg in selected.args.args}:
+    if selected is None or selected.args.args:
         raise ValueError("admitted callable or parameters not found")
-    return code, pin["qualname"], inputs, False, False, None, None, False, None, None, None, pin["module"], pin["check_only"]
+    return code, pin["qualname"], inputs, False, False, None, None, False, None, None, None, pin["module"]
 
 
 def _request(raw, stages=None, *, admitted_fixture=False):
@@ -337,12 +348,7 @@ def _execute(
     object_io=None,
     stages=None,
     admitted_module=None,
-    check_only=False,
 ):
-    if check_only:
-        # _admitted_request has checked the runtime, the whole module grammar,
-        # and the exact top-level declaration. Do not initialize the module.
-        return {"version": 1, "status": "succeeded", "value": True}
     if object_io is not None:
         try:
             decoded = {}

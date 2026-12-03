@@ -60,7 +60,7 @@ RUSTFLOW_TEST_POSTGRES="$pg_ordered" RUSTFLOW_TEST_MINIO="$ordered_minio_loopbac
   ordered_capture::strict_order_checks_scoped_confirmation_and_native_write_anchors -- --ignored --exact
 ```
 
-### Native executable origin (local SQLite, metadata only)
+### Native executable origin (bounded local SQLite)
 
 `ExecutableOriginPin::validate_local_scalar` consumes the workspace reader's
 `RegisteredPortOrigin`, exact captured source text and actual builder
@@ -71,17 +71,36 @@ binds that invocation in the local native namespace to the registered plan,
 definition, port/asset binding, source, callable and portable Python
 requirement. It retains no source bytes and does not prove worker compatibility.
 
-SQLite format 68 retains the pin and invocation in one native transaction.
+Development SQLite format 68 retains the pin and invocation in one native transaction.
 `submit_local_executable_origin` permits exact replay only, and
 `verify_local_executable_origin` compares the trusted pin and declaration in a
 single read snapshot: absent invocation is distinct from missing/wrong retained
 pin. An ordinary invocation cannot be retrofitted, and ordinary submission
-cannot replay an origin-bound row. Origin-bound rows are not discoverable for
-ordinary dispatch and no native attempt can reserve them. Restore and activation
-refuse origin-bound state. Format 67 is not interpreted as 68; ordered, schedule
-and named shapes are otherwise unchanged. PostgreSQL has no producer, reader,
-or dispatch route for this pin. Consuming it for the named output, actual-worker
-compatibility and dispatch remain separate joins.
+cannot replay an origin-bound row. Origin-bound rows are not discoverable or
+claimable through ordinary dispatch. The private Linux
+`claim_local_executable_origin` checks the exact stored pin, empty inputs and
+the singleton revision at the normal attempt insert seam, within the same
+writer transaction as the first claim. Native lease, cancellation and hold
+rules still apply. `verify_local_executable_attempt` joins the same pin to the
+live deployment, worker, attempt, epoch and lease in a read snapshot. It
+returns the exact origin's source digest, callable and CPython major/minor for
+the trusted parent-to-worker frame, not permission to execute unchecked bytes.
+The private Linux fixture transports that frame through the existing local
+worker, which checks the exact UTF-8 bytes, callable and running CPython
+version before parsing or evaluating the source. A rejected or missing
+worker response leaves the attempt unresolved; it does not record a failure
+receipt or authorize another execution.
+`complete_local_executable_attempt`
+can retain an inline scalar or definitive failure through the existing
+acceptance transaction. Exact replay checks only retained metadata. Ordinary
+completion cannot use this fence.
+
+Restore and activation refuse origin-bound state. Format 67 is not interpreted
+as 68; use a fresh database from this development cut to exercise the widened
+epoch constraint. Ordered, schedule and named shapes are otherwise unchanged.
+PostgreSQL has no producer, reader or dispatch route for this pin. The
+worker check is exercised by the private fixture; no public dispatch or
+named/asset acceptance is enabled.
 
 ### Ordered capture history reads
 

@@ -42,6 +42,8 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 pub(super) enum ClaimRoute<'a> {
     Regular,
     #[cfg(target_os = "linux")]
+    LocalExecutable(&'a ExecutableOriginPin),
+    #[cfg(target_os = "linux")]
     LocalNamed {
         invocation: &'a Invocation,
         contract: &'a flow_model::result_bundle::NamedReturnContract,
@@ -150,8 +152,19 @@ impl SqliteTaskStore {
             else {
                 return Ok(None);
             };
-            if state != "ready" || super::executable_origin::guarded(tx, id)? {
+            let origin = match &route {
+                #[cfg(target_os = "linux")]
+                ClaimRoute::LocalExecutable(pin) => Some(*pin),
+                _ => None,
+            };
+            if state != "ready" {
                 return Ok(None);
+            }
+            if origin.is_none() && super::executable_origin::guarded(tx, id)? {
+                return Ok(None);
+            }
+            if origin.is_some() && (epoch != 0 || protected.is_some() || expected_consumption.is_some()) {
+                return Err(Rejection::Conflict.into());
             }
             let private = super::named_returns::private_task(tx, id)?;
             let private_admitted = match &route {
@@ -402,6 +415,7 @@ impl SqliteTaskStore {
                 placement_revision,
                 gate,
                 private_admitted,
+                origin,
             )?;
             if scoped {
                 write_scope::reserve(tx, id, epoch)?;
@@ -446,6 +460,7 @@ pub(super) fn begin_attempt(
         placement_revision,
         gate,
         false,
+        None,
     )
 }
 
@@ -460,11 +475,18 @@ fn begin_attempt_until(
     placement_revision: Option<i64>,
     gate: Option<&str>,
     private_admitted: bool,
+    origin: Option<&ExecutableOriginPin>,
 ) -> Result<(Fence, i64)> {
     // All attempt inserts, including recovery replacements, use this seam.
-    if super::executable_origin::guarded(conn, id)?
-        || super::named_returns::private_task(conn, id)? != private_admitted
-    {
+    if let Some(pin) = origin {
+        if pin.invocation().id != *id || epoch != 1 || private_admitted || gate.is_some() {
+            return Err(Rejection::Conflict.into());
+        }
+        super::executable_origin::check_first_claim(conn, pin)?;
+    } else if super::executable_origin::guarded(conn, id)? {
+        return Err(Rejection::Conflict.into());
+    }
+    if super::named_returns::private_task(conn, id)? != private_admitted {
         return Err(Rejection::Conflict.into());
     }
     let attempt = conn.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)
