@@ -1,10 +1,12 @@
 # Exact combined-store fixture handoff
 
-The execution source is `3c6414e22c025fe962902f0eeb6c51c85258d71b`. This
-driver is preparation tooling only. Run it against a **new clean execution
-checkout** at that exact commit, not the tooling successor, original frozen
-checkout, or an active fixture. A clean `HEAD` is a source check, not proof of
-exclusive custody; the coordinator must allocate the checkout and resources.
+The default execution source is `3c6414e22c025fe962902f0eeb6c51c85258d71b`.
+For standalone completion replay the driver also accepts the exact qualified
+baseline `6224365950a578ebe33fd5dbca5c40cca2c9da52` by explicit selection.
+Run it against a **new clean execution checkout** at the selected commit, not
+the tooling successor, original frozen checkout, or an active fixture. A clean
+`HEAD` is a source check, not proof of exclusive custody; the coordinator must
+allocate the checkout and resources.
 
 ```sh
 # From the tooling successor, with EXECUTION_CHECKOUT set by the coordinator:
@@ -17,8 +19,9 @@ env -u DOCKER_HOST -u DOCKER_CONTEXT python3 -I -B tools/combined_store_fixture.
 # Repeat with cutoff, named, ordered, and completion-replay, each in a new allocation.
 ```
 
-Plan mode checks source and prints exact Cargo arguments without accessing
-Docker or compiling. Authorized mode pins image IDs from the explicitly local
+Plan mode checks source and prints the exact offline prebuild and libtest
+arguments and fixture input name without accessing Docker or compiling.
+Authorized mode pins image IDs from the explicitly local
 Docker socket and uses `--pull=never`. It compiles the selected target offline
 before starting a service, selects the exact test executable from Cargo's JSON
 output, and runs it directly, without rebuilding or invoking a Cargo target
@@ -44,13 +47,27 @@ test's fixed credentials, not production credentials. No old binaries or roles
 are provisioned. `curl` with AWS SigV4 is required only for ordered; no `mc`,
 Botocore, wheel, or external storage is required for these checks.
 
-The completion-replay driver is a standalone affected check on the frozen
-combined cut. For the coordinator's maintained-gate repair on another cut,
-use the same isolated setup on that cut: temporary PGDATA, fresh `postgres`
-database, `postgres`/`fixture-only` credentials, a dynamically allocated
-`127.0.0.1` TCP port, and a successful authenticated TCP readiness probe. Pass
-only the bare address to the exact test and remove the container afterward.
-Do not reuse the socket-only server or pass a DSN for this input.
+### Standalone completion replay on the qualified source
+
+From the fixture tooling checkout, with `EXECUTION_CHECKOUT` pointing to a
+fresh detached checkout at the full SHA below:
+
+```sh
+REPLAY_SOURCE=6224365950a578ebe33fd5dbca5c40cca2c9da52
+python3 -I -B tools/combined_store_fixture.py completion-replay \
+  "$EXECUTION_CHECKOUT" --source "$REPLAY_SOURCE"
+# Coordinator only, after a matching plan and allocation approval:
+env -u DOCKER_HOST -u DOCKER_CONTEXT python3 -I -B tools/combined_store_fixture.py \
+  completion-replay "$EXECUTION_CHECKOUT" --source "$REPLAY_SOURCE" --run-authorized
+```
+
+`dcf1034c` and `289c6242` supply the standalone authenticated TCP fixture
+and offline prebuild, respectively. The replay test's source and address
+contract are unchanged from the pilot cut to `62243659`. The maintained
+gate already supplies a separate TCP completion fixture (`d680f63b`) and a
+dedicated combined-format database (`fdf78b6e`) on that baseline. This
+standalone check neither replaces those corrections nor runs their gate.
+Do not reuse the socket-only server or pass a DSN for the completion input.
 
 Read-only local inventory for this preparation found Linux/amd64 image IDs:
 
@@ -58,7 +75,7 @@ Read-only local inventory for this preparation found Linux/amd64 image IDs:
 - `minio/minio:RELEASE.2024-08-17T01-24-54Z`: `sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1`
 
 Still required: coordinator authorization and capacity for local Docker,
-loopback publication for ordered, private scratch and build resources. Offline
+loopback publication for ordered and completion replay, private scratch and build resources. Offline
 Rust dependency completeness is checked by the future prebuild, not assumed
 here. If an image is missing, supply the approved cached image; do not pull
 automatically or substitute an active server.

@@ -14,6 +14,7 @@ from pathlib import Path
 from time import sleep
 
 SOURCE = "3c6414e22c025fe962902f0eeb6c51c85258d71b"
+QUALIFIED_SOURCE = "6224365950a578ebe33fd5dbca5c40cca2c9da52"
 PG = "postgres:16.4"
 MINIO = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 CASES = {
@@ -33,12 +34,12 @@ def check_output(args, **kwargs):
     return subprocess.check_output(args, text=True, timeout=10, **kwargs).strip()
 
 
-def verify_source(repo):
+def verify_source(repo, source=SOURCE):
     def git(*args):
         return check_output(["git", "--no-optional-locks", "-C", repo, *args])
 
-    if git("rev-parse", "--show-toplevel") != str(repo) or git("rev-parse", "HEAD") != SOURCE:
-        raise ValueError(f"use a separate execution checkout at {SOURCE}")
+    if git("rev-parse", "--show-toplevel") != str(repo) or git("rev-parse", "HEAD") != source:
+        raise ValueError(f"use a separate execution checkout at {source}")
     if git("status", "--porcelain=v1", "--untracked-files=all"):
         raise ValueError("execution checkout must be clean")
 
@@ -47,6 +48,13 @@ def test_args(case):
     target, test, _ = CASES[case]
     runner = [test, "--", "--ignored", "--exact"] if test else ["--", "--ignored", "--test-threads=1"]
     return ["--offline", "--locked", "-j2", "-p", "flow-store-postgres", "--test", target], runner
+
+
+def execution_args(case):
+    build, runner = test_args(case)
+    # Translate only Cargo's argument separator; libtest gets the same flags.
+    return (["cargo", "test", *build, "--no-run", "--message-format=json-render-diagnostics"],
+            [arg for arg in runner if arg != "--"])
 
 
 def compiled_test(messages, target, target_dir):
@@ -167,7 +175,7 @@ def minio(journey, image):
             journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id], timeout=15)
 
 
-def run(repo, case):
+def run(repo, case, source):
     # Deliberately import the existing socket-only server helper from the
     # exact execution cut, not a modified/reimplemented setup.
     sys.path.insert(0, str(repo / "tests/installed"))
@@ -191,16 +199,14 @@ def run(repo, case):
     root = Path(tempfile.mkdtemp(prefix="rf-combined-", dir="/tmp/opencode"))
     print(f"private allocation: {root} (retain for evidence and cleanup checks)", flush=True)
     env = run_env(root)
-    build, runner = test_args(case)
+    build, runner = execution_args(case)
     build_log = root / "cargo-build.jsonl"
     with build_log.open("w") as messages:
-        run_bounded(["cargo", "test", *build, "--no-run", "--message-format=json-render-diagnostics"],
-                    repo, env, timeout=600, stdout=messages)
+        run_bounded(build, repo, env, timeout=600, stdout=messages)
     with build_log.open() as messages:
         binary = compiled_test(messages, CASES[case][0], root / "target")
-    # Translate only Cargo's argument separator; libtest gets the same flags.
-    command = [binary, *(arg for arg in runner if arg != "--")]
-    verify_source(repo)
+    command = [binary, *runner]
+    verify_source(repo, source)
     journey = Journey(root, Path(docker).resolve())
     if case == "completion-replay":
         with completion_postgres(journey, identity[PG]) as address:
@@ -228,15 +234,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=CASES)
     parser.add_argument("execution_checkout", type=Path)
+    parser.add_argument("--source", choices=(SOURCE, QUALIFIED_SOURCE), default=SOURCE,
+                        help="exact execution source (qualified baseline only for completion-replay)")
     parser.add_argument("--run-authorized", action="store_true", help="start new local services after coordinator approval")
     args = parser.parse_args()
     try:
         if any(key.startswith("GIT_") for key in os.environ):
             raise ValueError("unset ambient GIT_* overrides")
+        if args.source == QUALIFIED_SOURCE and args.case != "completion-replay":
+            raise ValueError("qualified baseline selection supports only completion-replay")
         repo = args.execution_checkout.resolve(strict=True)
-        verify_source(repo)
-        build, runner = test_args(args.case)
-        print(f"source {SOURCE}; {'cargo test ' + ' '.join(build + runner)}", flush=True)
+        verify_source(repo, args.source)
+        build, runner = execution_args(args.case)
+        print(f"source {args.source}\nprebuild: {' '.join(build)}\n"
+              f"test: <private test executable> {' '.join(runner)}\n"
+              f"fixture input: {CASES[args.case][2]}", flush=True)
         if args.run_authorized:
             if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT")):
                 raise ValueError("unset ambient Docker endpoint overrides")
@@ -245,7 +257,7 @@ def main():
 
             previous = signal.signal(signal.SIGTERM, terminate)
             try:
-                run(repo, args.case)
+                run(repo, args.case, args.source)
             finally:
                 signal.signal(signal.SIGTERM, previous)
     except KeyboardInterrupt:

@@ -60,7 +60,34 @@ class CombinedStoreFixture(unittest.TestCase):
                 patch.object(fixture, 'run') as run, patch('builtins.print') as output:
             fixture.main()
             run.assert_not_called()
-            self.assertIn('ordered_capture::strict_order_checks', output.call_args.args[0])
+            plan = output.call_args.args[0]
+            self.assertIn('ordered_capture::strict_order_checks', plan)
+            self.assertIn('--no-run --message-format=json-render-diagnostics', plan)
+
+    def test_qualified_replay_plan_keeps_exact_source_and_input(self):
+        with patch('sys.argv', ['driver', 'completion-replay', '.', '--source', fixture.QUALIFIED_SOURCE]), \
+                patch.object(fixture, 'verify_source') as verify, patch.object(fixture, 'run') as run, \
+                patch('builtins.print') as output:
+            fixture.main()
+            run.assert_not_called()
+            verify.assert_called_once_with(Path.cwd(), fixture.QUALIFIED_SOURCE)
+            plan = output.call_args.args[0]
+            self.assertIn(f'source {fixture.QUALIFIED_SOURCE}', plan)
+            self.assertIn('ordinary_exact_completion_replays_after_lost_commit_ack --ignored --exact', plan)
+            self.assertIn('fixture input: RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR', plan)
+        with patch.object(fixture, 'check_output', side_effect=[str(Path.cwd()), fixture.SOURCE]):
+            with self.assertRaisesRegex(ValueError, fixture.QUALIFIED_SOURCE):
+                fixture.verify_source(Path.cwd(), fixture.QUALIFIED_SOURCE)
+
+    def test_qualified_source_refuses_other_cases(self):
+        with patch('sys.argv', ['driver', 'format', '.', '--source', fixture.QUALIFIED_SOURCE]), \
+                patch.object(fixture, 'verify_source') as verify, patch.object(fixture, 'run') as run, \
+                patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as failure:
+                fixture.main()
+            self.assertEqual(failure.exception.code, 2)
+            verify.assert_not_called()
+            run.assert_not_called()
 
     def test_cargo_environment_drops_ambient_resources(self):
         with patch.dict(os.environ, {'PATH': '/usr/bin', 'CARGO_TARGET_DIR': '/old',
