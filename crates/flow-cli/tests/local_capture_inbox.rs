@@ -272,6 +272,12 @@ fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
     call(&changed, "resolve", 2);
     next["artifact_root"] = json!(root.0.join("unavailable-cas"));
     next["inbox_db"] = json!(root.0.join("unavailable-inbox"));
+    let mut changed = next.clone();
+    changed["resource"] = json!("different-resource");
+    call(&changed, "resolve", 2);
+    let mut changed = next.clone();
+    changed["selection"] = origin["selection"].clone();
+    call(&changed, "resolve", 2);
     assert_eq!(call(&next, "resolve", 0), receipt);
     assert_eq!(call(&next, "run", 0), receipt);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);

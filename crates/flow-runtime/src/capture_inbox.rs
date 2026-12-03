@@ -8,6 +8,7 @@ use crate::{
         ProtectedDestination,
     },
 };
+use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     Error,
     native_consumption::{ConsumptionConfirmation, ConsumptionScope, ProtectedConsumptionIntent},
@@ -119,6 +120,39 @@ impl<'a> InboxDelivery<'a> {
             exact: retained,
             operation,
             ordered: false,
+        }))
+    }
+
+    /// Recover the exact ordered delivery from one native read snapshot. No
+    /// inbox/CAS access, submission, reservation or dispatch occurs here.
+    pub fn recover_ordered(
+        store: &SqliteTaskStore,
+        binding: InboxBinding<'a>,
+        id: &InvocationId,
+        definition: &str,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+        first: InitialBoundary<'_>,
+    ) -> Result<Option<Self>, CommandError> {
+        let operation = binding.operation(store, exact)?;
+        if !store.matches_ordered_gated_consumption(
+            binding.deployment,
+            id,
+            definition,
+            binding.scope,
+            exact,
+            boundary,
+            first,
+            binding.writes,
+        )? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            binding,
+            id: id.clone(),
+            exact: exact.clone(),
+            operation,
+            ordered: true,
         }))
     }
 

@@ -455,7 +455,11 @@ Ordered resolution proves the invocation exists and uses native exact submission
 replay to authenticate its pins; that check takes a writer transaction but
 does not insert work or open the inbox or CAS. `observe` may report verified
 delivery on the original hold but never accepts or releases it. Absence or an
-unconfirmed response is not permission to retry or replace. Grouped ordered
+unconfirmed response is not permission to retry or replace. Ordered recovery
+matches the exact invocation, definition, capture recipe and declared writes in
+one read-only native snapshot. `resolve` does not replay submission or open the
+inbox or artifact store. `observe` and `run` use the same native pre-read;
+only `run` can proceed to fresh reservation and dispatch. Grouped ordered
 delivery, transfers and ordered restore remain unsupported. This integration
 does not alter the capture builder or select any public activation path.
 

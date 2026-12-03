@@ -77,6 +77,11 @@ impl Boundary {
 }
 
 impl Order {
+    fn first(&self) -> InitialBoundary<'_> {
+        let (Self::Initial { first } | Self::After { first, .. }) = self;
+        first.as_native()
+    }
+
     fn boundary(&self) -> OrderedCaptureBoundary<'_> {
         match self {
             Self::Initial { .. } => OrderedCaptureBoundary::Initial,
@@ -94,7 +99,7 @@ impl Order {
         store: &flow_store::native_task::SqliteTaskStore,
         exact: &ExactCaptureRequest,
     ) -> Result<()> {
-        let (Self::Initial { first } | Self::After { first, .. }) = self;
+        let first = self.first();
         let selection = store
             .plan_capture_inputs(&exact.as_request())
             .map_err(|_| Error::InboxConfig)?;
@@ -201,28 +206,17 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
     }
     let reader = super::store::open_sqlite_read_only(&config.native_db)?;
     let plan = if let Some(order) = &config.order {
-        if reader.deployment() != &deployment
-            || reader
-                .read_catalog_invocation(&id)
-                .map_err(|_| Error::InboxConfig)?
-                .is_none()
-        {
-            return Err(Error::InboxConfig);
-        }
-        order.check_first(&reader, &exact)?;
-        // Native exact submission replay checks the complete immutable recipe
-        // and writes. With an existing ID on this deployment, it cannot submit
-        // or replace work. A missing ID above never reaches the writer.
-        let mut store = super::store::open_sqlite_worker(&config.native_db, &deployment)?;
-        InboxDelivery::submit_ordered(
-            &mut store,
+        InboxDelivery::recover_ordered(
+            &reader,
             binding(),
-            id,
-            definition(),
+            &id,
+            &definition(),
             &exact,
             order.boundary(),
+            order.first(),
         )
         .map_err(|_| Error::InboxConfig)?
+        .ok_or(Error::InboxConfig)?
     } else {
         InboxDelivery::recover(&reader, binding(), &id, &exact)
             .map_err(|_| Error::InboxConfig)?
