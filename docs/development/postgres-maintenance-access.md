@@ -204,3 +204,58 @@ receipt, TLS route, SSH/publication owner, or production service is
 exercised. This live fixture was implemented and reviewed offline; it has not
 been run on this cut. The composed versioned-storage and receipt sequence
 above remains separate.
+
+### Native receipt join on the same private peer fixture
+
+The opt-in `test_native_receipt_replays_after_old_backend_stop` uses the
+same Linux pidfd, Docker and socket/HBA observations. It initializes the
+existing native PostgreSQL store and prepared inventory through their fixture
+APIs, rather than using `epoch_metadata`. The original debit precedes the
+native claim. The operator records the acknowledged attempt in that assignment
+before allocating its exact bound publisher. A's mapped peer then publishes
+the canonical prepared record and sends the one native acceptance. A's
+acceptance uses the existing in-memory version-reader test double exactly once:
+this is native SQL evidence with a fixture byte source, not a PUT, real S3 GET,
+installed worker or lost-acknowledgement exercise.
+
+After proving stop and first-match HBA denial of A, the operator uses
+`retire_bound_publisher` and independently reads the matching native tombstone.
+B's peer probe checks its actual role and the original acceptance on the fresh
+run. After the durable ready record, a new debit starts B's native
+`inventory::reopen` and `PreparedOrdinary::replay`. B receives just the
+durably retained namespace, incarnation, attempt and commit. It has no
+producer envelope or provider handle. Its exact bundle assertion includes
+the original version and digest. PostgreSQL's existing replay lock needs
+`UPDATE (singleton)` on the deployment row; B has no completion-table write
+grant and the replay performs no data mutation. A alone has the fixture's
+combined publisher/acceptance privileges. There must still be one attempt,
+one acceptance, one outbox event and one pin, with the old debit and binding
+unchanged. This is not a production role layout.
+
+Build the test executable from the checked source with a toolchain/sysroot
+compatible with the cached PostgreSQL container's userspace:
+
+```sh
+cargo test --offline --locked -j2 -p flow-cli --bin flow-local --no-run
+```
+
+Use the exact `flow-local` **test** executable printed by Cargo, not the
+installed CLI. If the host build requires a newer glibc than the image,
+supply a binary built against a compatible sysroot or a statically linked
+test build. For example, on x86-64 Linux with provisioned static libc:
+
+```sh
+RUSTFLAGS='-C target-feature=+crt-static' \
+  cargo test --target x86_64-unknown-linux-gnu --offline --locked -j2 \
+  -p flow-cli --bin flow-local --no-run
+```
+
+In addition to the peer observer permissions above, Docker must allow copying
+that file into the fresh fixture container. On the reserved local service slot run:
+
+```sh
+TMPDIR=/tmp/opencode RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
+  RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY=/absolute/path/to/flow_local-test-binary \
+  python3 -B -m unittest -v \
+  tools.tests.test_postgres_maintenance_observer.PostgresMaintenanceObserver.test_native_receipt_replays_after_old_backend_stop
+```

@@ -209,6 +209,9 @@ fn peer_login(role: &str) -> Config {
     config
 }
 
+#[path = "maintenance_fixture.rs"]
+mod maintenance_fixture;
+
 #[test]
 #[ignore = "requires fresh PostgreSQL with peer admin/publisher and SCRAM for unrelated logins"]
 fn postgres_inventory_operation_bound_roles() {
