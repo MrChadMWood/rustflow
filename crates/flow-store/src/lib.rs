@@ -32,7 +32,7 @@ mod workspace;
 pub use workspace::{
     AdmissionSpec, AdmittedTask, ArchivePayloadReader, ArchiveWorkflow, ArtifactStage,
     AssetDeclarationProposal, BlobDeletion, CommittedPermit, CompileAuthorization, CompileInputs,
-    ControllerAttestedCompletedTaskLogs, ControllerAttestedDriverReport,
+    ConstructedNamedConsumer, ControllerAttestedCompletedTaskLogs, ControllerAttestedDriverReport,
     ControllerAttestedTaskLogs, DeletionPreview, DriverExecutionLease, ExpansionChildRequest,
     ExpansionFamilyStep, FileOutputIntent, IndexedContext, IndexedTurnInput, Initializer,
     InstalledBlob, InvocationDeadline, KeyedExpansionRequest, LaunchIntent,

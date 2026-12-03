@@ -6,7 +6,7 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope},
     release::AssetCoordinate,
     result_bundle::EmptyOutputSlot,
-    workflow::partitions::ports::{AssetSlice, TaskOwner, TaskPort},
+    workflow::partitions::ports::{AssetSlice, PortKind, TaskOwner, TaskPort},
 };
 
 /// Read-only proof of a bounded named whole-asset output associated with an
@@ -89,6 +89,182 @@ impl RegisteredPortOrigin {
     pub fn write_scope(&self) -> &WriteScope {
         &self.write_scope
     }
+}
+
+/// Retained executable identity for a planned named input. This is neither
+/// a workspace admission nor evidence that the selected input exists.
+#[derive(Debug)]
+pub struct ConstructedNamedConsumer {
+    construction_request_digest: String,
+    environment_id: String,
+    producer: TaskPort,
+    input: TaskPort,
+    source_digest: String,
+    source_len: usize,
+    callable: (String, String),
+    python: (u8, u8),
+}
+
+impl ConstructedNamedConsumer {
+    pub fn construction_request_digest(&self) -> &str {
+        &self.construction_request_digest
+    }
+
+    pub fn environment_id(&self) -> &str {
+        &self.environment_id
+    }
+
+    pub fn ports(&self) -> (&TaskPort, &TaskPort) {
+        (&self.producer, &self.input)
+    }
+
+    /// Compare a proposed launch with the retained identity. Actual interpreter
+    /// and callable validation still belongs to the worker before evaluation.
+    pub fn verify_selection(
+        &self,
+        source: &[u8],
+        callable: (&str, &str),
+        python: (u8, u8),
+    ) -> Result<(), Error> {
+        if source.len() != self.source_len || identity::blob_digest(source) != self.source_digest {
+            return Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"));
+        }
+        if callable != (&self.callable.0, &self.callable.1) {
+            return Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"));
+        }
+        if python != self.python {
+            return Err(Error("PORT_EXECUTABLE_ENVIRONMENT_MISMATCH"));
+        }
+        Ok(())
+    }
+}
+
+impl Store<'_> {
+    /// Select one direct named input from a committed ordinary construction at
+    /// the requested workspace cut. No asset alias or committed Result is read.
+    pub fn read_constructed_named_consumer(
+        &self,
+        construction: &str,
+        cut: i64,
+        producer: &TaskPort,
+        input: &TaskPort,
+    ) -> Result<ConstructedNamedConsumer, Error> {
+        let c = &self.connection;
+        let p = self.profile;
+        let operation =
+            read_operation::Operation::begin_at_root(c, p, &self.root, std::time::Instant::now())?;
+        let result = (|| {
+            let tx = c.unchecked_transaction().map_err(db_error)?;
+            if cut <= 0 || cut > publication::cut(c)? {
+                return Err(Error("PORT_CONSTRUCTION_NOT_AT_CUT"));
+            }
+            let retained = constructions::read(c, p, construction)?
+                .ok_or(Error("PORT_CONSTRUCTION_NOT_AT_CUT"))?;
+            let sequence = retained["committed_sequence"]
+                .as_str()
+                .and_then(|n| n.parse::<i64>().ok());
+            if retained["state"] != "COMMITTED"
+                || !sequence.is_some_and(|seq| seq <= cut && seq > 0)
+            {
+                return Err(Error("PORT_CONSTRUCTION_NOT_AT_CUT"));
+            }
+            let retained = self
+                .construction_outcome_shared(construction, &retained["command"], p)?
+                .ok_or(Error("PORT_CONSTRUCTION_NOT_AT_CUT"))?;
+            let definition = &retained["definition"];
+            let from = producer.owner().task_path();
+            let to = input.owner().task_path();
+            if producer.kind() != PortKind::NamedOutput
+                || input.kind() != PortKind::Input
+                || definition["record_id"] != producer.owner().definition_id()
+                || definition["record_id"] != input.owner().definition_id()
+                || !definition["payload"]["blueprint_provenance"].is_null()
+                || !definition["payload"]["keyed_expansions"].is_null()
+            {
+                return Err(Error("PORT_CONSUMER_DEFINITION_MISMATCH"));
+            }
+            let task = flow_model::task_context::select_task(definition, to, p.limits)?;
+            let parameter = input.name();
+            let slot = producer.name();
+            let expected_edge = object!({"from_task":from,"to_task":to,"kind":"DATA",
+                "output_name":slot,"input_name":parameter});
+            let expected_binding =
+                object!({(parameter):{"kind":"output","task_path":from,"output_name":slot}});
+            if task["bindings"] != expected_binding
+                || !definition["payload"]["edges"]
+                    .as_array()
+                    .is_some_and(|edges| {
+                        edges
+                            .iter()
+                            .filter(|edge| edge["to_task"] == to)
+                            .eq([&expected_edge])
+                    })
+            {
+                return Err(Error("PORT_CONSUMER_EDGE_MISMATCH"));
+            }
+            let bindings = &retained["bindings"];
+            let environment_id = port_text(&bindings["environment_id"])?;
+            let descriptor = &retained["implementation_descriptor"];
+            if task["implementation"]["kind"] != "python"
+                || task["implementation"]["source_identity"] != retained["implementation_identity"]
+                || task["implementation"]["environment_id"] != environment_id
+                || task["dependency_contract"]["environment_id"] != environment_id
+            {
+                return Err(Error("PORT_CONSUMER_DEFINITION_MISMATCH"));
+            }
+            let environment = context_records::read(
+                c,
+                p,
+                &self.stamp,
+                cut,
+                environment_id,
+                context_records::Kind::Environment,
+            )?;
+            let python = portable_python_requirement(&environment["payload"])
+                .filter(|_| {
+                    descriptor["interpreter_identity"]
+                        == environment["payload"]["interpreter_identity"]
+                })
+                .ok_or(Error("PORT_EXECUTABLE_ENVIRONMENT_MISMATCH"))?;
+            let source_record = context_records::read(
+                c,
+                p,
+                &self.stamp,
+                cut,
+                port_text(&bindings["source_id"])?,
+                context_records::Kind::SourceSnapshot,
+            )?;
+            let capture = source_capture::read_bytes(
+                &self.root,
+                source_record.into_owned(c)?,
+                p,
+                source_capture_budget(p)?,
+            )?;
+            constructions::verify_prepared_capture(c, p, &capture, descriptor)?;
+            let callable = flow_model::task_context::callable(task)?;
+            flow_model::prepared_identity::verify_callable(descriptor, &callable)?;
+            let result = ConstructedNamedConsumer {
+                construction_request_digest: port_text(&retained["request_digest"])?.into(),
+                environment_id: environment_id.into(),
+                producer: producer.clone(),
+                input: input.clone(),
+                source_digest: port_text(&capture.record()["payload"]["original_digest"])?.into(),
+                source_len: capture.bytes().len(),
+                callable: (
+                    port_text(&callable["module"])?.into(),
+                    port_text(&callable["qualname"])?.into(),
+                ),
+                python,
+            };
+            tx.commit().map_err(db_error)?;
+            Ok(result)
+        })();
+        operation.finish(c, result)
+    }
+}
+
+fn port_text(value: &Value) -> Result<&str, Error> {
+    value.as_str().ok_or(Error("CORRUPT_STORE"))
 }
 
 impl Snapshot<'_> {

@@ -2336,6 +2336,70 @@ def down(payload): return payload + 22
             let result_binding = asset_record(&mut store, &owner, 387, "asset_binding", object!({"asset_key_id":result_key,"asset_definition_id":result_asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":result_producer,"output":{"task_path":"up","output_name":"result"}}}));
             (key, binding, result_binding, scope, Snapshot::open(&path, &p).unwrap())
         });
+        if origin_pair {
+            use flow_model::workflow::partitions::ports::{TaskOwner, TaskPort};
+            let definition_id = definition["record_id"].as_str().unwrap();
+            let up = TaskOwner::new(definition_id, "up", p.limits).unwrap();
+            let down = TaskOwner::new(definition_id, "down", p.limits).unwrap();
+            let right = TaskPort::named_output(&up, "right", p.limits).unwrap();
+            let other = TaskPort::named_output(&up, "other", p.limits).unwrap();
+            let payload = TaskPort::input(&down, "payload", p.limits).unwrap();
+            let source = std::fs::read(&captured_file).unwrap();
+            let cut = publication::cut(&store.connection).unwrap();
+            let constructed_at = constructed["committed_sequence"]
+                .as_str()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap();
+            let selected = store
+                .read_constructed_named_consumer(&construction, cut, &right, &payload)
+                .unwrap();
+            assert_eq!(selected.ports(), (&right, &payload));
+            assert_eq!(
+                selected.construction_request_digest(),
+                constructed["request_digest"].as_str().unwrap()
+            );
+            assert_eq!(
+                selected.environment_id(),
+                environment["record_id"].as_str().unwrap()
+            );
+            selected
+                .verify_selection(&source, ("rustflow_captured", "down"), (3, 13))
+                .unwrap();
+            assert_eq!(
+                selected.verify_selection(&source, ("rustflow_captured", "up"), (3, 13)),
+                Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"))
+            );
+            assert_eq!(
+                selected.verify_selection(b"modified", ("rustflow_captured", "down"), (3, 13)),
+                Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
+            );
+            assert_eq!(
+                selected.verify_selection(&source, ("rustflow_captured", "down"), (3, 14)),
+                Err(Error("PORT_EXECUTABLE_ENVIRONMENT_MISMATCH"))
+            );
+            assert!(matches!(
+                store.read_constructed_named_consumer(&construction, cut, &other, &payload),
+                Err(Error("PORT_CONSUMER_EDGE_MISMATCH"))
+            ));
+            assert!(matches!(
+                store.read_constructed_named_consumer(
+                    &construction,
+                    constructed_at - 1,
+                    &right,
+                    &payload
+                ),
+                Err(Error("PORT_CONSTRUCTION_NOT_AT_CUT"))
+            ));
+            let wrong_id =
+                identity::content_id("definition", &object!({"other":true}), p.limits).unwrap();
+            let wrong_down = TaskOwner::new(&wrong_id, "down", p.limits).unwrap();
+            let wrong_payload = TaskPort::input(&wrong_down, "payload", p.limits).unwrap();
+            assert!(matches!(
+                store.read_constructed_named_consumer(&construction, cut, &right, &wrong_payload),
+                Err(Error("PORT_CONSUMER_DEFINITION_MISMATCH"))
+            ));
+        }
         let down_binding = origin_pair.then(|| {
             let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
             let key = asset_record(&mut store, &owner, 390, "asset_key", object!({"namespace":"fixture","path":["down-origin"]}));

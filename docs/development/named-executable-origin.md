@@ -222,15 +222,16 @@ exercises the real gates:
   with the registered binding. Changing to a decorated definition would
   change the source/callable contract, not solve this graph's join.
 
-**Owner handoff:** The workspace registration/construction owner must
-provide an authenticated *pre-dispatch* selection for the exact consumer
-Definition/task, source, callable and portable environment, independently of
-data availability and without requiring a managed asset alias. Reuse existing
-workspace construction, source and environment identities; do not present
-that proof as a runtime admission. If an actual workspace runtime admission
-is required instead, its owner must first provide exact supported
-input-Result authority for `up.right` and retain independent `down` admission;
-neither a placeholder Result nor a native receipt cast is acceptable.
+`Store::read_constructed_named_consumer` reads the committed construction at
+the supplied workspace cut, authenticates its retained inputs, and compares
+the named output, single direct input and Definition edge. It derives the
+consumer's captured source digest, callable selector and portable CPython
+requirement from the construction, with no input Result, consumer asset alias,
+or admission. The registry fixture selects `down` before registering the
+consumer alias and still exercises the existing admission refusals above.
+The selection checks the retained declaration; an executing worker would
+still have to validate the actual callable and interpreter. This read does
+not grant readiness, repeat permission, or execution authority.
 
 The builder/native owner can then bind both checked selections and the
 exact `up.right → down.payload` declaration to the same graph before final

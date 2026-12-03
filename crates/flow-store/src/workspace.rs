@@ -54,7 +54,7 @@ mod asset_impact;
 mod asset_pins;
 #[path = "asset_resolution.rs"]
 mod asset_resolution;
-pub use admitted_port::RegisteredPortOrigin;
+pub use admitted_port::{ConstructedNamedConsumer, RegisteredPortOrigin};
 #[path = "asset_view.rs"]
 mod asset_view;
 #[path = "discovery_publication.rs"]
