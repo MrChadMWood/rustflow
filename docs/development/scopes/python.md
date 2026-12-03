@@ -129,33 +129,31 @@ artifact reference. Both required slots must accept together; the consumer
 receives JSON `20`, with expected result `42`. Neither planned bindings nor
 ordinary named acceptance provide asset coverage.
 
-The `trusted_builder` fixture's `named-plan` mode compiles the example and
-commits a real construction, then reads it with
-`Store::construction_outcome` and joins it to the retained capture and
-environment loaded by `CompileAuthorization::prepare_inputs` in the same
-owner generation. The proof identifies the construction and request digest,
-Definition, exact source snapshot and bytes, fingerprint, both
-`rustflow_captured.*.__wrapped__` selectors, environment, full slot edge, and
-consumer codec. The unselected sibling fails the existing
-`read_constructed_named_consumer` edge check. The exact edge reaches its
-portable-environment check and returns `PORT_EXECUTABLE_ENVIRONMENT_MISMATCH`.
-This is a planning proof under compile trust; there is no asset alias, task
-admission, or task execution.
+`Snapshot::read_constructed_named_plan` reads a committed construction at
+its exact commit cut. The caller supplies its construction ID and request
+digest and the Definition-owned named output and input ports. The read
+matches both ports against the lowered Definition and verifies the original
+compile-approval record, retained source capture and environment through the
+existing construction readers. It returns both `rustflow_captured.*.__wrapped__`
+selections, the `NamedPlan` (including the managed consumer codec), the
+captured bytes, and the `builtin:flow_sdk/bundle-v1` digest and size pinned
+by the environment. Its scope is a single Python capture, with the plain
+`PYTHON_AST_V1` construction fingerprint, on an active workspace. The
+original cut is a workspace construction sequence; it says nothing about
+native receipt visibility.
+
+The `trusted_builder` fixture compiles and commits each SDK variant. A
+separate `named-plan` process reads its proof after deletion of the original
+file and again after a writer generation rollover. Wrong cuts, a sibling
+slot, stale provenance and modified retained bytes refuse. The exact edge
+still returns `PORT_EXECUTABLE_ENVIRONMENT_MISMATCH` from the existing
+import-free `read_constructed_named_consumer` reader. The new read proves
+retained construction identity, without loading the SDK bundle, checking a
+worker or granting task admission.
 
 Executable integration needs the following shared decisions:
 
-1. **Retained construction reader.** Extend the existing construction-based
-   selection seam to check both tasks from one committed construction and
-   source snapshot at the original cut. The exact request digest, Definition,
-   captured bytes, implementation fingerprint, both selectors and full slot
-   edge must travel together. `RegisteredPortOrigin` requires an asset binding
-   and an admitted producer; ordinary named returns have neither. The
-   compile-approval read in this probe is owner-generation scoped and cannot
-   substitute for a retained read after reopen. Use the same immutable
-   construction, capture and environment checks behind
-   `read_constructed_named_consumer`; do not require a workspace Result to
-   authenticate a planned edge.
-2. **SDK executable compatibility.** The private environment predicate is
+1. **SDK executable compatibility.** The private environment predicate is
    for an import-free body. The real construction pins the SDK bundle plus
    trusted builder files and a reviewed CPython environment; a major/minor
    tuple alone does not bind the SDK that interprets these declarations.
@@ -168,7 +166,7 @@ Executable integration needs the following shared decisions:
    does not enumerate independently verified callables. The existing private
    worker refuses imports and decorators; substituting an undecorated
    function changes the selected implementation.
-3. **Executable plan and completion.** Today's `wire::Plan` carries one codec
+2. **Executable plan and completion.** Today's `wire::Plan` carries one codec
    per task and producer task names as inputs. `Graph::build` needs the full
    edge and both producer slot descriptors in its revision preimage. The
    consumer also needs its managed result codec pinned there: its existing

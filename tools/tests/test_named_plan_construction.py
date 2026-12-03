@@ -75,15 +75,39 @@ class NamedPlanConstruction(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        result = self.call(
-            [self.builder, "named-plan", workspace, PROFILE, request, "--trust-project"]
-        )
+        build = [self.builder, "build", workspace, PROFILE, request, "--trust-project"]
+        result = self.call(build)
         retained = result["receipt"]
         bindings = retained["bindings"]
         definition_id = retained["definition"]["record_id"]
         self.assertEqual(retained["state"], "COMMITTED")
         self.assertIs(result["execution_authorized"], False)
+        cut = int(retained["committed_sequence"])
+        selector = {
+            "construction_id": retained["intent_id"],
+            "request_digest": retained["request_digest"],
+            "cut": cut,
+            "definition_id": definition_id,
+            "producer": "producer",
+            "slot": slot,
+            "consumer": "consumer",
+            "parameter": "payload",
+        }
+        selection_file = path / "selection.json"
+        selection_file.write_text(json.dumps(selector), encoding="utf-8")
+        read = [self.builder, "named-plan", workspace, PROFILE, selection_file]
+        source.unlink()
+        initial = self.call(read)
+        # Reacquire the writer generation via exact construction replay. This
+        # does not run the builder or require the author's original file.
+        self.assertIs(self.call(build)["replayed"], True)
+        self.assertEqual(self.call(read), initial)
         with database(f"file:{workspace}/metadata.sqlite?mode=ro", uri=True) as db:
+            workspace_id, generation, head = db.execute(
+                "SELECT workspace_id,generation,last_sequence FROM workspace_header"
+            ).fetchone()
+            self.assertGreater(generation, int(retained["owner_generation"]))
+            self.assertGreater(head, cut)
             for table in ("runtime_admissions", "task_completions"):
                 self.assertEqual(
                     db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
@@ -100,23 +124,29 @@ class NamedPlanConstruction(unittest.TestCase):
                     (bindings["environment_id"],),
                 ).fetchone()[0]
             )
-        self.assertIn(
-            "builtin:flow_sdk/bundle-v1",
-            {entry["path"] for entry in environment["dependency_files"]},
-        )
+        (sdk_bundle,) = [
+            entry
+            for entry in environment["dependency_files"]
+            if entry["path"] == "builtin:flow_sdk/bundle-v1"
+        ]
+        self.assertEqual(sdk_bundle["role"], "TRUSTED_BOOTSTRAP")
+        self.assertGreater(int(sdk_bundle["size_bytes"]), 0)
         codec = {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024}
+        source_hash = sha256(code.encode()).hexdigest()
         self.assertEqual(
-            result["named_plan"],
+            initial,
             {
+                "workspace": workspace_id,
                 "construction_id": retained["intent_id"],
                 "construction_request_digest": retained["request_digest"],
-                "construction_cut": int(retained["committed_sequence"]),
+                "construction_cut": cut,
                 "definition_id": definition_id,
                 "source_snapshot_id": bindings["source_id"],
-                "source_digest": f"sha256:{sha256(code.encode()).hexdigest()}",
+                "source_digest": f"sha256:{source_hash}",
                 "implementation_identity": retained["implementation_identity"],
                 "environment_id": bindings["environment_id"],
                 "abi": environment["abi"],
+                "sdk_bundle": sdk_bundle,
                 "module": "rustflow_captured",
                 "producer_qualname": "producer.__wrapped__",
                 "consumer_qualname": "consumer.__wrapped__",
@@ -136,4 +166,31 @@ class NamedPlanConstruction(unittest.TestCase):
                 "private_consumer_selection": "PORT_EXECUTABLE_ENVIRONMENT_MISMATCH",
                 "execution_authorized": False,
             },
+        )
+        sibling = "right" if slot == "left" else "left"
+        for change, error in (
+            ({"cut": cut - 1}, "PORT_CONSTRUCTION_NOT_AT_CUT"),
+            ({"cut": head}, "PORT_CONSTRUCTION_NOT_AT_CUT"),
+            ({"slot": sibling}, "PORT_CONSUMER_EDGE_MISMATCH"),
+            (
+                {"request_digest": "sha256:" + "f" * 64},
+                "PORT_NAMED_CONSTRUCTION_MISMATCH",
+            ),
+            (
+                {"definition_id": "definition:sha256:" + "f" * 64},
+                "PORT_CONSUMER_DEFINITION_MISMATCH",
+            ),
+        ):
+            selection_file.write_text(json.dumps(selector | change), encoding="utf-8")
+            self.assert_refused(read, error)
+        selection_file.write_text(json.dumps(selector), encoding="utf-8")
+        capture = workspace / f"source-{source_hash}.utf8"
+        capture.chmod(0o600)
+        capture.write_text(code.replace("20", "21"), encoding="utf-8")
+        self.assert_refused(read, "CORRUPT_SOURCE_BYTES")
+
+    def assert_refused(self, command, error):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr), (1, "", error + "\n")
         )

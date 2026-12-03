@@ -977,6 +977,7 @@ impl Store<'_> {
             &self.stamp,
             outcome,
         )
+        .map(|_| ())
     }
 }
 
@@ -986,8 +987,12 @@ pub(super) fn verify_construction_inputs(
     profile: &OperationalProfile,
     stamp: &OwnerStamp,
     outcome: &Value,
-) -> Result<(), Error> {
+) -> Result<Vec<flow_model::source::CapturedSource>, Error> {
     let bindings = &outcome["bindings"];
+    let seq: i64 = outcome["committed_sequence"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or(Error("CORRUPT_STORE"))?;
     let (approval, approval_receipt, _) = compile_approvals::read_compile_approval(
         connection,
         profile,
@@ -1000,13 +1005,13 @@ pub(super) fn verify_construction_inputs(
         || approval_receipt["subject"]["environment_id"] != bindings["environment_id"]
         || approval_receipt["subject"]["source_snapshot_ids"] != object!([bindings["source_id"]])
         || approval_receipt["owner_generation"] != outcome["owner_generation"]
+        || approval_receipt["committed_sequence"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_none_or(|approval_seq| !(1..seq).contains(&approval_seq))
     {
         return Err(Error("CONSTRUCTION_BINDING_MISMATCH"));
     }
-    let seq: i64 = outcome["committed_sequence"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .ok_or(Error("CORRUPT_STORE"))?;
     let generation = outcome["owner_generation"]
         .as_str()
         .and_then(|s| s.parse().ok())
@@ -1033,8 +1038,9 @@ pub(super) fn verify_construction_inputs(
             &outcome["source_map"],
             profile,
         )?;
+        return Ok(captures);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 impl Store<'_> {

@@ -65,13 +65,19 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
     Ok(())
 }
 fn run(args: &[String]) -> Result<Value, Error> {
+    if let [_, mode, workspace, profile, selector] = args
+        && mode == "named-plan"
+    {
+        let profile = profile::parse(&read(profile, 65536)?, true)?;
+        let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
+        return named::check(Path::new(workspace), &profile, &selector);
+    }
     if args.len() != 6 || args[5] != "--trust-project" {
         return Err(Error("TRUST_REQUIRED"));
     }
     if ![
         "build",
         "build-trusted-results",
-        "named-plan",
         "before-permission",
         "before-compile",
         "before-construction-commit",
@@ -103,9 +109,6 @@ fn run(args: &[String]) -> Result<Value, Error> {
         command["arguments"]["result_reporting"] = "TRUSTED_PYTHON_V1".into();
     }
     if let Some(receipt) = store.construction_outcome(construction_intent, &command)? {
-        if args[1] == "named-plan" {
-            return Err(Error("NAMED_PLAN_PROBE_REQUIRES_FRESH_CONSTRUCTION"));
-        }
         return Ok(
             object!({"definition":receipt["definition"],"source_map":receipt["source_map"],
             "implementation_identity":receipt["implementation_identity"],"implementation_descriptor":receipt["implementation_descriptor"],
@@ -413,9 +416,6 @@ fn run(args: &[String]) -> Result<Value, Error> {
     }
     let proposal = observed.proposal().clone();
     let mut result = observed.commit(&mut store, construction_intent)?;
-    if args[1] == "named-plan" {
-        result["named_plan"] = named::check(&store, &profile, construction_intent, &command)?;
-    }
     if args[1] == "configuration-omission-repeat" {
         let mut omitted = proposal.clone();
         omitted

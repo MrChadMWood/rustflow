@@ -9,6 +9,10 @@ use flow_model::{
     workflow::partitions::ports::{AssetSlice, PortKind, TaskOwner, TaskPort},
 };
 
+#[path = "admitted_port/constructed_named_plan.rs"]
+mod constructed_named_plan;
+pub use constructed_named_plan::ConstructedNamedPlan;
+
 /// Read-only proof of a bounded named whole-asset output associated with an
 /// exact workspace admission. No native submission API accepts this alone.
 #[derive(Debug, PartialEq, Eq)]
@@ -208,25 +212,9 @@ fn read_constructed_consumer(
     construction: &str,
     (producer, input): (&TaskPort, &TaskPort),
 ) -> Result<ConstructedNamedConsumer, Error> {
-    if cut <= 0 || cut > publication::cut(c)? {
-        return Err(Error("PORT_CONSTRUCTION_NOT_AT_CUT"));
-    }
-    let retained =
-        constructions::read(c, p, construction)?.ok_or(Error("PORT_CONSTRUCTION_NOT_AT_CUT"))?;
-    let sequence = retained["committed_sequence"]
-        .as_str()
-        .and_then(|n| n.parse::<i64>().ok())
-        .filter(|seq| *seq > 0 && *seq <= cut)
-        .ok_or(Error("PORT_CONSTRUCTION_NOT_AT_CUT"))?;
-    if retained["state"] != "COMMITTED" {
-        return Err(Error("PORT_CONSTRUCTION_NOT_AT_CUT"));
-    }
-    if identity::blob_digest(&canonical(&retained["command"], p)?) != retained["request_digest"] {
-        return Err(Error("CORRUPT_STORE"));
-    }
-    builder_rejections::guard_construction(c, p, construction)?;
+    let (retained, sequence) = constructed_at_cut(c, p, cut, construction)?;
     let owner = stamp(c)?;
-    constructions::verify_construction_inputs(c, root, p, &owner, &retained)?;
+    let captures = constructions::verify_construction_inputs(c, root, p, &owner, &retained)?;
     let definition = &retained["definition"];
     let from = producer.owner().task_path();
     let to = input.owner().task_path();
@@ -281,21 +269,8 @@ fn read_constructed_consumer(
             descriptor["interpreter_identity"] == environment["payload"]["interpreter_identity"]
         })
         .ok_or(Error("PORT_EXECUTABLE_ENVIRONMENT_MISMATCH"))?;
-    let source_record = context_records::read(
-        c,
-        p,
-        &owner,
-        sequence,
-        port_text(&bindings["source_id"])?,
-        context_records::Kind::SourceSnapshot,
-    )?;
-    let capture = source_capture::read_bytes(
-        root,
-        source_record.into_owned(c)?,
-        p,
-        source_capture_budget(p)?,
-    )?;
-    constructions::verify_prepared_capture(c, p, &capture, descriptor)?;
+    let capture = captures.first().ok_or(Error("CORRUPT_STORE"))?;
+    constructions::verify_prepared_capture(c, p, capture, descriptor)?;
     let callable = flow_model::task_context::callable(task)?;
     flow_model::prepared_identity::verify_callable(descriptor, &callable)?;
     Ok(ConstructedNamedConsumer {
@@ -314,6 +289,32 @@ fn read_constructed_consumer(
         ),
         python,
     })
+}
+
+fn constructed_at_cut(
+    c: &Connection,
+    p: &OperationalProfile,
+    cut: i64,
+    construction: &str,
+) -> Result<(read_operation::ReadValue, i64), Error> {
+    if cut <= 0 || cut > publication::cut(c)? {
+        return Err(Error("PORT_CONSTRUCTION_NOT_AT_CUT"));
+    }
+    let retained =
+        constructions::read(c, p, construction)?.ok_or(Error("PORT_CONSTRUCTION_NOT_AT_CUT"))?;
+    let sequence = retained["committed_sequence"]
+        .as_str()
+        .and_then(|n| n.parse::<i64>().ok())
+        .filter(|seq| *seq > 0 && *seq <= cut)
+        .ok_or(Error("PORT_CONSTRUCTION_NOT_AT_CUT"))?;
+    if retained["state"] != "COMMITTED" {
+        return Err(Error("PORT_CONSTRUCTION_NOT_AT_CUT"));
+    }
+    if identity::blob_digest(&canonical(&retained["command"], p)?) != retained["request_digest"] {
+        return Err(Error("CORRUPT_STORE"));
+    }
+    builder_rejections::guard_construction(c, p, construction)?;
+    Ok((retained, sequence))
 }
 
 fn port_text(value: &Value) -> Result<&str, Error> {

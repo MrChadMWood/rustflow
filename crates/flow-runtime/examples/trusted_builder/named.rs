@@ -1,89 +1,71 @@
-//! Test-only join to a real construction with its original compile inputs.
+//! Read-only probe for the retained SDK construction and exact named edge.
 
-use flow_core::ordinary_named::lower_definition;
 use flow_model::{
-    Error, identity,
+    Error,
     profile::OperationalProfile,
+    value::exact_fields,
     workflow::partitions::ports::{TaskOwner, TaskPort},
 };
-use flow_store::Store;
+use flow_store::Snapshot;
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub(super) fn check(
-    store: &Store<'_>,
+    workspace: &Path,
     profile: &OperationalProfile,
-    intent: &str,
-    command: &Value,
+    selector: &Value,
 ) -> Result<Value, Error> {
-    let retained = store
-        .construction_outcome(intent, command)?
-        .ok_or(Error("CONSTRUCTION_NOT_FOUND"))?;
-    let plan = lower_definition(&retained["definition"], profile)?;
-    let bindings = &retained["bindings"];
-    let approval = bindings["approval_id"]
-        .as_str()
-        .ok_or(Error("CORRUPT_STORE"))?;
-    let scope = json!({
-        "source_snapshot_ids":[bindings["source_id"]],
-        "environment_id":bindings["environment_id"]
-    });
-    let inputs = store
-        .compile_authorization(approval, &scope)?
-        .prepare_inputs(&scope)?;
-    let [source] = inputs.sources() else {
-        return Err(Error("NAMED_PLAN_SOURCE_MISMATCH"));
-    };
-    let environment = inputs.environment();
-    if source.record()["record_id"] != bindings["source_id"]
-        || source.record()["payload"]["original_digest"] != identity::blob_digest(source.bytes())
-        || retained["implementation_identity"] != plan.source_identity
-        || environment["record_id"] != plan.environment_id
-        || retained["implementation_descriptor"]["interpreter_identity"]
-            != environment["payload"]["interpreter_identity"]
-        || plan.module != "rustflow_captured"
-    {
-        return Err(Error("NAMED_PLAN_SOURCE_MISMATCH"));
-    }
-    // Use workspace Definition owners here. The native invocation owner does
-    // not exist until a later builder assigns a checked executable revision.
-    let producer = TaskOwner::new(plan.definition_id, plan.producer.path, profile.limits)?;
-    let consumer = TaskOwner::new(plan.definition_id, plan.consumer.path, profile.limits)?;
-    let selected = TaskPort::named_output(&producer, plan.selected_slot, profile.limits)?;
-    let input = TaskPort::input(&consumer, plan.parameter, profile.limits)?;
-    let cut = retained["committed_sequence"]
-        .as_str()
-        .and_then(|n| n.parse().ok())
-        .ok_or(Error("CORRUPT_STORE"))?;
-    let sibling = plan
-        .slots
-        .keys()
-        .find(|&&name| name != plan.selected_slot)
-        .ok_or(Error("UNSUPPORTED_NAMED_PLAN"))?;
-    let sibling = TaskPort::named_output(&producer, sibling, profile.limits)?;
-    if !matches!(
-        store.read_constructed_named_consumer(intent, cut, &sibling, &input),
-        Err(Error("PORT_CONSUMER_EDGE_MISMATCH"))
-    ) {
-        return Err(Error("UNEXPECTED_NAMED_SIBLING_SELECTION"));
-    }
-    // The import-free compatibility checker has no rule for the real SDK
-    // builder environment. Exercise the active refusal using the exact edge;
-    // do not fabricate an admission or weaken the environment to get a proof.
+    exact_fields(
+        selector.as_object().ok_or(Error("ARGUMENTS"))?,
+        &[
+            "construction_id",
+            "request_digest",
+            "cut",
+            "definition_id",
+            "producer",
+            "slot",
+            "consumer",
+            "parameter",
+        ],
+    )?;
+    let text = |field: &str| selector[field].as_str().ok_or(Error("ARGUMENTS"));
+    let intent = text("construction_id")?;
+    let cut = selector["cut"].as_i64().ok_or(Error("ARGUMENTS"))?;
+    let definition = text("definition_id")?;
+    let producer = TaskOwner::new(definition, text("producer")?, profile.limits)?;
+    let consumer = TaskOwner::new(definition, text("consumer")?, profile.limits)?;
+    let selected = TaskPort::named_output(&producer, text("slot")?, profile.limits)?;
+    let input = TaskPort::input(&consumer, text("parameter")?, profile.limits)?;
+    let snapshot = Snapshot::open(workspace, profile)?;
+    let proof = snapshot.read_constructed_named_plan(
+        intent,
+        text("request_digest")?,
+        cut,
+        &selected,
+        &input,
+    )?;
+    let plan = proof.plan(profile)?;
+    // Ensure the existing import-free launch selection still refuses the
+    // exact SDK graph at its portable environment gate.
     let Err(error @ Error("PORT_EXECUTABLE_ENVIRONMENT_MISMATCH")) =
-        store.read_constructed_named_consumer(intent, cut, &selected, &input)
+        snapshot.read_constructed_named_consumer(intent, cut, &selected, &input)
     else {
         return Err(Error("UNEXPECTED_NAMED_CONSUMER_SELECTION"));
     };
+    let retained = proof.construction();
+    let source = proof.source().record();
     Ok(json!({
-        "construction_id":intent,
+        "workspace":proof.workspace(),
+        "construction_id":retained["intent_id"],
         "construction_request_digest":retained["request_digest"],
-        "construction_cut":cut,
+        "construction_cut":proof.committed_sequence(),
         "definition_id":plan.definition_id,
-        "source_snapshot_id":source.record()["record_id"],
-        "source_digest":source.record()["payload"]["original_digest"],
+        "source_snapshot_id":source["record_id"],
+        "source_digest":source["payload"]["original_digest"],
         "implementation_identity":plan.source_identity,
-        "environment_id":plan.environment_id,
-        "abi":environment["payload"]["abi"],
+        "environment_id":proof.environment()["record_id"],
+        "abi":proof.environment()["payload"]["abi"],
+        "sdk_bundle":proof.sdk_bundle(),
         "module":plan.module,
         "producer_qualname":plan.producer.qualname,
         "consumer_qualname":plan.consumer.qualname,
