@@ -14,6 +14,9 @@ mod executable_origin;
 pub use executable_origin::ExecutableOriginPin;
 #[cfg(target_os = "linux")]
 pub use executable_origin::{ExecutableWorkerPin, LocalExecutableAttempt};
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use executable_origin::{NamedEdge, NamedOriginSubmission, named_origin_revision};
 pub mod capture_order;
 mod ordered_consumption;
 pub use ordered_consumption::OrderedCaptureBoundary;
@@ -98,7 +101,8 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 69;
+// Named executable-origin v2 changes retained graph identity and replay.
+const FORMAT_VERSION: i32 = 70;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

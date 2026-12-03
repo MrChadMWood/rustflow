@@ -123,16 +123,7 @@ impl<'p> Store<'p> {
     }
     fn compile_subject(&self, scope: &Value) -> Result<Value, Error> {
         self.check_compile_owner()?;
-        let workspace = state(&self.connection)?;
-        approval::compile_subject(
-            scope,
-            workspace["workspace_id"]
-                .as_str()
-                .ok_or(Error("CORRUPT_STORE"))?,
-            &self.stamp.incarnation,
-            &self.profile.profile_id,
-            self.profile.limits,
-        )
+        compile_subject(&self.connection, self.profile, &self.stamp, scope)
     }
     fn validate_compile_inputs(&self, subject: &Value) -> Result<(), Error> {
         self.collect_compile_inputs(subject)?;
@@ -344,6 +335,51 @@ impl<'p> Store<'p> {
         Ok(object!({"record":record,"receipt":result}))
     }
 
+    pub(super) fn load_compile_approval(&self, id: &str) -> Result<(Value, Value, Value), Error> {
+        self.check_compile_owner()?;
+        read_compile_approval(&self.connection, self.profile, &self.stamp, id)
+    }
+}
+
+fn compile_subject(
+    connection: &Connection,
+    profile: &OperationalProfile,
+    owner: &OwnerStamp,
+    scope: &Value,
+) -> Result<Value, Error> {
+    let workspace = state(connection)?;
+    approval::compile_subject(
+        scope,
+        workspace["workspace_id"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?,
+        &owner.incarnation,
+        &profile.profile_id,
+        profile.limits,
+    )
+}
+
+pub(super) fn read_compile_approval(
+    connection: &Connection,
+    profile: &OperationalProfile,
+    stamp: &OwnerStamp,
+    id: &str,
+) -> Result<(Value, Value, Value), Error> {
+    CompileApprovalRead {
+        connection,
+        profile,
+        stamp,
+    }
+    .load(id)
+}
+
+struct CompileApprovalRead<'a> {
+    connection: &'a Connection,
+    profile: &'a OperationalProfile,
+    stamp: &'a OwnerStamp,
+}
+
+impl CompileApprovalRead<'_> {
     fn read_approval_record(&self, id: &str, domain: &str) -> Result<(Value, String, i64), Error> {
         let sizes: Option<(i64,i64,i64)> = self.connection.query_row("SELECT length(canonical_body),length(CAST(body_digest AS BLOB)),created_sequence FROM records WHERE record_id=?1 AND domain=?2 AND format_major=1",params![id,domain],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_error)?;
         let Some((size, digest_size, sequence)) = sizes else {
@@ -382,7 +418,7 @@ impl<'p> Store<'p> {
         Ok((body, digest, sequence))
     }
 
-    pub(super) fn load_compile_approval(&self, id: &str) -> Result<(Value, Value, Value), Error> {
+    fn load(&self, id: &str) -> Result<(Value, Value, Value), Error> {
         if !identity::is_event_id("approval", id) {
             return Err(Error("INVALID_APPROVAL"));
         }
@@ -423,7 +459,7 @@ impl<'p> Store<'p> {
             .as_str()
             .ok_or(Error("CORRUPT_STORE"))?;
         let request = request_digest(&fact["subject"], operator_identity, self.profile)?;
-        let result = lookup(&self.connection, intent, &request, self.profile)?
+        let result = lookup(self.connection, intent, &request, self.profile)?
             .ok_or(Error("CORRUPT_STORE"))?;
         let matches: bool = self.connection.query_row("SELECT operation='approve_trusted_compile' AND committed_sequence=?2 FROM intents WHERE intent_id=?1",params![intent,sequence],|r|r.get(0)).map_err(db_error)?;
         if !matches
@@ -437,17 +473,18 @@ impl<'p> Store<'p> {
             return Err(Error("CORRUPT_STORE"));
         }
         let operation =
-            read_operation::Operation::begin(&self.connection, self.profile, Instant::now())?;
+            read_operation::Operation::begin(self.connection, self.profile, Instant::now())?;
         let origin_result = source_invocations::verify_child_origin(
-            &self.connection,
+            self.connection,
             self.profile,
             intent,
             "approval",
             result.get("source_invocation_origin"),
         );
-        operation.finish(&self.connection, origin_result)?;
+        operation.finish(self.connection, origin_result)?;
         let scope = object!({"source_snapshot_ids":result["subject"]["source_snapshot_ids"],"environment_id":result["subject"]["environment_id"]});
-        if self.compile_subject(&scope)? != result["subject"] {
+        if compile_subject(self.connection, self.profile, self.stamp, &scope)? != result["subject"]
+        {
             return Err(Error("CORRUPT_STORE"));
         }
         let policy_id = result["validity_policy_id"]
@@ -475,7 +512,9 @@ impl<'p> Store<'p> {
         }
         Ok((record, result, policy))
     }
+}
 
+impl<'p> Store<'p> {
     fn verify_compile_authorization(&self, id: &str, subject: &Value) -> Result<(), Error> {
         self.check_compile_owner()?;
         self.check_compile_time()?;

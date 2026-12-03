@@ -1624,7 +1624,11 @@ fn genuine_fixture_mode(
     origin_fixture: Option<PortOriginFixture>,
 ) {
     let port_origin = origin_fixture.is_some();
-    let origin_pair = matches!(origin_fixture, Some(PortOriginFixture::ConsumerProbe));
+    let origin_pair = matches!(
+        origin_fixture,
+        Some(PortOriginFixture::Named | PortOriginFixture::ConsumerProbe)
+    );
+    let consumer_probe = matches!(origin_fixture, Some(PortOriginFixture::ConsumerProbe));
     let cleanup_control = cleanup::controls::requested();
     let invocation_control = invocation_segments::controls::requested();
     let FixtureSettings {
@@ -1876,7 +1880,7 @@ def down(payload): return payload + 22
             "configuration":{"tag":"map","entries":{}},"execution_policy_id":execution["record_id"],"resources":task_resources,"mapping_id":null,"partition_policy_id":null,"branch_contract_id":null,"continuation_contract_id":null,"required_validator_ids":[]});
             if (mapped && name != "down")
                 || (port_origin && name == "up")
-                || (origin_pair && name == "down")
+                || (consumer_probe && name == "down")
             {
                 result["outputs"].as_array_mut().unwrap().insert(0,
                     object!({"name":"other","optional":false,"codec":"json","codec_version":"1","schema_id":null,"managed":true}));
@@ -2400,7 +2404,7 @@ def down(payload): return payload + 22
                 Err(Error("PORT_CONSUMER_DEFINITION_MISMATCH"))
             ));
         }
-        let down_binding = origin_pair.then(|| {
+        let down_binding = consumer_probe.then(|| {
             let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
             let key = asset_record(&mut store, &owner, 390, "asset_key", object!({"namespace":"fixture","path":["down-origin"]}));
             let asset = asset_record(&mut store, &owner, 391, "asset_definition", object!({"asset_key_id":key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
@@ -2559,7 +2563,7 @@ def down(payload): return payload + 22
                 return;
             }
             let admitted = admitted.unwrap_or_else(|error| panic!("admit {name}: {error:?}"));
-            if origin_pair {
+            if consumer_probe {
                 if name == "up" {
                     // Try the exact named result through real workspace
                     // validation, with synthetic process fixture evidence.
@@ -2696,7 +2700,11 @@ def down(payload): return payload + 22
                 if let Some(destination) = std::env::var_os(export) {
                     let destination = std::path::PathBuf::from(destination);
                     assert!(!destination.exists());
-                    fs::write(path.join("port-origin-test.json"), object!({"binding":binding_id,"command":command,"source":String::from_utf8(fs::read(&captured_file).unwrap()).unwrap()}).to_string()).unwrap();
+                    let mut fixture = object!({"binding":binding_id,"command":command,"source":String::from_utf8(fs::read(&captured_file).unwrap()).unwrap()});
+                    if origin_pair {
+                        fixture["construction"] = construction.clone().into();
+                    }
+                    fs::write(path.join("port-origin-test.json"), fixture.to_string()).unwrap();
                     drop(reader);
                     drop(old);
                     drop(store);

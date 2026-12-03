@@ -1,24 +1,23 @@
-//! Private admitted executable relations. Only the scalar fixture has a worker.
+//! Private executable-origin fixtures on the ordinary native attempt boundary.
 use super::{
     Entry, Graph, Plan, child,
     wire::{AttemptReply, WireValue, parse_reply},
 };
 use flow_model::{
     Error, Limits,
-    identity::blob_digest,
     native_task::Invocation,
     ordinary_object::{CodecId, MAX_OBJECT_BYTES, ObjectCodec},
     result_bundle::NamedReturnContract,
     workflow::partitions::ports::TaskOwner,
 };
 use flow_store::{
-    RegisteredPortOrigin,
+    ConstructedNamedConsumer, RegisteredPortOrigin,
     native_task::{
-        ExecutableOriginPin, LocalExecutableAttempt, LocalNamedInput, SqliteTaskStore,
-        named_return_evidence::matches_invocation,
+        ExecutableOriginPin, LocalExecutableAttempt, LocalNamedInput, NamedOriginSubmission,
+        SqliteTaskStore, named_origin_revision, named_return_evidence::matches_invocation,
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 fn admitted_graph<'a>(plan: &'a Plan, origin: &RegisteredPortOrigin) -> Result<Graph<'a>, Error> {
@@ -63,20 +62,14 @@ const NAMED_LIMITS: Limits = Limits {
     integer_digits: 20,
 };
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NamedDeclaration {
     pub(super) producer: String,
     pub(super) slots: BTreeMap<String, ObjectCodec>,
 }
 
-#[derive(Serialize)]
-pub(super) struct PlannedNamedEdge<'a> {
-    pub(super) producer: &'a str,
-    pub(super) slot: &'a str,
-    pub(super) consumer: &'a str,
-    pub(super) parameter: &'a str,
-}
+pub(super) use flow_store::native_task::NamedEdge as PlannedNamedEdge;
 
 /// Builder output, not a native origin pin or a dispatch grant. The atomic
 /// submission owner consumes this as a unit, including the exact source and
@@ -88,19 +81,11 @@ pub(super) struct NamedOriginGraph<'a> {
     contract: NamedReturnContract,
     consumer: Invocation,
     input: LocalNamedInput,
+    selection: &'a ConstructedNamedConsumer,
 }
 
 impl NamedOriginGraph<'_> {
-    pub(super) fn submission(
-        &self,
-    ) -> (
-        &RegisteredPortOrigin,
-        &str,
-        &Invocation,
-        &NamedReturnContract,
-        &Invocation,
-        &LocalNamedInput,
-    ) {
+    pub(super) fn submission(&self) -> NamedOriginSubmission<'_> {
         (
             self.origin,
             self.source,
@@ -108,6 +93,7 @@ impl NamedOriginGraph<'_> {
             &self.contract,
             &self.consumer,
             &self.input,
+            self.selection,
         )
     }
 }
@@ -115,6 +101,7 @@ impl NamedOriginGraph<'_> {
 pub(super) fn build_named_origin<'a>(
     plan: &'a Plan,
     origin: &'a RegisteredPortOrigin,
+    selection: &'a ConstructedNamedConsumer,
     declaration: &NamedDeclaration,
     edge: &PlannedNamedEdge<'_>,
 ) -> Result<NamedOriginGraph<'a>, Error> {
@@ -197,22 +184,7 @@ pub(super) fn build_named_origin<'a>(
 
     // Neither final TaskOwner/NamedReturnContract nor LocalNamedInput is
     // hashed here: each contains the resulting revision and would be circular.
-    let plan_digest = plan
-        .digest()
-        .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
-    let mut preimage = b"rustflow/admitted-local-named/v1\0".to_vec();
-    serde_json::to_writer(
-        &mut preimage,
-        &(
-            origin.workspace(),
-            origin.admission_digest(),
-            plan_digest,
-            &captured,
-            edge,
-        ),
-    )
-    .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
-    let revision = blob_digest(&preimage);
+    let revision = named_origin_revision(origin, &plan.source, selection, edge)?;
     let graph =
         Graph::build(plan, revision.clone()).map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
     let mut producer = entry_for(&graph, task)?.invocation.clone();
@@ -233,6 +205,7 @@ pub(super) fn build_named_origin<'a>(
         contract,
         consumer,
         input,
+        selection,
     })
 }
 
@@ -342,10 +315,56 @@ fn named_stage_frame(
     ))
 }
 
+fn named_consumer_frame(
+    store: &SqliteTaskStore,
+    attempt: &flow_store::native_task::LocalNamedOriginConsumer<'_>,
+    cas: &flow_store::native_artifacts::LocalArtifacts,
+    deadline: std::time::Instant,
+) -> Result<(serde_json::Value, std::os::fd::OwnedFd), Error> {
+    use super::object_io::{InputResolver, StagedObject};
+    let verify = || {
+        store
+            .verify_local_named_origin_consumer(attempt)
+            .map_err(|_| Error("PORT_EXECUTABLE_ATTEMPT_REFUSED"))
+    };
+    verify()?;
+    let (parameter, slot, receipt, codec, reference) = attempt.argument();
+    let stage = StagedObject::input(
+        InputResolver::Local(cas),
+        reference,
+        codec.max_bytes,
+        deadline,
+    )?;
+    let reader = stage
+        .reader()
+        .map_err(|_| Error("PORT_NAMED_STAGE_INVALID"))?;
+    let (source, worker) = verify()?;
+    Ok((
+        serde_json::json!({
+            "version": 1,
+            "source": source,
+            "task": attempt.admission().invocation.id.task,
+            "inputs": {},
+            "admitted": worker,
+            "object_io": {"named_input": {
+                "producer": receipt.completion.fence.invocation.task,
+                "slot": slot,
+                "parameter": parameter,
+                "digest": reference.blob_digest(),
+                "handle": {"slot": 0, "codec": codec, "size": reference.byte_count()},
+            }},
+        }),
+        reader,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_model::native_task::{Rejection, TaskCommands};
+    use flow_model::{
+        identity::blob_digest,
+        native_task::{Rejection, TaskCommands},
+    };
     use flow_store::native_task::CommandError;
     use std::path::PathBuf;
 
@@ -375,6 +394,38 @@ mod tests {
         (root, python, source, origin)
     }
 
+    fn named_fixture() -> (
+        PathBuf,
+        String,
+        RegisteredPortOrigin,
+        ConstructedNamedConsumer,
+    ) {
+        use flow_model::workflow::partitions::ports::TaskPort;
+        let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
+        let profile = flow_model::profile::parse(
+            include_bytes!("../../../../../profiles/candidates/builder-linux-dx008.json"),
+            true,
+        )
+        .unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("port-origin-test.json")).unwrap())
+                .unwrap();
+        let owner = origin.port().owner();
+        let down = TaskOwner::new(owner.definition_id(), "down", NAMED_LIMITS).unwrap();
+        let right = TaskPort::named_output(owner, "right", NAMED_LIMITS).unwrap();
+        let payload = TaskPort::input(&down, "payload", NAMED_LIMITS).unwrap();
+        let selection = flow_store::Snapshot::open(&root, &profile)
+            .unwrap()
+            .read_constructed_named_consumer(
+                fixture["construction"].as_str().unwrap(),
+                origin.registry_sequence(),
+                &right,
+                &payload,
+            )
+            .unwrap();
+        (root, source, origin, selection)
+    }
+
     fn plan(source: &str) -> Plan {
         Plan::read(
             serde_json::json!({"version":1,"source":source,"tasks":[{"name":"up","inputs":{}}]})
@@ -386,8 +437,8 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real exported named workspace and isolated CPython 3.13/3.11 with checkout SDK"]
-    fn admitted_named_origin_child_accepts_and_resolves_exact_planned_slot() {
-        let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
+    fn admitted_named_origin_child_runs_exact_constructed_consumer() {
+        let (root, source, origin, selection) = named_fixture();
         let python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
         let wrong_python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_WRONG_PYTHON").unwrap());
         let plan = Plan::read(
@@ -407,6 +458,7 @@ mod tests {
         let built = build_named_origin(
             &plan,
             &origin,
+            &selection,
             &NamedDeclaration {
                 producer: "up".into(),
                 slots: BTreeMap::from([("left".into(), codec(16)), ("right".into(), codec(32))]),
@@ -430,6 +482,15 @@ mod tests {
             "wrong-slot",
             "codec",
             "ordinary",
+            "consumer-source",
+            "consumer-callable",
+            "consumer-interpreter",
+            "consumer-slot",
+            "consumer-parameter",
+            "consumer-digest",
+            "consumer-same-size-input",
+            "consumer-missing-input",
+            "consumer-ordinary",
         ] {
             let db = root
                 .parent()
@@ -501,7 +562,7 @@ mod tests {
             attempt.read_stage_prefix("right", &mut right).unwrap();
             let commit = format!("local:{}", attempt.admission().fence.attempt);
             assert!(store.lookup(&commit).unwrap().is_none());
-            if case == "positive" {
+            if case == "positive" || case.starts_with("consumer-") {
                 use flow_store::native_artifacts::LocalArtifacts;
                 use std::os::unix::fs::DirBuilderExt;
                 let reply = reply.unwrap();
@@ -512,7 +573,10 @@ mod tests {
                 );
                 assert_eq!(&left, b"false");
                 assert_eq!(&right, b"20");
-                let cas_root = root.parent().unwrap().join("named-origin-cas");
+                let cas_root = root
+                    .parent()
+                    .unwrap()
+                    .join(format!("named-origin-cas-{case}"));
                 std::fs::DirBuilder::new()
                     .mode(0o700)
                     .create(&cas_root)
@@ -552,7 +616,59 @@ mod tests {
                     .read_local_named_origin_argument(&consumer, &cas, deadline)
                     .unwrap();
                 assert_eq!(bytes, b"20");
-                assert_eq!(serde_json::from_slice::<i64>(&bytes).unwrap(), 20);
+                let (mut frame, fd) =
+                    named_consumer_frame(&store, &consumer, &cas, deadline).unwrap();
+                assert_eq!(frame["admitted"]["qualname"], "down");
+                assert_eq!(frame["admitted"]["python"], serde_json::json!([3, 13]));
+                assert_eq!(frame["task"], "down");
+                let mut fds = vec![fd];
+                let mut actual_python = &python;
+                let input = &mut frame["object_io"]["named_input"];
+                match case {
+                    "consumer-source" => frame["source"] = format!("{source}\n").into(),
+                    "consumer-callable" => frame["admitted"]["qualname"] = "up".into(),
+                    "consumer-interpreter" => actual_python = &wrong_python,
+                    "consumer-slot" => input["slot"] = "left".into(),
+                    "consumer-parameter" => input["parameter"] = "other".into(),
+                    "consumer-digest" => input["digest"] = blob_digest(b"21").into(),
+                    "consumer-missing-input" => fds.clear(),
+                    "consumer-same-size-input" => {
+                        use super::super::object_io::{InputResolver, StagedObject};
+                        let wrong = cas.install(b"21".as_slice(), 2, deadline).unwrap();
+                        let stage =
+                            StagedObject::input(InputResolver::Local(&cas), &wrong, 32, deadline)
+                                .unwrap();
+                        fds[0] = stage.reader().unwrap();
+                    }
+                    _ => (),
+                }
+                let frame = serde_json::to_vec(&frame).unwrap();
+                let live = || store.verify_local_named_origin_consumer(&consumer).is_ok();
+                let reply = if case == "consumer-ordinary" {
+                    child::exchange(
+                        child::Launch::Direct(actual_python),
+                        "flow_sdk._local_worker",
+                        &frame,
+                        fds,
+                        live,
+                        Some(Duration::from_secs(5)),
+                    )
+                } else {
+                    child::admitted_fixture_exchange(actual_python, &frame, fds, live)
+                };
+                if case == "positive" {
+                    assert!(matches!(
+                        parse_reply(&reply.unwrap()).unwrap(),
+                        AttemptReply::Succeeded(WireValue::Scalar(super::super::Scalar::Integer(
+                            42
+                        )))
+                    ));
+                } else {
+                    assert!(
+                        reply.is_err(),
+                        "pre-body consumer refusal sent a reply: {case}"
+                    );
+                }
                 assert!(
                     store
                         .claim_local_named_origin_consumer(
@@ -571,6 +687,9 @@ mod tests {
                         .unwrap()
                         .is_none()
                 );
+                if case != "positive" {
+                    continue;
+                }
                 drop(store);
                 drop(cas);
                 std::fs::remove_dir_all(&cas_root).unwrap();
@@ -597,7 +716,7 @@ mod tests {
     #[test]
     #[ignore = "requires the isolated admitted workspace exported by the named builder fixture"]
     fn admitted_named_builder_binds_exact_invocations_before_contract_and_input() {
-        let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
+        let (root, source, origin, selection) = named_fixture();
         let author_plan = |source: &str| {
             Plan::read(
                 serde_json::json!({"version":1,"source":source,"tasks":[
@@ -625,9 +744,11 @@ mod tests {
             consumer: "down",
             parameter: "payload",
         };
-        let built = build_named_origin(&plan, &origin, &declaration, &edge).unwrap();
-        let (registered, checked_source, producer, contract, consumer, input) = built.submission();
+        let built = build_named_origin(&plan, &origin, &selection, &declaration, &edge).unwrap();
+        let (registered, checked_source, producer, contract, consumer, input, constructed) =
+            built.submission();
         assert_eq!(registered, &origin);
+        assert!(std::ptr::eq(constructed, &selection));
         assert_eq!(checked_source.as_bytes(), source.as_bytes());
         assert!(matches_invocation(contract, producer));
         assert_eq!(input.producer(), &producer.id);
@@ -669,7 +790,7 @@ mod tests {
             Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"))
         );
 
-        let rebuilt = build_named_origin(&plan, &origin, &declaration, &edge).unwrap();
+        let rebuilt = build_named_origin(&plan, &origin, &selection, &declaration, &edge).unwrap();
         assert_eq!(built.producer, rebuilt.producer);
         assert_eq!(built.consumer, rebuilt.consumer);
         assert_eq!(
@@ -714,24 +835,25 @@ mod tests {
             .verify_local_named_origin_attempt(&attempt)
             .unwrap();
 
-        let sibling = build_named_origin(
-            &plan,
-            &origin,
-            &declaration,
-            &PlannedNamedEdge {
-                slot: "left",
-                ..edge
-            },
-        )
-        .unwrap();
-        assert_ne!(built.producer.id.revision, sibling.producer.id.revision);
-        assert_ne!(built.contract.digest(), sibling.contract.digest());
-        assert_ne!(built.consumer.inputs, sibling.consumer.inputs);
+        assert!(matches!(
+            build_named_origin(
+                &plan,
+                &origin,
+                &selection,
+                &declaration,
+                &PlannedNamedEdge {
+                    slot: "left",
+                    ..edge
+                },
+            ),
+            Err(Error("PORT_CONSUMER_EDGE_MISMATCH"))
+        ));
         for slot in ["other", "missing", "result"] {
             assert!(matches!(
                 build_named_origin(
                     &plan,
                     &origin,
+                    &selection,
                     &declaration,
                     &PlannedNamedEdge { slot, ..edge }
                 ),
@@ -742,6 +864,7 @@ mod tests {
             build_named_origin(
                 &plan,
                 &origin,
+                &selection,
                 &declaration,
                 &PlannedNamedEdge {
                     consumer: "elsewhere",
@@ -754,6 +877,7 @@ mod tests {
             build_named_origin(
                 &plan,
                 &origin,
+                &selection,
                 &declaration,
                 &PlannedNamedEdge {
                     producer: "down",
@@ -766,6 +890,7 @@ mod tests {
             build_named_origin(
                 &plan,
                 &origin,
+                &selection,
                 &declaration,
                 &PlannedNamedEdge {
                     parameter: "other",
@@ -776,13 +901,14 @@ mod tests {
         ));
         declaration.slots.insert("right".into(), json(31));
         assert!(matches!(
-            build_named_origin(&plan, &origin, &declaration, &edge),
+            build_named_origin(&plan, &origin, &selection, &declaration, &edge),
             Err(Error("PORT_NAMED_DECLARATION_MISMATCH"))
         ));
         assert!(matches!(
             build_named_origin(
                 &author_plan(&source.replace("\"max_bytes\":32", "\"max_bytes\":31")),
                 &origin,
+                &selection,
                 &declaration,
                 &edge
             ),

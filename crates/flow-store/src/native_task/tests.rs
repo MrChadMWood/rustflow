@@ -41,7 +41,8 @@ fn read_only_open_rejects_bad_markers_and_non_wal_without_changing_them() {
     let scratch = Scratch::new("native-read-only-format");
     for (name, app, version, mode) in [
         ("foreign-application", 0, FORMAT_VERSION, "wal"),
-        ("old-version", APPLICATION_ID, FORMAT_VERSION - 1, "wal"),
+        // Format 69 has the same SQL schema but may retain named origin v1 pins.
+        ("named-origin-v1-format", APPLICATION_ID, 69, "wal"),
         ("rollback-journal", APPLICATION_ID, FORMAT_VERSION, "delete"),
     ] {
         let path = scratch.path().join(name);

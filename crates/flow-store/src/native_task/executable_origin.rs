@@ -8,6 +8,7 @@ use flow_model::{Error, identity::blob_digest};
 use serde::Serialize;
 #[cfg(target_os = "linux")]
 use {
+    crate::ConstructedNamedConsumer,
     flow_model::{
         Limits, ordinary_object::ObjectCodec, result_bundle::NamedReturnContract,
         workflow::partitions::ports::TaskOwner,
@@ -250,12 +251,14 @@ pub type NamedOriginSubmission<'a> = (
     &'a NamedReturnContract,
     &'a Invocation,
     &'a LocalNamedInput,
+    &'a ConstructedNamedConsumer,
 );
 
 #[cfg(target_os = "linux")]
 pub(super) struct CheckedNamedOrigin<'a> {
     submission: NamedOriginSubmission<'a>,
     canonical: Vec<u8>,
+    consumer_worker: ExecutableWorkerPin,
 }
 
 #[cfg(target_os = "linux")]
@@ -267,7 +270,7 @@ impl<'a> CheckedNamedOrigin<'a> {
     pub(super) fn producer_selection(
         &self,
     ) -> (&'a str, &'a NamedReturnContract, ExecutableWorkerPin) {
-        let (origin, source, _, contract, _, _) = self.submission;
+        let (origin, source, _, contract, _, _, _) = self.submission;
         let (module, qualname) = origin.callable();
         (
             source,
@@ -280,10 +283,23 @@ impl<'a> CheckedNamedOrigin<'a> {
             },
         )
     }
+
+    pub(super) fn consumer_selection(&self) -> (&'a str, &ExecutableWorkerPin) {
+        (self.submission.1, &self.consumer_worker)
+    }
+
     pub(super) fn new(submission: NamedOriginSubmission<'a>) -> Result<Self> {
+        let canonical = named_pin(submission)?;
+        let (source_digest, (module, qualname), python) = submission.6.executable();
         Ok(Self {
-            canonical: named_pin(submission)?,
+            canonical,
             submission,
+            consumer_worker: ExecutableWorkerPin {
+                source_digest: source_digest.into(),
+                module: module.into(),
+                qualname: qualname.into(),
+                python,
+            },
         })
     }
 
@@ -331,7 +347,7 @@ impl<'a> CheckedNamedOrigin<'a> {
         producer_state: (i64, &str),
         consumer_state: Option<(i64, &str)>,
     ) -> Result<bool> {
-        let (_, _, producer, contract, consumer, input) = self.submission;
+        let (_, _, producer, contract, consumer, input, _) = self.submission;
         matches_named_in_state(
             conn,
             producer,
@@ -363,11 +379,21 @@ struct NamedDeclaration {
 
 #[cfg(target_os = "linux")]
 #[derive(Serialize)]
-struct NamedEdge<'a> {
-    producer: &'a str,
-    slot: &'a str,
-    consumer: &'a str,
-    parameter: &'a str,
+pub struct NamedEdge<'a> {
+    pub producer: &'a str,
+    pub slot: &'a str,
+    pub consumer: &'a str,
+    pub parameter: &'a str,
+}
+
+#[cfg(target_os = "linux")]
+pub fn named_origin_revision(
+    origin: &RegisteredPortOrigin,
+    source: &str,
+    selection: &ConstructedNamedConsumer,
+    edge: &NamedEdge<'_>,
+) -> std::result::Result<String, Error> {
+    named_identity(origin, source, selection, edge).map(|(revision, _, _)| revision)
 }
 
 /// Rebuild the supported Plan/Task preimage from the checked source and exact
@@ -376,6 +402,7 @@ struct NamedEdge<'a> {
 fn named_identity(
     origin: &RegisteredPortOrigin,
     source: &str,
+    selection: &ConstructedNamedConsumer,
     edge: &NamedEdge<'_>,
 ) -> std::result::Result<(String, NamedDeclaration, (u8, u8)), Error> {
     let unsupported = Error("PORT_NAMED_PLAN_UNSUPPORTED");
@@ -404,6 +431,20 @@ fn named_identity(
     if declaration.producer != edge.producer || !declaration.slots.contains_key(edge.slot) {
         return Err(unsupported);
     }
+    selection.verify_producer(origin)?;
+    let (selected_output, selected_input) = selection.ports();
+    if selected_output.name() != edge.slot
+        || selected_input.owner().task_path() != edge.consumer
+        || selected_input.name() != edge.parameter
+    {
+        return Err(Error("PORT_CONSUMER_EDGE_MISMATCH"));
+    }
+    let (_, _, consumer_python) = selection.executable();
+    selection.verify_selection(
+        source.as_bytes(),
+        ("rustflow_captured", edge.consumer),
+        consumer_python,
+    )?;
     let mut tasks = [
         PlanTask {
             name: edge.producer,
@@ -416,12 +457,13 @@ fn named_identity(
     ];
     tasks.sort_unstable_by_key(|task| task.name);
     let ordinary = ordinary_digest(source, &tasks)?;
-    let mut preimage = b"rustflow/admitted-local-named/v1\0".to_vec();
+    let mut preimage = b"rustflow/admitted-local-named/v2\0".to_vec();
     serde_json::to_writer(
         &mut preimage,
         &(
             origin.workspace(),
             origin.admission_digest(),
+            selection,
             ordinary,
             &declaration,
             edge,
@@ -433,7 +475,7 @@ fn named_identity(
 
 #[cfg(target_os = "linux")]
 pub(super) fn named_pin(submission: NamedOriginSubmission<'_>) -> Result<Vec<u8>> {
-    let (origin, source, producer, contract, consumer, input) = submission;
+    let (origin, source, producer, contract, consumer, input, selection) = submission;
     let edge = NamedEdge {
         producer: &producer.id.task,
         consumer: &consumer.id.task,
@@ -441,7 +483,7 @@ pub(super) fn named_pin(submission: NamedOriginSubmission<'_>) -> Result<Vec<u8>
         slot: input.slot(),
     };
     let (revision, declaration, python) =
-        named_identity(origin, source, &edge).map_err(|_| Rejection::Invalid)?;
+        named_identity(origin, source, selection, &edge).map_err(|_| Rejection::Invalid)?;
     let owner = TaskOwner::new(
         &format!("definition:{revision}"),
         edge.producer,
@@ -460,8 +502,9 @@ pub(super) fn named_pin(submission: NamedOriginSubmission<'_>) -> Result<Vec<u8>
     checked_consumer.inputs = checked_input.digest();
     require(input == &checked_input && consumer == &checked_consumer)?;
     let canonical = serde_json::to_vec(&(
-        "rustflow/native-named-executable-origin/v1",
+        "rustflow/native-named-executable-origin/v2",
         evidence(origin, producer, python),
+        selection,
         consumer,
         declaration,
         edge,

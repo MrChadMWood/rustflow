@@ -95,10 +95,10 @@ can retain an inline scalar or definitive failure through the existing
 acceptance transaction. Exact replay checks only retained metadata. Ordinary
 completion cannot use this fence.
 
-Restore and activation refuse origin-bound state. Use a fresh format 69
-database: the [private named consumer](../named-executable-origin.md)
-adds claim-time provenance in `attempt.named_input`; predecessor formats
-are refused. The scalar origin encoding and lifecycle are unchanged.
+Restore and activation refuse origin-bound state. Use a fresh native SQLite
+format 70 database. The [private named executable graph](../named-executable-origin.md)
+now retains both executable selections; format 69 and earlier are refused at
+open. The scalar origin encoding and lifecycle are unchanged.
 PostgreSQL has no producer, reader or dispatch route for this pin. The
 scalar worker check is exercised by the private fixture, not public dispatch
 or asset acceptance.
