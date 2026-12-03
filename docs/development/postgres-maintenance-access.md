@@ -175,9 +175,9 @@ and remove its own container on the local Docker socket
 `/var/run/docker.sock`, with cached `postgres:16.4`, readable container logs,
 and a local bind-mountable scratch path short enough for a Unix socket.
 Run Python in the Docker host PID namespace on Linux with `pidfd_open` and
-permission to read `/proc/<container-host-pid>/status` and `ns/pid`
-(typically a privileged fixture operator; access to the Docker socket alone
-may be insufficient). The container must have a fresh private PID namespace,
+permission to read `NSpid` in `/proc/<container-host-pid>/status`.
+No access to the `/proc/<container-host-pid>/ns/pid` symlink is required.
+The container must have a fresh private PID namespace,
 no automatic restart, and no network. It only uses the private operator Unix
 socket and the shared test socket with two OS-to-role peer mappings (`nobody`
 to A, `daemon` to B). It publishes no port or credential.
@@ -186,9 +186,15 @@ The fixture attributes an authenticated A backend via `pg_stat_activity` and,
 separately, an accepted startup that sends no bytes via a new postmaster child
 and matching PostgreSQL connection log. The pending socket has no authenticated
 role. It closes A's ability to open the old socket and checks both server
-processes are still present before shutdown. It requires Docker to report
+processes are still present before shutdown. The fence changes the socket
+inode to mode `0600`; the runner-owned sticky bind directory remains inside
+the runner's private scratch root so cleanup can remove any leftover socket
+even after an interrupted fence. It requires Docker to report
 clean exit for the same start and a separately opened pidfd for the
-postmaster that is PID 1 in the private namespace. Linux tears down that
+postmaster that is PID 1 in the private namespace. From the Docker host
+procfs, `NSpid: <host-pid> 1` independently identifies the exact host
+process as init of one nested PID namespace; the checked Docker private
+PID configuration rules out a joined namespace. Linux tears down that
 namespace's processes during PID 1 exit, before the pidfd becomes readable.
 Neither signal delivery, process sampling nor client disconnect can supply
 that stop proof. On the reopened socket the fixture checks explicit HBA

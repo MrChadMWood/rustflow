@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from select import select
 from time import monotonic_ns, sleep
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tools.deployment_assignment import AssignmentError, AssignmentPlan
 from tools.deployment_maintenance import (
@@ -69,6 +69,11 @@ def confirmed_stop(before, after, wait_status, pidfd_exited):
             and before.started_at == after.started_at and wait_status == "0" and pidfd_exited)
 
 
+def is_namespace_init(status, host_pid):
+    fields = [line.split()[1:] for line in status.splitlines() if line.startswith("NSpid:")]
+    return fields == [[str(host_pid), "1"]]
+
+
 def pending_backend(before, after, logs):
     received = {int(pid) for pid in re.findall(r"^(\d+) LOG:\s+connection received: host=\[local\]$", logs,
                                              re.MULTILINE)}
@@ -88,7 +93,10 @@ class PeerObservations(DockerEpochFixture):
 
     def __init__(self, root):
         self.serving = root / "serving"
+        # The outer TemporaryDirectory is host-owner-only. PostgreSQL needs to
+        # create/remove its own socket here, but must not own the directory.
         self.serving.mkdir()
+        self.serving.chmod(0o1777)
         super().__init__(root, r'''
             export LC_ALL=C
             install -d -m 0700 -o postgres -g postgres "$PGDATA"
@@ -97,10 +105,9 @@ class PeerObservations(DockerEpochFixture):
             fi
             install -d -m 0755 /run/epoch
             install -d -m 0700 -o postgres -g postgres /run/epoch/operator
-            chown postgres:postgres /run/epoch/serving
-            chmod 0755 /run/epoch/serving
             exec gosu postgres postgres -D "$PGDATA" -p 5432 -c listen_addresses= \
                 -c unix_socket_directories=/run/epoch/operator,/run/epoch/serving \
+                -c unix_socket_permissions=0777 \
                 -c hba_file=/fixture/pg_hba.conf -c ident_file=/fixture/pg_ident.conf \
                 -c log_connections=on -c 'log_line_prefix=%p ' -c authentication_timeout=120s
         ''', mounts=("--mount", f"type=bind,src={self.serving},dst={SERVING}"))
@@ -185,7 +192,10 @@ class PeerObservations(DockerEpochFixture):
         active = self.active_a(cutoff)
         if observed.run != run or active is None or active != self.attached:
             raise AssignmentError("original run or attached A backend unconfirmed")
-        self.call(cutoff, "exec", self.cid, "chmod", "0700", SERVING)
+        # Linux checks the socket inode's write permission on connect.
+        # Keep the bind directory host-owned and reachable for cleanup even
+        # if this transition fails before stop or after a partial restart.
+        self.call(cutoff, "exec", "--user", "postgres", self.cid, "chmod", "0600", f"{SERVING}/.s.PGSQL.5432")
         result = self.call(cutoff, *self.sql_args("SELECT 1", user="nobody", role=A, path=SERVING),
                            check=False)
         if (result.returncode != 2 or "Permission denied" not in result.stderr
@@ -202,14 +212,13 @@ class PeerObservations(DockerEpochFixture):
             return None
         pidfd = os.pidfd_open(supervisor.pid)
         try:
-            # Bind the pidfd to Docker's exact host PID, which must be PID 1 of
-            # a separate Linux PID namespace. No fixture process may escape it.
-            host_proc = Path("/proc") / str(supervisor.pid)
-            nspid = next(line.split()[1:] for line in (host_proc / "status").read_text().splitlines()
-                         if line.startswith("NSpid:"))
-            if (nspid != [str(supervisor.pid), "1"]
-                    or os.readlink(host_proc / "ns/pid") == os.readlink("/proc/self/ns/pid")
-                    or select([pidfd], [], [], 0)[0] or self.inspect(cutoff) != supervisor):
+            # NSpid is ordered from the namespace of this procfs mount inward:
+            # [Docker host PID, 1] shows that exact process is init of a nested
+            # PID namespace. Docker's checked private PID mode rules out a
+            # joined namespace. Recheck the run while the pidfd is live.
+            status = (Path("/proc") / str(supervisor.pid) / "status").read_text()
+            if (not is_namespace_init(status, supervisor.pid) or self.inspect(cutoff) != supervisor
+                    or select([pidfd], [], [], 0)[0]):
                 return None
             self.call(cutoff, "kill", "--signal=SIGINT", self.cid)
             wait_status = self.call(cutoff, "wait", self.cid)
@@ -276,6 +285,44 @@ class PeerObservations(DockerEpochFixture):
 
 
 class ObservationDecisions(unittest.TestCase):
+    def test_namespace_init_requires_exact_host_pid_and_nested_pid_one(self):
+        self.assertTrue(is_namespace_init("Name:\tpostgres\nNSpid:\t42\t1\n", 42))
+        for status in ("NSpid:\t42\n", "NSpid:\t43\t1\n", "NSpid:\t42\t2\n",
+                       "NSpid:\t42\t2\t1\n", "Name:\tpostgres\n"):
+            with self.subTest(status=status):
+                self.assertFalse(is_namespace_init(status, 42))
+
+    def test_socket_fence_does_not_change_bind_directory_permissions(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as endpoint:
+            root = Path(directory)
+
+            def prepare_local_directory(fixture, *_args, **_kwargs):
+                fixture.control = root
+
+            with patch.object(DockerEpochFixture, "__init__", prepare_local_directory):
+                fixture = PeerObservations(root)
+            socket_path = fixture.serving / ".s.PGSQL.5432"
+            endpoint.bind(str(socket_path))
+            fixture.cid = "fixture"
+            run = ServiceRun("fixture", "cluster", "old")
+            fixture.observe = Mock(return_value=(Mock(run=run), None))
+            fixture.attached = (17, PostgresAccess(A_ROUTE, PostgresRole(101, A)))
+            fixture.active_a = Mock(return_value=fixture.attached)
+
+            def interrupt_after_chmod(_cutoff, *args, **_kwargs):
+                self.assertEqual(args, ("exec", "--user", "postgres", "fixture", "chmod",
+                                        "0600", f"{SERVING}/.s.PGSQL.5432"))
+                socket_path.chmod(0o600)
+                raise TimeoutError("interrupted during fence")
+
+            fixture.call = interrupt_after_chmod
+            with self.assertRaisesRegex(TimeoutError, "interrupted during fence"):
+                fixture.fence(run, deadline())
+            self.assertEqual(socket_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(fixture.serving.stat().st_uid, os.geteuid())
+            self.assertEqual(fixture.serving.stat().st_mode & 0o7777, 0o1777)
+        self.assertFalse(root.exists())
+
     def test_stop_requires_exact_clean_supervisor_exit_and_independent_pidfd(self):
         before = ContainerRun("container", 42, "first", False)
         after = ContainerRun("container", 0, "first", True)
