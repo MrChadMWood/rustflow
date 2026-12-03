@@ -1,36 +1,11 @@
 //! Passive catalog selection over a single native read transaction.
 use super::*;
-use flow_model::{
-    native_hold::{HoldDetails, HoldReason},
-    protected_admission::MAX_WRITE_SCOPES,
-};
+use flow_model::{native_hold::HoldReason, protected_admission::MAX_WRITE_SCOPES};
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogAcceptedTask, local_preview::valid_preview_asset_key,
 };
 
 const MAX: i64 = 64;
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct CatalogInvocationEvidence {
-    pub invocation: InvocationId,
-    /// Local observation time in Unix seconds, not a reusable cut or watermark.
-    pub captured_at: u64,
-    pub accepted: Option<Receipt>,
-    /// Independent of acceptance: a scoped accepted failure may still hold exclusion.
-    pub recovery_hold: Option<CatalogRecoveryHold>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum CatalogRecoveryHold {
-    /// Native uncertainty without a declared write reservation.
-    Unscoped {
-        attempt: String,
-        epoch: i64,
-        reason: HoldReason,
-    },
-    /// Unreleased native write exclusion. Declared scopes are not asset coverage.
-    Scoped(HoldDetails),
-}
 
 impl PostgresTasks {
     /// Read acceptance and unresolved recovery evidence for one exact invocation

@@ -14,7 +14,7 @@ mod bundle;
 #[cfg(target_os = "linux")]
 mod catalog_read;
 #[cfg(target_os = "linux")]
-pub use catalog_read::{CatalogInvocationEvidence, CatalogRecoveryHold};
+pub use flow_store::native_task::{CatalogInvocationEvidence, CatalogRecoveryHold};
 mod catalog_task;
 mod checkpoint;
 mod consumption;

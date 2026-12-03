@@ -1,9 +1,172 @@
-//! An exact, bounded accepted-run selection, not an execution-state catalogue.
+//! Exact, bounded passive catalog selections, not an execution-state catalogue.
 use super::*;
+use flow_model::{
+    native_hold::{HoldDetails, HoldReason},
+    protected_admission::MAX_WRITE_SCOPES,
+};
 
 pub struct CatalogAcceptedTask {
     pub receipt: Receipt,
     pub attempts: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_scratch::Scratch;
+    use flow_model::{
+        identity::blob_digest,
+        native_hold::StoppedAndAssessed,
+        protected_admission::{StableKey, WriteScope, WriteSet},
+    };
+
+    #[test]
+    fn sqlite_exact_invocation_recovery_evidence() {
+        let scratch = Scratch::new("catalog-invocation");
+        let path = scratch.path().join("native.sqlite");
+        let mut writer = SqliteTaskStore::initialize(&path, "catalog-test").unwrap();
+        let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+        let worker = writer.register_worker("worker").unwrap();
+        let key = |s| StableKey::new(s).unwrap();
+        let mut invocation = Invocation {
+            id: InvocationId {
+                run: "run".into(),
+                revision: "rev".into(),
+                task: "scoped".into(),
+            },
+            definition: blob_digest(b"def"),
+            inputs: blob_digest(b"in"),
+            output_contract: blob_digest(b"out"),
+            loss_policy: LossPolicy::Hold,
+        };
+        let scoped = invocation.id.clone();
+        let writes =
+            WriteSet::new(key("catalog-test"), &[WriteScope::Resource(key("sink"))]).unwrap();
+        writer.submit_scoped(&invocation, &writes).unwrap();
+        let completion = Completion {
+            fence: writer
+                .claim(&scoped, &worker, 60_000)
+                .unwrap()
+                .unwrap()
+                .fence,
+            commit: "failed".to_owned(),
+            status: OutcomeStatus::Failed,
+            outcome: blob_digest(b"result"),
+        };
+
+        let pinned = reader.conn.unchecked_transaction().unwrap();
+        require_active(&pinned, reader.deployment()).unwrap();
+        let receipt = writer.complete(&completion).unwrap();
+        let prior = reader
+            .read_catalog_invocation_at(&pinned, &scoped, 0)
+            .unwrap()
+            .unwrap();
+        assert!(prior.accepted.is_none() && prior.recovery_hold.is_none());
+        pinned.commit().unwrap();
+
+        let hold = reader.inspect_hold(&scoped).unwrap().unwrap();
+        assert_eq!(
+            hold.summary.reason,
+            HoldReason::AcceptedFailure {
+                commit: completion.commit
+            }
+        );
+        assert_eq!(hold.writes, writes);
+        let point = reader.read_catalog_invocation(&scoped).unwrap().unwrap();
+        assert_eq!(point.accepted.as_ref(), Some(&receipt));
+        assert_eq!(
+            point.recovery_hold,
+            Some(CatalogRecoveryHold::Scoped(hold.clone()))
+        );
+
+        // Release suppresses only hold evidence, and only in a new snapshot.
+        let pinned = reader.conn.unchecked_transaction().unwrap();
+        require_active(&pinned, reader.deployment()).unwrap();
+        writer
+            .release_stopped_and_assessed(
+                &StoppedAndAssessed {
+                    deployment: reader.deployment().clone(),
+                    hold,
+                    actor: key("operator"),
+                    reason: key("assessed"),
+                    evidence: blob_digest(b"assessment"),
+                },
+                |_| true,
+            )
+            .unwrap();
+        let prior = reader
+            .read_catalog_invocation_at(&pinned, &scoped, point.captured_at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prior, point);
+        pinned.commit().unwrap();
+        let released = reader.read_catalog_invocation(&scoped).unwrap().unwrap();
+        assert_eq!(released.accepted, Some(receipt));
+        assert!(released.recovery_hold.is_none());
+
+        invocation.id.task = "scoped-lost".into();
+        let lost = &invocation.id;
+        writer.submit_scoped(&invocation, &writes).unwrap();
+        let fence = writer.claim(lost, &worker, 60_000).unwrap().unwrap().fence;
+        writer
+            .conn
+            .execute(
+                "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+                [&fence.attempt],
+            )
+            .unwrap();
+        assert_eq!(writer.recover_expired(lost).unwrap(), Recovery::Held);
+        let point = reader.read_catalog_invocation(lost).unwrap().unwrap();
+        let hold = reader.inspect_hold(lost).unwrap().unwrap();
+        assert_eq!(hold.summary.reason, HoldReason::PriorDispatchUnresolved);
+        assert_eq!(point.recovery_hold, Some(CatalogRecoveryHold::Scoped(hold)));
+        assert!(point.accepted.is_none());
+        writer
+            .conn
+            .execute(
+                "UPDATE write_reservation SET released = 1 WHERE (run,revision,task) = (?1,?2,?3)",
+                params![lost.run, lost.revision, lost.task],
+            )
+            .unwrap();
+        assert!(matches!(
+            reader.read_catalog_invocation(lost),
+            Err(CommandError::Format)
+        ));
+
+        invocation.id.task = "unscoped".into();
+        writer.submit(&invocation).unwrap();
+        let fence = writer
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        assert_eq!(
+            writer.cancel(&invocation.id).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+        let point = reader
+            .read_catalog_invocation(&invocation.id)
+            .unwrap()
+            .unwrap();
+        assert!(point.accepted.is_none());
+        assert_eq!(
+            point.recovery_hold,
+            Some(CatalogRecoveryHold::Unscoped {
+                attempt: fence.attempt,
+                epoch: fence.epoch,
+                reason: HoldReason::CancelledAfterAdmission,
+            })
+        );
+        let miss = InvocationId {
+            revision: "other-rev".into(),
+            ..scoped
+        };
+        assert!(reader.read_catalog_invocation(&miss).unwrap().is_none());
+        assert!(matches!(
+            writer.read_catalog_invocation(&miss),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
 }
 
 pub struct CatalogAcceptedRun {
@@ -15,7 +178,157 @@ pub struct CatalogAcceptedRun {
     pub assets: Vec<(String, String)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct CatalogInvocationEvidence {
+    pub invocation: InvocationId,
+    /// Observation time in Unix seconds, not a reusable cut or watermark.
+    pub captured_at: u64,
+    pub accepted: Option<Receipt>,
+    /// Independent of acceptance: a scoped accepted failure may still hold exclusion.
+    /// Absence does not establish settlement, physical stop, or authority.
+    pub recovery_hold: Option<CatalogRecoveryHold>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CatalogRecoveryHold {
+    /// Native uncertainty without a declared write reservation.
+    Unscoped {
+        attempt: String,
+        epoch: i64,
+        reason: HoldReason,
+    },
+    /// Unreleased native write exclusion. Declared scopes are not asset coverage.
+    Scoped(HoldDetails),
+}
+
 impl SqliteTaskStore {
+    /// Read one exact invocation from a store opened with `open_read_only`.
+    /// The loaded active deployment and evidence are checked in one snapshot.
+    /// `None` means the invocation is missing. The special preview materialization
+    /// route remains on the accepted-run API.
+    pub fn read_catalog_invocation(
+        &self,
+        id: &InvocationId,
+    ) -> Result<Option<CatalogInvocationEvidence>> {
+        require(id.is_valid() && id.run != preview_materialization::RUN)?;
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let captured_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| CommandError::Format)?
+            .as_secs();
+        let selection = self.read_catalog_invocation_at(&tx, id, captured_at)?;
+        tx.commit()?;
+        Ok(selection)
+    }
+
+    fn read_catalog_invocation_at(
+        &self,
+        tx: &Connection,
+        id: &InvocationId,
+        captured_at: u64,
+    ) -> Result<Option<CatalogInvocationEvidence>> {
+        let mut stmt = tx.prepare(include_str!("catalog_invocation.sql"))?;
+        let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let state: String = row.get("invocation_state")?;
+        let epoch: i64 = row.get("epoch")?;
+        let attempt: Option<String> = row.get("attempt")?;
+        let attempt_state: Option<String> = row.get("attempt_state")?;
+        let retry_safe: bool = row.get("retry_safe")?;
+        let retry_scheduled = row.get::<_, Option<i64>>("retry_delay_ms")?.is_some();
+        let commit: Option<String> = row.get("commit_id")?;
+        // SQLite restore may hold a formerly ready invocation whose latest
+        // retry-safe attempt is already expired; do not synthesize a new attempt.
+        let consistent = match (state.as_str(), attempt_state.as_deref()) {
+            ("ready" | "cancelled", None) => epoch == 0,
+            ("ready" | "held" | "cancel_held", Some("expired")) => retry_safe,
+            ("ready" | "cancel_held", Some("retry_failed")) => retry_scheduled,
+            ("claimed", Some("dispatch"))
+            | ("held" | "cancel_held", Some("held"))
+            | ("accepted", Some("accepted")) => true,
+            _ => false,
+        };
+        if !consistent
+            || row.get::<_, Option<i64>>("attempt_epoch")?.unwrap_or(0) != epoch
+            || attempt.as_deref().is_some_and(|key| !valid_key(key))
+            || (state == "accepted") != commit.is_some()
+        {
+            return Err(CommandError::Format);
+        }
+        let accepted = if let Some(commit) = &commit {
+            if !valid_key(commit) {
+                return Err(CommandError::Format);
+            }
+            let receipt =
+                lookup(tx, &self.deployment.namespace, commit)?.ok_or(CommandError::Format)?;
+            let fence = &receipt.completion.fence;
+            if &fence.invocation != id
+                || fence.epoch != epoch
+                || Some(fence.attempt.as_str()) != attempt.as_deref()
+            {
+                return Err(CommandError::Format);
+            }
+            Some(receipt)
+        } else {
+            None
+        };
+
+        let scope_count: i64 = row.get("scope_count")?;
+        let generation: Option<i64> = row.get("generation")?;
+        let released: Option<bool> = row.get("released")?;
+        let resolutions: i64 = row.get("resolutions")?;
+        if !(0..=MAX_WRITE_SCOPES as i64).contains(&scope_count)
+            || (scope_count > 0 && epoch > 0) != generation.is_some()
+            || generation.is_some_and(|g| g <= 0)
+            || (generation.is_some()
+                && (row.get::<_, Option<i64>>("reservation_epoch")? != Some(epoch)
+                    || epoch != 1
+                    || retry_safe
+                    || matches!(state.as_str(), "ready" | "cancelled")
+                    || (matches!(state.as_str(), "held" | "cancel_held")
+                        && attempt_state.as_deref() != Some("held"))
+                    || resolutions > 1
+                    || released != Some(resolutions == 1)
+                    || (state == "claimed" && released == Some(true))))
+        {
+            return Err(CommandError::Format);
+        }
+        let recovery_hold = if released == Some(false) && state != "claimed" {
+            let hold = hold::read_details(tx, id, &self.deployment.namespace, false)?
+                .ok_or(CommandError::Format)?;
+            if hold.summary.invocation != *id
+                || Some(hold.summary.attempt.as_str()) != attempt.as_deref()
+                || hold.summary.epoch != epoch
+                || Some(hold.summary.generation) != generation
+            {
+                return Err(CommandError::Format);
+            }
+            Some(CatalogRecoveryHold::Scoped(hold))
+        } else if generation.is_none() && matches!(state.as_str(), "held" | "cancel_held") {
+            Some(CatalogRecoveryHold::Unscoped {
+                attempt: attempt.ok_or(CommandError::Format)?,
+                epoch,
+                reason: if state == "held" {
+                    HoldReason::PriorDispatchUnresolved
+                } else {
+                    HoldReason::CancelledAfterAdmission
+                },
+            })
+        } else {
+            None
+        };
+        Ok(Some(CatalogInvocationEvidence {
+            invocation: id.clone(),
+            captured_at,
+            accepted,
+            recovery_hold,
+        }))
+    }
+
     /// Read accepted tasks, their attempts and explicitly selected named assets
     /// under one SQLite read transaction. Refuse rather than truncate. The
     /// run-prefix unique index on accepted and the attempt PK bound discovery.
