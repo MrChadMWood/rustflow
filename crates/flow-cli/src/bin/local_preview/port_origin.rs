@@ -350,7 +350,7 @@ mod tests {
     #[test]
     #[ignore = "requires the isolated admitted workspace exported by the named builder fixture"]
     fn admitted_named_builder_binds_exact_invocations_before_contract_and_input() {
-        let (_, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
+        let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
         let author_plan = |source: &str| {
             Plan::read(
                 serde_json::json!({"version":1,"source":source,"tasks":[
@@ -416,6 +416,28 @@ mod tests {
             rebuilt.contract.canonical_bytes()
         );
         assert_eq!(built.input.digest(), rebuilt.input.digest());
+
+        // An actual checked Graph tuple, not separately assembled store IDs.
+        let db = root.parent().unwrap().join("named-origin-builder.sqlite");
+        let mut store = SqliteTaskStore::initialize(&db, super::super::NAMESPACE).unwrap();
+        let deployment = store.deployment().clone();
+        assert!(
+            !store
+                .verify_local_named_origin(&deployment, built.submission())
+                .unwrap()
+        );
+        store
+            .submit_local_named_origin(&deployment, built.submission())
+            .unwrap();
+        store
+            .submit_local_named_origin(&deployment, rebuilt.submission())
+            .unwrap();
+        assert!(
+            SqliteTaskStore::open_read_only(&db)
+                .unwrap()
+                .verify_local_named_origin(&deployment, rebuilt.submission())
+                .unwrap()
+        );
 
         let sibling = build_named_origin(
             &plan,

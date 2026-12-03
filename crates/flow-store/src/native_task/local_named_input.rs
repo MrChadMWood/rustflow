@@ -17,7 +17,7 @@ pub(super) struct ResolvedInput {
 }
 
 #[doc(hidden)]
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocalNamedInput {
     parameter: String,
     producer: InvocationId,
@@ -234,6 +234,55 @@ impl SqliteTaskStore {
         consumer: &Invocation,
         input: &LocalNamedInput,
     ) -> Result<()> {
+        self.submit_local_named_dependency_bound(producer, contract, consumer, input, None)
+    }
+
+    /// Retain a checked named-origin graph in the existing named submission
+    /// transaction. Both rows remain inert: this is not claim authority.
+    #[doc(hidden)]
+    pub fn submit_local_named_origin(
+        &mut self,
+        expected: &Deployment,
+        submission: super::executable_origin::NamedOriginSubmission<'_>,
+    ) -> Result<()> {
+        let (_, _, producer, contract, consumer, input) = submission;
+        let canonical = super::executable_origin::named_pin(submission)?;
+        self.submit_local_named_dependency_bound(
+            producer,
+            contract,
+            consumer,
+            input,
+            Some((expected, canonical)),
+        )
+    }
+
+    /// Recheck the exact pending graph and origin in one read snapshot.
+    #[doc(hidden)]
+    pub fn verify_local_named_origin(
+        &self,
+        expected: &Deployment,
+        submission: super::executable_origin::NamedOriginSubmission<'_>,
+    ) -> Result<bool> {
+        let (_, _, producer, contract, consumer, input) = submission;
+        super::executable_origin::require_deployment(&self.deployment, expected)?;
+        let canonical = super::executable_origin::named_pin(submission)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, expected)?;
+        let matched = super::executable_origin::matches_named(
+            &tx, producer, contract, consumer, input, &canonical,
+        )?;
+        tx.commit()?;
+        Ok(matched)
+    }
+
+    fn submit_local_named_dependency_bound(
+        &mut self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        consumer: &Invocation,
+        input: &LocalNamedInput,
+        origin: Option<(&Deployment, Vec<u8>)>,
+    ) -> Result<()> {
         require(
             self.deployment.namespace == local_preview::NAMESPACE
                 && producer.id == input.producer
@@ -242,7 +291,7 @@ impl SqliteTaskStore {
                 && contract.task() == input.port.owner()
                 && contract.slots().contains_key(input.slot()),
         )?;
-        let producer = Self::prepare_bound_submission(
+        let submit_producer = Self::prepare_bound_submission(
             producer,
             None,
             &[],
@@ -259,10 +308,27 @@ impl SqliteTaskStore {
             Some(placement::CompletionPin::NamedConsumer),
         )?;
         self.write(|tx, deployment| {
+            if let Some((expected, canonical)) = &origin {
+                super::executable_origin::require_deployment(deployment, expected)?;
+                if super::executable_origin::matches_named(
+                    tx, producer, contract, consumer, input, canonical,
+                )? {
+                    return Ok(());
+                }
+            }
             local_preview::require_fresh(tx)?;
-            producer(tx, deployment)?;
+            submit_producer(tx, deployment)?;
             dependent(tx, deployment)?;
             input.verify_pins(tx, consumer)?;
+            if let Some((_, canonical)) = &origin {
+                super::executable_origin::retain(tx, &producer.id, canonical)?;
+                super::executable_origin::retain(tx, &consumer.id, canonical)?;
+                if !super::executable_origin::matches_named(
+                    tx, producer, contract, consumer, input, canonical,
+                )? {
+                    return Err(CommandError::Format);
+                }
+            }
             Ok(())
         })
     }
@@ -280,6 +346,8 @@ impl SqliteTaskStore {
         let (_, snapshot) = Self::read_local_preview(&tx)?;
         if snapshot.len() != 2
             || producer.id != input.producer
+            || super::executable_origin::guarded(&tx, &producer.id)?
+            || super::executable_origin::guarded(&tx, &consumer.id)?
             || super::named_returns::read_contract(&tx, &producer.id)?.as_ref() != Some(contract)
             || contract.task() != input.port.owner()
             || !contract.slots().contains_key(input.slot())
