@@ -179,7 +179,10 @@ fn outbox_commit_order_and_rollback() {
     start.wait();
     let high_batch = sink.reserve_history(2).unwrap().unwrap();
     assert_eq!(concurrent.join().unwrap(), high_batch);
-    assert_eq!(high_batch.member_ids(), [higher.commit.clone()]);
+    assert_eq!(
+        high_batch.member_ids(),
+        std::slice::from_ref(&higher.commit)
+    );
     let high_proof = archive.publish(&high_batch).unwrap();
     // A second connection finding a durable publication before SQL ACK must
     // still recover the same reservation.
@@ -199,7 +202,7 @@ fn outbox_commit_order_and_rollback() {
     let low_receipt = deferred.join().unwrap();
     assert_eq!(low_receipt.completion, lower);
     let low_batch = writer.reserve_history(1).unwrap().unwrap();
-    assert_eq!(low_batch.member_ids(), [lower.commit.clone()]);
+    assert_eq!(low_batch.member_ids(), std::slice::from_ref(&lower.commit));
     assert_ne!(low_batch.batch_id, high_batch.batch_id);
     assert!(archive.export_next(&mut sink, 1).unwrap().is_some());
     assert_eq!(
@@ -242,7 +245,10 @@ fn outbox_commit_order_and_rollback() {
         .unwrap();
     let accepted = writer.complete(&rollback).unwrap();
     assert_eq!(sink.lookup(&rollback.commit).unwrap(), Some(accepted));
-    assert_eq!(sink.pending_outcomes(1).unwrap(), [rollback.commit.clone()]);
+    assert_eq!(
+        sink.pending_outcomes(1).unwrap(),
+        std::slice::from_ref(&rollback.commit)
+    );
     assert_eq!(
         sink.reserve_history(1).unwrap().unwrap().member_ids(),
         [rollback.commit]
