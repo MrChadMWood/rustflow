@@ -1,0 +1,763 @@
+use super::*;
+use crate::{native_artifacts::LocalArtifacts, test_scratch::Scratch};
+use flow_core::capture_order::{
+    AcceptancePolicy, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
+};
+use flow_model::{
+    identity::blob_digest,
+    native_consumption::{DestinationEvidence, contract_digest},
+    native_selection::CaptureSelectionRequest,
+    native_task::EmptyCapture,
+    protected_admission::{StableKey, WriteScope, WriteSet},
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle,
+    },
+};
+use std::{num::NonZeroU64, time::Instant};
+
+const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
+
+fn invocation(run: &str, pin: String) -> Invocation {
+    Invocation {
+        id: InvocationId {
+            run: run.into(),
+            revision: "rev".into(),
+            task: "root".into(),
+        },
+        definition: blob_digest(b"def"),
+        inputs: blob_digest(b"inputs"),
+        output_contract: pin,
+        loss_policy: LossPolicy::Hold,
+    }
+}
+
+fn claim(
+    store: &mut SqliteTaskStore,
+    inv: &Invocation,
+    worker: &str,
+    outcome: String,
+) -> Completion {
+    Completion {
+        fence: store.claim(&inv.id, worker, 60_000).unwrap().unwrap().fence,
+        commit: inv.id.run.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome,
+    }
+}
+
+fn seed(
+    writer: &mut SqliteTaskStore,
+    worker: &str,
+    artifacts: &LocalArtifacts,
+    cut: i64,
+) -> String {
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let artifact = artifacts.install(&b"x"[..], 1, deadline()).unwrap();
+    let slot = EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:{}", blob_digest(b"coord")),
+        binding: format!("asset_binding:{}", blob_digest(b"binding")),
+        asset: "orders".into(),
+    };
+    let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+    let bundle = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(artifact),
+            }],
+        },
+    )
+    .unwrap();
+    let schema = blob_digest(b"schema");
+    for revision in 1..=cut {
+        let capture = EmptyCapture {
+            source: "orders".into(),
+            expected_revision: revision - 1,
+            next_cursor: blob_digest(b"cursor"),
+            schema: schema.clone(),
+            window: blob_digest(if revision == 4 { b"Tuesday" } else { b"other" }),
+        };
+        let run = format!("capture-{revision}");
+        if revision == 2 {
+            let inv = invocation(&run, capture.contract_digest().unwrap());
+            writer.submit(&inv).unwrap();
+            let completion = claim(writer, &inv, worker, capture.outcome_digest().unwrap());
+            writer
+                .complete_empty_capture(&completion, &capture)
+                .unwrap();
+        } else {
+            let inv = invocation(&run, contract.digest());
+            writer
+                .submit_capture_batch(&inv, &contract, "orders", revision - 1)
+                .unwrap();
+            let completion = claim(
+                writer,
+                &inv,
+                worker,
+                capture
+                    .batch_outcome_digest(&bundle.outcome_digest())
+                    .unwrap(),
+            );
+            writer
+                .complete_local_capture_batch(
+                    &completion,
+                    &bundle,
+                    &capture,
+                    artifacts,
+                    1,
+                    deadline(),
+                )
+                .unwrap();
+        }
+    }
+    schema
+}
+
+#[test]
+fn ordered_claim_waits_then_reserves_after_exact_scoped_confirmation() {
+    use crate::destination_inbox::Inbox;
+    use flow_model::native_consumption::{ProtectedConsumptionIntent, protected_admission};
+
+    let scratch = Scratch::new("ordered-reservation");
+    let path = scratch.path().join("coord");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let authority = store.deployment().clone();
+    let worker = store.register_worker("worker").unwrap();
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let schema = seed(&mut store, &worker, &artifacts, 3);
+    let earlier = [store.materializations("capture-1").unwrap().remove(0).id];
+    let later = [store.materializations("capture-3").unwrap().remove(0).id];
+    let policy = blob_digest(b"only-ordered");
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let req = |consumer, inputs, after| CaptureSelectionRequest {
+        consumer,
+        target: "warehouse",
+        target_incarnation: "v1",
+        generation: NonZeroU64::MIN,
+        source: "orders",
+        cut: 3,
+        policy: &policy,
+        after,
+        limit: 2,
+        readers: &readers,
+        exact_inputs: Some(inputs),
+    };
+    let earlier_req = req("ordered", &earlier, 0);
+    let later_req = req("ordered", &later, 2);
+    let scope = ConsumptionScope::new(WS, "ordered", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let initial = InitialBoundary {
+        revision: 1,
+        commit: "capture-1",
+    };
+    let edge = CaptureOrderSuffix {
+        prior: initial,
+        first: InitialBoundary {
+            revision: 3,
+            commit: "capture-3",
+        },
+    };
+    let writes = WriteSet::new(
+        StableKey::new(WS).unwrap(),
+        &[WriteScope::Resource(StableKey::new("inbox").unwrap())],
+    )
+    .unwrap();
+    assert!(
+        store
+            .bind_ordered_capture_scope(
+                &Deployment {
+                    incarnation: "wrong".into(),
+                    ..authority.clone()
+                },
+                &scope,
+                "orders",
+                &policy,
+                initial
+            )
+            .is_err()
+    );
+    store
+        .bind_ordered_capture_scope(&authority, &scope, "orders", &policy, initial)
+        .unwrap();
+    let exact_later = ExactCaptureRequest::from_request(&later_req).unwrap();
+    let id = |key| invocation(key, blob_digest(b"placeholder")).id;
+    let later_id = id("later-run");
+    let definition = blob_digest(b"def");
+    assert!(
+        store
+            .submit_ordered_gated_consumption(
+                later_id.clone(),
+                definition.clone(),
+                &scope,
+                &exact_later,
+                OrderedCaptureBoundary::Initial,
+                &writes
+            )
+            .is_err()
+    );
+    let grouped = [earlier[0].clone(), later[0].clone()];
+    assert!(
+        store
+            .submit_ordered_gated_consumption(
+                id("grouped"),
+                definition.clone(),
+                &scope,
+                &ExactCaptureRequest::from_request(&req("ordered", &grouped, 0)).unwrap(),
+                OrderedCaptureBoundary::Initial,
+                &writes
+            )
+            .is_err()
+    );
+    store
+        .submit_ordered_gated_consumption(
+            later_id.clone(),
+            definition.clone(),
+            &scope,
+            &exact_later,
+            OrderedCaptureBoundary::After(edge),
+            &writes,
+        )
+        .unwrap();
+    let pins = |store: &SqliteTaskStore, request: &CaptureSelectionRequest| {
+        let selection = store.plan_capture_inputs(request).unwrap();
+        let operation = selection
+            .scope()
+            .application_digest(&request.exact_inputs.unwrap()[0])
+            .unwrap();
+        (
+            ProtectedConsumptionIntent::for_selection(&selection, &operation).unwrap(),
+            protected_admission(&selection, &operation, writes.clone()).unwrap(),
+        )
+    };
+    let (later_intent, later_admission) = pins(&store, &later_req);
+    assert!(
+        store
+            .reserve_ordered_gated_consumption(
+                &later_id,
+                &worker,
+                60_000,
+                &later_admission,
+                &later_intent
+            )
+            .unwrap()
+            .is_none()
+    );
+    let alternate = id("alternate-run");
+    store
+        .submit_planned_gated_consumption(
+            alternate.clone(),
+            definition.clone(),
+            &[],
+            &later_req,
+            later_intent.operation(),
+            &writes,
+        )
+        .unwrap();
+    assert!(store.claim(&later_id, &worker, 60_000).unwrap().is_none());
+    assert!(
+        store
+            .reserve_gated_consumption(&alternate, &worker, 60_000, &later_admission, &later_intent)
+            .unwrap()
+            .is_none()
+    );
+    let consume = |store: &mut SqliteTaskStore,
+                   request: &CaptureSelectionRequest,
+                   intent: &ProtectedConsumptionIntent,
+                   fence,
+                   name: &str| {
+        assert!(store.lookup(name).unwrap().is_none());
+        assert!(store.authorize_gated_dispatch(&fence).unwrap());
+        let path = scratch.path().join(name);
+        let mut inbox = Inbox::initialize(&path, &intent.scope_digest(), &writes).unwrap();
+        let confirmation = inbox.apply(intent, &writes).unwrap();
+        let evidence = DestinationEvidence {
+            scope: intent.scope(),
+            operation: intent.operation(),
+            receipt_digest: confirmation.receipt_digest(),
+            selection_digest: intent.selection_digest(),
+            applied: intent.inputs(),
+            changed_rows: confirmation.changed_rows(),
+        };
+        store
+            .complete_consumption(
+                &Completion {
+                    fence,
+                    commit: name.into(),
+                    status: OutcomeStatus::Succeeded,
+                    outcome: confirmation.outcome_digest(),
+                },
+                request,
+                &evidence,
+                |actual| {
+                    if inbox.lookup(intent).unwrap().as_ref() == Some(actual) {
+                        Ok(())
+                    } else {
+                        Err(flow_model::Error("UNCONFIRMED"))
+                    }
+                },
+            )
+            .unwrap();
+    };
+    let foreign_req = req("independent", &earlier, 0);
+    let (foreign_intent, foreign_admission) = pins(&store, &foreign_req);
+    let foreign = id("foreign-run");
+    store
+        .submit_planned_gated_consumption(
+            foreign.clone(),
+            definition.clone(),
+            &[],
+            &foreign_req,
+            foreign_intent.operation(),
+            &writes,
+        )
+        .unwrap();
+    let fence = store
+        .reserve_gated_consumption(
+            &foreign,
+            &worker,
+            60_000,
+            &foreign_admission,
+            &foreign_intent,
+        )
+        .unwrap()
+        .unwrap();
+    consume(
+        &mut store,
+        &foreign_req,
+        &foreign_intent,
+        fence,
+        "foreign-confirmation",
+    );
+    assert!(
+        store
+            .reserve_ordered_gated_consumption(
+                &later_id,
+                &worker,
+                60_000,
+                &later_admission,
+                &later_intent
+            )
+            .unwrap()
+            .is_none()
+    );
+    let first_id = id("first-run");
+    store
+        .submit_ordered_gated_consumption(
+            first_id.clone(),
+            definition,
+            &scope,
+            &ExactCaptureRequest::from_request(&earlier_req).unwrap(),
+            OrderedCaptureBoundary::Initial,
+            &writes,
+        )
+        .unwrap();
+    let (first_intent, first_admission) = pins(&store, &earlier_req);
+    let fence = store
+        .reserve_ordered_gated_consumption(
+            &first_id,
+            &worker,
+            60_000,
+            &first_admission,
+            &first_intent,
+        )
+        .unwrap()
+        .unwrap();
+    consume(
+        &mut store,
+        &earlier_req,
+        &first_intent,
+        fence,
+        "first-confirmation",
+    );
+    // Confirmation alone does not override an independently reserved write scope.
+    let overlapping = invocation("overlapping-writer", blob_digest(b"out"));
+    store.submit_scoped(&overlapping, &writes).unwrap();
+    let done = claim(&mut store, &overlapping, &worker, blob_digest(b"done"));
+    assert!(
+        store
+            .reserve_ordered_gated_consumption(
+                &later_id,
+                &worker,
+                60_000,
+                &later_admission,
+                &later_intent
+            )
+            .unwrap()
+            .is_none()
+    );
+    store.complete(&done).unwrap();
+    assert!(
+        store
+            .reserve_gated_consumption(&later_id, &worker, 60_000, &later_admission, &later_intent)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .reserve_gated_consumption(&alternate, &worker, 60_000, &later_admission, &later_intent)
+            .unwrap()
+            .is_none()
+    );
+    let fence = store
+        .reserve_ordered_gated_consumption(
+            &later_id,
+            &worker,
+            60_000,
+            &later_admission,
+            &later_intent,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(fence.epoch, 1);
+    let held_scopes: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM write_reservation WHERE run = 'later-run' AND released = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held_scopes, 1);
+    let key = |value| StableKey::new(value).unwrap();
+    store.cancel(&later_id).unwrap();
+    let hold = store.inspect_hold(&later_id).unwrap().unwrap();
+    store
+        .seal_dispatch_without_authorization(&flow_model::native_dispatch_gate::SealDispatchGate {
+            authority: authority.clone(),
+            hold: hold.clone(),
+            actor: key("operator"),
+            reason: key("not-started"),
+        })
+        .unwrap();
+    let replacement = flow_model::native_non_start::NonStartEligibilityRequest {
+        authority: authority.clone(),
+        original: later_id,
+        replacement: alternate,
+        attempt: key(&hold.summary.attempt),
+        hold_generation: hold.summary.generation,
+        actor: key("operator"),
+        reason: key("replacement"),
+    };
+    assert!(matches!(
+        store.record_non_start_eligibility(&replacement),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let unprovisioned =
+        ConsumptionScope::new(WS, "extra", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    assert!(matches!(
+        store.bind_ordered_capture_scope(&authority, &unprovisioned, "orders", &policy, initial),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    store.deactivate().unwrap();
+    assert!(SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).is_err());
+    assert!(store.activate_restored().is_err());
+}
+
+#[test]
+fn origin_read_joins_verified_positive_progress_at_fixed_cut() {
+    let scratch = Scratch::new("capture-order");
+    let path = scratch.path().join("coord");
+    let mut writer = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let worker = writer.register_worker("worker").unwrap();
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let overflow_cut = i64::from(MAX_CAPTURE_BATCH_PAGE) + 2;
+    let schema = seed(&mut writer, &worker, &artifacts, overflow_cut);
+    let ids = |commit| {
+        reader
+            .materializations(commit)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>()
+    };
+    let [earlier, later, late] = [ids("capture-1"), ids("capture-3"), ids("capture-4")];
+    let policy = blob_digest(b"policy");
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let request = |ids, after| CaptureSelectionRequest {
+        consumer: "loader",
+        target: "warehouse",
+        target_incarnation: "target-v1",
+        generation: NonZeroU64::MIN,
+        policy: &policy,
+        source: "orders",
+        cut: 3,
+        after,
+        limit: 2,
+        readers: &readers,
+        exact_inputs: Some(ids),
+    };
+    let first = request(&earlier, 0);
+    let proposal = ExactCaptureRequest::from_request(&request(&later, 2)).unwrap();
+    let selection = reader.plan_capture_inputs(&first).unwrap();
+    let scope =
+        ConsumptionScope::new(WS, "loader", "warehouse", "target-v1", NonZeroU64::MIN).unwrap();
+    let order = AuthorizedOrder {
+        namespace: WS,
+        scope: &scope,
+        source: "orders",
+        cut: 3,
+        policy: &policy,
+        initial: Some(InitialBoundary {
+            revision: 1,
+            commit: "capture-1",
+        }),
+        acceptance: AcceptancePolicy::StrictPerBatch,
+        on_unsatisfied: UnsatisfiedAction::FailBeforeExecution,
+    };
+    let before = reader.read_capture_order(&order).unwrap();
+    let suffix = CaptureOrderSuffix {
+        prior: order.initial.unwrap(),
+        first: InitialBoundary {
+            revision: 3,
+            commit: "capture-3",
+        },
+    };
+    let suffix_before = reader.read_capture_order_suffix(&order, suffix).unwrap();
+    assert_eq!(
+        suffix_before.plan(&order, &proposal),
+        before.plan(&order, &proposal)
+    );
+    assert!(matches!(
+        suffix_before.plan(&order, &ExactCaptureRequest::from_request(&first).unwrap()),
+        Err(flow_model::Error("CAPTURE_ORDER_INPUT_NOT_COVERED"))
+    ));
+    for bad in [
+        CaptureOrderSuffix {
+            prior: InitialBoundary {
+                revision: 1,
+                commit: "capture-4",
+            },
+            ..suffix
+        },
+        CaptureOrderSuffix {
+            prior: InitialBoundary {
+                revision: 2,
+                commit: "capture-2",
+            },
+            ..suffix
+        },
+        CaptureOrderSuffix {
+            first: InitialBoundary {
+                revision: 4,
+                commit: "capture-4",
+            },
+            ..suffix
+        },
+    ] {
+        assert!(matches!(
+            reader.read_capture_order_suffix(&AuthorizedOrder { cut: 4, ..order }, bad),
+            Err(CommandError::Selection(flow_model::Error(
+                "CAPTURE_ORDER_SUFFIX_BOUNDARY_MISMATCH"
+            )))
+        ));
+    }
+    assert!(
+        reader
+            .read_capture_order_suffix(&AuthorizedOrder { cut: 2, ..order }, suffix)
+            .is_err()
+    );
+    assert!(
+        reader
+            .read_capture_order_suffix(
+                &AuthorizedOrder {
+                    source: "elsewhere",
+                    ..order
+                },
+                suffix
+            )
+            .is_err()
+    );
+    assert_eq!(
+        before.plan(&order, &proposal).unwrap().units[0].decision,
+        Decision::Wait
+    );
+    assert!(matches!(
+        before.plan(
+            &order,
+            &ExactCaptureRequest::from_request(&request(&late, 0)).unwrap()
+        ),
+        Err(flow_model::Error("CAPTURE_ORDER_INPUT_NOT_COVERED"))
+    ));
+
+    let operation = "load";
+    let digest = blob_digest(b"confirmed-no-change");
+    let evidence = DestinationEvidence {
+        scope: selection.scope(),
+        operation,
+        selection_digest: selection.digest(),
+        receipt_digest: &digest,
+        applied: &earlier,
+        changed_rows: 0,
+    };
+    let confirmation = ConsumptionConfirmation::for_selection(&selection, &evidence).unwrap();
+    let mut load = invocation(
+        "independent-load-run",
+        contract_digest(&selection, operation).unwrap(),
+    );
+    load.inputs = selection.digest().into();
+    let writes = WriteSet::new(
+        StableKey::new(WS).unwrap(),
+        &[WriteScope::Resource(StableKey::new("warehouse").unwrap())],
+    )
+    .unwrap();
+    writer
+        .submit_consumption(&load, &first, operation, &writes)
+        .unwrap();
+    let completion = Completion {
+        fence: writer
+            .claim(&load.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence,
+        commit: "destination-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: confirmation.outcome_digest(),
+    };
+    writer
+        .complete_consumption(&completion, &first, &evidence, |_| Ok(()))
+        .unwrap();
+
+    let after = reader.read_capture_order(&order).unwrap();
+    let plan = after.plan(&order, &proposal).unwrap();
+    let suffix_after = reader.read_capture_order_suffix(&order, suffix).unwrap();
+    assert_eq!(suffix_after.plan(&order, &proposal).unwrap(), plan);
+    assert_eq!(plan.units[0].decision, Decision::PredecessorSatisfied);
+    assert!(
+        matches!(&plan.units[0].requirement, Requirement::PriorBatch { batch, evidence }
+        if batch.commit == "capture-1" && evidence == &[Some(ApplicationEvidence::Confirmed { receipt: &digest })])
+    );
+    assert_eq!(
+        before.plan(&order, &proposal).unwrap().units[0].decision,
+        Decision::Wait
+    );
+    let foreign = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+        target_incarnation: "target-v2",
+        ..request(&later, 2)
+    })
+    .unwrap();
+    let other =
+        ConsumptionScope::new(WS, "loader", "warehouse", "target-v2", NonZeroU64::MIN).unwrap();
+    let foreign_order = AuthorizedOrder {
+        scope: &other,
+        ..order
+    };
+    assert_eq!(
+        reader
+            .read_capture_order(&foreign_order)
+            .unwrap()
+            .plan(&foreign_order, &foreign)
+            .unwrap()
+            .units[0]
+            .decision,
+        Decision::Wait
+    );
+    assert!(matches!(
+        after.plan(&foreign_order, &foreign),
+        Err(flow_model::Error("CAPTURE_ORDER_BINDING_MISMATCH"))
+    ));
+
+    assert!(matches!(
+        reader.read_capture_order(&AuthorizedOrder {
+            cut: MAX_ORIGIN_CUT + 1,
+            ..order
+        }),
+        Err(CommandError::Selection(flow_model::Error(
+            "CAPTURE_ORDER_LIMIT"
+        )))
+    ));
+    assert!(matches!(
+        reader.read_capture_order(&AuthorizedOrder {
+            cut: overflow_cut,
+            ..order
+        }),
+        Err(CommandError::Selection(flow_model::Error(
+            "CAPTURE_ORDER_LIMIT"
+        )))
+    ));
+    let tail = CaptureOrderSuffix {
+        prior: InitialBoundary {
+            revision: 3,
+            commit: "capture-3",
+        },
+        first: InitialBoundary {
+            revision: 4,
+            commit: "capture-4",
+        },
+    };
+    let tail_order = AuthorizedOrder {
+        cut: overflow_cut,
+        ..order
+    };
+    let tail_request = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+        cut: overflow_cut,
+        ..request(&late, 3)
+    })
+    .unwrap();
+    let read = reader.read_capture_order_suffix(&tail_order, tail).unwrap();
+    let units = read.plan(&tail_order, &tail_request).unwrap().units;
+    assert_eq!(units[0].decision, Decision::Wait);
+    assert!(
+        matches!(&units[0].requirement, Requirement::PriorBatch { batch, .. } if batch.commit == "capture-3")
+    );
+    assert!(matches!(
+        reader.read_capture_order_suffix(&tail_order, suffix),
+        Err(CommandError::Selection(flow_model::Error(
+            "CAPTURE_ORDER_LIMIT"
+        )))
+    ));
+    writer
+        .conn
+        .execute(
+            "INSERT INTO consumed_input VALUES (?1, ?2, 'destination-confirmed')",
+            params![order.scope.digest(), later[0]],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.read_capture_order(&order),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        reader.read_capture_order_suffix(&order, suffix),
+        Err(CommandError::Format)
+    ));
+    writer
+        .conn
+        .execute(
+            "DELETE FROM consumed_input WHERE scope = ?1 AND materialization = ?2",
+            params![order.scope.digest(), later[0]],
+        )
+        .unwrap();
+    writer
+        .conn
+        .execute(
+            "DELETE FROM source_capture WHERE source = 'orders' AND revision = 2",
+            [],
+        )
+        .unwrap();
+    assert!(
+        reader
+            .capture_batches("orders", 3, 0, 32)
+            .unwrap()
+            .next_after
+            .is_none()
+    );
+    assert!(matches!(
+        reader.read_capture_order(&order),
+        Err(CommandError::Selection(flow_model::Error(
+            "INCOMPLETE_CAPTURE_ORDER_HISTORY"
+        )))
+    ));
+    assert!(matches!(
+        reader.read_capture_order_suffix(&order, suffix),
+        Err(CommandError::Selection(flow_model::Error(
+            "INCOMPLETE_CAPTURE_ORDER_HISTORY"
+        )))
+    ));
+    // No proof about revisions before the pinned anchor is needed or implied.
+    assert!(reader.read_capture_order_suffix(&tail_order, tail).is_ok());
+}

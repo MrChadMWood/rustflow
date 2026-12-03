@@ -514,6 +514,9 @@ impl SqliteTaskStore {
         let Some(raw) = read_gated_recipe(&tx, id)? else {
             return Ok(None);
         };
+        if super::ordered_consumption::is_ordered_recipe(&raw) {
+            return Ok(None);
+        }
         let (recipe, intent) = checked_gated_recipe(&tx, &self.deployment.namespace, id, &raw)?;
         if intent.operation() != operation
             || intent.scope_digest() != scope_digest

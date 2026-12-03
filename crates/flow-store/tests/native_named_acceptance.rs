@@ -131,8 +131,8 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
     let version: i32 = sql
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 66);
-    for parent in [60, 64, 65] {
+    assert_eq!(version, 67);
+    for parent in [60, 64, 65, 66] {
         sql.pragma_update(None, "user_version", parent).unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&db),

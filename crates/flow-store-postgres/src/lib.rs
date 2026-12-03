@@ -15,6 +15,9 @@ mod bundle;
 mod catalog_read;
 #[cfg(target_os = "linux")]
 pub use flow_store::native_task::{CatalogInvocationEvidence, CatalogRecoveryHold};
+mod capture_order;
+mod ordered_consumption;
+pub use flow_store::native_task::OrderedCaptureBoundary;
 mod catalog_task;
 mod checkpoint;
 mod consumption;
@@ -132,6 +135,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("trigger_delivery.sql"))?;
         tx.batch_execute(include_str!("catalog_task.sql"))?;
         tx.batch_execute(include_str!("checkpoint.sql"))?;
+        tx.batch_execute(include_str!("ordered_consumption.sql"))?;
         tx.batch_execute(include_str!("write_scope.sql"))?;
         tx.batch_execute(include_str!("reconciliation.sql"))?;
         tx.batch_execute(include_str!("protected.sql"))?;
@@ -292,6 +296,8 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND to_regclass('flow_native_v1.capture_source') IS NOT NULL
                AND to_regclass('flow_native_v1.source_capture') IS NOT NULL
                AND to_regclass('flow_native_v1.consumed_input') IS NOT NULL
+               AND to_regclass('flow_native_v1.ordered_capture_scope') IS NOT NULL
+               AND to_regclass('flow_native_v1.ordered_capture_recipe') IS NOT NULL
                AND to_regclass('flow_native_v1.retention_gap') IS NOT NULL
                AND to_regclass('flow_native_v1.write_anchor') IS NOT NULL
                AND to_regclass('flow_native_v1.declared_write') IS NOT NULL

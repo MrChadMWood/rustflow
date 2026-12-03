@@ -508,6 +508,15 @@ CREATE TABLE consumed_input (
 
 CREATE INDEX consumed_input_commit ON consumed_input (commit_id);
 
+-- One explicitly activated source per exact consumer/target/generation scope.
+CREATE TABLE ordered_capture_scope (
+    scope TEXT PRIMARY KEY CHECK (length(scope) = 71),
+    source TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 128),
+    policy TEXT NOT NULL CHECK (length(policy) = 71),
+    initial_revision INTEGER NOT NULL CHECK (initial_revision > 0),
+    initial_commit TEXT NOT NULL REFERENCES source_capture (commit_id)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE history_batch (
     id TEXT PRIMARY KEY NOT NULL,
     incarnation TEXT NOT NULL REFERENCES deployment_history (incarnation),

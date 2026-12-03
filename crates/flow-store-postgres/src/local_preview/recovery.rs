@@ -111,7 +111,11 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Err
     require_preview_server(tx)?;
     let status = preview_identity(tx)?;
     let head = placement::read_head_state(tx)?;
-    if head.installed_preview || head.revision.is_some() || ordinary_object::exists(tx)? {
+    if ordered_consumption::present(tx)?
+        || head.installed_preview
+        || head.revision.is_some()
+        || ordinary_object::exists(tx)?
+    {
         return Err(Error::UnsupportedFormat);
     }
     Ok(status)

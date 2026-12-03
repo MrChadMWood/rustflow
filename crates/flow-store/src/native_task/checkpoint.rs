@@ -68,7 +68,7 @@ pub(super) fn plan_capture_inputs(
         .map_err(CommandError::Selection)
 }
 
-fn capture_batches(
+pub(super) fn capture_batches(
     conn: &Connection,
     namespace: &str,
     source: &str,

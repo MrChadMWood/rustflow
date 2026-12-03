@@ -287,6 +287,7 @@ impl ProtectedConsumptionCommands for PostgresTasks {
                 admission,
                 intent: Some(intent),
                 gated: false,
+                ordered: false,
             }),
         )
     }
@@ -304,6 +305,10 @@ impl ProtectedConsumptionCommands for PostgresTasks {
 
 fn read_pins(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Row, Error> {
     Ok(tx.query_one("SELECT consumption_contract,protected_consumption,protected_binding FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?)
+}
+
+pub(super) fn has_contract(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+    Ok(read_pins(tx, id)?.try_get::<_, Option<&str>>(0)?.is_some())
 }
 
 pub(super) fn matches_pins(

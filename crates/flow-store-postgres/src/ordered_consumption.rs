@@ -1,0 +1,344 @@
+//! Strict singleton capture order on the shared native claim transaction.
+use super::*;
+use flow_core::capture_order::{
+    AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
+};
+use flow_model::{
+    native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
+    native_selection::{CaptureSelection, ExactCaptureRequest},
+    protected_admission::{ProtectedAdmission, WriteSet},
+};
+use flow_store::native_task::capture_order::{CaptureOrderSuffix, MAX_ORIGIN_CUT};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Pin(i64, String);
+impl Pin {
+    fn get(&self) -> InitialBoundary<'_> {
+        InitialBoundary {
+            revision: self.0,
+            commit: &self.1,
+        }
+    }
+}
+impl From<InitialBoundary<'_>> for Pin {
+    fn from(pin: InitialBoundary<'_>) -> Self {
+        Self(pin.revision, pin.commit.into())
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recipe {
+    exact: String,
+    edge: Option<(Pin, Pin)>,
+}
+const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
+
+struct Binding {
+    source: String,
+    policy: String,
+    initial: Pin,
+}
+fn binding(tx: &mut Transaction<'_>, scope: &ConsumptionScope) -> Result<Option<Binding>, Error> {
+    tx.query_opt("SELECT source, policy, initial_revision, initial_commit FROM flow_native_v1.ordered_capture_scope WHERE scope = $1", &[&scope.digest()])?
+        .map(|row| Ok(Binding { source: row.try_get(0)?, policy: row.try_get(1)?, initial: Pin(row.try_get(2)?, row.try_get(3)?) })).transpose()
+}
+pub(super) fn present(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.ordered_capture_scope)",
+            &[],
+        )?
+        .try_get(0)?)
+}
+pub(super) fn refuse_transfer(
+    tx: &mut Transaction<'_>,
+    intent: &ProtectedConsumptionIntent,
+) -> Result<(), Error> {
+    if binding(tx, intent.scope())?.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+impl PostgresTasks {
+    /// Provision an immutable ordered scope before any consumption declarations.
+    pub fn bind_ordered_capture_scope(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        policy: &str,
+        initial: InitialBoundary<'_>,
+    ) -> Result<(), Error> {
+        validate(
+            valid_key(source)
+                && valid_digest(policy)
+                && valid_key(initial.commit)
+                && (1..=MAX_ORIGIN_CUT).contains(&initial.revision)
+                && scope.is_in_namespace(&authority.namespace),
+        )?;
+        if &self.deployment != authority {
+            return Err(Rejection::Stale.into());
+        }
+        let mut client = self.client.borrow_mut();
+        let mut tx = transaction(&mut client)?;
+        // Do not upgrade a shared lock. All applicable declarations, claims,
+        // completions and transfers take the shared lock in `command` first.
+        if !restore::lock_deployment(&mut tx, authority)? {
+            return Err(Rejection::Inactive.into());
+        }
+        if let Some(prior) = binding(&mut tx, scope)? {
+            return if prior.source == source
+                && prior.policy == policy
+                && prior.initial.get() == initial
+            {
+                tx.commit().map_err(Error::from)
+            } else {
+                Err(Rejection::Conflict.into())
+            };
+        }
+        // Fresh statement after lock acquisition sees any contending submit.
+        if tx.query_one("SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE consumption_contract IS NOT NULL)", &[])?.try_get::<_, bool>(0)? {
+            return Err(Rejection::Conflict.into());
+        }
+        let page = self.read_capture_batches(&mut tx, source, initial.revision, 0, 1)?;
+        if !matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
+            && first.commit == initial.commit && first.materializations.len() == 1)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let order = AuthorizedOrder {
+            namespace: &authority.namespace,
+            scope,
+            source,
+            policy,
+            cut: initial.revision,
+            initial: Some(initial),
+            acceptance: AcceptancePolicy::StrictPerBatch,
+            on_unsatisfied: UnsatisfiedAction::WaitForRepair,
+        };
+        self.read_order_window(&mut tx, &order, None)?;
+        tx.execute(
+            "INSERT INTO flow_native_v1.ordered_capture_scope VALUES ($1,$2,$3,$4,$5)",
+            &[
+                &scope.digest(),
+                &source,
+                &policy,
+                &initial.revision,
+                &initial.commit,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn submit_ordered_gated_consumption(
+        &mut self,
+        id: InvocationId,
+        definition: String,
+        scope: &ConsumptionScope,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+        writes: &WriteSet,
+    ) -> Result<(), Error> {
+        let request = exact.as_request();
+        let Some([input]) = request.exact_inputs else {
+            return Err(Rejection::Invalid.into());
+        };
+        if let OrderedCaptureBoundary::After(edge) = &boundary {
+            flow_store::native_task::capture_order::coverage_after(request.cut, Some(*edge))
+                .map_err(Error::Selection)?;
+        }
+        let recipe = Recipe {
+            exact: exact.canonical_json(),
+            edge: match boundary {
+                OrderedCaptureBoundary::Initial => None,
+                OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
+            },
+        };
+        let raw = serde_json::to_string(&(FORMAT, &recipe)).map_err(|_| Error::Invariant)?;
+        validate(
+            raw.len() <= ExactCaptureRequest::MAX_BYTES
+                && writes.namespace().as_str() == self.deployment.namespace
+                && !writes.scopes().is_empty()
+                && id.run != preview_materialization::RUN
+                && !id
+                    .run
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
+        )?;
+        self.command(|tx| {
+            let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+            let page = self.read_capture_batches(
+                tx,
+                request.source,
+                request.cut,
+                request.after,
+                request.limit,
+            )?;
+            let selection = CaptureSelection::from_page(&self.deployment.namespace, &request, page)
+                .map_err(Error::Selection)?;
+            validate(selection.scope() == scope)?;
+            let operation = scope.application_digest(input).map_err(Error::Selection)?;
+            let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
+                .map_err(Error::Selection)?;
+            let admission = protected_admission(&selection, &operation, writes.clone())
+                .map_err(Error::Selection)?;
+            self.check_order(tx, &active, &intent, exact, &recipe)?;
+            let invocation = Invocation {
+                id,
+                definition,
+                inputs: selection.digest().into(),
+                output_contract: intent.contract_digest(),
+                loss_policy: LossPolicy::Hold,
+            };
+            validate(invocation.is_valid())?;
+            let id = &invocation.id;
+            let inserted = placement::submit_bound_in(
+                tx,
+                &invocation,
+                None,
+                &[],
+                Some(writes),
+                None,
+                Some(placement::CompletionPin::ProtectedConsumption {
+                    binding: &admission.binding_pin(),
+                    consumption: &invocation.output_contract,
+                    intent: &intent.canonical_json(),
+                    gated_dispatch: true,
+                }),
+            )?;
+            let [run, rev, task] = params(id);
+            if inserted {
+                tx.execute(
+                    "INSERT INTO flow_native_v1.ordered_capture_recipe VALUES ($1,$2,$3,$4,$5)",
+                    &[run, rev, task, &scope.digest(), &raw],
+                )?;
+            } else if !read_recipe(tx, id)?
+                .is_some_and(|(key, retained)| key == scope.digest() && retained == raw)
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn reserve_ordered_gated_consumption(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        admission: &ProtectedAdmission,
+        intent: &ProtectedConsumptionIntent,
+    ) -> Result<Option<Fence>, Error> {
+        self.claim_inner(
+            id,
+            worker,
+            lease_ms,
+            protected::ClaimRoute::Protected(protected::ProtectedClaim {
+                admission,
+                intent: Some(intent),
+                gated: true,
+                ordered: true,
+            }),
+        )
+        .map(|claim| claim.map(|claim| claim.fence))
+    }
+
+    pub(super) fn order_allows(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: &InvocationId,
+        intent: Option<&ProtectedConsumptionIntent>,
+        ordered: bool,
+    ) -> Result<bool, Error> {
+        let recipe = read_recipe(tx, id)?;
+        let Some(intent) = intent else {
+            return Ok(recipe.is_none() && !ordered);
+        };
+        let active = binding(tx, intent.scope())?;
+        let Some((scope, raw)) = recipe else {
+            return Ok(active.is_none() && !ordered);
+        };
+        let active = active.ok_or(Error::Invariant)?;
+        if !ordered {
+            return Ok(false);
+        }
+        if scope != intent.scope_digest() {
+            return Err(Error::Invariant);
+        }
+        let (format, recipe): (&str, Recipe) =
+            serde_json::from_str(&raw).map_err(|_| Error::Invariant)?;
+        if format != FORMAT
+            || serde_json::to_string(&(FORMAT, &recipe)).ok().as_deref() != Some(&raw)
+        {
+            return Err(Error::Invariant);
+        }
+        let exact =
+            ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| Error::Invariant)?;
+        self.check_order(tx, &active, intent, &exact, &recipe)
+    }
+
+    fn check_order(
+        &self,
+        tx: &mut Transaction<'_>,
+        active: &Binding,
+        intent: &ProtectedConsumptionIntent,
+        exact: &ExactCaptureRequest,
+        recipe: &Recipe,
+    ) -> Result<bool, Error> {
+        let request = exact.as_request();
+        let Some([input]) = request.exact_inputs else {
+            return Err(Rejection::Conflict.into());
+        };
+        if intent.inputs() != std::slice::from_ref(input)
+            || intent.scope().application_digest(input).ok().as_deref() != Some(intent.operation())
+            || request.source != active.source
+            || request.policy != active.policy
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let order = AuthorizedOrder {
+            namespace: &self.deployment.namespace,
+            scope: intent.scope(),
+            source: &active.source,
+            policy: &active.policy,
+            cut: request.cut,
+            initial: Some(active.initial.get()),
+            acceptance: AcceptancePolicy::StrictPerBatch,
+            on_unsatisfied: UnsatisfiedAction::WaitForRepair,
+        };
+        let suffix = recipe
+            .edge
+            .as_ref()
+            .map(|(prior, first)| CaptureOrderSuffix {
+                prior: prior.get(),
+                first: first.get(),
+            });
+        let read = self.read_order_window(tx, &order, suffix)?;
+        let plan = read.plan(&order, exact).map_err(Error::Selection)?;
+        let [unit] = plan.units.as_slice() else {
+            return Err(Rejection::Conflict.into());
+        };
+        if plan.proposed_selection != intent.selection_digest()
+            || !match (&unit.requirement, suffix) {
+                (Requirement::DeclaredSourceOrigin(_), None) => true,
+                (Requirement::PriorBatch { batch, .. }, Some(edge)) => {
+                    batch.commit == edge.prior.commit && batch.materializations.len() == 1
+                }
+                _ => false,
+            }
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(unit.decision == Decision::PredecessorSatisfied)
+    }
+}
+
+fn read_recipe(
+    tx: &mut Transaction<'_>,
+    id: &InvocationId,
+) -> Result<Option<(String, String)>, Error> {
+    tx.query_opt("SELECT scope, recipe FROM flow_native_v1.ordered_capture_recipe WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?
+        .map(|row| Ok((row.try_get(0)?, row.try_get(1)?))).transpose()
+}

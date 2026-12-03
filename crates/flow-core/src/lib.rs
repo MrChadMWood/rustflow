@@ -3,6 +3,7 @@
 pub mod authoring_diagnostic;
 pub mod binding;
 pub mod blueprint;
+pub mod capture_order;
 pub mod check;
 pub mod config;
 pub mod contract_report;

@@ -282,6 +282,8 @@ fn check_pins(
     let (new_binding, replacement_intent) =
         consumption::read_protected_pins(tx, &replacement.invocation, namespace)?;
     let replacement_intent = replacement_intent.ok_or(Error::Invariant)?;
+    ordered_consumption::refuse_transfer(tx, original_intent.as_ref().ok_or(Error::Invariant)?)?;
+    ordered_consumption::refuse_transfer(tx, &replacement_intent)?;
     validate_non_start_eligibility(
         request,
         &seal,

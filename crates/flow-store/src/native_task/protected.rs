@@ -53,6 +53,7 @@ pub(super) enum ClaimRoute<'a> {
         resolved: &'a mut Option<super::local_named_input::ResolvedInput>,
     },
     Gated,
+    OrderedGated,
     Once,
     GatedOnce,
     Combined {
@@ -218,6 +219,9 @@ impl SqliteTaskStore {
                 (Some(raw), ClaimRoute::Combined { recipe, contract }) => {
                     let retained =
                         consumption::checked_combined_plan(tx, &deployment.namespace, id, &raw)?;
+                    if super::ordered_consumption::applies(tx, retained.intent())? {
+                        return Ok(None);
+                    }
                     if epoch != 0
                         || retained.digest() != contract.digest()
                         || retained.writes() != contract.writes()
@@ -239,7 +243,7 @@ impl SqliteTaskStore {
             };
             let gated = matches!(
                 route,
-                ClaimRoute::Gated | ClaimRoute::GatedOnce | ClaimRoute::Combined { .. }
+                ClaimRoute::Gated | ClaimRoute::OrderedGated | ClaimRoute::GatedOnce | ClaimRoute::Combined { .. }
             );
             let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
             if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {
@@ -259,6 +263,24 @@ impl SqliteTaskStore {
                 if stored != expected {
                     return Err(Rejection::Conflict.into());
                 }
+            }
+            if super::ordered_consumption::present(tx)? {
+                match consumption::read_intent_pins(tx, id, &deployment.namespace)? {
+                    Some((intent, _)) => {
+                        if !super::ordered_consumption::allowed(tx, &deployment.namespace, id, &intent, matches!(route, ClaimRoute::OrderedGated))? {
+                            return Ok(None);
+                        }
+                    }
+                    None if consumption::read_contract(tx, id)?.is_some() => return Ok(None),
+                    None if matches!(route, ClaimRoute::OrderedGated) => return Ok(None),
+                    None => {}
+                }
+            } else if let Some(raw) = consumption::read_gated_recipe(tx, id)?
+                && flow_model::native_selection::ExactCaptureRequest::parse_retained(&raw).is_err()
+            {
+                return Err(CommandError::Format);
+            } else if matches!(route, ClaimRoute::OrderedGated) {
+                return Ok(None);
             }
             let stored = read_binding(tx, id)?;
             let retained = if let Some(keys) = combined_keys {

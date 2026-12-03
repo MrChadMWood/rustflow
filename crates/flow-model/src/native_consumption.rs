@@ -368,6 +368,10 @@ pub struct ConsumptionScope {
 }
 
 impl ConsumptionScope {
+    pub fn is_in_namespace(&self, namespace: &str) -> bool {
+        self.namespace == namespace
+    }
+
     fn protected_keys<'a>(
         &self,
         operation: &str,

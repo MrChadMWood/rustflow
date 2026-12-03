@@ -10,6 +10,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavio
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
 mod bundle;
+pub mod capture_order;
+mod ordered_consumption;
+pub use ordered_consumption::OrderedCaptureBoundary;
 #[cfg(target_os = "linux")]
 mod catalog_read;
 #[cfg(target_os = "linux")]
@@ -89,7 +92,7 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-const FORMAT_VERSION: i32 = 66;
+const FORMAT_VERSION: i32 = 67;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 pub enum CommandError {

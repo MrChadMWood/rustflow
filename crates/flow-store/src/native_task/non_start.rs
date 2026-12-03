@@ -216,6 +216,11 @@ fn check_pins(
     let (replacement_intent, new_binding) =
         consumption::read_intent_pins(conn, &request.replacement, namespace)?
             .ok_or(CommandError::Format)?;
+    if super::ordered_consumption::applies(conn, &original_intent)?
+        || super::ordered_consumption::applies(conn, &replacement_intent)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
     validate_non_start_eligibility(
         request,
         &seal,
