@@ -54,8 +54,8 @@ big-endian UTC settlement or due instant. The next day is the first day plus
 the explicit record count. Native accepted evaluations keep previous pages.
 
 Preparation does not publish a catalog cut or create work. There is no cron,
-coalescing, shift-on-gap, alternative fold policy, timer, or installed entry
-point. With no incoming wake, no new occurrences are prepared. No retained
+coalescing, shift-on-gap, alternative fold policy, timer, or public entry point.
+With no incoming wake, no new occurrences are prepared. No retained
 fixed-interval runtime path is activated.
 
 ## Pre-admission inspection
@@ -227,6 +227,117 @@ acceptance and admission; it does not select, retry, or mutate native or caller
 records. As with other SQLite WAL readers, SQLite may coordinate through its
 sidecar files. Production provisioning and a PostgreSQL operator connection
 are outside this private check.
+
+### Public manual wake handoff (proposed, SQLite)
+
+The public `flow` entry in `python/flow_sdk/_local_cli.py:main` has no schedule
+commands, and the SDK has no matching methods. The installed private selector
+in `crates/flow-cli/src/bin/flow-local.rs:main` and the private dispatch in
+`crates/flow-cli/src/commands/mod.rs:execute_inner` both call
+`crates/flow-cli/src/schedule_operator.rs:execute`. That handler has wake and
+resolution modes, with status-only JSON (and `next` on discovery), and no
+point-inspection mode. The following commands and response fields describe the
+public handoff to implement; they are not available on the checked base.
+
+**Producer.** For a disposable example, a trusted deployment writer provisions
+the active native namespace `operator-test`, publishes the full `CatalogTaskCut`
+for `task` with the digests of `def`, `in`, and `out` as its definition, inputs,
+and output-contract pins, then registers `daily`. Use the pinned zero-offset
+UTC calendar and horizon from `crates/flow-cli/tests/schedule_operator.rs`:
+local epoch days 1–3 inclusive, second of day 0, and lateness 0. The operator
+provisions one owner-private v1 profile and a fresh handoff directory for the
+first wake. The profile fixes the deployment incarnation, trigger, calendar,
+target and handoff location. Its `wake` object is
+`{"observed_utc":86400,"page_days":1,"after_revision":0,"evaluation_limit":2}`.
+In use, only the trusted producer supplies `observed_utc` from its clock; the
+adapter reads that explicit inclusive cut from the profile.
+
+```text
+flow schedule wake-once FIRST_PROFILE
+flow schedule inspect FIRST_PROFILE EVALUATION_ID schedule-tick-v1:86400
+flow schedule resolve FIRST_PROFILE
+```
+
+**Consumer.** On an untouched trigger, the first command accepts revision 1
+with the immutable evaluation cut `86400` (1970-01-02T00:00:00Z) and admits
+one root. The following proposed JSON shows the handoff; angle brackets stand
+for native values returned by the command:
+
+```json
+{
+  "status": "admitted",
+  "evaluation": {"id": "<evaluation-id>", "observed_utc": 86400},
+  "selected": {
+    "evaluation_id": "<evaluation-id>",
+    "request_key": "schedule-tick-v1:86400",
+    "invocation": {"run": "<native-run-id>", "revision": "<native-revision>", "task": "task"}
+  },
+  "next": null
+}
+```
+
+The inspection consumer copies **both** keys from `selected`. It gets the
+same `evaluation_id` and `request_key` and the full `target` (`task`,
+`definition`, `inputs`, `output_contract`) after a read-only join of the
+retained evaluation/request and published exact cut. Without that match,
+inspection fails without a target. The logical occurrence is
+`(operator-test, daily, schedule-tick-v1:86400)`. The evaluation ID identifies
+the exact accepted page that linked it, and the original incarnation fences
+the handoff. A different evaluation with the same request key is not a
+substitute for admission resolution. A wake can select an older pending page,
+so `selected.evaluation_id` need not equal `evaluation.id`; `evaluation`
+is null when no page was accepted or replayed. `selected` is null for
+`no_candidate` or `evaluation_replay`; `waiting` carries the selected pair but
+has `invocation: null`. `next` is a nullable bounded discovery hint from the
+same trigger. An admitted root goes through ordinary native task claims; the
+wake or inspection report gives the consumer no worker grant or task outcome.
+
+If the wake reply is lost, run `resolve` against `FIRST_PROFILE` and its
+original handoff, with no new wake input needed. The report carries independent
+`acceptance` and `admission` objects, each with `status` and `result`.
+A `retained` acceptance result has the same shape as `evaluation` above;
+a `retained` admission result has the same shape as `selected` with a non-null
+invocation. `inconclusive` has `result: null`. With both commits retained the
+consumer can inspect using the pair recovered from `admission.result`.
+Successful commands emit one JSON object on stdout. Invalid input, lookup
+failure, or binding mismatch exits nonzero with a diagnostic and no success
+object. Resolution never discovers new work, resubmits, acknowledges, or
+changes command files.
+
+**Refusal and retry cases.**
+
+| Input or event | Required result |
+| --- | --- |
+| Use a trusted profile for syntactically valid but unregistered `daily-typo`, or attempt to provision a schedule whose output-contract pin has no exact published cut. | Refuse the original wake or registration. No cursor update, request, or root is created. The wake may already have retained a caller command before native refusal. An absent exact cut on point inspection cannot return a different published target. |
+| Run a fresh handoff after revision 1 with no `wake.observed_utc`, or with `86399`. | Missing cut is an invalid request; a cut before the last accepted `86400` is `SCHEDULE_WAKE_REGRESSED`. Neither changes native progress. An inspect selector pairing the first evaluation with `schedule-tick-v1:172800` also fails; that request is not linked to that evaluation. |
+| Use a second fresh handoff with cut `172800` while the first root is still queued. Then cancel the first root before dispatch and resolve the second handoff. | The wake reports `waiting` and keeps the day-two request pending. Resolution returns retained acceptance and inconclusive admission, including after the slot opens; it never creates the day-two root. After an ambiguous reply, retrying a used handoff is refused. Neither a miss nor a newly opened slot authorizes retry of the original command; a later intentional wake is separate. |
+
+**Implementation and check owner.** R32-M4-05 owns the public composition
+with the CLI and native store owners. The deployment provisioner retains the
+only writer path for the profile and uses
+`SqliteTaskStore::{publish_catalog_task_cut, register_daily_schedule}` in
+`crates/flow-store/src/native_task/trigger/catalog.rs`. Bind the public CLI to
+the existing trusted operator adapter and its handoff, retaining the mutation
+path through `prepare_wake` and `CallerCommandFiles::{wake, admit}`. The same
+files and `resolve_acceptance`/`resolve_admission` supply read-only recovery;
+return bounded identity summaries from the checked reads in
+`crates/flow-store/src/schedule_wake/caller_files.rs`, without exposing writable
+decoded commands. For inspection, check the configured deployment and
+registered schedule binding and use `SqliteTaskStore::open_read_only` with
+`resolve_schedule_occurrence_target`; do not use `lookup_trigger_run` alone
+as evidence of the evaluation link. Preserve native bounds and the
+distinction between an unconfirmed write and a pre-write validation failure.
+The public layer needs no new engine, timer, or generic submission route.
+
+For the first public check, extend `operator_journey` in
+`crates/flow-cli/tests/schedule_operator.rs` to call the installed **public**
+CLI and consume its returned selector. Reuse the native fixture and
+independent SQLite oracle to compare the exact evaluation/request, cut and
+root after reopen. Exercise the refusal table, including a lost response and
+a second resolve after cancellation frees the slot. Compare native progress
+and retained command bytes before and after the reads. This is a focused
+manual-wake slice of R32-E, R32-S16, R32-P10 and R32-P11; their broader
+automation and backend exits remain separate.
 
 #### Exact-wheel checks for the schedule and ordered inbox operators
 
