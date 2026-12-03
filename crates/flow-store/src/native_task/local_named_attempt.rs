@@ -1,5 +1,6 @@
 //! Private runner authority: an exact native admission owns the output stages.
 use super::executable_origin::{CheckedNamedOrigin, NamedOriginSubmission, require_deployment};
+use super::named_return_evidence::Evidence;
 use super::*;
 use crate::{
     artifact_verification::named_returns::NamedReturnStorage, native_artifacts::LocalArtifacts,
@@ -9,7 +10,7 @@ use flow_model::{
     ordinary_object::{MAX_OBJECT_BYTES, ObjectFailure},
     result_bundle::{NamedReturnBundle, NamedReturnContract},
 };
-use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, time::Instant};
+use std::{collections::BTreeMap, fs::File, io::Seek, os::fd::OwnedFd, time::Instant};
 
 /// A checked first attempt with optional one-shot fixture stages. This is
 /// deliberately not the existing unbound named completion authority.
@@ -18,6 +19,7 @@ pub struct LocalNamedOriginAttempt<'a> {
     admission: Admission,
     origin: CheckedNamedOrigin<'a>,
     stages: Option<BTreeMap<String, File>>,
+    installed: Option<NamedReturnBundle>,
 }
 
 /// Trusted local fixture projection. Descriptors are in contract slot order.
@@ -138,6 +140,7 @@ impl LocalNamedAttempt {
 /// Only this module constructs the additional authority checked by the writer.
 pub(super) enum Authority<'a> {
     Producer(&'a LocalNamedAttempt),
+    OriginProducer(&'a LocalNamedOriginAttempt<'a>),
     Consumer(&'a LocalNamedConsumer),
     ExecutableOrigin(&'a LocalExecutableAttempt<'a>),
 }
@@ -149,6 +152,7 @@ impl Authority<'_> {
         contract: Option<&NamedReturnContract>,
         named: Option<&NamedReturnBundle>,
         ordinary: Option<&flow_model::result_bundle::ResultBundle>,
+        replay: bool,
     ) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Producer(attempt) => {
@@ -167,6 +171,28 @@ impl Authority<'_> {
                     None,
                     None,
                 )?;
+                Ok(None)
+            }
+            Self::OriginProducer(attempt) => {
+                if attempt.admission.fence != completion.fence
+                    || completion.status != OutcomeStatus::Succeeded
+                    || Some(attempt.origin.contract()) != contract
+                    || ordinary.is_some()
+                    || named.is_none()
+                    || attempt.installed.as_ref() != named
+                    || !(if replay {
+                        attempt.origin.matches_accepted_producer(tx)?
+                    } else {
+                        placement::registered_slot(
+                            tx,
+                            &completion.fence.deployment,
+                            &completion.fence.worker_incarnation,
+                        )?;
+                        attempt.origin.matches_live_producer(tx)?
+                    })
+                {
+                    return Err(Rejection::Conflict.into());
+                }
                 Ok(None)
             }
             Self::Consumer(attempt) if contract.is_none() && named.is_none() => {
@@ -206,6 +232,7 @@ impl SqliteTaskStore {
             admission,
             origin,
             stages: None,
+            installed: None,
         }))
     }
 
@@ -251,6 +278,113 @@ impl SqliteTaskStore {
             worker,
             writers,
         })
+    }
+
+    /// Consume the exact successful exchange once, using only the original
+    /// descriptor set. The trusted runner must not call this with an unknown
+    /// exchange. Any failed call leaves no authority for a second install.
+    #[doc(hidden)]
+    pub fn complete_local_named_origin_staged(
+        &mut self,
+        attempt: &mut LocalNamedOriginAttempt<'_>,
+        reply: &[u8],
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt> {
+        self.install_local_named_origin_reply(attempt, reply, cas, deadline)?;
+        self.complete_installed_local_named_origin(attempt, cas, deadline)
+    }
+
+    pub(super) fn install_local_named_origin_reply(
+        &self,
+        attempt: &mut LocalNamedOriginAttempt<'_>,
+        reply: &[u8],
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<()> {
+        require(attempt.installed.is_none())?;
+        // Leave Some(empty) even on refusal: this attempt never lends again.
+        let mut stages = std::mem::take(attempt.stages.as_mut().ok_or(Rejection::Conflict)?);
+        self.verify_local_named_origin_attempt(attempt)?;
+        let contract = attempt.origin.contract();
+        let sizes = origin_reply_sizes(reply)?;
+        require(stages.keys().eq(contract.slots().keys()) && sizes.keys().eq(stages.keys()))?;
+        // Linux SCM_RIGHTS retains the shared open-file position. The bounded
+        // JSON writer is sequential, so a valid-looking truncated or extended
+        // prefix must still match the position left on its original file.
+        for (name, file) in &mut stages {
+            let size = sizes[name];
+            require(size > 0 && size <= contract.slots()[name].max_bytes)?;
+            if file.stream_position().map_err(CommandError::Io)? != size {
+                return Err(Rejection::Conflict.into());
+            }
+        }
+        let mut refs = Vec::with_capacity(stages.len());
+        for (name, file) in stages {
+            let reference = ordinary_output_stage::install(
+                file,
+                cas,
+                contract.slots()[&name].max_bytes,
+                sizes[&name],
+                deadline,
+            )
+            .map_err(|_| CommandError::Artifact(flow_model::Error("NAMED_STAGE_INSTALL")))?;
+            refs.push((name, reference));
+        }
+        attempt.installed = Some(
+            NamedReturnBundle::new_named(local_preview::NAMESPACE, contract, refs)
+                .map_err(CommandError::Artifact)?,
+        );
+        Ok(())
+    }
+
+    pub(super) fn complete_installed_local_named_origin(
+        &mut self,
+        attempt: &LocalNamedOriginAttempt<'_>,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt> {
+        let bundle = attempt.installed.as_ref().ok_or(Rejection::Conflict)?;
+        let storage = NamedReturnStorage::default().with_local(cas);
+        let verified = storage
+            .verify(
+                &self.deployment.namespace,
+                attempt.origin.contract(),
+                bundle,
+                MAX_OBJECT_BYTES,
+                deadline,
+            )
+            .map_err(CommandError::Artifact)?;
+        self.complete_origin_with(attempt, Evidence::Verified(verified))
+    }
+
+    /// Compare the prepared outcome with the original accepted receipt. This
+    /// cannot publish an absent receipt and does not require source or CAS.
+    #[doc(hidden)]
+    pub fn replay_local_named_origin(
+        &mut self,
+        attempt: &LocalNamedOriginAttempt<'_>,
+    ) -> Result<Receipt> {
+        let bundle = attempt.installed.as_ref().ok_or(Rejection::Conflict)?;
+        self.complete_origin_with(attempt, Evidence::Replay(bundle))
+    }
+
+    fn complete_origin_with(
+        &mut self,
+        attempt: &LocalNamedOriginAttempt<'_>,
+        evidence: Evidence<'_>,
+    ) -> Result<Receipt> {
+        let bundle = evidence.bundle();
+        let completion = completion(&attempt.admission, bundle.status(), bundle.outcome_digest());
+        self.complete_with(
+            &completion,
+            None,
+            None,
+            None,
+            false,
+            Some(evidence),
+            Some(Authority::OriginProducer(attempt)),
+        )
     }
 
     /// Claim through the ordinary native fence transition, with exact private plan pins.
@@ -300,7 +434,7 @@ impl SqliteTaskStore {
         deadline: Instant,
     ) -> Result<Receipt> {
         let bundle = attempt.installed.as_ref().ok_or(Rejection::Conflict)?;
-        let completion = completion(attempt, bundle.status(), bundle.outcome_digest());
+        let completion = completion(&attempt.admission, bundle.status(), bundle.outcome_digest());
         // Exact replay is metadata-only. A commit-ID collision is compared
         // by the existing writer and cannot acquire new publication authority.
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
@@ -343,7 +477,7 @@ impl SqliteTaskStore {
         failure: Option<ObjectFailure>,
     ) -> Result<Receipt> {
         let completion = completion(
-            attempt,
+            &attempt.admission,
             OutcomeStatus::Failed,
             failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
         );
@@ -359,8 +493,8 @@ impl SqliteTaskStore {
     }
 }
 
-fn completion(attempt: &LocalNamedAttempt, status: OutcomeStatus, outcome: String) -> Completion {
-    let fence = attempt.admission.fence.clone();
+fn completion(admission: &Admission, status: OutcomeStatus, outcome: String) -> Completion {
+    let fence = admission.fence.clone();
     let commit = format!("local:{}", fence.attempt);
     Completion {
         fence,
@@ -368,4 +502,27 @@ fn completion(attempt: &LocalNamedAttempt, status: OutcomeStatus, outcome: Strin
         status,
         outcome,
     }
+}
+
+fn origin_reply_sizes(reply: &[u8]) -> Result<BTreeMap<String, u64>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        version: u8,
+        status: String,
+        size: BTreeMap<String, u64>,
+    }
+    let wire = flow_model::json::parse(
+        reply,
+        flow_model::Limits {
+            bytes: 1024,
+            depth: 4,
+            nodes: 32,
+            integer_digits: 20,
+        },
+    )
+    .map_err(|_| Rejection::Invalid)?;
+    let reply: Reply = serde_json::from_value(wire).map_err(|_| Rejection::Invalid)?;
+    require(reply.version == 1 && reply.status == "object")?;
+    Ok(reply.size)
 }

@@ -1,7 +1,7 @@
 # Named return from an admitted executable origin (R32-M4-02)
 
-This is a private builder, SQLite submission and producer first-attempt
-fence, not an enabled named execution route. The checked scalar origin and the private unbound named
+This is a private SQLite named producer fixture through fenced acceptance,
+not an enabled public execution route. The checked scalar origin and private unbound named
 native graph are separate. Neither fixture runs a workspace-admitted named
 body. See [result bundles](result-bundles.md) and
 [exact asset-port planning](scopes/core.md#exact-asset-port-planning-finite-native-slice).
@@ -88,7 +88,21 @@ to the asset planner or invent an acceptance cut for it.
    import-free producer may return a literal map of the exact names to
    scalar expressions; it writes each through the existing JSON encoder.
    Its reply reports only staged prefix lengths, not accepted output.
-   There is no CAS installation or completion authority in this path.
+   `complete_local_named_origin_staged` consumes the successful reply and the
+   original full descriptor set once. The reply must name every exact slot
+   and its length must match the shared file position left by the sequential
+   JSON encoder. Each prefix is sealed and installed using the existing
+   durable CAS path; the full verified named bundle then goes through the
+   existing acceptance writer. Inside that transaction the named-origin
+   authority rechecks the original producer fence, graph, pins and contract;
+   the receipt, terminal state and outbox commit together. A rejected write
+   can leave uncredited CAS bytes. This path does not reclaim them.
+
+   `replay_local_named_origin` compares the retained origin and original
+   accepted receipt against the handle's prepared bundle and does not open
+   source, stages or CAS. It cannot publish an absent receipt or retry an
+   unknown exchange. A producer with no confirmed reply must not relend or
+   submit fabricated lengths; the native loss policy still applies.
 3. **Consumer and replay.** At `LocalNamedInput::resolve` use the same native
    claim snapshot to join the producer’s retained origin/contract to the
    planned edge and accepted receipt; don't resolve in a separate read before
@@ -146,18 +160,21 @@ fail live re-verification. The scalar origin builder still refuses this graph.
 The subprocess fixture uses the same exported workspace and
 `RF_PORT_ORIGIN_PYTHON` / `RF_PORT_ORIGIN_WRONG_PYTHON` (isolated CPython
 3.13 and 3.11 with this checkout's SDK). Run
-`cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_stages_only_exact_slots_without_publication -- --ignored`.
-It sees `false` and `20` in separate extents and no native receipt. Changed
+`cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_stages_and_accepts_exact_slots -- --ignored`.
+It sees `false` and `20` in separate extents, accepts both under the original
+fence, and replays from reopened SQLite with captured source and CAS files
+unavailable. No consumer runs. Changed
 source, callable, wrong actual interpreter, changed codec/slot, missing or
 substituted descriptor, and the ordinary worker are refused with no task
 reply and untouched original extents. The native test refuses lending on
-stale fences and changed retained identity.
+stale fences and changed retained identity. Native acceptance controls also
+refuse a false length, incomplete or duplicate reply, expired fence, damaged
+peer pin and unbound acceptance; transaction abort retains neither receipt,
+outbox nor terminal progress, even with independently readable CAS bytes.
 
-At the next acceptance boundary, seal and verify both attempt-owned prefixes
-before installing exact bytes, and bind the retained origin to the original
-completion authority. An unconfirmed reply is not permission to relend or
-repeat. Then join the planned consumer to the original accepted receipt.
-Inject acceptance rollback to prove neither receipt nor outbox survives. Confirm
+At the next boundary, join the planned consumer to the exact original
+accepted receipt without treating named result success as asset evidence.
+Confirm
 metadata-only reopen/replay with source and CAS unavailable. Test historical
 cut refusal separately from the cut-free planned path; do not claim a positive
 historical reader or installed/public qualification from these tests.

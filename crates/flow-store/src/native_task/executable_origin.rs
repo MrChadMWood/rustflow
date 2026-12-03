@@ -260,6 +260,10 @@ pub(super) struct CheckedNamedOrigin<'a> {
 
 #[cfg(target_os = "linux")]
 impl<'a> CheckedNamedOrigin<'a> {
+    pub(super) fn contract(&self) -> &'a NamedReturnContract {
+        self.submission.3
+    }
+
     pub(super) fn producer_selection(
         &self,
     ) -> (&'a str, &'a NamedReturnContract, ExecutableWorkerPin) {
@@ -289,17 +293,21 @@ impl<'a> CheckedNamedOrigin<'a> {
 
     /// The shared attempt insert calls this under the same writer transaction.
     pub(super) fn check_first_claim(&self, conn: &Connection, id: &InvocationId) -> Result<()> {
-        if &self.producer().id != id || !self.matches(conn, false)? {
+        if &self.producer().id != id || !self.matches(conn, 0, "ready")? {
             return Err(Rejection::Conflict.into());
         }
         Ok(())
     }
 
     pub(super) fn matches_live_producer(&self, conn: &Connection) -> Result<bool> {
-        self.matches(conn, true)
+        self.matches(conn, 1, "claimed")
     }
 
-    fn matches(&self, conn: &Connection, live_producer: bool) -> Result<bool> {
+    pub(super) fn matches_accepted_producer(&self, conn: &Connection) -> Result<bool> {
+        self.matches(conn, 1, "accepted")
+    }
+
+    fn matches(&self, conn: &Connection, epoch: i64, state: &str) -> Result<bool> {
         let (_, _, producer, contract, consumer, input) = self.submission;
         matches_named_in_state(
             conn,
@@ -308,7 +316,7 @@ impl<'a> CheckedNamedOrigin<'a> {
             consumer,
             input,
             &self.canonical,
-            live_producer,
+            (epoch, state),
         )
     }
 }
@@ -463,7 +471,15 @@ pub(super) fn matches_named(
     input: &LocalNamedInput,
     canonical: &[u8],
 ) -> Result<bool> {
-    matches_named_in_state(conn, producer, contract, consumer, input, canonical, false)
+    matches_named_in_state(
+        conn,
+        producer,
+        contract,
+        consumer,
+        input,
+        canonical,
+        (0, "ready"),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -474,7 +490,7 @@ fn matches_named_in_state(
     consumer: &Invocation,
     input: &LocalNamedInput,
     canonical: &[u8],
-    live_producer: bool,
+    producer_state: (i64, &str),
 ) -> Result<bool> {
     match (
         read_invocation(conn, &producer.id)?,
@@ -486,15 +502,32 @@ fn matches_named_in_state(
     }
     for invocation in [producer, consumer] {
         let id = &invocation.id;
-        let live = live_producer && id == &producer.id;
-        let (epoch, state) = if live { (1, "claimed") } else { (0, "ready") };
+        let (epoch, state) = if id == &producer.id {
+            producer_state
+        } else {
+            (0, "ready")
+        };
+        let attempt_state = if state == "claimed" {
+            "dispatch"
+        } else {
+            state
+        };
         let exact = conn.query_row(
             "SELECT origin_required = 1 AND executable_origin IS ?4
                AND epoch = ?5 AND state = ?6
                AND NOT EXISTS (SELECT 1 FROM attempt a WHERE (run,revision,task) = (?1,?2,?3)
-                   AND (?5 = 0 OR a.epoch <> ?5 OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))
+                   AND (?5 = 0 OR a.epoch <> ?5 OR a.state <> ?7
+                        OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-            params![id.run, id.revision, id.task, canonical, epoch, state],
+            params![
+                id.run,
+                id.revision,
+                id.task,
+                canonical,
+                epoch,
+                state,
+                attempt_state
+            ],
             |row| row.get::<_, bool>(0),
         )?;
         if !exact || !write_scope::matches_declaration(conn, id, None)? {

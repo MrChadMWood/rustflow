@@ -239,6 +239,179 @@ fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
     );
 
     probe_named_origin_producer_claim(scratch.path(), tuple);
+    probe_named_origin_acceptance(scratch.path(), tuple);
+}
+
+fn probe_named_origin_acceptance(root: &std::path::Path, tuple: NamedOriginSubmission<'_>) {
+    use crate::native_artifacts::LocalArtifacts;
+    use flow_model::artifact_ref::ArtifactRef;
+    use std::{
+        io::Write,
+        os::unix::fs::DirBuilderExt,
+        time::{Duration, Instant},
+    };
+    let reply = br#"{"version":1,"status":"object","size":{"left":5,"right":2}}"#;
+    for label in [
+        "wrong-length",
+        "missing",
+        "duplicate",
+        "stale",
+        "changed-pin",
+        "rollback",
+        "replay",
+    ] {
+        let db = root.join(format!("accept-{label}.sqlite"));
+        let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+        let authority = store.deployment().clone();
+        store.submit_local_named_origin(&authority, tuple).unwrap();
+        let worker = store.register_worker("fixture").unwrap();
+        let mut attempt = store
+            .claim_local_named_origin(&authority, tuple, &worker, 30_000)
+            .unwrap()
+            .unwrap();
+        let writers = store
+            .lend_local_named_origin_stages(&mut attempt)
+            .unwrap()
+            .writers;
+        for (fd, value) in writers.into_iter().zip([b"false".as_slice(), b"20"]) {
+            std::fs::File::from(fd).write_all(value).unwrap();
+        }
+        let raw = Connection::open(&db).unwrap();
+        let cas_root = root.join(format!("cas-{label}"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&cas_root)
+            .unwrap();
+        let cas = LocalArtifacts::initialize(&cas_root, NAMESPACE).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let commit = format!("local:{}", attempt.admission().fence.attempt);
+        let left = ArtifactRef::local(NAMESPACE, &blob_digest(b"false"), 5).unwrap();
+        match label {
+            "wrong-length" | "missing" | "duplicate" => {
+                let wrong = match label {
+                    // "2" is valid JSON, but it's not the worker's complete prefix.
+                    "wrong-length" => {
+                        br#"{"version":1,"status":"object","size":{"left":5,"right":1}}"#.as_slice()
+                    }
+                    "missing" => br#"{"version":1,"status":"object","size":{"left":5}}"#,
+                    _ => {
+                        br#"{"version":1,"status":"object","size":{"left":5,"right":2,"right":2}}"#
+                    }
+                };
+                assert!(
+                    store
+                        .complete_local_named_origin_staged(&mut attempt, wrong, &cas, deadline)
+                        .is_err()
+                );
+                assert!(
+                    cas.read_verified(&left, 5, deadline).is_err(),
+                    "validate all slots before install"
+                );
+            }
+            "stale" | "changed-pin" => {
+                // Install and verify the original extents, then fault the DB
+                // before the writer; durable bytes alone must not authorize it.
+                store
+                    .install_local_named_origin_reply(&mut attempt, reply, &cas, deadline)
+                    .unwrap();
+                if label == "stale" {
+                    raw.execute("UPDATE attempt SET deadline = 0", []).unwrap();
+                } else {
+                    raw.execute(
+                        "UPDATE invocation SET executable_origin = x'00' WHERE task = 'down'",
+                        [],
+                    )
+                    .unwrap();
+                }
+                let expected = if label == "stale" {
+                    Rejection::Stale
+                } else {
+                    Rejection::Conflict
+                };
+                assert!(
+                    matches!(store.complete_installed_local_named_origin(&attempt, &cas, deadline),
+                    Err(CommandError::Rejected(reason)) if reason == expected)
+                );
+                assert_eq!(cas.read_verified(&left, 5, deadline).unwrap(), b"false");
+            }
+            "rollback" => {
+                raw.execute_batch(
+                    "CREATE TRIGGER fail_accept BEFORE UPDATE OF state ON invocation
+                    WHEN NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+                )
+                .unwrap();
+                assert!(matches!(
+                    store.complete_local_named_origin_staged(&mut attempt, reply, &cas, deadline),
+                    Err(CommandError::Sqlite(_))
+                ));
+                assert_eq!(cas.read_verified(&left, 5, deadline).unwrap(), b"false");
+                raw.execute_batch("DROP TRIGGER fail_accept").unwrap();
+            }
+            "replay" => {
+                let receipt = store
+                    .complete_local_named_origin_staged(&mut attempt, reply, &cas, deadline)
+                    .unwrap();
+                let (_, bundle) = store.lookup_named_bundle(&commit).unwrap().unwrap();
+                let storage =
+                    crate::artifact_verification::named_returns::NamedReturnStorage::default();
+                assert!(
+                    store
+                        .complete_named_bundle(&receipt.completion, &bundle, &storage, 0, deadline)
+                        .is_err()
+                );
+                assert!(
+                    store
+                        .complete_local_named_origin_staged(&mut attempt, reply, &cas, deadline)
+                        .is_err()
+                );
+                drop(cas);
+                std::fs::remove_dir_all(&cas_root).unwrap();
+                assert_eq!(store.replay_local_named_origin(&attempt).unwrap(), receipt);
+                raw.execute(
+                    "UPDATE invocation SET executable_origin = x'00' WHERE task = 'down'",
+                    [],
+                )
+                .unwrap();
+                assert!(store.replay_local_named_origin(&attempt).is_err());
+                assert_eq!(
+                    raw.query_row("SELECT count(*) FROM outcome_outbox", [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                assert_eq!(
+                    store.lookup_named_bundle(&commit).unwrap(),
+                    Some((receipt, bundle))
+                );
+                continue;
+            }
+            _ => unreachable!(),
+        }
+        assert!(store.replay_local_named_origin(&attempt).is_err());
+        assert!(
+            store
+                .complete_local_named_origin_staged(&mut attempt, reply, &cas, deadline)
+                .is_err()
+        );
+        assert!(store.lend_local_named_origin_stages(&mut attempt).is_err());
+        assert!(store.lookup_named_bundle(&commit).unwrap().is_none());
+        assert_eq!(
+            raw.query_row(
+                "SELECT (SELECT count(*) FROM outcome_outbox), (SELECT state FROM attempt),
+                    (SELECT state FROM invocation WHERE task='up'),
+                    (SELECT state FROM invocation WHERE task='down')",
+                [],
+                |row| Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?
+                )),
+            )
+            .unwrap(),
+            (0, "dispatch".into(), "claimed".into(), "ready".into())
+        );
+    }
 }
 
 fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginSubmission<'_>) {

@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real exported named workspace and isolated CPython 3.13/3.11 with checkout SDK"]
-    fn admitted_named_origin_child_stages_only_exact_slots_without_publication() {
+    fn admitted_named_origin_child_stages_and_accepts_exact_slots() {
         let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
         let python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
         let wrong_python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_WRONG_PYTHON").unwrap());
@@ -499,14 +499,53 @@ mod tests {
             let mut right = [0; 2];
             attempt.read_stage_prefix("left", &mut left).unwrap();
             attempt.read_stage_prefix("right", &mut right).unwrap();
+            let commit = format!("local:{}", attempt.admission().fence.attempt);
+            assert!(store.lookup(&commit).unwrap().is_none());
             if case == "positive" {
-                let response: serde_json::Value = serde_json::from_slice(&reply.unwrap()).unwrap();
+                use flow_store::native_artifacts::LocalArtifacts;
+                use std::os::unix::fs::DirBuilderExt;
+                let reply = reply.unwrap();
+                let response: serde_json::Value = serde_json::from_slice(&reply).unwrap();
                 assert_eq!(
                     response,
                     serde_json::json!({"version":1,"status":"object","size":{"left":5,"right":2}})
                 );
                 assert_eq!(&left, b"false");
                 assert_eq!(&right, b"20");
+                let cas_root = root.parent().unwrap().join("named-origin-cas");
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&cas_root)
+                    .unwrap();
+                let cas = LocalArtifacts::initialize(&cas_root, super::super::NAMESPACE).unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let receipt = store
+                    .complete_local_named_origin_staged(&mut attempt, &reply, &cas, deadline)
+                    .unwrap();
+                assert_eq!(receipt.completion.commit, commit);
+                let (retained, bundle) = store.lookup_named_bundle(&commit).unwrap().unwrap();
+                assert_eq!(retained, receipt);
+                for (slot, bytes) in [("left", b"false".as_slice()), ("right", b"20")] {
+                    assert_eq!(
+                        cas.read_verified(&bundle.proposal().slots()[slot], 32, deadline)
+                            .unwrap(),
+                        bytes,
+                    );
+                }
+                assert!(store.materializations(&commit).unwrap().is_empty());
+                assert!(store.ready(None, 10).unwrap().ready.is_empty());
+                drop(store);
+                drop(cas);
+                std::fs::remove_dir_all(&cas_root).unwrap();
+                let digest = origin.source_digest().strip_prefix("sha256:").unwrap();
+                let path = root.join(format!("source-{digest}.utf8"));
+                let offline = path.with_extension("offline");
+                std::fs::rename(&path, &offline).unwrap();
+                let result = SqliteTaskStore::open(&db)
+                    .unwrap()
+                    .replay_local_named_origin(&attempt);
+                std::fs::rename(offline, path).unwrap(); // keep the other fixture cases reusable
+                assert_eq!(result.unwrap(), receipt);
             } else {
                 assert!(
                     reply.is_err(),
@@ -515,8 +554,6 @@ mod tests {
                 assert_eq!(left, [0; 5], "{case}");
                 assert_eq!(right, [0; 2], "{case}");
             }
-            let commit = format!("local:{}", attempt.admission().fence.attempt);
-            assert!(store.lookup(&commit).unwrap().is_none());
         }
     }
 

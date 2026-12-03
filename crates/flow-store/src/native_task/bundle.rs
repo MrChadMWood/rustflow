@@ -313,23 +313,32 @@ impl SqliteTaskStore {
             let fence = &completion.fence;
             let private_task = super::named_returns::private_task(tx, &fence.invocation)?;
             #[cfg(target_os = "linux")]
-            let origin = matches!(private, Some(PrivateAuthority::ExecutableOrigin(_)));
+            let scalar_origin = matches!(private, Some(PrivateAuthority::ExecutableOrigin(_)));
             #[cfg(not(target_os = "linux"))]
-            let origin = false;
-            if private_task != (private.is_some() && !origin)
+            let scalar_origin = false;
+            #[cfg(target_os = "linux")]
+            let named_origin = matches!(private, Some(PrivateAuthority::OriginProducer(_)));
+            #[cfg(not(target_os = "linux"))]
+            let named_origin = false;
+            let origin = scalar_origin || named_origin;
+            if private_task != (private.is_some() && !scalar_origin)
                 || super::executable_origin::guarded(tx, &fence.invocation)? != origin
                 || (origin && (capture.is_some() || confirmation.is_some() || local_artifact))
             {
                 return Err(Rejection::Conflict.into());
             }
             let named_contract = super::named_returns::read_contract(tx, &fence.invocation)?;
+            let prior_receipt = lookup(tx, &deployment.namespace, &completion.commit)?;
+            if named_origin && prior_receipt.is_none() && matches!(named, Some(NamedEvidence::Replay(_))) {
+                return Err(Rejection::Conflict.into());
+            }
             #[cfg(target_os = "linux")]
             let link = private.as_ref().map(|authority| {
-                authority.check(tx, completion, named_contract.as_ref(), named.as_ref().map(NamedEvidence::bundle), bundle)
+                authority.check(tx, completion, named_contract.as_ref(), named.as_ref().map(NamedEvidence::bundle), bundle, prior_receipt.is_some())
             }).transpose()?.flatten();
             #[cfg(not(target_os = "linux"))]
             let link: Option<Vec<u8>> = None;
-            if let Some(receipt) = lookup(tx, &deployment.namespace, &completion.commit)? {
+            if let Some(receipt) = prior_receipt {
                 // Compare the full fenced command and the exact canonical bytes (or
                 // their absence); a digest-only acceptance cannot later gain a bundle.
                 if &receipt.completion != completion {
