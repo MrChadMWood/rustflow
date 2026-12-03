@@ -131,6 +131,18 @@ pub struct SdkNamedProducerEvidence<'a> {
     origin_pin: &'a [u8],
 }
 
+/// The original claim joined to an independently prepared origin. A native
+/// snapshot only: a future worker exchange must consume and recheck this join.
+pub struct BoundSdkNamedProducer<'a> {
+    attempt: SdkNamedProducerAttempt<'a>,
+}
+
+impl BoundSdkNamedProducer<'_> {
+    pub fn verify(&self, native: &SqliteTaskStore) -> Result<SdkNamedProducerEvidence<'_>> {
+        native.verify_sdk_named_producer(&self.attempt)
+    }
+}
+
 impl SdkNamedProducerEvidence<'_> {
     pub fn fence(&self) -> &Fence {
         self.fence
@@ -189,6 +201,21 @@ impl SqliteTaskStore {
             lease_until_ms,
             origin_pin: &attempt.origin.canonical,
         })
+    }
+
+    /// Move the one original attempt into the pre-import handoff. Both
+    /// success and refusal take ownership; inspection cannot recreate it.
+    #[doc(hidden)]
+    pub fn bind_sdk_named_producer<'a>(
+        &self,
+        attempt: SdkNamedProducerAttempt<'a>,
+        prepared_origin: &SdkNamedOrigin,
+    ) -> Result<BoundSdkNamedProducer<'a>> {
+        if attempt.origin.canonical != prepared_origin.canonical {
+            return Err(Rejection::Conflict.into());
+        }
+        self.verify_sdk_named_producer(&attempt)?;
+        Ok(BoundSdkNamedProducer { attempt })
     }
 
     /// Verify just the pending metadata in one active deployment snapshot.

@@ -1,5 +1,8 @@
 //! Fresh literal-task worker; durable completion/release is parent-owned after
 //! the separately observed local exit, never a worker's ACK or stdout assertion.
+#[doc(hidden)]
+pub mod sdk_named;
+
 use crate::{ipc, python_worker, supervisor::GatedChild};
 use flow_model::{
     Error, identity, json,

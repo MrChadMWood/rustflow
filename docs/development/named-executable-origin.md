@@ -217,6 +217,30 @@ exercises deployment, worker, lease, pin, unbound claim and generic completion
 refusals. A read-only reopen verifies the winner, observes renewal, and
 rejects changed peer or fence metadata and the expired lease.
 
+### Native pre-import handoff
+
+`PreparedSdkNamedProducer` independently derives the origin and producer
+selector from the authenticated construction. It checks the reviewed
+interpreter identity, image and ABI, source bytes, and shipped SDK digest
+and size using the same loader preparation as the isolated loader probe.
+Binding moves the original attempt into `SdkNamedPreImport` and compares
+that prepared origin with the live fence and both retained native rows.
+There is no way to reconstruct the original owned attempt from the read
+snapshot. The fixture verifies the real right-slot join and refuses an
+expired lease, a changed peer pin, or a second claim after loss of the
+pre-import owner. It starts no worker.
+
+The remaining shared wire decision is how to represent this authority at
+sequence 1 of the existing `EXECUTE_PERMISSION` exchange. The current
+payload requires committed workspace permit and plan IDs. A proposed
+mutually exclusive native SDK producer variant carries the exact fence,
+lease deadline, canonical origin pin, and an explicit resolve-only action,
+bound to the same prepared channel. The emitter must consume the joined
+attempt and recheck it at release; the child must check the producer role,
+source, SDK, and actual interpreter before evaluating the module. A lost
+response must not reopen the exchange. The native join does not emit this
+frame or establish these worker-side properties.
+
 ## Test boundary
 
 Run `cargo test --offline -p flow-store --test origin_named_contract`. With

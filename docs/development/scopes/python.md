@@ -175,7 +175,9 @@ result codec, `LocalNamedInput` and required-success predecessor. The
 describes the transaction, metadata-only replay, and claim refusals. The
 explicit [first producer attempt](../named-executable-origin.md#sdk-producers-first-native-attempt)
 now supplies live SQLite fence, lease and exact origin evidence for the next
-permission boundary.
+permission boundary. The [native pre-import handoff](../named-executable-origin.md#native-pre-import-handoff)
+joins that attempt to independently checked producer loader inputs before a
+worker frame is prepared.
 
 Executable integration needs the following shared decisions:
 

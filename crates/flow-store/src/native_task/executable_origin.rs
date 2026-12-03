@@ -24,7 +24,9 @@ const MAX_SOURCE_BYTES: usize = 64 * 1024;
 #[cfg(target_os = "linux")]
 mod sdk_named;
 #[cfg(target_os = "linux")]
-pub use sdk_named::{SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence};
+pub use sdk_named::{
+    BoundSdkNamedProducer, SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence,
+};
 
 /// An opaque, checked submission/read expectation, not a worker token. It
 /// can only be built from a store-verified registered port origin and the

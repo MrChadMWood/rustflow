@@ -3,7 +3,10 @@
 use flow_model::{
     Error,
     native_task::{Rejection, TaskCommands},
+    profile::OperationalProfile,
 };
+use flow_runtime::task_worker::sdk_named::PreparedSdkNamedProducer;
+use flow_store::ConstructedNamedPlan;
 use flow_store::native_task::{CommandError, SdkNamedOrigin, SqliteTaskStore, local_preview};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -13,6 +16,42 @@ use std::path::Path;
 pub(crate) mod producer_attempt;
 
 const DATABASE: Error = Error("NAMED_NATIVE_DATABASE");
+
+pub(crate) fn preimport(
+    proof: &ConstructedNamedPlan,
+    profile: &OperationalProfile,
+    database: &Path,
+    interpreter: &Path,
+) -> Result<Value, Error> {
+    let prepared = PreparedSdkNamedProducer::prepare(proof, profile, interpreter)?;
+    let origin =
+        SdkNamedOrigin::new(proof, profile).map_err(|_| Error("NAMED_NATIVE_PROJECTION"))?;
+    let mut native = SqliteTaskStore::open(database).map_err(|_| DATABASE)?;
+    let deployment = native.deployment().clone();
+    let worker = native
+        .register_worker("named-preimport-probe")
+        .map_err(|_| DATABASE)?;
+    let attempt = native
+        .claim_sdk_named_producer(&deployment, &origin, &worker, 15_000)
+        .map_err(|_| Error("NAMED_NATIVE_PREIMPORT_REFUSED"))?
+        .ok_or(Error("NAMED_NATIVE_PREIMPORT_NO_ATTEMPT"))?;
+    crate::pause("NAMED_PREIMPORT_BEFORE_BIND", &Value::Null, 0)?;
+    let bound = prepared.bind(&native, attempt)?;
+    crate::pause("NAMED_PREIMPORT_BOUND", &Value::Null, 0)?;
+    let evidence = bound
+        .native()
+        .verify(&native)
+        .map_err(|_| Error("NAMED_NATIVE_PREIMPORT_REFUSED"))?;
+    Ok(json!({
+        "state": "NAMED_PREIMPORT_BOUND",
+        "fence": evidence.fence(),
+        "lease_until_ms": evidence.lease_until_ms(),
+        "selector": bound.selector(),
+        "sdk_digest": bound.loader().package().description()["sha256"],
+        "source_digest": bound.loader().task()["source_record"]["payload"]["original_digest"],
+        "execution_authorized": false,
+    }))
+}
 
 pub(crate) fn probe(origin: &SdkNamedOrigin, database: &Path) -> Result<Value, Error> {
     let fresh = !database.try_exists().map_err(|_| DATABASE)?;

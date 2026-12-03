@@ -62,6 +62,75 @@ class NamedPlanConstruction(unittest.TestCase):
             native, _, capture = self.check_construction(Path(tmp), "right", verify_loader=False)
             self.check_producer_attempt(native, capture[1])
 
+    def test_sdk_preimport_binds_native_attempt_without_releasing_it(self):
+        with tempfile.TemporaryDirectory(prefix="named-preimport-") as tmp:
+            native, retained, _ = self.check_construction(Path(tmp), "right", verify_loader=False)
+            for fault in (None, "lease", "peer", "lease-after-bind", "lost-owner"):
+                with self.subTest(fault=fault):
+                    db = native[-1].with_name(f"preimport-{fault}.db")
+                    self.call([*native[:-1], db])
+                    command = [
+                        native[0], "named-native-preimport", *native[2:-1], db,
+                        os.environ["RF_NAMED_PLAN_PYTHON"],
+                    ]
+                    with subprocess.Popen(
+                        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True,
+                    ) as child:
+                        try:
+                            self.expect_preimport_state(child, "NAMED_PREIMPORT_BEFORE_BIND")
+                            if fault in (None, "lease-after-bind", "lost-owner"):
+                                child.stdin.write("release\n")
+                                child.stdin.flush()
+                                self.expect_preimport_state(child, "NAMED_PREIMPORT_BOUND")
+                            if fault == "lost-owner":
+                                child.kill()
+                                child.communicate(timeout=20)
+                            else:
+                                self.change_preimport_state(db, fault)
+                                stdout, stderr = child.communicate("release\n", timeout=20)
+                                if fault is None:
+                                    self.assertEqual(child.returncode, 0, stderr)
+                                    result = json.loads(stdout)
+                                    self.assertEqual(result["state"], "NAMED_PREIMPORT_BOUND")
+                                    self.assertIs(result["execution_authorized"], False)
+                                    self.assertEqual(result["fence"]["epoch"], 1)
+                                    self.assertEqual(
+                                        result["selector"],
+                                        {"module": retained["module"], "qualname": retained["producer_qualname"]},
+                                    )
+                                    self.assertEqual(result["source_digest"], retained["source_digest"])
+                                    self.assertEqual(result["sdk_digest"], retained["sdk_bundle"]["digest"])
+                                else:
+                                    self.assertEqual(
+                                        (child.returncode, stdout, stderr),
+                                        (1, "", "NAMED_NATIVE_PREIMPORT_REFUSED\n"),
+                                    )
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+                    self.assert_refused(command, "NAMED_NATIVE_PREIMPORT_NO_ATTEMPT")
+                    with database(db) as sql:
+                        self.assertEqual(
+                            sql.execute("SELECT task, epoch FROM attempt").fetchall(),
+                            [("producer", 1)],
+                        )
+                        self.assertEqual(sql.execute("SELECT count(*) FROM accepted").fetchone()[0], 0)
+
+    def expect_preimport_state(self, child, state):
+        self.assertTrue(select.select([child.stdout], [], [], 20)[0])
+        self.assertEqual(json.loads(child.stdout.readline())["state"], state)
+
+    def change_preimport_state(self, db, fault):
+        with database(db) as sql:
+            if fault in ("lease", "lease-after-bind"):
+                sql.execute("UPDATE attempt SET deadline = 0")
+            if fault == "peer":
+                sql.execute(
+                    "UPDATE invocation SET executable_origin = ? WHERE task = 'consumer'",
+                    (b"changed",),
+                )
+
     def check_construction(self, path, slot, *, verify_loader=True):
         workspace = path / "workspace"
         self.call(
