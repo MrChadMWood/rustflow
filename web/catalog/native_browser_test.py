@@ -115,6 +115,7 @@ def main():
         assert not newer["archives"] and newer["coverage"]["observed_watermark"] is None
         for field in ("as_of_cut", "applied_progress", "latest_source_turn"):
             assert newer["observation"][field] == expected[field]
+        archive_args = []
         if helpers:
             [helper] = helpers
             archive = work / "archive"
@@ -129,7 +130,8 @@ def main():
                 return output.split("CATALOG_FIXTURE_BATCH ", 1)[1].splitlines()[0]
 
             batch = history(False)
-            bundle_args = [*export, "sales:Daily", "--archive", str(archive), batch, *options, "--json"]
+            archive_args = ["--archive", str(archive), batch]
+            bundle_args = [*export, "sales:Daily", *archive_args, *options, "--json"]
             previous = root_path.read_bytes()
 
             def refused_archive(code):
@@ -165,6 +167,29 @@ def main():
             assert reference["sha256"] == hashlib.sha256(manifest_bytes).hexdigest()
             assert reference["size"] == len(manifest_bytes)
             assert (docroot / reference["path"]).read_bytes() == manifest_bytes
+
+        # Prepare another actual native export while the sources are still
+        # available. It selects the same run without the asset projection.
+        staged = work / "successor"
+        staged.mkdir()
+        subprocess.run([str(flow), "catalog", "export-sqlite", str(db), str(staged),
+                        "local-materialization-v1", *archive_args, *options, "--json"],
+                       check=True, capture_output=True, timeout=10)
+        staged_root = staged / "catalog-v1.json"
+        successor_bytes = staged_root.read_bytes()
+        successor = json.loads(successor_bytes)
+        assert successor["generation"] != newer["generation"]
+        assert successor["native"]["read_cut"] != newer["native"]["read_cut"]
+        assert not successor["indexes"]["asset"] and successor["indexes"]["run"]
+        assert json.loads(root_path.read_bytes()) == newer
+        assert (docroot / "generations" / newer["generation"] / "root.json").read_bytes() == root_path.read_bytes()
+        staged_generation = staged / "generations" / successor["generation"]
+        assert (staged_generation / "root.json").read_bytes() == successor_bytes
+        staged_generation.rename(docroot / "generations" / successor["generation"])
+        if helpers:
+            [successor_ref] = successor["archives"]
+            assert successor_ref["path"] != reference["path"]
+            assert successor_ref["sha256"] == reference["sha256"]
             archive.rename(work / "offline-archive")
         assert (docroot / "generations" / root["generation"]).is_dir()
         for path in docroot.rglob("*.json"):
@@ -187,6 +212,14 @@ def main():
                 summary = page.locator("#snapshot")
                 detail = page.locator("#detail")
                 expect(state).to_have_text("Page 1 of 1")
+                expect(summary).to_contain_text(newer["generation"])
+                assert [target for _, target in requests if "/pages/" in target] == [
+                    url + newer["indexes"]["asset"][0]["ref"]["path"]
+                ]
+                # All RustFlow commands have exited and sources are offline.
+                # Only the static root changes; members were installed first.
+                staged_root.replace(root_path)
+                assert root_path.read_bytes() == successor_bytes
                 expect(summary).to_contain_text(f"Native: partial; archive: {'partial' if helpers else 'unknown'}; observed: partial")
                 expect(summary).to_contain_text(newer["native"]["read_cut"])
                 expect(summary).to_contain_text(f'{expected["workspace_id"]} / {expected["incarnation"]} / {expected["as_of_cut"]}')
@@ -204,6 +237,7 @@ def main():
                 expect(state).to_have_text("Exact match in this snapshot")
                 page.get_by_role("button", name="sales:Daily — sales:Daily").click()
                 expect(detail).to_contain_text("Accepted native materialization")
+                expect(state).to_contain_text(f'asset sales:Daily in generation {newer["generation"]}')
                 partition = detail.get_by_role("listitem").filter(
                     has=page.get_by_text("unpartitioned", exact=True)
                 )
@@ -217,6 +251,7 @@ def main():
                 expect(state).to_have_text("Exact match in this snapshot")
                 page.get_by_role("button", name="local-materialization-v1 — local-materialization-v1").click()
                 expect(detail).to_contain_text("accepted success (task producer)")
+                expect(state).to_contain_text(f'run local-materialization-v1 in generation {newer["generation"]}')
                 expect(detail).to_contain_text("overall run state not evaluated")
                 expect(detail.get_by_role("button")).to_have_count(0)
                 expect(detail.locator("h3 + p").last).to_have_text("Unknown")
@@ -240,20 +275,58 @@ def main():
                     expect(detail).to_contain_text(f'["DATASET","warehouse","{source}",null,null]')
                     expect(detail.get_by_role("button")).to_have_count(0)
                 allowed = {"", "catalog-v1.json", "catalog.js", "source.js", "catalog.css"}
-                members = f'generations/{newer["generation"]}/pages/'
-                assert sum(target == url+"catalog-v1.json" for _, target in requests) == 1
-                assert all(method == "GET" and target.startswith(url)
-                           and (target.removeprefix(url) in allowed or target.removeprefix(url).startswith(members))
-                           for method, target in requests)
+
+                def point_read_manifest(view, ref):
+                    # The UI displays references only. Exercise an explicit
+                    # Chromium GET of the member from that view's reference.
+                    expect(view.locator("#manifests")).to_contain_text(ref["path"])
+                    body = view.evaluate("""async path => {
+                        const response = await fetch(path, {
+                            mode: "same-origin", redirect: "error", cache: "no-store"
+                        });
+                        if (!response.ok) throw new Error(`Manifest GET: ${response.status}`);
+                        return Array.from(new Uint8Array(await response.arrayBuffer()));
+                    }""", ref["path"])
+                    assert bytes(body) == manifest_bytes
+
+                def assert_pinned_requests(requests, root):
+                    members = f'generations/{root["generation"]}/pages/'
+                    pinned_archive = [url + ref["path"] for ref in root["archives"]]
+                    assert requests.count(("GET", url + "catalog-v1.json")) == 1
+                    assert [target for _, target in requests if "/manifests/" in target] == pinned_archive
+                    assert all(method == "GET" and target.startswith(url)
+                               and (target in pinned_archive or target.removeprefix(url) in allowed
+                                    or target.removeprefix(url).startswith(members))
+                               for method, target in requests)
+
                 if helpers:
-                    # Operator point read of the exact pinned member: the UI
-                    # does not download history files or manifests by default.
-                    response = page.request.get(url + reference["path"])
-                    assert response.ok and response.body() == manifest_bytes
+                    point_read_manifest(page, reference)
+
+                fresh = browser.new_page()
+                fresh_requests = []
+                fresh.on("request", lambda request: fresh_requests.append((request.method, request.url)))
+                fresh.goto(url)
+                expect(fresh.locator("#snapshot")).to_contain_text(successor["generation"])
+                expect(fresh.locator("#snapshot")).to_contain_text(successor["native"]["read_cut"])
+                expect(fresh.locator("#status")).to_have_text("No match in this snapshot scope")
+                expect(fresh.locator("#results button")).to_have_count(0)
+                fresh.get_by_label("Collection").select_option("run")
+                fresh.get_by_label("Exact ID").fill("local-materialization-v1")
+                fresh.get_by_role("button", name="Find").click()
+                expect(fresh.locator("#status")).to_have_text("Exact match in this snapshot")
+                fresh.get_by_role("button", name="local-materialization-v1 — local-materialization-v1").click()
+                expect(fresh.locator("#detail")).to_contain_text("accepted success (task producer)")
+                expect(fresh.locator("#status")).to_contain_text(f'in generation {successor["generation"]}')
+                if helpers:
+                    fresh.get_by_text("Accepted archive manifest references").click()
+                    point_read_manifest(fresh, successor_ref)
+                assert_pinned_requests(requests, newer)
+                assert_pinned_requests(fresh_requests, successor)
             finally:
                 browser.close()
-    print("Static catalog: native acceptance and two OpenLineage paths, GET-only with all sources offline"
-          + ("; selected acknowledged archive bytes verified" if helpers else ""))
+    print("Static catalog: native acceptance, two OpenLineage paths and pinned reader across native root turnover;"
+          " GET-only with all sources offline"
+          + ("; exact archive member bytes verified for both generations" if helpers else ""))
 
 
 if __name__ == "__main__":

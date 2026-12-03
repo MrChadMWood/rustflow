@@ -377,13 +377,23 @@ M5 task.
   run and materialization (exact version with unknown schema and checks),
   real passive OpenLineage with two explicit paths,
   independent cuts and applied progress behind a poison turn, invalid scope
-  without root turnover, and GET-only lookup with sources disconnected.
+  without root turnover, and GET-only lookup with sources disconnected. The
+  fixture prepares two native exports and atomically replaces only the served
+  root while Chromium holds the first generation and all RustFlow commands
+  have exited. The open page still reads the earlier asset version and run
+  attempt from its generation; a fresh page sees the successor's run and
+  narrower asset selection. Each page fetches the current root once and
+  requests pages only from its own generation.
 - For the selected archive join, run
   `cargo test --offline --locked -p flow-store --lib catalog_archive_ack_visibility_stays_at_native_read_cut`.
   Build the dedicated browser fixture helper with
   `cargo test --offline --locked -p flow-cli --bin flow --no-run`; pass the
   printed `deps/flow-…` test executable as the third argument to
   `native_browser_test.py`. This adds unacknowledged, missing and corrupt pin
-  refusals (root unchanged) and an exact manifest GET from the final static
-  generation. The helper uses the existing trusted writer only to prepare the
-  disposable database and archive; the export path is read-only.
+  refusals (root unchanged). After the root switch, the browser fixture
+  point-reads the exact acknowledged manifest bytes using the distinct
+  generation-local paths displayed by the original and fresh views. The UI
+  itself only displays those references. The helper uses the existing trusted
+  writer only to prepare the disposable database and archive; the export path
+  is read-only. This verifies reader pinning while the generation files remain
+  available; it establishes no retention window or compaction authority.
