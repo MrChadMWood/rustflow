@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import tempfile
@@ -36,12 +37,25 @@ class NamedPlanConstruction(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_retained_construction_binds_exact_named_plan(self):
-        for slot in ("left", "right"):
-            with (
-                self.subTest(slot=slot),
-                tempfile.TemporaryDirectory(prefix="named-plan-") as tmp,
-            ):
-                self.check_construction(Path(tmp), slot)
+        with tempfile.TemporaryDirectory(prefix="named-plan-") as tmp:
+            probes = {}
+            for slot in ("left", "right"):
+                with self.subTest(slot=slot):
+                    path = Path(tmp) / slot
+                    path.mkdir()
+                    probes[slot] = self.check_construction(path, slot)
+            if probes.keys() == {"left", "right"}:
+                left, _, left_capture = probes["left"]
+                right, retained, capture = probes["right"]
+                # Both are genuine committed constructions, but the left
+                # authority cannot replay or replace the retained right pair.
+                self.assert_refused([*left[:-1], right[-1]], "NAMED_NATIVE_REPLAY")
+                self.check_native_projection(
+                    self.call(right), retained, right[-1], "replayed"
+                )
+                self.check_damaged_native_pair(right)
+                self.damage_capture(left_capture)
+                self.damage_capture(capture)
 
     def check_construction(self, path, slot):
         workspace = path / "workspace"
@@ -184,7 +198,9 @@ class NamedPlanConstruction(unittest.TestCase):
         self.assert_refused(native, "PORT_CONSUMER_EDGE_MISMATCH")
         self.assertFalse(native_db.exists())
         selection_file.write_text(json.dumps(selector), encoding="utf-8")
-        self.check_native_projection(self.call(native), initial, native_db)
+        capture = workspace / f"source-{source_hash}.utf8"
+        result = self.native_without_capture(native, capture)
+        self.check_native_projection(result, initial, native_db, "retained")
         sibling = "right" if slot == "left" else "left"
         for change, error in (
             ({"cut": cut - 1}, "PORT_CONSTRUCTION_NOT_AT_CUT"),
@@ -202,7 +218,35 @@ class NamedPlanConstruction(unittest.TestCase):
             selection_file.write_text(json.dumps(selector | change), encoding="utf-8")
             self.assert_refused(read, error)
         selection_file.write_text(json.dumps(selector), encoding="utf-8")
-        capture = workspace / f"source-{source_hash}.utf8"
+        return native, initial, (read, capture, code)
+
+    def native_without_capture(self, command, capture):
+        with subprocess.Popen(
+            [*command, "--after-named-proof"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as child:
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 20)[0])
+                self.assertEqual(
+                    json.loads(child.stdout.readline())["state"], "NAMED_PROOF_CHECKED"
+                )
+                moved = capture.with_suffix(".unavailable")
+                capture.rename(moved)
+                try:
+                    stdout, stderr = child.communicate("release\n", timeout=20)
+                finally:
+                    moved.rename(capture)
+                self.assertEqual(child.returncode, 0, stdout + stderr)
+                return json.loads(stdout)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    def damage_capture(self, capture_probe):
+        read, capture, code = capture_probe
         capture.chmod(0o600)
         capture.write_text(code.replace("20", "21"), encoding="utf-8")
         self.assert_refused(read, "CORRUPT_SOURCE_BYTES")
@@ -213,10 +257,26 @@ class NamedPlanConstruction(unittest.TestCase):
             (result.returncode, result.stdout, result.stderr), (1, "", error + "\n")
         )
 
-    def check_native_projection(self, result, retained, db):
-        self.assertEqual(result["private_submission"], "INVALID")
+    def check_native_projection(self, result, retained, db, submission):
+        self.assertEqual(result["submission"], submission)
         self.assertIs(result["execution_authorized"], False)
-        pin = result["pin"]
+        with database(f"file:{db}?mode=ro", uri=True) as connection:
+            rows = connection.execute(
+                """SELECT task, output_contract, inputs, predecessors, epoch, state,
+                          origin_required, executable_origin, named_returns
+                   FROM invocation ORDER BY task"""
+            ).fetchall()
+            for table in ("attempt", "accepted", "outcome_outbox", "preview_object_plan"):
+                self.assertEqual(
+                    connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
+                )
+        consumer_row, producer_row = rows
+        self.assertEqual(consumer_row[3:7], ('["producer"]', 0, "ready", 1))
+        self.assertEqual(producer_row[3:7], ("[]", 0, "ready", 1))
+        self.assertEqual(producer_row[7], consumer_row[7])
+        format_id, pin = json.loads(producer_row[7])
+        self.assertEqual(format_id, "rustflow/native-sdk-named-origin/v1")
+        self.assertEqual(producer_row[7], canonical([format_id, pin]))
         self.assertEqual(pin["workspace"], retained["workspace"])
         self.assertEqual(pin["construction_id"], retained["construction_id"])
         self.assertEqual(pin["request_digest"], retained["construction_request_digest"])
@@ -247,24 +307,77 @@ class NamedPlanConstruction(unittest.TestCase):
         )
         self.assertEqual(producer["id"]["task"], "producer")
         self.assertEqual(consumer["id"]["task"], "consumer")
-        digest = sha256(b"rustflow/named-sdk-submission-probe/v1\0" + canonical(pin))
-        revision = f"sha256:{digest.hexdigest()}"
-        for invocation in (producer, consumer):
+        revision = f"sha256:{sha256(producer_row[7]).hexdigest()}"
+        for invocation, row in ((producer, producer_row), (consumer, consumer_row)):
             self.assertEqual(invocation["id"]["revision"], revision)
             self.assertEqual(invocation["definition"], revision)
+            self.assertEqual(
+                row[:3],
+                (invocation["id"]["task"], invocation["output_contract"], invocation["inputs"]),
+            )
         self.assertEqual(producer["output_contract"], result["named_output_contract"])
-        self.assertEqual(consumer["inputs"], result["selected_input"])
         self.assertEqual(
-            result["consumer_object_plan"],
-            {
-                "outputs": {"consumer": retained["consumer_result_codec"]},
-            },
+            producer["output_contract"], f"sha256:{sha256(producer_row[8]).hexdigest()}"
         )
-        with database(f"file:{db}?mode=ro", uri=True) as connection:
-            for table in ("invocation", "attempt", "outcome_outbox"):
+        self.assertEqual(consumer["inputs"], result["selected_input"])
+        self.assertIsNone(consumer_row[8])
+        managed_digest = sha256(
+            b"rustflow/native-sdk-named-managed-return/v1\0"
+            + canonical(retained["consumer_result_codec"])
+        )
+        self.assertEqual(consumer["output_contract"], f"sha256:{managed_digest.hexdigest()}")
+        named_input = [
+            "payload",
+            {key: producer["id"][key] for key in ("run", "revision", "task")},
+            {
+                "owner": {"definition_id": f"definition:{revision}", "task_path": "producer"},
+                "direction": "output",
+                "name": retained["selected_output"]["name"],
+                "kind": "named_output",
+            },
+        ]
+        # LocalNamedInput's v1 preimage uses its ordered serde wire form.
+        encoded_input = json.dumps(named_input, separators=(",", ":")).encode()
+        digest = sha256(b"rustflow/local-preview/named-input/v1\0" + encoded_input)
+        self.assertEqual(consumer["inputs"], f"sha256:{digest.hexdigest()}")
+
+    def check_damaged_native_pair(self, native):
+        db = native[-1]
+        with database(db) as connection:
+            (pin,) = connection.execute(
+                "SELECT executable_origin FROM invocation WHERE task = 'consumer'"
+            ).fetchone()
+        format_id, evidence = json.loads(pin)
+        evidence["consumer"]["codec"]["max_bytes"] -= 1
+        for column, altered in (
+            ("output_contract", "sha256:" + "f" * 64),
+            ("inputs", "sha256:" + "e" * 64),
+            ("predecessors", "[]"),
+            ("executable_origin", canonical([format_id, evidence])),
+        ):
+            with self.subTest(damaged_pin=column), database(db) as connection:
+                (original,) = connection.execute(
+                    f"SELECT {column} FROM invocation WHERE task = 'consumer'"
+                ).fetchone()
+                update = f"UPDATE invocation SET {column} = ? WHERE task = 'consumer'"
+                connection.execute(update, [altered])
+                connection.commit()
+                self.assert_refused(native, "NAMED_NATIVE_REPLAY")
                 self.assertEqual(
-                    connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
+                    connection.execute(
+                        f"SELECT {column} FROM invocation WHERE task = 'consumer'"
+                    ).fetchone()[0],
+                    altered,
                 )
+                connection.execute(update, [original])
+        with database(db) as connection:
+            connection.execute("DELETE FROM invocation WHERE task = 'consumer'")
+            connection.commit()
+            self.assert_refused(native, "NAMED_NATIVE_REPLAY")
+            self.assertEqual(
+                connection.execute("SELECT task FROM invocation").fetchall(),
+                [("producer",)],
+            )
 
     def check_verified_loader(self, read, slot):
         python = os.environ["RF_NAMED_PLAN_PYTHON"]

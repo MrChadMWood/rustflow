@@ -165,23 +165,14 @@ SDK digest/size, interpreter image and ABI refuse before the module is
 evaluated. This proves compatibility of the reviewed local fixture only;
 the probe does not receive or simulate `EXECUTE_PERMISSION`.
 
-The `trusted_builder` example also has a `named-native-plan` probe. It
-derives the two invocation IDs from one authenticated construction, with
-the source snapshot, SDK digest/size, interpreter identity and ABI, both
-decorated roles, output codecs and the exact slot edge in the preimage.
-It prepares the producer's `NamedReturnContract`, the consumer's
-`LocalNamedInput` digest, and a one-entry `ObjectPlan` for the requested
-managed consumer result. The preimage labels a fixture projection; it is
-not a retained native format or an execution frame.
-
-The probe submits that exact pair using `submit_local_named_dependency`
-in a fresh private SQLite database. The writer refuses the consumer
-contract before installing either invocation; an identical resubmission
-and ordinary claims still create no attempt. The existing origin-backed
-named route is unavailable for a separate reason: `NamedOriginSubmission`
-requires `RegisteredPortOrigin`, an asset-backed workspace admission,
-and `named_identity` rederives its import-free declaration and inline
-consumer contract. Neither is evidence for the SDK construction.
+The `trusted_builder` example's `named-native-plan` probe retains both
+invocations as an inert pair in private SQLite. `SdkNamedOrigin` derives the
+revision from the authenticated source and environment, SDK identity, both
+decorated roles, output codecs and exact slot edge. The producer retains its
+`NamedReturnContract` and the consumer independently pins its managed JSON
+result codec, `LocalNamedInput` and required-success predecessor. The
+[native retention boundary](../named-executable-origin.md#sdk-construction-retention)
+describes the transaction, metadata-only replay, and claim refusals.
 
 Executable integration needs the following shared decisions:
 
@@ -207,16 +198,12 @@ Executable integration needs the following shared decisions:
    unknown exchange supplies no second permission to import. The private
    import-free worker remains a separate supported fixture.
 2. **Executable plan and completion.** Today's `wire::Plan` carries one codec
-   per task and producer task names as inputs. `Graph::build` needs the full
-   edge and both producer slot descriptors in its revision preimage. The
-   consumer also needs its managed result codec pinned there: its existing
-   named-input fence (`LocalNamedInput`) requires the inline scalar output
-   contract. Conversely, the ordinary single-object path uses an `ObjectPlan`
-   digest shared by all its invocations, which cannot replace the producer's
-   `NamedReturnContract` digest. Compose the exact named-input check with
-   ordinary single-result verification and acceptance at the same native
-   attempt fence, retaining the consumer codec for exact replay. The example
-   body returning `42` does not imply an inline contract.
+   per task and producer task names as inputs. The executable plan needs the
+   exact edge and producer slot descriptors from the retained pair. The
+   existing private named consumer attempt still requires an inline scalar
+   contract. A managed attempt needs to compose the exact named-input check
+   with ordinary single-result verification and acceptance at the same native
+   fence, using the independently retained consumer codec for replay.
 
 Ordinary YAML admits `{task: producer, output: result}` and projects it to
 a task-only binding. It rejects a producer `outputs` field and a named

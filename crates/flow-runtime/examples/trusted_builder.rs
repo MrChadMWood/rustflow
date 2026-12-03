@@ -71,11 +71,20 @@ fn run(args: &[String]) -> Result<Value, Error> {
         let profile = profile::parse(&read(profile, 65536)?, true)?;
         let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
         if mode == "named-native-plan" {
-            let [database] = options else {
-                return Err(Error("ARGUMENTS"));
+            let (database, paused) = match options {
+                [database] => (database, false),
+                [database, flag] if flag == "--after-named-proof" => (database, true),
+                _ => return Err(Error("ARGUMENTS")),
             };
-            let (_, proof, _) = named::read_plan(Path::new(workspace), &profile, &selector)?;
-            return named::native::probe(&proof, &profile, Path::new(database));
+            let origin = {
+                let (_, proof, _) = named::read_plan(Path::new(workspace), &profile, &selector)?;
+                flow_store::native_task::SdkNamedOrigin::new(&proof, &profile)
+                    .map_err(|_| Error("NAMED_NATIVE_PROJECTION"))?
+            };
+            if paused {
+                pause("NAMED_PROOF_CHECKED", &Value::Null, 0)?;
+            }
+            return named::native::probe(&origin, Path::new(database));
         }
         let interpreter = match options {
             [] => None,

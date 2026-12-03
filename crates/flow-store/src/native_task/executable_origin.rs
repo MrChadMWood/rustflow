@@ -21,6 +21,11 @@ const FORMAT: &str = "rustflow/native-executable-origin/v1";
 const MAX_PIN_BYTES: usize = 8192;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
+#[cfg(target_os = "linux")]
+mod sdk_named;
+#[cfg(target_os = "linux")]
+pub use sdk_named::SdkNamedOrigin;
+
 /// An opaque, checked submission/read expectation, not a worker token. It
 /// can only be built from a store-verified registered port origin and the
 /// exact preimage of a supported builder invocation.
@@ -623,7 +628,7 @@ fn matches_named_in_state(
         return Err(Rejection::Conflict.into());
     }
     super::preview_retry::verify_pins(conn, producer, &[], None, None)?;
-    input.verify_pins(conn, consumer)?;
+    input.verify_edge_pins(conn, consumer)?;
     Ok(true)
 }
 

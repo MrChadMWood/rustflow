@@ -151,6 +151,46 @@ to the asset planner or invent an acceptance cut for it.
 Public dispatch, historical reuse, asset publication, PostgreSQL and restore
 remain outside this fixture.
 
+## SDK construction retention
+
+The separate decorated SDK pair uses the same native submission transaction.
+`SdkNamedOrigin` derives the pending pair from `ConstructedNamedPlan` at its
+authenticated workspace cut, without an asset-backed admission. The
+`rustflow/native-sdk-named-origin/v1` pin is canonical JSON containing the cut,
+construction and Definition identities, exact source and loader identities
+(including SDK size and digest), both decorated selectors, the codec
+declarations, and the named edge. Its digest supplies the native revision
+before deriving the producer's invocation-owned `NamedReturnContract` and
+the exact `LocalNamedInput`. The consumer's `output_contract` independently
+hashes its canonical `ObjectCodec` under
+`rustflow/native-sdk-named-managed-return/v1` (followed by a NUL). The consumer
+row retains the input digest and the native required-success predecessor.
+
+`submit_sdk_named_origin` retains the same pin on both rows in one SQLite
+transaction using the existing format 70 origin fields. The SDK pin is a
+distinct submission-only encoding. No schema or file marker changes, and the
+existing scalar and import-free named claim paths still require their own
+exact pins. Ordinary and unbound private discovery and claims do not admit
+the pair. Installed preview graph loading still refuses its managed consumer
+shape. The rows remain at epoch zero without attempts or outcomes.
+
+Pending submission replay and `verify_sdk_named_origin` compare the original
+declarations, both origin pins and the predecessor in one active deployment
+snapshot. They use the metadata-only checked origin; no workspace files,
+worker import, SDK bytes or CAS are needed at that native boundary. A fresh
+process that reconstructs the origin still authenticates the workspace
+construction first. A different construction, wrong deployment, changed
+consumer codec/input/predecessor or an incomplete pair cannot repair or
+replace the original rows.
+
+`tools/tests/test_named_plan_construction.py` exercises both real SDK
+constructions, including the `producer.right = 20` declaration bound to
+`consumer.payload`. The native probe forces an abort as the second pin is
+written, verifies neither row survives, then retains and reopens the exact
+pair while the captured file is unavailable. The fixture checks swapped
+constructions, changed retained metadata and ordinary/unbound claim refusals.
+Neither body runs.
+
 ## Test boundary
 
 Run `cargo test --offline -p flow-store --test origin_named_contract`. With

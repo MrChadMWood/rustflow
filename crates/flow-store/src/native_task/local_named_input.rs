@@ -1,6 +1,7 @@
 //! The one supported named input of a private SQLite ordinary graph.
 use super::executable_origin::{
-    CheckedNamedOrigin, ExecutableWorkerPin, NamedOriginSubmission, require_deployment,
+    CheckedNamedOrigin, ExecutableWorkerPin, NamedOriginSubmission, SdkNamedOrigin,
+    require_deployment,
 };
 use super::*;
 use crate::native_artifacts::LocalArtifacts;
@@ -160,19 +161,26 @@ impl LocalNamedInput {
         self.port.name()
     }
 
-    fn matches(&self, invocation: &Invocation) -> bool {
+    fn matches_edge(&self, invocation: &Invocation) -> bool {
         invocation.is_valid()
             && invocation.id.run == self.producer.run
             && invocation.id.revision == self.producer.revision
             && invocation.id.task != self.producer.task
             && invocation.definition == invocation.id.revision
             && invocation.inputs == self.digest()
-            && invocation.output_contract == local_preview::output_contract()
             && invocation.loss_policy == LossPolicy::Hold
     }
 
     pub(super) fn verify_pins(&self, tx: &Connection, invocation: &Invocation) -> Result<()> {
-        if !self.matches(invocation) {
+        if invocation.output_contract != local_preview::output_contract() {
+            return Err(Rejection::Conflict.into());
+        }
+        self.verify_edge_pins(tx, invocation)
+    }
+
+    // The origin-bound routes validate the completion contract separately.
+    pub(super) fn verify_edge_pins(&self, tx: &Connection, invocation: &Invocation) -> Result<()> {
+        if !self.matches_edge(invocation) {
             return Err(Rejection::Conflict.into());
         }
         super::preview_retry::verify_pins(
@@ -513,6 +521,7 @@ impl SqliteTaskStore {
         consumer: &Invocation,
         input: &LocalNamedInput,
     ) -> Result<()> {
+        require(consumer.output_contract == local_preview::output_contract())?;
         self.submit_local_named_dependency_bound(producer, contract, consumer, input, None)
     }
 
@@ -531,7 +540,26 @@ impl SqliteTaskStore {
             contract,
             consumer,
             input,
-            Some((expected, canonical)),
+            Some((expected, &canonical)),
+        )
+    }
+
+    /// Retain just the pending invocations and provenance, or replay the same
+    /// pair without source, SDK, worker or artifact access.
+    #[doc(hidden)]
+    pub fn submit_sdk_named_origin(
+        &mut self,
+        expected: &Deployment,
+        origin: &SdkNamedOrigin,
+    ) -> Result<()> {
+        let (producer, contract) = origin.producer();
+        let (consumer, input) = origin.consumer();
+        self.submit_local_named_dependency_bound(
+            producer,
+            contract,
+            consumer,
+            input,
+            Some((expected, origin.canonical_bytes())),
         )
     }
 
@@ -554,18 +582,21 @@ impl SqliteTaskStore {
         Ok(matched)
     }
 
+    // Callers validate the consumer's completion contract before entering the
+    // shared transaction. Here the named input and native edge are the same
+    // for both output shapes.
     fn submit_local_named_dependency_bound(
         &mut self,
         producer: &Invocation,
         contract: &NamedReturnContract,
         consumer: &Invocation,
         input: &LocalNamedInput,
-        origin: Option<(&Deployment, Vec<u8>)>,
+        origin: Option<(&Deployment, &[u8])>,
     ) -> Result<()> {
         require(
             self.deployment.namespace == local_preview::NAMESPACE
                 && producer.id == input.producer
-                && input.matches(consumer)
+                && input.matches_edge(consumer)
                 && super::named_returns::local_shape(contract)
                 && contract.task() == input.port.owner()
                 && contract.slots().contains_key(input.slot()),
@@ -587,7 +618,7 @@ impl SqliteTaskStore {
             Some(placement::CompletionPin::NamedConsumer),
         )?;
         self.write(|tx, deployment| {
-            if let Some((expected, canonical)) = &origin {
+            if let Some((expected, canonical)) = origin {
                 super::executable_origin::require_deployment(deployment, expected)?;
                 if super::executable_origin::matches_named(
                     tx, producer, contract, consumer, input, canonical,
@@ -598,8 +629,8 @@ impl SqliteTaskStore {
             local_preview::require_fresh(tx)?;
             submit_producer(tx, deployment)?;
             dependent(tx, deployment)?;
-            input.verify_pins(tx, consumer)?;
-            if let Some((_, canonical)) = &origin {
+            input.verify_edge_pins(tx, consumer)?;
+            if let Some((_, canonical)) = origin {
                 super::executable_origin::retain(tx, &producer.id, canonical)?;
                 super::executable_origin::retain(tx, &consumer.id, canonical)?;
                 if !super::executable_origin::matches_named(

@@ -13,6 +13,9 @@ mod bundle;
 mod executable_origin;
 pub use executable_origin::ExecutableOriginPin;
 #[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use executable_origin::SdkNamedOrigin;
+#[cfg(target_os = "linux")]
 pub use executable_origin::{ExecutableWorkerPin, LocalExecutableAttempt};
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
