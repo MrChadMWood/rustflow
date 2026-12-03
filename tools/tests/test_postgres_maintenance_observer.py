@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import secrets
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -29,6 +31,7 @@ from tools.deployment_maintenance import (
     SqlEpochAdmission,
 )
 from tools.tests.test_deployment_maintenance import DockerEpochFixture, deadline
+from tools.tests.publication_tls_fixture import SERVER_NAME, fixture_certificate
 
 
 A = "epoch_a"
@@ -88,19 +91,44 @@ def require_hba_rejection(result):
         raise AssignmentError("fresh run did not explicitly reject A at HBA")
 
 
+TLS_ROUTE = "tcp-loopback-5432-verify-full-epoch-a"
+WRONG_SERVER_NAME = "wrong.fixture.invalid"
+
+
+def tls_psql_args(instance, hostname, sql, *, application="epoch-tls-probe"):
+    if hostname not in (SERVER_NAME, WRONG_SERVER_NAME):
+        raise AssignmentError("unexpected fixture TLS identity")
+    return ("exec", "-i", "--user", "nobody",
+            "-e", "LC_ALL=C", "-e", f"PGAPPNAME={application}",
+            "-e", f"PGHOST={hostname}", "-e", "PGHOSTADDR=127.0.0.1",
+            "-e", "PGSSLMODE=verify-full", "-e", "PGSSLROOTCERT=/run/epoch-tls/ca.pem",
+            "-e", "PGCHANNELBINDING=require", "-e", "PGGSSENCMODE=disable", "-e", "PGCONNECT_TIMEOUT=3",
+            instance, "sh", "-ec",
+            'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -XwAt -v ON_ERROR_STOP=1 "$@"',
+            "psql", "-p", "5432", "-d", "postgres", "-U", A, "-c", sql)
+
+
+def require_wrong_tls_identity(result):
+    if (result.returncode != 2 or "does not match host name" not in result.stderr
+            or WRONG_SERVER_NAME not in result.stderr):
+        raise AssignmentError("fixture TLS wrong-name probe did not reach certificate identity refusal")
+
+
 class PeerObservations(DockerEpochFixture):
     """Container PID 1 is PostgreSQL; host pidfd observes PID namespace teardown."""
 
     identity_table = "epoch_metadata"
     receipt_query = "SELECT namespace, incarnation, attempt, commit_key FROM epoch_metadata"
+    listeners = ""
+    fresh_hba = "local all epoch_a reject\n"
 
-    def __init__(self, root):
+    def __init__(self, root, *, server_setup="", server_args="", extra_mounts=()):
         self.serving = root / "serving"
         # The outer TemporaryDirectory is host-owner-only. PostgreSQL needs to
         # create/remove its own socket here, but must not own the directory.
         self.serving.mkdir()
         self.serving.chmod(0o1777)
-        super().__init__(root, r'''
+        super().__init__(root, rf'''
             export LC_ALL=C
             install -d -m 0700 -o postgres -g postgres "$PGDATA"
             if [ ! -s "$PGDATA/PG_VERSION" ]; then
@@ -108,12 +136,13 @@ class PeerObservations(DockerEpochFixture):
             fi
             install -d -m 0755 /run/epoch
             install -d -m 0700 -o postgres -g postgres /run/epoch/operator
-            exec gosu postgres postgres -D "$PGDATA" -p 5432 -c listen_addresses= \
+            {server_setup}
+            exec gosu postgres postgres -D "$PGDATA" -p 5432 -c listen_addresses={self.listeners} \
                 -c unix_socket_directories=/run/epoch/operator,/run/epoch/serving \
                 -c unix_socket_permissions=0777 \
                 -c hba_file=/fixture/pg_hba.conf -c ident_file=/fixture/pg_ident.conf \
-                -c log_connections=on -c 'log_line_prefix=%p ' -c authentication_timeout=120s
-        ''', mounts=("--mount", f"type=bind,src={self.serving},dst={SERVING}"))
+                -c log_connections=on -c 'log_line_prefix=%p ' -c authentication_timeout=120s {server_args}
+        ''', mounts=("--mount", f"type=bind,src={self.serving},dst={SERVING}", *extra_mounts))
         self.hba = self.control / "pg_hba.conf"
         self.hba.write_text("local all postgres peer\nlocal postgres epoch_a,epoch_b peer map=epoch\n"
                             "local all all reject\n", encoding="ascii")
@@ -150,7 +179,7 @@ class PeerObservations(DockerEpochFixture):
                        f" FROM pg_control_system(), {self.identity_table}")
         system, stamp, version, listeners, oid, name, namespace, incarnation = row.split("|")
         postmaster_pid = self.call(cutoff, "exec", self.cid, "sh", "-ec", 'head -n1 "$PGDATA/postmaster.pid"')
-        if (version != "160004" or listeners or supervisor.stopped or postmaster_pid != "1"
+        if (version != "160004" or listeners != self.listeners or supervisor.stopped or postmaster_pid != "1"
                 or self.inspect(cutoff) != supervisor):
             raise AssignmentError("SQL identity is not bound to the supervised PostgreSQL 16.4 run")
         run = ServiceRun(supervisor.instance, system, stamp)
@@ -204,8 +233,12 @@ class PeerObservations(DockerEpochFixture):
         if (result.returncode != 2 or "Permission denied" not in result.stderr
                 or self.provisional_backend not in self.children(cutoff) or self.active_a(cutoff) != active):
             raise AssignmentError("old ingress or attached/startup backends unconfirmed")
+        extra = self.fence_additional_access(supervisor, cutoff)
         self.fenced = (observed, supervisor)
-        return PostgresIngressFence(observed.run, observed.control, frozenset({active[1]}), frozenset())
+        return PostgresIngressFence(observed.run, observed.control, frozenset({active[1], *extra}), frozenset())
+
+    def fence_additional_access(self, supervisor, cutoff):
+        return ()
 
     def stop(self, run, cutoff):
         if self.fenced is None:
@@ -242,7 +275,7 @@ class PeerObservations(DockerEpochFixture):
             return None
         # Same socket path; B succeeds through the independent OS peer mapping.
         # Refuse A before the accepting map is considered.
-        self.hba.write_text("local all epoch_a reject\n" + self.hba.read_text(), encoding="ascii")
+        self.hba.write_text(self.fresh_hba + self.hba.read_text(), encoding="ascii")
         self.call(cutoff, "start", self.cid)
         self.wait_ready(cutoff)
         restarted, _ = self.observe(cutoff)
@@ -270,6 +303,9 @@ class PeerObservations(DockerEpochFixture):
         oid, name, *binding = row.split("|")
         return PublisherRetirement(PostgresRole(int(oid), name), tuple(binding))
 
+    def confirm_additional_denial(self, cutoff):
+        return ()
+
     def confirm_fenced(self, previous, current, cutoff):
         observed, supervisor = self.observe(cutoff)
         if self.stopped is None or previous != self.stopped.run or current != observed.run:
@@ -278,6 +314,7 @@ class PeerObservations(DockerEpochFixture):
         refusal = self.call(cutoff, *self.sql_args("SELECT 1", user="nobody", role=A, path=SERVING),
                             check=False)
         require_hba_rejection(refusal)
+        extra = self.confirm_additional_denial(cutoff)
         retired = self.retired_publisher(cutoff)
         stamp, db_oid, db_name, recovery, original = self.recover(cutoff, commit=retired.binding[-1])
         db = observed.database
@@ -285,7 +322,7 @@ class PeerObservations(DockerEpochFixture):
                 or self.inspect(cutoff) != supervisor):
             return None
         return PostgresAccessConfirmation(self.stopped.run, observed.run, observed.control, db,
-                                          frozenset({PostgresAccess(A_ROUTE, retired.role)}),
+                                          frozenset({PostgresAccess(A_ROUTE, retired.role), *extra}),
                                           recovery, retired)
 
 
@@ -365,7 +402,191 @@ class NativePeerObservations(PeerObservations):
                                                payload=json.dumps(original)))
 
 
+class NativeTlsObservations(NativePeerObservations):
+    """Add one actual PostgreSQL TLS route inside the disposable network namespace."""
+
+    listeners = "127.0.0.1"
+    fresh_hba = PeerObservations.fresh_hba + "host all epoch_a 127.0.0.1/32 reject\n"
+    firewall_rule = ("-i", "lo", "-p", "tcp", "-d", "127.0.0.1/32", "--dport", "5432",
+                     "--syn", "-j", "REJECT", "--reject-with", "tcp-reset")
+
+    def __init__(self, root):
+        self.nsenter = shutil.which("nsenter")
+        self.iptables = shutil.which("iptables")
+        if not self.nsenter or not self.iptables:
+            raise AssignmentError("TLS fixture requires stock nsenter and iptables")
+        tls = root / "tls"
+        fixture_certificate(tls)
+        # The public CA is readable inside the container. The host scratch
+        # root remains 0700, and neither private key is exposed to the client.
+        tls.chmod(0o755)
+        for name, mode in (("ca.pem", 0o644), ("ca.key", 0o600), ("server.key", 0o600)):
+            (tls / name).chmod(mode)
+        (tls / "ca.key").unlink()
+        super().__init__(root, server_setup='''
+            install -o postgres -g postgres -m 0600 /run/epoch-tls/server.key "$PGDATA/server.key"
+            install -o postgres -g postgres -m 0644 /run/epoch-tls/server.pem "$PGDATA/server.crt"
+        ''', server_args="-c ssl=on -c ssl_min_protocol_version=TLSv1.2",
+            extra_mounts=("--mount", f"type=bind,src={tls},dst=/run/epoch-tls,readonly"))
+        with self.hba.open("a", encoding="ascii") as hba:
+            hba.write("hostssl postgres epoch_a 127.0.0.1/32 scram-sha-256\n"
+                      "host all all 0.0.0.0/0 reject\n")
+        self.password = secrets.token_hex(24)
+        self.tls_attached = None
+
+    def password_provision(self, cutoff):
+        result = self.call(
+            cutoff, "exec", "-i", "--user", "postgres", self.cid, "psql", "-Xwq", "-v", "ON_ERROR_STOP=1",
+            "-h", OPERATOR, "-U", "postgres", "-d", "postgres", "-f", "-", check=False,
+            input_text=("SET log_min_error_statement = panic; SET password_encryption = 'scram-sha-256';"
+                        f" ALTER ROLE epoch_a PASSWORD '{self.password}';\n"),
+        )
+        if result.returncode:
+            raise AssignmentError("fixture-only TLS login provisioning failed")
+
+    def tls_probe(self, cutoff, hostname, sql):
+        return self.call(cutoff, *tls_psql_args(self.cid, hostname, sql), check=False,
+                         input_text=self.password + "\n")
+
+    def active_tls(self, cutoff):
+        row = self.sql(cutoff, "SELECT a.pid, a.usesysid, a.usename FROM pg_stat_activity a"
+                       " JOIN pg_stat_ssl s USING (pid) WHERE s.ssl AND a.client_addr = '127.0.0.1'"
+                       " AND a.application_name = 'epoch-live-tls-a' AND a.state = 'active'"
+                       " AND a.query = 'SELECT pg_sleep(120) /* attached TLS A */'")
+        if not row:
+            return None
+        pid, oid, user = row.split("|")
+        return int(pid), PostgresAccess(TLS_ROUTE, PostgresRole(int(oid), user))
+
+    def launch_tls(self):
+        query = "SELECT pg_sleep(120) /* attached TLS A */"
+        client = subprocess.Popen(
+            [*self.command, *tls_psql_args(self.cid, SERVER_NAME, query, application="epoch-live-tls-a")],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+        )
+        try:
+            with client.stdin as stream:
+                stream.write(self.password + "\n")
+        except OSError:
+            client.kill()
+            client.wait(timeout=5)
+            raise AssignmentError("fixture TLS client did not receive its startup input") from None
+        return client
+
+    def firewall(self, supervisor, cutoff, *args):
+        if supervisor.stopped or self.inspect(cutoff) != supervisor:
+            raise AssignmentError("TLS ingress control unavailable")
+        try:
+            fd = os.open(f"/proc/{supervisor.pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            raise AssignmentError("TLS fixture needs read access to the disposable network namespace") from None
+        try:
+            # Pin the namespace across the operator command, and exclude
+            # the current namespace even if the supervisor evidence is wrong.
+            if os.path.samestat(os.fstat(fd), os.stat("/proc/self/ns/net")) or self.inspect(cutoff) != supervisor:
+                raise AssignmentError("refusing firewall control outside the exact disposable network namespace")
+            remaining = (cutoff - monotonic_ns()) / 10**9
+            if remaining <= 0:
+                raise AssignmentError("TLS ingress control deadline expired")
+            result = subprocess.run(
+                [self.nsenter, f"--net=/proc/self/fd/{fd}", "--", self.iptables, "-w", "2", *args],
+                pass_fds=(fd,), capture_output=True, timeout=remaining, check=False,
+            )
+        finally:
+            os.close(fd)
+        if result.returncode:
+            raise AssignmentError("TLS fixture needs local setns and firewall authority for its network namespace")
+
+    def preflight_tls(self, cutoff):
+        _, supervisor = self.observe(cutoff)
+        self.firewall(supervisor, cutoff, "-S", "INPUT")
+        good = self.tls_probe(cutoff, SERVER_NAME,
+                              "SELECT session_user FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl")
+        if good.returncode or good.stdout.strip() != A:
+            raise AssignmentError("fixture TLS did not authenticate A on the expected identity")
+        require_wrong_tls_identity(self.tls_probe(cutoff, WRONG_SERVER_NAME, "SELECT 1"))
+
+    def fence_additional_access(self, supervisor, cutoff):
+        active = self.active_tls(cutoff)
+        if active is None or active != self.tls_attached or self.inspect(cutoff) != supervisor:
+            raise AssignmentError("original authenticated TLS A backend unconfirmed")
+        self.firewall(supervisor, cutoff, "-I", "INPUT", "1", *self.firewall_rule)
+        self.firewall(supervisor, cutoff, "-C", "INPUT", *self.firewall_rule)
+        refused = self.tls_probe(cutoff, SERVER_NAME, "SELECT 1")
+        if (refused.returncode != 2 or "Connection refused" not in refused.stderr
+                or self.active_tls(cutoff) != active or self.inspect(cutoff) != supervisor):
+            raise AssignmentError("TLS startup fence or surviving attached TLS A backend unconfirmed")
+        return (active[1],)
+
+    def confirm_additional_denial(self, cutoff):
+        result = self.tls_probe(cutoff, SERVER_NAME, "SELECT 1")
+        rejection = f'pg_hba.conf rejects connection for host "127.0.0.1", user "{A}", database "postgres"'
+        if result.returncode != 2 or rejection not in result.stderr or ", SSL encryption" not in result.stderr:
+            raise AssignmentError("fresh run did not explicitly reject verified TLS A at HBA")
+        return (PostgresAccess(TLS_ROUTE, self.role(cutoff, A)),)
+
+
 class ObservationDecisions(unittest.TestCase):
+    def test_tls_probe_keeps_endpoint_trust_when_expected_name_changes(self):
+        good = tls_psql_args("instance", SERVER_NAME, "SELECT 1")
+        wrong = tls_psql_args("instance", WRONG_SERVER_NAME, "SELECT 1")
+        self.assertEqual([(before, after) for before, after in zip(good, wrong, strict=True) if before != after],
+                         [(f"PGHOST={SERVER_NAME}", f"PGHOST={WRONG_SERVER_NAME}")])
+        for arg in ("PGHOSTADDR=127.0.0.1", "PGSSLMODE=verify-full", "PGCHANNELBINDING=require",
+                    "PGSSLROOTCERT=/run/epoch-tls/ca.pem"):
+            self.assertIn(arg, good)
+        self.assertIn(A, good)
+        self.assertNotIn(B, good)
+        require_wrong_tls_identity(Mock(returncode=2, stderr=f"certificate does not match host name {WRONG_SERVER_NAME}"))
+        for stderr in ("Connection refused", "password authentication failed", "unknown certificate authority"):
+            with self.subTest(stderr=stderr), self.assertRaisesRegex(AssignmentError, "identity refusal"):
+                require_wrong_tls_identity(Mock(returncode=2, stderr=stderr))
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires stock openssl")
+    def test_fixture_certificate_accepts_only_its_expected_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "certificate"
+            fixture_certificate(path)
+            def verify(name):
+                return subprocess.run(["openssl", "verify", "-CAfile", "ca.pem", "-purpose", "sslserver",
+                                       "-verify_hostname", name, "server.pem"], cwd=path,
+                                      capture_output=True, text=True, timeout=5, check=False)
+            self.assertEqual(verify(SERVER_NAME).returncode, 0)
+            wrong = verify(WRONG_SERVER_NAME)
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertIn("hostname mismatch", wrong.stderr)
+
+    def test_tls_stale_denial_needs_the_reopened_hba_and_exact_role(self):
+        fixture = NativeTlsObservations.__new__(NativeTlsObservations)
+        fixture.role = Mock(return_value=PostgresRole(42, A))
+        fixture.tls_probe = Mock(return_value=Mock(
+            returncode=2, stderr='FATAL: pg_hba.conf rejects connection for host "127.0.0.1", '
+            'user "epoch_a", database "postgres", SSL encryption',
+        ))
+        cutoff = deadline()
+        self.assertEqual(fixture.confirm_additional_denial(cutoff), (PostgresAccess(TLS_ROUTE, PostgresRole(42, A)),))
+        fixture.tls_probe.assert_called_once_with(cutoff, SERVER_NAME, "SELECT 1")
+        fixture.role.assert_called_once_with(cutoff, A)
+        for stderr in ("Connection refused", fixture.tls_probe.return_value.stderr.replace("SSL", "no")):
+            with self.subTest(stderr=stderr), self.assertRaisesRegex(AssignmentError, "verified TLS A"):
+                fixture.tls_probe.return_value.stderr = stderr
+                fixture.confirm_additional_denial(cutoff)
+
+    def test_tls_startup_fence_requires_attached_backend_to_survive_until_stop(self):
+        fixture = NativeTlsObservations.__new__(NativeTlsObservations)
+        supervisor = ContainerRun("container", 42, "first", False)
+        fixture.tls_attached = (7, PostgresAccess(TLS_ROUTE, PostgresRole(42, A)))
+        fixture.inspect = Mock(return_value=supervisor)
+        fixture.firewall = Mock()
+        fixture.tls_probe = Mock(return_value=Mock(returncode=2, stderr="Connection refused"))
+        fixture.active_tls = Mock(return_value=fixture.tls_attached)
+        cutoff = deadline()
+        self.assertEqual(fixture.fence_additional_access(supervisor, cutoff), (fixture.tls_attached[1],))
+        self.assertEqual([call.args[2] for call in fixture.firewall.call_args_list], ["-I", "-C"])
+        fixture.active_tls.side_effect = [fixture.tls_attached, None]
+        with self.assertRaisesRegex(AssignmentError, "surviving attached"):
+            fixture.fence_additional_access(supervisor, cutoff)
+
     def test_native_prepare_accepts_exact_pretty_progress_prefix_before_binding(self):
         fixture = NativePeerObservations.__new__(NativePeerObservations)
         record = json.dumps([{"fence": {"deployment": {"namespace": "workspace", "incarnation": "original"},
@@ -509,9 +730,18 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         self.assertTrue(binary.is_absolute() and binary.is_file())
         self.run_observer(binary)
 
-    def run_observer(self, binary=None):
+    @unittest.skipUnless(os.environ.get("RUSTFLOW_TEST_SQL_EPOCH_TLS") == "1"
+                         and os.environ.get("RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY"),
+                         "requires explicit TLS fixture and compatible native test binary")
+    def test_native_receipt_replays_after_old_tls_and_peer_stop(self):
+        binary = Path(os.environ["RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY"])
+        self.assertTrue(binary.is_absolute() and binary.is_file())
+        self.run_observer(binary, tls=True)
+
+    def run_observer(self, binary=None, *, tls=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rf-epoch-peer-"))).resolve()
-        fixture = NativePeerObservations(root) if binary else PeerObservations(root)
+        fixture = (NativeTlsObservations(root) if tls else
+                   NativePeerObservations(root) if binary else PeerObservations(root))
         self.addCleanup(fixture.remove)
         fixture.call(deadline(20), "start", fixture.cid)
         fixture.wait_ready(deadline(20))
@@ -530,7 +760,7 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         """)
         old, _ = fixture.observe(deadline())
         plan = AssignmentPlan(old.database.namespace, old.database.incarnation, old.run.generation,
-                              2, 8 if binary else 3, 4096, 32)
+                              2, 11 if tls else 8 if binary else 3, 4096, 32)
         path = root / "epochs"
         barrier = SqlEpochAdmission(path, plan, old.run, epochs=2)
         barrier.initialize()
@@ -550,12 +780,12 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         else:
             client = grant.start_caller(launch)
 
-        def reap():
-            if client.poll() is None:
-                client.kill()
-            client.wait(timeout=5)
+        def reap(process):
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
 
-        self.addCleanup(reap)
+        self.addCleanup(reap, client)
         limit = deadline()
         while (attached := fixture.active_a(limit)) is None:
             sleep(0.05)
@@ -571,7 +801,20 @@ class PostgresMaintenanceObserver(unittest.TestCase):
             fixture.sql(deadline(), f"UPDATE epoch_metadata SET attempt = 'original-attempt',"
                         f" commit_key = '{grant.commit}', publisher = {publisher.oid}")
         recovery = PostgresAccess(B_ROUTE, fixture.role(deadline(), B))
-        scope = PostgresFenceScope(old.run, old.control, old.database, frozenset({PostgresAccess(A_ROUTE, publisher)}),
+        old_access = {PostgresAccess(A_ROUTE, publisher)}
+        if tls:
+            fixture.password_provision(deadline())
+            fixture.preflight_tls(deadline(10))
+            tls_client = fixture.launch_tls()
+            self.addCleanup(reap, tls_client)
+            limit = deadline()
+            while (tls_attached := fixture.active_tls(limit)) is None:
+                sleep(0.05)
+            fixture.tls_attached = tls_attached
+            access = PostgresAccess(TLS_ROUTE, publisher)
+            self.assertEqual(tls_attached[1], access)
+            old_access.add(access)
+        scope = PostgresFenceScope(old.run, old.control, old.database, frozenset(old_access),
                                    frozenset(), recovery, PublisherRetirement(publisher, original))
         pending = self.enterContext(socket.socket(socket.AF_UNIX))
         fixture.provisional_backend = fixture.hold_pending(pending, deadline())
@@ -580,6 +823,8 @@ class PostgresMaintenanceObserver(unittest.TestCase):
         fresh = barrier.maintain(PostgresMaintenanceControl(scope, fixture), cutoff_ns=deadline(30))
         self.assertNotEqual(fresh.generation, old.run.generation)
         self.assertNotEqual(client.wait(timeout=5), 0)
+        if tls:
+            self.assertNotEqual(tls_client.wait(timeout=5), 0)
         self.assertEqual(debit.read_bytes(), original_debit)
         with self.assertRaisesRegex(AssignmentError, "closed"):
             unused.start_caller(lambda: self.fail("old assignment released"))

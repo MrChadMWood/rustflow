@@ -263,3 +263,51 @@ TMPDIR=/tmp/opencode RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
   python3 -B -m unittest -v \
   tools.tests.test_postgres_maintenance_observer.PostgresMaintenanceObserver.test_native_receipt_replays_after_old_backend_stop
 ```
+
+### Add a private PostgreSQL TLS ingress
+
+The TLS variant adds a second A route to this same native join. PostgreSQL
+terminates TLS itself at `127.0.0.1:5432` **inside** the Docker `--network=none`
+namespace: no forwarder, exposed port, external address or DNS lookup.
+The fixture uses the existing one-day CA and `db.fixture.invalid` certificate
+helper. A's TLS-only password is freshly generated for the fixture, provided
+on stdin to the operator/probe processes and omitted from their diagnostics.
+Both correct and deliberately wrong expected DNS names use the same numeric
+endpoint, fixture CA, `verify-full` and required SCRAM channel binding.
+Before fencing, require A's real TLS login and a specific certificate-name
+refusal on that same listener. B still uses the separate `daemon` Unix peer
+mapping and the original durable native receipt scope; B receives no A password.
+
+Hold one authenticated peer A backend, one independently observed TLS A
+backend (`pg_stat_activity` and `pg_stat_ssl`), and the pending unclassified
+Unix startup. At the close marker, fence the Unix socket inode as before.
+Pin the disposable network namespace and use its firewall to reject **new
+TCP SYNs** to the private listener. Require both the installed rule and a
+refused dial, with the exact attached TLS backend still present. The existing
+Docker clean-exit plus independently observed PID namespace teardown is still
+required. On the fresh listener require explicit first-match HBA rejection
+of A over a verified TLS connection while A still has `LOGIN`, plus the
+existing peer denial. Listener failure or a missing socket is insufficient.
+Then collect exact retirement and B metadata-only replay evidence as above.
+
+Offline checks generate a fixture CA and verify the positive/wrong name pair
+with OpenSSL, and exercise probe and denial decisions. The live variant is
+unrun on this cut. Its minimum live invocation (with the previously built
+container-compatible test binary) is:
+
+```sh
+TMPDIR=/tmp/opencode RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
+  RUSTFLOW_TEST_SQL_EPOCH_TLS=1 \
+  RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY=/absolute/path/to/flow_local-test-binary \
+  python3 -B -m unittest -v \
+  tools.tests.test_postgres_maintenance_observer.PostgresMaintenanceObserver.test_native_receipt_replays_after_old_tls_and_peer_stop
+```
+
+In addition to the peer runner's privileges, the fixture operator needs
+stock `openssl`, `nsenter` and `iptables`, permission to open the exact
+container postmaster's `/proc/<pid>/ns/net`, `setns` authority
+(`CAP_SYS_ADMIN` in the applicable user namespaces), and `CAP_NET_ADMIN`
+for the disposable namespace's `INPUT` chain. The runner excludes its own
+network namespace before invoking the firewall and preflights read access.
+If the maintainer has Docker access alone, this variant needs a separately
+authorized local fixture operator with those capabilities.

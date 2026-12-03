@@ -12,6 +12,24 @@ from pathlib import Path
 from time import monotonic, sleep
 
 ROLES = ("rf_native", "rf_renew", "rf_accept", "rf_discovery", "rf_oracle")
+SERVER_NAME = "db.fixture.invalid"
+
+
+def fixture_certificate(directory):
+    directory.mkdir(mode=0o700)
+
+    def openssl(*args):
+        subprocess.run(["openssl", *args], check=True, timeout=5, cwd=directory,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=FixtureCA",
+            "-keyout", "ca.key", "-out", "ca.pem")
+    openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={SERVER_NAME}",
+            "-keyout", "server.key", "-out", "server.csr")
+    (directory / "extensions").write_text(f"subjectAltName=DNS:{SERVER_NAME}\nextendedKeyUsage=serverAuth\n")
+    openssl("x509", "-req", "-days", "1", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+             "-CAcreateserial", "-extfile", "extensions", "-out", "server.pem")
 
 
 def configure(journey, *, native_reserve=False):
@@ -21,19 +39,7 @@ def configure(journey, *, native_reserve=False):
 
         logins += PROBE_ROLES
     directory = journey.socket / "tls-fixture"
-    directory.mkdir(mode=0o700)
-    def openssl(*args):
-        subprocess.run(["openssl", *args], check=True, timeout=5, cwd=directory,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=FixtureCA",
-            "-keyout", "ca.key", "-out", "ca.pem")
-    openssl("x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
-    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=db.fixture.invalid",
-            "-keyout", "server.key", "-out", "server.csr")
-    (directory / "extensions").write_text("subjectAltName=DNS:db.fixture.invalid\nextendedKeyUsage=serverAuth\n")
-    openssl("x509", "-req", "-days", "1", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-            "-CAcreateserial", "-extfile", "extensions", "-out", "server.pem")
+    fixture_certificate(directory)
     passwords = {role: secrets.token_hex(24) for role in ROLES}
     (directory / "credentials.json").write_text(json.dumps(passwords))
     socat = shutil.which("socat")
