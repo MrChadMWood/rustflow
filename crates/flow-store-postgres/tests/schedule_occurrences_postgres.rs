@@ -336,7 +336,10 @@ fn ordinary_pending_skips_schedules_before_limit() {
             .iter()
             .any(|entry| entry.trigger == TRIGGER && entry.request == *waiting)
     );
-    assert_eq!(store.ready(None, 1).unwrap().ready, [first.clone()]);
+    assert_eq!(
+        store.ready(None, 1).unwrap().ready,
+        std::slice::from_ref(&first)
+    );
     assert_eq!(admit(&store, 1).unwrap(), ScheduleAdmission::Waiting);
     assert_eq!(
         store.cancel(&first).unwrap(),
@@ -659,7 +662,10 @@ fn scheduled_admission_contends_and_releases_only_on_settlement() {
         (ScheduleAdmission::Waiting, ScheduleAdmission::Admitted(id)) => (id, &next, &first),
         other => panic!("expected one winner: {other:?}"),
     };
-    assert_eq!(store.ready(None, 8).unwrap().ready, [id.clone()]);
+    assert_eq!(
+        store.ready(None, 8).unwrap().ready,
+        std::slice::from_ref(&id)
+    );
     assert!(store.pending_trigger_requests(8).unwrap().is_empty());
     assert!(
         store
