@@ -59,24 +59,74 @@ exact member IDs; they are not native read cuts, freshness, coverage, or
 snapshot-generation IDs. Snapshot producers must capture their native cut and
 select acknowledged archive pins for their versioned generation independently.
 
-This path is append-only: it never removes files, SQL membership or committed
-batch evidence, including evidence still needed by readers and replay. Do not
-delete staging, orphan or superseded-looking objects by age or directory glob.
-Switching to a compacted current generation and reclaiming old files are not
-enabled here: they need a conditional generation registry and authoritative
-reader, recovery, snapshot and retention roots. Object-store publication,
-scheduled export and public catalog wiring are also outside this path.
+## Exact references for a retirement proposal
+
+`HistoryArchive::read_batch_references` consumes an exact retained
+`OutcomeBatch` from `HistoryOutbox::history_batch` (or a trusted native read
+cut) and the matching archive directory. For an acknowledged batch it verifies
+the SQL manifest pin; for a reservation it checks the manifest at the
+batch-derived path against the reserved identity and exact member IDs. In
+both cases it checks the Parquet bytes against the manifest and returns the two
+exact `ObjectPin`s. A pre-ACK result protects the objects replay can still use.
+The read performs no recovery or ACK and does not establish crash durability;
+the publisher still syncs the files and verifies typed rows before ACK.
+`None` means the reservation has no visible manifest yet. A writer may still
+be staging or have installed Parquet before the manifest; neither `None` nor
+a read error is permission to drop those objects.
+
+A published SQLite catalog root's `archives` list addresses generation-local
+copies of the acknowledged manifest bytes. Keep the pinned generation and
+resolve each copy with `flow_inspect::catalog::member_path` for
+`MemberKind::ArchiveManifest`. Match the reference's digest and size to the
+acknowledged pin, then verify the copy with `BatchManifest::decode_pinned`
+using the original archive pin; the manifest pins the exact Parquet object.
+The catalog copy and the original are separate objects: catalog reference
+digests omit the `sha256:` prefix, and paths belong to their respective
+stores. The browser currently inspects catalog metadata only. A successor
+catalog can select a different manifest; its references cannot stand in for
+the earlier reader's references or for the pending export's batch record.
+
+The next integration input is a registry cut, scoped to one archive, for a
+conditional generation switch: the expected current generation and its exact
+successor pins; each retained catalog generation's exact root bytes (or an
+immutable locator, digest and size), native cut and archive pins; and the
+retained SQL batch identities and pins needed by replay and supported
+restores. Protect a catalog export's archive selection across the read-cut
+handoff to file publication and retain its registration through the
+supported reader-retention window. Fence new registrations and in-flight
+exports against the same switch decision, including reservations where no
+manifest is visible. Compare proposed retirements by archive scope and
+complete object pin against the union of those inputs. Today the catalog
+export commits its SQL read before file publication, and static root
+replacement only changes `catalog-v1.json`; neither step registers retained
+roots or provides that cut. Workspace `RetentionRoot` covers blobs,
+acceptances, candidates and workflows; it does not supply these archive
+references. The adapter provides positive references for supplied records,
+with no complete inventory or unreferenced verdict.
+
+Retention stays append-only. Do not remove staging, orphan or superseded
+objects by age or directory glob. Compaction and reclamation require the
+registry and coverage above. Object-store publication, scheduled export and
+public catalog wiring are outside this path.
 
 ## Focused verification
 
 ```sh
-cargo test --locked -p flow-store --lib native_history::tests::
+cargo test --offline --locked -p flow-store --lib native_history::tests::
+cargo test --offline --locked -p flow-cli --bin flow \
+  successor_catalog_preserves_exact_reader_and_export_recovery_references
 ```
 
 The SQLite fixture exercises reopen before publication, a durable data file
 without a manifest, concurrent manifest publication, reopen before ACK,
 idempotent ACK, a corrupt final file that leaves the batch reserved,
 and recovery of both pending and acknowledged pins through inactive restore.
+The catalog fixture publishes two actual SQLite catalog generations with
+different acknowledged archive batches, retains the first root in memory,
+and validates its exact archive member after the successor is current. A
+third, pre-ACK manifest is independently required by export recovery, which
+replays and ACKs the same pin after reopen. This exercises the inputs to a
+future switch, without running a compactor or registering reader lifetime.
 The [real PostgreSQL outbox
 fixture](native-task-postgres-outbox.md#standalone-real-server-verification)
 also exercises the late commit and acceptance rollback cases on this interface.

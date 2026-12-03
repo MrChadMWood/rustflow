@@ -72,6 +72,14 @@ pub enum ExportError<E> {
     Archive(io::Error),
 }
 
+/// Exact objects under the same archive root. A catalog copy of the manifest
+/// has a different path, even when its digest and size are identical.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BatchArchiveReferences {
+    pub manifest: ObjectPin,
+    pub parquet: ObjectPin,
+}
+
 /// This directory must already be provisioned durably and writable only by
 /// trusted operators. All exporters for a store must share this archive root.
 /// The directory handle pins it for this exporter. No file is opened by a path
@@ -153,22 +161,62 @@ impl HistoryArchive {
     /// recovers nor publishes anything. Check the referenced Parquet identity
     /// too, but return only manifest bytes for the static metadata export.
     pub fn read_acknowledged_manifest(&self, batch: &OutcomeBatch) -> io::Result<Vec<u8>> {
-        let pin = batch
+        if batch.manifest.is_none() {
+            return Err(invalid());
+        }
+        let (bytes, _) = self.read_batch_objects(batch)?.ok_or_else(invalid)?;
+        Ok(bytes)
+    }
+
+    /// Read positive retention references for a trusted native batch record
+    /// from this store's archive root, including publication before SQL ACK.
+    /// `None` means a reservation with no visible manifest. It does not rule
+    /// out a staged write or an installed Parquet file. A missing acknowledged
+    /// manifest or invalid object is an error. This read does not prove
+    /// durability, acknowledge a batch, or establish retirement eligibility.
+    pub fn read_batch_references(
+        &self,
+        batch: &OutcomeBatch,
+    ) -> io::Result<Option<BatchArchiveReferences>> {
+        Ok(self.read_batch_objects(batch)?.map(|(_, objects)| objects))
+    }
+
+    fn read_batch_objects(
+        &self,
+        batch: &OutcomeBatch,
+    ) -> io::Result<Option<(Vec<u8>, BatchArchiveReferences)>> {
+        if !batch.is_valid() {
+            return Err(invalid());
+        }
+        let path = OutcomeBatch::manifest_path(&batch.batch_id).ok_or_else(invalid)?;
+        let max = batch
             .manifest
             .as_ref()
-            .filter(|_| batch.is_valid())
-            .ok_or_else(invalid)?;
-        let (_, bytes) = self.read_file(&pin.path, pin.size)?.ok_or_else(invalid)?;
-        let manifest = BatchManifest::decode_pinned(pin, &bytes)
+            .map_or(MAX_MANIFEST_BYTES, |p| p.size);
+        let Some((_, bytes)) = self.read_file(&path, max)? else {
+            return if batch.manifest.is_some() {
+                Err(invalid())
+            } else {
+                Ok(None)
+            };
+        };
+        let manifest_pin = batch.manifest.clone().unwrap_or_else(|| pin(&path, &bytes));
+        let manifest = BatchManifest::decode_pinned(&manifest_pin, &bytes)
             .filter(|m| m.matches(batch))
             .ok_or_else(invalid)?;
         let (_, parquet) = self
             .read_file(&manifest.parquet.path, manifest.parquet.size)?
             .ok_or_else(invalid)?;
-        if self::pin(&manifest.parquet.path, &parquet) != manifest.parquet {
+        if pin(&manifest.parquet.path, &parquet) != manifest.parquet {
             return Err(invalid());
         }
-        Ok(bytes)
+        Ok(Some((
+            bytes,
+            BatchArchiveReferences {
+                manifest: manifest_pin,
+                parquet: manifest.parquet,
+            },
+        )))
     }
 
     fn recover(&self, batch: &OutcomeBatch, path: &str) -> io::Result<Option<DurableBatch>> {
@@ -419,6 +467,7 @@ mod tests {
         archive.0.sync_all().unwrap();
         let manifest_path = OutcomeBatch::manifest_path(&batch.batch_id).unwrap();
         assert!(!root.join(&manifest_path).exists());
+        assert_eq!(archive.read_batch_references(&batch).unwrap(), None);
         let pub1 = std::thread::scope(|scope| {
             let concurrent = scope.spawn(|| archive.publish(&batch).unwrap());
             let first = archive.publish(&batch).unwrap();
@@ -437,6 +486,15 @@ mod tests {
         let bytes = std::fs::read(root.join(&pinned.path)).unwrap();
         let manifest = BatchManifest::decode_pinned(pinned, &bytes).unwrap();
         assert_eq!(manifest.member_ids, ["y", "z"]);
+        assert!(archive.read_acknowledged_manifest(&replay).is_err());
+        assert_eq!(
+            archive.read_batch_references(&replay).unwrap().unwrap(),
+            BatchArchiveReferences {
+                manifest: pinned.clone(),
+                parquet: manifest.parquet.clone(),
+            }
+        );
+        assert_eq!(store.history_batch(&replay.batch_id).unwrap(), Some(replay));
         let mut wrong_pin = pinned.clone();
         wrong_pin.path = "other.json".into();
         assert!(BatchManifest::decode_pinned(&wrong_pin, &bytes).is_none());
@@ -461,6 +519,9 @@ mod tests {
 
         let acknowledged = store.history_batch(&batch.batch_id).unwrap().unwrap();
         assert_eq!(&acknowledged, pub1.batch());
+        let mut conflicting = acknowledged.clone();
+        conflicting.manifest.as_mut().unwrap().sha256 = blob_digest(b"other manifest");
+        assert!(archive.read_batch_references(&conflicting).is_err());
         assert_eq!(
             archive.publish(&acknowledged).unwrap().batch(),
             &acknowledged
