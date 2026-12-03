@@ -14,12 +14,31 @@ use flow_store::{ConstructedNamedPlan, Snapshot};
 use serde_json::{Value, json};
 use std::{io::Write, os::unix::net::UnixStream, path::Path};
 
-pub(super) fn check(
+#[path = "native_named.rs"]
+pub(super) mod native;
+
+pub(super) fn read_plan<'p>(
     workspace: &Path,
-    profile: &OperationalProfile,
+    profile: &'p OperationalProfile,
     selector: &Value,
-    interpreter: Option<&Path>,
-) -> Result<Value, Error> {
+) -> Result<(Snapshot<'p>, ConstructedNamedPlan, (TaskPort, TaskPort)), Error> {
+    let (selected, input) = ports(profile, selector)?;
+    let snapshot = Snapshot::open(workspace, profile)?;
+    let proof = snapshot.read_constructed_named_plan(
+        selector["construction_id"]
+            .as_str()
+            .ok_or(Error("ARGUMENTS"))?,
+        selector["request_digest"]
+            .as_str()
+            .ok_or(Error("ARGUMENTS"))?,
+        selector["cut"].as_i64().ok_or(Error("ARGUMENTS"))?,
+        &selected,
+        &input,
+    )?;
+    Ok((snapshot, proof, (selected, input)))
+}
+
+fn ports(profile: &OperationalProfile, selector: &Value) -> Result<(TaskPort, TaskPort), Error> {
     exact_fields(
         selector.as_object().ok_or(Error("ARGUMENTS"))?,
         &[
@@ -34,22 +53,27 @@ pub(super) fn check(
         ],
     )?;
     let text = |field: &str| selector[field].as_str().ok_or(Error("ARGUMENTS"));
-    let intent = text("construction_id")?;
-    let cut = selector["cut"].as_i64().ok_or(Error("ARGUMENTS"))?;
     let definition = text("definition_id")?;
     let producer = TaskOwner::new(definition, text("producer")?, profile.limits)?;
     let consumer = TaskOwner::new(definition, text("consumer")?, profile.limits)?;
     let selected = TaskPort::named_output(&producer, text("slot")?, profile.limits)?;
     let input = TaskPort::input(&consumer, text("parameter")?, profile.limits)?;
-    let snapshot = Snapshot::open(workspace, profile)?;
-    let proof = snapshot.read_constructed_named_plan(
-        intent,
-        text("request_digest")?,
-        cut,
-        &selected,
-        &input,
-    )?;
+    Ok((selected, input))
+}
+
+pub(super) fn check(
+    workspace: &Path,
+    profile: &OperationalProfile,
+    selector: &Value,
+    interpreter: Option<&Path>,
+) -> Result<Value, Error> {
+    let (snapshot, proof, (selected, input)) = read_plan(workspace, profile, selector)?;
     let plan = proof.plan(profile)?;
+    let retained = proof.construction();
+    let intent = retained["intent_id"]
+        .as_str()
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let cut = proof.committed_sequence();
     // Ensure the existing import-free launch selection still refuses the
     // exact SDK graph at its portable environment gate.
     let Err(error @ Error("PORT_EXECUTABLE_ENVIRONMENT_MISMATCH")) =
@@ -61,7 +85,6 @@ pub(super) fn check(
     if let Some(interpreter) = interpreter {
         send_loader_inputs(&proof, profile, interpreter)?;
     }
-    let retained = proof.construction();
     let source = proof.source().record();
     Ok(json!({
         "workspace":proof.workspace(),

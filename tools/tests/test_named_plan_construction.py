@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from current_cli import build_current_cli, build_current_example
+from identity_reference import canonical
 from store_fixtures import database
 from test_named_output_authoring import SOURCE
 
@@ -169,6 +170,21 @@ class NamedPlanConstruction(unittest.TestCase):
                 "execution_authorized": False,
             },
         )
+        native_db = path / "named-native.db"
+        native = [
+            self.builder,
+            "named-native-plan",
+            workspace,
+            PROFILE,
+            selection_file,
+            native_db,
+        ]
+        wrong = selector | {"slot": "right" if slot == "left" else "left"}
+        selection_file.write_text(json.dumps(wrong), encoding="utf-8")
+        self.assert_refused(native, "PORT_CONSUMER_EDGE_MISMATCH")
+        self.assertFalse(native_db.exists())
+        selection_file.write_text(json.dumps(selector), encoding="utf-8")
+        self.check_native_projection(self.call(native), initial, native_db)
         sibling = "right" if slot == "left" else "left"
         for change, error in (
             ({"cut": cut - 1}, "PORT_CONSTRUCTION_NOT_AT_CUT"),
@@ -196,6 +212,59 @@ class NamedPlanConstruction(unittest.TestCase):
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr), (1, "", error + "\n")
         )
+
+    def check_native_projection(self, result, retained, db):
+        self.assertEqual(result["private_submission"], "INVALID")
+        self.assertIs(result["execution_authorized"], False)
+        pin = result["pin"]
+        self.assertEqual(pin["workspace"], retained["workspace"])
+        self.assertEqual(pin["construction_id"], retained["construction_id"])
+        self.assertEqual(pin["request_digest"], retained["construction_request_digest"])
+        self.assertEqual(pin["cut"], retained["construction_cut"])
+        self.assertEqual(pin["definition_id"], retained["definition_id"])
+        self.assertEqual(
+            pin["loader"]["source_snapshot_id"], retained["source_snapshot_id"]
+        )
+        self.assertEqual(pin["loader"]["source_digest"], retained["source_digest"])
+        self.assertEqual(pin["loader"]["environment_id"], retained["environment_id"])
+        self.assertEqual(pin["loader"]["sdk"], retained["sdk_bundle"])
+        self.assertEqual(pin["loader"]["abi"], retained["abi"])
+        self.assertEqual(pin["producer"]["qualname"], retained["producer_qualname"])
+        self.assertEqual(pin["producer"]["slots"], retained["slots"])
+        self.assertEqual(pin["consumer"]["qualname"], retained["consumer_qualname"])
+        self.assertEqual(pin["consumer"]["codec"], retained["consumer_result_codec"])
+        self.assertEqual(
+            pin["edge"],
+            {
+                "producer": "producer",
+                "slot": retained["selected_output"]["name"],
+                "consumer": "consumer",
+                "parameter": "payload",
+            },
+        )
+        producer, consumer = (
+            result[f"{role}_invocation"] for role in ("producer", "consumer")
+        )
+        self.assertEqual(producer["id"]["task"], "producer")
+        self.assertEqual(consumer["id"]["task"], "consumer")
+        digest = sha256(b"rustflow/named-sdk-submission-probe/v1\0" + canonical(pin))
+        revision = f"sha256:{digest.hexdigest()}"
+        for invocation in (producer, consumer):
+            self.assertEqual(invocation["id"]["revision"], revision)
+            self.assertEqual(invocation["definition"], revision)
+        self.assertEqual(producer["output_contract"], result["named_output_contract"])
+        self.assertEqual(consumer["inputs"], result["selected_input"])
+        self.assertEqual(
+            result["consumer_object_plan"],
+            {
+                "outputs": {"consumer": retained["consumer_result_codec"]},
+            },
+        )
+        with database(f"file:{db}?mode=ro", uri=True) as connection:
+            for table in ("invocation", "attempt", "outcome_outbox"):
+                self.assertEqual(
+                    connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
+                )
 
     def check_verified_loader(self, read, slot):
         python = os.environ["RF_NAMED_PLAN_PYTHON"]

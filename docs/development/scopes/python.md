@@ -165,6 +165,24 @@ SDK digest/size, interpreter image and ABI refuse before the module is
 evaluated. This proves compatibility of the reviewed local fixture only;
 the probe does not receive or simulate `EXECUTE_PERMISSION`.
 
+The `trusted_builder` example also has a `named-native-plan` probe. It
+derives the two invocation IDs from one authenticated construction, with
+the source snapshot, SDK digest/size, interpreter identity and ABI, both
+decorated roles, output codecs and the exact slot edge in the preimage.
+It prepares the producer's `NamedReturnContract`, the consumer's
+`LocalNamedInput` digest, and a one-entry `ObjectPlan` for the requested
+managed consumer result. The preimage labels a fixture projection; it is
+not a retained native format or an execution frame.
+
+The probe submits that exact pair using `submit_local_named_dependency`
+in a fresh private SQLite database. The writer refuses the consumer
+contract before installing either invocation; an identical resubmission
+and ordinary claims still create no attempt. The existing origin-backed
+named route is unavailable for a separate reason: `NamedOriginSubmission`
+requires `RegisteredPortOrigin`, an asset-backed workspace admission,
+and `named_identity` rederives its import-free declaration and inline
+consumer contract. Neither is evidence for the SDK construction.
+
 Executable integration needs the following shared decisions:
 
 1. **SDK executable compatibility.** The private environment predicate is
@@ -176,9 +194,18 @@ Executable integration needs the following shared decisions:
    construction-only dependencies distinguished from execution requirements.
    Keep the existing execution gate: a native attempt must authorize the
    exact retained pair and its loader inputs before importing project code.
-   A construction read and the check-only fixture supply no such permission.
-   The existing private worker refuses imports and decorators; substituting
-   an undecorated function changes the selected implementation.
+   `TaskSession` emits the worker's typed `EXECUTE_PERMISSION` from a
+   consumed workspace `TaskExecutionPermit`. In particular its permit ID,
+   Definition, plan, environment and bound input values are checked against
+   the prepared worker message. A native SQLite `Admission` supplies a
+   fence and native predecessor evidence, but no `TaskExecutionPermit`.
+   The shared handoff must admit a native-backed variant of that typed
+   permission from the exact live attempt and the retained graph, and bind
+   it to the prepared worker and single exchange before the loader imports
+   the project. Neither construction trust nor a renamed fence supplies
+   that handoff. Keep the existing lease-loss policy: an interrupted or
+   unknown exchange supplies no second permission to import. The private
+   import-free worker remains a separate supported fixture.
 2. **Executable plan and completion.** Today's `wire::Plan` carries one codec
    per task and producer task names as inputs. `Graph::build` needs the full
    edge and both producer slot descriptors in its revision preimage. The

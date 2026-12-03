@@ -66,10 +66,17 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
 }
 fn run(args: &[String]) -> Result<Value, Error> {
     if let [_, mode, workspace, profile, selector, options @ ..] = args
-        && mode == "named-plan"
+        && matches!(mode.as_str(), "named-plan" | "named-native-plan")
     {
         let profile = profile::parse(&read(profile, 65536)?, true)?;
         let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
+        if mode == "named-native-plan" {
+            let [database] = options else {
+                return Err(Error("ARGUMENTS"));
+            };
+            let (_, proof, _) = named::read_plan(Path::new(workspace), &profile, &selector)?;
+            return named::native::probe(&proof, &profile, Path::new(database));
+        }
         let interpreter = match options {
             [] => None,
             [interpreter] => Some(Path::new(interpreter)),
