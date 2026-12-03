@@ -3,9 +3,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from time import monotonic_ns
 from unittest.mock import patch
 
 from tools import cross_host_fixture as fixture
+from tools.deployment_assignment import AssignmentPlan, AssignmentStore
 
 
 PIN = {"commit": "commit-a", "key": "fixture/count", "version": "v1", "bytes": 12, "digest": "sha256:" + "c" * 64}
@@ -28,7 +30,8 @@ class CrossHostFixture(unittest.TestCase):
 
     def test_refuses_same_host_runtime_or_shared_authority(self):
         for issue in ("host", "root", "decoder", "install", "credential", "replay-budget", "server-budget",
-                      "start-slot", "no-link", "foreign-sdk", "wrong-codec", "no-versioning", "extra-secret"):
+                      "same-b-replay", "start-slot", "no-link", "foreign-sdk", "wrong-codec", "no-versioning",
+                      "extra-secret"):
             with self.subTest(issue=issue):
                 data = fixture.example()
                 producer, replacement = (data["hosts"][role] for role in fixture.HOSTS)
@@ -42,6 +45,8 @@ class CrossHostFixture(unittest.TestCase):
                     replacement["install_review"] = producer["install_review"]
                 elif issue == "credential":
                     replacement["bindings"]["replay"] = producer["bindings"]["claim"]
+                elif issue == "same-b-replay":
+                    replacement["bindings"]["input-replay"] = replacement["bindings"]["replay"]
                 elif issue == "replay-budget":
                     data["start_assignments"]["replacement-recovery"]["starts"] = 1
                 elif issue == "server-budget":
@@ -59,7 +64,58 @@ class CrossHostFixture(unittest.TestCase):
                 elif issue == "extra-secret":
                     replacement["password"] = "not allowed"
                 with self.assertRaises(ValueError):
-                    fixture.preflight(data)
+                    fixture.handoff(data)
+
+    def test_exact_handoff_uses_distinct_local_slots_and_real_launch_budgets(self):
+        data = fixture.example()
+        data["kind"] = "operator-input"
+        with self.assertRaisesRegex(ValueError, "independently selected cut"):
+            fixture.handoff(data, expected_source="a" * 40)
+        result = fixture.handoff(data, expected_source=data["source"])
+        self.assertFalse(result["live_ready"])
+        self.assertEqual(result["order"], ["producer", "recovery", "consumer"])
+        producer, recovery, consumer = (result[step] for step in result["order"])
+        self.assertEqual((producer["host"], recovery["host"], consumer["host"]),
+                         ("example-host-0", "example-host-1", "example-host-1"))
+        self.assertEqual((producer["task"], consumer["task"], consumer["input"]),
+                         ("produce", "consume", {"value": "produce"}))
+        self.assertEqual(producer["installation"]["decoder_origin"], data["hosts"]["producer"]["decoder_origin"])
+        self.assertEqual(consumer["installation"]["decoder_origin"], data["hosts"]["replacement"]["decoder_origin"])
+        self.assertNotIn("discovery", producer["bindings"])
+        self.assertEqual(recovery["bindings"], {"recovery-launcher": "replacement-recovery-launcher",
+                                                "discovery": "replacement-discovery", "replay": "replacement-replay"})
+        self.assertEqual(consumer["bindings"]["discovery"], "replacement-input-discovery")
+        self.assertEqual(consumer["bindings"]["replay"], "replacement-input-replay")
+        self.assertEqual(set(recovery["route_reviews"]), {"recovery-postgres"})
+        self.assertNotIn("installation", recovery)
+
+        # Resolve example scope references to one test deployment. Instantiate
+        # the real local debit stores without spawning a process or dialing.
+        commits = set()
+        starts = []
+        with tempfile.TemporaryDirectory() as folder:
+            for step in result["order"]:
+                entry = result[step]
+                params = entry["assignment_plan"].copy()
+                self.assertEqual(params.pop("scope_refs"), {
+                    "namespace": "fixture", "incarnation": "incarnation-example", "server_run": "run-example",
+                })
+                plan = AssignmentPlan("test-workspace", "test-deployment", "test-server-run", **params)
+                store = AssignmentStore(Path(folder).resolve() / step, plan)
+                store.initialize()
+                grant = store.debit(entry["slot"], cutoff_ns=monotonic_ns() + 10_000_000_000)
+                commits.add(grant.commit)
+                starts.append(grant.sql_starts)
+                if step == "recovery":
+                    self.assertEqual(entry["startup_budget"], {"discovery": 1, "replay": 1})
+                    self.assertEqual(grant.sql_starts, sum(entry["startup_budget"].values()))
+                else:
+                    budget = grant.preselected_startup_budget(entry["predecessors"])
+                    self.assertEqual(entry["worker_startup_budget"], budget)
+                    self.assertEqual(grant.sql_starts, sum(budget.values()) + entry["publication_starts"])
+                    self.assertEqual(entry["publication_starts"], 3)
+        self.assertEqual(len(commits), 3)
+        self.assertEqual(starts, [6, 2, 8])
 
     def test_positive_and_exact_version_refusal_even_for_equal_bytes(self):
         recovery = [
@@ -101,6 +157,7 @@ class CrossHostFixture(unittest.TestCase):
                     patch("subprocess.Popen", side_effect=AssertionError("no subprocesses")):
                 self.assertEqual(fixture.read_input(file), fixture.example())
                 fixture.preflight(fixture.read_input(file))
+                self.assertFalse(fixture.handoff(fixture.read_input(file))["live_ready"])
             file.write_text('{"key": 1, "key": 2}')
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 fixture.read_input(file)
