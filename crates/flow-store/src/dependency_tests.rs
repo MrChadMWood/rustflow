@@ -1234,10 +1234,16 @@ fn native_port_registry_exports_admitted_named_builder_fixture() {
     port_origin_fixture(PortOriginFixture::Named);
 }
 
+#[test]
+fn native_port_registry_refuses_independent_consumer_without_workspace_right() {
+    port_origin_fixture(PortOriginFixture::ConsumerProbe);
+}
+
 #[derive(Clone, Copy)]
 enum PortOriginFixture {
     Scalar,
     Named,
+    ConsumerProbe,
 }
 
 fn port_origin_fixture(fixture: PortOriginFixture) {
@@ -1618,6 +1624,7 @@ fn genuine_fixture_mode(
     origin_fixture: Option<PortOriginFixture>,
 ) {
     let port_origin = origin_fixture.is_some();
+    let origin_pair = matches!(origin_fixture, Some(PortOriginFixture::ConsumerProbe));
     let cleanup_control = cleanup::controls::requested();
     let invocation_control = invocation_segments::controls::requested();
     let FixtureSettings {
@@ -1724,7 +1731,7 @@ fn genuine_fixture_mode(
                 Some(PortOriginFixture::Scalar) => {
                     b"def up(): return 20\ndef down(x, y): return x + y + 2\n"
                 }
-                Some(PortOriginFixture::Named) => br#"# rustflow-private-named-v1: {"producer":"up","slots":{"left":{"id":"json","version":1,"max_bytes":16},"right":{"id":"json","version":1,"max_bytes":32}}}
+                Some(PortOriginFixture::Named | PortOriginFixture::ConsumerProbe) => br#"# rustflow-private-named-v1: {"producer":"up","slots":{"left":{"id":"json","version":1,"max_bytes":16},"right":{"id":"json","version":1,"max_bytes":32}}}
 def up(): return {"left": False, "right": 20}
 def down(payload): return payload + 22
 "#,
@@ -1867,9 +1874,16 @@ def down(payload): return payload + 22
             "bindings":bindings,"outputs":[{"name":"result","optional":false,"codec":if file {"file"} else {"json"},"codec_version":"1","schema_id":null,"managed":true}],"control_rule":"all_success",
             "effect_contract":{"kind":if pure {"PURE"} else {"OPAQUE"},"adapter_id":null,"scope_id":null,"dedup_contract_id":null},"dependency_contract":{"mode":if pure {"DECLARED_TRUSTED"} else {"OPAQUE_NONCACHEABLE"},"code_ids":[implementation],"environment_id":environment["record_id"],"context_fields":[],"scope_observation_ids":[]},
             "configuration":{"tag":"map","entries":{}},"execution_policy_id":execution["record_id"],"resources":task_resources,"mapping_id":null,"partition_policy_id":null,"branch_contract_id":null,"continuation_contract_id":null,"required_validator_ids":[]});
-            if (mapped && name != "down") || (port_origin && name == "up") {
+            if (mapped && name != "down")
+                || (port_origin && name == "up")
+                || (origin_pair && name == "down")
+            {
                 result["outputs"].as_array_mut().unwrap().insert(0,
                     object!({"name":"other","optional":false,"codec":"json","codec_version":"1","schema_id":null,"managed":true}));
+            }
+            if origin_pair && name == "up" {
+                result["outputs"].as_array_mut().unwrap().push(
+                    object!({"name":"right","optional":false,"codec":"json","codec_version":"1","schema_id":null,"managed":true}));
             }
             if name == "up" || (with_asset_reads && name == "unused") {
                 for input in discovery_inputs {
@@ -1905,6 +1919,15 @@ def down(payload): return payload + 22
             "edges":[{"from_task":"up","to_task":"down","kind":"DATA","output_name":"result","input_name":"x"},{"from_task":if mapped {"unused"} else {"up"},"to_task":"down","kind":"DATA","output_name":"result","input_name":"y"}],"component_lock_ids":[],"construction_observation_ids":[],"parameters":{"tag":"map","entries":if discovery.is_some() {object!({"seed":{"tag":"int","decimal":"3"}})} else {object!({})}},"schedule_id":null,"partition_policy_ids":[],"required_outputs":[],"operational_policy_id":execution["record_id"]}),
             &p,
         );
+        if origin_pair {
+            definition["payload"]["tasks"][0]["bindings"] =
+                object!({"payload":{"kind":"output","task_path":"up","output_name":"right"}});
+            definition["payload"]["edges"] = object!([{"from_task":"up","to_task":"down","kind":"DATA","output_name":"right","input_name":"payload"}]);
+            definition["record_id"] =
+                identity::content_id("definition", &definition["payload"], p.limits)
+                    .unwrap()
+                    .into();
+        }
         if with_asset_reads {
             definition["payload"]["asset_graph"] = object!({"external":[external],"aliases":[],"reads":[
                 {"task_path":"up","input_name":"asset_source","key":external["key"]},
@@ -2304,18 +2327,29 @@ def down(payload): return payload + 22
             let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
             let key = asset_record(&mut store, &owner, 380, "asset_key", object!({"namespace":"fixture","path":["named"]}));
             let asset = asset_record(&mut store, &owner, 381, "asset_definition", object!({"asset_key_id":key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
-            let producer = asset_record(&mut store, &owner, 382, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":key,"asset_definition_id":asset,"output":{"task_path":"up","output_name":"other"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":[{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}));
+            let up_footprint = if origin_pair { object!([{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"},{"task_path":"up","output_name":"right"}]) } else { object!([{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}]) };
+            let producer = asset_record(&mut store, &owner, 382, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":key,"asset_definition_id":asset,"output":{"task_path":"up","output_name":"other"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":up_footprint,"effect_scope_ids":[],"unscoped_effects":true}));
             let binding = asset_record(&mut store, &owner, 383, "asset_binding", object!({"asset_key_id":key,"asset_definition_id":asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":producer,"output":{"task_path":"up","output_name":"other"}}}));
             let result_key = asset_record(&mut store, &owner, 384, "asset_key", object!({"namespace":"fixture","path":["ordinary"]}));
             let result_asset = asset_record(&mut store, &owner, 385, "asset_definition", object!({"asset_key_id":result_key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
-            let result_producer = asset_record(&mut store, &owner, 386, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":result_key,"asset_definition_id":result_asset,"output":{"task_path":"up","output_name":"result"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":[{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}));
+            let result_producer = asset_record(&mut store, &owner, 386, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":result_key,"asset_definition_id":result_asset,"output":{"task_path":"up","output_name":"result"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["up"],"execution_footprint":up_footprint,"effect_scope_ids":[],"unscoped_effects":true}));
             let result_binding = asset_record(&mut store, &owner, 387, "asset_binding", object!({"asset_key_id":result_key,"asset_definition_id":result_asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":result_producer,"output":{"task_path":"up","output_name":"result"}}}));
             (key, binding, result_binding, scope, Snapshot::open(&path, &p).unwrap())
+        });
+        let down_binding = origin_pair.then(|| {
+            let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
+            let key = asset_record(&mut store, &owner, 390, "asset_key", object!({"namespace":"fixture","path":["down-origin"]}));
+            let asset = asset_record(&mut store, &owner, 391, "asset_definition", object!({"asset_key_id":key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":null,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}));
+            let producer = asset_record(&mut store, &owner, 392, "producer_binding", object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":key,"asset_definition_id":asset,"output":{"task_path":"down","output_name":"other"}}],"subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["down","up"],"execution_footprint":[{"task_path":"down","output_name":"other"},{"task_path":"down","output_name":"result"},{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"},{"task_path":"up","output_name":"right"}],"effect_scope_ids":[],"unscoped_effects":true}));
+            asset_record(&mut store, &owner, 393, "asset_binding", object!({"asset_key_id":key,"asset_definition_id":asset,"scope":scope,"partition":null,"target":{"kind":"PRODUCED","producer_binding_id":producer,"output":{"task_path":"down","output_name":"other"}}}))
         });
         let mut upstream = None;
         let mut downstream = String::new();
         let mut deferred_input_controls = None;
         for (n, name) in [(10usize, "up"), (15, "unused"), (20, "down")] {
+            if origin_pair && name == "unused" {
+                continue;
+            }
             let command_id = event("command", n);
             let header = state(&store.connection).unwrap();
             let mut command = object!({"schema_version":1,"command_id":command_id,"workspace":header["workspace_id"],"operation":"run","arguments":{"construction_id":construction,"construction_request_digest":constructed["request_digest"],"task_path":name},"profile_id":p.profile_id,"trust_grants":[],"expected_incarnation":owner.incarnation});
@@ -2355,6 +2389,52 @@ def down(payload): return payload + 22
                     .unwrap();
                 spawn = store.file_task_spawn_request(&context, spawn).unwrap();
             }
+            if origin_pair && name == "down" {
+                let mut missing = command.clone();
+                missing["arguments"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("input_results");
+                assert!(matches!(
+                    store.review_construction_task(
+                        &owner,
+                        &missing,
+                        &interpreter,
+                        &interpreter_digest,
+                        "cpython-313-fixture",
+                    ),
+                    Err(Error("UNRESOLVED_TASK_DEPENDENCIES"))
+                ));
+                assert!(matches!(
+                    flow_model::environment::match_selection(
+                        &environment,
+                        &Selection {
+                            interpreter_identity: &interpreter,
+                            interpreter_digest: &interpreter_digest,
+                            abi: "cpython-314-fixture",
+                            profile_id: &p.profile_id,
+                        },
+                        p.limits,
+                    ),
+                    Err(Error("ENVIRONMENT_MISMATCH"))
+                ));
+                // A well-shaped selector is not a committed workspace
+                // Result. Neither a local receipt nor equal bytes supplies it.
+                let uncommitted = format!("result:{}", identity::blob_digest(b"uncommitted right"));
+                command["arguments"]["input_results"] = object!({
+                    "payload":{"producer_command_id":event("command",10),"output_name":"right","result_id":uncommitted}
+                });
+                assert_eq!(
+                    store.review_construction_task(
+                        &owner,
+                        &command,
+                        &interpreter,
+                        &interpreter_digest,
+                        "cpython-313-fixture",
+                    ),
+                    Err(Error("INPUT_RESULT_NOT_COMMITTED"))
+                );
+            }
             let admitted = store.admit_construction_task(
                 &owner,
                 AdmissionSpec {
@@ -2379,7 +2459,84 @@ def down(payload): return payload + 22
                 assert_eq!(state(&store.connection).unwrap(), header);
                 continue;
             }
+            if origin_pair && name == "down" {
+                // The previously refused producer completion also leaves
+                // its native workspace reservation held.
+                assert_eq!(admitted.err(), Some(Error("RESOURCE_BUSY")));
+                assert_eq!(state(&store.connection).unwrap(), header);
+                let (_, up_binding, _, _, _) = port_binding.as_ref().unwrap();
+                let down_binding = down_binding.as_ref().unwrap();
+                let up = event("command", 10);
+                let reader = Snapshot::open(&path, &p).unwrap();
+                let prior = reader.read_admitted_port_origin(&up, up_binding).unwrap();
+                let mut bytes = fs::read(&captured_file).unwrap();
+                prior
+                    .verify_source_and_callable(&bytes, "rustflow_captured", "up")
+                    .unwrap();
+                assert_eq!(prior.portable_python(), Some((3, 13)));
+                assert_eq!(
+                    prior.verify_source_and_callable(&bytes, "rustflow_captured", "down"),
+                    Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"))
+                );
+                bytes.push(b'\n');
+                assert_eq!(
+                    prior.verify_source_and_callable(&bytes, "rustflow_captured", "down"),
+                    Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
+                );
+                assert_eq!(
+                    reader.read_admitted_port_origin(&up, down_binding),
+                    Err(Error("PORT_ADMITTED_IMPLEMENTATION_MISMATCH"))
+                );
+                assert_eq!(
+                    reader.read_admitted_port_origin(&command_id, down_binding),
+                    Err(Error("PORT_ADMISSION_NOT_AT_CUT"))
+                );
+                assert_eq!(state(&store.connection).unwrap(), header);
+                return;
+            }
             let admitted = admitted.unwrap_or_else(|error| panic!("admit {name}: {error:?}"));
+            if origin_pair {
+                if name == "up" {
+                    // Try the exact named result through real workspace
+                    // validation, with synthetic process fixture evidence.
+                    let launch = store.admitted_task_launch(&admitted, &spawn).unwrap();
+                    let process = object!({"pid":"10","start_ticks":"567","boot_id":"fixture-boot","containment":"fixture-namespace","channel_id":binding.channel_id});
+                    store
+                        .register_admitted_process(&admitted, &launch, &process)
+                        .unwrap();
+                    drop(store.permit_launch(&launch).unwrap());
+                    store
+                        .task_execution_permit(&admitted)
+                        .unwrap()
+                        .authorize(&binding, &process)
+                        .unwrap();
+                    let mut proposal =
+                        completion(&binding, object!({"tag":"int","decimal":"20"}), &p);
+                    let slots = proposal["payload"]["entries"]["output_slots"]["items"]
+                        .as_array_mut()
+                        .unwrap();
+                    let clone_slot = |name: &str| {
+                        let mut slot = slots[0].clone();
+                        slot["entries"]["output_name"]["value"] = name.into();
+                        slot
+                    };
+                    let other = clone_slot("other");
+                    let right = clone_slot("right");
+                    slots.insert(0, other);
+                    slots.push(right);
+                    let exit = store
+                        .record_launch_exit(&launch, &process, Some(0), None)
+                        .unwrap();
+                    let before = state(&store.connection).unwrap();
+                    assert_eq!(
+                        store.commit_task_completion(&admitted, &proposal, &exit),
+                        Err(Error("UNSUPPORTED_TASK_COMPLETION"))
+                    );
+                    assert_eq!(state(&store.connection).unwrap(), before);
+                    continue;
+                }
+                unreachable!("consumer probe ends at refusal");
+            }
             if let Some((key, binding_id, result_binding, scope, old)) = port_binding {
                 assert_eq!(name, "up");
                 let command = command["command_id"].as_str().unwrap();
@@ -2452,6 +2609,7 @@ def down(payload): return payload + 22
                         "RF_PORT_ORIGIN_FIXTURE"
                     }
                     PortOriginFixture::Named => "RF_NAMED_ORIGIN_FIXTURE",
+                    PortOriginFixture::ConsumerProbe => unreachable!(),
                 };
                 assert_eq!(
                     exact.verify_source_and_callable(&changed, "rustflow_captured", "up"),

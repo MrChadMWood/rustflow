@@ -190,7 +190,53 @@ receipt, and ordinary/unbound or repeated consumer claims. An injected
 link-write abort rolls back its attempt and leaves the producer receipt
 intact. Consumer stale/expiry recovery gives no repeat permission.
 
-The next boundary needs independently attested consumer callable and
-interpreter evidence before any body launch. The producer's verified source
-and planned edge do not confer that authority. Consumer acceptance and
-historical cutoff semantics remain separate.
+## Independent consumer origin: upstream boundary
+
+The existing workspace path cannot supply the second admitted executable
+selection for this exact private graph. The probe uses the same captured
+`up()` / `down(payload)` source as the native named builder. It registers
+`down.payload ← up.right` in the same workspace Definition and registers a
+separate managed output for `down` so the current asset-only reader has a
+valid selector. That fixture-only output does not change the native graph
+or imply asset publication.
+
+`cargo test --offline -p flow-store --lib native_port_registry_refuses_independent_consumer_without_workspace_right`
+exercises the real gates:
+
+- The workspace authenticates the `up` admission and exact CPython 3.13
+  source/callable. Identical source is not authority for `down`; the producer
+  admission and consumer binding conflict, and changed bytes also refuse.
+  The registered interpreter declaration refuses a CPython 3.14 selection.
+- `review_construction_task` requires `down.payload` to refer to the exact
+  committed **workspace Result** for the declared `up.right`. Omitting the
+  input returns `UNRESOLVED_TASK_DEPENDENCIES`; a well-formed uncommitted
+  selector returns `INPUT_RESULT_NOT_COMMITTED`. The native SQLite named
+  receipt is not a workspace Result.
+- The workspace completion validator returns `UNSUPPORTED_TASK_COMPLETION`
+  for the exact managed slots from the plain `rustflow_captured.up`.
+  It admits no output slots for an undecorated callable (`uses_sdk` requires
+  `.__wrapped__` for Python). The probe uses the existing synthetic process
+  fixture for that refusal; it does not run either body, commit a fabricated
+  value, or release the unresolved producer's workspace reservation.
+  `read_admitted_port_origin` finds no `down` admission at the cut, even
+  with the registered binding. Changing to a decorated definition would
+  change the source/callable contract, not solve this graph's join.
+
+**Owner handoff:** The workspace registration/construction owner must
+provide an authenticated *pre-dispatch* selection for the exact consumer
+Definition/task, source, callable and portable environment, independently of
+data availability and without requiring a managed asset alias. Reuse existing
+workspace construction, source and environment identities; do not present
+that proof as a runtime admission. If an actual workspace runtime admission
+is required instead, its owner must first provide exact supported
+input-Result authority for `up.right` and retain independent `down` admission;
+neither a placeholder Result nor a native receipt cast is acceptable.
+
+The builder/native owner can then bind both checked selections and the
+exact `up.right → down.payload` declaration to the same graph before final
+native owners, invocation and edge digests are derived. Do not hash final
+contracts or a completed native receipt into the graph revision. Receipt and
+selected argument remain the separate per-attempt checks. Follow-on worker
+work must verify the **consumer's** retained source/callable and actual
+interpreter before evaluation. Until then the supported exit remains
+verified decoded input only; no consumer launch or acceptance.

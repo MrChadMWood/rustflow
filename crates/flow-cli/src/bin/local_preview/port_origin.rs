@@ -654,6 +654,20 @@ mod tests {
             built.consumer.output_contract,
             super::super::output_contract()
         );
+        // The exact graph has a real down entry, but sharing the captured
+        // source and plan revision does not project the producer's authority
+        // onto that entry.
+        let graph = Graph::build(&plan, built.consumer.definition.clone()).unwrap();
+        let down = entry_for(&graph, "down").unwrap();
+        assert_eq!(down.invocation.id, built.consumer.id);
+        assert_eq!(
+            origin.verify_source_and_callable(
+                down.source.as_bytes(),
+                "rustflow_captured",
+                &down.task.name,
+            ),
+            Err(Error("PORT_EXECUTABLE_CALLABLE_MISMATCH"))
+        );
 
         let rebuilt = build_named_origin(&plan, &origin, &declaration, &edge).unwrap();
         assert_eq!(built.producer, rebuilt.producer);
