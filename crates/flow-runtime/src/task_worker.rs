@@ -58,6 +58,24 @@ struct ExecutionInputs {
     reporting: flow_model::result_reporting::ResultReporting,
 }
 
+fn task_hello(capability: &str, challenge: &str) -> Value {
+    object!({
+        "worker_build_id":{"tag":"text","value":identity::blob_digest(python_worker::SOURCE.as_bytes())},
+        "sdk_version":{"tag":"text","value":"0.0.0"},
+        "supported_minor_versions":{"tag":"list","items":[{"tag":"int","decimal":"0"}]},
+        "capabilities":{"tag":"list","items":[{"tag":"text","value":capability}]},
+        "challenge_response":{"tag":"bytes","base64url":challenge}
+    })
+}
+
+fn task_accept(capability: &str, profile: &OperationalProfile) -> Value {
+    object!({
+        "selected_minor":{"tag":"int","decimal":"0"},
+        "capabilities":{"tag":"list","items":[{"tag":"text","value":capability}]},
+        "profile_id":{"tag":"text","value":profile.profile_id}
+    })
+}
+
 impl RunningTask {
     /// Keep recoverable ownership until the OS has created the IO waiter. A
     /// failed thread creation explicitly stops/observes the already-started task.
@@ -447,19 +465,17 @@ impl TaskSession {
             self.limits,
         )?
         .envelope;
+        let capability = "task.literal.v1";
         if hello["type"] != "HELLO"
-            || hello["payload"]["entries"]
-                != object!({
-            "worker_build_id":{"tag":"text","value":identity::blob_digest(python_worker::SOURCE.as_bytes())},
-            "sdk_version":{"tag":"text","value":"0.0.0"},"supported_minor_versions":{"tag":"list","items":[{"tag":"int","decimal":"0"}]},
-            "capabilities":{"tag":"list","items":[{"tag":"text","value":"task.literal.v1"}]},
-            "challenge_response":{"tag":"bytes","base64url":challenge}})
+            || hello["payload"]["entries"] != task_hello(capability, &challenge)
         {
             return Err(Error("TASK_HELLO_MISMATCH"));
         }
-        let accept=self.envelope("ACCEPT",object!({"tag":"map","entries":{
-            "selected_minor":{"tag":"int","decimal":"0"},"capabilities":{"tag":"list","items":[{"tag":"text","value":"task.literal.v1"}]},
-            "profile_id":{"tag":"text","value":profile.profile_id}}}),0)?;
+        let accept = self.envelope(
+            "ACCEPT",
+            object!({"tag":"map","entries":task_accept(capability, profile)}),
+            0,
+        )?;
         self.send(&accept)?;
         Ok(())
     }

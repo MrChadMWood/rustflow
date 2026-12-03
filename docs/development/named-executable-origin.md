@@ -230,16 +230,34 @@ snapshot. The fixture verifies the real right-slot join and refuses an
 expired lease, a changed peer pin, or a second claim after loss of the
 pre-import owner. It starts no worker.
 
-The remaining shared wire decision is how to represent this authority at
-sequence 1 of the existing `EXECUTE_PERMISSION` exchange. The current
-payload requires committed workspace permit and plan IDs. A proposed
-mutually exclusive native SDK producer variant carries the exact fence,
-lease deadline, canonical origin pin, and an explicit resolve-only action,
-bound to the same prepared channel. The emitter must consume the joined
-attempt and recheck it at release; the child must check the producer role,
-source, SDK, and actual interpreter before evaluating the module. A lost
-response must not reopen the exchange. The native join does not emit this
-frame or establish these worker-side properties.
+`named-native-resolve` consumes the join in one private socketpair exchange.
+Its owned child runs the same isolated bootstrap from the reviewed opened
+interpreter image with an empty environment. The fixture negotiates
+`task.native-resolve.v1` in the existing `HELLO` and `ACCEPT` frames. The
+sequence-1 `EXECUTE_PERMISSION` has one mutually exclusive private entry,
+`native_resolve`, containing the exact fence, current lease deadline,
+canonical origin pin and `resolve_producer_only` action. The existing
+workspace validator and workspace permit payload still apply on the
+ordinary task route.
+
+The owner rechecks both retained rows and the live fence immediately before
+its only send. It caps transport by the current native lease and never
+retries after an ambiguous exchange. Before evaluating captured project
+source, the child checks the channel, exact prepared fence, origin digest,
+producer role, verified sealed SDK and source, actual interpreter image and
+ABI, and checks the lease again immediately before evaluation. The native
+branch resolves the decorated producer wrapper and exits without entering the
+ordinary task invocation function, lending stages or sending a completion
+proposal. The result is private fixture evidence, not native acceptance.
+The process custody uses the fixture's owned local child and does not create
+a workspace launch or permit. An unresolved producer remains governed by the
+native hold-on-loss rule.
+
+The real right-slot fixture observes a single module evaluation and no body
+call. Changed fence, channel, peer pin, source, SDK, ABI, a consumer selector,
+an ordinary permission payload, and expiry before release refuse before
+module evaluation. A lost-response case observes evaluation separately and
+checks that a fresh caller cannot reclaim or reimport the producer.
 
 ## Test boundary
 

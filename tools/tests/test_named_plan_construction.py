@@ -62,6 +62,87 @@ class NamedPlanConstruction(unittest.TestCase):
             native, _, capture = self.check_construction(Path(tmp), "right", verify_loader=False)
             self.check_producer_attempt(native, capture[1])
 
+    def test_sdk_native_permission_resolves_only_the_exact_producer(self):
+        with tempfile.TemporaryDirectory(prefix="named-native-resolve-") as tmp:
+            path = Path(tmp)
+            marker = path / "module-evaluated"
+            body = path / "body-called"
+            observed_source = (
+                "from pathlib import Path\n"
+                "import sys\n"
+                "if any('NATIVE_RESOLVE_CAPABILITY =' in arg for arg in sys.orig_argv):\n"
+                f"    with Path({str(marker)!r}).open('a') as marker:\n"
+                "        marker.write('module\\n')\n"
+                + SOURCE.replace("    return ", f"    Path({str(body)!r}).touch()\n    return ")
+            )
+            native, _, _ = self.check_construction(
+                path, "right", verify_loader=False, source_text=observed_source
+            )
+            for mode in (
+                "exact", "role", "source", "sdk", "abi", "fence", "channel",
+                "workspace-payload", "action", "expired-frame", "expire",
+                "peer-pin", "retained-fence", "lost-response",
+            ):
+                with self.subTest(mode=mode):
+                    marker.unlink(missing_ok=True)
+                    db = path / f"resolve-{mode}.db"
+                    self.call([*native[:-1], db])
+                    command = [
+                        native[0], "named-native-resolve", *native[2:-1], db,
+                        os.environ["RF_NAMED_PLAN_PYTHON"], mode,
+                    ]
+                    if mode == "exact":
+                        self.assertEqual(self.call(command), {
+                            "state": "PRODUCER_RESOLVED", "body_called": False,
+                            "outputs_exposed": False,
+                        })
+                        self.assertEqual(marker.read_text(), "module\n")
+                    elif mode in ("expire", "peer-pin", "retained-fence"):
+                        self.refuse_resolve_at_release(command, db, mode, marker)
+                    elif mode == "lost-response":
+                        self.assert_refused(command, "NAMED_RESOLVE_UNKNOWN")
+                    else:
+                        self.assert_refused(command, "NAMED_NATIVE_PREIMPORT_REFUSED")
+                    if mode not in ("exact", "lost-response"):
+                        self.assertFalse(marker.exists())
+                    if mode == "lost-response":
+                        self.assertEqual(marker.read_text(), "module\n")
+                        before = marker.read_bytes()
+                        self.assert_refused(command, "NAMED_NATIVE_PREIMPORT_NO_ATTEMPT")
+                        self.assertEqual(marker.read_bytes(), before)
+                    self.assertFalse(body.exists())
+                    with database(db) as sql:
+                        self.assertEqual(sql.execute("SELECT task, epoch FROM attempt").fetchall(),
+                                         [("producer", 1)])
+                        for table in ("accepted", "outcome_outbox"):
+                            self.assertEqual(sql.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+
+    def refuse_resolve_at_release(self, command, db, mode, marker):
+        with subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
+        ) as child:
+            try:
+                self.expect_preimport_state(child, "NAMED_RESOLVE_BEFORE_PERMISSION")
+                self.assertFalse(marker.exists())
+                if mode == "retained-fence":
+                    with database(db) as sql:
+                        sql.execute(
+                            """UPDATE attempt SET worker = (
+                               SELECT incarnation FROM worker WHERE logical_id = 'named-sdk-probe'
+                               )"""
+                        )
+                else:
+                    self.change_preimport_state(db, "lease" if mode == "expire" else "peer")
+                stdout, stderr = child.communicate("release\n", timeout=10)
+                self.assertEqual(
+                    (child.returncode, stdout, stderr),
+                    (1, "", "NAMED_NATIVE_PREIMPORT_REFUSED\n"),
+                )
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
     def test_sdk_preimport_binds_native_attempt_without_releasing_it(self):
         with tempfile.TemporaryDirectory(prefix="named-preimport-") as tmp:
             native, retained, _ = self.check_construction(Path(tmp), "right", verify_loader=False)
@@ -135,7 +216,7 @@ class NamedPlanConstruction(unittest.TestCase):
                     (b"changed",),
                 )
 
-    def check_construction(self, path, slot, *, verify_loader=True):
+    def check_construction(self, path, slot, *, verify_loader=True, source_text=SOURCE):
         workspace = path / "workspace"
         self.call(
             [
@@ -154,7 +235,7 @@ class NamedPlanConstruction(unittest.TestCase):
         capture_policy = self.call(
             [self.policy, "describe-capture", workspace, PROFILE, "unused", "unused"]
         )
-        code = SOURCE.replace('producer()["right"]', f'producer()["{slot}"]')
+        code = source_text.replace('producer()["right"]', f'producer()["{slot}"]')
         source = path / "named.py"
         source.write_text(code, encoding="utf-8")
         request = path / "request.json"

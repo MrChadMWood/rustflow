@@ -244,13 +244,16 @@ def _task_selector(selector, sdk):
     return name, decorated
 
 
-def _load_captured_task_module(tree, source_id):
+def _load_captured_task_module(tree, source_id, before_eval=None):
     import types
 
     module = types.ModuleType("rustflow_captured")
     module.__file__ = source_id
     sys.modules[module.__name__] = module
-    exec(compile(tree, source_id, "exec", dont_inherit=True), module.__dict__)
+    code = compile(tree, source_id, "exec", dont_inherit=True)
+    if before_eval is not None:
+        before_eval()
+    exec(code, module.__dict__)
     return module
 
 
@@ -285,6 +288,84 @@ def _resolve_task_callable(selected_module, name, decorated, sdk, source_id, pre
             and function.__code__.co_filename == module.__spec__.origin
         )
     return module, function
+
+
+def _resolve_native_producer(binding, task, permission):
+    import sysconfig
+    import time
+
+    exact(task, {
+        "source_record", "source_utf8", "implementation_identity",
+        "implementation_descriptor", "callable", "authoring", "native_resolve",
+        "interpreter_abi",
+    })
+    expected = task["native_resolve"]
+    exact(expected, {"fence", "origin_digest"})
+    fence = permission["fence"]
+    exact(fence, {"deployment", "invocation", "worker_incarnation", "attempt", "epoch"})
+    exact(fence["deployment"], {"namespace", "incarnation"})
+    exact(fence["invocation"], {"run", "revision", "task"})
+    revision = "sha256:" + hashlib.sha256(canonical(permission["origin_pin"])).hexdigest()
+    require(
+        fence == expected["fence"]
+        and type(fence["epoch"]) is int and fence["epoch"] == 1
+        and binding["attempt_id"] == "attempt:r128:" + fence["attempt"]
+        and binding["incarnation"] == "incarnation:r128:" + fence["deployment"]["incarnation"]
+        and binding["task_path"] == fence["invocation"]["task"]
+        and expected["origin_digest"] == fence["invocation"]["revision"] == revision
+    )
+    fmt, origin = permission["origin_pin"]
+    require(fmt == "rustflow/native-sdk-named-origin/v1")
+    producer = origin["producer"]
+    selector = task["callable"]
+    require(
+        origin["edge"]["producer"] == fence["invocation"]["task"]
+        and origin["edge"]["consumer"] != fence["invocation"]["task"]
+        and selector == {"module": producer["module"], "qualname": producer["qualname"]}
+        and selector == {
+            "module": "rustflow_captured",
+            "qualname": binding["task_path"] + ".__wrapped__",
+        }
+    )
+    loader = origin["loader"]
+    record = task["source_record"]
+    _, sdk_description = task["authoring"]
+    require(
+        record["record_id"] == loader["source_snapshot_id"]
+        and record["payload"]["original_digest"] == loader["source_digest"]
+        and record["payload"]["byte_count"] == loader["source_bytes"]
+        and task["implementation_identity"] == origin["implementation_identity"]
+        and task["implementation_descriptor"]["kind"] == "PYTHON_AST_V1"
+        and task["implementation_descriptor"]["interpreter_identity"] == loader["interpreter_identity"]
+        and sdk_description["sha256"] == loader["sdk"]["digest"]
+        and str(sdk_description["size_bytes"]) == loader["sdk"]["size_bytes"]
+        and sys.implementation.name == "cpython"
+        and sysconfig.get_config_var("SOABI") == task["interpreter_abi"] == loader["abi"]
+    )
+    with open("/proc/self/exe", "rb") as image:
+        require("sha256:" + hashlib.file_digest(image, "sha256").hexdigest() == loader["interpreter_digest"])
+    tree = _verify_task_source(task)
+    lease = permission["lease_until_ms"]
+    def live():
+        require(type(lease) is int and time.time_ns() // 1_000_000 < lease)
+
+    live()
+    with load_sdk_handle(task["authoring"]).install("worker") as sdk:
+        name, decorated = _task_selector(selector, sdk)
+        require(decorated)
+        source_id = record["record_id"]
+        try:
+            module = _load_captured_task_module(tree, source_id, live)
+            _resolve_task_callable(selector["module"], name, decorated, sdk, source_id, {})
+            declaration = module.__dict__[name]
+            require(
+                not declaration.signature.parameters
+                and set(declaration.outputs) == set(producer["slots"])
+                and all(output.codec == "json" and not output.optional
+                        for output in declaration.outputs.values())
+            )
+        except BaseException:
+            raise ValueError("NATIVE_PRODUCER_RESOLUTION_REFUSED") from None
 
 
 def _execute_task(channel, binding, task, permission, resources):

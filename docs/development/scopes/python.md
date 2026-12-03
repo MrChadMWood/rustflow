@@ -176,8 +176,8 @@ describes the transaction, metadata-only replay, and claim refusals. The
 explicit [first producer attempt](../named-executable-origin.md#sdk-producers-first-native-attempt)
 now supplies live SQLite fence, lease and exact origin evidence for the next
 permission boundary. The [native pre-import handoff](../named-executable-origin.md#native-pre-import-handoff)
-joins that attempt to independently checked producer loader inputs before a
-worker frame is prepared.
+joins that attempt to independently checked loader inputs and exercises
+resolve-only permission in the isolated decorated worker.
 
 Executable integration needs the following shared decisions:
 
@@ -195,13 +195,10 @@ Executable integration needs the following shared decisions:
    Definition, plan, environment and bound input values are checked against
    the prepared worker message. A native SQLite `Admission` supplies a
    fence and native predecessor evidence, but no `TaskExecutionPermit`.
-   The shared handoff must admit a native-backed variant of that typed
-   permission from the exact live attempt and the retained graph, and bind
-   it to the prepared worker and single exchange before the loader imports
-   the project. Neither construction trust nor a renamed fence supplies
-   that handoff. Keep the existing lease-loss policy: an interrupted or
-   unknown exchange supplies no second permission to import. The private
-   import-free worker remains a separate supported fixture.
+   The private SDK producer probe now supplies a native-backed variant of
+   the same sequence-1 frame, bound to one worker and one resolve-only
+   exchange. This does not activate task execution or accept an SDK result.
+   The private import-free worker remains a separate supported fixture.
 2. **Executable plan and completion.** Today's `wire::Plan` carries one codec
    per task and producer task names as inputs. The executable plan needs the
    exact edge and producer slot descriptors from the retained pair. The

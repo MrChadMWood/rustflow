@@ -1,5 +1,8 @@
 //! Prepare a native SDK producer's loader data and bind the original claim.
-//! This boundary carries no worker frame or permission to evaluate source.
+//! The private fixture may consume the join to resolve the producer.
+
+mod resolve;
+pub use resolve::ResolveProbe;
 
 use crate::{python_builder, python_location::Location, sdk_bundle::SdkPackage};
 use flow_model::{Error, identity, profile::OperationalProfile};

@@ -105,7 +105,7 @@ pub(crate) fn digest_image(file: &mut File) -> Result<String, Error> {
     Ok(digest)
 }
 
-fn binding_value(binding: &Binding) -> Value {
+pub(crate) fn binding_value(binding: &Binding) -> Value {
     json!({"channel_id":binding.channel_id,"incarnation":binding.incarnation,
         "owner_generation":binding.owner_generation.to_string(),"run_id":binding.run_id,
         "attempt_id":binding.attempt_id,"segment_id":binding.segment_id,"task_path":binding.task_path})
@@ -336,7 +336,18 @@ fn checked_interpreter_file(path: &Path, expected: &Value) -> Result<File, Error
     Ok(image)
 }
 
-fn envelope(
+pub(crate) fn envelope(
+    binding: &Binding,
+    kind: &str,
+    fields: Value,
+    sequence: u64,
+    limits: Limits,
+) -> Result<Value, Error> {
+    let value = frame(binding, kind, fields, sequence, limits)?;
+    Ok(worker::validate(value, binding, Sender::Parent, sequence, limits)?.envelope)
+}
+
+pub(crate) fn frame(
     binding: &Binding,
     kind: &str,
     fields: Value,
@@ -355,7 +366,7 @@ fn envelope(
         .ok_or(Error("INVALID_FRAME"))?
         .clone(),
     );
-    Ok(worker::validate(value, binding, Sender::Parent, sequence, limits)?.envelope)
+    Ok(value)
 }
 
 /// Negotiated bootstrap, never a task execution permit. The only outgoing
@@ -370,7 +381,11 @@ pub struct BootstrapSession {
     remaining: usize,
 }
 
-fn write_until(stream: &mut UnixStream, mut bytes: &[u8], deadline: Instant) -> Result<(), Error> {
+pub(crate) fn write_until(
+    stream: &mut UnixStream,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> Result<(), Error> {
     while !bytes.is_empty() {
         let left = deadline
             .checked_duration_since(Instant::now())

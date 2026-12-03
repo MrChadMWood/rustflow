@@ -5,7 +5,7 @@ use flow_model::{
     native_task::{Rejection, TaskCommands},
     profile::OperationalProfile,
 };
-use flow_runtime::task_worker::sdk_named::PreparedSdkNamedProducer;
+use flow_runtime::task_worker::sdk_named::{PreparedSdkNamedProducer, ResolveProbe};
 use flow_store::ConstructedNamedPlan;
 use flow_store::native_task::{CommandError, SdkNamedOrigin, SqliteTaskStore, local_preview};
 use rusqlite::Connection;
@@ -16,6 +16,50 @@ use std::path::Path;
 pub(crate) mod producer_attempt;
 
 const DATABASE: Error = Error("NAMED_NATIVE_DATABASE");
+
+pub(crate) fn resolve(
+    proof: &ConstructedNamedPlan,
+    profile: &OperationalProfile,
+    database: &Path,
+    interpreter: &Path,
+    control: &str,
+) -> Result<Value, Error> {
+    let probe = match control {
+        "exact" | "expire" | "peer-pin" | "retained-fence" => ResolveProbe::Exact,
+        "role" => ResolveProbe::Role,
+        "source" => ResolveProbe::Source,
+        "sdk" => ResolveProbe::Sdk,
+        "abi" => ResolveProbe::Abi,
+        "fence" => ResolveProbe::Fence,
+        "channel" => ResolveProbe::Channel,
+        "expired-frame" => ResolveProbe::ExpiredFrame,
+        "action" => ResolveProbe::Action,
+        "workspace-payload" => ResolveProbe::WorkspacePayload,
+        "lost-response" => ResolveProbe::LostResponse,
+        _ => return Err(Error("ARGUMENTS")),
+    };
+    let prepared = PreparedSdkNamedProducer::prepare(proof, profile, interpreter)?;
+    let origin =
+        SdkNamedOrigin::new(proof, profile).map_err(|_| Error("NAMED_NATIVE_PROJECTION"))?;
+    let mut native = SqliteTaskStore::open(database).map_err(|_| DATABASE)?;
+    let deployment = native.deployment().clone();
+    let worker = native
+        .register_worker("named-resolve-probe")
+        .map_err(|_| DATABASE)?;
+    let attempt = native
+        .claim_sdk_named_producer(&deployment, &origin, &worker, 15_000)
+        .map_err(|_| Error("NAMED_NATIVE_PREIMPORT_REFUSED"))?
+        .ok_or(Error("NAMED_NATIVE_PREIMPORT_NO_ATTEMPT"))?;
+    let bound = prepared.bind(&native, attempt)?;
+    let cwd = database.parent().ok_or(Error("ARGUMENTS"))?;
+    bound.resolve_fixture(&native, interpreter, cwd, profile, probe, || {
+        if matches!(control, "expire" | "peer-pin" | "retained-fence") {
+            crate::pause("NAMED_RESOLVE_BEFORE_PERMISSION", &Value::Null, 0)?;
+        }
+        Ok(())
+    })?;
+    Ok(json!({"state":"PRODUCER_RESOLVED", "body_called":false, "outputs_exposed":false}))
+}
 
 pub(crate) fn preimport(
     proof: &ConstructedNamedPlan,

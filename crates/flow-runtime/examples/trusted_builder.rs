@@ -65,6 +65,29 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
     Ok(())
 }
 fn run(args: &[String]) -> Result<Value, Error> {
+    if let [
+        _,
+        mode,
+        workspace,
+        profile,
+        selector,
+        database,
+        interpreter,
+        control,
+    ] = args
+        && mode == "named-native-resolve"
+    {
+        let profile = profile::parse(&read(profile, 65536)?, true)?;
+        let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
+        let (_, proof, _) = named::read_plan(Path::new(workspace), &profile, &selector)?;
+        return named::native::resolve(
+            &proof,
+            &profile,
+            Path::new(database),
+            Path::new(interpreter),
+            control,
+        );
+    }
     if let [_, mode, workspace, profile, selector, database, interpreter] = args
         && mode == "named-native-preimport"
     {

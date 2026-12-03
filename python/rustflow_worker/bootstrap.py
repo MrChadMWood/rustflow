@@ -32,6 +32,7 @@ TOTAL = 65536
 TIMEOUT = 3.0
 CAPABILITY = "bootstrap.shutdown.v1"
 TASK_CAPABILITY = "task.literal.v1"
+NATIVE_RESOLVE_CAPABILITY = "task.native-resolve.v1"
 BINDING_FIELDS = {
     "channel_id",
     "incarnation",
@@ -190,18 +191,24 @@ def text(value):
 
 def execute_task(channel, binding, task):
     permission = parent_frame(channel, binding, 1, "EXECUTE_PERMISSION")
-    exact(
-        permission,
-        {
-            "committed_permit_id",
-            "plan_id",
-            "definition_id",
-            "input_bindings",
-            "environment_id",
-        }
-        | ({"partition_key"} if "partition_key" in permission else set()),
-    )
-    require(permission == task["permission"]["entries"])
+    native = "native_resolve" in task
+    if native:
+        exact(permission, {"native_resolve"})
+        exact(permission["native_resolve"], {"fence", "lease_until_ms", "origin_pin", "action"})
+        require(permission["native_resolve"]["action"] == "resolve_producer_only")
+    else:
+        exact(
+            permission,
+            {
+                "committed_permit_id",
+                "plan_id",
+                "definition_id",
+                "input_bindings",
+                "environment_id",
+            }
+            | ({"partition_key"} if "partition_key" in permission else set()),
+        )
+        require(permission == task["permission"]["entries"])
     code = task.pop("executor")
     exact(code, {"source_utf8", "source_digest"})
     require(
@@ -219,6 +226,10 @@ def execute_task(channel, binding, task):
         ),
         scope,
     )
+    if native:
+        scope["_resolve_native_producer"](binding, task, permission["native_resolve"])
+        channel.socket.close()
+        return
     return scope["execute_task"](channel, binding, task, permission)
 
 
@@ -233,6 +244,8 @@ def main():
         else {"binding", "challenge", "profile_id"},
     )
     capability = TASK_CAPABILITY if task_mode else CAPABILITY
+    if task_mode and "native_resolve" in initial["task"]:
+        capability = NATIVE_RESOLVE_CAPABILITY
     expected = initial["binding"]
     binding(expected)
     if task_mode and "authoring" in initial["task"]:
