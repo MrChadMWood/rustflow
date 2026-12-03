@@ -24,13 +24,17 @@ CODEC = {"id": "json", "version": 1, "max_bytes": 16 * MIB}
 NATIVE = "flow_sdk/_bin/flow-local"
 TRACE_DIR = "task-body-trace"
 TRACE_MAX_BYTES = 128
+LOSS_DIR = "task-body-events"
+LOSS_EXIT = 23
+ACCEPTED_SQL = ("SELECT run, revision, task, epoch, succeeded, commit_id, digest "
+                "FROM accepted ORDER BY task LIMIT 65")
 CALL = """
 import json
 import sys
-from flow_sdk.local import LocalRunIncomplete, inspect, resume, run
+from flow_sdk.local import LocalCommandError, LocalRunIncomplete, inspect, resume, run
 
 operation, db, *args = sys.argv[1:]
-if operation in ('run', 'stop_after_one', 'resume'):
+if operation in ('run', 'stop_after_one', 'resume', 'loss_run', 'loss_resume'):
     source, cas, workers = args
     options = {'artifact_root': cas, 'workers': int(workers)}
     if operation == 'stop_after_one':
@@ -40,6 +44,15 @@ if operation in ('run', 'stop_after_one', 'resume'):
             report = exc.report
         else:
             raise ValueError('expected an incomplete report after the bounded run')
+    elif operation.startswith('loss_'):
+        try:
+            report = (resume if operation == 'loss_resume' else run)(source, db, **options)
+        except LocalRunIncomplete as exc:
+            report = {'outcome': 'incomplete', 'report': exc.report}
+        except LocalCommandError as exc:
+            report = {'outcome': 'command_error', 'message': str(exc)}
+        else:
+            report = {'outcome': 'success', 'report': report}
     else:
         report = (resume if operation == 'resume' else run)(source, db, **options)
 elif operation == 'inspect' and not args:
@@ -92,6 +105,15 @@ def record_body(name, start, end):
         stream.write(json.dumps([name, start, end, os.getpid()]))
 '''
 
+LOSS_HEADER = f'''\
+import os
+
+
+def record_event(name, event):
+    with open({LOSS_DIR!r} + "/" + name, "ab") as stream:
+        stream.write(event)
+'''
+
 
 def require(ok, message):
     if not ok:
@@ -138,12 +160,18 @@ def parse_args(argv):
                       help="with one worker, stop after one accepted producer and resume")
     mode.add_argument("--trace-task-bodies", action="store_true", default=argparse.SUPPRESS,
                       help="record a bounded local trace of task body overlap and completion")
+    mode.add_argument("--process-loss", action="store_true", default=argparse.SUPPRESS,
+                      help="one process-loss fault case; requires depth 2, width 1, fan-in 1, "
+                           "one worker and zero warm runs")
     parser.add_argument("--warm-runs", type=bounded(0, 8), default=1)
     parser.add_argument("--timeout-seconds", type=bounded(1, 300), default=60,
                         help="wall timeout per command, including fresh process startup")
     args = parser.parse_args(argv)
     if args.exact_resume and args.workers != 1:
         parser.error("--exact-resume requires --workers 1")
+    if getattr(args, "process_loss", False) and (
+            args.depth, args.width, args.fan_in, args.workers, args.warm_runs) != (2, 1, 1, 1, 0):
+        parser.error("--process-loss requires --depth 2 --width 1 --fan-in 1 --workers 1 --warm-runs 0")
     if (args.fan_in > args.width or args.payload_min > args.payload_max
             or args.sleep_min_ms > args.sleep_max_ms):
         parser.error("require fan-in <= width and min <= max")
@@ -172,13 +200,19 @@ def schedule(cfg):
                 entry["payload_bytes"] = choose(name, "bytes", cfg.payload_min, cfg.payload_max)
                 entry["token"] = sha(f"{cfg.seed}/{name}/payload".encode())
             graph[name] = entry
+    if getattr(cfg, "process_loss", False):
+        graph["layer_01_00"]["exit_after_input_check"] = LOSS_EXIT
+        graph["layer_01_00"]["sleep_ms"] = 0
     return graph
 
 
 def make_dag(graph, *, trace=False):
     source = [DAG_HEADER]
+    loss = any("exit_after_input_check" in entry for entry in graph.values())
     if trace:
         source.append(TRACE_HEADER)
+    if loss:
+        source.append(LOSS_HEADER)
     expected = {}
     for name, entry in graph.items():
         inputs = {f"v{i}": upstream for i, upstream in enumerate(entry["parents"])}
@@ -188,20 +222,26 @@ def make_dag(graph, *, trace=False):
         source.extend([f"\n\n@task({', '.join(options)})", f"def {name}({', '.join(inputs)}):"])
         if trace:
             source.append("    start = time.monotonic_ns()")
+        if loss:
+            source.append(f"    record_event({name!r}, b'entered\\n')")
         for param, parent in inputs.items():
             source.append(f"    check_input({param}, {parent!r}, {expected[parent]['payload_sha256']!r})")
-        if entry["sleep_ms"]:
+        exit_code = entry.get("exit_after_input_check")
+        if exit_code is None and entry["sleep_ms"]:
             source.append(f"    time.sleep({entry['sleep_ms']} / 1000)")
         if "token" in entry:
             size, token = entry["payload_bytes"], entry["token"]
             count = (size + len(token) - 1) // len(token)
-            source.append(f"    payload = ({token!r} * {count})[:{size}]")
+            if exit_code is None:
+                source.append(f"    payload = ({token!r} * {count})[:{size}]")
             result = f'{{"name": {name!r}, "markers": [False, None], "payload": payload}}'
             expected[name] = {"payload_sha256": sha((token * count)[:size].encode())}
         else:
             result = repr(entry["value"])
             expected[name] = {"value": entry["value"]}
-        if trace:
+        if exit_code is not None:
+            source.extend([f"    record_event({name!r}, b'inputs_verified\\n')", f"    os._exit({exit_code})"])
+        elif trace:
             source.extend([f"    result = {result}",
                            f"    record_body({name!r}, start, time.monotonic_ns())",
                            "    return result"])
@@ -219,7 +259,7 @@ def command(python, args, cwd, env, timeout, label):
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             # Stop the SDK and its native engine, and never retry a command.
             # The engine starts workers in separate groups. Generated bodies
-            # have bounded work, no child launches and at most a private trace write.
+            # have bounded work, no child launches and only private diagnostic writes.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -307,9 +347,7 @@ def receipt_oracle(db, expected):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
         journal, = con.execute("PRAGMA journal_mode").fetchone()
         con.row_factory = sqlite3.Row
-        rows = [dict(row) for row in con.execute(
-            "SELECT run, revision, task, epoch, succeeded, commit_id, digest "
-            "FROM accepted ORDER BY task LIMIT 65")]
+        rows = [dict(row) for row in con.execute(ACCEPTED_SQL)]
         attempts = dict(con.execute("SELECT task, count(*) FROM attempt GROUP BY task LIMIT 65"))
     require(journal == "wal" and len(rows) == len(expected)
             and {row["task"] for row in rows} == set(expected)
@@ -395,6 +433,91 @@ def verify_body_trace(directory, graph, assignments, workers, before_run, after_
             "run_call_end_ns": after_run, "peak_active_bodies": peak, "spans": spans}
 
 
+def loss_cut(db, cas, marks, report, graph, expected, *, settled):
+    producer, lost, blocked = graph
+    tasks = report["tasks"]
+    require(tasks.keys() == graph.keys(), "unexpected process-loss report coverage")
+    statuses = (tasks[lost], tasks[blocked])
+    held = ({"status": "held"}, {"status": "blocked"})
+    pending = ({"status": "pending"}, {"status": "pending"})
+    require(statuses == held or not settled and statuses == pending,
+            f"unexpected process-loss task states (settled={settled}): {statuses!r}")
+    [artifact] = verify_report({**report, "tasks": {producer: tasks[producer]}}, cas, graph,
+                               {producer: expected[producer]})
+
+    # Preserve both the positive receipt and the negative attempt/receipt evidence.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+        journal, = con.execute("PRAGMA journal_mode").fetchone()
+        con.row_factory = sqlite3.Row
+        accepted = [dict(row) for row in con.execute(ACCEPTED_SQL)]
+        attempts = [dict(row) for row in con.execute(
+            "SELECT run, revision, task, epoch, id, worker, state FROM attempt ORDER BY task LIMIT 3")]
+    require(journal == "wal" and len(accepted) == 1 and accepted[0]["task"] == producer,
+            "expected only the producer receipt in WAL; loss and descendant must have no receipt")
+    original = accepted[0]
+    require(original["epoch"] == original["succeeded"] == 1 and original["commit_id"] and original["digest"],
+            "producer has no first-attempt success receipt")
+    require(len(attempts) == 2 and {a["task"] for a in attempts} == {producer, lost},
+            "expected one producer attempt, one loss attempt and no descendant attempt")
+    for a in attempts:
+        require(all(a[key] == original[key] for key in ("run", "revision", "epoch")) and a["id"] and a["worker"],
+                "process-loss attempts must share the receipt's run, revision and first epoch")
+        if a["task"] == producer:
+            require(a["state"] == "accepted" and a["worker"] == tasks[producer]["worker"],
+                    "producer attempt and SDK success do not agree")
+        else:
+            require(a["state"] == ("held" if statuses == held else "dispatch"),
+                    "loss attempt and SDK status do not agree")
+
+    events = {producer: b"entered\n", lost: b"entered\ninputs_verified\n"}
+    with os.scandir(marks) as entries:
+        files = {entry.name: entry for entry in islice(entries, 3)}
+    require(files.keys() == events.keys(), "expected body markers only for producer and lost task")
+    for name, data in events.items():
+        require(files[name].is_file(follow_symlinks=False), f"{name}: expected a regular body marker")
+        with open(files[name].path, "rb") as stream:
+            require(stream.read(len(data) + 1) == data, f"{name}: missing or repeated process-loss body event")
+    return {"report": report, "accepted": accepted, "attempts": attempts, "artifact": artifact,
+            "body_events": {name: data.decode("ascii").splitlines() for name, data in events.items()}}
+
+
+def verify_loss_retained(before, after):
+    def identities(cut):
+        return {a["task"]: {k: v for k, v in a.items() if k != "state"} for a in cut["attempts"]}
+
+    original, = before["accepted"]
+    verify_retained_producer(before["report"], after["report"], original,
+                             {a["task"]: a for a in after["accepted"]})
+    require(identities(before) == identities(after), "resume changed original process-loss attempt identities")
+
+
+def process_loss_case(case, python, env, args, source, graph, expected):
+    dag, db, cas, marks = (case / name for name in ("dag.py", "run.sqlite", "cas", LOSS_DIR))
+    dag.write_bytes(source)
+    cas.mkdir(mode=0o700)
+    marks.mkdir(mode=0o700)
+
+    def sdk(operation, *extra):
+        out, _ = command(python, ("-I", "-B", "-c", CALL, operation, db, *extra), case, env,
+                         args.timeout_seconds, operation)
+        return json.loads(out)
+
+    run_args = (dag, cas, str(args.workers))
+    initial = sdk("loss_run", *run_args)
+    require(initial == {"outcome": "command_error", "message": "local engine exited with status 2; no usable report"},
+            f"expected SDK command error after abrupt task exit; got {initial!r}")
+    before = loss_cut(db, cas, marks, sdk("inspect"), graph, expected, settled=False)
+    require(dag.read_bytes() == source, "process-loss source changed before resume")
+    resumed = sdk("loss_resume", *run_args)
+    require(resumed.get("outcome") == "incomplete", f"expected incomplete SDK resume; got {resumed!r}")
+    reopened = sdk("inspect")
+    require(reopened == resumed["report"], "reopened process-loss report disagrees with resume")
+    after = loss_cut(db, cas, marks, reopened, graph, expected, settled=True)
+    verify_loss_retained(before, after)
+    return {"scenario": "ordinary_managed_input_process_loss", "initial_sdk_outcome": initial,
+            "resume_sdk_outcome": resumed["outcome"], "after_run_inspect": before, "after_resume_inspect": after}
+
+
 def sample(case, setup_start, index, python, env, args, source, graph, expected):
     dag, db, cas = case / "dag.py", case / "run.sqlite", case / "cas"
     dag.write_bytes(source)
@@ -476,6 +599,22 @@ def collect(args):
         graph = schedule(args)
         source, expected = make_dag(graph, trace=getattr(args, "trace_task_bodies", False))
         preflight_ns = perf_counter_ns() - start
+
+        def identity_fields():
+            return {
+                "version": 1, "platform": {
+                    "system": platform.system(), "kernel": platform.release(), "machine": platform.machine(),
+                    "libc": platform.libc_ver(), "cpu_affinity_count": len(os.sched_getaffinity(0)),
+                }, "artifact": identity, "runtime": runtime,
+                "driver_sha256": file_sha(Path(__file__)), "dag_sha256": sha(source),
+                "config": {k: v for k, v in vars(args).items() if k not in {"wheel", "venv", "temp_parent"}},
+                "workload_sha256": sha(canonical(graph)), "graph": graph,
+            }
+
+        if getattr(args, "process_loss", False):
+            with tempfile.TemporaryDirectory(prefix="process-loss-", dir=root) as case:
+                fault = process_loss_case(Path(case), python, env, args, source, graph, expected)
+            return {**identity_fields(), "purpose": "fault_evidence_not_performance", "fault": fault}
         import_args = ("-I", "-B", "-c", "from flow_sdk.local import task")
         _, first_import_ns = command(python, import_args, root, env, args.timeout_seconds, "first import")
         samples = []
@@ -486,13 +625,7 @@ def collect(args):
                                       source, graph, expected))
         _, warm_import_ns = command(python, import_args, root, env, args.timeout_seconds, "warm import")
         return {
-            "version": 1, "purpose": "observations_only_no_comparison", "platform": {
-                "system": platform.system(), "kernel": platform.release(), "machine": platform.machine(),
-                "libc": platform.libc_ver(), "cpu_affinity_count": len(os.sched_getaffinity(0)),
-            }, "artifact": identity, "runtime": runtime,
-            "driver_sha256": file_sha(Path(__file__)), "dag_sha256": sha(source),
-            "config": {k: v for k, v in vars(args).items() if k not in {"wheel", "venv", "temp_parent"}},
-            "workload_sha256": sha(canonical(graph)), "graph": graph,
+            **identity_fields(), "purpose": "observations_only_no_comparison",
             "expected_outcomes_sha256": sha(canonical(expected)),
             "durability": {"route": "ordinary local SQLite + managed local CAS", "mode": "installed_defaults",
                            "verified": "engine-stopped reopen, accepted receipts and object bytes",

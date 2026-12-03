@@ -66,6 +66,45 @@ original receipt, object metadata and attempt counts appear in
 `retained_producer`. This is a clean stop/resume observation, not crash or
 retry recovery evidence.
 
+### Managed-input process loss (opt in)
+
+```sh
+python3 -B tools/ordinary_object_workload.py \
+  --wheel "$wheel" --venv "$venv" --temp-parent "$scratch" \
+  --process-loss --depth 2 --width 1 --fan-in 1 --workers 1 --warm-runs 0 \
+  --payload-min 530000 --payload-max 620000 --sleep-max-ms 0 > "$scratch/fault.json"
+```
+
+This case runs once on local SQLite, with one worker and a three-task dependency
+chain. It cannot be combined with exact resume or body tracing. The generated
+root returns a managed JSON object. The middle task receives the decoded
+object, checks its type, markers, name and payload digest, records that it
+passed those checks, then calls `os._exit(23)` before returning. The final task
+requires the middle task's successful output. Dependencies, not sleeps, order
+the fault. Each body also records entry as its first action. These private
+per-task marker files detect unexpected body entry or repetition; they are not
+durable effect receipts, output objects or scheduler inputs.
+
+The first SDK `run` must raise `LocalCommandError` with native status 2 and no
+usable report. A fresh SDK `inspect` and read-only SQLite/CAS checks must find
+exactly one accepted root receipt and its verified object bytes, one unresolved
+middle attempt without any receipt, and no attempt or body entry for the final
+task. The initial inspect may show pending work while the claim lease is live.
+One fresh SDK `resume` uses the exact unchanged source, DB and CAS. Allow up to
+the normal lease expiry (35 seconds on the qualified cut; the default
+per-command timeout is 60 seconds). No driver waits or polls the store to
+induce expiry. Resume must raise `LocalRunIncomplete` with the middle task
+held and final task blocked, and a fresh inspect must agree. At both cuts the
+producer receipt, codec/reference, verified bytes and single attempt are
+unchanged; the same middle attempt remains unaccepted and the marker files
+show neither body repeated and no descendant executed.
+
+The JSON records source and wheel identities, the generated graph and fault
+step, SDK outcomes and evidence from both cuts. It contains no performance
+samples. This shows task-process loss before a return and no accepted receipt
+at the observed cuts; it does not show SQL commit/rollback behavior, prove
+external effect finality, or qualify other loss, retry or recovery scenarios.
+
 ### Task body trace (opt in)
 
 Add `--trace-task-bodies --workers 2` to observe overlap and completion of the

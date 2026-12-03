@@ -1,6 +1,7 @@
 """Focused developer checks; no installation, runtime build or network."""
 
 import contextlib
+from copy import deepcopy
 import io
 import json
 import sqlite3
@@ -20,6 +21,116 @@ def config(*args):
 
 
 class WorkloadTests(unittest.TestCase):
+    def test_process_loss_generation_checks_input_before_exit(self):
+        options = ("--process-loss", "--width", "1", "--warm-runs", "0", "--sleep-max-ms", "0")
+        for args in (("--process-loss",), (*options, "--depth", "1"), (*options, "--workers", "2"),
+                     (*options, "--exact-resume"), (*options, "--trace-task-bodies")):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    config(*args)
+        graph = workload.schedule(config(*options))
+        producer, lost, blocked = graph
+        self.assertEqual(graph[lost]["parents"], [producer])
+        self.assertEqual(graph[blocked]["parents"], [lost])
+        source, _ = workload.make_dag(graph)
+        stub = SimpleNamespace(task=lambda **_: lambda fn: fn)
+        with patch.dict(sys.modules, {"flow_sdk.local": stub}):
+            local = {}
+            exec(source, local)
+        events = []
+        local["record_event"] = lambda name, event: events.append((name, event))
+
+        class Exited(Exception):
+            pass
+
+        def abrupt_exit(code):
+            raise Exited(code)
+
+        local["os"] = SimpleNamespace(_exit=abrupt_exit)
+        value = local[producer]()
+        with self.assertRaisesRegex(ValueError, "wrong decoded predecessor"):
+            local[lost]({**value, "payload": "wrong"})
+        self.assertEqual(events, [(producer, b"entered\n"), (lost, b"entered\n")])
+        events.clear()
+        with self.assertRaisesRegex(Exited, "23"):
+            local[lost](value)
+        self.assertEqual(events, [(lost, b"entered\n"), (lost, b"inputs_verified\n")])
+
+    def test_process_loss_requires_exact_receipt_attempt_and_body_evidence(self):
+        graph = workload.schedule(config("--process-loss", "--width", "1", "--warm-runs", "0",
+                                         "--payload-min", "1", "--payload-max", "1"))
+        _, expected = workload.make_dag(graph)
+        producer, lost, blocked = graph
+        raw = workload.canonical({"name": producer, "markers": [False, None],
+                                  "payload": graph[producer]["token"][0]})
+        digest = workload.sha(raw)
+        workspace = "workspace:r128:" + "c" * 32
+        ref = {"format": "artifact-ref-v1", "backend": "local", "workspace_id": workspace,
+               "blob_digest": f"sha256:{digest}", "byte_count": str(len(raw))}
+        report = {"version": 1, "tasks": {
+            producer: {"status": "succeeded", "worker": "worker",
+                       "object": {"artifact": ref, "codec": workload.CODEC}},
+            lost: {"status": "pending"}, blocked: {"status": "pending"},
+        }}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            db, cas, marks = root / "run.db", root / "cas", root / "marks"
+            marks.mkdir()
+            (marks / producer).write_bytes(b"entered\n")
+            (marks / lost).write_bytes(b"entered\ninputs_verified\n")
+            blob = cas / workspace / f"blob-{digest}"
+            blob.parent.mkdir(parents=True)
+            blob.write_bytes(raw)
+            with contextlib.closing(sqlite3.connect(db)) as con:
+                con.execute("PRAGMA journal_mode = WAL").fetchone()
+                con.executescript("""
+                    CREATE TABLE accepted (run, revision, task, epoch, succeeded, commit_id, digest);
+                    CREATE TABLE attempt (run, revision, task, epoch, id, worker, state);
+                """)
+                with con:
+                    con.execute("INSERT INTO accepted VALUES ('run', 'rev', ?, 1, 1, 'commit', 'digest')", (producer,))
+                    con.execute("INSERT INTO attempt VALUES ('run', 'rev', ?, 1, 'p', 'worker', 'accepted')", (producer,))
+                    con.execute("INSERT INTO attempt VALUES ('run', 'rev', ?, 1, 'l', 'worker', 'dispatch')", (lost,))
+
+                def cut(settled):
+                    return workload.loss_cut(db, cas, marks, report, graph, expected, settled=settled)
+
+                before = cut(False)
+                with self.assertRaisesRegex(ValueError, "unexpected process-loss task states"):
+                    cut(True)
+                report = deepcopy(report)
+                report["tasks"].update({lost: {"status": "held"}, blocked: {"status": "blocked"}})
+                with con:
+                    con.execute("UPDATE attempt SET state = 'held' WHERE task = ?", (lost,))
+                after = cut(True)
+                workload.verify_loss_retained(before, after)
+                altered = deepcopy(after)
+                altered["accepted"][0]["commit_id"] = "replacement"
+                with self.assertRaisesRegex(ValueError, "original producer receipt"):
+                    workload.verify_loss_retained(before, altered)
+                altered = deepcopy(after)
+                altered["attempts"][1]["id"] = "replacement"
+                with self.assertRaisesRegex(ValueError, "attempt identities"):
+                    workload.verify_loss_retained(before, altered)
+                with con:
+                    con.execute("INSERT INTO accepted VALUES ('run', 'rev', ?, 1, 0, 'loss', 'digest')", (lost,))
+                with self.assertRaisesRegex(ValueError, "must have no receipt"):
+                    cut(True)
+                with con:
+                    con.execute("DELETE FROM accepted WHERE task = ?", (lost,))
+                    con.execute("INSERT INTO attempt VALUES ('run', 'rev', ?, 1, 'b', 'worker', 'held')", (blocked,))
+                with self.assertRaisesRegex(ValueError, "no descendant attempt"):
+                    cut(True)
+                with con:
+                    con.execute("DELETE FROM attempt WHERE task = ?", (blocked,))
+                (marks / blocked).write_bytes(b"entered\n")
+                with self.assertRaisesRegex(ValueError, "body markers only for producer and lost task"):
+                    cut(True)
+                (marks / blocked).unlink()
+                (marks / lost).write_bytes(b"entered\ninputs_verified\nentered\n")
+                with self.assertRaisesRegex(ValueError, "repeated process-loss body event"):
+                    cut(True)
+
     def test_graph_is_deterministic_varied_and_bounded(self):
         cfg = config("--depth", "3", "--width", "3", "--fan-in", "2")
         graph = workload.schedule(cfg)
