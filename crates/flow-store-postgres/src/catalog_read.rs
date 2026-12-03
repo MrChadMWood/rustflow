@@ -1,12 +1,58 @@
-//! Passive exact-run catalog selection over a single native read transaction.
+//! Passive catalog selection over a single native read transaction.
 use super::*;
+use flow_model::{
+    native_hold::{HoldDetails, HoldReason},
+    protected_admission::MAX_WRITE_SCOPES,
+};
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogAcceptedTask, local_preview::valid_preview_asset_key,
 };
 
 const MAX: i64 = 64;
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct CatalogInvocationEvidence {
+    pub invocation: InvocationId,
+    /// Local observation time in Unix seconds, not a reusable cut or watermark.
+    pub captured_at: u64,
+    pub accepted: Option<Receipt>,
+    /// Independent of acceptance: a scoped accepted failure may still hold exclusion.
+    pub recovery_hold: Option<CatalogRecoveryHold>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CatalogRecoveryHold {
+    /// Native uncertainty without a declared write reservation.
+    Unscoped {
+        attempt: String,
+        epoch: i64,
+        reason: HoldReason,
+    },
+    /// Unreleased native write exclusion. Declared scopes are not asset coverage.
+    Scoped(HoldDetails),
+}
+
 impl PostgresTasks {
+    /// Read acceptance and unresolved recovery evidence for one exact invocation
+    /// in the expected active snapshot. `None` means the invocation is absent;
+    /// absent hold evidence does not imply settlement, physical stop, or permission.
+    /// The caller owns authentication and timeouts. The special preview
+    /// materialization route remains on the accepted-run API.
+    pub fn read_catalog_invocation(
+        client: &mut Client,
+        deployment: &Deployment,
+        id: &InvocationId,
+    ) -> Result<Option<CatalogInvocationEvidence>, Error> {
+        validate(
+            valid_deployment(deployment) && id.is_valid() && id.run != preview_materialization::RUN,
+        )?;
+        let mut tx = read_transaction(client)?;
+        let captured_at = pin(&mut tx, deployment)?;
+        let result = invocation_at(&mut tx, deployment, id, captured_at)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     /// Read at most 64 accepted tasks and 64 total attempts for one exact run,
     /// plus up to four requested accepted preview materializations. Refuses
     /// missing evidence or overflow. The caller owns connection authentication
@@ -31,6 +77,116 @@ impl PostgresTasks {
         tx.commit()?;
         Ok(result)
     }
+}
+
+fn invocation_at(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    id: &InvocationId,
+    captured_at: u64,
+) -> Result<Option<CatalogInvocationEvidence>, Error> {
+    let Some(row) = tx.query_opt(include_str!("catalog_invocation.sql"), &params(id))? else {
+        return Ok(None);
+    };
+    let state: &str = row.try_get("invocation_state")?;
+    let epoch: i64 = row.try_get("epoch")?;
+    let retry_safe: bool = row.try_get("retry_safe")?;
+    let attempt: Option<String> = row.try_get("id")?;
+    let attempt_state: Option<&str> = row.try_get("attempt_state")?;
+    let commit: Option<&str> = row.try_get("commit_id")?;
+    // Match the native terminal-state predicates against the current epoch,
+    // not any prior attempt or the absence of an acceptance receipt alone.
+    let consistent = match (state, attempt_state) {
+        ("ready" | "cancelled", None) => epoch == 0,
+        ("ready", Some("expired")) => retry_safe,
+        ("active", Some("active")) | ("retry_waiting", Some("retry_scheduled")) => true,
+        ("held" | "cancel_held", Some("held" | "retry_scheduled")) => true,
+        ("held" | "cancel_held", Some("expired")) => retry_safe,
+        ("complete", Some("complete")) => true,
+        _ => false,
+    };
+    if !consistent
+        || (epoch > 0) != attempt.is_some()
+        || attempt.as_deref().is_some_and(|key| !valid_key(key))
+        || (state == "complete") != commit.is_some()
+    {
+        return Err(Error::Invariant);
+    }
+    if let Some(commit) = commit
+        && (!valid_key(commit)
+            || row.try_get::<_, Option<&str>>("accepted_attempt")? != attempt.as_deref()
+            || row.try_get::<_, Option<&str>>("deployment")?.is_none())
+    {
+        return Err(Error::Invariant);
+    }
+    let scope_count: i32 = row.try_get("scope_count")?;
+    let generation: Option<i64> = row.try_get("generation")?;
+    let released: Option<bool> = row.try_get("released")?;
+    let resolutions: i32 = row.try_get("resolutions")?;
+    if !(0..=MAX_WRITE_SCOPES as i32).contains(&scope_count)
+        || (scope_count > 0 && epoch > 0) != generation.is_some()
+        || generation.is_some_and(|g| g <= 0)
+        || (generation.is_some()
+            && (row.try_get::<_, Option<i64>>("reservation_epoch")? != Some(epoch)
+                || epoch != 1
+                || retry_safe
+                || matches!(state, "ready" | "retry_waiting" | "cancelled")
+                || (matches!(state, "held" | "cancel_held") && attempt_state != Some("held"))
+                || resolutions > 1
+                || released != Some(resolutions == 1)
+                || (state == "active" && released == Some(true))))
+    {
+        return Err(Error::Invariant);
+    }
+    let reason = match state {
+        "held" => Some(HoldReason::PriorDispatchUnresolved),
+        "cancel_held" => Some(HoldReason::CancelledAfterAdmission),
+        "complete" if released == Some(false) => {
+            if row.try_get::<_, Option<bool>>("succeeded")? != Some(false) {
+                return Err(Error::Invariant);
+            }
+            Some(HoldReason::AcceptedFailure {
+                commit: commit.ok_or(Error::Invariant)?.into(),
+            })
+        }
+        _ => None,
+    };
+    let recovery_hold = match (reason, generation, released) {
+        (Some(reason), None, None) => Some(CatalogRecoveryHold::Unscoped {
+            attempt: attempt.ok_or(Error::Invariant)?,
+            epoch,
+            reason,
+        }),
+        (Some(reason), Some(generation), Some(false)) => {
+            let hold =
+                hold::details(tx, &deployment.namespace, id, false)?.ok_or(Error::Invariant)?;
+            if hold.summary.invocation != *id
+                || Some(hold.summary.attempt.as_str()) != attempt.as_deref()
+                || hold.summary.epoch != epoch
+                || hold.summary.generation != generation
+                || hold.summary.reason != reason
+            {
+                return Err(Error::Invariant);
+            }
+            Some(CatalogRecoveryHold::Scoped(hold))
+        }
+        _ => None,
+    };
+    let accepted = if commit.is_some() {
+        let receipt = receipt(row, &deployment.namespace);
+        if !valid_fence(&receipt.completion.fence) || !valid_digest(&receipt.completion.outcome) {
+            return Err(Error::Invariant);
+        }
+        Some(receipt)
+    } else {
+        None
+    };
+    Ok(Some(CatalogInvocationEvidence {
+        invocation: id.clone(),
+        captured_at,
+        accepted,
+        recovery_hold,
+    }))
 }
 
 fn pin(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<u64, Error> {
@@ -146,6 +302,8 @@ fn read_at(
 mod tests {
     use super::*;
     use flow_model::identity::blob_digest;
+    use flow_model::native_hold::StoppedAndAssessed;
+    use flow_model::protected_admission::{StableKey, WriteScope, WriteSet};
     use flow_store::{
         native_artifacts::LocalArtifacts,
         native_task::{
@@ -170,6 +328,161 @@ mod tests {
             .options("-c statement_timeout=10000 -c lock_timeout=2000")
             .connect(NoTls)
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires fresh catalog_holds database on a dedicated PostgreSQL fixture"]
+    fn catalog_postgres_exact_invocation_recovery_evidence() {
+        let deployment = Deployment {
+            namespace: "catalog-test".into(),
+            incarnation: "catalog-incarnation".into(),
+        };
+        let mut setup = connect("catalog_holds");
+        PostgresTasks::initialize(&mut setup, &deployment).unwrap();
+        setup
+            .batch_execute(
+                "CREATE ROLE catalog_hold_reader NOLOGIN;
+            GRANT USAGE ON SCHEMA flow_native_v1 TO catalog_hold_reader;
+            GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO catalog_hold_reader",
+            )
+            .unwrap();
+        let mut reader = connect("catalog_holds");
+        reader
+            .batch_execute("SET ROLE catalog_hold_reader")
+            .unwrap();
+        let mut writer =
+            PostgresTasks::attach(connect("catalog_holds"), deployment.clone()).unwrap();
+        let worker = writer.register_worker("worker").unwrap();
+        let writes = WriteSet::new(
+            StableKey::new(&deployment.namespace).unwrap(),
+            &[WriteScope::Resource(StableKey::new("sink").unwrap())],
+        )
+        .unwrap();
+        let mut invocation = Invocation {
+            id: InvocationId {
+                run: "selected".into(),
+                revision: "rev".into(),
+                task: "scoped".into(),
+            },
+            definition: blob_digest(b"def"),
+            inputs: blob_digest(b"inputs"),
+            output_contract: blob_digest(b"outputs"),
+            loss_policy: LossPolicy::Hold,
+        };
+        let scoped = invocation.id.clone();
+        writer.submit_scoped(&invocation, &writes).unwrap();
+        let fence = writer
+            .claim(&scoped, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        invocation.id.task = "unscoped".into();
+        let unscoped = &invocation.id;
+        writer.submit(&invocation).unwrap();
+        let other_fence = writer
+            .claim(unscoped, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        assert_eq!(
+            writer.cancel(unscoped).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+
+        let mut tx = read_transaction(&mut reader).unwrap();
+        let at = pin(&mut tx, &deployment).unwrap();
+        assert_eq!(
+            tx.query_one("SHOW transaction_read_only", &[])
+                .unwrap()
+                .get::<_, &str>(0),
+            "on"
+        );
+        let completion = Completion {
+            fence,
+            commit: "failed".into(),
+            status: OutcomeStatus::Failed,
+            outcome: blob_digest(b"result"),
+        };
+        let receipt = writer.complete(&completion).unwrap();
+        let pinned = invocation_at(&mut tx, &deployment, &scoped, at)
+            .unwrap()
+            .unwrap();
+        assert!(pinned.accepted.is_none() && pinned.recovery_hold.is_none());
+        tx.commit().unwrap();
+        let read = |reader: &mut Client, id| {
+            PostgresTasks::read_catalog_invocation(reader, &deployment, id)
+        };
+        let actual = read(&mut reader, &scoped).unwrap().unwrap();
+        let expected = writer.inspect_hold(&scoped).unwrap().unwrap();
+        assert_eq!(
+            expected.summary.reason,
+            HoldReason::AcceptedFailure {
+                commit: completion.commit
+            }
+        );
+        assert_eq!(expected.writes, writes);
+        assert_eq!(actual.accepted.as_ref(), Some(&receipt));
+        assert_eq!(
+            actual.recovery_hold,
+            Some(CatalogRecoveryHold::Scoped(expected.clone()))
+        );
+        let other = read(&mut reader, unscoped).unwrap().unwrap();
+        assert_eq!(other.accepted, None);
+        assert_eq!(
+            other.recovery_hold,
+            Some(CatalogRecoveryHold::Unscoped {
+                attempt: other_fence.attempt,
+                epoch: other_fence.epoch,
+                reason: HoldReason::CancelledAfterAdmission,
+            })
+        );
+        let miss = InvocationId {
+            revision: "different-rev".into(),
+            ..scoped.clone()
+        };
+        assert!(read(&mut reader, &miss).unwrap().is_none());
+        let wrong = Deployment {
+            incarnation: "wrong".into(),
+            ..deployment.clone()
+        };
+        assert!(matches!(
+            PostgresTasks::read_catalog_invocation(&mut reader, &wrong, &scoped),
+            Err(Error::Rejected(Rejection::Inactive))
+        ));
+        // A release bit without any native resolution is inconsistent, not a miss.
+        assert_eq!(
+            setup
+                .execute(
+                    "UPDATE flow_native_v1.write_reservation SET released = true
+            WHERE (run, revision, task) = ($1, $2, $3)",
+                    &params(&scoped)
+                )
+                .unwrap(),
+            1
+        );
+        assert!(matches!(read(&mut reader, &scoped), Err(Error::Invariant)));
+        setup
+            .execute(
+                "UPDATE flow_native_v1.write_reservation SET released = false
+            WHERE (run, revision, task) = ($1, $2, $3)",
+                &params(&scoped),
+            )
+            .unwrap();
+        writer
+            .release_stopped_and_assessed(
+                &StoppedAndAssessed {
+                    deployment: deployment.clone(),
+                    hold: expected,
+                    actor: StableKey::new("fixture-operator").unwrap(),
+                    reason: StableKey::new("fixture-assessed").unwrap(),
+                    evidence: blob_digest(b"fixture-evidence"),
+                },
+                |_| true,
+            )
+            .unwrap();
+        let released = read(&mut reader, &scoped).unwrap().unwrap();
+        assert_eq!(released.accepted, Some(receipt));
+        assert!(released.recovery_hold.is_none());
     }
 
     #[test]

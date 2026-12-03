@@ -40,6 +40,30 @@ not return artifact references or bytes, evaluate run health, or provide a
 global cut, history watermark, or execution authority. No database schema or
 writer is enabled by this entry point.
 
+The separate library point read `PostgresTasks::read_catalog_invocation` takes
+the exact native `(run, revision, task)` and expected active deployment. One
+read-only repeatable-read snapshot binds the current attempt, accepted receipt
+(if any), and unresolved hold (if any). A scoped accepted failure can retain
+both a receipt and a hold; an unscoped held or cancel-held attempt has native
+uncertainty without declared write exclusion. A scoped hold includes the
+native reason, reservation generation, and complete bounded write declaration
+(up to 256 scopes). A missing invocation is distinct from a missing hold;
+inconsistent point evidence refuses rather than appearing absent. The read
+does not traverse prior attempts, validate resolution audit history, or cover
+the special preview materialization route. Neither a declaration nor a hold
+is asset coverage, and absence of a hold is not proof of settlement or
+physical stop. These records do not grant current authority. This evidence is
+not serialized into the static export.
+
+With `CATALOG_PG_SOCKET` pointing at a dedicated disposable PostgreSQL
+instance with a fresh `catalog_holds` database, exercise the point read with:
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --lib \
+  catalog_read::tests::catalog_postgres_exact_invocation_recovery_evidence \
+  -- --ignored --exact
+```
+
 An internal fixture passes that PostgreSQL read result to the **same** catalog
 projection, sealing and local publication code as the SQLite CLI. It closes
 the reader before export, emits native-only v1 pages, and leaves archive and

@@ -13,6 +13,8 @@ use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 mod bundle;
 #[cfg(target_os = "linux")]
 mod catalog_read;
+#[cfg(target_os = "linux")]
+pub use catalog_read::{CatalogInvocationEvidence, CatalogRecoveryHold};
 mod catalog_task;
 mod checkpoint;
 mod consumption;
