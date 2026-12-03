@@ -106,17 +106,98 @@ def loopback_address(journey, cid, container_port):
     return address
 
 
+def follow_up(action, primary=None):
+    """Cleanup/diagnostics must not replace the failure that triggered them."""
+    try:
+        return action()
+    except (Exception, KeyboardInterrupt) as error:
+        if primary is None:
+            raise
+        primary.add_note(f"fixture follow-up failed: {type(error).__name__}: {error}")
+
+
+@contextmanager
+def cleanup_after(action):
+    try:
+        yield
+    except BaseException as primary:
+        follow_up(action, primary)
+        raise
+    else:
+        follow_up(action)
+
+
+def docker_id(value, name):
+    value = value.strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError(f"unconfirmed Docker identity; reconcile {name} on the local daemon")
+    return value
+
+
+def container_id(cidfile, name):
+    try:
+        return docker_id(cidfile.read_text(), name)
+    except FileNotFoundError as error:
+        raise ValueError(f"no captured container ID; reconcile {name} on the local daemon") from error
+
+
+@contextmanager
+def owned_container(journey, label, name, cidfile, options):
+    cid = None
+
+    def remove():
+        journey.command(f"remove {label}", [*journey.docker, "rm", "-fv",
+                        cid or container_id(cidfile, name)], timeout=30)
+
+    with cleanup_after(remove):
+        journey.command(f"start {label}", [*journey.docker, "run", "-d", "--pull=never",
+                        "--name", name, "--cidfile", cidfile, *options], timeout=20)
+        cid = container_id(cidfile, name)
+        yield cid
+
+
+def socket_journey(Journey, root, docker):
+    # Keep the exact cut's socket setup. Guard the captured-ID operations
+    # and the helper's diagnostic/cleanup calls during exception unwinding.
+    class SocketJourney(Journey):
+        def command(self, label, args, **options):
+            command = super().command
+            if label == "start disposable PostgreSQL 16":
+                try:
+                    result = command(label, args, **options)
+                    container_id(self.root / "container-id", self.name)
+                    return result
+                except BaseException as error:
+                    follow_up(lambda: container_id(self.root / "container-id", self.name), error)
+                    raise
+            if label in ("disposable PostgreSQL logs", "remove disposable cluster"):
+                primary = sys.exception()
+
+                def checked_command():
+                    docker_id(args[-1], self.name)
+                    return command(label, args, **options)
+
+                result = follow_up(checked_command, primary)
+                # Attach startup logs without replacing the original exception.
+                if primary is not None and label == "disposable PostgreSQL logs":
+                    if result:
+                        primary.add_note(f"PostgreSQL startup: {result}")
+                    raise primary
+                return result
+            return command(label, args, **options)
+
+    return SocketJourney(root, docker)
+
+
 @contextmanager
 def completion_postgres(journey, image):
     """The existing completion test needs a TCP upstream, not Journey's socket."""
     cidfile = journey.root / "completion-pg-id"
-    try:
-        journey.command("start private completion PostgreSQL", [*journey.docker, "run", "-d",
-                        "--pull=never", "--name", journey.name, "--cidfile", cidfile,
-                        "--memory=320m", "--cpus=1", "--tmpfs", "/var/lib/postgresql/data",
-                        "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture-only",
-                        image, "-c", "fsync=on", "-c", "synchronous_commit=on"], timeout=20)
-        cid = cidfile.read_text().strip()
+    with owned_container(journey, "private completion PostgreSQL", journey.name, cidfile, [
+        "--memory=320m", "--cpus=1", "--tmpfs", "/var/lib/postgresql/data",
+        "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture-only",
+        image, "-c", "fsync=on", "-c", "synchronous_commit=on",
+    ]) as cid:
         # Test TCP with the same password and database as the Rust test. A
         # Unix-socket readiness probe could see the temporary init server.
         version = journey.command("wait for completion PostgreSQL", [*journey.docker, "exec", cid,
@@ -133,46 +214,41 @@ exit 1
         if version != "160004":
             raise ValueError(f"expected PostgreSQL 16.4, got {version}")
         yield loopback_address(journey, cid, "5432/tcp")
-    finally:
-        if cidfile.is_file():
-            journey.command("remove completion PostgreSQL", [*journey.docker, "rm", "-fv",
-                            cidfile.read_text().strip()], timeout=30)
 
 
 @contextmanager
-def minio(journey, image):
+def minio(journey, image, curl):
     cidfile = journey.root / "minio-id"
     name = journey.name + "-minio"
     network = journey.name + "-objects"
-    network_id = journey.command("create private MinIO network", [*journey.docker, "network", "create",
-                                 "--driver", "bridge", network], timeout=10).strip()
-    if not re.fullmatch(r"[0-9a-f]{64}", network_id):
-        raise ValueError(f"unconfirmed MinIO network identity; reconcile {network}")
     try:
+        network_id = docker_id(journey.command("create private MinIO network",
+                               [*journey.docker, "network", "create", "--driver", "bridge", network],
+                               timeout=10), network)
+    except BaseException as error:
+        error.add_note(f"if creation reached Docker, reconcile {network} on the local daemon")
+        raise
+
+    def remove_network():
+        journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id], timeout=15)
+
+    with cleanup_after(remove_network):
         (journey.root / "minio-network-id").write_text(network_id + "\n")
-        journey.command("start private MinIO", [*journey.docker, "run", "-d", "--pull=never",
-                        "--name", name, "--cidfile", cidfile, "--memory=256m", "--cpus=1",
-                        "--network", network_id, "--tmpfs", "/data", "-p", "127.0.0.1::9000",
-                        "-e", "MINIO_ROOT_USER=fixture-user", "-e", "MINIO_ROOT_PASSWORD=fixture-password",
-                        image, "server", "/data"], timeout=20)
-        cid = cidfile.read_text().strip()
-        address = loopback_address(journey, cid, "9000/tcp")
-        endpoint = f"http://{address}"
-        for _ in range(30):
-            if subprocess.run(["curl", "-qfsS", "--noproxy", "*", "--max-time", "1",
-                               endpoint + "/minio/health/ready"], env=journey.env, timeout=2,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                yield endpoint
-                return
-            sleep(0.2)
-        raise ValueError("private MinIO did not become ready")
-    finally:
-        try:
-            if cidfile.is_file():
-                journey.command("remove private MinIO", [*journey.docker, "rm", "-fv",
-                                cidfile.read_text().strip()], timeout=30)
-        finally:
-            journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id], timeout=15)
+        with owned_container(journey, "private MinIO", name, cidfile, [
+            "--memory=256m", "--cpus=1", "--network", network_id,
+            "--tmpfs", "/data", "-p", "127.0.0.1::9000",
+            "-e", "MINIO_ROOT_USER=fixture-user", "-e", "MINIO_ROOT_PASSWORD=fixture-password",
+            image, "server", "/data",
+        ]) as cid:
+            endpoint = f"http://{loopback_address(journey, cid, '9000/tcp')}"
+            for _ in range(30):
+                if subprocess.run([curl, "-q", "-fsS", "--noproxy", "*", "--max-time", "1",
+                                   endpoint + "/minio/health/ready"], env=journey.env, timeout=2,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                    yield endpoint
+                    return
+                sleep(0.2)
+            raise ValueError("private MinIO did not become ready")
 
 
 def run(repo, case, source):
@@ -184,9 +260,13 @@ def run(repo, case, source):
     docker = shutil.which("docker")
     if docker is None or not shutil.which("cargo"):
         raise ValueError("need local Docker and the provisioned Rust toolchain")
+    curl = None
     if case == "ordered":
         curl = shutil.which("curl")
-        if curl is None or "--aws-sigv4" not in check_output([curl, "-q", "--help", "all"]):
+        if curl is None:
+            raise ValueError("ordered requires curl with AWS SigV4")
+        curl = Path(curl).absolute()
+        if "--aws-sigv4" not in check_output([curl, "-q", "--help", "all"]):
             raise ValueError("ordered requires curl with AWS SigV4")
     identity = {}
     for tag in (PG, MINIO) if case == "ordered" else (PG,):
@@ -207,19 +287,21 @@ def run(repo, case, source):
         binary = compiled_test(messages, CASES[case][0], root / "target")
     command = [binary, *runner]
     verify_source(repo, source)
-    journey = Journey(root, Path(docker).resolve())
+    docker = Path(docker).resolve()
     if case == "completion-replay":
+        journey = Journey(root, docker)
         with completion_postgres(journey, identity[PG]) as address:
             env[CASES[case][2]] = address
             run_bounded(command, repo, env, timeout=180)
         return
     # Journey's PostgreSQL server has no published port and uses a tmpfs.
+    journey = socket_journey(Journey, root, docker)
     with journey.server(identity[PG], expected_major=16) as version:
         if version != "160004":
             raise ValueError(f"expected PostgreSQL 16.4, got {version}")
         if not (journey.socket / ".s.PGSQL.5432").is_socket():
             raise ValueError("host-visible fixture socket unavailable")
-        with minio(journey, identity[MINIO]) if case == "ordered" else nullcontext() as endpoint:
+        with minio(journey, identity[MINIO], curl) if case == "ordered" else nullcontext() as endpoint:
             _, _, key = CASES[case]
             env[key] = (str(journey.socket) if case == "named" else
                         f"host={journey.socket} user=postgres dbname=postgres")
@@ -260,10 +342,12 @@ def main():
                 run(repo, args.case, args.source)
             finally:
                 signal.signal(signal.SIGTERM, previous)
-    except KeyboardInterrupt:
-        parser.exit(130, "combined store fixture interrupted; verify retirement of the printed allocation\n")
+    except KeyboardInterrupt as error:
+        notes = "".join(f"{note}\n" for note in getattr(error, "__notes__", ()))
+        parser.exit(130, "combined store fixture interrupted; verify retirement of the printed allocation\n" + notes)
     except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
-        parser.exit(2, f"combined store fixture: {error}\n")
+        notes = "".join(f"{note}\n" for note in getattr(error, "__notes__", ()))
+        parser.exit(2, f"combined store fixture: {error}\n{notes}")
 
 
 if __name__ == "__main__":

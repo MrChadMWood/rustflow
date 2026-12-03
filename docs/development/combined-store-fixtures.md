@@ -75,17 +75,36 @@ Read-only local inventory for this preparation found Linux/amd64 image IDs:
 - `minio/minio:RELEASE.2024-08-17T01-24-54Z`: `sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1`
 
 Still required: coordinator authorization and capacity for local Docker,
-loopback publication for ordered and completion replay, private scratch and build resources. Offline
-Rust dependency completeness is checked by the future prebuild, not assumed
-here. If an image is missing, supply the approved cached image; do not pull
-automatically or substitute an active server.
+loopback publication for ordered and completion replay, private scratch and
+build resources. Offline Rust dependency completeness is checked by the future
+prebuild, not assumed here. If an image is missing, supply the approved cached
+image; do not pull automatically or substitute an active server.
 
 Retain the printed root, image IDs, test output and cleanup result. Confirm
-removal of the exact containers and ordered network before releasing the
-allocation. If Docker times out before writing an ID, or cleanup is interrupted,
-the owner must reconcile the generated `rf-combined-*` names and retained ID
-files on the same local daemon; do not reuse the allocation or infer retirement
-from a closed socket. The driver does not run installed or maintained gates.
+removal of the exact containers and ordered network on
+`unix:///var/run/docker.sock` before releasing the allocation. The driver only
+removes resources by full IDs captured in the private allocation, never by
+guessing from a name or accepting an ID prefix. An earlier setup, test, or
+interruption failure remains primary if a removal fails; follow-up errors
+are printed too. A failed removal after a successful test still fails the run.
+If Docker times out before returning a usable ID, or cleanup is interrupted,
+the coordinator must inspect the generated `rf-combined-*` names and retained
+ID files on that same daemon and confirm ownership before manual removal.
+Do not reuse the allocation or infer retirement from a closed socket.
+The driver does not run installed or maintained gates.
+
+For later coordinator reconciliation (with `ALLOCATION` set to the printed
+directory), list exact identities on the same daemon. Match the recorded IDs
+and generated names before releasing the allocation; a daemon error is not
+evidence of absence.
+
+```sh
+name=${ALLOCATION##*/}
+docker --host=unix:///var/run/docker.sock container ls -a --no-trunc \
+  --format '{{.ID}} {{.Names}}' --filter "name=^/${name}(-minio)?$"
+docker --host=unix:///var/run/docker.sock network ls --no-trunc \
+  --format '{{.ID}} {{.Name}}' --filter "name=^${name}-objects$"
+```
 
 Source review of all four socket cases confirmed that format and cutoff use
 the fresh default database, named expects the socket directory and creates its

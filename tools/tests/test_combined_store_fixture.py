@@ -1,11 +1,20 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tools import combined_store_fixture as fixture
+
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'tests/installed'), *sys.path]):
+    from postgres_preview import Journey
+
+
+CONTAINER = 'b' * 64
+CURL = Path('/stock/bin/curl')
 
 
 class CombinedStoreFixture(unittest.TestCase):
@@ -25,7 +34,7 @@ class CombinedStoreFixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'private target'):
                 fixture.compiled_test([json.dumps(record)], 'ordinary_object_postgres', target)
 
-    def test_ordered_removes_network_even_if_container_cleanup_fails(self):
+    def test_ordered_preserves_startup_failure_and_attempts_both_removals(self):
         with tempfile.TemporaryDirectory() as folder:
             journey = Mock(docker=['docker'], root=Path(folder))
             journey.name = 'rf-combined-test'
@@ -35,16 +44,123 @@ class CombinedStoreFixture(unittest.TestCase):
                 if label == 'create private MinIO network':
                     return network
                 if label == 'start private MinIO':
-                    (journey.root / 'minio-id').write_text('captured-id\n')
+                    self.assertIn('127.0.0.1::9000', args)
+                    self.assertIn(network, args)
+                    (journey.root / 'minio-id').write_text(CONTAINER + '\n')
                     raise ValueError('startup interrupted')
                 if label == 'remove private MinIO':
+                    self.assertEqual(args, ['docker', 'rm', '-fv', CONTAINER])
                     raise ValueError('container cleanup unconfirmed')
+                if label == 'remove private MinIO network':
+                    raise ValueError('network cleanup unconfirmed')
 
             journey.command.side_effect = command
-            with self.assertRaisesRegex(ValueError, 'container cleanup unconfirmed'):
-                with fixture.minio(journey, 'pinned-image'):
+            with self.assertRaisesRegex(ValueError, 'startup interrupted') as failure:
+                with fixture.minio(journey, 'pinned-image', CURL):
                     self.fail('startup failure must not reach test')
+            notes = '\n'.join(failure.exception.__notes__)
+            self.assertIn('container cleanup unconfirmed', notes)
+            self.assertIn('network cleanup unconfirmed', notes)
             self.assertEqual(journey.command.call_args.args[1], ['docker', 'network', 'rm', network])
+
+    def test_ordered_ready_and_cleanup_use_captured_ids(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journey = Mock(docker=['docker'], root=Path(folder), env={})
+            journey.name = 'rf-combined-test'
+            network = 'a' * 64
+
+            def command(label, args, **kwargs):
+                if label == 'start private MinIO':
+                    (journey.root / 'minio-id').write_text(CONTAINER + '\n')
+                return {'create private MinIO network': network,
+                        'read published port': '127.0.0.1:43123'}.get(label, '')
+
+            journey.command.side_effect = command
+            with patch.object(fixture.subprocess, 'run', return_value=Mock(returncode=0)) as health:
+                with fixture.minio(journey, 'pinned-image', CURL) as endpoint:
+                    self.assertEqual(endpoint, 'http://127.0.0.1:43123')
+            self.assertEqual(health.call_args.args[0][:2], [CURL, '-q'])
+            self.assertEqual(health.call_args.args[0][-1], endpoint + '/minio/health/ready')
+            self.assertEqual([call.args[1] for call in journey.command.call_args_list[-2:]],
+                             [['docker', 'rm', '-fv', CONTAINER], ['docker', 'network', 'rm', network]])
+            self.assertEqual((journey.root / 'minio-network-id').read_text().strip(), network)
+
+    def test_unknown_network_identity_never_triggers_removal_or_container_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journey = Mock(docker=['docker'], root=Path(folder))
+            journey.name = 'rf-combined-test'
+            journey.command.return_value = 'unconfirmed'
+            with self.assertRaisesRegex(ValueError, 'reconcile rf-combined-test-objects'):
+                with fixture.minio(journey, 'pinned-image', CURL):
+                    self.fail('test must not run without a known network')
+            self.assertEqual(journey.command.call_count, 1)
+
+    def test_socket_helper_preserves_startup_failure_when_logs_and_cleanup_fail(self):
+        original = subprocess.TimeoutExpired('wait for socket', 45)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            attempted = []
+
+            def command(journey, label, args, **kwargs):
+                attempted.append((label, args))
+                if label == 'start disposable PostgreSQL 16':
+                    self.assertIn('--network=none', args)
+                    self.assertIn('--tmpfs', args)
+                    (root / 'container-id').write_text(CONTAINER + '\n')
+                elif label == 'wait for socket server':
+                    raise original
+                else:
+                    raise ValueError(f'{label} failed')
+
+            with patch.object(Journey, 'command', command):
+                journey = fixture.socket_journey(Journey, root, Path('/stock/bin/docker'))
+                with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                    with journey.server('pinned-image', expected_major=16):
+                        self.fail('startup failure must not reach test')
+            self.assertIs(failure.exception, original)
+            self.assertIn('disposable PostgreSQL logs failed', original.__notes__[0])
+            self.assertIn('remove disposable cluster failed', original.__notes__[1])
+            self.assertEqual(attempted[-1][1][-3:], ['rm', '-fv', CONTAINER])
+
+    def test_socket_only_checks_use_fresh_default_db_or_named_socket(self):
+        for case in ('format', 'cutoff', 'named'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                events = []
+
+                def command(journey, label, args, **kwargs):
+                    events.append(label)
+                    if label == 'start disposable PostgreSQL 16':
+                        self.assertIn('--network=none', args)
+                        self.assertNotIn('-p', args)
+                        (root / 'container-id').write_text(CONTAINER + '\n')
+                    if args[-1] == 'SHOW server_version_num':
+                        return '160004\n'
+                    return ''
+
+                def bounded(args, repo, env, timeout, **kwargs):
+                    if args[0] == 'cargo':
+                        self.assertIn('--no-run', args)
+                        events.append('prebuild')
+                        return
+                    events.append('test')
+                    expected = str(root / 'sock')
+                    if case != 'named':
+                        expected = f'host={expected} user=postgres dbname=postgres'
+                    self.assertEqual(env[fixture.CASES[case][2]], expected)
+                    self.assertNotIn('RUSTFLOW_TEST_MINIO', env)
+                    self.assertNotIn('RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR', env)
+
+                with patch.object(Journey, 'command', command), \
+                        patch.object(fixture.shutil, 'which', side_effect=lambda name: f'/stock/bin/{name}'), \
+                        patch.object(fixture, 'check_output', return_value='sha256:' + 'c' * 64), \
+                        patch.object(fixture.tempfile, 'mkdtemp', return_value=str(root)), \
+                        patch.object(fixture, 'compiled_test', return_value=root / 'binary'), \
+                        patch.object(fixture, 'verify_source'), patch.object(Path, 'is_socket', return_value=True), \
+                        patch.object(fixture, 'run_bounded', side_effect=bounded), patch('builtins.print'):
+                    fixture.run(Path.cwd(), case, fixture.SOURCE)
+                self.assertEqual(events[:2], ['prebuild', 'start disposable PostgreSQL 16'])
+                self.assertEqual(events[-2:], ['test', 'remove disposable cluster'])
 
     def test_exact_checkout_and_cleanliness_required(self):
         repo = Path('/private/source')
@@ -134,7 +250,10 @@ class CombinedStoreFixture(unittest.TestCase):
                 if label == 'start private completion PostgreSQL':
                     self.assertIn('--pull=never', args)
                     self.assertIn('127.0.0.1::5432', args)
-                    (journey.root / 'completion-pg-id').write_text('captured-id\n')
+                    (journey.root / 'completion-pg-id').write_text(CONTAINER + '\n')
+                if label == 'wait for completion PostgreSQL':
+                    self.assertIn('PGPASSWORD=fixture-only', args[-1])
+                    self.assertIn('-h 127.0.0.1 -U postgres -d postgres', args[-1])
                 return {'wait for completion PostgreSQL': '160004',
                         'read published port': '127.0.0.1:43123'}.get(label, '')
 
@@ -143,4 +262,40 @@ class CombinedStoreFixture(unittest.TestCase):
                 with fixture.completion_postgres(journey, 'pinned-image') as address:
                     self.assertEqual(address, '127.0.0.1:43123')
                     raise RuntimeError('test failed')
-            self.assertEqual(journey.command.call_args.args[1], ['docker', 'rm', '-fv', 'captured-id'])
+            self.assertEqual(journey.command.call_args.args[1], ['docker', 'rm', '-fv', CONTAINER])
+
+    def test_completion_uncaptured_or_invalid_id_never_removes_by_name(self):
+        for captured in (None, 'unrelated-container', 'b' * 12):
+            with self.subTest(captured=captured), tempfile.TemporaryDirectory() as folder:
+                journey = Mock(docker=['docker'], root=Path(folder))
+                journey.name = 'rf-combined-test'
+                if captured is not None:
+                    (journey.root / 'completion-pg-id').write_text(captured + '\n')
+                original = subprocess.TimeoutExpired('docker run', 20)
+                journey.command.side_effect = original
+                with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                    with fixture.completion_postgres(journey, 'pinned-image'):
+                        self.fail('test must not run without an owned container')
+                self.assertIs(failure.exception, original)
+                self.assertIn('reconcile rf-combined-test', original.__notes__[0])
+                self.assertEqual(journey.command.call_count, 1)
+
+    def test_cleanup_failure_after_success_is_fatal(self):
+        cleanup = Mock(side_effect=ValueError('cannot remove private container'))
+        with self.assertRaisesRegex(ValueError, 'cannot remove private container'):
+            with fixture.cleanup_after(cleanup):
+                pass
+        cleanup.assert_called_once_with()
+
+    def test_bounded_subprocess_kills_process_group_on_timeout_or_interrupt(self):
+        for original in (subprocess.TimeoutExpired('test-binary', 180), KeyboardInterrupt()):
+            with self.subTest(error=type(original).__name__), \
+                    patch.object(fixture.subprocess, 'Popen') as popen, patch.object(fixture.os, 'killpg') as kill:
+                child = popen.return_value.__enter__.return_value
+                child.pid = 1234
+                child.wait.side_effect = original
+                with self.assertRaises(type(original)) as failure:
+                    fixture.run_bounded(['test-binary'], Path.cwd(), {}, 180)
+                self.assertIs(failure.exception, original)
+                self.assertTrue(popen.call_args.kwargs['start_new_session'])
+                kill.assert_called_once_with(child.pid, fixture.signal.SIGKILL)
