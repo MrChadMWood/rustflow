@@ -172,7 +172,10 @@ decorated roles, output codecs and exact slot edge. The producer retains its
 `NamedReturnContract` and the consumer independently pins its managed JSON
 result codec, `LocalNamedInput` and required-success predecessor. The
 [native retention boundary](../named-executable-origin.md#sdk-construction-retention)
-describes the transaction, metadata-only replay, and claim refusals.
+describes the transaction, metadata-only replay, and claim refusals. The
+explicit [first producer attempt](../named-executable-origin.md#sdk-producers-first-native-attempt)
+now supplies live SQLite fence, lease and exact origin evidence for the next
+permission boundary.
 
 Executable integration needs the following shared decisions:
 

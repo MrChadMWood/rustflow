@@ -44,7 +44,7 @@ pub(super) enum ClaimRoute<'a> {
     #[cfg(target_os = "linux")]
     LocalExecutable(&'a ExecutableOriginPin),
     #[cfg(target_os = "linux")]
-    LocalNamedOrigin(&'a super::executable_origin::CheckedNamedOrigin<'a>),
+    LocalNamedOrigin(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
     NamedOriginConsumer {
         origin: &'a super::executable_origin::CheckedNamedOrigin<'a>,
@@ -75,7 +75,7 @@ pub(super) enum ClaimRoute<'a> {
 enum AttemptOrigin<'a> {
     Scalar(&'a ExecutableOriginPin),
     #[cfg(target_os = "linux")]
-    Named(&'a super::executable_origin::CheckedNamedOrigin<'a>),
+    Named(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
     NamedConsumer(&'a super::executable_origin::CheckedNamedOrigin<'a>),
 }
@@ -172,7 +172,7 @@ impl SqliteTaskStore {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
                 #[cfg(target_os = "linux")]
-                ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(pin)),
+                ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(*pin)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::NamedOriginConsumer { origin, .. } => Some(AttemptOrigin::NamedConsumer(origin)),
                 _ => None,

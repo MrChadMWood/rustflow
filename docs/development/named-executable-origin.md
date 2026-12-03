@@ -168,11 +168,11 @@ row retains the input digest and the native required-success predecessor.
 
 `submit_sdk_named_origin` retains the same pin on both rows in one SQLite
 transaction using the existing format 70 origin fields. The SDK pin is a
-distinct submission-only encoding. No schema or file marker changes, and the
-existing scalar and import-free named claim paths still require their own
-exact pins. Ordinary and unbound private discovery and claims do not admit
-the pair. Installed preview graph loading still refuses its managed consumer
-shape. The rows remain at epoch zero without attempts or outcomes.
+distinct encoding. The existing scalar and import-free named claim paths
+still require their own exact pins. Ordinary and unbound private discovery
+and claims do not admit the pair, and installed preview graph loading still
+refuses its managed consumer shape. Submission alone leaves both rows at
+epoch zero without attempts or outcomes.
 
 Pending submission replay and `verify_sdk_named_origin` compare the original
 declarations, both origin pins and the predecessor in one active deployment
@@ -190,6 +190,32 @@ written, verifies neither row survives, then retains and reopens the exact
 pair while the captured file is unavailable. The fixture checks swapped
 constructions, changed retained metadata and ordinary/unbound claim refusals.
 Neither body runs.
+
+### SDK producer's first native attempt
+
+`claim_sdk_named_producer` takes an independently specified active deployment
+and registered worker incarnation. The existing named-producer claim route
+checks the producer's invocation and both pins, output contracts, exact input
+and predecessor, and both epochs and states under the same writer transaction
+as the first attempt insert. The producer enters epoch 1 with its normal
+lease; the consumer stays pending at epoch zero.
+
+`verify_sdk_named_producer` checks the exact fence, active deployment,
+registered worker, current lease, and original pair in one read snapshot.
+It returns the fence, current lease deadline, and canonical pin binding the
+graph, decorated selector, source and loader identities. The snapshot supplies
+native evidence for a later typed pre-import permission check; it does not
+attest a running interpreter, confer execution permission, or allocate output
+stages. No SDK consumer claim or acceptance path uses this evidence. Expiry
+uses the existing hold-on-loss policy and grants no replacement attempt.
+
+The construction test also runs `named-native-producer-attempt` against the
+real retained right-slot pair with the captured source unavailable. Two
+registered workers contend for exactly one first attempt. The probe injects
+an abort after the attempt insert, checks no partial claim survives, and
+exercises deployment, worker, lease, pin, unbound claim and generic completion
+refusals. A read-only reopen verifies the winner, observes renewal, and
+rejects changed peer or fence metadata and the expired lease.
 
 ## Test boundary
 

@@ -9,6 +9,9 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[path = "native_named/producer_attempt.rs"]
+pub(crate) mod producer_attempt;
+
 const DATABASE: Error = Error("NAMED_NATIVE_DATABASE");
 
 pub(crate) fn probe(origin: &SdkNamedOrigin, database: &Path) -> Result<Value, Error> {
@@ -119,13 +122,7 @@ fn check_inert(store: &mut SqliteTaskStore, origin: &SdkNamedOrigin) -> Result<(
         }
     }
     let deployment = store.deployment().clone();
-    let mut other = deployment.clone();
-    let first = if other.incarnation.starts_with('0') {
-        "1"
-    } else {
-        "0"
-    };
-    other.incarnation.replace_range(..1, first);
+    let other = other_deployment(&deployment);
     if !matches!(
         store.submit_sdk_named_origin(&other, origin),
         Err(CommandError::Rejected(Rejection::Conflict))
@@ -133,6 +130,19 @@ fn check_inert(store: &mut SqliteTaskStore, origin: &SdkNamedOrigin) -> Result<(
         return Err(Error("NAMED_NATIVE_DEPLOYMENT"));
     }
     Ok(())
+}
+
+fn other_deployment(
+    deployment: &flow_model::native_task::Deployment,
+) -> flow_model::native_task::Deployment {
+    let mut other = deployment.clone();
+    let first = if other.incarnation.starts_with('0') {
+        "1"
+    } else {
+        "0"
+    };
+    other.incarnation.replace_range(..1, first);
+    other
 }
 
 fn check_rollback_rows(probe: &Connection) -> Result<(), Error> {

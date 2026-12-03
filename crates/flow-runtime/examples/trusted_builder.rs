@@ -66,11 +66,14 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
 }
 fn run(args: &[String]) -> Result<Value, Error> {
     if let [_, mode, workspace, profile, selector, options @ ..] = args
-        && matches!(mode.as_str(), "named-plan" | "named-native-plan")
+        && matches!(
+            mode.as_str(),
+            "named-plan" | "named-native-plan" | "named-native-producer-attempt"
+        )
     {
         let profile = profile::parse(&read(profile, 65536)?, true)?;
         let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
-        if mode == "named-native-plan" {
+        if mode != "named-plan" {
             let (database, paused) = match options {
                 [database] => (database, false),
                 [database, flag] if flag == "--after-named-proof" => (database, true),
@@ -84,7 +87,11 @@ fn run(args: &[String]) -> Result<Value, Error> {
             if paused {
                 pause("NAMED_PROOF_CHECKED", &Value::Null, 0)?;
             }
-            return named::native::probe(&origin, Path::new(database));
+            return if mode == "named-native-producer-attempt" {
+                named::native::producer_attempt::probe(&origin, Path::new(database))
+            } else {
+                named::native::probe(&origin, Path::new(database))
+            };
         }
         let interpreter = match options {
             [] => None,

@@ -1,5 +1,7 @@
 //! Private runner authority: an exact native admission owns the output stages.
-use super::executable_origin::{CheckedNamedOrigin, NamedOriginSubmission, require_deployment};
+use super::executable_origin::{
+    CheckedNamedOrigin, NamedOriginSubmission, NamedProducerOrigin, require_deployment,
+};
 use super::named_return_evidence::Evidence;
 use super::*;
 use crate::{
@@ -236,7 +238,7 @@ impl SqliteTaskStore {
             lease_ms,
             None,
             None,
-            protected::ClaimRoute::LocalNamedOrigin(&origin),
+            protected::ClaimRoute::LocalNamedOrigin(NamedProducerOrigin::ImportFree(&origin)),
         )?;
         Ok(admission.map(|admission| LocalNamedOriginAttempt {
             admission,
@@ -253,16 +255,11 @@ impl SqliteTaskStore {
         &self,
         attempt: &LocalNamedOriginAttempt<'_>,
     ) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        require_active(&tx, &self.deployment)?;
-        let fence = &attempt.admission.fence;
-        active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
-        placement::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
-        if !attempt.origin.matches_live_producer(&tx)? {
-            return Err(Rejection::Conflict.into());
-        }
-        tx.commit()?;
-        Ok(())
+        self.verify_named_producer_fence(
+            &attempt.admission.fence,
+            NamedProducerOrigin::ImportFree(&attempt.origin),
+        )
+        .map(|_| ())
     }
 
     /// Lend all exact slots once, only after the joined live fence and retained

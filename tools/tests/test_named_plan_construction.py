@@ -57,7 +57,12 @@ class NamedPlanConstruction(unittest.TestCase):
                 self.damage_capture(left_capture)
                 self.damage_capture(capture)
 
-    def check_construction(self, path, slot):
+    def test_retained_sdk_right_slot_takes_only_first_producer_attempt(self):
+        with tempfile.TemporaryDirectory(prefix="named-producer-attempt-") as tmp:
+            native, _, capture = self.check_construction(Path(tmp), "right", verify_loader=False)
+            self.check_producer_attempt(native, capture[1])
+
+    def check_construction(self, path, slot, *, verify_loader=True):
         workspace = path / "workspace"
         self.call(
             [
@@ -118,7 +123,8 @@ class NamedPlanConstruction(unittest.TestCase):
         # does not run the builder or require the author's original file.
         self.assertIs(self.call(build)["replayed"], True)
         self.assertEqual(self.call(read), initial)
-        self.check_verified_loader(read, slot)
+        if verify_loader:
+            self.check_verified_loader(read, slot)
         with database(f"file:{workspace}/metadata.sqlite?mode=ro", uri=True) as db:
             workspace_id, generation, head = db.execute(
                 "SELECT workspace_id,generation,last_sequence FROM workspace_header"
@@ -244,6 +250,43 @@ class NamedPlanConstruction(unittest.TestCase):
             finally:
                 if child.poll() is None:
                     child.kill()
+
+    def check_producer_attempt(self, native, capture):
+        claim_db = native[-1]
+        command = [native[0], "named-native-producer-attempt", *native[2:]]
+        result = self.native_without_capture(command, capture)
+        self.assertIs(result["execution_authorized"], False)
+        fence = result["fence"]
+        self.assertEqual(fence["epoch"], 1)
+        self.assertEqual(fence["invocation"]["task"], "producer")
+        self.assertEqual(
+            result["origin_pin"][1]["edge"],
+            {"producer": "producer", "slot": "right", "consumer": "consumer", "parameter": "payload"},
+        )
+        self.assertGreater(result["lease_until_ms"], 0)
+        with database(f"file:{claim_db}?mode=ro", uri=True) as db:
+            self.assertEqual(
+                db.execute("SELECT task, epoch, state FROM invocation ORDER BY task").fetchall(),
+                [("consumer", 0, "ready"), ("producer", 1, "held")],
+            )
+            self.assertEqual(
+                db.execute(
+                    """SELECT id, worker, deployment, task, epoch, state,
+                              placement_revision, dispatch_gate, named_input
+                       FROM attempt"""
+                ).fetchall(),
+                [(fence["attempt"], fence["worker_incarnation"],
+                  fence["deployment"]["incarnation"], "producer", 1, "held", None, None, None)],
+            )
+            (pin,) = db.execute(
+                "SELECT executable_origin FROM invocation WHERE task = 'producer'"
+            ).fetchone()
+            self.assertEqual(pin, canonical(result["origin_pin"]))
+            self.assertEqual(
+                fence["invocation"]["revision"], f"sha256:{sha256(pin).hexdigest()}"
+            )
+            for table in ("accepted", "outcome_outbox"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
 
     def damage_capture(self, capture_probe):
         read, capture, code = capture_probe

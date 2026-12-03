@@ -1,4 +1,4 @@
-//! Submission-only native projection of an authenticated SDK construction.
+//! Native retention and first producer attempt for an authenticated SDK construction.
 
 use super::*;
 use crate::ConstructedNamedPlan;
@@ -8,8 +8,8 @@ use serde_json::json;
 const FORMAT: &str = "rustflow/native-sdk-named-origin/v1";
 const MANAGED_RETURN_DOMAIN: &[u8] = b"rustflow/native-sdk-named-managed-return/v1\0";
 
-/// Exact pending pair. This type can only be derived from the workspace
-/// reader's authenticated construction; it cannot be used to claim work.
+/// Exact pair derived from the workspace reader's authenticated construction.
+/// A first producer claim must still join both retained rows to this proof.
 pub struct SdkNamedOrigin {
     canonical: Vec<u8>,
     producer: Invocation,
@@ -101,9 +101,96 @@ impl SdkNamedOrigin {
     pub(in crate::native_task) fn canonical_bytes(&self) -> &[u8] {
         &self.canonical
     }
+
+    pub(super) fn matches_producer(&self, conn: &Connection, phase: (i64, &str)) -> Result<bool> {
+        matches_named_in_state(
+            conn,
+            &self.producer,
+            &self.contract,
+            &self.consumer,
+            &self.input,
+            &self.canonical,
+            phase,
+            Some((0, "ready")),
+        )
+    }
+}
+
+/// The original native producer fence, with no execution or acceptance API.
+pub struct SdkNamedProducerAttempt<'a> {
+    origin: &'a SdkNamedOrigin,
+    fence: Fence,
+}
+
+/// Evidence from a live native metadata snapshot, not an execution permit.
+/// The canonical pin binds the decorated selector and loader identities to
+/// the exact two-task graph. The deadline is the currently verified lease.
+pub struct SdkNamedProducerEvidence<'a> {
+    fence: &'a Fence,
+    lease_until_ms: i64,
+    origin_pin: &'a [u8],
+}
+
+impl SdkNamedProducerEvidence<'_> {
+    pub fn fence(&self) -> &Fence {
+        self.fence
+    }
+
+    pub fn lease_until_ms(&self) -> i64 {
+        self.lease_until_ms
+    }
+
+    pub fn origin_pin(&self) -> &[u8] {
+        self.origin_pin
+    }
 }
 
 impl SqliteTaskStore {
+    /// Take the first producer attempt through the ordinary native writer
+    /// with named-origin checks. There is no worker launch or stage allocation.
+    #[doc(hidden)]
+    pub fn claim_sdk_named_producer<'a>(
+        &mut self,
+        expected: &Deployment,
+        origin: &'a SdkNamedOrigin,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<SdkNamedProducerAttempt<'a>>> {
+        require_deployment(&self.deployment, expected)?;
+        self.claim_inner(
+            &origin.producer.id,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::LocalNamedOrigin(NamedProducerOrigin::Sdk(origin)),
+        )
+        .map(|admission| {
+            admission.map(|admission| SdkNamedProducerAttempt {
+                origin,
+                fence: admission.fence,
+            })
+        })
+    }
+
+    /// Recheck the live fence and graph before handing evidence to a trusted
+    /// caller. This does not renew the lease or attest the running worker.
+    #[doc(hidden)]
+    pub fn verify_sdk_named_producer<'a>(
+        &self,
+        attempt: &'a SdkNamedProducerAttempt<'_>,
+    ) -> Result<SdkNamedProducerEvidence<'a>> {
+        let lease_until_ms = self.verify_named_producer_fence(
+            &attempt.fence,
+            NamedProducerOrigin::Sdk(attempt.origin),
+        )?;
+        Ok(SdkNamedProducerEvidence {
+            fence: &attempt.fence,
+            lease_until_ms,
+            origin_pin: &attempt.origin.canonical,
+        })
+    }
+
     /// Verify just the pending metadata in one active deployment snapshot.
     #[doc(hidden)]
     pub fn verify_sdk_named_origin(
@@ -114,14 +201,7 @@ impl SqliteTaskStore {
         require_deployment(&self.deployment, expected)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, expected)?;
-        let matched = matches_named(
-            &tx,
-            &origin.producer,
-            &origin.contract,
-            &origin.consumer,
-            &origin.input,
-            &origin.canonical,
-        )?;
+        let matched = origin.matches_producer(&tx, (0, "ready"))?;
         tx.commit()?;
         Ok(matched)
     }

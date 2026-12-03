@@ -24,7 +24,7 @@ const MAX_SOURCE_BYTES: usize = 64 * 1024;
 #[cfg(target_os = "linux")]
 mod sdk_named;
 #[cfg(target_os = "linux")]
-pub use sdk_named::SdkNamedOrigin;
+pub use sdk_named::{SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence};
 
 /// An opaque, checked submission/read expectation, not a worker token. It
 /// can only be built from a store-verified registered port origin and the
@@ -320,14 +320,6 @@ impl<'a> CheckedNamedOrigin<'a> {
         self.submission.5
     }
 
-    /// The shared attempt insert calls this under the same writer transaction.
-    pub(super) fn check_first_claim(&self, conn: &Connection, id: &InvocationId) -> Result<()> {
-        if &self.producer().id != id || !self.matches(conn, (0, "ready"), Some((0, "ready")))? {
-            return Err(Rejection::Conflict.into());
-        }
-        Ok(())
-    }
-
     pub(super) fn matches_live_producer(&self, conn: &Connection) -> Result<bool> {
         self.matches(conn, (1, "claimed"), Some((0, "ready")))
     }
@@ -367,6 +359,62 @@ impl<'a> CheckedNamedOrigin<'a> {
             producer_state,
             consumer_state,
         )
+    }
+}
+
+/// Producer provenance only. The SDK alternative cannot enter the legacy
+/// stage, completion, or consumer APIs.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub(super) enum NamedProducerOrigin<'a> {
+    ImportFree(&'a CheckedNamedOrigin<'a>),
+    Sdk(&'a SdkNamedOrigin),
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> NamedProducerOrigin<'a> {
+    pub(super) fn producer(self) -> &'a Invocation {
+        match self {
+            Self::ImportFree(origin) => origin.producer(),
+            Self::Sdk(origin) => origin.producer().0,
+        }
+    }
+
+    fn matches(self, conn: &Connection, phase: (i64, &str)) -> Result<bool> {
+        match self {
+            Self::ImportFree(origin) => origin.matches(conn, phase, Some((0, "ready"))),
+            Self::Sdk(origin) => origin.matches_producer(conn, phase),
+        }
+    }
+
+    /// Checked at the shared attempt insert in the same writer transaction.
+    pub(super) fn check_first_claim(self, conn: &Connection, id: &InvocationId) -> Result<()> {
+        if &self.producer().id != id || !self.matches(conn, (0, "ready"))? {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SqliteTaskStore {
+    pub(super) fn verify_named_producer_fence(
+        &self,
+        fence: &Fence,
+        origin: NamedProducerOrigin<'_>,
+    ) -> Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let lease = active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
+        placement::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
+        if fence.invocation != origin.producer().id
+            || fence.epoch != 1
+            || !origin.matches(&tx, (1, "claimed"))?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        tx.commit()?;
+        Ok(lease.expires_at_ms)
     }
 }
 
@@ -600,7 +648,8 @@ fn matches_named_in_state(
                AND (?5 = -1 OR (epoch = ?5 AND state = ?6
                AND NOT EXISTS (SELECT 1 FROM attempt a WHERE (run,revision,task) = (?1,?2,?3)
                    AND (?5 = 0 OR a.epoch <> ?5 OR a.state <> ?7
-                        OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))))
+                         OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL
+                         OR (?8 AND a.named_input IS NOT NULL)))))
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
             params![
                 id.run,
@@ -609,7 +658,8 @@ fn matches_named_in_state(
                 canonical,
                 epoch,
                 state,
-                attempt_state
+                attempt_state,
+                id == &producer.id,
             ],
             |row| row.get::<_, bool>(0),
         )?;
