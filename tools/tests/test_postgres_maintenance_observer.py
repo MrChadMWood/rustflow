@@ -300,10 +300,34 @@ class NativePeerObservations(PeerObservations):
     def native(self, cutoff, name, *, user="postgres", payload=None):
         result = self.call(cutoff, "exec", "-i", "--user", user, self.cid, self.binary,
                            "--ignored", "--exact", f"{self.case}::{name}", "--nocapture",
+                           check=False,
                            input_text=payload if payload is not None else "")
-        if "1 passed; 0 failed" not in result:
-            raise AssignmentError("exact native fixture test did not run")
-        return result
+        summary = r"^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;"
+        if result.returncode or not re.search(summary, result.stdout, re.MULTILINE):
+            raise AssignmentError(f"native fixture {name}: exact test did not pass (exit {result.returncode})")
+        return result.stdout
+
+    def prepare_report(self, stdout):
+        marker = "EPOCH_FIXTURE "
+        progress = f"test {self.case}::prepare ... "
+        records = [line.removeprefix(progress).removeprefix(marker) for line in stdout.split("\n")
+                   if line.startswith((marker, progress + marker))]
+        if len(records) != 1:
+            reason = "duplicate frames" if records else "missing frame"
+            raise AssignmentError(f"native fixture prepare: {reason}")
+        [record] = records
+        if len(record.encode("utf-8")) > 4096:
+            raise AssignmentError("native fixture prepare: frame exceeds handoff limit")
+        try:
+            admission, prepared = json.loads(record)
+            fence = admission["fence"]
+            deployment = fence["deployment"]
+            keys = (deployment["namespace"], deployment["incarnation"], fence["attempt"])
+            if not isinstance(prepared, str) or not all(isinstance(key, str) for key in keys):
+                raise TypeError
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise AssignmentError("native fixture prepare: malformed frame") from None
+        return record, keys, prepared
 
     def install_fixture(self, cutoff, binary):
         self.call(cutoff, "cp", str(binary), f"{self.cid}:{self.binary}")
@@ -312,12 +336,8 @@ class NativePeerObservations(PeerObservations):
 
     def produce(self, cutoff, grant):
         report = grant.start_caller(lambda: self.native(cutoff, "prepare", payload=json.dumps(grant.commit)))
-        [record] = [line.removeprefix("EPOCH_FIXTURE ") for line in report.splitlines()
-                    if line.startswith("EPOCH_FIXTURE ")]
-        admission, prepared = json.loads(record)
-        fence = admission["fence"]
-        deployment = fence["deployment"]
-        binding = (deployment["namespace"], deployment["incarnation"], fence["attempt"], grant.commit)
+        record, keys, prepared = self.prepare_report(report)
+        binding = (*keys, grant.commit)
         grant.bind_acknowledged(namespace=binding[0], incarnation=binding[1], attempt=binding[2], commit=binding[3])
         grant.allocate_publisher(lambda _: self.native(cutoff, "provision_publisher", payload=record))
         self.native(cutoff, "produce", user="nobody", payload=prepared)
@@ -346,6 +366,49 @@ class NativePeerObservations(PeerObservations):
 
 
 class ObservationDecisions(unittest.TestCase):
+    def test_native_prepare_accepts_exact_pretty_progress_prefix_before_binding(self):
+        fixture = NativePeerObservations.__new__(NativePeerObservations)
+        record = json.dumps([{"fence": {"deployment": {"namespace": "workspace", "incarnation": "original"},
+                                        "attempt": "attempt"}}, "prepared record"])
+        frame = f"EPOCH_FIXTURE {record}\n"
+        for prefix in ("", f"test {fixture.case}::prepare ... "):
+            with self.subTest(prefix=prefix):
+                fixture.native = Mock(side_effect=[f"\nrunning 1 test\n{prefix}{frame}ok\n", "", ""])
+                grant = Mock(commit="original-commit")
+                grant.start_caller.side_effect = lambda start: start()
+                grant.allocate_publisher.side_effect = lambda allocate: allocate(None)
+                cutoff = deadline()
+                self.assertEqual(fixture.produce(cutoff, grant), ("workspace", "original", "attempt", grant.commit))
+                grant.bind_acknowledged.assert_called_once_with(
+                    namespace="workspace", incarnation="original", attempt="attempt", commit=grant.commit)
+                self.assertEqual(fixture.native.call_args_list[1].kwargs, {"payload": record})
+                self.assertEqual(fixture.native.call_args_list[2].kwargs,
+                                 {"user": "nobody", "payload": "prepared record"})
+
+    def test_native_prepare_rejects_ambiguous_or_invalid_frames_without_printing_payload(self):
+        fixture = NativePeerObservations.__new__(NativePeerObservations)
+        secret = "private-prepared-payload"
+        marker = f"EPOCH_FIXTURE {secret}\n"
+        for stdout, error in (
+            (f"test {fixture.case}::retire ... {marker}", "missing frame"),
+            (marker + marker, "duplicate frames"),
+            (marker, "malformed frame"),
+            (f"EPOCH_FIXTURE {secret * 200}\n", "frame exceeds handoff limit"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(AssignmentError, error) as raised:
+                fixture.prepare_report(stdout)
+            self.assertNotIn(secret, str(raised.exception))
+
+    def test_native_failure_reports_phase_and_status_without_raw_output(self):
+        fixture = NativePeerObservations.__new__(NativePeerObservations)
+        fixture.cid = "fixture"
+        fixture.call = Mock(return_value=Mock(returncode=101, stdout="private report", stderr="private error"))
+        with self.assertRaisesRegex(AssignmentError, r"prepare: exact test did not pass \(exit 101\)") as raised:
+            fixture.native(deadline(), "prepare", payload="private input")
+        self.assertNotIn("private", str(raised.exception))
+        self.assertIn("--exact", fixture.call.call_args.args)
+        self.assertIn(f"{fixture.case}::prepare", fixture.call.call_args.args)
+
     def test_native_replay_handoff_uses_only_the_original_durable_scope(self):
         fixture = NativePeerObservations.__new__(NativePeerObservations)
         fixture.native = Mock()

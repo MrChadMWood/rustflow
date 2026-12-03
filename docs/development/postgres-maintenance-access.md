@@ -240,7 +240,11 @@ cargo test --offline --locked -j2 -p flow-cli --bin flow-local --no-run
 ```
 
 Use the exact `flow-local` **test** executable printed by Cargo, not the
-installed CLI. If the host build requires a newer glibc than the image,
+installed CLI. The observer checks the exact test result and accepts one
+bounded prepare frame, including when libtest prefixes it with its exact
+prepare progress line. Errors report the phase and failure category without
+dumping the prepared record or subprocess output. If the host build requires
+a newer glibc than the image,
 supply a binary built against a compatible sysroot or a statically linked
 test build. For example, on x86-64 Linux with provisioned static libc:
 
