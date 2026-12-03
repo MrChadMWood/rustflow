@@ -99,6 +99,7 @@ NATIVE = (
                 databases=(
                     ("OBJECT_PLAN", "object_plan"),
                     ("OBJECT_CUTOFF", "object_cutoff"),
+                    ("COMBINED_FORMAT", "combined_format"),
                 ),
                 completion_fixture=True,
             ),

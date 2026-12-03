@@ -47,7 +47,7 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(len(pool), 17)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
 
-    def test_postgres_object_harness_provisions_both_databases_once(self):
+    def test_postgres_object_harness_provisions_distinct_databases(self):
         (spec,) = [
             spec
             for spec in dict(qualify.NATIVE)["native-postgres"]
@@ -56,7 +56,11 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(spec.args[-2:], ("--", "--ignored"))
         self.assertEqual(
             dict(spec.databases),
-            {"OBJECT_PLAN": "object_plan", "OBJECT_CUTOFF": "object_cutoff"},
+            {
+                "OBJECT_PLAN": "object_plan",
+                "OBJECT_CUTOFF": "object_cutoff",
+                "COMBINED_FORMAT": "combined_format",
+            },
         )
         self.assertTrue(spec.completion_fixture)
 
