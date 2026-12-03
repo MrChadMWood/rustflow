@@ -65,12 +65,17 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
     Ok(())
 }
 fn run(args: &[String]) -> Result<Value, Error> {
-    if let [_, mode, workspace, profile, selector] = args
+    if let [_, mode, workspace, profile, selector, options @ ..] = args
         && mode == "named-plan"
     {
         let profile = profile::parse(&read(profile, 65536)?, true)?;
         let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
-        return named::check(Path::new(workspace), &profile, &selector);
+        let interpreter = match options {
+            [] => None,
+            [interpreter] => Some(Path::new(interpreter)),
+            _ => return Err(Error("ARGUMENTS")),
+        };
+        return named::check(Path::new(workspace), &profile, &selector, interpreter);
     }
     if args.len() != 6 || args[5] != "--trust-project" {
         return Err(Error("TRUST_REQUIRED"));

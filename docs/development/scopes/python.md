@@ -151,6 +151,20 @@ import-free `read_constructed_named_consumer` reader. The new read proves
 retained construction identity, without loading the SDK bundle, checking a
 worker or granting task admission.
 
+The same fixture also exercises a check before invocation. The fixture
+compares the retained SDK digest and size to the native shipped package, and
+checks the reviewed interpreter selection against the retained environment.
+An isolated CPython process receives the sealed SDK via the existing
+receiver, compares its actual executable and `SOABI`, and reuses the task
+worker's captured-source, fingerprint and callable-origin checks. With the
+verified SDK installed in worker mode, both decorated wrappers resolve to
+the retained source; their declarations have the exact producer slot set
+and consumer keyword. The trusted fixture module's declarations are
+evaluated, and a test hook fails on any task body call. Changed source,
+SDK digest/size, interpreter image and ABI refuse before the module is
+evaluated. This proves compatibility of the reviewed local fixture only;
+the probe does not receive or simulate `EXECUTE_PERMISSION`.
+
 Executable integration needs the following shared decisions:
 
 1. **SDK executable compatibility.** The private environment predicate is
@@ -160,12 +174,11 @@ Executable integration needs the following shared decisions:
    A bounded decorated route needs a native selection for the exact SDK
    bundle and a declared portable CPython/ABI compatibility rule, with
    construction-only dependencies distinguished from execution requirements.
-   Reuse the existing verified source/SDK loader and check the actual
-   interpreter, SDK, selected top-level wrappers, producer slot declarations
-   and consumer keyword before their bodies run. The plain AST fingerprint
-   does not enumerate independently verified callables. The existing private
-   worker refuses imports and decorators; substituting an undecorated
-   function changes the selected implementation.
+   Keep the existing execution gate: a native attempt must authorize the
+   exact retained pair and its loader inputs before importing project code.
+   A construction read and the check-only fixture supply no such permission.
+   The existing private worker refuses imports and decorators; substituting
+   an undecorated function changes the selected implementation.
 2. **Executable plan and completion.** Today's `wire::Plan` carries one codec
    per task and producer task names as inputs. `Graph::build` needs the full
    edge and both producer slot descriptors in its revision preimage. The

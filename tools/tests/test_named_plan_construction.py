@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -102,6 +103,7 @@ class NamedPlanConstruction(unittest.TestCase):
         # does not run the builder or require the author's original file.
         self.assertIs(self.call(build)["replayed"], True)
         self.assertEqual(self.call(read), initial)
+        self.check_verified_loader(read, slot)
         with database(f"file:{workspace}/metadata.sqlite?mode=ro", uri=True) as db:
             workspace_id, generation, head = db.execute(
                 "SELECT workspace_id,generation,last_sequence FROM workspace_header"
@@ -194,3 +196,57 @@ class NamedPlanConstruction(unittest.TestCase):
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr), (1, "", error + "\n")
         )
+
+    def check_verified_loader(self, read, slot):
+        python = os.environ["RF_NAMED_PLAN_PYTHON"]
+        fixture = Path(__file__).parent / "fixtures/named_sdk_loader.py"
+        for mode, refusal in (
+            ("exact", None),
+            ("source", "BOOTSTRAP_PROTOCOL_REJECTED"),
+            ("sdk-digest", "SDK_HANDLE_REFUSED"),
+            ("sdk-size", "SDK_HANDLE_REFUSED"),
+            ("abi", "NAMED_FIXTURE_INTERPRETER_MISMATCH"),
+            ("image", "NAMED_FIXTURE_INTERPRETER_MISMATCH"),
+        ):
+            with self.subTest(loader=mode):
+                sender, receiver = socket.socketpair()
+                with (
+                    sender,
+                    receiver,
+                    subprocess.Popen(
+                        [
+                            python,
+                            "-I",
+                            "-S",
+                            "-B",
+                            fixture,
+                            ROOT / "python/rustflow_worker",
+                            mode,
+                        ],
+                        stdin=receiver,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    ) as child,
+                ):
+                    receiver.close()
+                    sent = subprocess.run(
+                        [*read, python],
+                        stdin=sender,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    sender.close()
+                    out, err = child.communicate(timeout=20)
+                self.assertEqual(sent.returncode, 0, sent.stderr + err)
+                if refusal is None:
+                    self.assertEqual((child.returncode, err), (0, ""))
+                    self.assertEqual(
+                        json.loads(out),
+                        {"resolved": ["producer", "consumer"], "slot": slot},
+                    )
+                else:
+                    self.assertEqual(
+                        (child.returncode, out, err), (1, "", refusal + "\n")
+                    )

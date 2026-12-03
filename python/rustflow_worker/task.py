@@ -91,40 +91,9 @@ def _failure_metadata(error, callable_code, source_id, private):
     return {"tag": "map", "entries": fields}
 
 
-def _execute_task(channel, binding, task, permission, resources):
+def _verify_task_source(task):
     import ast
-    import types
 
-    exact(
-        task,
-        {
-            "source_record",
-            "source_utf8",
-            "implementation_identity",
-            "implementation_descriptor",
-            "callable",
-            "input_bindings",
-            "configuration",
-            "permission",
-        }
-        | (
-            {"authoring", "declared_outputs", "runtime_context"}
-            if "authoring" in task
-            else set()
-        )
-        | ({"file_outputs"} if "file_outputs" in task else set())
-        | ({"file_inputs"} if "file_inputs" in task else set())
-        | ({"secret_bindings"} if "secret_bindings" in task else set())
-        | ({"result_reporting"} if "result_reporting" in task else set())
-        | ({"prepared_archive"} if "prepared_archive" in task else set()),
-    )
-    result_reporting = task.get("result_reporting", "RESTRICTIVE_V1")
-    require(result_reporting in ("RESTRICTIVE_V1", "TRUSTED_PYTHON_V1"))
-    sdk: Any = None
-    if "authoring" in task:
-        sdk = resources.enter_context(
-            load_sdk_handle(task["authoring"]).install("worker")
-        )
     raw = task["source_utf8"].encode("utf-8")
     record = task["source_record"]
     exact(record, {"schema_version", "record_type", "record_id", "payload"})
@@ -261,17 +230,97 @@ def _execute_task(channel, binding, task, permission, resources):
         task["implementation_identity"]
         == "fingerprint:sha256:" + hashlib.sha256(preimage).hexdigest()
     )
-    exact(task["callable"], {"module", "qualname"})
-    name = task["callable"]["qualname"]
+    return tree
+
+
+def _task_selector(selector, sdk):
+    exact(selector, {"module", "qualname"})
+    name = selector["qualname"]
     require(type(name) is str)
     decorated = name.endswith(".__wrapped__")
     name = name[:-12] if decorated else name
     require(not decorated or sdk is not None)
+    require(type(selector["module"]) is str and name.isascii() and name.isidentifier())
+    return name, decorated
+
+
+def _load_captured_task_module(tree, source_id):
+    import types
+
+    module = types.ModuleType("rustflow_captured")
+    module.__file__ = source_id
+    sys.modules[module.__name__] = module
+    exec(compile(tree, source_id, "exec", dont_inherit=True), module.__dict__)
+    return module
+
+
+def _resolve_task_callable(selected_module, name, decorated, sdk, source_id, prepared):
+    import types
+
+    require(selected_module == "rustflow_captured" or selected_module in prepared)
+    module = sys.modules.get(selected_module)
+    if module is None and selected_module in prepared:
+        # Resolve only an already-authorized prepared module. The exact
+        # archive/loader/code-origin checks still apply.
+        module = importlib.import_module(selected_module)
+    require(module is not None)
+    declaration = module.__dict__.get(name)
+    if decorated:
+        require(type(declaration) is sdk.Task)
+    function = declaration.__wrapped__ if decorated else declaration
     require(
-        type(task["callable"]["module"]) is str
-        and name.isascii()
-        and name.isidentifier()
+        isinstance(function, types.FunctionType)
+        and function.__module__ == module.__name__
+        and function.__qualname__ == name
     )
+    if selected_module == "rustflow_captured":
+        require(function.__code__.co_filename == source_id)
+    else:
+        import zipimport
+
+        require(
+            module.__spec__ is not None
+            and isinstance(module.__loader__, zipimport.zipimporter)
+            and module.__loader__.archive == prepared[selected_module]
+            and function.__code__.co_filename == module.__spec__.origin
+        )
+    return module, function
+
+
+def _execute_task(channel, binding, task, permission, resources):
+    exact(
+        task,
+        {
+            "source_record",
+            "source_utf8",
+            "implementation_identity",
+            "implementation_descriptor",
+            "callable",
+            "input_bindings",
+            "configuration",
+            "permission",
+        }
+        | (
+            {"authoring", "declared_outputs", "runtime_context"}
+            if "authoring" in task
+            else set()
+        )
+        | ({"file_outputs"} if "file_outputs" in task else set())
+        | ({"file_inputs"} if "file_inputs" in task else set())
+        | ({"secret_bindings"} if "secret_bindings" in task else set())
+        | ({"result_reporting"} if "result_reporting" in task else set())
+        | ({"prepared_archive"} if "prepared_archive" in task else set()),
+    )
+    result_reporting = task.get("result_reporting", "RESTRICTIVE_V1")
+    require(result_reporting in ("RESTRICTIVE_V1", "TRUSTED_PYTHON_V1"))
+    sdk: Any = None
+    if "authoring" in task:
+        sdk = resources.enter_context(
+            load_sdk_handle(task["authoring"]).install("worker")
+        )
+    tree = _verify_task_source(task)
+    record = task["source_record"]
+    name, decorated = _task_selector(task["callable"], sdk)
     require(
         task["input_bindings"] == permission["input_bindings"]
         and task["input_bindings"]["tag"] == "map"
@@ -395,48 +444,15 @@ def _execute_task(channel, binding, task, permission, resources):
                     task.get("prepared_archive"),
                 )
             )
-        module = types.ModuleType("rustflow_captured")
-        module.__file__ = record["record_id"]
-        sys.modules[module.__name__] = module
-        exec(
-            compile(tree, record["record_id"], "exec", dont_inherit=True),
-            module.__dict__,
+        _load_captured_task_module(tree, record["record_id"])
+        module, function = _resolve_task_callable(
+            task["callable"]["module"],
+            name,
+            decorated,
+            sdk,
+            record["record_id"],
+            prepared,
         )
-        selected_module = task["callable"]["module"]
-        require(selected_module == "rustflow_captured" or selected_module in prepared)
-        selected = sys.modules.get(selected_module)
-        if selected is None and selected_module in prepared:
-            # A retained callable need not have been imported by entry-module
-            # top-level code. Resolve only this already-authorized prepared
-            # module; the exact archive/loader/code-origin checks still apply.
-            selected = importlib.import_module(selected_module)
-        if selected is None:
-            raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
-        module = selected
-        function = module.__dict__.get(name)
-        if function is None:
-            raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
-        if decorated:
-            require(type(function) is sdk.Task)
-            function = function.__wrapped__
-        if (
-            not isinstance(function, types.FunctionType)
-            or function.__module__ != module.__name__
-            or function.__qualname__ != name
-        ):
-            raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
-        if selected_module == "rustflow_captured":
-            require(function.__code__.co_filename == record["record_id"])
-        else:
-            import zipimport
-
-            if module.__spec__ is None:
-                raise ValueError("BOOTSTRAP_PROTOCOL_REJECTED")
-            require(
-                isinstance(module.__loader__, zipimport.zipimporter)
-                and module.__loader__.archive == prepared[selected_module]
-                and function.__code__.co_filename == module.__spec__.origin
-            )
         callable_code = function.__code__
         invocation_started = True
         if decorated:
