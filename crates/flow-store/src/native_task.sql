@@ -105,6 +105,10 @@ CREATE TABLE invocation (
         AND scope_count = 0 AND gated_dispatch = 0
     )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
+    origin_required INTEGER NOT NULL DEFAULT 0 CHECK (origin_required IN (0, 1)),
+    executable_origin BLOB CHECK (origin_required = (executable_origin IS NOT NULL) AND
+        (origin_required = 0 OR (length(executable_origin) BETWEEN 1 AND 8192
+        AND run = 'local-preview-v1' AND definition = revision AND epoch = 0))),
     named_only INTEGER NOT NULL DEFAULT 0 CHECK (named_only IN (0, 1)),
     named_returns BLOB CHECK (named_only = (named_returns IS NOT NULL) AND (named_only = 0 OR (
         length(named_returns) BETWEEN 1 AND 32768 AND retry_safe = 0

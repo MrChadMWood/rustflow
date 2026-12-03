@@ -150,7 +150,7 @@ impl SqliteTaskStore {
             else {
                 return Ok(None);
             };
-            if state != "ready" {
+            if state != "ready" || super::executable_origin::guarded(tx, id)? {
                 return Ok(None);
             }
             let private = super::named_returns::private_task(tx, id)?;
@@ -462,7 +462,9 @@ fn begin_attempt_until(
     private_admitted: bool,
 ) -> Result<(Fence, i64)> {
     // All attempt inserts, including recovery replacements, use this seam.
-    if super::named_returns::private_task(conn, id)? != private_admitted {
+    if super::executable_origin::guarded(conn, id)?
+        || super::named_returns::private_task(conn, id)? != private_admitted
+    {
         return Err(Rejection::Conflict.into());
     }
     let attempt = conn.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)

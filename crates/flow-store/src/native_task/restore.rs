@@ -39,6 +39,7 @@ impl SqliteTaskStore {
         )?;
         if active
             || super::ordered_consumption::present(&snapshot)?
+            || super::executable_origin::present(&snapshot)?
             || super::preview_placement::installed(&snapshot)?.is_some()
             || super::preview_materialization::exists(&snapshot)?
             || predecessors::object_graph(&snapshot)?
@@ -154,7 +155,7 @@ pub(super) fn copy_snapshot<T>(
 }
 
 pub(super) fn activate(tx: &Connection, namespace: &str) -> Result<Deployment> {
-    if super::ordered_consumption::present(tx)? {
+    if super::ordered_consumption::present(tx)? || super::executable_origin::present(tx)? {
         return Err(Rejection::Conflict.into());
     }
     // A snapshot cannot prove a prior worker stopped or an effect did not
@@ -212,7 +213,10 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
-    if super::ordered_consumption::present(conn)? || predecessors::object_graph(conn)? {
+    if super::ordered_consumption::present(conn)?
+        || super::executable_origin::present(conn)?
+        || predecessors::object_graph(conn)?
+    {
         return Err(Rejection::Conflict.into());
     }
     let check: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;

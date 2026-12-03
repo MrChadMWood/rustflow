@@ -234,7 +234,8 @@ impl SqliteTaskStore {
             }
             let id = &invocation.id;
             if let Some(stored) = read_invocation(tx, id)? {
-                return if &stored.invocation == invocation
+                return if !super::executable_origin::guarded(tx, id)?
+                    && &stored.invocation == invocation
                     && stored.placement.as_deref() == placement
                     && stored.predecessors == keys
                     && stored.retry == retry

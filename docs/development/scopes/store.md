@@ -18,6 +18,29 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Native executable origin (local SQLite, metadata only)
+
+`ExecutableOriginPin::validate_local_scalar` consumes the workspace reader's
+`RegisteredPortOrigin`, exact captured source text and actual builder
+`Invocation`. It reconstructs the builder's v1 singleton/no-input scalar
+preimage and compares the full invocation, including the executable revision
+derived from the admitted workspace and admission. The versioned canonical pin
+binds that invocation in the local native namespace to the registered plan,
+definition, port/asset binding, source, callable and portable Python
+requirement. It retains no source bytes and does not prove worker compatibility.
+
+SQLite format 68 retains the pin and invocation in one native transaction.
+`submit_local_executable_origin` permits exact replay only, and
+`verify_local_executable_origin` compares the trusted pin and declaration in a
+single read snapshot: absent invocation is distinct from missing/wrong retained
+pin. An ordinary invocation cannot be retrofitted, and ordinary submission
+cannot replay an origin-bound row. Origin-bound rows are not discoverable for
+ordinary dispatch and no native attempt can reserve them. Restore and activation
+refuse origin-bound state. Format 67 is not interpreted as 68; ordered, schedule
+and named shapes are otherwise unchanged. PostgreSQL has no producer, reader,
+or dispatch route for this pin. Consuming it for the named output, actual-worker
+compatibility and dispatch remain separate joins.
+
 ### Ordered capture history reads
 
 `SqliteTaskStore::read_capture_order` feeds the

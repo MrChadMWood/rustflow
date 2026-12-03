@@ -1246,6 +1246,134 @@ fn native_port_registry_reads_exact_admitted_named_output() {
     );
 }
 
+fn native_executable_origin_round_trip(origin: &crate::RegisteredPortOrigin, source: &str) {
+    use crate::native_task::{
+        CommandError, ExecutableOriginPin, SqliteTaskStore,
+        local_preview::{NAMESPACE, RUN, output_contract},
+    };
+    use flow_model::native_task::{Invocation, InvocationId, LossPolicy, TaskCommands};
+    let source_json = serde_json::to_string(source).unwrap();
+    let ordinary = identity::blob_digest(format!("rustflow/local-preview/plan/v1\0{{\"version\":1,\"source\":{source_json},\"tasks\":[{{\"name\":\"up\",\"inputs\":{{}}}}]}}").as_bytes());
+    let revision = identity::blob_digest(
+        format!(
+            "rustflow/admitted-local-scalar/v1\0{ordinary}\0{}\0{}",
+            origin.workspace(),
+            origin.admission_digest()
+        )
+        .as_bytes(),
+    );
+    let invocation = Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: revision.clone(),
+            task: "up".into(),
+        },
+        definition: revision,
+        inputs: identity::blob_digest(b"rustflow/local-preview/bindings/v1\0{}"),
+        output_contract: output_contract(),
+        loss_policy: LossPolicy::Hold,
+    };
+    let pin = ExecutableOriginPin::validate_local_scalar(origin, source, &invocation).unwrap();
+    assert!(
+        ExecutableOriginPin::validate_local_scalar(origin, &format!("{source}\n"), &invocation)
+            .is_err()
+    );
+    let mut wrong = invocation.clone();
+    wrong.id.task = "other".into();
+    assert!(ExecutableOriginPin::validate_local_scalar(origin, source, &wrong).is_err());
+    wrong = invocation.clone();
+    wrong.definition = ordinary;
+    assert!(ExecutableOriginPin::validate_local_scalar(origin, source, &wrong).is_err());
+
+    let scratch = Scratch::new("native-executable-origin");
+    let path = scratch.path().join("native");
+    let mut native = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let authority = native.deployment().clone();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert!(
+        !reader
+            .verify_local_executable_origin(&authority, &pin)
+            .unwrap()
+    );
+    raw.execute_batch("CREATE TRIGGER fail_origin BEFORE UPDATE OF executable_origin ON invocation BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
+    assert!(matches!(
+        native.submit_local_executable_origin(&authority, &pin),
+        Err(CommandError::Sqlite(_))
+    ));
+    raw.execute_batch("DROP TRIGGER fail_origin").unwrap();
+    assert!(
+        !reader
+            .verify_local_executable_origin(&authority, &pin)
+            .unwrap()
+    );
+    native
+        .submit_local_executable_origin(&authority, &pin)
+        .unwrap();
+    native
+        .submit_local_executable_origin(&authority, &pin)
+        .unwrap();
+    assert!(
+        reader
+            .verify_local_executable_origin(&authority, &pin)
+            .unwrap()
+    );
+    assert!(native.submit(&invocation).is_err());
+    let worker = native.register_worker("fixture").unwrap();
+    assert!(native.ready(None, 10).unwrap().ready.is_empty());
+    assert!(
+        native
+            .claim(&invocation.id, &worker, 1000)
+            .unwrap()
+            .is_none()
+    );
+    raw.execute("UPDATE invocation SET executable_origin = x'00'", [])
+        .unwrap();
+    assert!(
+        reader
+            .verify_local_executable_origin(&authority, &pin)
+            .is_err()
+    );
+    assert!(
+        native
+            .submit_local_executable_origin(&authority, &pin)
+            .is_err()
+    );
+    raw.execute_batch(
+        "PRAGMA ignore_check_constraints=ON; UPDATE invocation SET executable_origin = NULL;",
+    )
+    .unwrap();
+    assert!(
+        reader
+            .verify_local_executable_origin(&authority, &pin)
+            .is_err()
+    );
+    assert!(
+        native
+            .claim(&invocation.id, &worker, 1000)
+            .unwrap()
+            .is_none()
+    );
+    native.deactivate().unwrap();
+    assert!(SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).is_err());
+    assert!(native.activate_restored().is_err());
+
+    let mut unpinned =
+        SqliteTaskStore::initialize(&scratch.path().join("unpinned"), NAMESPACE).unwrap();
+    let authority = unpinned.deployment().clone();
+    unpinned.submit(&invocation).unwrap();
+    assert!(
+        unpinned
+            .verify_local_executable_origin(&authority, &pin)
+            .is_err()
+    );
+    assert!(
+        unpinned
+            .submit_local_executable_origin(&authority, &pin)
+            .is_err()
+    );
+}
+
 fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_origin: bool) {
     let cleanup_control = cleanup::controls::requested();
     let invocation_control = invocation_segments::controls::requested();
@@ -2067,6 +2195,7 @@ fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_or
                 exact
                     .verify_source_and_callable(&bytes, "rustflow_captured", "up")
                     .unwrap();
+                native_executable_origin_round_trip(&exact, std::str::from_utf8(&bytes).unwrap());
                 assert_eq!(
                     exact.verify_source_and_callable(&changed, "rustflow_captured", "up"),
                     Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
