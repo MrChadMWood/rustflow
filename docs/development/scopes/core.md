@@ -115,15 +115,24 @@ origin (or check its actual source, callable and environment against that
 origin) before binding it to a native invocation. Retain the resulting
 association with the exact planned edges and verify it on replay and restore.
 
-The private native builder preflight uses the fresh `Graph::new` entry and its
-own `InvocationId`; it does not accept an invocation to attach. The workspace
-origin compares the entry's actual source bytes and exact executor selector.
-The current preview worker executes the bare function name in
-`_flow_local_source`, not the admitted module/qualified callable (including
-`.__wrapped__` where declared). Even where the source and selector match,
-the builder has no authenticated execution environment to compare: a preview
-environment report, interpreter path, or placement policy is not that proof.
-Preflight can only refuse; there is no successful join or command exposing it.
+The private `port_origin::execute` experiment uses the same `Graph` builder
+and worker exchange as the local preview, with a distinct executable revision
+for the admitted selector. It checks captured source and the exact admitted
+`rustflow_captured` top-level callable against the builder's entry. The worker
+checks its own CPython language level before executing an import-free module
+of plain scalar functions; decorators, prepared SDK callables, and extra
+dependencies are not supported. Workspace bootstrap dependencies are not
+application imports on this route. No executable image digest, host tuple, or
+diagnostic `PreviewEnvironment` is used as compatibility evidence.
+
+The focused fixture executes a workspace-admitted producer (`20`) and passes
+its returned scalar to an ordinary consumer using the same native worker
+exchange (`42`). The consumer is not asserted to be workspace-admitted, and
+this fixture neither submits native rows nor verifies retained named outputs.
+It exposes no commands. For production, derive and verify the same selection
+before atomic submission, recheck worker compatibility before the body on
+every attempt, and keep this route inaccessible to ordinary claim/resume until
+that enforcement is joined. Do not execute a body merely to prepare pins.
 
 The proposed shared consumer relation is
 `(workspace_id, workspace_admission_digest, definition_id, task_path) ↔`
@@ -133,10 +142,9 @@ from two caller-selected identities. Private named output consumers use the
 relation to identify the invocation that owns their accepted output contract;
 planned port consumers additionally join that invocation's exact port and slice
 to its retained native slot and stable write scope. The relation would establish
-neither a materialization nor dispatch authority, and would pin no registry
-sequence or acceptance cut. Do not add a native retention field or rely on this
-relation until one executable route actually enforces the admitted selector and
-environment.
+neither a materialization nor dispatch authority, and pins no registry
+sequence or acceptance cut. The fixture hands the relation and ordinary result
+to its consumer in memory. Neither store consumes it yet.
 
 Once that bridge is agreed, the coordinated integration needs to:
 

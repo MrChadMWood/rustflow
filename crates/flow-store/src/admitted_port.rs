@@ -22,6 +22,7 @@ pub struct RegisteredPortOrigin {
     environment_id: String,
     callable_module: String,
     callable_qualname: String,
+    portable_python: Option<(u8, u8)>,
     port: TaskPort,
     slice: AssetSlice,
     slot: EmptyOutputSlot,
@@ -51,6 +52,13 @@ impl RegisteredPortOrigin {
     /// The exact workspace selector, not a name inferred from the task path.
     pub fn callable(&self) -> (&str, &str) {
         (&self.callable_module, &self.callable_qualname)
+    }
+
+    /// A compatibility requirement for the import-free scalar executor, not
+    /// an observation of a worker. The workspace infrastructure files are
+    /// not imported by that executor; all other declared dependencies refuse.
+    pub fn portable_python(&self) -> Option<(u8, u8)> {
+        self.portable_python
     }
 
     /// This checks two prerequisites only. It does not establish the native
@@ -170,6 +178,15 @@ impl Snapshot<'_> {
         if binding.partition.is_some() || command["arguments"].get("partition").is_some() {
             return Err(Error("PORT_PARTITION_SCOPE_UNSUPPORTED"));
         }
+        let environment = context_records::read(
+            c,
+            p,
+            &owner,
+            registry_sequence,
+            &producer.environment_id,
+            context_records::Kind::Environment,
+        )?;
+        let portable_python = portable_python_requirement(&environment["payload"]);
         let ports = context["declared_outputs"]
             .as_array()
             .ok_or(Error("CORRUPT_STORE"))?;
@@ -267,6 +284,7 @@ impl Snapshot<'_> {
             source_digest: source_digest.into(),
             source_len,
             environment_id: producer.environment_id,
+            portable_python,
             callable_module: context["callable"]["module"]
                 .as_str()
                 .ok_or(Error("CORRUPT_STORE"))?
@@ -281,6 +299,40 @@ impl Snapshot<'_> {
             write_scope,
         })
     }
+}
+
+fn portable_python_requirement(environment: &Value) -> Option<(u8, u8)> {
+    if environment["closure_status"] != "OPAQUE_NONCACHEABLE"
+        || !environment["editable_source_ids"].as_array()?.is_empty()
+        || !environment["relevant_context_fields"]
+            .as_array()?
+            .is_empty()
+        || environment["preparation"] != object!({"tag":"map","entries":{}})
+        || !environment["dependency_files"]
+            .as_array()?
+            .iter()
+            .all(|file| {
+                matches!(
+                    (file["path"].as_str(), file["role"].as_str()),
+                    (
+                        Some("builtin:flow_sdk/bundle-v1" | "builtin:rustflow_worker/bootstrap.py"),
+                        Some("TRUSTED_BOOTSTRAP")
+                    ) | (
+                        Some("builtin:rustflow_worker/task.py"),
+                        Some("TRUSTED_TASK_EXECUTOR")
+                    )
+                )
+            })
+    {
+        return None;
+    }
+    let tag = environment["abi"]
+        .as_str()?
+        .strip_prefix("cpython-")?
+        .split('-')
+        .next()?;
+    let minor: u8 = tag.strip_prefix('3')?.parse().ok()?;
+    (minor >= 13 && tag == format!("3{minor}")).then_some((3, minor))
 }
 
 fn require_execute_unit<'a>(

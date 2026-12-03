@@ -362,7 +362,7 @@ impl RequestWriter {
     }
 }
 
-fn exchange(
+pub(super) fn exchange(
     launch: Launch<'_>,
     module: &str,
     frame: &[u8],

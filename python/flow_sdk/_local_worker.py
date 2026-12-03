@@ -1,9 +1,11 @@
 """Private one-request subprocess for the Linux local preview."""
 
 import array
+import ast
 import os
 import socket
 import sys
+import types
 
 from . import _local_object
 from .local import (
@@ -19,6 +21,7 @@ from .local import (
     _has_objects,
     _identifier,
     _materialization_graph,
+    _parse_source,
     _mixed_producer,
     _plan,
     _reject_all_done,
@@ -143,6 +146,46 @@ def _object_staging(message, inputs, name, tasks, stages):
     return message
 
 
+def _admitted_request(message):
+    # Internal import-free scalar subset. Inspect the whole module before exec:
+    # no defaults, decorators, annotations, dynamic imports or module effects.
+    if message.keys() != {"version", "source", "task", "inputs", "admitted"}:
+        raise ValueError("invalid admitted request")
+    pin = message["admitted"]
+    if (
+        type(pin) is not dict or pin.keys() != {"module", "qualname", "python"}
+        or pin["module"] != "rustflow_captured" or pin["qualname"] != message["task"]
+        or not _identifier(pin["qualname"])
+        or sys.implementation.name != "cpython"
+        or pin["python"] != list(sys.version_info[:2])
+        or sys.version_info < (3, 13)
+    ):
+        raise ValueError("admitted selector or environment mismatch")
+    inputs = message["inputs"]
+    if type(inputs) is not dict or not all(map(_scalar, inputs.values())):
+        raise ValueError("admitted inputs must be inline scalars")
+    tree, code = _parse_source(message["source"])
+    names = set()
+    selected = None
+    allowed = (ast.Return, ast.Constant, ast.Name, ast.Load, ast.BinOp,
+               ast.Add, ast.Sub, ast.Mult, ast.UnaryOp, ast.UAdd, ast.USub)
+    for node in tree.body:
+        if (not isinstance(node, ast.FunctionDef) or not _identifier(node.name)
+            or node.name in names or node.decorator_list or node.returns
+            or node.type_params or node.args.defaults or node.args.kw_defaults
+            or node.args.posonlyargs or node.args.vararg or node.args.kwarg
+            or node.args.kwonlyargs or any(arg.annotation for arg in node.args.args)
+            or len(node.body) != 1 or not isinstance(node.body[0], ast.Return)
+            or any(not isinstance(part, allowed) for part in ast.walk(node.body[0]))):
+            raise ValueError("unsupported admitted scalar source")
+        names.add(node.name)
+        if node.name == pin["qualname"]:
+            selected = node
+    if selected is None or inputs.keys() != {arg.arg for arg in selected.args.args}:
+        raise ValueError("admitted callable or parameters not found")
+    return code, pin["qualname"], inputs, False, False, None, None, False, None, None, None, pin["module"]
+
+
 def _request(raw, stages=None):
     message = _decode(raw)
     if not _version_one(message):
@@ -151,6 +194,8 @@ def _request(raw, stages=None):
         stages = _Stages()
     if stages.fds and "object_io" not in message:
         raise ValueError("unexpected object descriptors")
+    if "admitted" in message:
+        return _admitted_request(message)
     if "empty_asset" in message:
         if (
             message.keys() != {
@@ -289,6 +334,7 @@ def _execute(
     empty_asset=None,
     object_io=None,
     stages=None,
+    admitted_module=None,
 ):
     if object_io is not None:
         try:
@@ -308,10 +354,17 @@ def _execute(
         except Exception:
             return {"version": 1, "status": "object_failed", "stage": "decode"}
         inputs = inputs | decoded
-    namespace = {"__name__": "_flow_local_source"}
+    namespace = {"__name__": admitted_module or "_flow_local_source"}
+    if admitted_module is not None:
+        namespace["__builtins__"] = {}
     # Module initialization and import errors are not task classifications.
     exec(code, namespace)
     function = namespace[name]
+    if admitted_module is not None and (
+        type(function) is not types.FunctionType or function.__module__ != admitted_module
+        or function.__qualname__ != name or function.__code__.co_filename != "<local source>"
+    ):
+        raise ValueError("admitted callable mismatch")
     if requested_asset is not None:
         value = function(requested_asset=requested_asset)
         if type(value) is bytes and len(value) <= _ARTIFACT_LIMIT:
