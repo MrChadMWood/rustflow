@@ -3,6 +3,7 @@
 import array
 import ast
 import hashlib
+import io
 import os
 import socket
 import sys
@@ -149,19 +150,28 @@ def _object_staging(message, inputs, name, tasks, stages):
     return message
 
 
-def _admitted_outputs(source, task, object_io, stages):
+def _admitted_declaration(source):
     # Exact private named declaration lives in the already verified source.
     prefix = "# rustflow-private-named-v1: "
     line = source.split("\n", 1)[0].removesuffix("\r")
     if not line.startswith(prefix) or len(line[len(prefix):].encode("utf-8")) > 1024:
         raise ValueError("missing admitted named declaration")
     declaration = _decode(line[len(prefix):].encode("utf-8"))
+    if (
+        type(declaration) is not dict or declaration.keys() != {"producer", "slots"}
+        or not _identifier(declaration["producer"]) or type(declaration["slots"]) is not dict
+        or len(declaration["slots"]) != 2
+    ):
+        raise ValueError("invalid admitted named declaration")
+    return declaration
+
+
+def _admitted_outputs(declaration, task, object_io, stages):
     if type(object_io) is not dict or object_io.keys() != {"outputs"}:
         raise ValueError("invalid admitted named object I/O")
     outputs = object_io["outputs"]
     if (
-        type(declaration) is not dict or declaration.keys() != {"producer", "slots"}
-        or declaration["producer"] != task or type(declaration["slots"]) is not dict
+        declaration["producer"] != task
         or type(outputs) is not dict or outputs.keys() != declaration["slots"].keys()
         or len(outputs) != 2 or len(stages.fds) != len(outputs)
     ):
@@ -187,6 +197,36 @@ def _admitted_outputs(source, task, object_io, stages):
     if total > _local_object.MAX_BYTES:
         raise ValueError("admitted named stages exceed budget")
     return {name: value["handle"] for name, value in outputs.items()}
+
+
+def _admitted_named_input(declaration, task, binding, stages):
+    if (
+        type(binding) is not dict
+        or binding.keys() != {"producer", "slot", "parameter", "digest", "handle"}
+        or binding["producer"] != declaration["producer"] or binding["producer"] == task
+        or not _identifier(binding["parameter"]) or not _identifier(binding["slot"])
+        or binding["slot"] == "result" or binding["slot"] not in declaration["slots"]
+        or len(stages.fds) != 1
+    ):
+        raise ValueError("invalid admitted named input")
+    codec = _local_object.descriptor(declaration["slots"][binding["slot"]], normalized=True)
+    if codec["id"] != "json":
+        raise ValueError("invalid admitted named input codec")
+    handle = binding["handle"]
+    fd = stages.fds[0]
+    _local_object.handle(handle, codec, 0, fd)
+    # The fixture carries only compact scalar returns; a signed i64 takes at
+    # most twenty bytes. Hash and decode the same bytes, independent of fd offset.
+    if not 0 < handle["size"] <= 20:
+        raise ValueError("admitted named input is not a scalar extent")
+    raw = os.pread(fd, handle["size"], 0)
+    if len(raw) != handle["size"] or binding["digest"] != "sha256:" + hashlib.sha256(raw).hexdigest():
+        raise ValueError("admitted named input digest mismatch")
+    stages.drop(0)
+    value = _local_object.decode(handle, io.BytesIO(raw))
+    if not _scalar(value):
+        raise ValueError("invalid admitted named input value")
+    return {binding["parameter"]: value}
 
 
 def _admitted_request(message, stages, *, descriptor_mode):
@@ -218,9 +258,14 @@ def _admitted_request(message, stages, *, descriptor_mode):
         raise ValueError("invalid admitted source")
     if pin["source_digest"] != "sha256:" + hashlib.sha256(source_bytes).hexdigest():
         raise ValueError("admitted source digest mismatch")
-    named = None
+    named = declaration = None
     if descriptor_mode:
-        named = _admitted_outputs(source, pin["qualname"], message["object_io"], stages)
+        declaration = _admitted_declaration(source)
+        object_io = message["object_io"]
+        if type(object_io) is dict and object_io.keys() == {"named_input"}:
+            inputs = _admitted_named_input(declaration, pin["qualname"], object_io["named_input"], stages)
+        else:
+            named = _admitted_outputs(declaration, pin["qualname"], object_io, stages)
     tree, code = _parse_source(source)
     names = set()
     selected = None
@@ -236,12 +281,13 @@ def _admitted_request(message, stages, *, descriptor_mode):
             raise ValueError("unsupported admitted scalar source")
         returned = node.body[0]
         expressions = [returned]
-        if named is not None and node.name == pin["qualname"]:
+        if declaration is not None and node.name == declaration["producer"]:
             output = returned.value
             if (
                 not isinstance(output, ast.Dict)
                 or any(not isinstance(key, ast.Constant) or type(key.value) is not str for key in output.keys)
-                or sorted(key.value for key in output.keys) != sorted(named)
+                or sorted(key.value for key in output.keys) != sorted(declaration["slots"])
+                or node.args.args
             ):
                 raise ValueError("admitted named source does not return the declared slots")
             expressions = output.values
@@ -252,7 +298,10 @@ def _admitted_request(message, stages, *, descriptor_mode):
         names.add(node.name)
         if node.name == pin["qualname"]:
             selected = node
-    if selected is None or selected.args.args:
+    if (
+        selected is None or [arg.arg for arg in selected.args.args] != list(inputs)
+        or (declaration is not None and declaration["producer"] not in names)
+    ):
         raise ValueError("admitted callable or parameters not found")
     return (
         code, pin["qualname"], inputs, False, False, None, None, False, None,

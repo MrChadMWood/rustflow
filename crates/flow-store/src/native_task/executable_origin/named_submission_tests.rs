@@ -13,11 +13,22 @@ fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
     let fixture: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("port-origin-test.json")).unwrap())
             .unwrap();
-    let origin = crate::Snapshot::open(&root, &profile)
-        .unwrap()
+    let reader = crate::Snapshot::open(&root, &profile).unwrap();
+    let origin = reader
         .read_admitted_port_origin(
             fixture["command"].as_str().unwrap(),
             fixture["binding"].as_str().unwrap(),
+        )
+        .unwrap();
+    let owner = origin.port().owner();
+    let down = TaskOwner::new(owner.definition_id(), "down", NAMED_LIMITS).unwrap();
+    use flow_model::workflow::partitions::ports::TaskPort;
+    let selection = reader
+        .read_constructed_named_consumer(
+            fixture["construction"].as_str().unwrap(),
+            origin.registry_sequence(),
+            &TaskPort::named_output(owner, "right", NAMED_LIMITS).unwrap(),
+            &TaskPort::input(&down, "payload", NAMED_LIMITS).unwrap(),
         )
         .unwrap();
     let source = fixture["source"].as_str().unwrap();
@@ -27,7 +38,7 @@ fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
         parameter: "payload",
         slot: "right",
     };
-    let (revision, declaration, _) = named_identity(&origin, source, &edge).unwrap();
+    let (revision, declaration, _) = named_identity(&origin, source, &selection, &edge).unwrap();
     let make = |revision: &str| {
         let owner = TaskOwner::new(
             &format!("definition:{revision}"),
@@ -46,7 +57,9 @@ fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
         (producer, contract, consumer, input)
     };
     let (producer, contract, consumer, input) = make(&revision);
-    let tuple = (&origin, source, &producer, &contract, &consumer, &input);
+    let tuple = (
+        &origin, source, &producer, &contract, &consumer, &input, &selection,
+    );
 
     let scratch = Scratch::in_dir(root.parent().unwrap(), "named-origin-submit");
     let db = scratch.path().join("bound.sqlite");
@@ -75,14 +88,16 @@ fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
     ));
     let (p, c, d, i) = make(&blob_digest(b"caller-supplied revision"));
     assert!(matches!(
-        store.submit_local_named_origin(&deployment, (&origin, source, &p, &c, &d, &i)),
+        store.submit_local_named_origin(&deployment, (&origin, source, &p, &c, &d, &i, &selection)),
         Err(CommandError::Rejected(Rejection::Invalid))
     ));
     let altered = format!("{source}\n");
     assert!(matches!(
         store.submit_local_named_origin(
             &deployment,
-            (&origin, &altered, &producer, &contract, &consumer, &input)
+            (
+                &origin, &altered, &producer, &contract, &consumer, &input, &selection
+            )
         ),
         Err(CommandError::Rejected(Rejection::Invalid))
     ));
@@ -102,7 +117,8 @@ fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
                 &changed_producer,
                 &changed,
                 &consumer,
-                &input
+                &input,
+                &selection
             ),
         ),
         Err(CommandError::Rejected(Rejection::Invalid))
@@ -173,6 +189,43 @@ fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
             .is_none()
     );
     assert_eq!(count("attempt"), 0);
+
+    let canonical = named_pin(tuple).unwrap();
+    let mut old_pin: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+    let fields = old_pin.as_array_mut().unwrap();
+    assert_eq!(fields[0], "rustflow/native-named-executable-origin/v2");
+    assert_eq!(fields[2], serde_json::to_value(&selection).unwrap());
+    for id in [&producer.id, &consumer.id] {
+        let retained: Vec<u8> = raw
+            .query_row(
+                "SELECT executable_origin FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+                params![id.run, id.revision, id.task],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, canonical);
+    }
+    // Even if attached to the current rows, the older encoding carries no
+    // independent consumer identity and cannot authorize a producer claim.
+    fields[0] = "rustflow/native-named-executable-origin/v1".into();
+    fields.remove(2);
+    raw.execute(
+        "UPDATE invocation SET executable_origin = ?1",
+        [serde_json::to_vec(&old_pin).unwrap()],
+    )
+    .unwrap();
+    assert!(
+        reader
+            .verify_local_named_origin(&deployment, tuple)
+            .is_err()
+    );
+    assert!(matches!(
+        store.claim_local_named_origin(&deployment, tuple, &worker, 1_000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(count("attempt"), 0);
+    raw.execute("UPDATE invocation SET executable_origin = ?1", [&canonical])
+        .unwrap();
 
     raw.execute(
         "UPDATE invocation SET executable_origin = x'00' WHERE task = 'up'",
@@ -447,7 +500,7 @@ fn probe_origin_consumer(
     worker: &str,
 ) {
     use std::time::{Duration, Instant};
-    let (origin, source, producer, contract, consumer, input) = tuple;
+    let (origin, source, producer, contract, consumer, input, selection) = tuple;
     let authority = store.deployment().clone();
     let claim = |store: &mut SqliteTaskStore, expected: &Receipt| {
         store.claim_local_named_origin_consumer(&authority, tuple, expected, worker, 30_000)
@@ -478,7 +531,8 @@ fn probe_origin_consumer(
                 producer,
                 contract,
                 &wrong_consumer,
-                &sibling
+                &sibling,
+                selection
             ),
             receipt,
             worker,
@@ -608,7 +662,7 @@ fn probe_origin_consumer(
 }
 
 fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginSubmission<'_>) {
-    let (origin, source, producer, contract, consumer, input) = tuple;
+    let (origin, source, producer, contract, consumer, input, selection) = tuple;
     let db = root.join("claim.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
     let deployment = store.deployment().clone();
@@ -643,7 +697,9 @@ fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginS
     assert!(matches!(
         store.claim_local_named_origin(
             &deployment,
-            (origin, &altered, producer, contract, consumer, input),
+            (
+                origin, &altered, producer, contract, consumer, input, selection
+            ),
             &worker,
             1_000
         ),
@@ -662,7 +718,8 @@ fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginS
                 producer,
                 contract,
                 &other_consumer,
-                &other_input
+                &other_input,
+                selection
             ),
             &worker,
             1_000

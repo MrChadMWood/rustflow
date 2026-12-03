@@ -1,5 +1,7 @@
 //! The one supported named input of a private SQLite ordinary graph.
-use super::executable_origin::{CheckedNamedOrigin, NamedOriginSubmission, require_deployment};
+use super::executable_origin::{
+    CheckedNamedOrigin, ExecutableWorkerPin, NamedOriginSubmission, require_deployment,
+};
 use super::*;
 use crate::native_artifacts::LocalArtifacts;
 use flow_model::{
@@ -18,8 +20,8 @@ pub(super) struct ResolvedInput {
     reference: ArtifactRef,
 }
 
-/// Only claimed input evidence. This is not consumer execution or completion
-/// authority; the producer's pin does not attest a consumer interpreter.
+/// Claimed input and independently checked construction identity. The child
+/// still checks its actual executable; this handle grants no completion route.
 #[doc(hidden)]
 pub struct LocalNamedOriginConsumer<'a> {
     admission: Admission,
@@ -359,10 +361,13 @@ impl SqliteTaskStore {
         Ok(bytes)
     }
 
-    fn verify_local_named_origin_consumer(
+    /// Check the original graph, consumer fence and input provenance in one
+    /// snapshot before returning the independent executable expectation.
+    #[doc(hidden)]
+    pub fn verify_local_named_origin_consumer<'a>(
         &self,
-        attempt: &LocalNamedOriginConsumer<'_>,
-    ) -> Result<()> {
+        attempt: &'a LocalNamedOriginConsumer<'_>,
+    ) -> Result<(&'a str, &'a ExecutableWorkerPin)> {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let fence = &attempt.admission.fence;
@@ -383,7 +388,7 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         tx.commit()?;
-        Ok(())
+        Ok(attempt.origin.consumer_selection())
     }
 
     #[doc(hidden)]
@@ -405,7 +410,7 @@ impl SqliteTaskStore {
         expected: &Deployment,
         submission: super::executable_origin::NamedOriginSubmission<'_>,
     ) -> Result<()> {
-        let (_, _, producer, contract, consumer, input) = submission;
+        let (_, _, producer, contract, consumer, input, _) = submission;
         let canonical = super::executable_origin::named_pin(submission)?;
         self.submit_local_named_dependency_bound(
             producer,
@@ -423,7 +428,7 @@ impl SqliteTaskStore {
         expected: &Deployment,
         submission: super::executable_origin::NamedOriginSubmission<'_>,
     ) -> Result<bool> {
-        let (_, _, producer, contract, consumer, input) = submission;
+        let (_, _, producer, contract, consumer, input, _) = submission;
         super::executable_origin::require_deployment(&self.deployment, expected)?;
         let canonical = super::executable_origin::named_pin(submission)?;
         let tx = self.conn.unchecked_transaction()?;

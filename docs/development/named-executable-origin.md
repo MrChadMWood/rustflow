@@ -1,9 +1,9 @@
 # Named return from an admitted executable origin (R32-M4-02)
 
-This is a private SQLite named producer fixture through fenced acceptance,
-not an enabled public execution route. The checked scalar origin and private unbound named
-native graph are separate. Neither fixture runs a workspace-admitted named
-body. See [result bundles](result-bundles.md) and
+This private Linux/SQLite fixture runs an admitted named producer through
+fenced acceptance, then runs its independently constructed consumer from the
+exact accepted slot. The fixture observes the consumer's scalar reply.
+See [result bundles](result-bundles.md) and
 [exact asset-port planning](scopes/core.md#exact-asset-port-planning-finite-native-slice).
 
 ## Which identities join
@@ -11,6 +11,7 @@ body. See [result bundles](result-bundles.md) and
 | Fact | Existing source of truth | Not interchangeable with |
 | --- | --- | --- |
 | Admitted executable | `RegisteredPortOrigin` authenticates the workspace admission, workspace Definition/task, captured source, callable and environment. `ExecutableOriginPin` binds the checked executable entry and exact native `Invocation` to that origin. | A same-named task, a caller-supplied digest or a compatible interpreter alone. |
+| Constructed consumer | `ConstructedNamedConsumer` authenticates the committed construction and Definition ports, consumer source, callable and portable environment. | The producer's origin, an asset alias, a workspace consumer admission or a ready input. |
 | Native named output | `NamedReturnContract` has a native `TaskOwner` and exact slot/codec declarations. `named_return_evidence::matches_invocation` joins owner path, `definition:<Invocation.definition>` and the contract digest in `Invocation.output_contract`. | The **workspace** Definition ID; `origin.port()` is an `AssetOutput`, not a `NamedOutput`. Even identical owner and name do not make them equivalent. |
 | Planned consumer edge | `LocalNamedInput` identifies the exact same-run/revision producer `InvocationId`, its `TaskPort::named_output`, and the keyword argument. Its digest binds the consumer’s `Invocation.inputs`; the native required-success edge identifies the predecessor. | A historical receipt search, an asset slice, the reserved `result`, or another slot on the same producer. |
 | Accepted named input | `LocalNamedInput::resolve` authenticates the producer’s original `Receipt` and complete canonical `NamedReturnBundle` from the admission snapshot, comparing invocation, epoch, commit/attempt and outcome. It then uses `NamedReturnContract::resolve_port` to return the slot’s codec and full reference. | An in-memory return, equivalent bytes from a different attempt, or a materialization. Decode only the verified bytes before body invocation. |
@@ -34,7 +35,7 @@ would require independently authorized exact receipt and visibility evidence;
 there is no such lookup in the planned named route. Do not feed a named receipt
 to the asset planner or invent an acceptance cut for it.
 
-## Minimum integration for coordinator ownership
+## Private execution boundary
 
 1. **Builder and submission.** `port_origin::build_named_origin` checks one
    admitted no-input producer with two required JSON-v1 slots and one
@@ -44,20 +45,24 @@ to the asset planner or invent an acceptance cut for it.
    registered asset output. This test-only adapter compares the checked
    source declaration to the requested one without importing the module; it
    is not a Python/YAML authoring interface or proof of the body’s return.
-   The domain-separated named revision hashes the workspace and admission
-   digest, existing canonical plan digest, sorted slot/codec declarations and
-   exact producer/slot/consumer/argument selector, **before** deriving
+   The builder joins the producer admission to the consumer's independently
+   verified workspace, construction ID and request digest, exact Definition
+   and task ports, captured source, callable and environment. The construction
+   must already be visible at the producer admission's registry cut. The v2
+   named revision hashes both selections, the canonical plan digest, sorted
+   slot/codec declarations and exact edge **before** deriving
    `TaskOwner`, `NamedReturnContract` or `LocalNamedInput`. Hashing the
-   finalized values to derive that revision would be circular. A different
-   valid slot is a different graph, not a substitution for an existing edge.
-   `NamedOriginGraph::submission()` returns the registered origin, checked
-   source, producer invocation and contract, and consumer invocation and
-   input together. `submit_local_named_origin` checks the exact captured
-   source, callable and portable requirement, reconstructs the graph’s
+   finalized values to derive that revision would be circular. A sibling slot
+   requires its own retained Definition edge. `NamedOriginGraph::submission()`
+   returns both proofs, checked source, producer invocation and contract,
+   and consumer invocation and input together. `submit_local_named_origin`
+   checks the exact captured source, callable and portable requirement, reconstructs the graph’s
    revision and declarations without trusting the tuple's digests, and joins
    the requested active deployment. It writes both rows, their ordinary
    named contract and predecessor edge, and the same canonical named graph
-   pin on both rows at `submit_local_named_dependency`'s transaction boundary.
+   v2 pin on both rows at `submit_local_named_dependency`'s transaction boundary.
+   The private named revision and pin encoding change; SQLite's schema and
+   format 69 stay the same. Earlier named v1 pins cannot authorize v2 work.
    Exact pending replay and
    `verify_local_named_origin` compare both rows and pins in a single
    snapshot. An incomplete graph, a missing or changed pin, or an existing
@@ -115,19 +120,22 @@ to the asset planner or invent an acceptance cut for it.
    claim time without fabricating a consumer acceptance. Old format and
    altered schema are refused. No migration is supported.
 
-   `read_local_named_origin_argument` checks the live fence, exact original
-   link and receipt under one snapshot, reads only the selected reference
-   through verified local CAS outside SQLite, then rechecks the snapshot
-   before handing bytes to the trusted caller for decode. Unavailable bytes
-   are not substituted or grounds for relaunch; the existing hold-on-loss
-   fence governs the attempt. Producer replay still works after the dependent
-   is claimed or held, without reopening source or CAS.
+   The execution fixture reuses that live verification around staging the
+   selected reference through the ordinary verified CAS copy into a sealed,
+   read-only descriptor. It checks liveness again at the existing child
+   exchange. The child checks the consumer's pinned source digest, actual
+   CPython major/minor version, and the selected function and single keyword
+   in the import-free module before evaluation. It validates the slot/codec
+   and descriptor, verifies the exact bytes against the pinned digest, and
+   decodes those bytes through the existing JSON v1 decoder before invoking
+   the body. Unavailable or mismatched input grants no repeat permission;
+   the existing hold-on-loss policy governs the consumer attempt. Producer
+   replay still works after the dependent is claimed or held, without
+   reopening source or CAS.
 
-The coordinator owns `Graph` / worker protocol, `executable_origin`, the claim
-and submission seams, and any persistence/format changes. Do not combine the
-v1 scalar origin and named pins by simply removing their mutually exclusive
-guards. This fixture does not enable consumer execution or acceptance,
-public dispatch, historical reuse, asset publication, PostgreSQL or restore.
+The test-only runner observes a reply without accepting the consumer. Public
+dispatch, historical reuse, asset publication, PostgreSQL and restore remain
+outside this fixture.
 
 ## Test boundary
 
@@ -154,9 +162,10 @@ cargo test --offline -p flow-store --lib \
   named_origin_submission_and_first_claim_are_exact_and_atomic -- --ignored
 ```
 
-The real workspace admission authenticates `up` and its captured declaration;
-the built graph binds `up.right` to `down.payload`. The test checks identical
-rebuild, different revision for a different valid slot, and refusal of
+The real workspace admission authenticates `up`; the committed construction
+independently authenticates `down`. The built graph binds `up.right` to
+`down.payload`. The test checks identical rebuild, refusal of a sibling that
+has no matching construction selection, and refusal of
 changed source/declaration, wrong owner/slot and out-of-batch edges. That exact
 builder tuple submits, claims the producer and verifies the live fence from
 a read-only reopen with a synthetic registered worker. No worker runs. The native fault test aborts
@@ -171,18 +180,21 @@ fail live re-verification. The scalar origin builder still refuses this graph.
 The subprocess fixture uses the same exported workspace and
 `RF_PORT_ORIGIN_PYTHON` / `RF_PORT_ORIGIN_WRONG_PYTHON` (isolated CPython
 3.13 and 3.11 with this checkout's SDK). Run
-`cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_accepts_and_resolves_exact_planned_slot -- --ignored`.
+`cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_runs_exact_constructed_consumer -- --ignored`.
 It sees `false` and `20` in separate extents, accepts both under the original
-fence, claims the exact `right → payload` handoff and decodes `20` from
-verified bytes. The producer replays from reopened SQLite with captured
-source and CAS files unavailable. No consumer body runs. Changed
-source, callable, wrong actual interpreter, changed codec/slot, missing or
+fence, and runs real `down(payload)` to obtain `42` from verified JSON `20`.
+The producer replays from reopened SQLite with captured source and CAS files
+unavailable. Changed source, callable, wrong actual interpreter, changed codec/slot, missing or
 substituted descriptor, and the ordinary worker are refused with no task
 reply and untouched original extents. The native test refuses lending on
 stale fences and changed retained identity. Native acceptance controls also
 refuse a false length, incomplete or duplicate reply, expired fence, damaged
 peer pin and unbound acceptance; transaction abort retains neither receipt,
 outbox nor terminal progress, even with independently readable CAS bytes.
+Separate consumer attempts refuse substituted source, callable, interpreter,
+sibling slot, argument, digest, same-size bytes, missing descriptor and the
+ordinary worker before sending a task reply. The successful exchange leaves
+no consumer receipt.
 
 Native controls additionally refuse a wrong sibling, attempt, reference,
 graph, damaged admission link or unavailable object, no predecessor
@@ -190,10 +202,10 @@ receipt, and ordinary/unbound or repeated consumer claims. An injected
 link-write abort rolls back its attempt and leaves the producer receipt
 intact. Consumer stale/expiry recovery gives no repeat permission.
 
-## Independent consumer origin: upstream boundary
+## Workspace admission and native execution
 
-The existing workspace path cannot supply the second admitted executable
-selection for this exact private graph. The probe uses the same captured
+The workspace path cannot supply a second admission for this exact private
+graph. The admission refusal probe uses the same captured
 `up()` / `down(payload)` source as the native named builder. It registers
 `down.payload ← up.right` in the same workspace Definition and registers a
 separate managed output for `down` so the current asset-only reader has a
@@ -222,22 +234,15 @@ exercises the real gates:
   with the registered binding. Changing to a decorated definition would
   change the source/callable contract, not solve this graph's join.
 
-`Store::read_constructed_named_consumer` reads the committed construction at
+`Snapshot::read_constructed_named_consumer` reads the committed construction at
 the supplied workspace cut, authenticates its retained inputs, and compares
 the named output, single direct input and Definition edge. It derives the
 consumer's captured source digest, callable selector and portable CPython
 requirement from the construction, with no input Result, consumer asset alias,
 or admission. The registry fixture selects `down` before registering the
 consumer alias and still exercises the existing admission refusals above.
-The selection checks the retained declaration; an executing worker would
-still have to validate the actual callable and interpreter. This read does
-not grant readiness, repeat permission, or execution authority.
-
-The builder/native owner can then bind both checked selections and the
-exact `up.right → down.payload` declaration to the same graph before final
-native owners, invocation and edge digests are derived. Do not hash final
-contracts or a completed native receipt into the graph revision. Receipt and
-selected argument remain the separate per-attempt checks. Follow-on worker
-work must verify the **consumer's** retained source/callable and actual
-interpreter before evaluation. Until then the supported exit remains
-verified decoded input only; no consumer launch or acceptance.
+The snapshot uses the same retained construction verification as the workspace
+writer, without acquiring a writer generation or resolving the open producer
+admission. The exported executable fixture does not register the consumer
+alias. Readiness comes from the separate native attempt check against the
+original producer receipt.

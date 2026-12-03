@@ -970,54 +970,74 @@ impl Store<'_> {
     }
 
     fn verify_construction_inputs(&self, outcome: &Value) -> Result<(), Error> {
-        let bindings = &outcome["bindings"];
-        let (approval, approval_receipt, _) = self.load_compile_approval(
-            bindings["approval_id"]
-                .as_str()
-                .ok_or(Error("CORRUPT_STORE"))?,
-        )?;
-        if approval["payload"]["scope_kind"] != "TRUSTED_COMPILE"
-            || approval_receipt["subject"]["environment_id"] != bindings["environment_id"]
-            || approval_receipt["subject"]["source_snapshot_ids"]
-                != object!([bindings["source_id"]])
-            || approval_receipt["owner_generation"] != outcome["owner_generation"]
-        {
-            return Err(Error("CONSTRUCTION_BINDING_MISMATCH"));
-        }
-        let seq: i64 = outcome["committed_sequence"]
-            .as_str()
-            .and_then(|s| s.parse().ok())
-            .ok_or(Error("CORRUPT_STORE"))?;
-        let generation = outcome["owner_generation"]
-            .as_str()
-            .and_then(|s| s.parse().ok())
-            .ok_or(Error("CORRUPT_STORE"))?;
-        let owner = OwnerStamp {
-            incarnation: outcome["incarnation"]
-                .as_str()
-                .ok_or(Error("CORRUPT_STORE"))?
-                .to_owned(),
-            generation,
-        };
-        if outcome["state"] == "COMMITTED" {
-            let captures = source_capture::map_sources(
-                &self.connection,
-                &self.root,
-                self.profile,
-                &owner,
-                seq,
-                &outcome["source_map"],
-            )?;
-            validate_map_members(
-                &captures,
-                &outcome["bindings"]["source_id"],
-                &outcome["source_map"],
-                self.profile,
-            )?;
-        }
-        Ok(())
+        verify_construction_inputs(
+            &self.connection,
+            &self.root,
+            self.profile,
+            &self.stamp,
+            outcome,
+        )
     }
+}
 
+pub(super) fn verify_construction_inputs(
+    connection: &Connection,
+    root: &Root,
+    profile: &OperationalProfile,
+    stamp: &OwnerStamp,
+    outcome: &Value,
+) -> Result<(), Error> {
+    let bindings = &outcome["bindings"];
+    let (approval, approval_receipt, _) = compile_approvals::read_compile_approval(
+        connection,
+        profile,
+        stamp,
+        bindings["approval_id"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?,
+    )?;
+    if approval["payload"]["scope_kind"] != "TRUSTED_COMPILE"
+        || approval_receipt["subject"]["environment_id"] != bindings["environment_id"]
+        || approval_receipt["subject"]["source_snapshot_ids"] != object!([bindings["source_id"]])
+        || approval_receipt["owner_generation"] != outcome["owner_generation"]
+    {
+        return Err(Error("CONSTRUCTION_BINDING_MISMATCH"));
+    }
+    let seq: i64 = outcome["committed_sequence"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let generation = outcome["owner_generation"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or(Error("CORRUPT_STORE"))?;
+    let owner = OwnerStamp {
+        incarnation: outcome["incarnation"]
+            .as_str()
+            .ok_or(Error("CORRUPT_STORE"))?
+            .to_owned(),
+        generation,
+    };
+    if outcome["state"] == "COMMITTED" {
+        let captures = source_capture::map_sources(
+            connection,
+            root,
+            profile,
+            &owner,
+            seq,
+            &outcome["source_map"],
+        )?;
+        validate_map_members(
+            &captures,
+            &outcome["bindings"]["source_id"],
+            &outcome["source_map"],
+            profile,
+        )?;
+    }
+    Ok(())
+}
+
+impl Store<'_> {
     /// Reserve the construction command before launch. A previous pending
     /// outcome is unresolved; a fresh generation never repeats it implicitly.
     pub fn begin_construction(
