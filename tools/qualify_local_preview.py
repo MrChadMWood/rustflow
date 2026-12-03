@@ -34,6 +34,7 @@ class Check:
     name: str
     args: tuple[str, ...]
     databases: tuple[tuple[str, str], ...] = ()
+    completion_fixture: bool = False
 
 
 def words(command):
@@ -41,17 +42,19 @@ def words(command):
     return tuple(command.split())
 
 
-def cargo_test(name, args, *, databases=()):
+def cargo_test(name, args, *, databases=(), completion_fixture=False):
     return Check(
-        name, ("cargo", "test", "--offline", "--locked", *words(args)), databases
+        name, ("cargo", "test", "--offline", "--locked", *words(args)), databases,
+        completion_fixture,
     )
 
 
-def pg_test(name, selection, *, databases, test_args=""):
+def pg_test(name, selection, *, databases, test_args="", completion_fixture=False):
     return cargo_test(
         name,
         f"-p flow-store-postgres --test {selection} -- --ignored {test_args}",
         databases=databases,
+        completion_fixture=completion_fixture,
     )
 
 
@@ -97,6 +100,7 @@ NATIVE = (
                     ("OBJECT_PLAN", "object_plan"),
                     ("OBJECT_CUTOFF", "object_cutoff"),
                 ),
+                completion_fixture=True,
             ),
             pg_test(
                 "native-local-artifact-bundle",
@@ -436,14 +440,18 @@ class Gate:
                     for _, db in spec.databases:
                         fixture.sql("postgres", f"CREATE DATABASE {db}")
             for spec in checks:
-                self.check(
-                    phase,
-                    spec,
-                    {
+                with ExitStack() as check_stack:
+                    env = {
                         f"RUSTFLOW_TEST_POSTGRES_{key}": fixture.flow_env(db)[DSN]
                         for key, db in spec.databases
-                    },
-                )
+                    }
+                    if spec.completion_fixture:
+                        # The relay uses a fresh default database and requires TCP.
+                        # Never point it at the socket fixture or an inherited address.
+                        env["RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR"] = check_stack.enter_context(
+                            self.completion_postgres(Path(root))
+                        )
+                    self.check(phase, spec, env)
 
     @contextmanager
     def container(self, root, label, log, *args):
@@ -470,6 +478,34 @@ class Gate:
                     log,
                     timeout=30,
                 )
+
+    @contextmanager
+    def completion_postgres(self, root):
+        log = self.out / "native-postgres-completion-fixture.log"
+
+        def docker(*args, **options):
+            return self.command((*self.docker, *args), log, timeout=10, **options)
+
+        with self.container(
+            root, "postgres-completion", log,
+            "-e", "POSTGRES_PASSWORD=fixture-only", "-p", "127.0.0.1::5432",
+            self.args.pg_image, "-c", "fsync=on", "-c", "synchronous_commit=on",
+        ) as cid:
+            for _ in range(60):
+                if docker("exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-q", check=False).returncode == 0:
+                    break
+                time.sleep(0.5)
+            else:
+                docker("logs", cid, check=False)
+                raise ValueError(f"Completion PostgreSQL fixture not ready; see {log}")
+            address = docker("port", cid, "5432/tcp", capture=True).stdout.strip()
+            require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address), "completion fixture address is not loopback-only")
+            version = docker(
+                "exec", cid, "psql", "-XAt", "-U", "postgres", "-d", "postgres",
+                "-c", "SHOW server_version_num", capture=True,
+            ).stdout.strip()
+            check_postgres_version(version, self.args.pg_major)
+            yield address
 
     def native_minio(self, phase, checks):
         first, restored = checks
