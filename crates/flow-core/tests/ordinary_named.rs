@@ -71,6 +71,7 @@ fn sdk_definitions_lower_to_exact_ordinary_named_inputs() {
     let right_plan = lower_definition(&right, &profile).unwrap();
     assert_ne!(left_plan.definition_id, right_plan.definition_id);
     assert_eq!(left_plan.slots, right_plan.slots);
+    assert_eq!(left_plan.consumer_result, right_plan.consumer_result);
     assert_eq!(left_plan.selected_slot, "left");
     assert_eq!(right_plan.selected_slot, "right");
     assert_eq!(right_plan.parameter, "payload");
@@ -103,6 +104,7 @@ fn sdk_definitions_lower_to_exact_ordinary_named_inputs() {
             }
         );
     }
+    assert_eq!(right_plan.consumer_result, right_plan.slots["right"]);
     // A future builder supplies a distinct, checked executable revision.
     // Verify the projected slots feed the existing native contract directly.
     let owner = format!("definition:{}", identity::blob_digest(b"test revision"));

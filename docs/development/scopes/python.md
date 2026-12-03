@@ -106,10 +106,12 @@ selectors, a sorted producer slot map and the exact `(producer, selected_slot,
 consumer, parameter)`. Each entry is the existing `ObjectCodec`
 (`id: json`, `version: 1`, `max_bytes: 16777216`, no module). The ordinary
 default applies per slot: graph `Output` has no per-slot JSON byte-limit
-field. This plan contains no bytes or output receipt. During execution, the
-ordinary strict JSON encoder must encode each value of a mapping whose keys
-match the complete declared slot set. The workspace SDK's tagged JSON Result
-records are not ordinary object bytes.
+field. The consumer's required managed `result` selects the same ordinary
+JSON codec as a single return. That selection is separate from the native
+output-contract digest for its executable invocation. During execution,
+encode the complete producer mapping slot by slot and the consumer return
+as one JSON value. The workspace SDK's tagged JSON Result records are not
+ordinary object bytes.
 
 At the builder seam, take both declarations and the exact edge from one
 checked Definition. Pin the executable source, selectors, environment,
@@ -127,22 +129,56 @@ artifact reference. Both required slots must accept together; the consumer
 receives JSON `20`, with expected result `42`. Neither planned bindings nor
 ordinary named acceptance provide asset coverage.
 
-Executable integration still needs two interfaces:
+The `trusted_builder` fixture's `named-plan` mode compiles the example and
+commits a real construction, then reads it with
+`Store::construction_outcome` and joins it to the retained capture and
+environment loaded by `CompileAuthorization::prepare_inputs` in the same
+owner generation. The proof identifies the construction and request digest,
+Definition, exact source snapshot and bytes, fingerprint, both
+`rustflow_captured.*.__wrapped__` selectors, environment, full slot edge, and
+consumer codec. The unselected sibling fails the existing
+`read_constructed_named_consumer` edge check. The exact edge reaches its
+portable-environment check and returns `PORT_EXECUTABLE_ENVIRONMENT_MISMATCH`.
+This is a planning proof under compile trust; there is no asset alias, task
+admission, or task execution.
 
-- The executable builder needs to authenticate the exact source, callable
-  selectors and environment for both tasks and establish the consumer's native
-  completion contract. Its SDK `result` declaration is managed JSON. This
-  lowering does not infer the private slice's inline scalar contract. The
-  private builder requires its own admitted producer, independently checked
-  consumer and captured source declaration; those checks do not authorize
-  these SDK callables.
-- `flow_sdk.local.plan` and native `wire::Plan` carry at most one
-  `output_codec` per task and parameter-to-task bindings. Passing only those
-  fields to `Graph::build` erases the selected slot. The executable plan needs
-  to carry both checked producer slot declarations and the full input edge
-  into its revision and invocation binding, before deriving `TaskOwner`,
-  `NamedReturnContract` and `LocalNamedInput`. This projection has no
-  serialized form and cannot enter the execution routes.
+Executable integration needs the following shared decisions:
+
+1. **Retained construction reader.** Extend the existing construction-based
+   selection seam to check both tasks from one committed construction and
+   source snapshot at the original cut. The exact request digest, Definition,
+   captured bytes, implementation fingerprint, both selectors and full slot
+   edge must travel together. `RegisteredPortOrigin` requires an asset binding
+   and an admitted producer; ordinary named returns have neither. The
+   compile-approval read in this probe is owner-generation scoped and cannot
+   substitute for a retained read after reopen. Use the same immutable
+   construction, capture and environment checks behind
+   `read_constructed_named_consumer`; do not require a workspace Result to
+   authenticate a planned edge.
+2. **SDK executable compatibility.** The private environment predicate is
+   for an import-free body. The real construction pins the SDK bundle plus
+   trusted builder files and a reviewed CPython environment; a major/minor
+   tuple alone does not bind the SDK that interprets these declarations.
+   A bounded decorated route needs a native selection for the exact SDK
+   bundle and a declared portable CPython/ABI compatibility rule, with
+   construction-only dependencies distinguished from execution requirements.
+   Reuse the existing verified source/SDK loader and check the actual
+   interpreter, SDK, selected top-level wrappers, producer slot declarations
+   and consumer keyword before their bodies run. The plain AST fingerprint
+   does not enumerate independently verified callables. The existing private
+   worker refuses imports and decorators; substituting an undecorated
+   function changes the selected implementation.
+3. **Executable plan and completion.** Today's `wire::Plan` carries one codec
+   per task and producer task names as inputs. `Graph::build` needs the full
+   edge and both producer slot descriptors in its revision preimage. The
+   consumer also needs its managed result codec pinned there: its existing
+   named-input fence (`LocalNamedInput`) requires the inline scalar output
+   contract. Conversely, the ordinary single-object path uses an `ObjectPlan`
+   digest shared by all its invocations, which cannot replace the producer's
+   `NamedReturnContract` digest. Compose the exact named-input check with
+   ordinary single-result verification and acceptance at the same native
+   attempt fence, retaining the consumer codec for exact replay. The example
+   body returning `42` does not imply an inline contract.
 
 Ordinary YAML admits `{task: producer, output: result}` and projects it to
 a task-only binding. It rejects a producer `outputs` field and a named
@@ -157,12 +193,17 @@ lowering without dispatch:
 ```sh
 python3 -B tools/project.py test-tools --module test_named_output_authoring.py
 cargo test --offline --locked -p flow-core --test ordinary_named -- --ignored
+RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python TMPDIR=/tmp/opencode \
+  CARGO_BUILD_JOBS=2 python3 -B tools/project.py test-tools --module test_named_plan_construction.py
 ```
 
-The Rust test calls local `python3` to construct both SDK Definitions and
-runs the existing Definition normalization before lowering. It covers the
-authoring part of the named R32-A adjustment. Installed execution and
-R32-S06 atomic acceptance and metadata replay are separate checks.
+The construction probe needs the interpreter from
+[`python-builder-interpreter.json`](../../../contracts/python-builder-interpreter.json)
+and a private workspace on the retained builder profile's filesystem. It
+checks both sibling selections from separately compiled Definitions. This
+is evidence for the authoring/planning part of the named R32-A adjustment;
+installed execution and R32-S06 atomic acceptance and metadata replay are
+separate checks.
 
 ### Local preview deployment recovery
 

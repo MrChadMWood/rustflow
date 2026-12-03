@@ -34,12 +34,16 @@ pub struct NamedPlan<'a> {
     pub consumer: NamedTask<'a>,
     pub parameter: &'a str,
     pub selected_slot: &'a str,
+    /// The SDK declares a required managed JSON result. This is the ordinary
+    /// codec selection for that result; the executable builder still needs a
+    /// native completion contract that accepts it on the named-input route.
+    pub consumer_result: ObjectCodec,
 }
 
 /// Lower a content-bound workspace Definition after SDK construction. The
 /// caller still owns source, callable and environment authentication. The
-/// consumer's SDK `result` declaration is checked, but this projection does
-/// not assign a native consumer completion contract.
+/// consumer's SDK `result` declaration selects an ordinary codec, but this
+/// projection does not assign a native output-contract digest.
 pub fn lower_definition<'a>(
     record: &'a Value,
     profile: &OperationalProfile,
@@ -153,21 +157,19 @@ pub fn lower_definition<'a>(
     if required_json_name(result)? != RESULT_PORT {
         return Err(UNSUPPORTED);
     }
+    let json_v1 = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: DEFAULT_OBJECT_BYTES,
+        module: None,
+    };
     let mut slots = BTreeMap::new();
     for output in [first_output, second_output] {
         let name = required_json_name(output)?;
         if name == RESULT_PORT {
             return Err(UNSUPPORTED);
         }
-        slots.insert(
-            name,
-            ObjectCodec {
-                id: CodecId::Json,
-                version: 1,
-                max_bytes: DEFAULT_OBJECT_BYTES,
-                module: None,
-            },
-        );
+        slots.insert(name, json_v1.clone());
     }
     Ok(NamedPlan {
         definition_id,
@@ -179,6 +181,7 @@ pub fn lower_definition<'a>(
         consumer: named_task(consumer)?,
         parameter,
         selected_slot: edge["output_name"].as_str().ok_or(UNSUPPORTED)?,
+        consumer_result: json_v1,
     })
 }
 
