@@ -1372,6 +1372,229 @@ fn native_executable_origin_round_trip(origin: &crate::RegisteredPortOrigin, sou
             .submit_local_executable_origin(&authority, &pin)
             .is_err()
     );
+    #[cfg(target_os = "linux")]
+    native_executable_origin_attempt(scratch.path(), &pin, &mut unpinned);
+}
+
+#[cfg(target_os = "linux")]
+fn native_executable_origin_attempt(
+    root: &std::path::Path,
+    pin: &crate::native_task::ExecutableOriginPin,
+    unpinned: &mut crate::native_task::SqliteTaskStore,
+) {
+    use crate::native_task::{CommandError, SqliteTaskStore, local_preview::NAMESPACE};
+    use flow_model::{
+        native_task::{Completion, Rejection, TaskCommands},
+        result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+    };
+    let other = unpinned.deployment().clone();
+    let worker = unpinned.register_worker("ordinary").unwrap();
+    assert!(matches!(
+        unpinned.claim_local_executable_origin(&other, pin, &worker, 1000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    // The exact ordinary declaration still has its original claim route.
+    assert!(
+        unpinned
+            .claim(&pin.invocation().id, &worker, 1000)
+            .unwrap()
+            .is_some()
+    );
+
+    let db = root.join("origin-attempt");
+    let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+    let authority = store.deployment().clone();
+    let worker = store.register_worker("origin").unwrap();
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    assert!(
+        store
+            .claim_local_executable_origin(&authority, pin, &worker, 1000)
+            .unwrap()
+            .is_none()
+    );
+    store
+        .submit_local_executable_origin(&authority, pin)
+        .unwrap();
+    assert!(matches!(
+        store.claim_local_executable_origin(&other, pin, &worker, 1000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let mut sibling = pin.invocation().clone();
+    sibling.id.task = "sibling".into();
+    store.submit(&sibling).unwrap();
+    assert!(matches!(
+        store.claim_local_executable_origin(&authority, pin, &worker, 1000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    raw.execute("DELETE FROM invocation WHERE task = 'sibling'", [])
+        .unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints=ON;")
+        .unwrap();
+    for bad in [Some(&[0_u8][..]), None] {
+        raw.execute("UPDATE invocation SET executable_origin = ?1", [bad])
+            .unwrap();
+        assert!(matches!(
+            store.claim_local_executable_origin(&authority, pin, &worker, 1000),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            store
+                .claim(&pin.invocation().id, &worker, 1000)
+                .unwrap()
+                .is_none()
+        );
+    }
+    raw.execute(
+        "UPDATE invocation SET executable_origin = ?1",
+        [pin.canonical_bytes()],
+    )
+    .unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints=OFF; CREATE TRIGGER fail_claim BEFORE UPDATE OF state ON invocation WHEN NEW.state = 'claimed' BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
+    assert!(matches!(
+        store.claim_local_executable_origin(&authority, pin, &worker, 1000),
+        Err(CommandError::Sqlite(_))
+    ));
+    let count = |table: &str| {
+        raw.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("attempt"), 0);
+    raw.execute_batch("DROP TRIGGER fail_claim").unwrap();
+
+    let second = store.register_worker("competitor").unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let (attempt, second_attempt) = std::thread::scope(|scope| {
+        let gate = &barrier;
+        let db = &db;
+        let authority = &authority;
+        let competitor = scope.spawn(move || {
+            let mut store = SqliteTaskStore::open(db).unwrap();
+            gate.wait();
+            store
+                .claim_local_executable_origin(authority, pin, &second, 30_000)
+                .unwrap()
+        });
+        barrier.wait();
+        let result = store
+            .claim_local_executable_origin(authority, pin, &worker, 30_000)
+            .unwrap();
+        (result, competitor.join().unwrap())
+    });
+    assert_ne!(attempt.is_some(), second_attempt.is_some());
+    let attempt = attempt.or(second_attempt).unwrap();
+    assert_eq!(count("attempt"), 1);
+    assert_eq!(&attempt.admission().invocation, pin.invocation());
+    assert_eq!(attempt.admission().fence.epoch, 1);
+    assert!(attempt.admission().predecessors.is_empty());
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    reader.verify_local_executable_attempt(&attempt).unwrap();
+    assert!(matches!(
+        unpinned.verify_local_executable_attempt(&attempt),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    raw.execute("UPDATE attempt SET deadline = 0", []).unwrap();
+    assert!(matches!(
+        reader.verify_local_executable_attempt(&attempt),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        store.complete_local_executable_attempt(&attempt, None),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    raw.execute(
+        "UPDATE attempt SET deadline = ?1",
+        [attempt.admission().lease_until_ms],
+    )
+    .unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints=ON;")
+        .unwrap();
+    for bad in [Some(&[0_u8][..]), None] {
+        raw.execute("UPDATE invocation SET executable_origin = ?1", [bad])
+            .unwrap();
+        assert!(matches!(
+            reader.verify_local_executable_attempt(&attempt),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            store.complete_local_executable_attempt(&attempt, None),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    raw.execute(
+        "UPDATE invocation SET executable_origin = ?1",
+        [pin.canonical_bytes()],
+    )
+    .unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints=OFF;")
+        .unwrap();
+
+    let scalar = |value| {
+        ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(value),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let bundle = scalar(ReturnValue::Bool(false));
+    let commit = format!("local:{}", attempt.admission().fence.attempt);
+    let completion = Completion {
+        fence: attempt.admission().fence.clone(),
+        commit: commit.clone(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    assert!(matches!(
+        store.complete_bundle(&completion, &bundle),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    raw.execute_batch("CREATE TRIGGER fail_completion BEFORE UPDATE OF state ON invocation WHEN NEW.state = 'accepted' BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
+    assert!(matches!(
+        store.complete_local_executable_attempt(&attempt, Some(&bundle)),
+        Err(CommandError::Sqlite(_))
+    ));
+    raw.execute_batch("DROP TRIGGER fail_completion").unwrap();
+    assert!(reader.lookup(&commit).unwrap().is_none());
+    assert_eq!(count("outcome_outbox"), 0);
+    reader.verify_local_executable_attempt(&attempt).unwrap();
+    let receipt = store
+        .complete_local_executable_attempt(&attempt, Some(&bundle))
+        .unwrap();
+    assert_eq!(reader.lookup(&commit).unwrap(), Some(receipt.clone()));
+    assert_eq!(count("outcome_outbox"), 1);
+    assert!(matches!(
+        store.complete_bundle(&receipt.completion, &bundle),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        reader.verify_local_executable_attempt(&attempt),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        store
+            .complete_local_executable_attempt(&attempt, Some(&bundle))
+            .unwrap(),
+        receipt
+    );
+    assert!(
+        store
+            .complete_local_executable_attempt(&attempt, Some(&scalar(ReturnValue::Null)))
+            .is_err()
+    );
+    store
+        .submit_local_executable_origin(&authority, pin)
+        .unwrap();
+    assert_eq!(count("outcome_outbox"), 1);
+    assert!(
+        reader
+            .verify_local_executable_origin(&authority, pin)
+            .unwrap()
+    );
 }
 
 fn genuine_fixture_mode(settings: FixtureSettings, profile_bytes: &[u8], port_origin: bool) {

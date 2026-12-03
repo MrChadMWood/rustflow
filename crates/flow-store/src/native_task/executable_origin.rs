@@ -1,4 +1,4 @@
-//! Metadata-only persistence for the admitted singleton scalar builder entry.
+//! Exact origin for the admitted singleton scalar builder entry.
 use super::{
     local_preview::{NAMESPACE, RUN, output_contract},
     *,
@@ -18,6 +18,29 @@ const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub struct ExecutableOriginPin {
     invocation: Invocation,
     canonical: Vec<u8>,
+}
+
+/// Private in-memory binding to the normal SQLite attempt. Not a public
+/// dispatch token and not evidence that the worker checked its executable.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct LocalExecutableAttempt<'a> {
+    pin: &'a ExecutableOriginPin,
+    admission: Admission,
+}
+
+#[cfg(target_os = "linux")]
+impl LocalExecutableAttempt<'_> {
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    pub(super) fn check(&self, conn: &Connection, fence: &Fence) -> Result<()> {
+        if fence != &self.admission.fence || !matches_pin(conn, self.pin)? {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -179,7 +202,7 @@ pub(super) fn present(conn: &Connection) -> Result<bool> {
 }
 
 impl SqliteTaskStore {
-    /// Submit a single metadata-only native plan and its pin atomically. An
+    /// Submit a single native plan and its pin atomically. An
     /// existing unpinned invocation cannot be upgraded, even with equal fields.
     pub fn submit_local_executable_origin(
         &mut self,
@@ -223,6 +246,80 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(matched)
     }
+
+    /// Join the exact pin to the normal first attempt under the SQLite writer
+    /// transaction. This route is not part of ordinary discovery or dispatch.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn claim_local_executable_origin<'a>(
+        &mut self,
+        expected: &Deployment,
+        pin: &'a ExecutableOriginPin,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<LocalExecutableAttempt<'a>>> {
+        require_deployment(&self.deployment, expected)?;
+        self.claim_inner(
+            &pin.invocation.id,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::LocalExecutable(pin),
+        )
+        .map(|admission| admission.map(|admission| LocalExecutableAttempt { pin, admission }))
+    }
+
+    /// Recheck the pin and the current native fence in one read snapshot.
+    /// Drops the snapshot before worker execution; does not renew the lease.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn verify_local_executable_attempt(
+        &self,
+        attempt: &LocalExecutableAttempt<'_>,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let fence = &attempt.admission.fence;
+        active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
+        attempt.check(&tx, fence)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Retain only a normal inline scalar receipt or a definitive task failure.
+    /// Exact replay is metadata-only and uses the original attempt, not a claim.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn complete_local_executable_attempt(
+        &mut self,
+        attempt: &LocalExecutableAttempt<'_>,
+        bundle: Option<&flow_model::result_bundle::ResultBundle>,
+    ) -> Result<Receipt> {
+        if let Some(bundle) = bundle {
+            require(bundle.is_inline_ordinary() && bundle.workspace() == NAMESPACE)?;
+        }
+        let fence = attempt.admission.fence.clone();
+        let completion = Completion {
+            commit: format!("local:{}", fence.attempt),
+            fence,
+            status: bundle.map_or(OutcomeStatus::Failed, |bundle| bundle.status()),
+            outcome: bundle.map_or_else(local_preview::failed_outcome, |bundle| {
+                bundle.outcome_digest()
+            }),
+        };
+        self.complete_with(
+            &completion,
+            bundle,
+            None,
+            None,
+            false,
+            None,
+            Some(super::local_named_attempt::Authority::ExecutableOrigin(
+                attempt,
+            )),
+        )
+    }
 }
 
 fn require_deployment(actual: &Deployment, expected: &Deployment) -> Result<()> {
@@ -232,7 +329,7 @@ fn require_deployment(actual: &Deployment, expected: &Deployment) -> Result<()> 
     Ok(())
 }
 
-fn matches_pin(conn: &Connection, pin: &ExecutableOriginPin) -> Result<bool> {
+pub(super) fn matches_pin(conn: &Connection, pin: &ExecutableOriginPin) -> Result<bool> {
     let id = &pin.invocation.id;
     let Some(stored) = read_invocation(conn, id)? else {
         return Ok(false);
@@ -242,13 +339,10 @@ fn matches_pin(conn: &Connection, pin: &ExecutableOriginPin) -> Result<bool> {
         AND consumption_contract IS NULL AND protected_binding IS NULL AND protected_consumption IS NULL
         AND NOT gated_dispatch AND gated_recipe IS NULL AND NOT once_only AND combined_plan IS NULL
         AND NOT named_only AND named_returns IS NULL
-        AND NOT EXISTS (SELECT 1 FROM attempt WHERE (run,revision,task) = (?1,?2,?3))
         FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
         params![id.run,id.revision,id.task,pin.canonical_bytes()], |r| r.get::<_, bool>(0))?;
     if !valid
         || stored.invocation != pin.invocation
-        || stored.epoch != 0
-        || !matches!(stored.state.as_str(), "ready" | "cancelled")
         || stored.placement.is_some()
         || stored.predecessors != "[]"
         || stored.retry.is_some()
@@ -259,4 +353,19 @@ fn matches_pin(conn: &Connection, pin: &ExecutableOriginPin) -> Result<bool> {
         return Err(Rejection::Conflict.into());
     }
     Ok(true)
+}
+
+pub(super) fn check_first_claim(conn: &Connection, pin: &ExecutableOriginPin) -> Result<()> {
+    let id = &pin.invocation.id;
+    if !matches_pin(conn, pin)?
+        || conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM attempt WHERE (run,revision,task) = (?1,?2,?3))
+                OR EXISTS (SELECT 1 FROM invocation WHERE (run,revision) = (?1,?2) AND task <> ?3)",
+            params![id.run, id.revision, id.task],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }

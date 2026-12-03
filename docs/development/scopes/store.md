@@ -18,7 +18,7 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
-### Native executable origin (local SQLite, metadata only)
+### Native executable origin (bounded local SQLite)
 
 `ExecutableOriginPin::validate_local_scalar` consumes the workspace reader's
 `RegisteredPortOrigin`, exact captured source text and actual builder
@@ -29,17 +29,28 @@ binds that invocation in the local native namespace to the registered plan,
 definition, port/asset binding, source, callable and portable Python
 requirement. It retains no source bytes and does not prove worker compatibility.
 
-SQLite format 68 retains the pin and invocation in one native transaction.
+Development SQLite format 68 retains the pin and invocation in one native transaction.
 `submit_local_executable_origin` permits exact replay only, and
 `verify_local_executable_origin` compares the trusted pin and declaration in a
 single read snapshot: absent invocation is distinct from missing/wrong retained
 pin. An ordinary invocation cannot be retrofitted, and ordinary submission
-cannot replay an origin-bound row. Origin-bound rows are not discoverable for
-ordinary dispatch and no native attempt can reserve them. Restore and activation
-refuse origin-bound state. Format 67 is not interpreted as 68; ordered, schedule
-and named shapes are otherwise unchanged. PostgreSQL has no producer, reader,
-or dispatch route for this pin. Consuming it for the named output, actual-worker
-compatibility and dispatch remain separate joins.
+cannot replay an origin-bound row. Origin-bound rows are not discoverable or
+claimable through ordinary dispatch. The private Linux
+`claim_local_executable_origin` checks the exact stored pin, empty inputs and
+the singleton revision at the normal attempt insert seam, within the same
+writer transaction as the first claim. Native lease, cancellation and hold
+rules still apply. `verify_local_executable_attempt` joins the same pin to the
+live deployment, worker, attempt, epoch and lease in a read snapshot; it is
+not permission to execute unchecked bytes. `complete_local_executable_attempt`
+can retain an inline scalar or definitive failure through the existing
+acceptance transaction. Exact replay checks only retained metadata. Ordinary
+completion cannot use this fence.
+
+Restore and activation refuse origin-bound state. Format 67 is not interpreted
+as 68; use a fresh database from this development cut to exercise the widened
+epoch constraint. Ordered, schedule and named shapes are otherwise unchanged.
+PostgreSQL has no producer, reader or dispatch route for this pin. No public
+dispatch, actual-worker verification or named/asset acceptance is enabled.
 
 ### Ordered capture history reads
 

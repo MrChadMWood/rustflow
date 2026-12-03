@@ -78,6 +78,7 @@ impl LocalNamedAttempt {
 pub(super) enum Authority<'a> {
     Producer(&'a LocalNamedAttempt),
     Consumer(&'a LocalNamedConsumer),
+    ExecutableOrigin(&'a LocalExecutableAttempt<'a>),
 }
 impl Authority<'_> {
     pub(super) fn check(
@@ -109,6 +110,10 @@ impl Authority<'_> {
             }
             Self::Consumer(attempt) if contract.is_none() && named.is_none() => {
                 attempt.check(tx, completion, ordinary).map(Some)
+            }
+            Self::ExecutableOrigin(attempt) if contract.is_none() && named.is_none() => {
+                attempt.check(tx, &completion.fence)?;
+                Ok(None)
             }
             _ => Err(Rejection::Conflict.into()),
         }

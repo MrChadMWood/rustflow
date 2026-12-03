@@ -312,7 +312,16 @@ impl SqliteTaskStore {
             let consumed = confirmation.map(|value| value.canonical_json());
             let fence = &completion.fence;
             let private_task = super::named_returns::private_task(tx, &fence.invocation)?;
-            if private_task != private.is_some() { return Err(Rejection::Conflict.into()); }
+            #[cfg(target_os = "linux")]
+            let origin = matches!(private, Some(PrivateAuthority::ExecutableOrigin(_)));
+            #[cfg(not(target_os = "linux"))]
+            let origin = false;
+            if private_task != (private.is_some() && !origin)
+                || super::executable_origin::guarded(tx, &fence.invocation)? != origin
+                || (origin && (capture.is_some() || confirmation.is_some() || local_artifact))
+            {
+                return Err(Rejection::Conflict.into());
+            }
             let named_contract = super::named_returns::read_contract(tx, &fence.invocation)?;
             #[cfg(target_os = "linux")]
             let link = private.as_ref().map(|authority| {
