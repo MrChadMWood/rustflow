@@ -68,6 +68,10 @@ fn provisioned_operator_wake_and_read_only_resolution() {
 #[test]
 #[ignore = "requires the independently verified wheel-installed flow-local executable"]
 fn wheel_installed_operator_wake_and_read_only_resolution() {
+    operator_journey(&installed_binary());
+}
+
+fn installed_binary() -> PathBuf {
     let binary = PathBuf::from(
         std::env::var_os("RF_M405_INSTALLED_FLOW_LOCAL")
             .expect("exact wheel-installed executable required"),
@@ -81,7 +85,7 @@ fn wheel_installed_operator_wake_and_read_only_resolution() {
             .canonicalize()
             .unwrap()
     );
-    operator_journey(&binary);
+    binary
 }
 
 const SPEC: DailyCivilSpec = DailyCivilSpec {
@@ -298,13 +302,22 @@ fn operator_journey(binary: &Path) {
 
 #[test]
 fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
-    let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
+    inspect_occurrence_journey(Path::new(env!("CARGO_BIN_EXE_flow-local")));
+}
+
+#[test]
+#[ignore = "requires the independently verified wheel-installed flow-local executable"]
+fn wheel_installed_operator_inspects_exact_pending_occurrence_without_admitting_it() {
+    inspect_occurrence_journey(&installed_binary());
+}
+
+fn inspect_occurrence_journey(binary: &Path) {
     let spec = DailyCivilSpec {
         max_lateness_seconds: 120,
         ..SPEC
     };
     let second_observed_utc = 2 * DAY + 37;
-    let mut fixture = fixture(spec);
+    let fixture = fixture(spec);
     let (first, _) = fixture.write_profile("first.json", "first-handoff", DAY);
     let (second, second_handoff) =
         fixture.write_profile("second.json", "second-handoff", second_observed_utc);
@@ -318,14 +331,20 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
 
     let Fixture {
         db,
-        store,
+        mut store,
         calendar,
         cut,
+        scratch: _scratch,
         ..
-    } = &mut fixture;
+    } = fixture;
+    let other_cut = CatalogTaskCut {
+        output_contract: blob_digest(b"other-output"),
+        ..cut.clone()
+    };
+    store.publish_catalog_task_cut(&other_cut).unwrap();
     let mut charge = |_| Ok(());
     let schedule =
-        DailyCivilSchedule::new("daily", spec, calendar, cut, LIMITS, &mut charge).unwrap();
+        DailyCivilSchedule::new("daily", spec, &calendar, &cut, LIMITS, &mut charge).unwrap();
     let prepare = |cursor: &TriggerCursor, utc| {
         let ScheduleWake::Prepared(page) =
             schedule.prepare(cursor, utc, 1, &mut |_| Ok(())).unwrap()
@@ -350,15 +369,18 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
     assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
     let key = &second_evaluation.requests[0].key;
     assert_eq!(key, "schedule-tick-v1:172800");
-    assert!(store.lookup_trigger_run("daily", key).unwrap().is_none());
+    drop(store);
 
+    // Both wakes have exited and the provisioning writer is closed.
+    let store = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert!(store.lookup_trigger_run("daily", key).unwrap().is_none());
     let cursor = store.trigger_cursor("daily").unwrap();
     let pending = |store: &SqliteTaskStore| {
         store
             .pending_daily_schedule_occurrences(&schedule, 0, 2, &mut |_| Ok(()))
             .unwrap()
     };
-    let before_pending = pending(store);
+    let before_pending = pending(&store);
     assert_eq!(before_pending.occurrences.len(), 1);
     assert_eq!(
         before_pending.occurrences[0].evaluation_id,
@@ -425,7 +447,7 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
         inspect(&second_evaluation.id, key, false),
         "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
     );
-    config["output_contract"] = json!(blob_digest(b"other-output"));
+    config["output_contract"] = json!(other_cut.output_contract);
     fs::write(&profile, serde_json::to_vec(&config).unwrap()).unwrap();
     assert_eq!(inspect(&second_evaluation.id, key, false), failed);
 
@@ -433,7 +455,7 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
     assert_eq!(database_bytes(), before_db);
     assert_eq!(command_bytes(), before_commands);
     assert_eq!(store.trigger_cursor("daily").unwrap(), cursor);
-    assert_eq!(pending(store), before_pending);
+    assert_eq!(pending(&store), before_pending);
     assert!(store.lookup_trigger_run("daily", key).unwrap().is_none());
     assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
 }
