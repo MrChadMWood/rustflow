@@ -14,7 +14,12 @@ from time import monotonic, sleep
 ROLES = ("rf_native", "rf_renew", "rf_accept", "rf_discovery", "rf_oracle")
 
 
-def configure(journey):
+def configure(journey, *, native_reserve=False):
+    logins = ROLES
+    if native_reserve:
+        from tools.tests.native_recovery_reserve import PROBE_ROLES
+
+        logins += PROBE_ROLES
     directory = journey.socket / "tls-fixture"
     directory.mkdir(mode=0o700)
     def openssl(*args):
@@ -53,7 +58,7 @@ def configure(journey):
         install -o postgres -g postgres -m 0600 {installed}/server.key "$PGDATA/server.key"
         install -o postgres -g postgres -m 0644 {installed}/server.pem "$PGDATA/server.crt"
         printf '\nssl=on\n' >> "$PGDATA/postgresql.conf"
-        printf 'hostssl fenced_0 {','.join(ROLES)} 127.0.0.1/32 scram-sha-256\nhost all all 0.0.0.0/0 reject\n' >> "$PGDATA/pg_hba.conf"
+        printf 'hostssl fenced_0 {','.join(logins)} 127.0.0.1/32 scram-sha-256\nhost all all 0.0.0.0/0 reject\n' >> "$PGDATA/pg_hba.conf"
         gosu postgres pg_ctl -D "$PGDATA" reload
     '''], timeout=5)
     limit = monotonic() + 4

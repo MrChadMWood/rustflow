@@ -46,12 +46,19 @@ def main(binary, workspace, mode="fenced"):
     # Share the existing local-Docker, socket-only fixture without invoking any
     # installed-preview tests or passing a caller-supplied DB address.
     root = Path(__file__).resolve().parents[2]
+    from tools.tests import native_recovery_reserve as reserve
+
+    native_reserve = reserve.enabled()
     if os.environ.get("RF_M201_INSTALLED_WORKER"):
         from tools.tests.installed_shared_preflight import preflight
         import json
 
         assert mode == "replacement-ssh-tls-https"
         print("Successor fixture inputs: " + json.dumps(preflight(root, binary), sort_keys=True), flush=True)
+    if native_reserve:
+        reserve.psql_path()
+        if not shutil.which("stdbuf"):
+            raise ValueError("native reserve fixture requires stock stdbuf")
     sys.path.insert(0, str(root / "tests/installed"))
     from postgres_preview import Journey
     from preview_matrix import POSTGRES_IMAGE
@@ -66,6 +73,13 @@ def main(binary, workspace, mode="fenced"):
                  "replacement-ssh-lost": 1, "replacement-ssh-tls": 1,
                  "replacement-ssh-tls-lost": 1, "replacement-ssh-tls-https": 1,
                  "replacement-ssh-tls-https-lost": 1}[mode]
+    if native_reserve:
+        class ReserveJourney(Journey):
+            def command(self, label, args, **kwargs):
+                if label == "start disposable PostgreSQL 16":
+                    args = [*args[:-1], reserve.server_script(args[-1])]
+                return super().command(label, args, **kwargs)
+        Journey = ReserveJourney
     with TemporaryDirectory(prefix="rf-fenced-") as directory:
         journey = Journey(Path(directory).resolve(), Path(docker).resolve())
         namespace = ("unshare", "--user", "--map-root-user", "--map-auto", "--net")
@@ -85,7 +99,7 @@ def main(binary, workspace, mode="fenced"):
             if tls:
                 from tools.tests.publication_tls_fixture import configure
 
-                tls_directory = configure(journey)
+                tls_directory = configure(journey, native_reserve=native_reserve)
             # Keep the host's 0700 parent intact. Pass just the directory FD
             # across unshare, then only to the native caller (not the provider).
             fd = os.open(journey.socket, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)

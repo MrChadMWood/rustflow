@@ -161,11 +161,11 @@ class SessionExit(ValueError):
 
 
 class Psql:
-    def __init__(self, command):
+    def __init__(self, command, *, env=None):
         self.stderr = tempfile.TemporaryFile()
         try:
             self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                            stderr=self.stderr)
+                                            stderr=self.stderr, env=env)
         except BaseException:
             self.stderr.close()
             raise
