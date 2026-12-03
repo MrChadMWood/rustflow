@@ -66,6 +66,49 @@ original receipt, object metadata and attempt counts appear in
 `retained_producer`. This is a clean stop/resume observation, not crash or
 retry recovery evidence.
 
+### Task body trace (opt in)
+
+Add `--trace-task-bodies --workers 2` to observe overlap and completion of the
+same real workload with both local worker slots available. For one small wiring
+sample use `--depth 2 --width 2 --fan-in 2 --sleep-min-ms 50 --sleep-max-ms 250
+--warm-runs 0`. The trace also works with one configured worker; two workers
+permit overlap but don't require it. The flag cannot be combined with
+`--exact-resume`.
+
+Each successful generated body takes two `time.monotonic_ns()` readings: just
+before its work (decoded-input checks, actual sleep, and value construction) and
+just before recording the span and returning. The readings share the local
+Linux monotonic clock across processes. The task writes its name, two clock
+readings and Python process ID to one exclusively created file under the
+private sample directory, separate from its return value, CAS and SQLite. No
+shared append log or fsync is used. At most 64 files, each at most 128 bytes of
+record data, are needed per sample. No attempt is retried if tracing or
+verification fails; an incomplete or invalid trace yields no sample.
+
+After successful engine exit and the ordinary outcome checks, the driver
+joins each span by task name to its unique accepted first attempt in the fresh
+run. A read-only native query checks the attempt's run/revision/task/epoch and
+worker against the verified receipt and the SDK report. `task_body_trace`
+contains the raw spans, Python PIDs, worker slots and incarnations, attempt IDs,
+and associated receipts (including commit IDs). The PIDs identify task-side
+processes, not native worker incarnations; the join is diagnostic, not evidence
+of authority supplied by task code. The oracle requires one span per task, all
+within the driver-observed SDK run-call window, and each parent body to end
+before or at its child's start. It reports the peak number of simultaneous
+bodies using half-open spans and rejects overlap on a single slot or beyond the
+configured worker count.
+
+The clocks, trace imports, PID lookup, JSON encoding, exclusive file creation,
+write and close add overhead; the trace write happens after the recorded end but
+before the SDK can encode and accept the return. `work_ns` includes that
+instrumentation and can be perturbed by it; directory setup and trace checking
+are outside work timing. No uninstrumented comparison or overhead estimate is
+provided. The trace excludes worker launch, argument decoding, result encoding,
+commit and teardown. The run-call window and last body end let readers see
+completion of this finite backlog and the remaining time until the driver saw
+SDK exit, not separate measurements of these phases or of policy-driven drain,
+failure recovery, claim/completion latency, fairness or useful throughput.
+
 ## Interpret the output
 
 - Each sample begins with fresh SQLite and CAS paths. By default one SDK
@@ -110,7 +153,7 @@ plan. A persisted WAL setting and engine-stopped reopen do not prove writer
 unequal or unverified comparisons, including against previews that cannot
 perform the same work. Keep first and warm measurements separate.
 
-A serial smoke verifies wiring only. This driver does not measure isolated
-claim/commit or codec latency, queue fairness, failure/drain, historical scans,
-retention or shared storage/workers. It qualifies neither a performance target
-nor the entire R32-M6-02 exit.
+A small smoke verifies wiring only. This driver does not measure isolated
+claim/commit or codec latency, queue fairness, failure recovery, worker drain
+and reassignment, historical scans, retention or shared storage/workers. It
+qualifies neither a performance target nor the entire R32-M6-02 exit.

@@ -4,9 +4,12 @@ import contextlib
 import io
 import json
 import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from tools import ordinary_object_workload as workload
@@ -34,10 +37,122 @@ class WorkloadTests(unittest.TestCase):
         for args in (("--fan-in", "3"), ("--depth", "16", "--width", "16"),
                      ("--depth", "16", "--payload-max", str(4 * workload.MIB)),
                      ("--sleep-min-ms", "6"), ("--payload-min", "65537"),
-                     ("--exact-resume", "--workers", "2")):
+                      ("--exact-resume", "--workers", "2"),
+                      ("--exact-resume", "--trace-task-bodies")):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     config(*args)
+
+    def test_generated_trace_keeps_returns_and_refuses_to_overwrite(self):
+        cfg = config("--trace-task-bodies", "--depth", "1", "--width", "2", "--fan-in", "2",
+                     "--sleep-max-ms", "0")
+        graph = workload.schedule(cfg)
+        source, expected = workload.make_dag(graph, trace=cfg.trace_task_bodies)
+        plain, plain_expected = workload.make_dag(graph)
+        self.assertEqual(expected, plain_expected)
+        self.assertNotIn(b"record_body", plain)
+        stub = SimpleNamespace(task=lambda **_: lambda fn: fn)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, {"flow_sdk.local": stub}):
+            root = Path(directory)
+            (root / workload.TRACE_DIR).mkdir()
+            traced = {"open": lambda name, *a, **kw: (root / name).open(*a, **kw)}
+            untraced = {}
+            exec(plain, untraced)
+            exec(source, traced)
+            results = {}
+            for name, node in graph.items():
+                inputs = [results[parent] for parent in node["parents"]]
+                results[name] = traced[name](*inputs)
+                self.assertEqual(results[name], untraced[name](*inputs))
+                if "value" in node:
+                    self.assertIs(results[name], node["value"])
+                recorded, start, end, pid = json.loads((root / workload.TRACE_DIR / name).read_bytes())
+                self.assertEqual(recorded, name)
+                self.assertGreater(end, start)
+                self.assertGreater(pid, 0)
+            with self.assertRaises(FileExistsError):
+                traced[next(iter(graph))]()
+
+    def test_trace_oracle_enforces_coverage_spans_edges_and_concurrency(self):
+        graph = {"a": {"parents": []}, "b": {"parents": []}, "c": {"parents": ["a", "b"]}}
+        assignments = {name: {"worker_slot": slot, "receipt": {"commit_id": name}}
+                       for name, slot in zip(graph, ["one", "two", "one"], strict=True)}
+        bodies = {"a": ["a", 10, 30, 100], "b": ["b", 20, 40, 101], "c": ["c", 40, 50, 102]}
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory)
+
+            def verify(workers=2):
+                return workload.verify_body_trace(trace, graph, assignments, workers, 10, 50)
+
+            for name, body in bodies.items():
+                (trace / name).write_bytes(workload.canonical(body))
+            summary = verify()
+            self.assertEqual(summary["peak_active_bodies"], 2)
+            self.assertEqual(summary["spans"]["b"], {"start_ns": 20, "end_ns": 40, "task_pid": 101,
+                                                    **assignments["b"]})
+            with self.assertRaisesRegex(ValueError, "exceeds configured worker count"):
+                verify(workers=1)
+            assignments["b"]["worker_slot"] = "one"
+            with self.assertRaisesRegex(ValueError, "overlapping task bodies on one worker"):
+                verify()
+            # One worker's end may equal its next start. Overlap isn't mandatory.
+            (trace / "a").write_bytes(workload.canonical(["a", 10, 20, 100]))
+            self.assertEqual(verify()["peak_active_bodies"], 1)
+            for bad, message in ((b'["c",39,50,102]', "dependency body"),
+                                 (b'["c",40,51,102]', "invalid task body span"),
+                                 (b'["c",40,40,102]', "invalid task body span"),
+                                 (b'["c",40,50,0]', "invalid task body span"),
+                                 (b'["c",40,50,true]', "malformed task body span"),
+                                 (b'["b",40,50,102]', "malformed task body span"),
+                                 (b'["c",40,50', "Expecting"),
+                                 (b" " * 129, "oversized task body trace")):
+                with self.subTest(bad=bad):
+                    (trace / "c").write_bytes(bad)
+                    with self.assertRaisesRegex(ValueError, message):
+                        verify()
+            (trace / "c").unlink()
+            with self.assertRaisesRegex(ValueError, "incomplete or extra"):
+                verify()
+            (trace / "c").symlink_to(trace / "a")
+            with self.assertRaisesRegex(ValueError, "regular trace file"):
+                verify()
+            (trace / "extra").touch()
+            with self.assertRaisesRegex(ValueError, "incomplete or extra"):
+                verify()
+
+    def test_trace_assignment_requires_matching_accepted_attempt_and_sdk_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory).resolve() / "run.db"
+            receipts = {"a": {"task": "a", "run": "run", "revision": "rev", "epoch": 1,
+                              "commit_id": "commit", "digest": "digest", "succeeded": 1}}
+            report = {"tasks": {"a": {"worker": "incarnation"}}}
+            with contextlib.closing(sqlite3.connect(db)) as con:
+                con.executescript("""
+                    CREATE TABLE worker (incarnation, deployment, logical_id);
+                    CREATE TABLE attempt (run, revision, task, epoch, id, worker, deployment, state);
+                    INSERT INTO worker VALUES ('incarnation', 'dep', 'local-worker-2');
+                    INSERT INTO attempt VALUES ('run', 'rev', 'a', 1, 'id', 'incarnation', 'dep', 'accepted');
+                """)
+
+                def verify(workers=2):
+                    return workload.trace_assignments(db, report, receipts, workers)
+
+                self.assertEqual(verify(), {"a": {"attempt_id": "id", "worker_slot": "local-worker-2",
+                                                  "worker_incarnation": "incarnation", "receipt": receipts["a"]}})
+                with self.assertRaisesRegex(ValueError, "does not match accepted receipt and configured slots"):
+                    verify(workers=1)
+                report["tasks"]["a"]["worker"] = "wrong"
+                with self.assertRaisesRegex(ValueError, "does not match accepted receipt and configured slots"):
+                    verify()
+                report["tasks"]["a"]["worker"] = "incarnation"
+                receipts["a"]["epoch"] = 2
+                with self.assertRaisesRegex(ValueError, "does not match accepted receipt and configured slots"):
+                    verify()
+                receipts["a"]["epoch"] = 1
+                with con:
+                    con.execute("UPDATE attempt SET state = 'held'")
+                with self.assertRaisesRegex(ValueError, "one accepted worker assignment per receipt"):
+                    verify()
 
     def test_report_requires_exact_values_and_persisted_bytes(self):
         graph = workload.schedule(config("--depth", "1", "--width", "1",

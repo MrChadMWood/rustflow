@@ -12,8 +12,9 @@ import subprocess
 import sys
 import tempfile
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
-from time import perf_counter_ns
+from time import monotonic_ns, perf_counter_ns
 from zipfile import BadZipFile, ZipFile
 
 
@@ -21,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MIB = 1024 * 1024
 CODEC = {"id": "json", "version": 1, "max_bytes": 16 * MIB}
 NATIVE = "flow_sdk/_bin/flow-local"
+TRACE_DIR = "task-body-trace"
+TRACE_MAX_BYTES = 128
 CALL = """
 import json
 import sys
@@ -79,6 +82,16 @@ def check_input(value, name, digest):
         raise ValueError("wrong decoded predecessor")
 '''
 
+TRACE_HEADER = f'''\
+import json
+import os
+
+
+def record_body(name, start, end):
+    with open({TRACE_DIR!r} + "/" + name, "x", encoding="ascii") as stream:
+        stream.write(json.dumps([name, start, end, os.getpid()]))
+'''
+
 
 def require(ok, message):
     if not ok:
@@ -120,8 +133,11 @@ def parse_args(argv):
     parser.add_argument("--sleep-min-ms", type=bounded(0, 1000), default=0)
     parser.add_argument("--sleep-max-ms", type=bounded(0, 1000), default=5)
     parser.add_argument("--workers", type=bounded(1, 2), default=1)
-    parser.add_argument("--exact-resume", action="store_true",
-                        help="with one worker, stop after one accepted producer and resume")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--exact-resume", action="store_true",
+                      help="with one worker, stop after one accepted producer and resume")
+    mode.add_argument("--trace-task-bodies", action="store_true", default=argparse.SUPPRESS,
+                      help="record a bounded local trace of task body overlap and completion")
     parser.add_argument("--warm-runs", type=bounded(0, 8), default=1)
     parser.add_argument("--timeout-seconds", type=bounded(1, 300), default=60,
                         help="wall timeout per command, including fresh process startup")
@@ -159,8 +175,10 @@ def schedule(cfg):
     return graph
 
 
-def make_dag(graph):
+def make_dag(graph, *, trace=False):
     source = [DAG_HEADER]
+    if trace:
+        source.append(TRACE_HEADER)
     expected = {}
     for name, entry in graph.items():
         inputs = {f"v{i}": upstream for i, upstream in enumerate(entry["parents"])}
@@ -168,6 +186,8 @@ def make_dag(graph):
         if "token" in entry:
             options.append('output_codec="json"')
         source.extend([f"\n\n@task({', '.join(options)})", f"def {name}({', '.join(inputs)}):"])
+        if trace:
+            source.append("    start = time.monotonic_ns()")
         for param, parent in inputs.items():
             source.append(f"    check_input({param}, {parent!r}, {expected[parent]['payload_sha256']!r})")
         if entry["sleep_ms"]:
@@ -175,12 +195,18 @@ def make_dag(graph):
         if "token" in entry:
             size, token = entry["payload_bytes"], entry["token"]
             count = (size + len(token) - 1) // len(token)
-            source.extend([f"    payload = ({token!r} * {count})[:{size}]",
-                           f'    return {{"name": {name!r}, "markers": [False, None], "payload": payload}}'])
+            source.append(f"    payload = ({token!r} * {count})[:{size}]")
+            result = f'{{"name": {name!r}, "markers": [False, None], "payload": payload}}'
             expected[name] = {"payload_sha256": sha((token * count)[:size].encode())}
         else:
-            source.append(f"    return {entry['value']!r}")
+            result = repr(entry["value"])
             expected[name] = {"value": entry["value"]}
+        if trace:
+            source.extend([f"    result = {result}",
+                           f"    record_body({name!r}, start, time.monotonic_ns())",
+                           "    return result"])
+        else:
+            source.append(f"    return {result}")
     return ("\n".join(source) + "\n").encode(), expected
 
 
@@ -193,7 +219,7 @@ def command(python, args, cwd, env, timeout, label):
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             # Stop the SDK and its native engine, and never retry a command.
             # The engine starts workers in separate groups. Generated bodies
-            # have bounded work, no child launches and no writes of their own.
+            # have bounded work, no child launches and at most a private trace write.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -304,10 +330,79 @@ def verify_retained_producer(stopped, final, original, receipts):
             "resume changed the original producer artifact or codec")
 
 
+def trace_assignments(db, report, receipts, workers):
+    # This opt-in query complements, rather than changes, the native receipt oracle.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
+        con.row_factory = sqlite3.Row
+        attempts = [dict(row) for row in con.execute("""
+            SELECT a.run, a.revision, a.task, a.epoch, a.id AS attempt_id,
+                   a.worker AS worker_incarnation, w.logical_id AS worker_slot
+            FROM attempt a JOIN worker w
+              ON w.incarnation = a.worker AND w.deployment = a.deployment
+            WHERE a.state = 'accepted' LIMIT 65
+        """)]
+    require(len(attempts) == len(receipts) and {a["task"] for a in attempts} == receipts.keys(),
+            "trace needs one accepted worker assignment per receipt")
+    slots = {f"local-worker-{i}" for i in range(1, workers + 1)}
+    assignments = {}
+    incarnations = {}
+    for a in attempts:
+        name, slot, worker = a["task"], a["worker_slot"], a["worker_incarnation"]
+        receipt = receipts[name]
+        require(all(a[key] == receipt[key] for key in ("run", "revision", "task", "epoch"))
+                and a["attempt_id"] and worker == report["tasks"][name]["worker"]
+                and slot in slots and incarnations.setdefault(slot, worker) == worker,
+                f"{name}: trace worker assignment does not match accepted receipt and configured slots")
+        assignments[name] = {"attempt_id": a["attempt_id"], "worker_slot": slot,
+                             "worker_incarnation": worker, "receipt": receipt}
+    return assignments
+
+
+def verify_body_trace(directory, graph, assignments, workers, before_run, after_run):
+    with os.scandir(directory) as entries:
+        files = {entry.name: entry for entry in islice(entries, len(graph) + 1)}
+    require(files.keys() == graph.keys() == assignments.keys(), "incomplete or extra task body trace")
+    spans, events = {}, []
+    for name, entry in files.items():
+        require(entry.is_file(follow_symlinks=False), f"{name}: expected a regular trace file")
+        with open(entry.path, "rb") as stream:
+            raw = stream.read(TRACE_MAX_BYTES + 1)
+        require(len(raw) <= TRACE_MAX_BYTES, f"{name}: oversized task body trace")
+        body = json.loads(raw.decode("ascii"))
+        require(type(body) is list and len(body) == 4 and body[0] == name
+                and all(type(n) is int for n in body[1:]), f"{name}: malformed task body span")
+        _, start, end, pid = body
+        require(before_run <= start < end <= after_run and pid > 0, f"{name}: invalid task body span")
+        spans[name] = {"start_ns": start, "end_ns": end, "task_pid": pid, **assignments[name]}
+        events.extend([(start, 1, name), (end, -1, name)])
+
+    for name, node in graph.items():
+        require(all(spans[parent]["end_ns"] <= spans[name]["start_ns"] for parent in node["parents"]),
+                f"{name}: task body started before a dependency body ended")
+
+    active = set()
+    peak = 0
+    for _, delta, name in sorted(events):  # Half-open spans: end sorts before start at a tie.
+        slot = spans[name]["worker_slot"]
+        if delta < 0:
+            active.remove(slot)
+        else:
+            require(slot not in active, f"{name}: overlapping task bodies on one worker slot")
+            active.add(slot)
+            require(len(active) <= workers, "task body overlap exceeds configured worker count")
+            peak = max(peak, len(active))
+    return {"clock": "monotonic_ns", "run_call_start_ns": before_run,
+            "run_call_end_ns": after_run, "peak_active_bodies": peak, "spans": spans}
+
+
 def sample(case, setup_start, index, python, env, args, source, graph, expected):
     dag, db, cas = case / "dag.py", case / "run.sqlite", case / "cas"
     dag.write_bytes(source)
     cas.mkdir(mode=0o700)
+    trace = getattr(args, "trace_task_bodies", False)
+    trace_dir = case / TRACE_DIR
+    if trace:
+        trace_dir.mkdir(mode=0o700)
     setup_ns = perf_counter_ns() - setup_start
     sdk = ("-I", "-B", "-c", CALL)
 
@@ -327,7 +422,11 @@ def sample(case, setup_start, index, python, env, args, source, graph, expected)
         out, resume_ns = run("resume")
         work = {"initial_ns": initial_ns, "boundary_verification_ns": boundary_ns, "resume_ns": resume_ns}
     else:
+        if trace:
+            before_run = monotonic_ns()
         out, work_ns = run("run")
+        if trace:
+            after_run = monotonic_ns()
         work = {"work_ns": work_ns}
 
     inspect_args = (*sdk, "inspect", db)
@@ -338,6 +437,10 @@ def sample(case, setup_start, index, python, env, args, source, graph, expected)
     require(json.loads(first) == report == json.loads(repeat), "reopened report changed")
     artifacts = verify_report(report, cas, graph, expected)
     receipts, rows = receipt_oracle(db, expected)
+    if trace:
+        assignments = trace_assignments(db, report, rows, args.workers)
+        work["task_body_trace"] = verify_body_trace(trace_dir, graph, assignments, args.workers,
+                                                   before_run, after_run)
     if args.exact_resume:
         verify_retained_producer(stopped, report, original, rows)
         work["retained_producer"] = {"receipt": original,
@@ -371,7 +474,7 @@ def collect(args):
         runtime.pop("site")
         runtime.pop("prefix")
         graph = schedule(args)
-        source, expected = make_dag(graph)
+        source, expected = make_dag(graph, trace=getattr(args, "trace_task_bodies", False))
         preflight_ns = perf_counter_ns() - start
         import_args = ("-I", "-B", "-c", "from flow_sdk.local import task")
         _, first_import_ns = command(python, import_args, root, env, args.timeout_seconds, "first import")
