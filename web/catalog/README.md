@@ -19,11 +19,13 @@ at most 64 accepted tasks and 64 total attempts belonging to those tasks. For
 the native local materialization route, optionally select up to four exact
 unpartitioned asset keys with accepted materializations. A wrong or unaccepted
 asset (including completed-empty) refuses; a run-only export can omit assets.
-The run page describes accepted tasks, not the overall execution state. No
-lineage, schema, checks, current availability, or logical data change is
-inferred. Archive and observation coverage are unknown by default. This is not a warehouse
-query or a general indexed catalog for PostgreSQL, inactive restores, or past
-as-of reads.
+The run page describes accepted tasks, not the overall execution state. An
+asset's `unpartitioned` row shows its exact accepted version and displays
+Schema and Checks as **Unknown**. `None reported` for Checks is reserved for
+an explicit empty list in the snapshot. No lineage, current availability, or
+logical data change is inferred. Archive and observation coverage are unknown
+by default. This is not a warehouse query or a general indexed catalog for
+PostgreSQL, inactive restores, or past as-of reads.
 
 ### Opt in to acknowledged native history
 
@@ -372,7 +374,8 @@ M5 task.
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_LOCAL`
   with prepared Playwright and a non-tmpfs `TMPDIR`. Uses a private source-built
   SDK setup (not an installed-wheel qualification). Exercises a real accepted
-  run and materialization, real passive OpenLineage with two explicit paths,
+  run and materialization (exact version with unknown schema and checks),
+  real passive OpenLineage with two explicit paths,
   independent cuts and applied progress behind a poison turn, invalid scope
   without root turnover, and GET-only lookup with sources disconnected.
 - For the selected archive join, run
