@@ -260,6 +260,22 @@ pub(super) struct CheckedNamedOrigin<'a> {
 
 #[cfg(target_os = "linux")]
 impl<'a> CheckedNamedOrigin<'a> {
+    pub(super) fn producer_selection(
+        &self,
+    ) -> (&'a str, &'a NamedReturnContract, ExecutableWorkerPin) {
+        let (origin, source, _, contract, _, _) = self.submission;
+        let (module, qualname) = origin.callable();
+        (
+            source,
+            contract,
+            ExecutableWorkerPin {
+                source_digest: origin.source_digest().into(),
+                module: module.into(),
+                qualname: qualname.into(),
+                python: origin.portable_python().expect("checked named origin"),
+            },
+        )
+    }
     pub(super) fn new(submission: NamedOriginSubmission<'a>) -> Result<Self> {
         Ok(Self {
             canonical: named_pin(submission)?,

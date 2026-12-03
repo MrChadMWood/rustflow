@@ -73,17 +73,22 @@ to the asset planner or invent an acceptance cut for it.
    producer can claim; neither ordinary nor unbound named claim can use this
    marker. `verify_local_named_origin_attempt` rechecks the original graph
    identity, still-pending consumer, and live producer fence in one snapshot.
-   The handle exposes only the native admission, not stages, a worker request
-   or completion authority. This check does not attest a running interpreter.
+   This check does not attest a running interpreter. Only the private
+   fixture lends stages: `lend_local_named_origin_stages` checks the live
+   fence and exact retained contract, allocates the existing sealed-extent
+   stages, checks again before returning all writers, and refuses a second
+   lend. The original files remain on the attempt.
 
-   The next owner can reuse the attempt-owned output stages at a separately
-   authorized private launch call site; the current admitted Python request is
-   scalar/no-input and cannot service this contract. A bounded private named
-   request must recheck exact source bytes, callable and actual interpreter
-   before evaluation and match all required descriptors to the declaration.
-   Publication goes through `complete_local_named_staged` with its same
-   fenced authority, also checking the retained origin. Neither a digest-only
-   completion nor a successful scalar reply is substitute authority.
+   The private subprocess combines the existing admitted fixture and
+   descriptor modes. The child rechecks source bytes, callable and actual
+   CPython before source evaluation. It matches the captured named
+   declaration to the full slot map, independently checks each existing
+   descriptor handle/codec, and compares device/inode with the trusted
+   parent's position binding (including equal-size substitutions). The
+   import-free producer may return a literal map of the exact names to
+   scalar expressions; it writes each through the existing JSON encoder.
+   Its reply reports only staged prefix lengths, not accepted output.
+   There is no CAS installation or completion authority in this path.
 3. **Consumer and replay.** At `LocalNamedInput::resolve` use the same native
    claim snapshot to join the producer’s retained origin/contract to the
    planned edge and accepted receipt; don't resolve in a separate read before
@@ -138,14 +143,21 @@ rolls back the attempt insert, two SQLite writers yield exactly one first
 claim, and altered attempt identity, expired lease or changed retained pins
 fail live re-verification. The scalar origin builder still refuses this graph.
 
-At the next native/worker boundary, consume the checked named-origin handle
-and recheck it before allowing attempt-owned stages into the private launch.
-Then execute the admitted producer and normal staged consumer
-decoder and check the terminal evidence. In that exact journey
-also refuse missing/mismatched origin, mutated source/callable/interpreter,
-ordinary or unbound-private claim, wrong slot or incomplete staged output,
-and stale attempt before receipt publication. Inject rollback between receipt
-and terminal state to prove neither it nor the outbox survives. Confirm
+The subprocess fixture uses the same exported workspace and
+`RF_PORT_ORIGIN_PYTHON` / `RF_PORT_ORIGIN_WRONG_PYTHON` (isolated CPython
+3.13 and 3.11 with this checkout's SDK). Run
+`cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_stages_only_exact_slots_without_publication -- --ignored`.
+It sees `false` and `20` in separate extents and no native receipt. Changed
+source, callable, wrong actual interpreter, changed codec/slot, missing or
+substituted descriptor, and the ordinary worker are refused with no task
+reply and untouched original extents. The native test refuses lending on
+stale fences and changed retained identity.
+
+At the next acceptance boundary, seal and verify both attempt-owned prefixes
+before installing exact bytes, and bind the retained origin to the original
+completion authority. An unconfirmed reply is not permission to relend or
+repeat. Then join the planned consumer to the original accepted receipt.
+Inject acceptance rollback to prove neither receipt nor outbox survives. Confirm
 metadata-only reopen/replay with source and CAS unavailable. Test historical
 cut refusal separately from the cut-free planned path; do not claim a positive
 historical reader or installed/public qualification from these tests.

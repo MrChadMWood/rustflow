@@ -11,18 +11,69 @@ use flow_model::{
 };
 use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, time::Instant};
 
-/// A checked first attempt only. Unlike `LocalNamedAttempt`, this exposes no
-/// stage writers, worker request or completion authority.
+/// A checked first attempt with optional one-shot fixture stages. This is
+/// deliberately not the existing unbound named completion authority.
 #[doc(hidden)]
 pub struct LocalNamedOriginAttempt<'a> {
     admission: Admission,
     origin: CheckedNamedOrigin<'a>,
+    stages: Option<BTreeMap<String, File>>,
+}
+
+/// Trusted local fixture projection. Descriptors are in contract slot order.
+#[doc(hidden)]
+pub struct LocalNamedOriginWriters<'a> {
+    pub source: &'a str,
+    pub contract: &'a NamedReturnContract,
+    pub worker: ExecutableWorkerPin,
+    pub writers: Vec<OwnedFd>,
 }
 
 impl LocalNamedOriginAttempt<'_> {
     pub fn admission(&self) -> &Admission {
         &self.admission
     }
+
+    /// Bounded inspection of the unaccepted fixture extent. No sealing,
+    /// installation, or assertion that the child returned this prefix.
+    pub fn read_stage_prefix(&self, slot: &str, bytes: &mut [u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.stages
+            .as_ref()
+            .and_then(|stages| stages.get(slot))
+            .ok_or(std::io::ErrorKind::NotFound)?
+            .read_exact_at(bytes, 0)
+    }
+}
+
+fn prepare_stages(contract: &NamedReturnContract) -> Result<BTreeMap<String, File>> {
+    let mut stages = BTreeMap::new();
+    for (name, codec) in contract.slots() {
+        use rustix::fs::{self, MemfdFlags, Mode};
+        let failed = || CommandError::Artifact(flow_model::Error("NAMED_STAGE_CREATE"));
+        let file = File::from(
+            fs::memfd_create(
+                "rustflow-ordinary-object",
+                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+            )
+            .map_err(|_| failed())?,
+        );
+        fs::fchmod(&file, Mode::from_raw_mode(0o600)).map_err(|_| failed())?;
+        ordinary_output_stage::prepare(&file, codec.max_bytes).map_err(|_| failed())?;
+        stages.insert(name.clone(), file);
+    }
+    Ok(stages)
+}
+
+fn stage_writers(
+    stages: &BTreeMap<String, File>,
+) -> std::result::Result<Vec<OwnedFd>, ObjectFailure> {
+    stages
+        .values()
+        .map(|file| {
+            rustix::io::fcntl_dupfd_cloexec(file, 0).map_err(|_| ObjectFailure::OutputWrite)
+        })
+        .collect()
 }
 
 /// In-memory runner binding, not a sandbox or a serializable dispatch token.
@@ -43,12 +94,7 @@ impl LocalNamedAttempt {
         if self.stages.len() != self.contract.slots().len() {
             return Err(ObjectFailure::OutputWrite);
         }
-        self.stages
-            .values()
-            .map(|file| {
-                rustix::io::fcntl_dupfd_cloexec(file, 0).map_err(|_| ObjectFailure::OutputWrite)
-            })
-            .collect()
+        stage_writers(&self.stages)
     }
 
     /// Consume the actual attempt-owned stages, not caller-supplied references.
@@ -156,7 +202,11 @@ impl SqliteTaskStore {
             None,
             protected::ClaimRoute::LocalNamedOrigin(&origin),
         )?;
-        Ok(admission.map(|admission| LocalNamedOriginAttempt { admission, origin }))
+        Ok(admission.map(|admission| LocalNamedOriginAttempt {
+            admission,
+            origin,
+            stages: None,
+        }))
     }
 
     /// Check the original graph and current exact producer fence under one
@@ -178,6 +228,31 @@ impl SqliteTaskStore {
         Ok(())
     }
 
+    /// Lend all exact slots once, only after the joined live fence and retained
+    /// graph have been rechecked. The fixture also checks liveness at exchange.
+    #[doc(hidden)]
+    pub fn lend_local_named_origin_stages<'a>(
+        &self,
+        attempt: &mut LocalNamedOriginAttempt<'a>,
+    ) -> Result<LocalNamedOriginWriters<'a>> {
+        if attempt.stages.is_some() {
+            return Err(Rejection::Conflict.into());
+        }
+        let (source, contract, worker) = attempt.origin.producer_selection();
+        self.verify_local_named_origin_attempt(attempt)?;
+        let stages = prepare_stages(contract)?;
+        let writers = stage_writers(&stages)
+            .map_err(|_| CommandError::Artifact(flow_model::Error("NAMED_STAGE_DUP")))?;
+        self.verify_local_named_origin_attempt(attempt)?;
+        attempt.stages = Some(stages);
+        Ok(LocalNamedOriginWriters {
+            source,
+            contract,
+            worker,
+            writers,
+        })
+    }
+
     /// Claim through the ordinary native fence transition, with exact private plan pins.
     #[doc(hidden)]
     pub fn claim_local_named_plan(
@@ -194,21 +269,7 @@ impl SqliteTaskStore {
         )?;
         // Prepare anonymous stages before attempting the mutation. An allocation
         // refusal cannot strand an acknowledged claim or create an attempt.
-        let mut stages = BTreeMap::new();
-        for (name, codec) in contract.slots() {
-            use rustix::fs::{self, MemfdFlags, Mode};
-            let failed = || CommandError::Artifact(flow_model::Error("NAMED_STAGE_CREATE"));
-            let file = File::from(
-                fs::memfd_create(
-                    "rustflow-ordinary-object",
-                    MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-                )
-                .map_err(|_| failed())?,
-            );
-            fs::fchmod(&file, Mode::from_raw_mode(0o600)).map_err(|_| failed())?;
-            ordinary_output_stage::prepare(&file, codec.max_bytes).map_err(|_| failed())?;
-            stages.insert(name.clone(), file);
-        }
+        let stages = prepare_stages(contract)?;
         self.claim_inner(
             &invocation.id,
             worker,

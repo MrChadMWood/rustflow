@@ -31,7 +31,9 @@ pub mod named_return_evidence;
 mod named_returns;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use local_named_attempt::{LocalNamedAttempt, LocalNamedOriginAttempt};
+pub use local_named_attempt::{
+    LocalNamedAttempt, LocalNamedOriginAttempt, LocalNamedOriginWriters,
+};
 #[cfg(target_os = "linux")]
 mod local_named_input;
 #[cfg(target_os = "linux")]

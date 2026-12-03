@@ -385,11 +385,11 @@ fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginS
         )
     });
     assert_ne!(first.is_some(), second.is_some());
-    let attempt = first.or(second).unwrap();
+    let mut attempt = first.or(second).unwrap();
     assert_eq!(count_attempts(), 1);
     assert_eq!(&attempt.admission().invocation, producer);
     assert!(attempt.admission().predecessors.is_empty());
-    let fence = &attempt.admission().fence;
+    let fence = attempt.admission().fence.clone();
     assert_eq!(fence.epoch, 1);
     assert!(
         store
@@ -426,6 +426,10 @@ fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginS
         reader.verify_local_named_origin_attempt(&attempt),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
+    assert!(matches!(
+        reader.lend_local_named_origin_stages(&mut attempt),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     raw.execute(
         "UPDATE invocation SET executable_origin = ?1 WHERE task = 'down'",
         [&canonical],
@@ -441,6 +445,10 @@ fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginS
         .unwrap();
     assert!(matches!(
         reader.verify_local_named_origin_attempt(&attempt),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        reader.lend_local_named_origin_stages(&mut attempt),
         Err(CommandError::Rejected(Rejection::Stale))
     ));
     assert_eq!(count_attempts(), 1);

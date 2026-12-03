@@ -149,10 +149,53 @@ def _object_staging(message, inputs, name, tasks, stages):
     return message
 
 
-def _admitted_request(message):
-    # Internal import-free scalar subset. Inspect the whole module before exec:
+def _admitted_outputs(source, task, object_io, stages):
+    # Exact private named declaration lives in the already verified source.
+    prefix = "# rustflow-private-named-v1: "
+    line = source.split("\n", 1)[0].removesuffix("\r")
+    if not line.startswith(prefix) or len(line[len(prefix):].encode("utf-8")) > 1024:
+        raise ValueError("missing admitted named declaration")
+    declaration = _decode(line[len(prefix):].encode("utf-8"))
+    if type(object_io) is not dict or object_io.keys() != {"outputs"}:
+        raise ValueError("invalid admitted named object I/O")
+    outputs = object_io["outputs"]
+    if (
+        type(declaration) is not dict or declaration.keys() != {"producer", "slots"}
+        or declaration["producer"] != task or type(declaration["slots"]) is not dict
+        or type(outputs) is not dict or outputs.keys() != declaration["slots"].keys()
+        or len(outputs) != 2 or len(stages.fds) != len(outputs)
+    ):
+        raise ValueError("invalid admitted named stages")
+    identities = set()
+    total = 0
+    for slot, name in enumerate(sorted(outputs)):
+        codec = _local_object.descriptor(declaration["slots"][name], normalized=True)
+        value = outputs[name]
+        if (
+            not _identifier(name) or name == "result" or codec["id"] != "json"
+            or type(value) is not dict or value.keys() != {"handle", "identity"}
+        ):
+            raise ValueError("invalid admitted named slot")
+        fd = stages.fds[slot]
+        _local_object.handle(value["handle"], codec, slot, fd, output=True)
+        stat = os.fstat(fd)
+        identity = (str(stat.st_dev), str(stat.st_ino))
+        if value["identity"] != list(identity) or identity in identities:
+            raise ValueError("wrong admitted named descriptor")
+        identities.add(identity)
+        total += codec["max_bytes"]
+    if total > _local_object.MAX_BYTES:
+        raise ValueError("admitted named stages exceed budget")
+    return {name: value["handle"] for name, value in outputs.items()}
+
+
+def _admitted_request(message, stages, *, descriptor_mode):
+    # Internal import-free subset. Inspect the whole module before exec:
     # no defaults, decorators, annotations, dynamic imports or module effects.
-    if message.keys() != {"version", "source", "task", "inputs", "admitted"}:
+    fields = {"version", "source", "task", "inputs", "admitted"}
+    if descriptor_mode:
+        fields.add("object_io")
+    if message.keys() != fields:
         raise ValueError("invalid admitted request")
     pin = message["admitted"]
     if (
@@ -175,6 +218,9 @@ def _admitted_request(message):
         raise ValueError("invalid admitted source")
     if pin["source_digest"] != "sha256:" + hashlib.sha256(source_bytes).hexdigest():
         raise ValueError("admitted source digest mismatch")
+    named = None
+    if descriptor_mode:
+        named = _admitted_outputs(source, pin["qualname"], message["object_io"], stages)
     tree, code = _parse_source(source)
     names = set()
     selected = None
@@ -186,20 +232,35 @@ def _admitted_request(message):
             or node.type_params or node.args.defaults or node.args.kw_defaults
             or node.args.posonlyargs or node.args.vararg or node.args.kwarg
             or node.args.kwonlyargs or any(arg.annotation for arg in node.args.args)
-            or len(node.body) != 1 or not isinstance(node.body[0], ast.Return)
-            or any(not isinstance(part, allowed)
-                   or (isinstance(part, ast.Constant) and not _scalar(part.value))
-                   for part in ast.walk(node.body[0]))):
+            or len(node.body) != 1 or not isinstance(node.body[0], ast.Return)):
             raise ValueError("unsupported admitted scalar source")
+        returned = node.body[0]
+        expressions = [returned]
+        if named is not None and node.name == pin["qualname"]:
+            output = returned.value
+            if (
+                not isinstance(output, ast.Dict)
+                or any(not isinstance(key, ast.Constant) or type(key.value) is not str for key in output.keys)
+                or sorted(key.value for key in output.keys) != sorted(named)
+            ):
+                raise ValueError("admitted named source does not return the declared slots")
+            expressions = output.values
+        if any(not isinstance(part, allowed)
+               or (isinstance(part, ast.Constant) and not _scalar(part.value))
+               for expr in expressions for part in ast.walk(expr)):
+            raise ValueError("unsupported admitted source expression")
         names.add(node.name)
         if node.name == pin["qualname"]:
             selected = node
     if selected is None or selected.args.args:
         raise ValueError("admitted callable or parameters not found")
-    return code, pin["qualname"], inputs, False, False, None, None, False, None, None, None, pin["module"]
+    return (
+        code, pin["qualname"], inputs, False, False, None, None, False, None,
+        None, stages, pin["module"], named,
+    )
 
 
-def _request(raw, stages=None, *, admitted_fixture=False):
+def _request(raw, stages=None, *, admitted_fixture=False, descriptor_mode=False):
     message = _decode(raw)
     if not _version_one(message):
         raise ValueError("invalid worker request")
@@ -208,7 +269,7 @@ def _request(raw, stages=None, *, admitted_fixture=False):
     if stages.fds and "object_io" not in message:
         raise ValueError("unexpected object descriptors")
     if admitted_fixture:
-        return _admitted_request(message)
+        return _admitted_request(message, stages, descriptor_mode=descriptor_mode)
     if "empty_asset" in message:
         if (
             message.keys() != {
@@ -348,6 +409,7 @@ def _execute(
     object_io=None,
     stages=None,
     admitted_module=None,
+    admitted_outputs=None,
 ):
     if object_io is not None:
         try:
@@ -393,6 +455,22 @@ def _execute(
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}
         raise
+    if admitted_outputs is not None:
+        if type(value) is not dict or value.keys() != admitted_outputs.keys():
+            return {"version": 1, "status": "failed"}
+        sizes = {}
+        for name, staged in sorted(admitted_outputs.items()):
+            slot = staged["slot"]
+            try:
+                result = _local_object.encode(staged, stages.open(slot, output=True), value[name])
+            except OSError:
+                result = "output_write"
+            finally:
+                stages.drop(slot)
+            if type(result) is str:
+                return {"version": 1, "status": "object_failed", "stage": result}
+            sizes[name] = result
+        return {"version": 1, "status": "object", "size": sizes}
     if object_io is not None and "output" in object_io:
         staged = object_io["output"]
         slot = staged["slot"]
@@ -467,10 +545,13 @@ def main():
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        if sys.argv[1:] == [_STAGE_ARG]:
+        args = sys.argv[1:]
+        descriptor_mode = args in ([_STAGE_ARG], [_STAGE_ARG, _ADMITTED_FIXTURE_ARG])
+        admitted_fixture = args in ([_ADMITTED_FIXTURE_ARG], [_STAGE_ARG, _ADMITTED_FIXTURE_ARG])
+        if descriptor_mode:
             with socket.socket(fileno=0) as endpoint:
                 raw = stages.read(endpoint)
-        elif not sys.argv[1:] or sys.argv[1:] == [_ADMITTED_FIXTURE_ARG]:
+        elif not args or admitted_fixture:
             raw = sys.stdin.buffer.read(_WIRE_LIMIT + 1)
         else:
             raise ValueError("invalid worker argument")
@@ -483,7 +564,9 @@ def main():
                 os.dup2(null, 0)
             finally:
                 os.close(null)
-        request = _request(raw, stages, admitted_fixture=sys.argv[1:] == [_ADMITTED_FIXTURE_ARG])
+        request = _request(
+            raw, stages, admitted_fixture=admitted_fixture, descriptor_mode=descriptor_mode,
+        )
     except BaseException:
         # No user code ran. An invalid/missing protocol response is not a task
         # outcome; the native side decides how to record an ambiguous attempt.

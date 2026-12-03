@@ -305,6 +305,43 @@ fn execute_attempt(
         .map_err(|_| Error("PORT_EXECUTABLE_ACCEPTANCE_UNCONFIRMED"))
 }
 
+fn named_stage_frame(
+    store: &SqliteTaskStore,
+    attempt: &mut flow_store::native_task::LocalNamedOriginAttempt<'_>,
+) -> Result<(serde_json::Value, Vec<std::os::fd::OwnedFd>), Error> {
+    let stage = store
+        .lend_local_named_origin_stages(attempt)
+        .map_err(|_| Error("PORT_EXECUTABLE_ATTEMPT_REFUSED"))?;
+    let mut outputs = serde_json::Map::new();
+    for (index, ((name, codec), fd)) in stage
+        .contract
+        .slots()
+        .iter()
+        .zip(&stage.writers)
+        .enumerate()
+    {
+        let info = rustix::fs::fstat(fd).map_err(|_| Error("PORT_NAMED_STAGE_INVALID"))?;
+        outputs.insert(
+            name.clone(),
+            serde_json::json!({
+                "handle": {"slot": index, "codec": codec},
+                "identity": [info.st_dev.to_string(), info.st_ino.to_string()],
+            }),
+        );
+    }
+    Ok((
+        serde_json::json!({
+            "version": 1,
+            "source": stage.source,
+            "task": attempt.admission().invocation.id.task,
+            "inputs": {},
+            "admitted": stage.worker,
+            "object_io": {"outputs": outputs},
+        }),
+        stage.writers,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +382,142 @@ mod tests {
                 .as_bytes(),
         )
         .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a real exported named workspace and isolated CPython 3.13/3.11 with checkout SDK"]
+    fn admitted_named_origin_child_stages_only_exact_slots_without_publication() {
+        let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
+        let python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
+        let wrong_python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_WRONG_PYTHON").unwrap());
+        let plan = Plan::read(
+            serde_json::json!({"version":1,"source":source,"tasks":[
+                {"name":"up","inputs":{}},{"name":"down","inputs":{"payload":"up"}}
+            ]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let codec = |max_bytes| ObjectCodec {
+            id: CodecId::Json,
+            version: 1,
+            max_bytes,
+            module: None,
+        };
+        let built = build_named_origin(
+            &plan,
+            &origin,
+            &NamedDeclaration {
+                producer: "up".into(),
+                slots: BTreeMap::from([("left".into(), codec(16)), ("right".into(), codec(32))]),
+            },
+            &PlannedNamedEdge {
+                producer: "up",
+                slot: "right",
+                consumer: "down",
+                parameter: "payload",
+            },
+        )
+        .unwrap();
+        for case in [
+            "positive",
+            "source",
+            "callable",
+            "interpreter",
+            "swap",
+            "same-extent",
+            "missing",
+            "wrong-slot",
+            "codec",
+            "ordinary",
+        ] {
+            let db = root
+                .parent()
+                .unwrap()
+                .join(format!("named-stage-{case}.sqlite"));
+            let mut store = SqliteTaskStore::initialize(&db, super::super::NAMESPACE).unwrap();
+            let deployment = store.deployment().clone();
+            store
+                .submit_local_named_origin(&deployment, built.submission())
+                .unwrap();
+            let worker = store.register_worker("named-stage-fixture").unwrap();
+            let mut attempt = store
+                .claim_local_named_origin(&deployment, built.submission(), &worker, 30_000)
+                .unwrap()
+                .unwrap();
+            let (mut frame, mut fds) = named_stage_frame(&store, &mut attempt).unwrap();
+            assert!(
+                named_stage_frame(&store, &mut attempt).is_err(),
+                "stages cannot be lent twice"
+            );
+            let mut actual_python = &python;
+            match case {
+                "source" => frame["source"] = format!("{source}\n").into(),
+                "callable" => frame["admitted"]["qualname"] = "down".into(),
+                "interpreter" => actual_python = &wrong_python,
+                "swap" => fds.swap(0, 1),
+                "same-extent" => {
+                    use rustix::fs::{self, MemfdFlags, SealFlags};
+                    let replacement = std::fs::File::from(
+                        fs::memfd_create(
+                            "different-stage",
+                            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+                        )
+                        .unwrap(),
+                    );
+                    replacement.set_len(32).unwrap();
+                    fs::fcntl_add_seals(&replacement, SealFlags::GROW | SealFlags::SHRINK).unwrap();
+                    fds[1] = replacement.into();
+                }
+                "missing" => {
+                    fds.pop();
+                }
+                "wrong-slot" => {
+                    frame["object_io"]["outputs"]["right"]["handle"]["slot"] = 0.into();
+                }
+                "codec" => {
+                    frame["object_io"]["outputs"]["right"]["handle"]["codec"]["max_bytes"] =
+                        31.into()
+                }
+                _ => (),
+            }
+            let frame = serde_json::to_vec(&frame).unwrap();
+            let live = || store.verify_local_named_origin_attempt(&attempt).is_ok();
+            let reply = if case == "ordinary" {
+                child::exchange(
+                    child::Launch::Direct(actual_python),
+                    "flow_sdk._local_worker",
+                    &frame,
+                    fds,
+                    live,
+                    Some(Duration::from_secs(5)),
+                )
+            } else {
+                child::admitted_fixture_exchange(actual_python, &frame, fds, live)
+            };
+            let mut left = [0; 5];
+            let mut right = [0; 2];
+            attempt.read_stage_prefix("left", &mut left).unwrap();
+            attempt.read_stage_prefix("right", &mut right).unwrap();
+            if case == "positive" {
+                let response: serde_json::Value = serde_json::from_slice(&reply.unwrap()).unwrap();
+                assert_eq!(
+                    response,
+                    serde_json::json!({"version":1,"status":"object","size":{"left":5,"right":2}})
+                );
+                assert_eq!(&left, b"false");
+                assert_eq!(&right, b"20");
+            } else {
+                assert!(
+                    reply.is_err(),
+                    "pre-body refusal must not send a task reply: {case}"
+                );
+                assert_eq!(left, [0; 5], "{case}");
+                assert_eq!(right, [0; 2], "{case}");
+            }
+            let commit = format!("local:{}", attempt.admission().fence.attempt);
+            assert!(store.lookup(&commit).unwrap().is_none());
+        }
     }
 
     #[test]
