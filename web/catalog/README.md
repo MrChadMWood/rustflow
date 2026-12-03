@@ -56,6 +56,103 @@ rewrite manifest, data or SQL membership while exporting or retaining catalog
 generations. No compaction, retention leases, writer changes or new registry are
 enabled. The optional observation cut still comes from a separate workspace read.
 
+### Library reads and internal fixtures
+
+The PostgreSQL library has a passive counterpart, not wired into the public
+CLI: `PostgresTasks::read_accepted_catalog_run` takes a
+caller-opened `Client`, the expected active deployment identity, an exact run
+ID, and up to four named accepted preview assets. It returns the accepted-run
+model with no archive selection. Accepted lookup uses the run prefix and exact commit ID;
+attempt lookup uses the invocation key. Named materializations reuse the
+existing native preview proof and must join to a selected successful receipt.
+One read-only repeatable-read transaction binds the deployment and all of
+these rows. Missing evidence and selections beyond 64 accepted tasks or 64
+total attempts refuse, rather than truncate. Use an appropriately scoped
+read role and caller-configured connection and statement timeouts. This does
+not return artifact references or bytes, evaluate run health, or provide a
+global cut, history watermark, or execution authority. No database schema or
+writer is enabled by this entry point.
+
+The separate library point reads (`PostgresTasks::read_catalog_invocation` and
+`SqliteTaskStore::read_catalog_invocation`) take the exact native `(run,
+revision, task)` and share the same result types. PostgreSQL checks the
+caller's expected active deployment in a read-only repeatable-read transaction;
+SQLite requires `open_read_only` and checks the loaded active deployment in
+one WAL read snapshot. The snapshot binds the latest attempt, accepted receipt
+(if any), and unresolved hold (if any). A scoped accepted failure can retain
+both a receipt and a hold; an unscoped held or cancel-held attempt has native
+uncertainty without declared write exclusion. A scoped hold includes the
+native reason, reservation generation, and complete bounded write declaration
+(up to 256 scopes). A missing invocation is distinct from a missing hold;
+inconsistent point evidence refuses rather than appearing absent. The read
+does not traverse prior attempts, validate resolution audit history, or cover
+the special preview materialization route. Neither a declaration nor a hold
+is asset coverage, and absence of a hold is not proof of settlement or
+physical stop. These records do not grant current authority. This evidence is
+not serialized into the static export.
+
+The SQLite point test creates its own disposable WAL database:
+
+```sh
+cargo test --offline --locked -p flow-store --lib \
+  native_task::catalog_read::tests::sqlite_exact_invocation_recovery_evidence -- --exact
+```
+
+With `CATALOG_PG_SOCKET` pointing at a dedicated disposable PostgreSQL
+instance with a fresh `catalog_holds` database, exercise the point read with:
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --lib \
+  catalog_read::tests::catalog_postgres_exact_invocation_recovery_evidence \
+  -- --ignored --exact
+```
+
+An internal fixture passes that PostgreSQL read result to the **same** catalog
+projection, sealing and local publication code as the SQLite CLI. It closes
+the reader before export, emits native-only v1 pages, and leaves archive and
+observation coverage unknown. The read-result digest uses a PostgreSQL domain
+tag; it is not a snapshot token or a watermark. No PostgreSQL public export
+command, connection configuration or credential path is added.
+
+To check the complete fixture, use a fresh `catalog_static` database in an
+isolated PostgreSQL 16.4 instance listening on a private Unix socket. Set
+`CATALOG_PG_SOCKET` to that socket directory, `CATALOG_PG_CAS` to an empty
+private local CAS directory, and `CATALOG_PG_OUTPUT` to `HTTP_ROOT/catalog`
+(an existing empty directory dedicated to serving the export). The fixture
+uses the disposable `postgres` role to set up acceptance and a SELECT-only
+role to read it. Do not point it at an existing deployment.
+
+```sh
+cargo test --offline --locked -p flow-cli --bin flow \
+  commands::catalog::postgres_fixture::postgres_static_generation \
+  -- --ignored --exact --nocapture > fixture.log
+# Stop the disposable PostgreSQL instance before starting the browser check.
+python3 -B web/catalog/postgres_browser_test.py HTTP_ROOT fixture.log
+```
+
+With prepared Playwright/Chromium, the browser test verifies exact run and
+asset lookup, accepted attempt identity, unknown lineage, and GET-only access
+to the pinned generation on the stock static HTTP handler. Keep private
+fixture inputs and logs outside the served directory.
+
+Focused PostgreSQL check (two disposable empty databases named
+`catalog_tasks` and `catalog_assets` on an isolated 16.4 Unix-socket fixture,
+plus an empty private CAS root on a supported local filesystem):
+
+```sh
+CATALOG_PG_SOCKET=/path/to/socket-dir CATALOG_PG_CAS=/path/to/private-cas \
+  cargo test --offline --locked -p flow-store-postgres --lib \
+  catalog_read::tests::catalog_postgres_pins_acceptance_and_reads_exact_materialization \
+  -- --ignored --exact
+```
+
+The fixture makes native writes only to those disposable databases, checks
+late acceptance exclusion through the real transaction boundary, and reads
+the exact materialization with the CAS disconnected. Never aim it at an
+existing deployment.
+
+### Opt in to passive observation lineage
+
 To include the passive lineage of one registered indexed observation source,
 append the following to `export-sqlite` (using the same observation workspace
 and profile as the existing `flow observation indexed-lineage-snapshot`):

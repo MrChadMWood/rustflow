@@ -442,6 +442,42 @@ fn inspect_snapshot<T>(
     Ok(result)
 }
 
+/// Reuse the retained materialization proof in a catalog transaction whose
+/// deployment identity and active state have already been checked.
+#[cfg(target_os = "linux")]
+pub(super) fn catalog_materializations(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    assets: &[String],
+) -> Result<Vec<(String, String, String)>, Error> {
+    local_preview::require_preview_server(tx)?;
+    if deployment.namespace != NAMESPACE || !has_marker(tx)? {
+        return Err(Error::UnsupportedFormat);
+    }
+    let marked = tx.query_opt(
+        "SELECT 1 FROM flow_native_v1.preview_materialization_v1 WHERE singleton AND incarnation = $1",
+        &[&deployment.incarnation],
+    )?;
+    if marked.is_none() {
+        return Err(Rejection::Conflict.into());
+    }
+    let head = placement::read_head_state(tx)?;
+    let graph = read_graph(tx, deployment, &head)?;
+    assets
+        .iter()
+        .map(|asset| {
+            let report = inspect(tx, deployment, &graph, asset, true)?;
+            let evidence = report
+                .materialization
+                .as_ref()
+                .or_else(|| report.materializations.as_ref()?.get(asset))
+                .or_else(|| report.mixed_outputs.as_ref()?.materialized.get(asset))
+                .ok_or(Rejection::Conflict)?;
+            Ok((asset.clone(), evidence.id.clone(), evidence.commit.clone()))
+        })
+        .collect()
+}
+
 fn canonical_selection(selection: &PreviewMaterializationSelection) -> Result<String, Error> {
     serde_json::to_string(selection).map_err(|_| Error::Invariant)
 }

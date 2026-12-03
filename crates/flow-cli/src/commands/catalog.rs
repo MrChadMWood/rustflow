@@ -4,7 +4,7 @@ use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
 use flow_model::{Error, command, identity};
 use flow_store::{
     native_history::HistoryArchive,
-    native_task::{MAX_CATALOG_BATCHES, SqliteTaskStore},
+    native_task::{CatalogAcceptedRun, MAX_CATALOG_BATCHES, SqliteTaskStore},
 };
 use serde_json::{Value, json};
 use std::{
@@ -15,7 +15,36 @@ use std::{
 };
 
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
+#[cfg(test)]
+mod composition;
 mod observed;
+#[cfg(test)]
+mod postgres_fixture;
+
+#[derive(Clone, Copy)]
+enum NativeBackend {
+    Sqlite,
+    #[cfg(test)]
+    Postgres,
+}
+
+impl NativeBackend {
+    fn selection_domain(self) -> &'static str {
+        match self {
+            Self::Sqlite => "rustflow.sqlite-accepted-catalog/1",
+            #[cfg(test)]
+            Self::Postgres => "rustflow.postgres-accepted-catalog/1",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sqlite => "SQLite",
+            #[cfg(test)]
+            Self::Postgres => "PostgreSQL",
+        }
+    }
+}
 
 #[cfg(test)]
 #[test]
@@ -91,6 +120,30 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         .read_accepted_catalog_run_with_batches(run, &assets, &batches)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
     let observation = observation.map(observed::capture).transpose()?;
+    export_selected(
+        NativeBackend::Sqlite,
+        Path::new(destination),
+        run,
+        read,
+        archive_root,
+        observation,
+    )
+}
+
+// The authenticated store read has already committed its read transaction.
+// No backend connection enters projection/publication. An archive root is
+// used only to verify the exact manifests already pinned by the store read.
+fn export_selected(
+    backend: NativeBackend,
+    destination: &Path,
+    run: &str,
+    read: CatalogAcceptedRun,
+    archive_root: Option<&Path>,
+    observation: Option<observed::Capture>,
+) -> Result<Success, Error> {
+    if archive_root.is_some() == read.archives.is_empty() {
+        return Err(Error("CATALOG_ARCHIVE_UNAVAILABLE"));
+    }
     let mut nonce = [0; 16];
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut nonce))
@@ -133,7 +186,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let run_detail = json!({"id":run,"label":run,"status":"Retained accepted tasks only; overall run state not evaluated",
         "source_url":null,"attempts":attempts,"lineage":null});
     let selected = serde_json::to_vec(&json!([
-        "rustflow.sqlite-accepted-catalog/1",
+        backend.selection_domain(),
         read.deployment,
         run_detail,
         receipts,
@@ -172,8 +225,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     };
     let combined = !observation_cut.is_null();
     let archived = !manifests.is_empty();
+    let source = backend.label();
     let note = format!(
-        "One selected SQLite run's accepted tasks and explicitly selected unpartitioned materializations. Native lineage, checks and schemas not evaluated. {} {}",
+        "One selected {source} run's accepted tasks and explicitly selected unpartitioned materializations. Native lineage, checks and schemas not evaluated. {} {}",
         if archived {
             format!(
                 "Selected SQL-acknowledged archive manifests cover {member_count} accepted outcomes at the same native read cut; no completeness or archive watermark claimed."
@@ -195,13 +249,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
                     "observed_watermark":null,"note":note},
         "observation":observation_cut,
         "archives":manifests.iter().map(|(_, r)| r).collect::<Vec<_>>(),"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
-    publish(
-        Path::new(destination),
-        &generation,
-        &pages,
-        &manifests,
-        &root,
-    )?;
+    publish(destination, &generation, &pages, &manifests, &root)?;
     Ok(Success {
         data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
             "coverage":root["coverage"]}),

@@ -11,6 +11,10 @@ use flow_model::ordinary_retry::RetryPolicy;
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
 
 mod bundle;
+#[cfg(target_os = "linux")]
+mod catalog_read;
+#[cfg(target_os = "linux")]
+pub use flow_store::native_task::{CatalogInvocationEvidence, CatalogRecoveryHold};
 mod catalog_task;
 mod checkpoint;
 mod consumption;
