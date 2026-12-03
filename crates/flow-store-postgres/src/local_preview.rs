@@ -223,6 +223,17 @@ pub(super) fn insert_plan(
     tasks: &[PreviewSubmission<'_>],
     bindings: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), Error> {
+    insert_plan_with(tx, tasks, bindings, |task| {
+        placement::CompletionPin::PreviewRetry(task.retry)
+    })
+}
+
+pub(super) fn insert_plan_with(
+    tx: &mut Transaction<'_>,
+    tasks: &[PreviewSubmission<'_>],
+    bindings: &BTreeMap<String, Vec<u8>>,
+    pin: impl Fn(&PreviewSubmission<'_>) -> placement::CompletionPin<'static>,
+) -> Result<(), Error> {
     for task in tasks {
         if !placement::submit_bound_in(
             tx,
@@ -231,7 +242,7 @@ pub(super) fn insert_plan(
             task.predecessors,
             None,
             None,
-            Some(placement::CompletionPin::PreviewRetry(task.retry)),
+            Some(pin(task)),
         )? {
             return Err(Rejection::Conflict.into());
         }
@@ -253,7 +264,7 @@ fn require_empty_invocations(tx: &mut Transaction<'_>) -> Result<(), Error> {
 }
 
 pub(super) fn require_preview(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     expected: &Deployment,
 ) -> Result<(), Error> {
     if preview_deployment(tx)? != *expected {
@@ -275,7 +286,7 @@ pub(super) fn require_preview_server(tx: &mut Transaction<'_>) -> Result<(), Err
     Ok(())
 }
 
-pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn has_marker(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
             "SELECT pg_catalog.to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL",
@@ -284,7 +295,7 @@ pub(super) fn has_marker(tx: &mut Transaction<'_>) -> Result<bool, Error> {
         .try_get(0)?)
 }
 
-fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
+fn preview_deployment(tx: &mut impl TransactionSql) -> Result<Deployment, Error> {
     let (deployment, active) = preview_identity(tx)?;
     if !active {
         return Err(Error::UnsupportedFormat);
@@ -292,7 +303,7 @@ fn preview_deployment(tx: &mut Transaction<'_>) -> Result<Deployment, Error> {
     Ok(deployment)
 }
 
-fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Error> {
+fn preview_identity(tx: &mut impl TransactionSql) -> Result<(Deployment, bool), Error> {
     if !tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.local_preview_v1') IS NOT NULL
@@ -325,7 +336,7 @@ fn preview_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Erro
     Ok((deployment, row.try_get(1)?))
 }
 
-fn check_preview_objects(tx: &mut Transaction<'_>) -> Result<(), Error> {
+fn check_preview_objects(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if !tx
         .query_one(include_str!("local_preview/required_objects.sql"), &[])?
         .try_get::<_, bool>(0)?
@@ -431,6 +442,13 @@ pub(super) fn read_tasks_with_objects(
             }
         }
         let state = match (epoch, invocation, attempt, commit) {
+            (0, "ready", None, None)
+                if let Some(deadline_at_ms) =
+                    row.try_get::<_, Option<i64>>("deadline_at_ms")?
+                    && deadline_at_ms <= now =>
+            {
+                TaskState::DeadlineExpired { deadline_at_ms }
+            }
             (0, "ready", None, None) => TaskState::Queued,
             (0, "cancelled", None, None) => TaskState::Cancelled,
             (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
@@ -534,8 +552,10 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
     for task in tasks {
         for predecessor in &task.predecessors {
             let state = states.get(predecessor).ok_or(Error::Invariant)?;
-            if !matches!(task.state, TaskState::Queued | TaskState::Cancelled)
-                && !matches!(state, TaskState::Succeeded { .. })
+            if !matches!(
+                task.state,
+                TaskState::Queued | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
+            ) && !matches!(state, TaskState::Succeeded { .. })
             {
                 return Err(Error::Invariant);
             }

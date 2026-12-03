@@ -11,6 +11,273 @@ authorize writes or dispatch. A previously attached handle is rejected once the
 current incarnation changes.
 There is no peer discovery, leader, inbound worker RPC or broker in this slice.
 
+## Absolute cutoffs for the native shared object plan
+
+`submit_shared_object_plan_with_deadlines` installs the full shared object
+plan and optional per-task absolute Unix-millisecond cutoffs atomically.
+The map can name object producers or inline scalar tasks within that graph.
+Missing keys mean no absolute cutoff; a positive timestamp in the past is a
+valid pin but disallows dispatch. `verify_shared_object_plan_with_deadlines`
+compares exact presence and value, even after the cutoff. The original
+submit/verify methods mean an empty map, not “ignore cutoffs.”
+
+Readiness is advisory. Admission and renewal use the PostgreSQL clock after
+lock acquisition, and the renewable lease cannot extend beyond the retained
+cutoff. At equality, fresh authority is stale. A queued task past cutoff is
+`DeadlineExpired` with no receipt. A previously dispatched task whose lease
+ends remains subject to the usual holding transition; expiry does not prove
+it stopped. Inline and verified versioned-object completion share the same
+acceptance transaction, with a database time check after the acceptance insert
+can have waited. A bounded receipt retains that decision time. Exact accepted
+replay precedes the live-fence check and does not read the object again.
+Database and artifact I/O errors are not evidence of stale authority; a lost
+response still requires lookup or exact replay. The reader's I/O budget is
+separate from both the renewable lease and the absolute cutoff.
+
+This is a native API only. The standalone scalar plan API is unchanged.
+There is no bounded composition with retry, configured placement, linked
+selection, private CAS, protected/materialization routes, or shared-object
+restore. Both PostgreSQL restore paths refuse the shared-object plan: native
+metadata validation alone cannot qualify recovery of the retained objects.
+
+For the opt-in regression, set `RUSTFLOW_TEST_POSTGRES_OBJECT_CUTOFF` to a
+connection config for a **fresh disposable PostgreSQL 16+ database** and run:
+
+```sh
+cargo test -p flow-store-postgres --test ordinary_object_postgres --locked \
+  shared_object_cutoff_caps_renewal_and_is_rechecked_after_acceptance_wait -- --ignored --exact
+```
+
+The test uses real SQL sessions and a local version-reader double, not an S3
+service or a public runner.
+
+## Bounded ordinary renewal: keep PostgreSQL control disabled
+
+The ordinary preview's SQLite renewer reserves a separate control handle
+before claim and joins the renewal before handing a prepared result to
+acceptance. Do not enable that loop for `PostgresTasks`. Its synchronous
+`renew` uses the native deployment, invocation and attempt checks, reads the
+server clock, and commits the capped deadline. None of those checks bounds
+delivery of the commit response. With the locked `postgres` 0.19.14 driver,
+transaction drop can synchronously wait for rollback and client drop drives the
+connection to termination. The caller cannot shut down the driver-owned Unix
+socket. Timing out a channel receive does not bound that owner, and a PostgreSQL
+cancel request neither resolves a commit nor guarantees connection teardown.
+Do not extend the existing connection-only startup thread to run mutations.
+
+Two alternatives were considered for the local Unix socket path independently
+of remote TLS:
+
+- The locked `tokio-postgres` driver supports `connect_raw` over a caller-owned
+  async Unix stream. The synchronous `postgres::Client` has no public
+  constructor from that client or stream. An in-process relay would add a
+  second connection endpoint and a pump to supervise, and shutting it down
+  would not confirm server cleanup or command outcome. Do not add a relay or
+  a separate async implementation of the renewal checks. The private Unix
+  composition below tests an owned driver with the shared native decision;
+  it is not a runtime route.
+- A trusted local subprocess could own the unchanged synchronous store under
+  the same PostgreSQL role and deployment, without a deployed service. The
+  existing Python/provider supervisor does not already supply an authenticated
+  native control endpoint. This route needs a trusted launcher, a private
+  bounded exchange pinned to the exact deployment and fence, and a reserved
+  slot that survives any unconfirmed kill/reap. Even a confirmed helper reap
+  proves neither PostgreSQL rollback nor backend cleanup. Do not pass the
+  connection or its credentials through the provider or task channel.
+
+Neither is a drop-in composition. Prefer the direct owned transport if the
+store can share the native transaction sequence without duplicating authority
+logic; otherwise decide the launcher and ownership contract before selecting a
+process helper. Either route must reserve connection and execution capacity for
+control before claim, apart from work, artifact and acceptance capacity. A
+deadline, disconnect or late reply invalidates local authority even if the
+previous acknowledged window would still be live. Stop using that fence; do
+not publish, rerun the body, or cancel by invocation to guess at rollback.
+Report an acknowledged native rejection separately from a lost response. Do
+not recycle the uncertain session or refund its reserved slot while outcome or
+required cleanup is unconfirmed. An independent observer can inspect exact
+native state, but neither an absent receipt nor disappearance of a backend is
+by itself proof that a write never committed. No public mode is enabled here.
+
+### Local lost-ack regression
+
+Point `RUSTFLOW_TEST_POSTGRES_RENEWAL_ADDR` at a **fresh disposable** PostgreSQL
+16+ loopback server, using the `postgres` test database and the fixture-only
+password `fixture-only`. Run:
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --test renewal_ack_postgres \
+  committed_renewal_can_outlive_client_ack_budget -- --ignored --exact
+```
+
+On cached PostgreSQL 16.4 the test acknowledged one real native renewal,
+then withheld the following renewal's `COMMIT` response. An independent
+session observed the longer persisted deadline while the previous window was
+still live. The caller made no progress for a 650 ms observation interval
+with 200 ms connect, statement and lock timeouts; on fixture disconnect it
+returned a database error, not a rejection. A second claim was refused and
+the same fence later received a definitive stale rejection after native
+cancellation. The relay only injects the fault; it is not a production transport.
+This is negative evidence for the synchronous adapter, not a bound on the
+installed runner or qualification of TLS, provider I/O or aggregate admission.
+
+### Deadline-owned Unix control evidence
+
+The Unix test-only owner connects a `tokio::net::UnixStream` and passes it to
+stock `tokio-postgres` 0.7.18 `connect_raw`. It uses one current-thread reactor
+on the calling control lane and polls the driver together with each exchange;
+there is no spawned driver, DNS, relay in the transport, or synchronous client
+drop. The startup budget includes connect, authentication, `ReadyForQuery`,
+and attachment to the exact expected deployment and native schema. Each
+renewal has one caller-supplied monotonic deadline across the transaction, not
+a new timeout per statement. `COMMIT` success is read through `ReadyForQuery`;
+a native rejection is returned only after an acknowledged `ROLLBACK` (except
+local input validation before the transaction). Both adapters use the same
+deployment query, cutoff-route/retained-plan checks, invocation and attempt
+locks, database-clock check, capped extension, and update. The test uses the
+same read-only snapshot and write transaction isolation/settings as the store.
+
+On deadline or failed observation the owner drops the only local stream along
+with the driver before returning, without an I/O cleanup wait, and never reuses
+the retired client. That is local retirement, not proof of server rollback or
+backend cleanup, nor permission to release admission capacity. The budget is
+for cooperative I/O on a scheduled control lane against a trusted local peer,
+not a hard real-time CPU bound. The `unix-control-test` feature is a cross-crate
+fixture seam, not a configured or public worker selector.
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --lib \
+  owned_control::tests::startup_without_ready_retires_socket -- --exact
+
+# Requires a fresh disposable PostgreSQL 16+ cluster with a private local
+# port-5432 Unix socket and fixture-only passwordless local auth for postgres.
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
+  cargo test --offline --locked -p flow-store-postgres --lib \
+  owned_control::tests::native_renewal_ack_then_retire_after_withheld_commit -- --ignored --exact
+```
+
+The first test withholds startup `ReadyForQuery` after authentication and
+observes the caller close. With cached PostgreSQL 16.4 in a disposable,
+network-disabled container, the second test acknowledges a native renewal,
+then withholds the next renewal's `COMMIT` and `ReadyForQuery` at a fixture
+relay. The caller returns unacknowledged within the test bound and closes
+locally. An independent connection sees the persisted renewal capped at the
+original cutoff while the previous acknowledged lease is still live. Releasing
+the delayed reply cannot revive the slot; another claim is refused, and an
+independent healthy control observes a definitive stale rejection after
+fixture cancellation. Both tests use a 900 ms exchange budget and assert
+return in under 3 s with scheduling slack. Neither test measures server
+teardown or qualifies the installed runner.
+
+The `flow-local` tests also attach that distinct owner before claim using the
+ordinary admission envelope's reserved control lane. They run the existing
+ordinary `Watch`/`Window` supervisor and child preparation. Startup shares one
+absolute deadline across connect and attach, capped by the preselected local
+work cutoff. Each renewal is capped at 900 ms inside the last confirmed
+window and the original local cutoff. The supervisor stops and joins before
+handing off a prepared result; only an exchange already in flight can hold
+that join, under the same deadline with no asynchronous driver or cleanup
+wait. A late reply cannot revive lost authority. The fixture retains the
+reservation after attempted attachment, even after a timely renewal, because
+socket closure doesn't confirm backend teardown.
+
+```sh
+cargo test --offline --locked -p flow-cli --bin flow-local runner::lease
+
+# Use a separate fresh cluster with the same Unix-socket requirements above.
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
+  cargo test --offline --locked -p flow-cli --bin flow-local \
+  runner::lease::postgres::tests::supervises_native_ack_loss_and_stale -- --ignored --exact
+```
+
+The PostgreSQL runner fixture demonstrates timely renewal and a prepared
+`False` result, with the native lease capped at the persisted task deadline.
+Withheld `COMMIT` and `ReadyForQuery` stop an active child exchange while the
+preceding lease is still live; no result is handed off even though the
+renewal committed. Native stale rejection after cancellation remains distinct.
+This tests the preparation handoff, not bounded completion, provider I/O
+interruptibility, backend cleanup or remote TLS. Public PostgreSQL dispatch
+continues to leave renewal disabled.
+
+### Ordinary completion: lost COMMIT response
+
+Point `RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR` at a **fresh disposable**
+PostgreSQL 16+ loopback server, database and role `postgres`, fixture-only password
+`fixture-only`, and run:
+
+```sh
+cargo test --offline --locked -p flow-store-postgres --test ordinary_object_postgres \
+  ordinary_exact_completion_replays_after_lost_commit_ack -- --ignored --exact
+```
+
+This test drives the existing `complete_s3_bundle` through a fixture-only relay
+and verifies exact versioned bytes with a deterministic reader (no S3 service
+or PUT). It pauses at the acceptance insert: a separate session sees neither a
+receipt nor an outbox entry, although the original transaction can still
+commit. The relay then observes `COMMIT` and idle `ReadyForQuery` but delivers
+neither. The independent session sees the exact receipt, canonical bundle and
+one outbox entry. Closing the relay returns a connection failure to the caller,
+not the definite native stale refusal exercised separately. The unchanged
+envelope replays without another GET, a changed version under the same commit
+ID conflicts, and no second attempt or outbox entry is created. Checked on
+cached PostgreSQL 16.4 with `fsync`, `full_page_writes` and `synchronous_commit`
+enabled. This is native R32-P03 evidence for a committed write with a lost
+response, not evidence for bounded synchronous completion, timeout cancellation,
+or backend cleanup.
+
+#### Shared native decision and deadline-owned completion fixture
+
+Synchronous commands still own transaction isolation, deployment locking and
+commit. `checkpoint::PreparedAcceptance::decide` is the one native acceptance
+decision on `TransactionSql`, the statement interface also used by renewal.
+The evidence route, replay before and after the invocation lock, database-clock
+fence checks, and atomic receipt, outbox and finalization writes are shared.
+Inline and other evidence routes retain their synchronous entry points.
+
+The Unix `unix-control-test` feature adds a distinct owned acceptance connection
+for one ordinary versioned S3 return. It does not select a runner or share a
+renewal connection. Attach has an absolute monotonic deadline through schema
+verification and its final response. Preflight probes for the commit and, on
+a hit, checks exact replay under the active deployment lock with the same
+preflight deadline. Replay needs no object read. A miss checks the retained
+codec limit before trusted verification outside SQL under a separate artifact
+I/O budget. Only that verification constructs the private value borrowing the
+exact completion and canonical versioned bundle. Final acceptance then uses
+its own absolute deadline across the shared native write decision and final
+response. None of these deadlines extends the task cutoff or lease.
+
+Success requires a timely `COMMIT` response through `ReadyForQuery`. A native
+rejection requires an acknowledged `ROLLBACK`; local validation and artifact
+refusals are separate. An unacknowledged exchange drops the only local driver
+and socket, and the caller keeps the exact envelope it passed by reference.
+Attach separately for metadata-only resolution; a miss cannot write acceptance
+or establish rollback, and never grants another body, PUT, attempt or cleanup.
+Local retirement does not establish backend teardown or refund capacity. This
+fixture adds no durable spool, admission integration, remote TLS, or public
+dispatch route. Blocking artifact I/O still depends on the trusted reader.
+
+Run against a fresh disposable PostgreSQL 16+ cluster using the Unix fixture
+configuration above:
+
+```sh
+RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
+  cargo test --offline --locked -p flow-store-postgres --lib --features unix-control-test \
+  owned_control::tests::acceptance_tests::exact_completion_ack_loss_and_lock_wait -- --ignored --exact
+```
+
+The fixture covers trusted wrong-version refusal, ordinary success and exact
+replay with no extra GET, withheld `COMMIT` and `ReadyForQuery`, local closure
+and retirement, and independent observation of the committed receipt, canonical
+bundle and outbox. It also observes a real invocation lock wait, a metadata
+miss while the first writer is unresolved, and a separately acknowledged stale
+rejection after native cancellation. It uses a deterministic reader, with no
+S3 service or PUT, and checks that replay adds no attempts or outbox events.
+
+The [role-separated provider replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-ordinary-return-opt-in)
+also joins these owners in one producer attempt: a timely renewal during the
+Python body, a single exact provider verification, and metadata-only resolution
+after the final acceptance acknowledgement is withheld.
+
 ## Restore a native metadata cut
 
 This operator workflow requires a **trusted, current-format full dump of a

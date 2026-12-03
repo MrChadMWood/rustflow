@@ -57,7 +57,7 @@ impl PostgresTasks {
             if tx.execute("UPDATE flow_native_v1.write_reservation SET released = true WHERE generation = $1 AND NOT released", &[&hold.generation])? != 1 {
                 return Err(Error::Invariant);
             }
-            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, policy, true)?;
+            let (attempt, _, generation) = protected::insert_claim(tx, &candidate, 1, worker, lease_ms, policy, true)?.ok_or(Error::Invariant)?;
             let generation = generation.ok_or(Error::Invariant)?;
             if tx.execute("INSERT INTO flow_native_v1.once_recovery_use VALUES ($1,$2,$3)", &[&hold.generation,&attempt,&generation])? != 1 {
                 return Err(Error::Invariant);
@@ -126,7 +126,7 @@ impl PostgresTasks {
 }
 
 pub(super) fn is_selected_replacement(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<bool, Error> {
     Ok(tx

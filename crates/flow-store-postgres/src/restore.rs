@@ -98,7 +98,7 @@ fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), E
 }
 
 fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
-    if preview_materialization::has_route(tx)? || ordinary_object::exists(tx)? {
+    if preview_materialization::has_route(tx)? || ordinary_object::blocks_restore(tx)? {
         return Err(Error::UnsupportedFormat);
     }
     PostgresTasks::require_unlinked_preview_restore(tx)?;

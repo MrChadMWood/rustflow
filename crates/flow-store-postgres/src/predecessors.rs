@@ -19,7 +19,7 @@ impl PostgresTasks {
 }
 
 pub(super) fn successful(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     tasks: &[String],
 ) -> Result<Option<Vec<PredecessorEvidence>>, Error> {

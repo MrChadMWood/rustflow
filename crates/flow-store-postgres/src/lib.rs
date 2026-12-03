@@ -9,6 +9,7 @@ use flow_model::native_task::{
 };
 use flow_model::ordinary_retry::RetryPolicy;
 use postgres::{Client, IsolationLevel, Row, Transaction, types::ToSql};
+use transaction_sql::TransactionSql;
 
 mod bundle;
 #[cfg(target_os = "linux")]
@@ -33,13 +34,21 @@ mod once_recovery;
 mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+))]
+#[doc(hidden)]
+pub mod owned_control;
 mod placement;
 mod predecessors;
 mod preview_materialization;
 mod protected;
 mod reconciliation;
+mod renewal;
 mod repeat;
 mod restore;
+mod transaction_sql;
 mod trigger;
 mod trigger_delivery;
 mod worker_checkpoint;
@@ -55,6 +64,16 @@ pub enum Error {
     Rejected(Rejection),
     PlacementDenied(PlacementDenial),
     Database(postgres::Error),
+    #[cfg(all(
+        unix,
+        any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+    ))]
+    ControlUnacknowledged,
+    #[cfg(all(
+        unix,
+        any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+    ))]
+    StartupExhausted,
     UnsupportedFormat,
     Artifact(flow_model::Error),
     Selection(flow_model::Error),
@@ -84,6 +103,18 @@ impl fmt::Display for Error {
             Self::Rejected(reason) => write!(f, "native task command rejected: {reason:?}"),
             Self::PlacementDenied(_) => f.write_str("native task claim denied by worker placement"),
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
+            #[cfg(all(
+                unix,
+                any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+            ))]
+            Self::ControlUnacknowledged => {
+                f.write_str("PostgreSQL control exchange unacknowledged")
+            }
+            #[cfg(all(
+                unix,
+                any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+            ))]
+            Self::StartupExhausted => f.write_str("PostgreSQL startup allowance exhausted"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
             Self::Selection(reason) => write!(f, "native capture selection failed: {reason}"),
             Self::PreviewSelection(_) => f.write_str("PostgreSQL preview selection refused"),
@@ -151,13 +182,7 @@ impl PostgresTasks {
             client: RefCell::new(client),
             deployment,
         };
-        store.inspect(|tx| {
-            check_format(tx)?;
-            if preview_materialization::has_route(tx)? {
-                return Err(Error::UnsupportedFormat);
-            }
-            Ok(())
-        })?;
+        store.inspect(|tx| verify_attach_format(tx))?;
         Ok(store)
     }
 
@@ -167,16 +192,7 @@ impl PostgresTasks {
     ) -> Result<T, Error> {
         let mut client = self.client.borrow_mut();
         let mut tx = read_transaction(&mut client)?;
-        if tx
-            .query_opt(
-                "SELECT 1 FROM flow_native_v1.deployment
-             WHERE singleton AND namespace = $1 AND incarnation = $2",
-                &[&self.deployment.namespace, &self.deployment.incarnation],
-            )?
-            .is_none()
-        {
-            return Err(Rejection::Inactive.into());
-        }
+        inspect_deployment(&mut tx, &self.deployment)?;
         let value = f(&mut tx)?;
         tx.commit()?;
         Ok(value)
@@ -230,24 +246,46 @@ impl PostgresTasks {
     ) -> Result<T, Error> {
         let mut client = self.client.borrow_mut();
         let mut tx = transaction(&mut client)?;
-        if tx
-            .query_opt(
-                "SELECT 1 FROM flow_native_v1.deployment
-             WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE",
-                &[&self.deployment.namespace, &self.deployment.incarnation],
-            )?
-            .is_none()
-        {
-            return Err(Rejection::Inactive.into());
-        }
+        lock_active_deployment(&mut tx, &self.deployment)?;
         let value = f(&mut tx)?;
         tx.commit()?;
         Ok(value)
     }
 }
 
+fn inspect_deployment(tx: &mut impl TransactionSql, deployment: &Deployment) -> Result<(), Error> {
+    tx.query_opt(
+        "SELECT 1 FROM flow_native_v1.deployment
+         WHERE singleton AND namespace = $1 AND incarnation = $2",
+        &[&deployment.namespace, &deployment.incarnation],
+    )?
+    .ok_or(Rejection::Inactive)?;
+    Ok(())
+}
+
+fn lock_active_deployment(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<(), Error> {
+    tx.query_opt(
+        "SELECT 1 FROM flow_native_v1.deployment
+         WHERE singleton AND namespace = $1 AND incarnation = $2 AND active FOR SHARE",
+        &[&deployment.namespace, &deployment.incarnation],
+    )?
+    .ok_or(Rejection::Inactive)?;
+    Ok(())
+}
+
+fn verify_attach_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
+    check_format(tx)?;
+    if preview_materialization::has_route(tx)? {
+        return Err(Error::UnsupportedFormat);
+    }
+    Ok(())
+}
+
 // Call inside inspect, which checks the exact deployment in this snapshot.
-fn require_active_snapshot(tx: &mut Transaction<'_>) -> Result<(), Error> {
+fn require_active_snapshot(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if tx
         .query_opt(
             "SELECT 1 FROM flow_native_v1.deployment WHERE singleton AND active",
@@ -260,16 +298,18 @@ fn require_active_snapshot(tx: &mut Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
+fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
     let current: bool = tx
         .query_one(
             "SELECT to_regclass('flow_native_v1.deployment_incarnation') IS NOT NULL
                AND to_regclass('flow_native_v1.preview_object_plan') IS NOT NULL
-               AND 2 = (SELECT count(*) FROM pg_catalog.pg_trigger
+               AND 3 = (SELECT count(*) FROM pg_catalog.pg_trigger
                  WHERE NOT tgisinternal AND (tgenabled = 'A' OR
                    (tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica')) AND (
                    (tgrelid = to_regclass('flow_native_v1.invocation') AND tgname = 'close_object_graph'
                     AND tgfoid = to_regprocedure('flow_native_v1.close_object_graph()'))
+                   OR (tgrelid = to_regclass('flow_native_v1.invocation') AND tgname = 'protect_absolute_cutoff'
+                    AND tgfoid = to_regprocedure('flow_native_v1.protect_absolute_cutoff()'))
                    OR (tgrelid = to_regclass('flow_native_v1.preview_object_plan') AND tgname = 'protect_object_plan'
                     AND tgfoid = to_regprocedure('flow_native_v1.protect_object_plan()'))))
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
@@ -312,9 +352,9 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                  SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
                    AND attname = 'captured' AND NOT attisdropped)
-               AND 4 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 5 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.acceptance')
-                   AND attname IN ('bundle', 'bundled', 'consumption', 'reconciled') AND NOT attisdropped)
+                   AND attname IN ('bundle', 'bundled', 'consumption', 'reconciled', 'cutoff_accepted_at_ms') AND NOT attisdropped)
                AND EXISTS (
                  SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.acceptance')
@@ -325,12 +365,12 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.attempt')
                    AND conname = 'attempt_ordinary_retry' AND contype = 'c')
-               AND 10 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND 11 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms') AND NOT attisdropped)
-               AND 4 = (SELECT count(*) FROM pg_catalog.pg_constraint
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'deadline_at_ms') AND NOT attisdropped)
+               AND 5 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v3', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry') AND contype = 'c')",
+                   AND conname IN ('invocation_state_v3', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff') AND contype = 'c' AND convalidated)",
             &[],
         )?
         .get(0);
@@ -340,12 +380,16 @@ fn check_format(tx: &mut Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+const WRITE_SETTINGS: &str =
+    "SET LOCAL search_path TO pg_catalog; SET LOCAL synchronous_commit TO on";
+const READ_SETTINGS: &str = "SET LOCAL search_path TO pg_catalog";
+
 fn transaction(client: &mut Client) -> Result<Transaction<'_>, Error> {
     let mut tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::ReadCommitted)
         .start()?;
-    tx.batch_execute("SET LOCAL search_path TO pg_catalog; SET LOCAL synchronous_commit TO on")?;
+    tx.batch_execute(WRITE_SETTINGS)?;
     Ok(tx)
 }
 
@@ -357,7 +401,7 @@ fn read_transaction(client: &mut Client) -> Result<Transaction<'_>, Error> {
         .isolation_level(IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()?;
-    tx.batch_execute("SET LOCAL search_path TO pg_catalog")?;
+    tx.batch_execute(READ_SETTINGS)?;
     Ok(tx)
 }
 
@@ -385,7 +429,7 @@ fn params(id: &InvocationId) -> [&(dyn ToSql + Sync); 3] {
     [&id.run, &id.revision, &id.task]
 }
 
-fn clock_ms(tx: &mut Transaction<'_>) -> Result<i64, Error> {
+fn clock_ms(tx: &mut impl TransactionSql) -> Result<i64, Error> {
     Ok(tx
         .query_one(
             "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
@@ -405,17 +449,22 @@ struct LockedInvocation {
     once_only: bool,
     retry: Option<RetryPolicy>,
     ordinary: bool,
+    deadline_at_ms: Option<i64>,
+}
+
+fn cap_lease(lease_until_ms: i64, cutoff: Option<i64>) -> i64 {
+    cutoff.map_or(lease_until_ms, |cutoff| lease_until_ms.min(cutoff))
 }
 
 fn lock_invocation(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<Option<LockedInvocation>, Error> {
     read_invocation(tx, id, true)
 }
 
 fn read_invocation(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     lock: bool,
 ) -> Result<Option<LockedInvocation>, Error> {
@@ -424,7 +473,8 @@ fn read_invocation(
                 protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
                 NOT retry_safe AND scope_count = 0 AND protected_binding IS NULL
                 AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
-                AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only
+                AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only,
+                deadline_at_ms
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
         &params(id),
     )?;
@@ -450,6 +500,7 @@ fn read_invocation(
             once_only: row.get(10),
             retry: ordinary_retry::decode_policy(row.try_get(11)?)?,
             ordinary: row.try_get(12)?,
+            deadline_at_ms: row.try_get(13)?,
         })
     })
     .transpose()
@@ -463,7 +514,7 @@ struct LockedAttempt {
 }
 
 fn lock_attempt(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
 ) -> Result<LockedAttempt, Error> {
     let [run, rev, task] = params(&invocation.invocation.id);
@@ -485,7 +536,7 @@ fn lock_attempt(
 }
 
 fn active_fence(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: Option<&LockedInvocation>,
     fence: &Fence,
 ) -> Result<(LockedAttempt, i64), Error> {
@@ -494,18 +545,22 @@ fn active_fence(
         .ok_or(Rejection::Stale)?;
     let attempt = lock_attempt(tx, invocation)?;
     let now = clock_ms(tx)?;
+    let deadline = cap_lease(attempt.deadline, invocation.deadline_at_ms);
     if attempt.id != fence.attempt
         || attempt.worker != fence.worker_incarnation
         || attempt.deployment != fence.deployment.incarnation
-        || now >= attempt.deadline
+        || now >= deadline
     {
         return Err(Rejection::Stale.into());
+    }
+    if deadline != attempt.deadline {
+        return Err(Error::Invariant);
     }
     Ok((attempt, now))
 }
 
 fn end_attempt(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     attempt: &str,
     attempt_state: &str,
@@ -519,7 +574,7 @@ fn end_attempt(
 }
 
 fn set_invocation_state(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     state: &str,
 ) -> Result<(), Error> {
@@ -530,9 +585,13 @@ fn set_invocation_state(
 }
 
 const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epoch,
-                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption, ac.reconciled
+                              w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption, ac.reconciled,
+       (CASE WHEN i.deadline_at_ms IS NULL THEN ac.cutoff_accepted_at_ms IS NULL
+          ELSE ac.cutoff_accepted_at_ms > 0 AND ac.cutoff_accepted_at_ms < a.deadline_ms
+               AND a.deadline_ms <= i.deadline_at_ms END) IS TRUE AS cutoff_valid
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
+    JOIN flow_native_v1.invocation i ON (ac.run, ac.revision, ac.task) = (i.run, i.revision, i.task)
     JOIN flow_native_v1.worker w ON a.worker = w.incarnation
     WHERE ac.commit_id = $1";
 
@@ -635,20 +694,8 @@ impl TaskCommands for PostgresTasks {
     }
 
     fn renew(&mut self, fence: &Fence, lease_ms: u32) -> Result<i64, Error> {
-        validate(valid_fence(fence) && (1..=MAX_LEASE_MS).contains(&lease_ms))?;
-        self.command(|tx| {
-            if fence.deployment != self.deployment {
-                return Err(Rejection::Stale.into());
-            }
-            let invocation = lock_invocation(tx, &fence.invocation)?;
-            let (attempt, now) = active_fence(tx, invocation.as_ref(), fence)?;
-            let deadline = attempt.deadline.max(now + i64::from(lease_ms));
-            tx.execute(
-                "UPDATE flow_native_v1.attempt SET deadline_ms = $2 WHERE id = $1",
-                &[&attempt.id, &deadline],
-            )?;
-            Ok(deadline)
-        })
+        renewal::validate_request(fence, lease_ms)?;
+        self.command(|tx| renewal::decide(tx, &self.deployment, fence, lease_ms))
     }
 
     fn recover_expired(&mut self, id: &InvocationId) -> Result<Recovery, Error> {
@@ -672,7 +719,7 @@ impl TaskCommands for PostgresTasks {
                 _ => return Ok(Recovery::NotExpired),
             }
             let attempt = lock_attempt(tx, &invocation)?;
-            if clock_ms(tx)? < attempt.deadline {
+            if clock_ms(tx)? < cap_lease(attempt.deadline, invocation.deadline_at_ms) {
                 return Ok(Recovery::NotExpired);
             }
             let (state, attempt_state, recovery) = match invocation.invocation.loss_policy {
@@ -711,12 +758,22 @@ impl TaskCommands for PostgresTasks {
 
     fn lookup(&self, commit: &str) -> Result<Option<Receipt>, Error> {
         validate(valid_key(commit))?;
-        self.inspect(|tx| {
-            Ok(tx
-                .query_opt(LOOKUP, &[&commit])?
-                .map(|row| receipt(row, &self.deployment.namespace)))
-        })
+        self.inspect(|tx| lookup_receipt(tx, commit, &self.deployment.namespace))
     }
+}
+
+fn lookup_receipt(
+    tx: &mut impl TransactionSql,
+    commit: &str,
+    namespace: &str,
+) -> Result<Option<Receipt>, Error> {
+    let Some(row) = tx.query_opt(LOOKUP, &[&commit])? else {
+        return Ok(None);
+    };
+    if !row.try_get::<_, bool>("cutoff_valid")? {
+        return Err(Error::Invariant);
+    }
+    Ok(Some(receipt(row, namespace)))
 }
 
 fn cancel_locked(

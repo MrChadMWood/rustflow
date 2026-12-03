@@ -11,6 +11,16 @@ license.workspace = true
 name = "flow"
 path = "src/main.rs"
 
+[[bin]]
+name = "flow-publication-owner"
+path = "src/bin/flow-publication-owner.rs"
+required-features = ["operator-publication-owner"]
+
+[[bin]]
+name = "flow-shared-worker"
+path = "src/bin/flow-shared-worker.rs"
+required-features = ["operator-shared-worker"]
+
 [dependencies]
 flow-model = { path = "../flow-model" }
 flow-core = { path = "../flow-core" }
@@ -25,9 +35,20 @@ rustix.workspace = true
 flow-store-postgres = { path = "../flow-store-postgres" }
 postgres = "=0.19.14"
 
+[target.'cfg(unix)'.dev-dependencies]
+flow-store-postgres = { path = "../flow-store-postgres", features = ["unix-control-test"] }
+tokio-postgres = "=0.7.18"
+
+[features]
+# Enables an explicit disposable transport fixture, not a shipped selector.
+remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
+operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
+operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["net", "time"] }
 serde.workspace = true
+tokio-postgres = { version = "=0.7.18", optional = true }
 
 [lints]
 workspace = true

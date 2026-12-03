@@ -87,7 +87,7 @@ impl PostgresTasks {
 
 /// Progress writers and protected claims lock one consumer scope; collisions only serialize
 /// unrelated work and never enter the identity or lookup predicates.
-pub(super) fn lock_scope(tx: &mut Transaction<'_>, scope: &str) -> Result<(), Error> {
+pub(super) fn lock_scope(tx: &mut impl TransactionSql, scope: &str) -> Result<(), Error> {
     tx.query_one(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 719032))",
         &[&scope],

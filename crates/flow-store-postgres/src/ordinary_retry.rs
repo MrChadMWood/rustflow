@@ -109,11 +109,23 @@ pub(super) fn verify_preview_pins(
     retry: Option<RetryPolicy>,
     binding: Option<&[u8]>,
 ) -> Result<(), Error> {
+    verify_preview_pins_with_cutoff(tx, invocation, predecessors, retry, binding, None)
+}
+
+pub(super) fn verify_preview_pins_with_cutoff(
+    tx: &mut Transaction<'_>,
+    invocation: &Invocation,
+    predecessors: &[String],
+    retry: Option<RetryPolicy>,
+    binding: Option<&[u8]>,
+    cutoff: Option<i64>,
+) -> Result<(), Error> {
     let prior = read_invocation(tx, &invocation.id, false)?.ok_or(Rejection::Stale)?;
     if !prior.ordinary
         || &prior.invocation != invocation
         || prior.predecessors != predecessors
         || prior.retry != retry
+        || prior.deadline_at_ms != cutoff
         || prior.placement.as_deref() != binding
         || !write_scope::matches_declaration(tx, &invocation.id, None)?
     {
@@ -148,7 +160,7 @@ struct Scheduled {
 }
 
 fn scheduled(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
 ) -> Result<Option<Scheduled>, Error> {
     let Some(policy) = invocation.retry else {
@@ -177,7 +189,7 @@ fn scheduled(
 // Called with the invocation locked; reads the immutable audit and uses a
 // fresh database clock, never the time of an earlier discovery page.
 pub(super) fn claimable(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
     deployment: &Deployment,
     placement: &placement::Head,

@@ -208,7 +208,8 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             let (attempt, _, generation) =
-                protected::insert_claim(tx, &replacement, 1, worker, lease_ms, policy, true)?;
+                protected::insert_claim(tx, &replacement, 1, worker, lease_ms, policy, true)?
+                    .ok_or(Error::Invariant)?;
             let generation = generation.ok_or(Error::Invariant)?;
             if tx.execute(
                 "INSERT INTO flow_native_v1.non_start_use VALUES ($1,$2,$3)",

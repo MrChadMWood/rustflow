@@ -7,6 +7,7 @@ use flow_model::{
     result_bundle::ResultBundle,
 };
 use flow_store::native_task::local_preview::{NAMESPACE, RUN, failed_outcome};
+use std::collections::BTreeMap;
 
 const MAX_PLAN_BYTES: usize = 65_536;
 // A version ID can itself be 1024 bytes. This is a metadata bound, not an
@@ -30,13 +31,33 @@ impl PostgresTasks {
         tasks: &[PreviewSubmission<'_>],
         objects: &ObjectPlan,
     ) -> Result<(), Error> {
-        let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        self.submit_shared_object_plan_with_deadlines(tasks, objects, &BTreeMap::new())
+    }
+
+    /// Install a fresh shared object/scalar graph with optional immutable,
+    /// per-task absolute Unix-ms cutoffs. Missing keys retain unbounded task
+    /// authority (still subject to renewable leases). Past cutoffs are valid
+    /// pins but do not authorize new dispatches.
+    pub fn submit_shared_object_plan_with_deadlines(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<(), Error> {
+        let (digest, bytes) = validate_request(&self.deployment, tasks, objects, deadlines)?;
         self.command(|tx| {
             local_preview::prepare_fresh_plan(tx, &self.deployment)?;
-            if local_preview::has_link(tx)? || exists(tx)? {
+            if placement::lock_head(tx, false)?.is_some()
+                || local_preview::has_link(tx)?
+                || exists(tx)?
+            {
                 return Err(Rejection::Conflict.into());
             }
-            local_preview::insert_plan(tx, tasks, &Default::default())?;
+            local_preview::insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
+                placement::CompletionPin::SharedObject(
+                    deadlines.get(&task.invocation.id.task).copied(),
+                )
+            })?;
             tx.execute(
                 "INSERT INTO flow_native_v1.preview_object_plan VALUES (true, $1, $2, $3)",
                 &[&tasks[0].invocation.id.revision, &digest, &bytes],
@@ -52,7 +73,18 @@ impl PostgresTasks {
         tasks: &[PreviewSubmission<'_>],
         objects: &ObjectPlan,
     ) -> Result<(), Error> {
-        let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
+        self.verify_shared_object_plan_with_deadlines(tasks, objects, &BTreeMap::new())
+    }
+
+    /// Compare the retained graph, codecs, and exact cutoff presence and values.
+    /// Time passing does not change the outcome of this metadata verification.
+    pub fn verify_shared_object_plan_with_deadlines(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        deadlines: &BTreeMap<String, i64>,
+    ) -> Result<(), Error> {
+        let (digest, bytes) = validate_request(&self.deployment, tasks, objects, deadlines)?;
         self.inspect_preview(|tx| {
             let plan = read(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
             if plan.revision != tasks[0].invocation.id.revision
@@ -65,12 +97,13 @@ impl PostgresTasks {
                 return Err(Rejection::Conflict.into());
             }
             for task in tasks {
-                ordinary_retry::verify_preview_pins(
+                ordinary_retry::verify_preview_pins_with_cutoff(
                     tx,
                     task.invocation,
                     task.predecessors,
                     None,
                     None,
+                    deadlines.get(&task.invocation.id.task).copied(),
                 )?;
             }
             Ok(())
@@ -82,6 +115,7 @@ fn validate_request(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
+    deadlines: &BTreeMap<String, i64>,
 ) -> Result<(String, Vec<u8>), Error> {
     validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
@@ -97,6 +131,12 @@ fn validate_request(
             .keys()
             .all(|name| tasks.iter().any(|task| task.invocation.id.task == *name)),
     )?;
+    validate(
+        deadlines.len() <= tasks.len()
+            && deadlines.iter().all(|(key, cutoff)| {
+                *cutoff > 0 && tasks.iter().any(|task| task.invocation.id.task == *key)
+            }),
+    )?;
     let bytes = serde_json::to_vec(objects).map_err(|_| Rejection::Invalid)?;
     validate(bytes.len() <= MAX_PLAN_BYTES)?;
     Ok((digest, bytes))
@@ -111,8 +151,19 @@ pub(super) fn exists(tx: &mut Transaction<'_>) -> Result<bool, Error> {
         .try_get(0)?)
 }
 
+// Both restore routes deliberately exclude shared objects. Do not treat a
+// partial cut missing its object plan as a restorable unbounded scalar graph.
+pub(super) fn blocks_restore(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    Ok(tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan)
+             OR EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE deadline_at_ms IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM flow_native_v1.acceptance WHERE cutoff_accepted_at_ms IS NOT NULL)",
+        &[],
+    )?.try_get(0)?)
+}
+
 pub(super) fn read(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
 ) -> Result<Option<RetainedPlan>, Error> {
     if deployment.namespace != NAMESPACE {
@@ -161,7 +212,7 @@ pub(super) fn matches_failure(digest: &str) -> bool {
 impl RetainedPlan {
     pub(super) fn codec<'a>(
         &'a self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
         locked: &LockedInvocation,
     ) -> Result<Option<&'a ObjectCodec>, Error> {
         let pins = &locked.invocation;
@@ -172,6 +223,8 @@ impl RetainedPlan {
             || !locked.ordinary
             || locked.placement.is_some()
             || locked.retry.is_some()
+            || locked.epoch > 1
+            || locked.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !write_scope::matches_declaration(tx, &pins.id, None)?
         {
             return Err(Error::Invariant);
@@ -181,7 +234,7 @@ impl RetainedPlan {
 
     fn validate_result(
         &self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
         invocation: &LockedInvocation,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
@@ -202,8 +255,20 @@ impl RetainedPlan {
     }
 }
 
+pub(super) fn check_cutoff_route(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+) -> Result<(), Error> {
+    if invocation.deadline_at_ms.is_some() {
+        let plan = read(tx, deployment)?.ok_or(Error::Invariant)?;
+        plan.codec(tx, invocation)?;
+    }
+    Ok(())
+}
+
 pub(super) fn validate_completion(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     invocation: &LockedInvocation,
     completion: &Completion,
@@ -212,12 +277,14 @@ pub(super) fn validate_completion(
 ) -> Result<(), Error> {
     if let Some(plan) = read(tx, deployment)? {
         plan.validate_result(tx, invocation, completion, bundle, ordinary)?;
+    } else if invocation.deadline_at_ms.is_some() {
+        return Err(Error::Invariant);
     }
     Ok(())
 }
 
 pub(super) fn validate_replay(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     completion: &Completion,
     bundle: Option<&ResultBundle>,
@@ -233,4 +300,62 @@ pub(super) fn validate_replay(
             })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_model::identity::blob_digest;
+
+    #[test]
+    fn shared_deadline_pins_allow_mixed_and_past_cutoffs_but_not_retry() {
+        let deployment = Deployment {
+            namespace: NAMESPACE.into(),
+            incarnation: "fixture".into(),
+        };
+        let objects = ObjectPlan {
+            outputs: BTreeMap::from([(
+                "producer".into(),
+                ObjectCodec {
+                    id: flow_model::ordinary_object::CodecId::Json,
+                    version: 1,
+                    max_bytes: 64,
+                    module: None,
+                },
+            )]),
+        };
+        let revision = blob_digest(b"deadline graph");
+        let invocations = ["producer", "scalar"].map(|name| Invocation {
+            id: InvocationId {
+                run: RUN.into(),
+                revision: revision.clone(),
+                task: name.into(),
+            },
+            definition: revision.clone(),
+            inputs: blob_digest(name.as_bytes()),
+            output_contract: objects.digest(),
+            loss_policy: LossPolicy::Hold,
+        });
+        let mut tasks = invocations.each_ref().map(|invocation| PreviewSubmission {
+            invocation,
+            predecessors: &[],
+            retry: None,
+        });
+        let exact = BTreeMap::from([("producer".into(), i64::MAX), ("scalar".into(), 1)]);
+        assert!(validate_request(&deployment, &tasks, &objects, &exact).is_ok());
+        for invalid in [
+            BTreeMap::from([("unknown".into(), 1)]),
+            BTreeMap::from([("scalar".into(), 0)]),
+        ] {
+            assert!(matches!(
+                validate_request(&deployment, &tasks, &objects, &invalid),
+                Err(Error::Rejected(Rejection::Invalid))
+            ));
+        }
+        tasks[0].retry = Some(RetryPolicy::fixed(1));
+        assert!(matches!(
+            validate_request(&deployment, &tasks, &objects, &exact),
+            Err(Error::Rejected(Rejection::Invalid))
+        ));
+    }
 }
