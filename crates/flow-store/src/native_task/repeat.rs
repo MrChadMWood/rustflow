@@ -68,6 +68,9 @@ impl SqliteTaskStore {
             if live.as_ref() != Some(&decision.original) { return Ok(None); }
             let candidate = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
             let (pinned, _) = consumption::read_intent_pins(tx, id, &authority.namespace)?.ok_or(CommandError::Format)?;
+            if super::ordered_consumption::applies(tx, &pinned)? {
+                return Ok(None);
+            }
             if intent != &pinned || writes != &decision.original.writes { return Err(Rejection::Conflict.into()); }
             if candidate.epoch != 0 || candidate.state != "ready"
                 || !non_start::inputs_match_commit(tx, &pinned, None)?
@@ -229,6 +232,11 @@ fn check_pins(
         consumption::read_intent_pins(conn, id, namespace)?.ok_or(CommandError::Format)?;
     let (new_intent, new_binding) =
         consumption::read_intent_pins(conn, replacement, namespace)?.ok_or(CommandError::Format)?;
+    if super::ordered_consumption::applies(conn, &intent)?
+        || super::ordered_consumption::applies(conn, &new_intent)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
     protected::validate_attempt_keys(conn, &hold.attempt, &binding, namespace)?;
     validate_deliberate_repeat(
         request,

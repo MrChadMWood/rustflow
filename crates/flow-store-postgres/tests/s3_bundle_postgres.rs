@@ -28,6 +28,8 @@ use postgres::{Client, Config, NoTls};
 
 #[path = "support/replacement_worker.rs"]
 mod replacement_worker;
+#[path = "support/ordered_capture.rs"]
+mod ordered_capture;
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const BUCKET: &str = "native-fixture";

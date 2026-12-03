@@ -13,7 +13,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod named;
+pub use named::{NamedReturnBundle, NamedReturnContract, NamedReturns};
+
 const FORMAT: &str = "result-bundle-v1";
+const SUCCESS_FIELDS: &[&str] = &[
+    "format",
+    "workspace",
+    "status",
+    "returned",
+    "outputs",
+    "checks",
+];
 const INVALID: Error = Error("INVALID_RESULT_BUNDLE");
 const RESOURCE_LIMIT: Error = Error("RESOURCE_LIMIT");
 const WIRE: Limits = Limits {
@@ -651,10 +662,39 @@ pub enum ProposedOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultBundle {
+pub struct ResultBundle<P = ProposedOutcome> {
     workspace: String,
-    proposal: ProposedOutcome,
+    proposal: P,
     canonical: Vec<u8>,
+}
+
+impl<P> ResultBundle<P> {
+    fn from_wire(workspace: &str, proposal: P, wire: &Value) -> Result<Self, Error> {
+        let canonical = identity::canonical_with_signed_i64(wire, WIRE)?;
+        Ok(Self {
+            workspace: workspace.to_owned(),
+            proposal,
+            canonical,
+        })
+    }
+
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    pub fn proposal(&self) -> &P {
+        &self.proposal
+    }
+
+    pub fn canonical_bytes(&self) -> &[u8] {
+        &self.canonical
+    }
+
+    /// Exact SHA-256 over the canonical, version-tagged bundle. A completion
+    /// caller must separately bind the fence, commit ID and status.
+    pub fn outcome_digest(&self) -> String {
+        identity::blob_digest(self.canonical_bytes())
+    }
 }
 
 impl ResultBundle {
@@ -700,12 +740,8 @@ impl ResultBundle {
                 return Err(Error("DUPLICATE_RESULT_EVIDENCE"));
             }
         }
-        let canonical = identity::canonical_with_signed_i64(&wire(workspace, &proposal), WIRE)?;
-        Ok(Self {
-            workspace: workspace.to_owned(),
-            proposal,
-            canonical,
-        })
+        let wire = wire(workspace, &proposal);
+        Self::from_wire(workspace, proposal, &wire)
     }
 
     /// Strict bounded wire admission. Field order and order within evidence
@@ -722,17 +758,7 @@ impl ResultBundle {
                 ProposedOutcome::Failed
             }
             "SUCCEEDED" => {
-                fields(
-                    &wire,
-                    &[
-                        "format",
-                        "workspace",
-                        "status",
-                        "returned",
-                        "outputs",
-                        "checks",
-                    ],
-                )?;
+                fields(&wire, SUCCESS_FIELDS)?;
                 let outputs = wire["outputs"].as_array().ok_or(INVALID)?;
                 let checks = wire["checks"].as_array().ok_or(INVALID)?;
                 if outputs.len().saturating_add(checks.len()) > MAX_EVIDENCE {
@@ -750,10 +776,6 @@ impl ResultBundle {
             _ => return Err(INVALID),
         };
         Self::new(workspace, proposal)
-    }
-
-    pub fn workspace(&self) -> &str {
-        &self.workspace
     }
 
     /// The bounded inline return subset admitted by the native stores.
@@ -853,25 +875,11 @@ impl ResultBundle {
         }
     }
 
-    pub fn proposal(&self) -> &ProposedOutcome {
-        &self.proposal
-    }
-
     pub fn status(&self) -> OutcomeStatus {
         match self.proposal {
             ProposedOutcome::Succeeded { .. } => OutcomeStatus::Succeeded,
             ProposedOutcome::Failed => OutcomeStatus::Failed,
         }
-    }
-
-    pub fn canonical_bytes(&self) -> &[u8] {
-        &self.canonical
-    }
-
-    /// Exact SHA-256 over the canonical, version-tagged bundle. A completion
-    /// caller must separately bind the fence, commit ID and status.
-    pub fn outcome_digest(&self) -> String {
-        identity::blob_digest(self.canonical_bytes())
     }
 
     /// Enumerate all proposed new artifact references for validation before
@@ -1010,8 +1018,17 @@ fn wire(workspace: &str, proposal: &ProposedOutcome) -> Value {
                 Coverage::Materialized(reference) => json!({"kind":"materialized","binding":entry.binding,"coordinate":entry.coordinate,"artifact":reference.to_value()}),
                 Coverage::LateReportedMaterialization { scope, artifact } => json!({"kind":"late_reported_materialization","binding":entry.binding,"coordinate":entry.coordinate,"scope":scope,"artifact":artifact.to_value()}),
             }).collect();
-            json!({"format":FORMAT,"workspace":workspace,"status":"SUCCEEDED",
-                "returned":returned,"outputs":outputs,"checks":checks})
+            success_wire(workspace, returned, &outputs, checks)
         }
     }
+}
+
+fn success_wire(
+    workspace: &str,
+    returned: Value,
+    outputs: &[Value],
+    checks: &[ProposedCheck],
+) -> Value {
+    json!({"format":FORMAT,"workspace":workspace,"status":"SUCCEEDED",
+        "returned":returned,"outputs":outputs,"checks":checks})
 }

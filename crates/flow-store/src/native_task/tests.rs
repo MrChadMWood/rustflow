@@ -163,7 +163,9 @@ fn ready_sweep_bounds_blocked_pages_and_revisits_newly_unblocked_work() {
     let sql = format!("EXPLAIN QUERY PLAN {}", include_str!("ready.sql"));
     let mut plan = observed.conn.prepare(&sql).unwrap();
     let details = plan
-        .query_map(params!["", "", "", 32], |row| row.get::<_, String>(3))
+        .query_map(params!["", "", "", 32, Option::<&str>::None], |row| {
+            row.get::<_, String>(3)
+        })
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();

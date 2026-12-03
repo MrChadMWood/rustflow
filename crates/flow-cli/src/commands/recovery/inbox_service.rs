@@ -1,4 +1,5 @@
 use super::{Error, INVALID, Path, number, stable};
+pub(super) use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_model::{
     native_consumption::ProtectedConsumptionReconciliation,
     native_dispatch_gate::{DispatchGateSealRecord, SealDispatchGate},
@@ -21,7 +22,6 @@ use flow_runtime::{
             InboxHoldSelector, endpoint_mode, serve_eligibility_once, serve_held_resolution_once,
             serve_once, serve_repeat_once, serve_seal_once, serve_stop_once, submit,
             submit_eligibility, submit_held_resolution, submit_repeat, submit_seal, submit_stop,
-            trusted_parents,
         },
         unix_inbox_stop::{InboxStop, InboxStopGrant},
         unix_once::{
@@ -38,10 +38,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    fs::{self, Metadata, OpenOptions},
-    io::Read,
+    fs,
     os::unix::{
-        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::UnixListener,
     },
     path::PathBuf,
@@ -470,30 +469,6 @@ fn serve(config_path: &Path, mode: &str) -> Result<Value, Error> {
     serve_config(config, mode, uid)
 }
 
-pub(in crate::commands) fn read_private_config<T: serde::de::DeserializeOwned>(
-    config_path: &Path,
-    uid: u32,
-    limit: u64,
-) -> Result<T, Error> {
-    trusted_parents(config_path, uid).map_err(|_| CONFIG)?;
-    private_metadata(&fs::symlink_metadata(config_path).map_err(|_| CONFIG)?, uid)?;
-    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags as i32)
-        .open(config_path)
-        .map_err(|_| CONFIG)?;
-    private_metadata(&file.metadata().map_err(|_| CONFIG)?, uid)?;
-    let mut raw = Vec::new();
-    file.take(limit + 1)
-        .read_to_end(&mut raw)
-        .map_err(|_| CONFIG)?;
-    if raw.len() as u64 > limit || raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err(CONFIG);
-    }
-    serde_json::from_slice(&raw).map_err(|_| CONFIG)
-}
-
 fn serve_config(config: Config, mode: &str, uid: u32) -> Result<Value, Error> {
     use config_key as key;
     let seal_mode = mode == "serve-seal-once";
@@ -763,17 +738,6 @@ fn serve_config(config: Config, mode: &str, uid: u32) -> Result<Value, Error> {
     Ok(json!({"served":true}))
 }
 
-pub(in crate::commands) fn validate_private_database(path: &Path, uid: u32) -> Result<(), Error> {
-    trusted_parents(path, uid).map_err(|_| CONFIG)?;
-    // SQLite opens sidecars by name. A shared sticky directory is not
-    // sufficient as the immediate database parent.
-    let parent = fs::symlink_metadata(path.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
-    if parent.uid() != uid || parent.mode() & 0o022 != 0 {
-        return Err(CONFIG);
-    }
-    private_metadata(&fs::symlink_metadata(path).map_err(|_| CONFIG)?, uid)
-}
-
 pub(super) fn bind_private(
     path: PathBuf,
     uid: u32,
@@ -812,13 +776,6 @@ impl From<SealHoldReason> for HoldReason {
             SealHoldReason::CancelledAfterAdmission => Self::CancelledAfterAdmission,
         }
     }
-}
-
-fn private_metadata(meta: &Metadata, uid: u32) -> Result<(), Error> {
-    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-        return Err(CONFIG);
-    }
-    Ok(())
 }
 
 pub(super) struct SocketEntry {

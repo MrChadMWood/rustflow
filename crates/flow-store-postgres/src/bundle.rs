@@ -148,13 +148,16 @@ pub(super) fn read_bundle(
     commit: &str,
     deployment: &Deployment,
 ) -> Result<Option<ResultBundle>, Error> {
+    if named_returns::read_accepted(tx, commit, &deployment.namespace)?.is_some() {
+        return Ok(None);
+    }
     let Some(row) = tx.query_opt(
                 "SELECT a.bundle, coalesce(c.batch_digest, a.outcome), a.run, a.revision, a.task,
                         a.succeeded AND NOT a.captured AND NOT a.reconciled
                           AND a.consumption IS NULL AND c.commit_id IS NULL, i.output_contract
                  FROM flow_native_v1.acceptance a LEFT JOIN flow_native_v1.source_capture c USING (commit_id)
                  JOIN flow_native_v1.invocation i ON (i.run,i.revision,i.task) = (a.run,a.revision,a.task)
-                 WHERE a.commit_id = $1 AND a.bundled",
+                 WHERE a.commit_id = $1 AND a.bundled AND NOT i.named_only AND NOT a.named_bundle",
                 &[&commit],
             )? else {
                 return Ok(None);
@@ -295,10 +298,10 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
         "DECLARE restored_bundles NO SCROLL CURSOR FOR
          SELECT a.bundle, coalesce(c.batch_digest, a.outcome), i.run, i.revision, i.task, i.output_contract,
                 i.required_outputs, a.succeeded, c.batch_digest IS NOT NULL, i.ordinary_retry_delay_ms IS NOT NULL,
-                a.captured OR a.reconciled OR a.consumption IS NOT NULL
+                a.captured OR a.reconciled OR a.consumption IS NOT NULL, i.named_only OR i.named_returns IS NOT NULL OR coalesce(a.named_bundle, false), a.commit_id
          FROM flow_native_v1.invocation i LEFT JOIN flow_native_v1.acceptance a USING (run,revision,task)
          LEFT JOIN flow_native_v1.source_capture c ON c.commit_id = a.commit_id
-         WHERE i.required_outputs IS NOT NULL OR a.bundled OR i.output_contract = $1",
+         WHERE i.required_outputs IS NOT NULL OR a.bundled OR i.output_contract = $1 OR i.named_only OR i.named_returns IS NOT NULL OR a.named_bundle",
         &[&flow_model::result_bundle::late_reported_output_contract()],
     )?;
     loop {
@@ -307,6 +310,19 @@ pub(super) fn validate_history(tx: &mut Transaction<'_>, namespace: &str) -> Res
             break;
         }
         for row in rows {
+            if row.try_get::<_, bool>(11)? {
+                if let Some(commit) = row.try_get::<_, Option<&str>>(12)? {
+                    named_returns::read_accepted(tx, commit, namespace)?;
+                } else {
+                    let id = InvocationId {
+                        run: row.try_get(2)?,
+                        revision: row.try_get(3)?,
+                        task: row.try_get(4)?,
+                    };
+                    named_returns::read_contract(tx, &id)?.ok_or(Error::Invariant)?;
+                }
+                continue;
+            }
             let bytes: Option<&[u8]> = row.try_get(0)?;
             let bundle = bytes
                 .map(|bytes| decode_bytes(bytes, row.try_get(1)?, namespace))

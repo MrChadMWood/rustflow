@@ -1,0 +1,248 @@
+//! Private runner authority: an exact native admission owns the output stages.
+use super::*;
+use crate::{
+    artifact_verification::named_returns::NamedReturnStorage, native_artifacts::LocalArtifacts,
+    ordinary_output_stage,
+};
+use flow_model::{
+    ordinary_object::{MAX_OBJECT_BYTES, ObjectFailure},
+    result_bundle::{NamedReturnBundle, NamedReturnContract},
+};
+use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, time::Instant};
+
+/// In-memory runner binding, not a sandbox or a serializable dispatch token.
+#[doc(hidden)]
+pub struct LocalNamedAttempt {
+    admission: Admission,
+    contract: NamedReturnContract,
+    stages: BTreeMap<String, File>,
+    installed: Option<NamedReturnBundle>,
+}
+
+impl LocalNamedAttempt {
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
+    pub fn writers(&self) -> std::result::Result<Vec<OwnedFd>, ObjectFailure> {
+        if self.stages.len() != self.contract.slots().len() {
+            return Err(ObjectFailure::OutputWrite);
+        }
+        self.stages
+            .values()
+            .map(|file| {
+                rustix::io::fcntl_dupfd_cloexec(file, 0).map_err(|_| ObjectFailure::OutputWrite)
+            })
+            .collect()
+    }
+
+    /// Consume the actual attempt-owned stages, not caller-supplied references.
+    pub fn install(
+        &mut self,
+        sizes: &BTreeMap<String, u64>,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> std::result::Result<(), ObjectFailure> {
+        if self.installed.is_some()
+            || !self.stages.keys().eq(self.contract.slots().keys())
+            || !sizes.keys().eq(self.stages.keys())
+        {
+            return Err(ObjectFailure::OutputWrite);
+        }
+        if sizes
+            .iter()
+            .any(|(name, size)| *size > self.contract.slots()[name].max_bytes)
+        {
+            return Err(ObjectFailure::SizeLimit);
+        }
+        let mut refs = Vec::with_capacity(self.stages.len());
+        for (name, file) in std::mem::take(&mut self.stages) {
+            let reference = ordinary_output_stage::install(
+                file,
+                cas,
+                self.contract.slots()[&name].max_bytes,
+                sizes[&name],
+                deadline,
+            )?;
+            refs.push((name, reference));
+        }
+        self.installed = Some(
+            NamedReturnBundle::new_named(local_preview::NAMESPACE, &self.contract, refs)
+                .map_err(|_| ObjectFailure::OutputWrite)?,
+        );
+        Ok(())
+    }
+}
+
+/// Only this module constructs the additional authority checked by the writer.
+pub(super) enum Authority<'a> {
+    Producer(&'a LocalNamedAttempt),
+    Consumer(&'a LocalNamedConsumer),
+}
+impl Authority<'_> {
+    pub(super) fn check(
+        &self,
+        tx: &Connection,
+        completion: &Completion,
+        contract: Option<&NamedReturnContract>,
+        named: Option<&NamedReturnBundle>,
+        ordinary: Option<&flow_model::result_bundle::ResultBundle>,
+    ) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Producer(attempt) => {
+                if attempt.admission.fence != completion.fence
+                    || Some(&attempt.contract) != contract
+                    || ordinary.is_some()
+                    || (completion.status == OutcomeStatus::Succeeded
+                        && (named.is_none() || attempt.installed.as_ref() != named))
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                super::preview_retry::verify_pins(
+                    tx,
+                    &attempt.admission.invocation,
+                    &[],
+                    None,
+                    None,
+                )?;
+                Ok(None)
+            }
+            Self::Consumer(attempt) if contract.is_none() && named.is_none() => {
+                attempt.check(tx, completion, ordinary).map(Some)
+            }
+            _ => Err(Rejection::Conflict.into()),
+        }
+    }
+}
+
+impl SqliteTaskStore {
+    /// Claim through the ordinary native fence transition, with exact private plan pins.
+    #[doc(hidden)]
+    pub fn claim_local_named_plan(
+        &mut self,
+        invocation: &Invocation,
+        contract: &NamedReturnContract,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<LocalNamedAttempt>> {
+        require(
+            super::named_returns::local_shape(contract)
+                && super::named_return_evidence::matches_invocation(contract, invocation)
+                && invocation.id.run == local_preview::RUN,
+        )?;
+        // Prepare anonymous stages before attempting the mutation. An allocation
+        // refusal cannot strand an acknowledged claim or create an attempt.
+        let mut stages = BTreeMap::new();
+        for (name, codec) in contract.slots() {
+            use rustix::fs::{self, MemfdFlags, Mode};
+            let failed = || CommandError::Artifact(flow_model::Error("NAMED_STAGE_CREATE"));
+            let file = File::from(
+                fs::memfd_create(
+                    "rustflow-ordinary-object",
+                    MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+                )
+                .map_err(|_| failed())?,
+            );
+            fs::fchmod(&file, Mode::from_raw_mode(0o600)).map_err(|_| failed())?;
+            ordinary_output_stage::prepare(&file, codec.max_bytes).map_err(|_| failed())?;
+            stages.insert(name.clone(), file);
+        }
+        self.claim_inner(
+            &invocation.id,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::LocalNamed {
+                invocation,
+                contract,
+            },
+        )
+        .map(|admission| {
+            admission.map(|admission| LocalNamedAttempt {
+                admission,
+                contract: contract.clone(),
+                stages,
+                installed: None,
+            })
+        })
+    }
+
+    /// Fresh success is derived from the admitted attempt's installed stages.
+    #[doc(hidden)]
+    pub fn complete_local_named_staged(
+        &mut self,
+        attempt: &LocalNamedAttempt,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt> {
+        let bundle = attempt.installed.as_ref().ok_or(Rejection::Conflict)?;
+        let completion = completion(attempt, bundle.status(), bundle.outcome_digest());
+        // Exact replay is metadata-only. A commit-ID collision is compared
+        // by the existing writer and cannot acquire new publication authority.
+        if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
+            return self.complete_with(
+                &completion,
+                None,
+                None,
+                None,
+                false,
+                Some(super::named_return_evidence::Evidence::Replay(bundle)),
+                Some(Authority::Producer(attempt)),
+            );
+        }
+        let storage = NamedReturnStorage::default().with_local(cas);
+        let verified = storage
+            .verify(
+                &self.deployment.namespace,
+                &attempt.contract,
+                bundle,
+                MAX_OBJECT_BYTES,
+                deadline,
+            )
+            .map_err(CommandError::Artifact)?;
+        self.complete_with(
+            &completion,
+            None,
+            None,
+            None,
+            false,
+            Some(super::named_return_evidence::Evidence::Verified(verified)),
+            Some(Authority::Producer(attempt)),
+        )
+    }
+
+    /// Definitive failure from the admitted runner; unknown exchanges do not call this.
+    #[doc(hidden)]
+    pub fn fail_local_named_attempt(
+        &mut self,
+        attempt: &LocalNamedAttempt,
+        failure: Option<ObjectFailure>,
+    ) -> Result<Receipt> {
+        let completion = completion(
+            attempt,
+            OutcomeStatus::Failed,
+            failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
+        );
+        self.complete_with(
+            &completion,
+            None,
+            None,
+            None,
+            false,
+            None,
+            Some(Authority::Producer(attempt)),
+        )
+    }
+}
+
+fn completion(attempt: &LocalNamedAttempt, status: OutcomeStatus, outcome: String) -> Completion {
+    let fence = attempt.admission.fence.clone();
+    let commit = format!("local:{}", fence.attempt);
+    Completion {
+        fence,
+        commit,
+        status,
+        outcome,
+    }
+}

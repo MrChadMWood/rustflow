@@ -1,10 +1,10 @@
 WITH candidates AS MATERIALIZED (
-    SELECT run, revision, task, predecessors FROM invocation INDEXED BY invocation_gated_ready
+    SELECT run, revision, task, predecessors, gated_recipe FROM invocation INDEXED BY invocation_gated_ready
     WHERE state = 'ready' AND gated_recipe IS NOT NULL AND (run, revision, task) > (?1, ?2, ?3)
     ORDER BY run, revision, task LIMIT ?4
 )
 SELECT i.run, i.revision, i.task,
-    NOT EXISTS (
+    json_extract(i.gated_recipe, '$[0]') = 'rustflow/exact-capture-request/v1' AND NOT EXISTS (
         SELECT 1 FROM json_each(i.predecessors) p
         WHERE NOT EXISTS (
             SELECT 1 FROM accepted a

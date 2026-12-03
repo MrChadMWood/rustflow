@@ -44,6 +44,8 @@ impl ObjectCodec {
 
 /// The graph's shared output contract. Tasks missing from `outputs` use inline
 /// scalars. Retain this value alongside its digest, not just the digest.
+/// The opt-in per-task [`crate::result_bundle::NamedReturnContract`] reuses
+/// `ObjectCodec` but is not admitted by this single-return graph plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectPlan {

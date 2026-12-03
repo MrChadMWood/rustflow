@@ -19,7 +19,10 @@ pub(super) fn deadline_graph(conn: &Connection) -> Result<bool> {
 }
 
 pub(super) fn closed_preview_graph(conn: &Connection) -> Result<bool> {
-    Ok(control_graph(conn)? || deadline_graph(conn)? || object_graph(conn)?)
+    Ok(control_graph(conn)?
+        || deadline_graph(conn)?
+        || object_graph(conn)?
+        || super::named_returns::local_graph(conn)?)
 }
 
 pub(super) fn object_graph(conn: &Connection) -> Result<bool> {

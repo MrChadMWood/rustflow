@@ -149,7 +149,7 @@ impl PinnedSpace {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct PartitionSelection {
     space_revision_id: String,
     member_index: usize,
@@ -158,6 +158,25 @@ pub struct PartitionSelection {
 }
 
 impl PartitionSelection {
+    /// Construct an exact selection from already pinned space/TIME records.
+    /// The caller authenticates their membership and visibility at its cut.
+    pub fn for_member(
+        space: &PinnedSpace,
+        member_index: usize,
+        time: Option<&time::InvocationTimePin>,
+    ) -> Result<Self, Error> {
+        structural_index(member_index)?;
+        let selected =
+            Self::retain_fields(space.id(), member_index, time.map(|pin| pin.binding_id()));
+        match time {
+            Some(pin) => pin.fields().validate_selection(&selected, space)?,
+            None => {
+                selected.member(space)?;
+            }
+        }
+        Ok(selected)
+    }
+
     pub fn parse(input: &Value, limits: Limits) -> Result<Self, Error> {
         let (space_revision_id, member_index, time_axis_binding_id) = Self::fields(input, limits)?;
         Ok(Self::retain_fields(

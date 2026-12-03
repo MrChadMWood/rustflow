@@ -17,6 +17,7 @@ pub(super) struct ProtectedClaim<'a> {
     pub(super) admission: &'a ProtectedAdmission,
     pub(super) intent: Option<&'a ProtectedConsumptionIntent>,
     pub(super) gated: bool,
+    pub(super) ordered: bool,
 }
 
 fn keys(raw: &str, namespace: &str) -> Result<(String, Vec<String>), Error> {
@@ -115,6 +116,7 @@ impl PostgresTasks {
                 admission,
                 intent: None,
                 gated: false,
+                ordered: false,
             }),
         )
     }
@@ -136,6 +138,7 @@ impl PostgresTasks {
                 admission,
                 intent: Some(intent),
                 gated: true,
+                ordered: false,
             }),
         )
         .map(|value| value.map(|admission| admission.fence))
@@ -165,6 +168,7 @@ impl PostgresTasks {
             }
             ClaimRoute::Once { gated } => (None, true, gated),
         };
+        let ordered = protected.as_ref().is_some_and(|claim| claim.ordered);
         self.command(|tx| {
             let policy = placement::lock_head_state(tx, false)?;
             let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
@@ -243,6 +247,15 @@ impl PostgresTasks {
             coverage::validate_pin(tx, &invocation.invocation, &self.deployment.namespace)?;
             if let Some(intent) = &consumption_intent
                 && !consumption::still_pending(tx, intent)?
+            {
+                return Ok(None);
+            }
+            // Same progress lock held by confirmation writers, acquired by
+            // still_pending after the write anchors and before this fresh read.
+            if !self.order_allows(tx, id, consumption_intent.as_ref(), ordered)?
+                || (consumption_intent.is_none()
+                    && ordered_consumption::present(tx)?
+                    && consumption::has_contract(tx, id)?)
             {
                 return Ok(None);
             }

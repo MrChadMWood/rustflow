@@ -4,6 +4,8 @@ mod combined_service;
 #[cfg(target_os = "linux")]
 mod inbox_service;
 use super::{Output, Success};
+#[cfg(target_os = "linux")]
+pub(super) use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_model::{
     Error, command,
     native_consumption::ConsumptionReconciliationHistory,
@@ -16,8 +18,6 @@ use flow_model::{
     protected_admission::WriteScope,
 };
 use flow_store::native_task::{CommandError, SqliteTaskStore};
-#[cfg(target_os = "linux")]
-pub(super) use inbox_service::{read_private_config, validate_private_database};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 

@@ -11,6 +11,8 @@ pub use flow_model::native_trigger::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 mod catalog;
+#[cfg(target_os = "linux")]
+pub(super) use catalog::validate_schedule_history;
 mod dispatch;
 pub use dispatch::TriggerRun;
 
@@ -41,13 +43,22 @@ impl SqliteTaskStore {
         &mut self,
         evaluation: &TriggerEvaluation,
     ) -> Result<TriggerCursor> {
+        self.accept_evaluation(evaluation, None)
+            .map(|(cursor, _)| cursor)
+    }
+
+    fn accept_evaluation(
+        &mut self,
+        evaluation: &TriggerEvaluation,
+        schedule: Option<(&flow_core::schedule::DailyCivilSchedule<'_>, &TriggerCursor)>,
+    ) -> Result<(TriggerCursor, bool)> {
         let revision = evaluation
             .validated_next_revision()
             .ok_or(Rejection::Invalid)?;
 
         let trigger = &evaluation.trigger;
         let id = &evaluation.id;
-        self.write(|tx, _| {
+        self.write(|tx, deployment| {
             #[cfg(target_os = "linux")]
             if super::preview_materialization::closed(tx)? {
                 return Err(Rejection::Conflict.into());
@@ -55,13 +66,22 @@ impl SqliteTaskStore {
             if super::predecessors::closed_preview_graph(tx)? {
                 return Err(Rejection::Conflict.into());
             }
+            if let Some((schedule, _)) = schedule {
+                require(schedule.trigger() == trigger)?;
+                catalog::require_schedule_store(tx, deployment)?;
+                catalog::require_registration(tx, schedule)?;
+            }
             // BEGIN IMMEDIATE serializes the read/compare/write across connections.
-            if let Some(accepted) = read_evaluation(tx, trigger, id)? {
+            let fresh = if let Some(accepted) = read_evaluation(tx, trigger, id)? {
                 if &accepted != evaluation {
                     return Err(Rejection::Conflict.into());
                 }
+                false
             } else {
-                if read_cursor(tx, trigger)?.revision != evaluation.expected_revision {
+                let current = read_cursor(tx, trigger)?;
+                if current.revision != evaluation.expected_revision
+                    || schedule.is_some_and(|(_, original)| original != &current)
+                {
                     return Err(Rejection::Stale.into());
                 }
                 tx.execute(
@@ -70,11 +90,15 @@ impl SqliteTaskStore {
                     params![trigger, id, revision, evaluation.next_cursor],
                 )?;
                 record_requests(tx, evaluation)?;
-            }
-            Ok(TriggerCursor {
-                revision,
-                value: evaluation.next_cursor.clone(),
-            })
+                true
+            };
+            Ok((
+                TriggerCursor {
+                    revision,
+                    value: evaluation.next_cursor.clone(),
+                },
+                fresh,
+            ))
         })
     }
 

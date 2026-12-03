@@ -105,6 +105,14 @@ CREATE TABLE invocation (
         AND scope_count = 0 AND gated_dispatch = 0
     )),
     state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'claimed', 'held', 'accepted', 'cancelled', 'cancel_held')),
+    named_only INTEGER NOT NULL DEFAULT 0 CHECK (named_only IN (0, 1)),
+    named_returns BLOB CHECK (named_only = (named_returns IS NOT NULL) AND (named_only = 0 OR (
+        length(named_returns) BETWEEN 1 AND 32768 AND retry_safe = 0
+        AND placement IS NULL AND predecessors = '[]' AND scope_count = 0
+        AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
+        AND combined_plan IS NULL AND retry_delay_ms IS NULL AND deadline_at_ms IS NULL
+        AND run <> 'local-materialization-v1' AND (run <> 'local-preview-v1' OR definition = revision)
+    ))),
     PRIMARY KEY (run, revision, task)
 ) STRICT, WITHOUT ROWID;
 
@@ -452,15 +460,30 @@ CREATE TABLE accepted (
     epoch INTEGER NOT NULL,
     succeeded INTEGER NOT NULL CHECK (succeeded IN (0, 1)),
     digest TEXT NOT NULL,
-    bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND 65536)),
+    bundle BLOB CHECK (bundle IS NULL OR (succeeded = 1 AND length(bundle) BETWEEN 1 AND
+        CASE WHEN named_bundle = 1 THEN 131072 ELSE 65536 END)),
     bundled INTEGER NOT NULL CHECK (bundled = (bundle IS NOT NULL)),
+    named_bundle INTEGER NOT NULL DEFAULT 0 CHECK (named_bundle IN (0,1) AND (named_bundle = 0 OR (bundled = 1 AND captured = 0 AND consumption IS NULL))),
     captured INTEGER NOT NULL DEFAULT 0 CHECK (captured = 0 OR (captured = 1 AND succeeded = 1)),
     consumption TEXT CHECK (consumption IS NULL OR (succeeded = 1 AND captured = 0 AND length(consumption) BETWEEN 1 AND 196608)),
     reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled = 0 OR (reconciled = 1 AND consumption IS NOT NULL)),
+    -- Private consumer admission evidence, not part of the ordinary result wire.
+    named_input BLOB CHECK (named_input IS NULL OR (length(named_input) BETWEEN 1 AND 8192
+        AND run = 'local-preview-v1' AND named_bundle = 0 AND captured = 0
+        AND consumption IS NULL AND reconciled = 0)),
     cutoff_accepted_at_ms INTEGER CHECK (cutoff_accepted_at_ms IS NULL OR cutoff_accepted_at_ms > 0),
     UNIQUE (run, revision, task),
     FOREIGN KEY (run, revision, task, epoch) REFERENCES attempt (run, revision, task, epoch)
 ) STRICT;
+
+CREATE TRIGGER acceptance_named_bundle BEFORE INSERT ON accepted
+WHEN NEW.succeeded = 1 AND NEW.named_bundle != EXISTS (
+    SELECT 1 FROM invocation i WHERE (i.run,i.revision,i.task) = (NEW.run,NEW.revision,NEW.task)
+        AND i.named_only = 1
+)
+BEGIN
+    SELECT RAISE(ABORT, 'native success evidence route mismatch');
+END;
 
 -- Historical attempt and writes are reached through the reservation. The
 -- operator authority is independent of the attempt's deployment.
@@ -484,6 +507,15 @@ CREATE TABLE consumed_input (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX consumed_input_commit ON consumed_input (commit_id);
+
+-- One explicitly activated source per exact consumer/target/generation scope.
+CREATE TABLE ordered_capture_scope (
+    scope TEXT PRIMARY KEY CHECK (length(scope) = 71),
+    source TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 128),
+    policy TEXT NOT NULL CHECK (length(policy) = 71),
+    initial_revision INTEGER NOT NULL CHECK (initial_revision > 0),
+    initial_commit TEXT NOT NULL REFERENCES source_capture (commit_id)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE history_batch (
     id TEXT PRIMARY KEY NOT NULL,
@@ -584,4 +616,26 @@ CREATE TABLE catalog_task_cut (
     definition TEXT NOT NULL,
     inputs TEXT NOT NULL,
     output_contract TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- One immutable registration and one admission slot per deployment/trigger.
+-- Admission, not wake acceptance, advances the slot.
+CREATE TABLE daily_schedule_registration (
+    trigger_key TEXT PRIMARY KEY,
+    schedule_pin BLOB NOT NULL CHECK (length(schedule_pin) = 32),
+    target_digest TEXT NOT NULL REFERENCES catalog_task_cut (digest),
+    latest_request TEXT,
+    FOREIGN KEY (trigger_key, latest_request) REFERENCES trigger_logical_run (trigger_key, request_key)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE daily_schedule_admission (
+    trigger_key TEXT NOT NULL REFERENCES daily_schedule_registration,
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    request_key TEXT NOT NULL,
+    evaluation_id TEXT NOT NULL,
+    evidence BLOB NOT NULL CHECK (length(evidence) = 32),
+    PRIMARY KEY (trigger_key, ordinal),
+    UNIQUE (trigger_key, request_key),
+    FOREIGN KEY (trigger_key, request_key) REFERENCES trigger_logical_run (trigger_key, request_key),
+    FOREIGN KEY (trigger_key, evaluation_id, request_key) REFERENCES trigger_evaluation_request (trigger_key, evaluation_id, request_key)
 ) STRICT, WITHOUT ROWID;

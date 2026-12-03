@@ -100,6 +100,10 @@ pub enum TaskState {
         worker: String,
         bundle: ResultBundle,
     },
+    NamedSucceeded {
+        worker: String,
+        bundle: flow_model::result_bundle::NamedReturnBundle,
+    },
     ObjectSucceeded {
         worker: String,
         bundle: ResultBundle,
@@ -115,11 +119,31 @@ impl SqliteTaskStore {
     /// Ready work (including a due retry), or a dispatch
     /// that may finish or still needs expiry recovery, in one read snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool> {
+        self.preview_has_work(None)
+    }
+
+    #[doc(hidden)]
+    pub fn local_named_ready(&self, revision: &str, limit: u32) -> Result<ReadyPage> {
+        require(self.deployment.namespace == NAMESPACE && valid_digest(revision))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let page = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, limit, Some(revision))?;
+        tx.commit()?;
+        Ok(page)
+    }
+
+    #[doc(hidden)]
+    pub fn local_named_has_work(&self, revision: &str) -> Result<bool> {
+        require(valid_digest(revision))?;
+        self.preview_has_work(Some(revision))
+    }
+
+    fn preview_has_work(&self, private_revision: Option<&str>) -> Result<bool> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         Self::read_local_preview(&tx)?;
-        let page = ready_page(&tx, include_str!("ready.sql"), None, MAX_TASKS)?;
+        let page = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, private_revision)?;
         let active = !page.ready.is_empty()
             || tx.query_row(
                 // A claim can expire between the runner's expiry scan and
@@ -174,6 +198,16 @@ impl SqliteTaskStore {
         let control = predecessors::control_graph(tx)?;
         let deadlines = predecessors::deadline_graph(tx)?;
         let objects = ordinary_object::read(tx)?;
+        let named_graph = super::named_returns::local_graph(tx)?;
+        if named_graph
+            && (objects.is_some()
+                || configured.is_some()
+                || control
+                || deadlines
+                || super::preview_rerun_target::read_link(tx)?.is_some())
+        {
+            return Err(CommandError::Format);
+        }
         if objects.is_some() && (control || deadlines || configured.is_some()) {
             return Err(CommandError::Format);
         }
@@ -192,7 +226,7 @@ impl SqliteTaskStore {
                 "SELECT i.run, i.revision, i.task, i.predecessors, i.state, t.state,
                         t.deadline, a.commit_id,
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
-                        i.definition = i.revision AND i.output_contract IN (?2, ?3) AND
+                        i.definition = i.revision AND (i.output_contract IN (?2, ?3) OR i.named_only = 1) AND
                         i.scope_count = 0 AND i.retry_safe = 0 AND
                         i.epoch <= coalesce(i.retry_max, 0) + 1 AND
                         (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
@@ -214,7 +248,7 @@ impl SqliteTaskStore {
                             AND i.combined_plan IS NULL,
                         i.deadline_at_ms,
                         a.bundle IS NOT NULL,
-                        a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL
+                        a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL, i.named_only, i.named_returns IS NOT NULL
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
@@ -247,6 +281,13 @@ impl SqliteTaskStore {
                     || row.get::<_, bool>(16)?
                 {
                     return Err(CommandError::Format);
+                }
+                let named = row.get::<_, bool>(24)?;
+                if named != row.get::<_, bool>(25)? || (named && !named_graph) {
+                    return Err(CommandError::Format);
+                }
+                if named {
+                    super::named_returns::read_contract(tx, &id)?.ok_or(CommandError::Format)?;
                 }
                 let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
@@ -285,6 +326,17 @@ impl SqliteTaskStore {
                 let predecessors: Vec<String> =
                     serde_json::from_str(&keys).map_err(|_| CommandError::Format)?;
                 if canonical_predecessors(&id, &predecessors).as_deref() != Some(&predecessors) {
+                    return Err(CommandError::Format);
+                }
+                if named_graph
+                    && ((if named {
+                        !predecessors.is_empty()
+                    } else {
+                        predecessors.len() != 1 || artifacts
+                    }) || retry.is_some()
+                        || row.get::<_, bool>(19)?
+                        || !row.get::<_, bool>(20)?)
+                {
                     return Err(CommandError::Format);
                 }
                 let state: String = row.get(4)?;
@@ -352,12 +404,30 @@ impl SqliteTaskStore {
                         }
                         let worker = receipt.fence.worker_incarnation;
                         match (receipt.status, bytes) {
+                            (OutcomeStatus::Succeeded, _) if named => {
+                                let (_, bundle) =
+                                    super::named_returns::read_accepted(tx, &commit, NAMESPACE)?
+                                        .ok_or(CommandError::Format)?;
+                                TaskState::NamedSucceeded { worker, bundle }
+                            }
+                            (OutcomeStatus::Failed, None) if named => {
+                                super::named_returns::read_accepted(tx, &commit, NAMESPACE)?;
+                                if receipt.outcome == failed_outcome() {
+                                    TaskState::Failed { worker }
+                                } else {
+                                    TaskState::ObjectFailed {
+                                        worker,
+                                        stage: ObjectFailure::from_digest(&receipt.outcome)
+                                            .ok_or(CommandError::Format)?,
+                                    }
+                                }
+                            }
                             (OutcomeStatus::Failed, None)
                                 if receipt.outcome == failed_outcome() =>
                             {
                                 TaskState::Failed { worker }
                             }
-                            (OutcomeStatus::Failed, None) if objects.is_some() => {
+                            (OutcomeStatus::Failed, None) if objects.is_some() || named_graph => {
                                 let stage = ObjectFailure::from_digest(&receipt.outcome)
                                     .ok_or(CommandError::Format)?;
                                 TaskState::ObjectFailed { worker, stage }
@@ -398,6 +468,21 @@ impl SqliteTaskStore {
                     all_done,
                     state,
                 });
+            }
+        }
+        if named_graph {
+            let roots: Vec<_> = tasks
+                .iter()
+                .filter(|task| task.predecessors.is_empty())
+                .collect();
+            if roots.len() != 1
+                || !(1..=2).contains(&tasks.len())
+                || tasks.iter().any(|task| {
+                    !task.predecessors.is_empty()
+                        && task.predecessors.as_slice() != [roots[0].name.as_str()]
+                })
+            {
+                return Err(CommandError::Format);
             }
         }
         if let Some(plan) = &objects

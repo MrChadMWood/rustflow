@@ -41,7 +41,19 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 
 pub(super) enum ClaimRoute<'a> {
     Regular,
+    #[cfg(target_os = "linux")]
+    LocalNamed {
+        invocation: &'a Invocation,
+        contract: &'a flow_model::result_bundle::NamedReturnContract,
+    },
+    #[cfg(target_os = "linux")]
+    NamedConsumer {
+        invocation: &'a Invocation,
+        input: &'a LocalNamedInput,
+        resolved: &'a mut Option<super::local_named_input::ResolvedInput>,
+    },
     Gated,
+    OrderedGated,
     Once,
     GatedOnce,
     Combined {
@@ -116,7 +128,7 @@ impl SqliteTaskStore {
         lease_ms: u32,
         protected: Option<&ProtectedAdmission>,
         expected_consumption: Option<&str>,
-        route: ClaimRoute<'_>,
+        mut route: ClaimRoute<'_>,
     ) -> Result<Option<Admission>> {
         require(
             id.is_valid()
@@ -141,6 +153,30 @@ impl SqliteTaskStore {
             if state != "ready" {
                 return Ok(None);
             }
+            let private = super::named_returns::private_task(tx, id)?;
+            let private_admitted = match &route {
+                #[cfg(target_os = "linux")]
+                ClaimRoute::LocalNamed { invocation: expected, contract } => {
+                    if !private || !super::named_returns::is_local(tx, id)? || epoch != 0 || protected.is_some() || expected_consumption.is_some()
+                        || &invocation != *expected || !(1..=2).contains(&SqliteTaskStore::read_local_preview(tx)?.1.len())
+                        || super::named_returns::read_contract(tx, id)?.as_ref() != Some(*contract) {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    super::preview_retry::verify_pins(tx, expected, &[], None, None)?;
+                    true
+                }
+                #[cfg(target_os = "linux")]
+                ClaimRoute::NamedConsumer { invocation: expected, input, .. } => {
+                    if !private || super::named_returns::is_local(tx, id)? || epoch != 0 || &invocation != *expected
+                        || SqliteTaskStore::read_local_preview(tx)?.1.len() != 2 {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    input.verify_pins(tx, expected)?;
+                    true
+                }
+                _ if private => return Ok(None),
+                _ => false,
+            };
             #[cfg(target_os = "linux")]
             let objects = super::ordinary_object::read(tx)?;
             #[cfg(target_os = "linux")]
@@ -183,6 +219,9 @@ impl SqliteTaskStore {
                 (Some(raw), ClaimRoute::Combined { recipe, contract }) => {
                     let retained =
                         consumption::checked_combined_plan(tx, &deployment.namespace, id, &raw)?;
+                    if super::ordered_consumption::applies(tx, retained.intent())? {
+                        return Ok(None);
+                    }
                     if epoch != 0
                         || retained.digest() != contract.digest()
                         || retained.writes() != contract.writes()
@@ -204,7 +243,7 @@ impl SqliteTaskStore {
             };
             let gated = matches!(
                 route,
-                ClaimRoute::Gated | ClaimRoute::GatedOnce | ClaimRoute::Combined { .. }
+                ClaimRoute::Gated | ClaimRoute::OrderedGated | ClaimRoute::GatedOnce | ClaimRoute::Combined { .. }
             );
             let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
             if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {
@@ -224,6 +263,24 @@ impl SqliteTaskStore {
                 if stored != expected {
                     return Err(Rejection::Conflict.into());
                 }
+            }
+            if super::ordered_consumption::present(tx)? {
+                match consumption::read_intent_pins(tx, id, &deployment.namespace)? {
+                    Some((intent, _)) => {
+                        if !super::ordered_consumption::allowed(tx, &deployment.namespace, id, &intent, matches!(route, ClaimRoute::OrderedGated))? {
+                            return Ok(None);
+                        }
+                    }
+                    None if consumption::read_contract(tx, id)?.is_some() => return Ok(None),
+                    None if matches!(route, ClaimRoute::OrderedGated) => return Ok(None),
+                    None => {}
+                }
+            } else if let Some(raw) = consumption::read_gated_recipe(tx, id)?
+                && flow_model::native_selection::ExactCaptureRequest::parse_retained(&raw).is_err()
+            {
+                return Err(CommandError::Format);
+            } else if matches!(route, ClaimRoute::OrderedGated) {
+                return Ok(None);
             }
             let stored = read_binding(tx, id)?;
             let retained = if let Some(keys) = combined_keys {
@@ -331,6 +388,10 @@ impl SqliteTaskStore {
             }
             let epoch = epoch.checked_add(1).ok_or(CommandError::Format)?;
             let gate = gated.then_some(DispatchGate::Reserved.label());
+            #[cfg(target_os = "linux")]
+            if let ClaimRoute::NamedConsumer { input, resolved, .. } = &mut route {
+                **resolved = Some(input.resolve(tx, &predecessors)?);
+            }
             let (fence, lease_until_ms) = begin_attempt_until(
                 tx,
                 deployment,
@@ -340,6 +401,7 @@ impl SqliteTaskStore {
                 cap_lease(at + i64::from(lease_ms), deadline_at_ms),
                 placement_revision,
                 gate,
+                private_admitted,
             )?;
             if scoped {
                 write_scope::reserve(tx, id, epoch)?;
@@ -383,6 +445,7 @@ pub(super) fn begin_attempt(
         now(conn)? + i64::from(lease_ms),
         placement_revision,
         gate,
+        false,
     )
 }
 
@@ -396,7 +459,12 @@ fn begin_attempt_until(
     lease_until_ms: i64,
     placement_revision: Option<i64>,
     gate: Option<&str>,
+    private_admitted: bool,
 ) -> Result<(Fence, i64)> {
+    // All attempt inserts, including recovery replacements, use this seam.
+    if super::named_returns::private_task(conn, id)? != private_admitted {
+        return Err(Rejection::Conflict.into());
+    }
     let attempt = conn.query_row("INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, placement_revision, state, dispatch_gate)
         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatch', ?9) RETURNING id",
         params![id.run, id.revision, id.task, epoch, deployment.incarnation, worker, lease_until_ms, placement_revision, gate], |r| r.get(0))?;

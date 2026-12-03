@@ -80,6 +80,7 @@ impl PostgresTasks {
             if pinned.as_ref() != Some(intent) || writes != &decision.original.writes {
                 return Err(Rejection::Conflict.into());
             }
+            ordered_consumption::refuse_transfer(tx, intent)?;
             if candidate.epoch != 0 || candidate.state != "ready"
                 || predecessors::successful(tx, id, &candidate.predecessors)?.is_none()
             { return Ok(None); }
@@ -195,6 +196,8 @@ fn check_pins(
     let (new_binding, new_intent) =
         consumption::read_protected_pins(tx, &candidate.invocation, namespace)?;
     let intent = intent.ok_or(Error::Invariant)?;
+    ordered_consumption::refuse_transfer(tx, &intent)?;
+    ordered_consumption::refuse_transfer(tx, new_intent.as_ref().ok_or(Error::Invariant)?)?;
     protected::validate_owned_keys(tx, id, summary.epoch, &binding, namespace)?;
     validate_deliberate_repeat(
         request,

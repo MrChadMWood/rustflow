@@ -18,6 +18,121 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Ordered capture history reads
+
+`SqliteTaskStore::read_capture_order` feeds the
+[sparse-order planner](core.md#sparse-accepted-capture-ordering-r32-m4-04)
+from a single passive native snapshot. The trusted caller supplies the
+authorized workspace, source, exact source cut, and consumption scope
+independently of the exact proposal. From revision zero, the reader checks
+contiguous accepted coverage (including completed-empty rows), then uses the
+native nonempty history reader to validate and return exact whole batches.
+It refuses a cut above 4,096 revisions, a continuation after 32 nonempty
+batches, and incomplete coverage. A terminal ordinary page alone is not a
+coverage proof.
+
+`read_capture_order_suffix` takes an explicit
+`CaptureOrderSuffix`: the exact revision and commit of the left-context batch
+and of the first nonempty batch in the suffix. The same snapshot validates
+them as the first two accepted nonempty records in the scanned range. It
+checks every revision from the anchor through the authorized cut, verifies
+completed-empty gaps against their retained outcome digests, and refuses an
+intervening nonempty record or missing coverage. The bounds are 4,096 source
+revisions and 32 nonempty batches, both including the anchor. The read does
+not attest to history before that anchor; the anchor is not selectable and
+its consumption still needs independent positive evidence. Later selected
+units keep their actual predecessors even when the proposal omits them.
+
+Within the same snapshot the read joins exact in-cut materialization IDs to
+the scoped consumed-input index, retained native acceptance, confirmation
+payload and invocation pins. It neither contacts the destination nor loads
+artifacts. A confirmed no-op is positive evidence; a missing index entry is
+unknown. Conflicting retained data fails the read, not the predecessor. The
+fixed source cut is not a global watermark: a new passive read at the same
+source cut can see a later accepted confirmation. SQLite uses one WAL read
+transaction.
+
+The snapshot can explain a prerequisite. It cannot certify current
+eligibility, acquire a reservation, establish non-start or authorize work.
+No negative outcome, scheduling path, or write/schema change is introduced.
+
+#### SQLite ordered inbox native reservation
+
+`bind_ordered_capture_scope` requires the trusted active deployment and an
+independently specified exact consumption scope, source, policy digest and
+first singleton capture. The indexed immutable binding does not depend on
+run, attempt, cut or grouping. Provision all ordered scopes **before any
+consumption declarations**. This deliberately refuses retrofit: old
+confirmation-only rows lack an exact scope pin and an existing grant cannot
+be fenced retroactively by activating an ordering rule. The first capture
+must be verified at a bounded complete source-origin cut. Source selection
+cannot be changed within an activated consumption scope.
+
+`submit_ordered_gated_consumption` retains the exact request and either the
+registered initial unit or the required exact previous and current batches in
+the immutable native gate recipe. Only one whole singleton batch is a unit.
+The SQLite `BEGIN IMMEDIATE` claim transaction rechecks the bounded source
+coverage, the stable operation and scope, and exact retained confirmation in
+that scope; only then can the existing claim reserve its declared write
+scopes and repeat keys. Unknown predecessors return `None` without consuming
+an attempt, key or scope. A newer confirmation can satisfy the same retained
+plan across runs. Reservation still requires a separate fresh dispatch grant.
+
+Unqualified protected consumption and combined claims cannot reserve in an
+ordered scope. Legacy confirmation-only claims are refused in an ordered
+file because those declarations are unscoped. Ordinary tasks and independently
+scoped protected consumption still follow native placement and exclusion.
+Ordered rows are omitted from the unqualified gated worker's candidate route;
+the trusted caller explicitly selects the ordered reservation. No ordered
+hold transfers, restore copy or restored activation, general grouping,
+or installed caller is enabled. The builder must provision
+the existing inbox from the same deployment-owned scope and writes; the
+native store does not choose or write a destination.
+
+#### PostgreSQL ordered capture native reservation
+
+PostgreSQL provides the same three trusted library commands, complete origin
+and suffix reads, and strict singleton contract. The scope and recipe are
+separate immutable keyed records. Ordered submission creates both the
+invocation and its recipe in one transaction; exact replay checks both. Before
+any consumption declarations, provisioning takes the existing deployment row
+`FOR UPDATE`. All native consumption submissions, claims, and transfers first
+hold that row `FOR SHARE`, so the fresh existence check after obtaining the
+exclusive lock cannot miss a concurrent consuming declaration. Ordinary work
+does not take the provisioning lock in exclusive mode.
+
+At claim, after the invocation lock and declared write anchors, the native
+consumption progress lock serializes the predecessor read against confirmation
+publication. Under those locks, the normal claim transaction rederives the
+exact edge from the fixed accepted source cut, checks the scoped receipt, and
+only then reserves repeat keys, attempt and write scopes. The accepted source
+prefix is immutable. Missing evidence consumes no attempt or scope. The
+passive explanation API instead uses one read-only repeatable-read snapshot.
+
+Unqualified ungated/gated consumption refuses the bound scope, including across
+runs; a legacy confirmation-only declaration without a scope cannot claim in an
+ordered database. Ordinary and once-only routes cannot claim ordered rows;
+once-only transfer requires both rows to be once-only, which the ordered recipe
+route is not. Both exact non-start and deliberate-repeat decision/use paths
+refuse bound scopes. There is no PostgreSQL combined-consumption reservation
+route. Generic and local-preview restore refuse bound state; no restore or
+grouping authority is implied by plan, reservation, or a fresh grant.
+
+Focused real fixture (when capacity is available): point the following at a
+**fresh disposable** PostgreSQL 16+ database, empty versioned MinIO fixture
+on loopback (fixture credentials `fixture-user` / `fixture-password`), and a
+private scratch directory for the actual SQLite inboxes. Do not use a shared
+database or existing bucket. The test creates `native-fixture` and enables its
+versioning; it uses real native claims, MinIO object versions, and inbox receipts.
+
+```sh
+RUSTFLOW_TEST_POSTGRES="$disposable_pg_url" \
+RUSTFLOW_TEST_MINIO="$disposable_minio_loopback_url" \
+RUSTFLOW_TEST_ORDERED_SCRATCH="$private_scratch" \
+  cargo test --locked --offline -p flow-store-postgres --test s3_bundle_postgres \
+  ordered_capture::strict_order_checks_scoped_confirmation_and_native_write_anchors -- --ignored --exact
+```
+
 `artifact_verification::read_configured_s3_version_into` is a trusted store
 primitive for future sealed file staging. It uses the deployment-configured
 reader to stream one pinned GET into a private, disposable sink, with a fixed
@@ -379,8 +494,12 @@ dispatch needs its own protocol boundary; no legacy route is activated.
 ### Native request delivery
 
 `pending_trigger_requests(limit)` returns a bounded page of
-unacknowledged intents, even when their logical run already exists. This is not
-a claim. Poll again after processing a page; acknowledgements apply to individual
+unacknowledged ordinary intents, even when their logical run already exists.
+Before applying the limit, it excludes schedule-marked keys or payloads and
+all intents under a registered schedule trigger, as generic delivery does.
+Those intents remain visible through retained evaluation lookup and history
+discovery. This is not a claim. Poll again after processing a page;
+acknowledgements apply to individual
 requests, not to a scan position or cumulative delivery watermark.
 SQLite orders by insertion position; PostgreSQL orders by binary intent key.
 

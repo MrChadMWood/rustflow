@@ -3,6 +3,7 @@
 pub mod authoring_diagnostic;
 pub mod binding;
 pub mod blueprint;
+pub mod capture_order;
 pub mod check;
 pub mod config;
 pub mod contract_report;
@@ -14,5 +15,6 @@ pub mod observation;
 pub mod output_schema_check;
 pub mod partition;
 pub mod reuse;
+pub mod schedule;
 pub mod task_config;
 pub mod worker_policy;

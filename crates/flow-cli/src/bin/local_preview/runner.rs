@@ -2744,6 +2744,8 @@ fn report(
                 worker,
                 stage: Some(stage),
             },
+            // The ordinary report has no representation for a private named return.
+            TaskState::NamedSucceeded { .. } => return Err(Error::Contract),
             TaskState::ObjectSucceeded {
                 worker,
                 bundle,

@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) enum CompletionPin<'a> {
+    Named(&'a flow_model::result_bundle::NamedReturnContract),
     PreviewRetry(Option<RetryPolicy>),
     Once {
         gated: bool,
@@ -153,6 +154,19 @@ pub(super) fn submit_bound_in(
         materialization::is_late_pin(&invocation.output_contract)
             == matches!(&pin, Some(CompletionPin::LateReported)),
     )?;
+    let named = if let Some(CompletionPin::Named(contract)) = &pin {
+        validate(
+            invocation.id.run != flow_store::native_task::local_preview::RUN
+                && named_returns::evidence::matches_invocation(contract, invocation)
+                && placement.is_none()
+                && predecessors.is_empty()
+                && writes.is_none()
+                && output_contract.is_none(),
+        )?;
+        Some(contract.canonical_bytes())
+    } else {
+        None
+    };
     let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
     let preview = matches!(&pin, Some(CompletionPin::PreviewRetry(_)));
     let retry = match &pin {
@@ -186,6 +200,7 @@ pub(super) fn submit_bound_in(
         Some(CompletionPin::Once { gated }) => (None, None, None, None, gated),
         Some(
             CompletionPin::PreviewRetry(_)
+            | CompletionPin::Named(_)
             | CompletionPin::Checked(_)
             | CompletionPin::LateReported,
         )
@@ -194,10 +209,10 @@ pub(super) fn submit_bound_in(
     let [run, rev, task] = params(&invocation.id);
     let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
     let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms, named_returns, named_only)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay, &named, &named.is_some()],
             )?;
     if written == 0 {
         let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
@@ -207,6 +222,7 @@ pub(super) fn submit_bound_in(
             || prior.gated_dispatch != gated_dispatch
             || prior.once_only != once_only
             || prior.retry != retry
+            || named_returns::read_raw(tx, &invocation.id)?.as_deref() != named
             || (preview && !prior.ordinary)
             || !write_scope::matches_declaration(tx, &invocation.id, writes)?
             || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding

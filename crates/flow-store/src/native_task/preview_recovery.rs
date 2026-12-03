@@ -108,7 +108,7 @@ fn check_authority(conn: &Connection, attached: &Deployment, expected: &str) -> 
         |row| row.get(0),
     ).optional()?;
     let active = active.ok_or(Rejection::Conflict)?;
-    if predecessors::object_graph(conn)? || conn.query_row(
+    if predecessors::object_graph(conn)? || super::named_returns::local_graph(conn)? || conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_placement) OR EXISTS (SELECT 1 FROM placement_policy)",
         [],
         |row| row.get::<_, bool>(0),

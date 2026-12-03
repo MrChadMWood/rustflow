@@ -98,7 +98,10 @@ fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), E
 }
 
 fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
-    if preview_materialization::has_route(tx)? || ordinary_object::exists(tx)? {
+    if ordered_consumption::present(tx)?
+        || preview_materialization::has_route(tx)?
+        || ordinary_object::exists(tx)?
+    {
         return Err(Error::UnsupportedFormat);
     }
     PostgresTasks::require_unlinked_preview_restore(tx)?;
@@ -133,14 +136,16 @@ pub(super) fn validate_task_history(
 
 fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
     validate_task_history(tx, copied)?;
+    catalog_task::validate_schedule_history(tx, &copied.namespace)?;
 
     // Check native trigger identities and typed references using the same
     // decoders as live commands. Cursor pages bound client memory.
     tx.batch_execute(
         "DECLARE restored_intents NO SCROLL CURSOR FOR
-           SELECT i.trigger_key, i.request_key, i.payload, i.pending, r.run_id
+           SELECT i.trigger_key, i.request_key, i.payload, i.pending, r.run_id, s.trigger_key IS NOT NULL
            FROM flow_native_v1.trigger_request_intent i
-           LEFT JOIN flow_native_v1.trigger_logical_run r USING (trigger_key, request_key)",
+           LEFT JOIN flow_native_v1.trigger_logical_run r USING (trigger_key, request_key)
+           LEFT JOIN flow_native_v1.daily_schedule_registration s USING (trigger_key)",
     )?;
     loop {
         let rows = tx.query("FETCH FORWARD 64 FROM restored_intents", &[])?;
@@ -157,6 +162,10 @@ fn validate_history(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(),
             let run: Option<&str> = row.try_get(4)?;
             if !request.is_valid() || !valid_key(trigger) {
                 return Err(Error::Invariant);
+            }
+            if row.try_get::<_, bool>(5)? {
+                // Already checked against the separate admission order above.
+                continue;
             }
             let Some(run) = run else {
                 if !pending {

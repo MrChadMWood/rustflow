@@ -56,6 +56,14 @@ CREATE TABLE flow_native_v1.invocation (
         (scope_count > 0 AND NOT retry_safe AND protected_binding IS NULL AND consumption_contract IS NULL AND required_outputs IS NULL)),
     state text NOT NULL DEFAULT 'ready',
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+    named_only boolean NOT NULL DEFAULT false,
+    named_returns bytea,
+    CONSTRAINT invocation_named_returns_v2 CHECK (named_only = (named_returns IS NOT NULL) AND (NOT named_only OR (
+        octet_length(named_returns) BETWEEN 1 AND 32768 AND NOT retry_safe
+        AND placement IS NULL AND cardinality(predecessors) = 0 AND scope_count = 0
+        AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
+        AND ordinary_retry_delay_ms IS NULL AND run <> 'local-preview-v1'
+    ))),
     PRIMARY KEY (run, revision, task),
     CONSTRAINT invocation_no_preview_materialization CHECK (run <> 'local-materialization-v1'),
     CONSTRAINT invocation_dispatch_route_v2 CHECK (NOT gated_dispatch OR protected_consumption IS NOT NULL OR once_only),
@@ -121,11 +129,29 @@ CREATE TABLE flow_native_v1.acceptance (
     captured boolean NOT NULL DEFAULT false CHECK (NOT captured OR succeeded),
     bundle bytea CONSTRAINT acceptance_bundle_v5 CHECK (bundle IS NULL OR (succeeded AND octet_length(bundle) BETWEEN 1 AND 131072)),
     bundled boolean NOT NULL DEFAULT false CHECK (bundled = (bundle IS NOT NULL)),
+    named_bundle boolean NOT NULL DEFAULT false CHECK (NOT named_bundle OR (bundled AND NOT captured AND consumption IS NULL)),
     consumption text CHECK (consumption IS NULL OR (succeeded AND NOT captured AND NOT bundled AND octet_length(consumption) BETWEEN 1 AND 196608)),
     FOREIGN KEY (run, revision, task, attempt)
         REFERENCES flow_native_v1.attempt (run, revision, task, id),
     UNIQUE (run, revision, task)
 );
+
+-- Writers that do not supply named evidence must not complete a named-only
+-- invocation, including an older client attached to this schema.
+CREATE FUNCTION flow_native_v1.require_named_bundle() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    IF NEW.named_bundle IS DISTINCT FROM EXISTS (
+        SELECT 1 FROM flow_native_v1.invocation i
+        WHERE (i.run,i.revision,i.task) = (NEW.run,NEW.revision,NEW.task) AND i.named_only
+    ) THEN
+        RAISE check_violation USING MESSAGE = 'native success evidence route mismatch';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER acceptance_named_bundle BEFORE INSERT ON flow_native_v1.acceptance
+    FOR EACH ROW WHEN (NEW.succeeded) EXECUTE FUNCTION flow_native_v1.require_named_bundle();
 
 CREATE INDEX attempt_expiry ON flow_native_v1.attempt (deadline_ms, run, revision, task)
     WHERE state = 'active';
