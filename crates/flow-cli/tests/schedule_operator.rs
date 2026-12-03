@@ -1,6 +1,8 @@
 #![cfg(target_os = "linux")]
 
-use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec, ScheduleWake};
+use flow_core::schedule::{
+    DailyCivilSchedule, DailyCivilSpec, SCHEDULE_EVALUATION_ID_PREFIX, ScheduleWake,
+};
 use flow_model::{
     Limits,
     calendar::PinnedCalendar,
@@ -33,10 +35,11 @@ impl Drop for Scratch {
     }
 }
 
-fn run(binary: &Path, mode: &str, path: &Path, ok: bool) -> Value {
+fn run(binary: &Path, mode: &str, path: &Path, selector: &[&str], ok: bool) -> Value {
     let output = Command::new(binary)
         .args(["__daily_schedule_operator", mode])
         .arg(path)
+        .args(selector)
         .current_dir(path.parent().unwrap())
         .env_remove("PYTHONPATH")
         .output()
@@ -81,8 +84,23 @@ fn wheel_installed_operator_wake_and_read_only_resolution() {
     operator_journey(&binary);
 }
 
-fn operator_journey(binary: &Path) {
-    let run = |mode, path: &Path, ok| run(binary, mode, path, ok);
+const SPEC: DailyCivilSpec = DailyCivilSpec {
+    first_day: 1,
+    last_day: 3,
+    second_of_day: 0,
+    max_lateness_seconds: 0,
+};
+
+struct Fixture {
+    db: PathBuf,
+    store: SqliteTaskStore,
+    tzif: Vec<u8>,
+    calendar: PinnedCalendar,
+    cut: CatalogTaskCut,
+    scratch: Scratch,
+}
+
+fn fixture() -> Fixture {
     let scratch = (0..)
         .find_map(|n| {
             let p = std::env::temp_dir()
@@ -96,7 +114,6 @@ fn operator_journey(binary: &Path) {
         .unwrap();
     let db = scratch.0.join("native.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, "operator-test").unwrap();
-    let deployment = store.deployment().clone();
     let mut tzif = b"TZif\0".to_vec();
     tzif.extend_from_slice(&[0u8; 15]);
     for n in [0u32, 0, 0, 2, 1, 4] {
@@ -108,30 +125,39 @@ fn operator_journey(binary: &Path) {
     tzif.extend_from_slice(&[0u8; 8]); // Two transition indices and one UTC type.
     tzif.extend_from_slice(b"UTC\0");
     let mut charge = |_| Ok(());
-    let cal = PinnedCalendar::from_tzif(&tzif, -DAY, 9 * DAY, LIMITS, &mut charge).unwrap();
-    let spec = DailyCivilSpec {
-        first_day: 1,
-        last_day: 3,
-        second_of_day: 0,
-        max_lateness_seconds: 0,
-    };
+    let calendar = PinnedCalendar::from_tzif(&tzif, -DAY, 9 * DAY, LIMITS, &mut charge).unwrap();
     let cut = CatalogTaskCut {
         task: "task".into(),
         definition: blob_digest(b"def"),
         inputs: blob_digest(b"in"),
         output_contract: blob_digest(b"out"),
     };
-    let schedule = DailyCivilSchedule::new("daily", spec, &cal, &cut, LIMITS, &mut charge).unwrap();
+    let schedule =
+        DailyCivilSchedule::new("daily", SPEC, &calendar, &cut, LIMITS, &mut charge).unwrap();
     store.publish_catalog_task_cut(&cut).unwrap();
     store.register_daily_schedule(&schedule).unwrap();
-    let write = |name: &str, dir: &str, day| {
-        let dir = scratch.0.join(dir);
+    Fixture {
+        db,
+        store,
+        tzif,
+        calendar,
+        cut,
+        scratch,
+    }
+}
+
+impl Fixture {
+    fn write_profile(&self, name: &str, handoff: &str, day: i64) -> (PathBuf, PathBuf) {
+        let dir = self.scratch.0.join(handoff);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        let path = scratch.0.join(name);
-        let cfg = json!({"version":1,"native_db":db,"commands_dir":dir,
+        let path = self.scratch.0.join(name);
+        let deployment = self.store.deployment();
+        let cut = &self.cut;
+        let cfg = json!({"version":1,"native_db":self.db,"commands_dir":dir,
             "namespace": deployment.namespace, "incarnation": deployment.incarnation, "trigger":"daily",
-            "first_day":1,"last_day":3,"second_of_day":0,"max_lateness_seconds":0,
-            "tzif":tzif,"horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
+            "first_day":SPEC.first_day,"last_day":SPEC.last_day,"second_of_day":SPEC.second_of_day,
+            "max_lateness_seconds":SPEC.max_lateness_seconds,
+            "tzif":self.tzif,"horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
             "task":cut.task,"definition":cut.definition,"inputs":cut.inputs,"output_contract":cut.output_contract,
             "wake":{"observed_utc":day*DAY,"page_days":1,"after_revision":0,"evaluation_limit":2}});
         fs::OpenOptions::new()
@@ -143,8 +169,27 @@ fn operator_journey(binary: &Path) {
             .write_all(&serde_json::to_vec(&cfg).unwrap())
             .unwrap();
         (path, dir)
-    };
+    }
+}
+
+fn operator_journey(binary: &Path) {
+    let run = |mode, path: &Path, ok| run(binary, mode, path, &[], ok);
+    let mut fixture = fixture();
+    let write = |name, dir, day| fixture.write_profile(name, dir, day);
     let (config, dir) = write("wake.json", "handoff", 1);
+    let (wrong, wrong_dir) = write("wrong.json", "wrong-handoff", 2);
+    let (next, _) = write("next.json", "next-handoff", 2);
+    let Fixture {
+        db,
+        store,
+        calendar,
+        cut,
+        ..
+    } = &mut fixture;
+    let deployment = store.deployment().clone();
+    let mut charge = |_| Ok(());
+    let schedule =
+        DailyCivilSchedule::new("daily", SPEC, calendar, cut, LIMITS, &mut charge).unwrap();
     let miss = run("resolve", &config, true);
     assert_eq!(
         miss,
@@ -168,7 +213,7 @@ fn operator_journey(binary: &Path) {
     };
     let evaluation = expected.evaluation;
     let request = &evaluation.requests[0];
-    let reopened = SqliteTaskStore::open_read_only(&db).unwrap();
+    let reopened = SqliteTaskStore::open_read_only(db).unwrap();
     assert_eq!(
         reopened
             .lookup_trigger_evaluation("daily", &evaluation.id)
@@ -209,7 +254,6 @@ fn operator_journey(binary: &Path) {
         json!({"acceptance":"retained","admission":"retained"})
     );
     assert_eq!(commands(), retained);
-    let (wrong, wrong_dir) = write("wrong.json", "wrong-handoff", 2);
     let mut mismatched: Value = serde_json::from_slice(&fs::read(&wrong).unwrap()).unwrap();
     mismatched["incarnation"] = json!("different-incarnation");
     fs::write(&wrong, serde_json::to_vec(&mismatched).unwrap()).unwrap();
@@ -228,7 +272,6 @@ fn operator_journey(binary: &Path) {
     );
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 1);
     assert_eq!(store.ready(None, 8).unwrap().ready, before);
-    let (next, _) = write("next.json", "next-handoff", 2);
     assert_eq!(run("wake-once", &next, true)["status"], "waiting");
     assert_eq!(
         run("resolve", &next, true),
@@ -247,5 +290,128 @@ fn operator_journey(binary: &Path) {
             .unwrap()
             .is_none()
     );
+    assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
+}
+
+#[test]
+fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
+    let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
+    let mut fixture = fixture();
+    let (first, _) = fixture.write_profile("first.json", "first-handoff", 1);
+    let (second, second_handoff) = fixture.write_profile("second.json", "second-handoff", 2);
+    let (profile, unused_handoff) = fixture.write_profile("inspect.json", "unused-handoff", 3);
+    // Inspection neither needs a wake input nor opens the configured handoff.
+    fs::remove_dir(&unused_handoff).unwrap();
+    let mut config: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    config.as_object_mut().unwrap().remove("wake");
+    fs::write(&profile, serde_json::to_vec(&config).unwrap()).unwrap();
+
+    let Fixture {
+        db,
+        store,
+        calendar,
+        cut,
+        ..
+    } = &mut fixture;
+    let mut charge = |_| Ok(());
+    let schedule =
+        DailyCivilSchedule::new("daily", SPEC, calendar, cut, LIMITS, &mut charge).unwrap();
+    let prepare = |cursor: &TriggerCursor, utc| {
+        let ScheduleWake::Prepared(page) =
+            schedule.prepare(cursor, utc, 1, &mut |_| Ok(())).unwrap()
+        else {
+            panic!("expected a daily schedule evaluation");
+        };
+        page.evaluation
+    };
+    let first_evaluation = prepare(&TriggerCursor::default(), DAY);
+    assert_eq!(
+        run(binary, "wake-once", &first, &[], true)["status"],
+        "admitted"
+    );
+    let second_evaluation = prepare(&store.trigger_cursor("daily").unwrap(), 2 * DAY);
+    assert_eq!(
+        run(binary, "wake-once", &second, &[], true)["status"],
+        "waiting"
+    );
+    let ready = store.ready(None, 8).unwrap().ready;
+    assert_eq!(ready.len(), 1);
+    store.cancel(&ready[0]).unwrap();
+    assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
+    let key = &second_evaluation.requests[0].key;
+    assert!(store.lookup_trigger_run("daily", key).unwrap().is_none());
+
+    let cursor = store.trigger_cursor("daily").unwrap();
+    let pending = |store: &SqliteTaskStore| {
+        store
+            .pending_daily_schedule_occurrences(&schedule, 0, 2, &mut |_| Ok(()))
+            .unwrap()
+    };
+    let before_pending = pending(store);
+    assert_eq!(before_pending.occurrences.len(), 1);
+    assert_eq!(
+        before_pending.occurrences[0].evaluation_id,
+        second_evaluation.id
+    );
+    let database_bytes = || {
+        [
+            "native.sqlite",
+            "native.sqlite-wal",
+            "native.sqlite-journal",
+        ]
+        .map(|name| match fs::read(db.with_file_name(name)) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{name}: {error}"),
+        })
+    };
+    let command_bytes = || {
+        ["wake.command", "occurrence.command"]
+            .map(|name| fs::read(second_handoff.join(name)).unwrap())
+    };
+    let before_db = database_bytes();
+    let before_commands = command_bytes();
+
+    let inspect = |evaluation: &str, request: &str, ok| {
+        run(binary, "inspect", &profile, &[evaluation, request], ok)
+    };
+    assert_eq!(
+        inspect(&second_evaluation.id, key, true),
+        json!({
+            "evaluation_id": second_evaluation.id,
+            "request_key": key,
+            "catalog_cut_digest": cut.digest().unwrap(),
+            "target": {
+                "task": cut.task, "definition": cut.definition,
+                "inputs": cut.inputs, "output_contract": cut.output_contract,
+            },
+        })
+    );
+    let absent = format!("{SCHEDULE_EVALUATION_ID_PREFIX}{}", blob_digest(b"missing"));
+    let failed = "flow-local: DAILY_OPERATOR_INSPECTION_FAILED";
+    assert_eq!(inspect(&absent, key, false), failed);
+    assert_eq!(inspect(&first_evaluation.id, key, false), failed);
+    assert_eq!(
+        run(binary, "inspect", &profile, &[&second_evaluation.id], false),
+        "flow-local: INVALID_ARGUMENTS"
+    );
+
+    let mut unapproved = config.clone();
+    unapproved["incarnation"] = json!("different-incarnation");
+    fs::write(&profile, serde_json::to_vec(&unapproved).unwrap()).unwrap();
+    assert_eq!(
+        inspect(&second_evaluation.id, key, false),
+        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+    );
+    config["output_contract"] = json!(blob_digest(b"other-output"));
+    fs::write(&profile, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert_eq!(inspect(&second_evaluation.id, key, false), failed);
+
+    assert!(!unused_handoff.exists());
+    assert_eq!(database_bytes(), before_db);
+    assert_eq!(command_bytes(), before_commands);
+    assert_eq!(store.trigger_cursor("daily").unwrap(), cursor);
+    assert_eq!(pending(store), before_pending);
+    assert!(store.lookup_trigger_run("daily", key).unwrap().is_none());
     assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
 }

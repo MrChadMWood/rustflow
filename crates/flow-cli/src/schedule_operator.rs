@@ -13,7 +13,9 @@ use flow_model::{
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
     native_task::SqliteTaskStore,
-    schedule_wake::{CallerCommandFiles, WakeError, WakeInput, WakeProgress, prepare_wake},
+    schedule_wake::{
+        CallerCommandFiles, DailyWakeStore, WakeError, WakeInput, WakeProgress, prepare_wake,
+    },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
 use serde::Deserialize;
@@ -24,6 +26,7 @@ use std::{
 };
 
 const INVALID: Error = Error("INVALID_DAILY_OPERATOR_CONFIG");
+const INSPECTION_FAILED: Error = Error("DAILY_OPERATOR_INSPECTION_FAILED");
 const MAX_CONFIG: u64 = 64 * 1024;
 const LIMITS: Limits = Limits {
     bytes: 16 * 1024,
@@ -64,24 +67,48 @@ struct Wake {
     evaluation_limit: u32,
 }
 
+enum Operation<'a> {
+    Wake,
+    Resolve,
+    Inspect {
+        evaluation_id: &'a str,
+        request_key: &'a str,
+    },
+}
+
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
-    let [mode, path] = args else {
-        return Err(Error("INVALID_ARGUMENTS"));
-    };
-    let recover = match mode.to_str() {
-        Some("wake-once") => false,
-        Some("resolve") => true,
+    let (operation, path) = match args {
+        [mode, path] if mode == "wake-once" => (Operation::Wake, path),
+        [mode, path] if mode == "resolve" => (Operation::Resolve, path),
+        [mode, path, evaluation_id, request_key] if mode == "inspect" => {
+            let evaluation_id = evaluation_id
+                .to_str()
+                .filter(|key| valid_key(key))
+                .ok_or(Error("INVALID_ARGUMENTS"))?;
+            let request_key = request_key
+                .to_str()
+                .filter(|key| valid_key(key))
+                .ok_or(Error("INVALID_ARGUMENTS"))?;
+            (
+                Operation::Inspect {
+                    evaluation_id,
+                    request_key,
+                },
+                path,
+            )
+        }
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
+    let wake = matches!(operation, Operation::Wake);
     let uid = rustix::process::geteuid().as_raw();
     let config: Config =
         read_private_config(Path::new(path), uid, MAX_CONFIG).map_err(|_| INVALID)?;
     if config.version != 1
         || !valid_key(&config.namespace)
         || !valid_key(&config.incarnation)
-        || (!recover && config.wake.is_none())
+        || (wake && config.wake.is_none())
         || config.tzif.len() > LIMITS.bytes
-        || (!recover
+        || (wake
             && config.wake.as_ref().is_some_and(|wake| {
                 !(1..=MAX_TRIGGER_REQUESTS).contains(&wake.page_days)
                     || wake.after_revision < 0
@@ -126,6 +153,38 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     )?;
 
     validate_private_database(&config.native_db, uid).map_err(|_| INVALID)?;
+    if let Operation::Inspect {
+        evaluation_id,
+        request_key,
+    } = operation
+    {
+        let store = SqliteTaskStore::open_read_only(&config.native_db)
+            .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
+        if store.deployment() != &deployment {
+            return Err(INVALID);
+        }
+        // Require the active registration as well as the exact occurrence.
+        // Registration, the accepted page, and the catalog cut are immutable.
+        store
+            .lookup_daily_evaluation(&schedule, evaluation_id)
+            .map_err(|_| INSPECTION_FAILED)?
+            .ok_or(INSPECTION_FAILED)?;
+        let target = store
+            .resolve_schedule_occurrence_target(&schedule, evaluation_id, request_key, &mut meter)
+            .map_err(|_| INSPECTION_FAILED)?
+            .ok_or(INSPECTION_FAILED)?;
+        return Ok(json!({
+            "evaluation_id": evaluation_id,
+            "request_key": request_key,
+            "catalog_cut_digest": schedule.target_digest(),
+            "target": {
+                "task": target.task,
+                "definition": target.definition,
+                "inputs": target.inputs,
+                "output_contract": target.output_contract,
+            },
+        }));
+    }
     trusted_parents(&config.commands_dir.join("wake.command"), uid).map_err(|_| INVALID)?;
     let directory = fs::open(
         &config.commands_dir,
@@ -137,24 +196,24 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     // deployment-wide scheduler lock. No waiting or creation of a lock file.
     fs::flock(
         &directory,
-        if recover {
-            FlockOperation::NonBlockingLockShared
-        } else {
+        if wake {
             FlockOperation::NonBlockingLockExclusive
+        } else {
+            FlockOperation::NonBlockingLockShared
         },
     )
     .map_err(|_| Error("DAILY_OPERATOR_HANDOFF_BUSY"))?;
     let mut files = CallerCommandFiles::open(&config.commands_dir)?;
-    let mut store = if recover {
-        SqliteTaskStore::open_read_only(&config.native_db)
-    } else {
+    let mut store = if wake {
         SqliteTaskStore::open(&config.native_db)
+    } else {
+        SqliteTaskStore::open_read_only(&config.native_db)
     }
     .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
     if store.deployment() != &deployment {
         return Err(INVALID);
     }
-    let data = if recover {
+    let data = if !wake {
         let accepted = files
             .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
             .map_err(wake_error)?;
