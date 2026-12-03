@@ -591,6 +591,10 @@ pass of the preflight's unit tests covers this exact composed run.
 
 #### Dedicated SQL epoch maintenance (internal)
 
+The [stale-access maintenance plan](postgres-maintenance-access.md) specifies
+the required service, attached owner and peer evidence and the independent
+post-maintenance recovery check. Its policy fixture runs offline.
+
 `tools/deployment_maintenance.py` wraps the same assignment store in a durable
 operator admission barrier. A process lock serializes maintenance and launch
 release; admission refuses immediately on contention. The current epoch is

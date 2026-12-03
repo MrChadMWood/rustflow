@@ -13,9 +13,7 @@ use flow_model::{
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
     native_task::SqliteTaskStore,
-    schedule_wake::{
-        CallerCommandFiles, DailyWakeStore, WakeError, WakeInput, WakeProgress, prepare_wake,
-    },
+    schedule_wake::{CallerCommandFiles, WakeError, WakeInput, WakeProgress, prepare_wake},
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
 use serde::Deserialize;
@@ -163,19 +161,13 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         if store.deployment() != &deployment {
             return Err(INVALID);
         }
-        // Require the active registration as well as the exact occurrence.
-        // Registration, the accepted page, and the catalog cut are immutable.
-        store
-            .lookup_daily_evaluation(&schedule, evaluation_id)
-            .map_err(|_| INSPECTION_FAILED)?
-            .ok_or(INSPECTION_FAILED)?;
-        let target = store
-            .resolve_schedule_occurrence_target(&schedule, evaluation_id, request_key, &mut meter)
-            .map_err(|_| INSPECTION_FAILED)?
-            .ok_or(INSPECTION_FAILED)?;
+        let (target, observed_utc) = store
+            .inspect_daily_schedule_occurrence(&schedule, evaluation_id, request_key, &mut meter)
+            .map_err(|_| INSPECTION_FAILED)?;
         return Ok(json!({
             "evaluation_id": evaluation_id,
             "request_key": request_key,
+            "observed_utc": observed_utc,
             "catalog_cut_digest": schedule.target_digest(),
             "target": {
                 "task": target.task,

@@ -235,16 +235,18 @@ sidecar files. Production provisioning and a PostgreSQL operator connection
 are outside this private check.
 
 `inspect` uses the same owner-private profile and expected deployment. It
-opens SQLite read-only, checks the active exact schedule registration, then
-resolves the retained evaluation/request pair and the exact published catalog
-cut in the native read snapshot. Success returns `evaluation_id`,
-`request_key`, `catalog_cut_digest`, and `target` (`task`, `definition`,
-`inputs`, `output_contract`). A missing evaluation, mismatched pair, or
-unverifiable registration or cut fails with
-`DAILY_OPERATOR_INSPECTION_FAILED` and no target. Inspection can succeed for
-a pending occurrence. It does not report admission, claimability, or the
-evaluation's observed UTC cut. It does not open, lock, or create the handoff
-directory, and cannot advance a cursor or admit work.
+opens SQLite read-only and reads the active exact schedule registration,
+retained evaluation and linked requests, and exact published catalog cut in
+one native snapshot. Success returns `evaluation_id`, `request_key`,
+`observed_utc`, `catalog_cut_digest`, and `target` (`task`, `definition`,
+`inputs`, `output_contract`). `observed_utc` is the original inclusive UTC
+observation cut of the verified evaluation page, in epoch seconds. A late wake
+can observe a cut after the occurrence was due. A missing evaluation,
+mismatched pair, or unverifiable registration or cut fails with
+`DAILY_OPERATOR_INSPECTION_FAILED` and no inspection result. Inspection can
+succeed for a pending occurrence and does not report admission or claimability.
+It does not open, lock, or create the handoff directory, and cannot advance a
+cursor or admit work.
 
 The source-built Linux check runs the private operator against a disposable
 SQLite deployment and needs no service or installed wheel:

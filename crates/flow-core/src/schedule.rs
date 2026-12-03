@@ -287,6 +287,18 @@ impl<'a> DailyCivilSchedule<'a> {
         request_key: &str,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.verify_occurrence_observed_utc(evaluation, request_key, charge)
+            .map(|_| ())
+    }
+
+    /// Verify the retained page's content and return its observation cut in
+    /// epoch seconds. The caller must establish acceptance independently.
+    pub fn verify_occurrence_observed_utc(
+        &self,
+        evaluation: &TriggerEvaluation,
+        request_key: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<i64, Error> {
         let mismatch = Error("SCHEDULE_OCCURRENCE_MISMATCH");
         if evaluation.trigger != self.trigger || !valid_key(request_key) {
             return Err(mismatch);
@@ -297,7 +309,7 @@ impl<'a> DailyCivilSchedule<'a> {
         {
             return Err(mismatch);
         }
-        Ok(())
+        Ok(cut)
     }
 
     /// Append candidates from one retained evaluation. Non-schedule or changed
