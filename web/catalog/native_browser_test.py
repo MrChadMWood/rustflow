@@ -203,8 +203,13 @@ def main():
                 page.get_by_role("button", name="Find").click()
                 expect(state).to_have_text("Exact match in this snapshot")
                 page.get_by_role("button", name="sales:Daily — sales:Daily").click()
-                expect(detail).to_contain_text(materialization)
                 expect(detail).to_contain_text("Accepted native materialization")
+                partition = detail.get_by_role("listitem").filter(
+                    has=page.get_by_text("unpartitioned", exact=True)
+                )
+                for field, value in (("Version", materialization), ("Schema", "Unknown"), ("Checks", "Unknown")):
+                    label = partition.get_by_text(field, exact=True)
+                    expect(label.locator("xpath=following-sibling::dd[1]")).to_have_text(value)
                 expect(detail.get_by_role("button")).to_have_count(0)
                 page.get_by_label("Collection").select_option("run")
                 page.get_by_label("Exact ID").fill("local-materialization-v1")
