@@ -226,6 +226,40 @@ impl SqliteTaskStore {
         Ok(cut)
     }
 
+    /// Read the published target and the retained evaluation's observed UTC
+    /// cut (epoch seconds) for one exact occurrence of an active registration.
+    /// This is a point read, independent of pending or admission status.
+    pub fn inspect_daily_schedule_occurrence(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        request_key: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<(CatalogTaskCut, i64)> {
+        require(valid_key(evaluation_id) && valid_key(request_key))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let (_, cut) = require_registration(&tx, schedule)?;
+        let evaluation =
+            read_evaluation(&tx, schedule.trigger(), evaluation_id)?.ok_or(Rejection::Stale)?;
+        tx.commit()?;
+
+        schedule
+            .verify_occurrence_content(&evaluation, request_key, charge)
+            .map_err(CommandError::Schedule)?;
+        // Project the first field after the pin only from the verified v1
+        // page. An unrecognized layout must not yield an observation.
+        let observed_utc = evaluation
+            .next_cursor
+            .strip_prefix(b"rustflow/daily-civil-cursor/v1\0".as_slice())
+            .and_then(|body| body.strip_prefix(schedule.pin().as_slice()))
+            .and_then(|header| header.first_chunk())
+            .copied()
+            .map(i64::from_be_bytes)
+            .ok_or(CommandError::Format)?;
+        Ok((cut, observed_utc))
+    }
+
     /// Publish an immutable catalog fact as a trusted catalog writer. This is
     /// not authority to run a task or mutate an existing catalog cut.
     pub fn publish_catalog_task_cut(&mut self, cut: &CatalogTaskCut) -> Result<String> {
@@ -358,7 +392,7 @@ impl DailyWakeStore for SqliteTaskStore {
     ) -> Result<Option<super::super::InvocationId>> {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let registration = require_registration(&tx, schedule)?;
+        let (registration, _) = require_registration(&tx, schedule)?;
         let trigger = schedule.trigger();
         let key = &occurrence.request.key;
         let Some(row) = read_admission(&tx, trigger, key)? else {
@@ -591,19 +625,22 @@ pub(super) fn require_schedule_store(
 pub(super) fn require_registration(
     tx: &Connection,
     schedule: &DailyCivilSchedule<'_>,
-) -> Result<Registration> {
+) -> Result<(Registration, CatalogTaskCut)> {
     let registration = read_registration(tx, schedule.trigger())?.ok_or(Rejection::Stale)?;
     registration.require_match(schedule)?;
-    require_schedule_cut(tx, schedule)?;
-    Ok(registration)
+    let cut = require_schedule_cut(tx, schedule)?;
+    Ok((registration, cut))
 }
 
-fn require_schedule_cut(tx: &Connection, schedule: &DailyCivilSchedule<'_>) -> Result<()> {
+fn require_schedule_cut(
+    tx: &Connection,
+    schedule: &DailyCivilSchedule<'_>,
+) -> Result<CatalogTaskCut> {
     let cut = read_cut(tx, schedule.target_digest())?.ok_or(Rejection::Stale)?;
     if &cut != schedule.target() || super::super::late_report::is_pin(&cut.output_contract) {
         return Err(Rejection::Conflict.into());
     }
-    Ok(())
+    Ok(cut)
 }
 
 fn settled(tx: &Connection, task: &Invocation) -> Result<bool> {

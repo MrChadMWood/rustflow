@@ -97,10 +97,11 @@ struct Fixture {
     tzif: Vec<u8>,
     calendar: PinnedCalendar,
     cut: CatalogTaskCut,
+    spec: DailyCivilSpec,
     scratch: Scratch,
 }
 
-fn fixture() -> Fixture {
+fn fixture(spec: DailyCivilSpec) -> Fixture {
     let scratch = (0..)
         .find_map(|n| {
             let p = std::env::temp_dir()
@@ -133,7 +134,7 @@ fn fixture() -> Fixture {
         output_contract: blob_digest(b"out"),
     };
     let schedule =
-        DailyCivilSchedule::new("daily", SPEC, &calendar, &cut, LIMITS, &mut charge).unwrap();
+        DailyCivilSchedule::new("daily", spec, &calendar, &cut, LIMITS, &mut charge).unwrap();
     store.publish_catalog_task_cut(&cut).unwrap();
     store.register_daily_schedule(&schedule).unwrap();
     Fixture {
@@ -142,24 +143,26 @@ fn fixture() -> Fixture {
         tzif,
         calendar,
         cut,
+        spec,
         scratch,
     }
 }
 
 impl Fixture {
-    fn write_profile(&self, name: &str, handoff: &str, day: i64) -> (PathBuf, PathBuf) {
+    fn write_profile(&self, name: &str, handoff: &str, observed_utc: i64) -> (PathBuf, PathBuf) {
         let dir = self.scratch.0.join(handoff);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let path = self.scratch.0.join(name);
         let deployment = self.store.deployment();
         let cut = &self.cut;
+        let spec = &self.spec;
         let cfg = json!({"version":1,"native_db":self.db,"commands_dir":dir,
             "namespace": deployment.namespace, "incarnation": deployment.incarnation, "trigger":"daily",
-            "first_day":SPEC.first_day,"last_day":SPEC.last_day,"second_of_day":SPEC.second_of_day,
-            "max_lateness_seconds":SPEC.max_lateness_seconds,
+            "first_day":spec.first_day,"last_day":spec.last_day,"second_of_day":spec.second_of_day,
+            "max_lateness_seconds":spec.max_lateness_seconds,
             "tzif":self.tzif,"horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
             "task":cut.task,"definition":cut.definition,"inputs":cut.inputs,"output_contract":cut.output_contract,
-            "wake":{"observed_utc":day*DAY,"page_days":1,"after_revision":0,"evaluation_limit":2}});
+            "wake":{"observed_utc":observed_utc,"page_days":1,"after_revision":0,"evaluation_limit":2}});
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -174,8 +177,8 @@ impl Fixture {
 
 fn operator_journey(binary: &Path) {
     let run = |mode, path: &Path, ok| run(binary, mode, path, &[], ok);
-    let mut fixture = fixture();
-    let write = |name, dir, day| fixture.write_profile(name, dir, day);
+    let mut fixture = fixture(SPEC);
+    let write = |name, dir, day| fixture.write_profile(name, dir, day * DAY);
     let (config, dir) = write("wake.json", "handoff", 1);
     let (wrong, wrong_dir) = write("wrong.json", "wrong-handoff", 2);
     let (next, _) = write("next.json", "next-handoff", 2);
@@ -296,10 +299,17 @@ fn operator_journey(binary: &Path) {
 #[test]
 fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
     let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
-    let mut fixture = fixture();
-    let (first, _) = fixture.write_profile("first.json", "first-handoff", 1);
-    let (second, second_handoff) = fixture.write_profile("second.json", "second-handoff", 2);
-    let (profile, unused_handoff) = fixture.write_profile("inspect.json", "unused-handoff", 3);
+    let spec = DailyCivilSpec {
+        max_lateness_seconds: 120,
+        ..SPEC
+    };
+    let second_observed_utc = 2 * DAY + 37;
+    let mut fixture = fixture(spec);
+    let (first, _) = fixture.write_profile("first.json", "first-handoff", DAY);
+    let (second, second_handoff) =
+        fixture.write_profile("second.json", "second-handoff", second_observed_utc);
+    let (profile, unused_handoff) =
+        fixture.write_profile("inspect.json", "unused-handoff", 3 * DAY);
     // Inspection neither needs a wake input nor opens the configured handoff.
     fs::remove_dir(&unused_handoff).unwrap();
     let mut config: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
@@ -315,7 +325,7 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
     } = &mut fixture;
     let mut charge = |_| Ok(());
     let schedule =
-        DailyCivilSchedule::new("daily", SPEC, calendar, cut, LIMITS, &mut charge).unwrap();
+        DailyCivilSchedule::new("daily", spec, calendar, cut, LIMITS, &mut charge).unwrap();
     let prepare = |cursor: &TriggerCursor, utc| {
         let ScheduleWake::Prepared(page) =
             schedule.prepare(cursor, utc, 1, &mut |_| Ok(())).unwrap()
@@ -329,7 +339,7 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
         run(binary, "wake-once", &first, &[], true)["status"],
         "admitted"
     );
-    let second_evaluation = prepare(&store.trigger_cursor("daily").unwrap(), 2 * DAY);
+    let second_evaluation = prepare(&store.trigger_cursor("daily").unwrap(), second_observed_utc);
     assert_eq!(
         run(binary, "wake-once", &second, &[], true)["status"],
         "waiting"
@@ -339,6 +349,7 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
     store.cancel(&ready[0]).unwrap();
     assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
     let key = &second_evaluation.requests[0].key;
+    assert_eq!(key, "schedule-tick-v1:172800");
     assert!(store.lookup_trigger_run("daily", key).unwrap().is_none());
 
     let cursor = store.trigger_cursor("daily").unwrap();
@@ -375,22 +386,33 @@ fn operator_inspects_exact_pending_occurrence_without_admitting_it() {
     let inspect = |evaluation: &str, request: &str, ok| {
         run(binary, "inspect", &profile, &[evaluation, request], ok)
     };
-    assert_eq!(
-        inspect(&second_evaluation.id, key, true),
+    let expected = |evaluation_id: &str, request_key: &str, observed_utc| {
         json!({
-            "evaluation_id": second_evaluation.id,
-            "request_key": key,
+            "evaluation_id": evaluation_id,
+            "request_key": request_key,
+            "observed_utc": observed_utc,
             "catalog_cut_digest": cut.digest().unwrap(),
             "target": {
                 "task": cut.task, "definition": cut.definition,
                 "inputs": cut.inputs, "output_contract": cut.output_contract,
             },
         })
+    };
+    assert_eq!(
+        inspect(&second_evaluation.id, key, true),
+        expected(&second_evaluation.id, key, second_observed_utc)
+    );
+    let first_key = &first_evaluation.requests[0].key;
+    // The historical page keeps its own observation even after a later wake.
+    assert_eq!(
+        inspect(&first_evaluation.id, first_key, true),
+        expected(&first_evaluation.id, first_key, DAY)
     );
     let absent = format!("{SCHEDULE_EVALUATION_ID_PREFIX}{}", blob_digest(b"missing"));
     let failed = "flow-local: DAILY_OPERATOR_INSPECTION_FAILED";
     assert_eq!(inspect(&absent, key, false), failed);
     assert_eq!(inspect(&first_evaluation.id, key, false), failed);
+    assert_eq!(inspect(&second_evaluation.id, first_key, false), failed);
     assert_eq!(
         run(binary, "inspect", &profile, &[&second_evaluation.id], false),
         "flow-local: INVALID_ARGUMENTS"
