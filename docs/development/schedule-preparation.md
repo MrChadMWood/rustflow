@@ -195,14 +195,20 @@ scheduler, timer, or public activation is added.
 
 ### Private operator entry
 
-The wheel's existing native `flow_sdk/_bin/flow-local` member accepts
-`__daily_schedule_operator wake-once CONFIG` and
-`__daily_schedule_operator resolve CONFIG`. Invoke that file directly, not
-the Python `flow` console script. Success is one JSON object on stdout;
-failure is a nonzero status with a diagnostic on stderr. This is for a
-trusted deployment UID, not a service for untrusted
-requests. Provision the original native database and a separate private
-handoff directory before calling it. An existing registration and published
+The wheel's native `flow_sdk/_bin/flow-local` member supports these private
+selectors:
+
+```text
+__daily_schedule_operator wake-once CONFIG
+__daily_schedule_operator resolve CONFIG
+__daily_schedule_operator inspect CONFIG EVALUATION_ID REQUEST_KEY
+```
+
+Invoke that file directly, not the Python `flow` console script. Success is
+one JSON object on stdout; failure is a nonzero status with a diagnostic on
+stderr. This is for a trusted deployment UID, not a service for untrusted
+requests. Provision the original native database and, for wake or resolve,
+a separate private handoff directory. An existing registration and published
 cut are required; this entry cannot install either. No timer, SDK, or public
 command advertises the route.
 
@@ -215,9 +221,9 @@ trusted provisioner may write the profile. `wake-once` requires a `wake` object
 with provisioned `observed_utc` (UTC epoch seconds), `page_days`,
 `after_revision`, and `evaluation_limit`. The operator must get the cut from a
 trusted clock; no ambient-clock, host-timezone, command-line cut, or fallback
-is used. `resolve` does not use a wake object and may omit it.
+is used. `resolve` and `inspect` do not use a wake object and may omit it.
 
-Each invocation takes one nonblocking lock on the handoff directory. A wake
+Wake and resolve each take one nonblocking lock on the handoff directory. A wake
 may retain and accept one evaluation, read one discovery page, and retain and
 attempt one admission. `waiting` does not mean admission. `next` is a hint for
 a later explicit wake, not a delivery watermark. After an uncertain outcome,
@@ -228,16 +234,36 @@ records. As with other SQLite WAL readers, SQLite may coordinate through its
 sidecar files. Production provisioning and a PostgreSQL operator connection
 are outside this private check.
 
+`inspect` uses the same owner-private profile and expected deployment. It
+opens SQLite read-only, checks the active exact schedule registration, then
+resolves the retained evaluation/request pair and the exact published catalog
+cut in the native read snapshot. Success returns `evaluation_id`,
+`request_key`, `catalog_cut_digest`, and `target` (`task`, `definition`,
+`inputs`, `output_contract`). A missing evaluation, mismatched pair, or
+unverifiable registration or cut fails with
+`DAILY_OPERATOR_INSPECTION_FAILED` and no target. Inspection can succeed for
+a pending occurrence. It does not report admission, claimability, or the
+evaluation's observed UTC cut. It does not open, lock, or create the handoff
+directory, and cannot advance a cursor or admit work.
+
+The source-built Linux check runs the private operator against a disposable
+SQLite deployment and needs no service or installed wheel:
+
+```sh
+cargo test --locked --offline -p flow-cli --test schedule_operator \
+  operator_inspects_exact_pending_occurrence_without_admitting_it -- --exact
+```
+
 ### Public manual wake handoff (proposed, SQLite)
 
 The public `flow` entry in `python/flow_sdk/_local_cli.py:main` has no schedule
 commands, and the SDK has no matching methods. The installed private selector
 in `crates/flow-cli/src/bin/flow-local.rs:main` and the private dispatch in
 `crates/flow-cli/src/commands/mod.rs:execute_inner` both call
-`crates/flow-cli/src/schedule_operator.rs:execute`. That handler has wake and
-resolution modes, with status-only JSON (and `next` on discovery), and no
-point-inspection mode. The following commands and response fields describe the
-public handoff to implement; they are not available on the checked base.
+`crates/flow-cli/src/schedule_operator.rs:execute`. The private wake and
+resolution modes emit status-only JSON (and `next` on discovery); private
+inspection takes exact native keys. The following commands and response fields
+describe the public handoff to implement.
 
 **Producer.** For a disposable example, a trusted deployment writer provisions
 the active native namespace `operator-test`, publishes the full `CatalogTaskCut`
@@ -322,10 +348,9 @@ path through `prepare_wake` and `CallerCommandFiles::{wake, admit}`. The same
 files and `resolve_acceptance`/`resolve_admission` supply read-only recovery;
 return bounded identity summaries from the checked reads in
 `crates/flow-store/src/schedule_wake/caller_files.rs`, without exposing writable
-decoded commands. For inspection, check the configured deployment and
-registered schedule binding and use `SqliteTaskStore::open_read_only` with
-`resolve_schedule_occurrence_target`; do not use `lookup_trigger_run` alone
-as evidence of the evaluation link. Preserve native bounds and the
+decoded commands. Reuse the private point inspection for the exact retained
+evaluation/request and target; `lookup_trigger_run` alone cannot prove the
+evaluation link. Preserve native bounds and the
 distinction between an unconfirmed write and a pre-write validation failure.
 The public layer needs no new engine, timer, or generic submission route.
 

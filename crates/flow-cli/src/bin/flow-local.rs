@@ -17,10 +17,9 @@ fn main() -> std::process::ExitCode {
     if args.next().as_deref() == Some(std::ffi::OsStr::new("__daily_schedule_operator")) {
         // A private native entry, separate from the public Python shim and
         // ordinary runner. No stdout other than the bounded terminal result.
-        let result = match (args.next(), args.next(), args.next()) {
-            (Some(mode), Some(profile), None) => schedule_operator::execute(&[mode, profile]),
-            _ => Err(flow_model::Error("INVALID_ARGUMENTS")),
-        };
+        // The longest private request has four arguments. Preserve one extra
+        // argument so the handler can reject excess operands.
+        let result = schedule_operator::execute(&args.take(5).collect::<Vec<_>>());
         return match result {
             Ok(data) => std::process::ExitCode::from(
                 if writeln!(std::io::stdout().lock(), "{data}").is_ok() {
