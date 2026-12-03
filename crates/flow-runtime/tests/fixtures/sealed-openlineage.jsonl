@@ -1,0 +1,3 @@
+{"schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent","producer":"urn:test","eventTime":"2026-12-01T00:00:00Z","eventType":"COMPLETE","run":{"runId":"00000000-0000-0000-0000-000000000001"},"job":{"namespace":"test","name":"build"}}
+{"schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobEvent","producer":"urn:test","eventTime":"2026-12-01T00:00:00Z","job":{"namespace":"test","name":"build"}}
+{"schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent","producer":"urn:test","eventTime":"2026-12-01T00:00:00Z","dataset":{"namespace":"test","name":"output"}}

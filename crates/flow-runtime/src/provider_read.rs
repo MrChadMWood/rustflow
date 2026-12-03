@@ -32,7 +32,7 @@ impl From<Refused> for S3VersionReadError {
 /// The deployment must protect the pathname and enforce the role separation;
 /// the provider behind it must bind the same workspace/bucket, endpoint and
 /// expected owner. Neither this configuration nor the reference is a read grant.
-pub struct ProviderReadEndpoint(Endpoint);
+pub struct ProviderReadEndpoint(Endpoint, #[cfg(test)] std::cell::RefCell<Option<OwnedFd>>);
 
 impl ProviderReadEndpoint {
     pub fn new(
@@ -42,7 +42,13 @@ impl ProviderReadEndpoint {
         bucket: &str,
     ) -> Result<Self, Error> {
         Endpoint::new(path, roles, workspace, bucket)
-            .map(Self)
+            .map(|endpoint| {
+                Self(
+                    endpoint,
+                    #[cfg(test)]
+                    std::cell::RefCell::new(None),
+                )
+            })
             .map_err(|_| Error("INVALID_PROVIDER_READ_ENDPOINT"))
     }
 
@@ -64,6 +70,8 @@ impl ProviderReadEndpoint {
         }
         Ok(BoundRead {
             endpoint: &self.0,
+            #[cfg(test)]
+            test_connection: &self.1,
             reference,
             key: object.key,
             version: object.version_id,
@@ -73,6 +81,8 @@ impl ProviderReadEndpoint {
 
 struct BoundRead<'a> {
     endpoint: &'a Endpoint,
+    #[cfg(test)]
+    test_connection: &'a std::cell::RefCell<Option<OwnedFd>>,
     reference: &'a ArtifactRef,
     key: String,
     version: &'a str,
@@ -111,7 +121,18 @@ impl S3VersionReader for BoundRead<'_> {
         let packet = &mut packet[..REQUEST_HEADER + self.version.len()];
         packet[REQUEST_HEADER..].copy_from_slice(self.version.as_bytes());
 
+        #[cfg(not(test))]
         let socket = self.endpoint.connect(deadline)?;
+        #[cfg(test)]
+        let socket = {
+            before(deadline)?;
+            // Only this test build can supply an already connected socket.
+            // Framing, ancillary checks and verification still use common IPC.
+            match self.test_connection.borrow_mut().take() {
+                Some(socket) => socket,
+                None => self.endpoint.connect(deadline)?,
+            }
+        };
         let sent = socket_io(&socket, PollFlags::OUT, deadline, || {
             net::send(&socket, packet, SendFlags::NOSIGNAL)
         })?;

@@ -6,6 +6,10 @@ use rustix::{
 };
 use std::{os::fd::AsRawFd, time::Duration};
 
+#[cfg(feature = "operator-observation-reader")]
+#[path = "observation_operator.rs"]
+mod observation_operator;
+
 #[test]
 fn positional_body_keeps_sole_received_fd_private_until_drop() {
     let (caller, provider) = pair();

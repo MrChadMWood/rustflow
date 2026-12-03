@@ -127,16 +127,63 @@ to latest. A committed intent and passive inspection resolve entirely from the
 local journal. This does not reauthorize native work or show that remote bytes
 remain available.
 
-**Installation boundary:** no production transport implements this reader on
-the installed observation route. Before activation, provision a trusted reader
-bound to the configured endpoint, partition, account/bucket owner and allowed
-managed keys/versions with authenticated, bounded I/O. The existing verifier's
-`ArtifactRef` contract is workspace-managed, so this cut does not read arbitrary
-third-party S3 keys or discover buckets/objects. Credentials and their binding
-stay outside retained observation records. The opt-in fixture
-`flow-runtime --test sealed_s3_observation` uses disposable loopback MinIO and
-does not qualify endpoint/owner enforcement, production credentials or shared
-workspace deployment.
+### Private Linux operator caller
+
+Build only the opt-in operator binary, outside the public wheel:
+
+```sh
+cargo install --offline --locked --debug -j2 --path crates/flow-cli \
+  --features operator-observation-reader --bin flow-observation-reader \
+  --root "$OPERATOR_INSTALL"
+```
+
+The trusted launcher queues one JSON packet (at most 64 KiB, no ancillary
+descriptors) on an inherited Linux Unix `SOCK_SEQPACKET` stdin before directly
+starting the caller, with no arguments, under a dedicated nonroot observation
+UID. Keep the parent alive: the caller requires its kernel peer PID to be the
+current parent and requires distinct launcher, caller, provider and task UIDs.
+The deployment controls who can launch as those roles, closes other descriptors,
+and uses private paths and stdout. The frame has exactly these members:
+
+- `version`: integer `1`.
+- `workspace_path`, `provider_path`: absolute private paths.
+- `workspace_id`, `bucket`: independently provisioned provider binding.
+- `profile`: the complete candidate operational profile JSON **as a string**.
+- `catalog_intent`, `source_intent`, `turn_intent`: exact observation intent IDs.
+- `provider_uid`, `task_uid`: integer role UIDs.
+- `cutoff_ns`: decimal string, a `CLOCK_MONOTONIC` deadline at most 30 seconds
+  ahead. The operator separately bounds process and provider lifetime; the
+  deadline passed to the reader is not a general interrupt for SQLite or local I/O.
+
+Provision the indexed workspace and register the seal and singleton catalog
+through `Initializer::prepare_indexed_observation_development`,
+`sealed_s3::register` and `indexed::catalog` before launch. The caller cannot
+register a source; the frame has no object selector, digest, version, or secret.
+`ProviderSource` checks the selected source against the catalog turn and derives
+its exact reference from the retained registration. The common private provider
+endpoint checks the binding and authenticates the provider role. The response
+reports `receipt`, `source_access` and `native_authority:false`. An absent
+response does not establish non-commit; inspect the intent. Exact replay can
+recover the original receipt without connecting. No public `flow` S3 selector
+or worker execution route is involved.
+
+For a live fixture, use the stock supervised HTTPS provider/CA and a fresh
+versioned bucket. Create a separate provider-side read-only principal granting
+only `s3:GetObjectVersion` on
+`rustflow/artifacts/<workspace hex>/blob-<payload digest hex>` in that bucket.
+Bind its callback to that reference's exact digest, byte count and opaque
+version, the provisioned endpoint, partition and expected bucket owner.
+Do not reuse the ordinary fixture's combined PUT/GET credentials. A separate
+producer uploads [the immutable 633-byte JSONL fixture](../../crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl)
+(`sha256:0fed740036f4d17a3f2cfe03fb603e0353c77b195b7bc7df1ef218d102bd697f`)
+and retains its returned version; then it can place a newer version at the
+same key. Observe exactly one GET for the retained version, three occurrence
+receipts at offsets 0/260/442, passive `COMPLETE`, and exact receipt recovery
+after removing the reader endpoint. The owner of the live fixture must supply
+the launcher, registration setup, role credentials and protected socket;
+the no-service test substitutes only the deployment connection and does not
+qualify those provisioned boundaries. No arbitrary S3 keys, latest fallback,
+or installed live result are implied.
 
 ## Passive catalog handoff
 

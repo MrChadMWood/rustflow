@@ -1,0 +1,174 @@
+use super::*;
+use crate::observation::{indexed, operator, sealed_s3};
+use flow_model::{
+    identity,
+    observation::indexed::{Registration, SealedS3, standard_bundle_digest},
+    profile,
+};
+use flow_store::{Initializer, Snapshot, Store};
+use rustix::{
+    fs::MemfdFlags,
+    net::RecvFlags,
+    time::{ClockId, clock_gettime},
+};
+use serde_json::{Value, json};
+
+#[test]
+fn provisioned_observation_turn_accepts_exact_bytes_and_replays_offline() {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch = std::env::temp_dir().join(format!("observation-operator-{}", std::process::id()));
+    std::fs::create_dir(&scratch).unwrap();
+    let scratch = Scratch(scratch);
+    let path = scratch.0.join("store");
+    let offline = scratch.0.join("offline.sock");
+
+    let raw = include_bytes!("../../tests/fixtures/sealed-openlineage.jsonl");
+    let digest = identity::blob_digest(raw);
+    assert_eq!(raw.len(), 633);
+    assert_eq!(
+        digest,
+        "sha256:0fed740036f4d17a3f2cfe03fb603e0353c77b195b7bc7df1ef218d102bd697f"
+    );
+
+    let mut p: Value = serde_json::from_slice(include_bytes!(
+        "../../../../profiles/candidates/prepared-python-linux-dx008.json"
+    ))
+    .unwrap();
+    let limits = flow_model::Limits {
+        bytes: 32768,
+        depth: 16,
+        nodes: 1024,
+        integer_digits: 20,
+    };
+    p["limits"]["observation_invocation_work"] = json!("50000");
+    p["limits"]["parser_work"] = json!("8000000");
+    p.as_object_mut().unwrap().remove("profile_id");
+    p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
+    let profile_bytes = identity::canonical(&p, limits).unwrap();
+    let p = profile::parse(&profile_bytes, true).unwrap();
+    let intent = |n| format!("command:r128:{n:032x}");
+    let initialized = Initializer::prepare_indexed_observation_development(&path, &intent(1), &p)
+        .unwrap()
+        .finish()
+        .unwrap();
+    let workspace = initialized["workspace_id"].as_str().unwrap();
+    let artifact = ArtifactRef::s3(
+        workspace,
+        &digest,
+        raw.len() as u64,
+        "fixture-bucket",
+        "sealed+v/1=",
+    )
+    .unwrap();
+    let support = standard_bundle_digest();
+    let registration = Registration::parse(&json!({
+        "source":{"schema_version":1,"profile":"SEALED_ATTEMPT/1","source_id":"fixture",
+                  "locator_scope":"sealed-managed-s3/1","source_policy_id":"immutable-generation/1",
+                  "privacy_policy_id":"EXACT_NONSECRET_OBSERVATION_V1","operational_profile_id":p.profile_id,
+                  "producer_registration_id":"operator"},
+        "wire":"rf-local-indexed-observation-dev/1","producer_id":"fixture","generation_id":"sealed",
+        "head_locator":"sealed-object","producer_order_contract":"rf-generation-u64-order/1",
+        "event_key_contract":null,"event_schema_bundle_digest":support,"facet_schema_bundle_digest":support,
+        "required_facets":[],"head_policy":"sealed-managed-s3/1","framing":"openlineage-2-0-2-jsonl/1"
+    }), p.limits).unwrap();
+    let (source, catalog, turn) = (intent(2), intent(3), intent(4));
+    let mut store = Store::open(&path, &p).unwrap();
+    sealed_s3::register(
+        &mut store,
+        &source,
+        &registration,
+        &SealedS3::new(artifact.clone(), 3).unwrap(),
+    )
+    .unwrap();
+    indexed::catalog(&mut store, &catalog, &[json!(source)]).unwrap();
+    drop(store);
+
+    let now = clock_gettime(ClockId::Monotonic);
+    let cutoff = (now.tv_sec as u64 + 10) * 1_000_000_000 + now.tv_nsec as u64;
+    let frame = json!({"version":1,"workspace_path":path,"workspace_id":workspace,
+        "profile":std::str::from_utf8(&profile_bytes).unwrap(),"catalog_intent":catalog,
+        "source_intent":source,"turn_intent":turn,"provider_path":offline,
+        "bucket":"fixture-bucket","provider_uid":1,"task_uid":3,"cutoff_ns":cutoff.to_string()});
+    let (receiver, launcher) = pair();
+    assert!(operator::read_queued(&receiver).is_err());
+    send_packet(
+        &launcher,
+        serde_json::to_string(&frame).unwrap().as_bytes(),
+        &[],
+    );
+    let frame = operator::read_queued(&receiver).unwrap();
+
+    let fd = fs::memfd_create(
+        "m501-observation-operator",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .unwrap();
+    fs::fchmod(&fd, Mode::from_raw_mode(0o600)).unwrap();
+    assert_eq!(rustix::io::write(&fd, raw).unwrap(), raw.len());
+    fs::fcntl_add_seals(&fd, SEALS).unwrap();
+    send_packet(&launcher, b"{}", &[&fd]);
+    assert!(operator::read_queued(&receiver).is_err());
+    let mut wrong_source = frame.clone();
+    wrong_source["source_intent"] = json!(intent(7));
+    assert_eq!(
+        operator::apply(&wrong_source, 2, ProviderReadEndpoint::new)
+            .unwrap_err()
+            .0,
+        "OBSERVATION_SCOPE_MISMATCH"
+    );
+    let (caller, provider) = pair();
+    send_packet(&provider, b"RFG2Dsealed+v/1=", &[&fd]);
+    let accepted = operator::apply(&frame, 2, |path, roles, workspace, bucket| {
+        let endpoint = ProviderReadEndpoint::new(path, roles, workspace, bucket)?;
+        endpoint.1.replace(Some(caller));
+        Ok(endpoint)
+    })
+    .unwrap();
+    let mut packet = [0; REQUEST_HEADER + MAX_VERSION];
+    let (_, n) = net::recv(&provider, &mut packet, RecvFlags::empty()).unwrap();
+    let object = artifact.s3_object().unwrap();
+    assert_eq!(
+        &packet[..REQUEST_HEADER],
+        &request_header(b"RFG1", &digest, 633).unwrap()
+    );
+    assert_eq!(&packet[REQUEST_HEADER..n], object.version_id.as_bytes());
+    assert_eq!(
+        net::recv(&provider, &mut packet, RecvFlags::empty())
+            .unwrap()
+            .1,
+        0
+    );
+    assert_eq!(accepted["source_access"], "EXACT_VERSION");
+    assert_eq!(accepted["native_authority"], false);
+    drop(provider);
+
+    // The real endpoint path never existed, and no connected descriptor is
+    // injected for replay. A second GET would fail.
+    let replay = operator::apply(&frame, 2, ProviderReadEndpoint::new).unwrap();
+    assert_eq!(replay["source_access"], "NOT_REQUIRED");
+    assert_eq!(replay["receipt"], accepted["receipt"]);
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    let retained = snapshot.observation_intent(&turn).unwrap();
+    let data = &retained["record"]["payload"]["data"];
+    assert_eq!(data["file_witness"]["artifact"], artifact.to_value());
+    assert_eq!(data["capture_bytes"], std::str::from_utf8(raw).unwrap());
+    let occurrences = data["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 3);
+    for (occurrence, offset) in occurrences.iter().zip(["0", "260", "442"]) {
+        assert_eq!(occurrence["event_offset"], offset);
+    }
+    let view = snapshot.indexed_inspect(&catalog).unwrap();
+    assert_eq!(view["native_authority"], false);
+    assert!(
+        view["diagnostics"]["contexts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["state"] == "COMPLETE")
+    );
+}

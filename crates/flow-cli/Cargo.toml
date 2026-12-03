@@ -21,6 +21,11 @@ name = "flow-shared-worker"
 path = "src/bin/flow-shared-worker.rs"
 required-features = ["operator-shared-worker"]
 
+[[bin]]
+name = "flow-observation-reader"
+path = "src/bin/flow-observation-reader.rs"
+required-features = ["operator-observation-reader"]
+
 [dependencies]
 flow-model = { path = "../flow-model" }
 flow-core = { path = "../flow-core" }
@@ -44,6 +49,7 @@ tokio-postgres = "=0.7.18"
 remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
 operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
 operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
+operator-observation-reader = ["flow-runtime/operator-observation-reader"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }

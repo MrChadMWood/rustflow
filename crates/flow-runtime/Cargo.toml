@@ -14,6 +14,9 @@ serde.workspace = true
 flow-store = { path = "../flow-store" }
 rustix = { workspace = true, features = ["net"] }
 
+[features]
+operator-observation-reader = ["rustix/time"]
+
 [lints]
 workspace = true
 

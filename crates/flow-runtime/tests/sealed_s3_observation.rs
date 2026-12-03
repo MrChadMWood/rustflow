@@ -21,9 +21,7 @@ use std::{
 };
 
 const BUCKET: &str = "lineage-fixture";
-const EVENT: &[u8] = br#"{"schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent","producer":"urn:test","eventTime":"2026-12-01T00:00:00Z","eventType":"COMPLETE","run":{"runId":"00000000-0000-0000-0000-000000000001"},"job":{"namespace":"test","name":"build"}}"#;
-const JOB: &[u8] = br#"{"schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobEvent","producer":"urn:test","eventTime":"2026-12-01T00:00:00Z","job":{"namespace":"test","name":"build"}}"#;
-const DATASET: &[u8] = br#"{"schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent","producer":"urn:test","eventTime":"2026-12-01T00:00:00Z","dataset":{"namespace":"test","name":"output"}}"#;
+const PAYLOAD: &[u8] = include_bytes!("fixtures/sealed-openlineage.jsonl");
 
 // Test-only loopback, fixed fixture credentials. Never installed.
 struct Minio {
@@ -234,8 +232,8 @@ fn sealed_exact_version_uses_observation_journal() {
         gets: Cell::new(0),
         wrong_version: Cell::new(false),
     };
-    let payload = [EVENT, b"\n", JOB, b"\n", DATASET, b"\n"].concat();
-    let digest = identity::blob_digest(&payload);
+    let payload = PAYLOAD;
+    let digest = identity::blob_digest(payload);
     let artifact = |version: &str| {
         ArtifactRef::s3(
             &reader.workspace,
@@ -250,8 +248,8 @@ fn sealed_exact_version_uses_observation_journal() {
     let path = format!("/{BUCKET}/{key}");
     reader.put(&format!("/{BUCKET}"), b"");
     reader.put(&format!("/{BUCKET}?versioning"), b"<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>");
-    let original = reader.put(&path, &payload).unwrap();
-    let missing = reader.put(&path, &payload).unwrap();
+    let original = reader.put(&path, payload).unwrap();
+    let missing = reader.put(&path, payload).unwrap();
     let corrupt = reader.put(&path, &vec![b'x'; payload.len()]).unwrap();
     reader.delete(&path, &missing);
     let mut store = Store::open(&workspace_path, &p).unwrap();
@@ -282,11 +280,11 @@ fn sealed_exact_version_uses_observation_journal() {
     assert_eq!(retained["occurrences"].as_array().unwrap().len(), 3);
     assert_eq!(
         retained["occurrences"][0]["payload_digest"],
-        identity::blob_digest(EVENT)
+        identity::blob_digest(payload.split(|&byte| byte == b'\n').next().unwrap())
     );
     assert_eq!(
         retained["capture_bytes"],
-        std::str::from_utf8(&payload).unwrap()
+        std::str::from_utf8(payload).unwrap()
     );
     reader.delete(&path, &original);
     drop(store);
