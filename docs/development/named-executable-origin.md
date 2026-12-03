@@ -2,7 +2,7 @@
 
 This private Linux/SQLite fixture runs an admitted named producer through
 fenced acceptance, then runs its independently constructed consumer from the
-exact accepted slot. The fixture observes the consumer's scalar reply.
+exact accepted slot and retains the consumer's scalar result.
 See [result bundles](result-bundles.md) and
 [exact asset-port planning](scopes/core.md#exact-asset-port-planning-finite-native-slice).
 
@@ -133,10 +133,23 @@ to the asset planner or invent an acceptance cut for it.
    the existing hold-on-loss policy governs the consumer attempt. Producer
    replay still works after the dependent is claimed or held, without
    reopening source or CAS.
+4. **Consumer acceptance.** The trusted private runner consumes one exchange
+   on the original claim and prepares its successful inline scalar reply.
+   The existing native acceptance writer rechecks the live consumer fence,
+   both graph pins, the exact original producer receipt and resolved slot,
+   and the canonical claim-time link. It commits the consumer receipt, scalar
+   bundle, accepted named-input link and outbox event together. Malformed or
+   missing replies do not authorize acceptance. After an unknown exchange or
+   write, the claim supplies no permission to run the body again.
 
-The test-only runner observes a reply without accepting the consumer. Public
-dispatch, historical reuse, asset publication, PostgreSQL and restore remain
-outside this fixture.
+   With the original prepared result, exact replay compares the full receipt,
+   bundle and links against the retained metadata. It can only return an
+   already committed receipt; a missing receipt cannot be published by replay.
+   Passive reopen reads the accepted scalar without source, interpreter or
+   CAS access. Both links use the existing format-70 fields.
+
+Public dispatch, historical reuse, asset publication, PostgreSQL and restore
+remain outside this fixture.
 
 ## Test boundary
 
@@ -183,9 +196,10 @@ The subprocess fixture uses the same exported workspace and
 3.13 and 3.11 with this checkout's SDK). Run
 `cargo test --offline -p flow-cli --bin flow-local admitted_named_origin_child_runs_exact_constructed_consumer -- --ignored`.
 It sees `false` and `20` in separate extents, accepts both under the original
-fence, and runs real `down(payload)` to obtain `42` from verified JSON `20`.
-The producer replays from reopened SQLite with captured source and CAS files
-unavailable. Changed source, callable, wrong actual interpreter, changed codec/slot, missing or
+fence, and runs real `down(payload)` to accept `42` from verified JSON `20`
+under the exact original consumer fence. Passive reopen reads the accepted
+`42`, and both receipts replay with captured source and CAS files unavailable.
+Changed source, callable, wrong actual interpreter, changed codec/slot, missing or
 substituted descriptor, and the ordinary worker are refused with no task
 reply and untouched original extents. The native test refuses lending on
 stale fences and changed retained identity. Native acceptance controls also
@@ -194,8 +208,12 @@ peer pin and unbound acceptance; transaction abort retains neither receipt,
 outbox nor terminal progress, even with independently readable CAS bytes.
 Separate consumer attempts refuse substituted source, callable, interpreter,
 sibling slot, argument, digest, same-size bytes, missing descriptor and the
-ordinary worker before sending a task reply. The successful exchange leaves
-no consumer receipt.
+ordinary worker before sending a task reply. The native writer refuses stale
+consumer claims, changed original producer receipts or admission links,
+malformed results and ordinary completion. An injected late failure rolls
+back the consumer receipt, outbox event and progress together; it leaves the
+producer receipt intact and grants no new exchange. Replay also refuses a
+changed accepted input link or a changed result.
 
 Native controls additionally refuse a wrong sibling, attempt, reference,
 graph, damaged admission link or unavailable object, no predecessor

@@ -11,8 +11,8 @@ use flow_model::{
     workflow::partitions::ports::TaskPort,
 };
 
-// This value comes from the admission snapshot and is retained on the
-// consumer's existing acceptance row, separate from its ordinary result.
+// This value comes from the admission snapshot. Its canonical links are
+// retained separately from the consumer's ordinary result.
 #[derive(PartialEq, Eq)]
 pub(super) struct ResolvedInput {
     receipt: Receipt,
@@ -21,12 +21,20 @@ pub(super) struct ResolvedInput {
 }
 
 /// Claimed input and independently checked construction identity. The child
-/// still checks its actual executable; this handle grants no completion route.
+/// checks its actual executable. Only the trusted private runner may report
+/// the result of its one exchange; this handle is not a dispatch token.
 #[doc(hidden)]
 pub struct LocalNamedOriginConsumer<'a> {
     admission: Admission,
     origin: CheckedNamedOrigin<'a>,
     resolved: ResolvedInput,
+    exchange: ConsumerExchange,
+}
+
+enum ConsumerExchange {
+    Pending,
+    Started,
+    Finished(Option<ResultBundle>),
 }
 
 impl LocalNamedOriginConsumer<'_> {
@@ -43,6 +51,56 @@ impl LocalNamedOriginConsumer<'_> {
             &self.resolved.codec,
             &self.resolved.reference,
         )
+    }
+
+    fn verify_input(&self, tx: &Connection) -> Result<()> {
+        let input = self.origin.input();
+        if input.resolve(tx, &self.admission.predecessors)? != self.resolved {
+            return Err(Rejection::Conflict.into());
+        }
+        let fence = &self.admission.fence;
+        let expected = input.admission_link(fence, &self.resolved)?;
+        let retained: Option<Vec<u8>> = tx.query_row(
+            "SELECT CASE WHEN length(named_input) BETWEEN 1 AND 8192 THEN named_input END FROM attempt WHERE id = ?1",
+            [&fence.attempt], |row| row.get(0),
+        )?;
+        if retained.as_deref() != Some(expected.as_slice()) {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_completion(
+        &self,
+        tx: &Connection,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        replay: bool,
+    ) -> Result<Vec<u8>> {
+        let ConsumerExchange::Finished(Some(prepared)) = &self.exchange else {
+            return Err(Rejection::Conflict.into());
+        };
+        let fence = &self.admission.fence;
+        if fence != &completion.fence
+            || completion.status != OutcomeStatus::Succeeded
+            || completion.outcome != prepared.outcome_digest()
+            || bundle != Some(prepared)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let matches = if replay {
+            self.origin.matches_accepted_consumer(tx)?
+        } else {
+            placement::registered_slot(tx, &fence.deployment, &fence.worker_incarnation)?;
+            self.origin.matches_consumer(tx, true)?
+        };
+        if !matches {
+            return Err(Rejection::Conflict.into());
+        }
+        self.verify_input(tx)?;
+        self.origin
+            .input()
+            .canonical_link(completion, &self.resolved)
     }
 }
 
@@ -334,6 +392,7 @@ impl SqliteTaskStore {
                 admission,
                 origin,
                 resolved,
+                exchange: ConsumerExchange::Pending,
             })),
             (None, None) => Ok(None),
             _ => Err(CommandError::Format),
@@ -373,22 +432,77 @@ impl SqliteTaskStore {
         let fence = &attempt.admission.fence;
         active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
         placement::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
-        let input = attempt.origin.input();
-        if !attempt.origin.matches_consumer(&tx, true)?
-            || input.resolve(&tx, &attempt.admission.predecessors)? != attempt.resolved
-        {
+        if !attempt.origin.matches_consumer(&tx, true)? {
             return Err(Rejection::Conflict.into());
         }
-        let expected = input.admission_link(fence, &attempt.resolved)?;
-        let retained: Option<Vec<u8>> = tx.query_row(
-            "SELECT CASE WHEN length(named_input) BETWEEN 1 AND 8192 THEN named_input END FROM attempt WHERE id = ?1",
-            [&fence.attempt], |row| row.get(0),
-        )?;
-        if retained.as_deref() != Some(expected.as_slice()) {
-            return Err(Rejection::Conflict.into());
-        }
+        attempt.verify_input(&tx)?;
         tx.commit()?;
         Ok(attempt.origin.consumer_selection())
+    }
+
+    /// Burn the private runner's one exchange before it hands the frame to
+    /// the child. An unknown exchange leaves this claim unresolved.
+    #[doc(hidden)]
+    pub fn begin_local_named_origin_consumer_exchange(
+        &self,
+        attempt: &mut LocalNamedOriginConsumer<'_>,
+    ) -> Result<()> {
+        require(matches!(attempt.exchange, ConsumerExchange::Pending))?;
+        self.verify_local_named_origin_consumer(attempt)?;
+        attempt.exchange = ConsumerExchange::Started;
+        Ok(())
+    }
+
+    /// The trusted runner calls this once with its actual exchange's parsed
+    /// scalar reply. Missing or malformed replies do not authorize completion.
+    #[doc(hidden)]
+    pub fn complete_local_named_origin_consumer(
+        &mut self,
+        attempt: &mut LocalNamedOriginConsumer<'_>,
+        bundle: ResultBundle,
+    ) -> Result<Receipt> {
+        require(matches!(attempt.exchange, ConsumerExchange::Started))?;
+        attempt.exchange = ConsumerExchange::Finished(None);
+        require(bundle.is_inline_ordinary() && bundle.workspace() == local_preview::NAMESPACE)?;
+        attempt.exchange = ConsumerExchange::Finished(Some(bundle));
+        self.finish_local_named_origin_consumer(attempt, false)
+    }
+
+    /// Resolve only the already committed exact outcome of the original
+    /// exchange. This cannot publish an absent receipt or run a child.
+    #[doc(hidden)]
+    pub fn replay_local_named_origin_consumer(
+        &mut self,
+        attempt: &LocalNamedOriginConsumer<'_>,
+    ) -> Result<Receipt> {
+        self.finish_local_named_origin_consumer(attempt, true)
+    }
+
+    fn finish_local_named_origin_consumer(
+        &mut self,
+        attempt: &LocalNamedOriginConsumer<'_>,
+        replay_only: bool,
+    ) -> Result<Receipt> {
+        let ConsumerExchange::Finished(Some(bundle)) = &attempt.exchange else {
+            return Err(Rejection::Conflict.into());
+        };
+        let completion = super::local_named_attempt::completion(
+            &attempt.admission,
+            OutcomeStatus::Succeeded,
+            bundle.outcome_digest(),
+        );
+        self.complete_with(
+            &completion,
+            Some(bundle),
+            None,
+            None,
+            false,
+            None,
+            Some(super::local_named_attempt::Authority::OriginConsumer {
+                attempt,
+                replay_only,
+            }),
+        )
     }
 
     #[doc(hidden)]

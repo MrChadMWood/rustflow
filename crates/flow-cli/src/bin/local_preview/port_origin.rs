@@ -358,6 +358,24 @@ fn named_consumer_frame(
     ))
 }
 
+fn named_consumer_result(reply: &[u8]) -> Result<flow_model::result_bundle::ResultBundle, Error> {
+    use flow_model::result_bundle::{ProposedOutcome, ResultBundle};
+    let refused = Error("PORT_NAMED_CONSUMER_REPLY_REFUSED");
+    let AttemptReply::Succeeded(WireValue::Scalar(value)) =
+        parse_reply(reply).map_err(|_| refused)?
+    else {
+        return Err(refused);
+    };
+    ResultBundle::new(
+        super::NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(value.into_return()),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,7 +616,7 @@ mod tests {
                 }
                 assert!(store.materializations(&commit).unwrap().is_empty());
                 assert!(store.ready(None, 10).unwrap().ready.is_empty());
-                let consumer = store
+                let mut consumer = store
                     .claim_local_named_origin_consumer(
                         &deployment,
                         built.submission(),
@@ -643,6 +661,9 @@ mod tests {
                     _ => (),
                 }
                 let frame = serde_json::to_vec(&frame).unwrap();
+                store
+                    .begin_local_named_origin_consumer_exchange(&mut consumer)
+                    .unwrap();
                 let live = || store.verify_local_named_origin_consumer(&consumer).is_ok();
                 let reply = if case == "consumer-ordinary" {
                     child::exchange(
@@ -656,19 +677,32 @@ mod tests {
                 } else {
                     child::admitted_fixture_exchange(actual_python, &frame, fds, live)
                 };
-                if case == "positive" {
-                    assert!(matches!(
-                        parse_reply(&reply.unwrap()).unwrap(),
-                        AttemptReply::Succeeded(WireValue::Scalar(super::super::Scalar::Integer(
-                            42
-                        )))
-                    ));
+                let consumer_commit = format!("local:{}", consumer.admission().fence.attempt);
+                assert!(store.lookup(&consumer_commit).unwrap().is_none());
+                assert!(
+                    store
+                        .begin_local_named_origin_consumer_exchange(&mut consumer)
+                        .is_err()
+                );
+                assert!(store.replay_local_named_origin_consumer(&consumer).is_err());
+                let consumer_receipt = if case == "positive" {
+                    let bundle = named_consumer_result(&reply.unwrap()).unwrap();
+                    assert_eq!(
+                        super::super::Scalar::from_bundle(&bundle).unwrap(),
+                        super::super::Scalar::Integer(42)
+                    );
+                    Some(
+                        store
+                            .complete_local_named_origin_consumer(&mut consumer, bundle)
+                            .unwrap(),
+                    )
                 } else {
                     assert!(
                         reply.is_err(),
                         "pre-body consumer refusal sent a reply: {case}"
                     );
-                }
+                    None
+                };
                 assert!(
                     store
                         .claim_local_named_origin_consumer(
@@ -681,15 +715,14 @@ mod tests {
                         .unwrap()
                         .is_none()
                 );
-                assert!(
-                    store
-                        .lookup(&format!("local:{}", consumer.admission().fence.attempt))
-                        .unwrap()
-                        .is_none()
-                );
-                if case != "positive" {
+                let Some(consumer_receipt) = consumer_receipt else {
+                    assert!(store.lookup(&consumer_commit).unwrap().is_none());
                     continue;
-                }
+                };
+                assert_eq!(
+                    consumer_receipt.completion.fence,
+                    consumer.admission().fence
+                );
                 drop(store);
                 drop(cas);
                 std::fs::remove_dir_all(&cas_root).unwrap();
@@ -697,11 +730,28 @@ mod tests {
                 let path = root.join(format!("source-{digest}.utf8"));
                 let offline = path.with_extension("offline");
                 std::fs::rename(&path, &offline).unwrap();
-                let result = SqliteTaskStore::open(&db)
-                    .unwrap()
-                    .replay_local_named_origin(&attempt);
+                let result = (|| {
+                    let reader = SqliteTaskStore::open_read_only(&db)?;
+                    let mut writer = SqliteTaskStore::open(&db)?;
+                    Ok::<_, CommandError>((
+                        reader.lookup(&consumer_commit)?,
+                        reader.lookup_bundle(&consumer_commit)?,
+                        reader.materializations(&consumer_commit)?,
+                        writer.replay_local_named_origin_consumer(&consumer)?,
+                        writer.replay_local_named_origin(&attempt)?,
+                    ))
+                })();
                 std::fs::rename(offline, path).unwrap(); // keep the other fixture cases reusable
-                assert_eq!(result.unwrap(), receipt);
+                let (retained, bundle, materializations, replayed_consumer, replayed_producer) =
+                    result.unwrap();
+                assert_eq!(retained.as_ref(), Some(&consumer_receipt));
+                assert_eq!(
+                    super::super::Scalar::from_bundle(&bundle.unwrap()).unwrap(),
+                    super::super::Scalar::Integer(42)
+                );
+                assert!(materializations.is_empty());
+                assert_eq!(replayed_consumer, consumer_receipt);
+                assert_eq!(replayed_producer, receipt);
             } else {
                 assert!(
                     reply.is_err(),
@@ -710,6 +760,19 @@ mod tests {
                 assert_eq!(left, [0; 5], "{case}");
                 assert_eq!(right, [0; 2], "{case}");
             }
+        }
+    }
+
+    #[test]
+    fn named_consumer_completion_requires_a_successful_inline_scalar_reply() {
+        for reply in [
+            br#"{"version":1,"status":"failed"}"#.as_slice(),
+            br#"{"version":1,"status":"succeeded"}"#,
+            br#"{"version":1,"status":"succeeded","value":42,"value":43}"#,
+            br#"{"version":1,"status":"object","size":2}"#,
+            br#"{"version":1,"status":"succeeded","value":{"bytes_hex":"3230"}}"#,
+        ] {
+            assert!(named_consumer_result(reply).is_err());
         }
     }
 
