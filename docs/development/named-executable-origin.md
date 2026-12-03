@@ -56,13 +56,15 @@ to the asset planner or invent an acceptance cut for it.
    requires its own retained Definition edge. `NamedOriginGraph::submission()`
    returns both proofs, checked source, producer invocation and contract,
    and consumer invocation and input together. `submit_local_named_origin`
-   checks the exact captured source, callable and portable requirement, reconstructs the graph’s
-   revision and declarations without trusting the tuple's digests, and joins
-   the requested active deployment. It writes both rows, their ordinary
+   checks the exact captured source, callable and portable requirement,
+   reconstructs the graph’s revision and declarations without trusting the
+   tuple's digests, and joins the requested active deployment. It writes both rows, their ordinary
    named contract and predecessor edge, and the same canonical named graph
    v2 pin on both rows at `submit_local_named_dependency`'s transaction boundary.
-   The private named revision and pin encoding change; SQLite's schema and
-   format 69 stay the same. Earlier named v1 pins cannot authorize v2 work.
+   The private named revision and pin encoding change in native SQLite
+   format 70; the SQL schema is unchanged. Format 69 could retain named v1
+   pins, which v2 can neither authorize nor replay. Both read-only and
+   writable open refuse format 69 at the database marker, before row access.
    Exact pending replay and
    `verify_local_named_origin` compare both rows and pins in a single
    snapshot. An incomplete graph, a missing or changed pin, or an existing
@@ -115,10 +117,9 @@ to the asset planner or invent an acceptance cut for it.
    the canonical link on the consumer attempt in the same transaction as the
    first claim. The link reuses the existing input provenance fields, with
    the consumer fence rather than a nonexistent terminal completion.
-   Fresh SQLite development format 69 adds `attempt.named_input`: format 68
-   only had an acceptance-row link and could not retain this observation at
-   claim time without fabricating a consumer acceptance. Old format and
-   altered schema are refused. No migration is supported.
+   Native SQLite format 70 retains `attempt.named_input`, the claim-time
+   provenance field introduced in format 69. Earlier formats and altered
+   schemas are refused. No migration is supported.
 
    The execution fixture reuses that live verification around staging the
    selected reference through the ordinary verified CAS copy into a sealed,
