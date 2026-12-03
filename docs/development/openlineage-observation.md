@@ -283,3 +283,84 @@ Work, response, edge count and turn traversal are bounded by the workspace
 profile. The caller gets the entire bounded response or a refusal, never a
 silently truncated result. The aggregate turn bound intentionally does not
 promise export for arbitrarily large catalogs or histories.
+
+### Proposed first supported integration: managed seal, passive reader
+
+Keep the write side deployment-owned. Expose the result through the existing
+read-only observation commands or the static catalog, with no provider
+credentials or provider access for the reader. The exact `04670f9a` installed
+proof covered the private Linux caller and HTTPS MinIO; use it as the precedent
+for this contract, not as evidence of a supported public writer.
+
+For the first case, the deployment enrolls one producer for one observation
+workspace and versioned bucket. The producer uploads the 633-byte JSONL
+fixture to the managed key derived from workspace and digest, and the
+deployment retains the version returned by that upload, even if the key
+acquires a newer version. The deployment binds that exact reference and frame
+count `3` to a `SEALED_ATTEMPT/1` registration and singleton catalog using
+[`sealed_s3::register` and `ProviderSource::step`](../../crates/flow-runtime/src/observation/sealed_s3.rs).
+The provider binding is provisioned independently of the event and of any
+reader selections. The turn requests only the sealed version and records
+`APPLIED` with the original bytes, artifact witness and occurrence positions
+`0`, `260`, `442`.
+
+Once the provider is offline, a permitted operator can recover the exact
+receipt and compare its applied progress with the existing read commands:
+
+```sh
+flow observation intent --json --candidate-profile --profile "$PROFILE" \
+  --workspace "$WORKSPACE" --intent "$TURN_INTENT"
+flow observation indexed-lineage-snapshot --json --candidate-profile \
+  --profile "$PROFILE" --workspace "$WORKSPACE" --catalog "$CATALOG_INTENT" \
+  --source-intent "$SOURCE_INTENT"
+```
+
+`indexed-inspect` shows a reported `COMPLETE` with `native_authority:false`.
+The lineage snapshot ties applied progress to the same receipt at one
+observation cut. This fixture declares no edge claims; for the static exporter,
+use the same [source-scoped handoff](../../crates/flow-cli/src/commands/catalog/observed.rs).
+Its separate observation cut must survive export independently of native
+catalog state. Raw receipt access is for authorized operators; the static
+projection exposes only the allowlisted claims and progress.
+
+The paired refusals are part of this case: adding credentials, an object key,
+a version override or `native_authority:true` to the private operator frame
+fails before provider binding. A source outside the selected catalog is refused.
+A provider response for a different version fails even with the correct bytes;
+no turn or applied progress appears, and there is no latest fallback. Reopening
+an accepted receipt needs no provider. Neither the `COMPLETE` event nor its
+receipt can satisfy a native dependency, publish a materialization, or authorize
+a task; any future trusted readiness policy must be a separate declared path.
+
+**Ownership and integration.** R32-M5-01 owns producer enrollment and seal
+registration plus the existing `ProviderSource` and indexed journal
+composition. Deployment provisioning owns the authenticated upload-to-seal
+handoff, endpoints and least-privilege principals. The remaining decision
+before calling this a supported route is which deployment-owned operator
+procedure accepts the upload acknowledgement: it must establish the enrolled
+producer, configured endpoint/bucket, exact managed key, provider-returned
+non-null version, byte count and digest before writing the seal. A
+producer-supplied version string or event claim is not sufficient. Start with
+explicit operator provisioning of one approved seal; no public registration or
+ingest command is needed for the passive slice. Map passive reader access
+separately from ingestion. R32-M5-02/M5-04 consume the existing allowlisted
+handoff and own static integration, including preserving separate cuts. The
+coordinator integrates the fixture and verifies composed installed behavior on
+its own exact cut.
+
+From the product root on the development integration cut, the focused
+no-service fixture and the affected local CLI regression are:
+
+```sh
+cargo test --offline --locked -j2 -p flow-runtime --lib \
+  --features operator-observation-reader provider_read::tests
+cargo build --offline --locked -j2 -p flow-cli --bin flow
+PYTHONPATH=python FLOW_BINARY=target/debug/flow python3 -B -m unittest \
+  tools.tests.test_standard_observation_journey
+```
+
+The fixture uses the real private frame validation, exact-version IPC and
+SQLite journal with an in-process provider peer. It does not verify deployment
+enrollment, live credentials, an installed public interface, or the full
+R32-G / R32-S20 matrix. The separate exact installed recipe above remains the
+live provider check.
