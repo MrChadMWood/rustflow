@@ -1516,141 +1516,167 @@ fn project(
             return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
         }
     }
-    wire::source_frames(Some(r), raw, segment, b, |ordinal, offset, envelope, event, b| {
-        #[cfg(test)]
-        crash_tests::boundary("projection")?;
-        let mut evidence = flow_core::observation::evidence(
-            r,
-            &segment["immutable_version"],
-            ordinal,
-            envelope,
-            event,
-            b,
-        )?;
-        let mut conflict = false;
-        let mut exact_republication = None;
-        if !evidence.logical().is_null() {
-            if let Some(previous) = occurrences
-                .iter()
-                .rev()
-                .find(|v: &&Value| v["logical"] == *evidence.logical())
-            {
-                conflict = previous["logical_conflict"] == true
-                    || previous["producer_order"] != envelope["producer_order"]
-                    || event_range(raw, previous)? != event.bytes();
-                if !conflict {
-                    exact_republication = Some(previous["physical"].clone());
-                }
-            } else {
-                let key = lookup_key(object!(["indexed-logical", evidence.logical()]), p)?;
-                let id:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence DESC LIMIT 1",params![key,birth],|row|row.get(0)).optional().map_err(db_error)?;
-                if let Some(id) = id {
-                    let previous = older(c, p, &id, birth, "ITURN", b)?;
-                    let prior = data(&previous)["occurrences"]
-                        .as_array()
-                        .and_then(|a| a.iter().rev().find(|v| v["logical"] == *evidence.logical()))
-                        .ok_or(Error("CORRUPT_STORE"))?;
-                    let bytes = decode_capture(&data(&previous)["capture_bytes"], b)?;
-                    b.bytes(bytes.len(), 1)?;
-                    conflict = prior["logical_conflict"] == true
-                        || prior["producer_order"] != envelope["producer_order"]
-                        || event_range(&bytes, prior)? != event.bytes();
+    wire::source_frames(
+        Some(r),
+        raw,
+        segment,
+        b,
+        |ordinal, offset, envelope, event, b| {
+            #[cfg(test)]
+            crash_tests::boundary("projection")?;
+            let mut evidence = flow_core::observation::evidence(
+                r,
+                &segment["immutable_version"],
+                ordinal,
+                envelope,
+                event,
+                b,
+            )?;
+            let mut conflict = false;
+            let mut exact_republication = None;
+            if !evidence.logical().is_null() {
+                if let Some(previous) = occurrences
+                    .iter()
+                    .rev()
+                    .find(|v: &&Value| v["logical"] == *evidence.logical())
+                {
+                    conflict = previous["logical_conflict"] == true
+                        || previous["producer_order"] != envelope["producer_order"]
+                        || event_range(raw, previous)? != event.bytes();
                     if !conflict {
-                        exact_republication = Some(prior["physical"].clone());
+                        exact_republication = Some(previous["physical"].clone());
+                    }
+                } else {
+                    let key = lookup_key(object!(["indexed-logical", evidence.logical()]), p)?;
+                    let id:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence DESC LIMIT 1",params![key,birth],|row|row.get(0)).optional().map_err(db_error)?;
+                    if let Some(id) = id {
+                        let previous = older(c, p, &id, birth, "ITURN", b)?;
+                        let prior = data(&previous)["occurrences"]
+                            .as_array()
+                            .and_then(|a| {
+                                a.iter().rev().find(|v| v["logical"] == *evidence.logical())
+                            })
+                            .ok_or(Error("CORRUPT_STORE"))?;
+                        let bytes = decode_capture(&data(&previous)["capture_bytes"], b)?;
+                        b.bytes(bytes.len(), 1)?;
+                        conflict = prior["logical_conflict"] == true
+                            || prior["producer_order"] != envelope["producer_order"]
+                            || event_range(&bytes, prior)? != event.bytes();
+                        if !conflict {
+                            exact_republication = Some(prior["physical"].clone());
+                        }
                     }
                 }
             }
-        }
-        evidence = evidence.with_logical_conflict(conflict);
-        if let Some(physical) = exact_republication {
-            evidence = evidence.with_exact_republication(physical);
-        }
-        if conflict {
-            // Mark existing context witnesses before historical revival, so
-            // already represented alternatives do not need a second reduction.
-            apply_evidence(
-                c,
-                p,
-                catalog,
-                birth,
-                &evidence,
-                ProjectionState {
-                    projection: &mut projection,
-                    loaded: &mut loaded,
-                },
-                b,
-            )?;
-            // Semantic maxima alone cannot remember an event superseded before
-            // its logical identity became conflicted. Recover every qualified
-            // witness of that identity from authoritative native captures,
-            // including contexts absent from the new event. This exceptional
-            // path remains finite and uses the same operation budget.
-            let key = lookup_key(object!(["indexed-logical", evidence.logical()]), p)?;
-            let mut q=c.prepare("SELECT DISTINCT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence LIMIT ?3").map_err(db_error)?;
-            let mut rows = q
-                .query(params![key, birth, p.query_rows as i64 + 1])
-                .map_err(db_error)?;
-            let mut count = 0usize;
-            while let Some(row) = rows.next().map_err(db_error)? {
-                if count == p.query_rows {
-                    return Err(Error("RESOURCE_LIMIT"));
-                }
-                count += 1;
-                let id: String = row.get(0).map_err(db_error)?;
-                b.structured(id.len())?;
-                let old = older(c, p, &id, birth, "ITURN", b)?;
-                let receipts = data(&old)["occurrences"]
-                    .as_array()
-                    .ok_or(Error("CORRUPT_STORE"))?;
-                let contexts = old["projection_view"]
-                    .as_array()
-                    .ok_or(Error("CORRUPT_STORE"))?;
-                // For a one-event native turn, a witness present in EVERY
-                // touched context covers that event's full projection. If it
-                // already survives as conflicted in the current accumulator,
-                // no capture reparse/reduction is needed. Multi-event or
-                // superseded/missing-context turns take full recovery below.
-                if receipts.len() == 1 && !contexts.is_empty() {
-                    let receipt = &receipts[0];
-                    let mut complete = receipt["logical"] == *evidence.logical();
-                    for context in contexts {
-                        if !complete {
-                            break;
+            evidence = evidence.with_logical_conflict(conflict);
+            if let Some(physical) = exact_republication {
+                evidence = evidence.with_exact_republication(physical);
+            }
+            if conflict {
+                // Mark existing context witnesses before historical revival, so
+                // already represented alternatives do not need a second reduction.
+                apply_evidence(
+                    c,
+                    p,
+                    catalog,
+                    birth,
+                    &evidence,
+                    ProjectionState {
+                        projection: &mut projection,
+                        loaded: &mut loaded,
+                    },
+                    b,
+                )?;
+                // Semantic maxima alone cannot remember an event superseded before
+                // its logical identity became conflicted. Recover every qualified
+                // witness of that identity from authoritative native captures,
+                // including contexts absent from the new event. This exceptional
+                // path remains finite and uses the same operation budget.
+                let key = lookup_key(object!(["indexed-logical", evidence.logical()]), p)?;
+                let mut q=c.prepare("SELECT DISTINCT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence LIMIT ?3").map_err(db_error)?;
+                let mut rows = q
+                    .query(params![key, birth, p.query_rows as i64 + 1])
+                    .map_err(db_error)?;
+                let mut count = 0usize;
+                while let Some(row) = rows.next().map_err(db_error)? {
+                    if count == p.query_rows {
+                        return Err(Error("RESOURCE_LIMIT"));
+                    }
+                    count += 1;
+                    let id: String = row.get(0).map_err(db_error)?;
+                    b.structured(id.len())?;
+                    let old = older(c, p, &id, birth, "ITURN", b)?;
+                    let receipts = data(&old)["occurrences"]
+                        .as_array()
+                        .ok_or(Error("CORRUPT_STORE"))?;
+                    let contexts = old["projection_view"]
+                        .as_array()
+                        .ok_or(Error("CORRUPT_STORE"))?;
+                    // For a one-event native turn, a witness present in EVERY
+                    // touched context covers that event's full projection. If it
+                    // already survives as conflicted in the current accumulator,
+                    // no capture reparse/reduction is needed. Multi-event or
+                    // superseded/missing-context turns take full recovery below.
+                    if receipts.len() == 1 && !contexts.is_empty() {
+                        let receipt = &receipts[0];
+                        let mut complete = receipt["logical"] == *evidence.logical();
+                        for context in contexts {
+                            if !complete {
+                                break;
+                            }
+                            complete = represented_witness(
+                                c,
+                                p,
+                                &old["projection_view"],
+                                &context["context"],
+                                &receipt["physical"],
+                                &receipt["logical"],
+                                false,
+                            )? && represented_witness(
+                                c,
+                                p,
+                                &projection,
+                                &context["context"],
+                                &receipt["physical"],
+                                &receipt["logical"],
+                                true,
+                            )?;
                         }
-                        complete = represented_witness(
+                        if complete {
+                            continue;
+                        }
+                    }
+                    let old_source =
+                        self::source(c, p, model::text(&data(&old)["source_intent"])?, birth, b)?;
+                    let registration =
+                        wire::Registration::parse(&data(&old_source)["registration"], p.limits)?;
+                    let bytes = decode_capture(&data(&old)["capture_bytes"], b)?;
+                    for receipt in data(&old)["occurrences"]
+                        .as_array()
+                        .ok_or(Error("CORRUPT_STORE"))?
+                        .iter()
+                        .filter(|v| v["logical"] == *evidence.logical())
+                    {
+                        let previous = conflicting_evidence(&registration, &bytes, receipt, b)?;
+                        apply_evidence(
                             c,
                             p,
-                            &old["projection_view"],
-                            &context["context"],
-                            &receipt["physical"],
-                            &receipt["logical"],
-                            false,
-                        )? && represented_witness(
-                            c,
-                            p,
-                            &projection,
-                            &context["context"],
-                            &receipt["physical"],
-                            &receipt["logical"],
-                            true,
+                            catalog,
+                            birth,
+                            &previous,
+                            ProjectionState {
+                                projection: &mut projection,
+                                loaded: &mut loaded,
+                            },
+                            b,
                         )?;
                     }
-                    if complete {
-                        continue;
-                    }
                 }
-                let old_source =
-                    self::source(c, p, model::text(&data(&old)["source_intent"])?, birth, b)?;
-                let registration =
-                    wire::Registration::parse(&data(&old_source)["registration"], p.limits)?;
-                let bytes = decode_capture(&data(&old)["capture_bytes"], b)?;
-                for receipt in data(&old)["occurrences"]
-                    .as_array()
-                    .ok_or(Error("CORRUPT_STORE"))?
+                for receipt in occurrences
                     .iter()
                     .filter(|v| v["logical"] == *evidence.logical())
                 {
-                    let previous = conflicting_evidence(&registration, &bytes, receipt, b)?;
+                    let previous = conflicting_evidence(r, raw, receipt, b)?;
                     apply_evidence(
                         c,
                         p,
@@ -1665,17 +1691,42 @@ fn project(
                     )?;
                 }
             }
-            for receipt in occurrences
-                .iter()
-                .filter(|v| v["logical"] == *evidence.logical())
-            {
-                let previous = conflicting_evidence(r, raw, receipt, b)?;
+            // All identity/locator members are <=256 bytes; 8KiB conservatively
+            // covers their escaped receipt encoding and the fixed scalar fields.
+            b.memory(8192 * 128)?;
+            let receipt = object!({"physical":evidence.physical(),"logical":evidence.logical(),"payload_digest":evidence.payload_digest(),"source_digest":segment["source_digest"],"locator":segment["locator"],"event_offset":offset.to_string(),"event_length":event.bytes().len().to_string(),"producer_order":envelope["producer_order"],"logical_conflict":conflict});
+            // This receipt is constructed from validated bounded scalar/identity
+            // fields; no JSON source decoder is invoked. The 8KiB pre-growth bound
+            // above covers its tree. Charge the field copies and size traversal;
+            // native record encoding/hashing and SQL remain separately charged.
+            b.bytes(identity::canonical_size(&receipt, p.limits)?, 2)?;
+            let key = lookup_key(object!(["indexed-physical", receipt["physical"]]), p)?;
+            let old_id:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence DESC LIMIT 1",params![key,birth],|row|row.get(0)).optional().map_err(db_error)?;
+            if let Some(id) = old_id {
+                let old = older(c, p, &id, birth, "ITURN", b)?;
+                let witness = data(&old)["occurrences"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|v| v["physical"] == receipt["physical"]))
+                    .ok_or(Error("CORRUPT_STORE"))?;
+                let bytes = decode_capture(&data(&old)["capture_bytes"], b)?;
+                if witness["payload_digest"] != receipt["payload_digest"]
+                    || witness["logical"] != receipt["logical"]
+                    || witness["source_digest"] != receipt["source_digest"]
+                    || data(&old)["file_witness"] != *file
+                    || bytes != raw
+                    || (r.is_sealed_s3() && data(&old)["source_intent"] != *source)
+                {
+                    return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
+                }
+            }
+            occurrences.push(receipt);
+            if !conflict {
                 apply_evidence(
                     c,
                     p,
                     catalog,
                     birth,
-                    &previous,
+                    &evidence,
                     ProjectionState {
                         projection: &mut projection,
                         loaded: &mut loaded,
@@ -1683,52 +1734,9 @@ fn project(
                     b,
                 )?;
             }
-        }
-        // All identity/locator members are <=256 bytes; 8KiB conservatively
-        // covers their escaped receipt encoding and the fixed scalar fields.
-        b.memory(8192 * 128)?;
-        let receipt = object!({"physical":evidence.physical(),"logical":evidence.logical(),"payload_digest":evidence.payload_digest(),"source_digest":segment["source_digest"],"locator":segment["locator"],"event_offset":offset.to_string(),"event_length":event.bytes().len().to_string(),"producer_order":envelope["producer_order"],"logical_conflict":conflict});
-        // This receipt is constructed from validated bounded scalar/identity
-        // fields; no JSON source decoder is invoked. The 8KiB pre-growth bound
-        // above covers its tree. Charge the field copies and size traversal;
-        // native record encoding/hashing and SQL remain separately charged.
-        b.bytes(identity::canonical_size(&receipt, p.limits)?, 2)?;
-        let key = lookup_key(object!(["indexed-physical", receipt["physical"]]), p)?;
-        let old_id:Option<String>=c.query_row("SELECT f.entity_id FROM facts k JOIN facts f ON f.sequence=k.causal_sequence WHERE k.kind='OBSERVATION_KEY_V2' AND k.entity_id=?1 AND f.sequence<?2 ORDER BY f.sequence DESC LIMIT 1",params![key,birth],|row|row.get(0)).optional().map_err(db_error)?;
-        if let Some(id) = old_id {
-            let old = older(c, p, &id, birth, "ITURN", b)?;
-            let witness = data(&old)["occurrences"]
-                .as_array()
-                .and_then(|a| a.iter().find(|v| v["physical"] == receipt["physical"]))
-                .ok_or(Error("CORRUPT_STORE"))?;
-            let bytes = decode_capture(&data(&old)["capture_bytes"], b)?;
-            if witness["payload_digest"] != receipt["payload_digest"]
-                || witness["logical"] != receipt["logical"]
-                || witness["source_digest"] != receipt["source_digest"]
-                || data(&old)["file_witness"] != *file
-                || bytes != raw
-                || (r.is_sealed_s3() && data(&old)["source_intent"] != *source)
-            {
-                return Err(Error("OBSERVATION_IMMUTABILITY_CONFLICT"));
-            }
-        }
-        occurrences.push(receipt);
-        if !conflict {
-            apply_evidence(
-                c,
-                p,
-                catalog,
-                birth,
-                &evidence,
-                ProjectionState {
-                    projection: &mut projection,
-                    loaded: &mut loaded,
-                },
-                b,
-            )?;
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     Ok((projection, Value::Array(occurrences)))
 }
 
