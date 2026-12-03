@@ -26,10 +26,10 @@ use flow_store::artifact_verification::{
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
 
-#[path = "support/replacement_worker.rs"]
-mod replacement_worker;
 #[path = "support/ordered_capture.rs"]
 mod ordered_capture;
+#[path = "support/replacement_worker.rs"]
+mod replacement_worker;
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const BUCKET: &str = "native-fixture";
