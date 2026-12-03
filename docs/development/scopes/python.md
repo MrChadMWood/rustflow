@@ -60,6 +60,95 @@ support retry declarations. Shared or configured access, checkpoints, deadlines,
 named outputs, YAML choices, required scientific fixture qualification, and
 resource/asset composition remain release obligations, not implied support.
 
+### Named ordinary returns: SDK authoring boundary (R32-M4-02)
+
+The graph SDK can already construct a Definition with two required JSON
+slots and bind one exact slot to a consumer keyword. This example is for
+Definition construction:
+
+```python
+from flow_sdk import DAG, Output, task
+
+@task(outputs={"right": Output(codec="json"), "left": Output(codec="json")})
+def producer():
+    return {"left": False, "right": 20}
+
+@task
+def consumer(payload):
+    return payload + 22
+
+with DAG("named_example") as workflow:
+    consumer(payload=producer()["right"])
+```
+
+`definition_from_module` records `left` and `right` as separate required
+`json` v1 declarations and emits both the `payload` binding and the DATA
+edge `producer.right -> consumer.payload`. Selecting `left` changes the
+binding and edge without changing the slot declarations; `result` is
+undeclared on `producer`. The Definition records the actual module and
+`.__wrapped__` selectors with the construction context's source and
+environment identities. These fields describe the selected implementation;
+the trusted builder must authenticate the context and implementation before
+binding native invocations.
+
+The smallest ordinary lowering for this example is one no-input producer,
+two required named slots and one in-plan consumer with an explicit keyword
+binding. Normalize each declaration independently to the existing
+`ObjectCodec` (`id: json`, `version: 1`, `max_bytes: 16777216`, no module).
+Use the existing ordinary default for each byte limit: graph `Output` has
+no per-slot JSON byte-limit field. Use the ordinary strict JSON encoder on
+each value of the returned mapping, whose keys must match the two declared
+slots. The workspace graph SDK's tagged JSON Result representation is a
+different execution contract; its records are not ordinary object bytes.
+
+At the builder seam, take both declarations and the exact edge from one
+checked Definition. Pin the executable source, selectors, environment,
+sorted slot descriptors and selected edge in the executable revision
+preimage before deriving native invocation IDs. Follow the ordering used by
+the [private named graph](../named-executable-origin.md#private-execution-boundary):
+construct the `NamedReturnContract` under the native
+`TaskOwner("definition:<executable revision>", "producer")`, use its digest
+as the producer's `Invocation.output_contract`, and build `LocalNamedInput`
+from the producer invocation, that contract, `right` and `payload`. Its
+digest pins the consumer's `Invocation.inputs`; the required-success
+predecessor alone carries no slot identity. At claim the exact original
+producer receipt and complete named bundle supply the selected codec and
+artifact reference. Both required slots must accept together; the consumer
+receives JSON `20`, with expected result `42`. Neither planned bindings nor
+ordinary named acceptance provide asset coverage.
+
+Two interfaces are still missing:
+
+- The graph SDK emits a workspace Definition. `flow_sdk.local.plan` and its
+  ordinary native wire carry at most one `output_codec` per task and
+  parameter-to-task bindings. There is no checked lowering from the SDK
+  Definition to a named ordinary executable plan. The private builder
+  requires its own admitted producer, independently checked consumer and
+  captured source declaration. It does not run these decorated callables.
+  The SDK Definition also describes the consumer's default `result` as
+  managed JSON; an ordinary builder must explicitly establish the consumer
+  completion contract before it can use the private slice's inline scalar
+  acceptance. Retain the named declarations and slot-qualified binding
+  through that checked seam before enabling dispatch.
+- Ordinary YAML admits `{task: producer, output: result}` and projects it
+  to a task-only binding. It rejects a producer `outputs` field and a
+  named `output: right`. Its Python lowering accepts only unadorned
+  functions. YAML parity needs the existing parser and projection to
+  preserve both per-slot codec declarations and the slot-qualified binding
+  into the same checked ordinary plan. This example establishes the Python
+  authoring boundary.
+
+The focused source test exercises real SDK construction and normalization
+without dispatch:
+
+```sh
+python3 -B tools/project.py test-tools --module test_named_output_authoring.py
+```
+
+This covers the authoring part of the named R32-A adjustment. Installed
+execution and R32-S06 atomic acceptance and metadata replay are separate
+checks.
+
 ### Local preview deployment recovery
 
 Use `flow recovery-status --db PATH` to read the current deployment, then
