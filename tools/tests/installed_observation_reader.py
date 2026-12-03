@@ -1,0 +1,259 @@
+"""Opt-in installed observation verification; one disposable stock MinIO."""
+
+import json
+import os
+import select
+import shutil
+import socket
+import subprocess
+import sys
+from hashlib import file_digest, sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, monotonic_ns
+from urllib.parse import parse_qs, urlsplit
+
+from tools.tests import provider_upload_ipc_subprocess as role
+from tools.tests.versioned_https_fixture import BUCKET, MINIO, client, key, server, versions
+
+ROOT = Path(__file__).resolve().parents[2]
+DIGEST = "0fed740036f4d17a3f2cfe03fb603e0353c77b195b7bc7df1ef218d102bd697f"
+OWNER = "123456789012"  # stock MinIO fixture's expected-owner header pin
+ENV = {"LC_ALL": "C"}
+
+
+def run_as(uid):
+    return dict(user=uid, group=role.FIXTURE_GID, extra_groups=(), env=ENV)
+
+
+def setup(phase, **fields):
+    result = subprocess.run(
+        ["./setup", "--ignored", "--exact", "installed_observation_setup", "--nocapture"],
+        input=json.dumps(dict(phase=phase, workspace_path=str(Path("db/store").resolve()), **fields)),
+        text=True, capture_output=True, timeout=5, check=True, **run_as(role.CALLER),
+    )
+    [line] = [line for line in result.stdout.splitlines() if line.startswith("OBSERVATION_FIXTURE ")]
+    return json.loads(line.removeprefix("OBSERVATION_FIXTURE "))
+
+
+def provisioned_turn(frame):
+    owner, caller = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with owner, caller:
+        packet = json.dumps(dict(frame, cutoff_ns=str(monotonic_ns() + 8_000_000_000))).encode()
+        assert owner.send(packet) == len(packet)
+        owner.shutdown(socket.SHUT_WR)
+        run = subprocess.run(["./reader"], stdin=caller, capture_output=True, text=True,
+                             timeout=10, check=True, **run_as(role.CALLER))
+        return json.loads(run.stdout)
+
+
+def provider(ready, deadline):
+    from tools.provider_upload_ipc import DeploymentRoles
+    from tools.s3_provider import StorageBinding
+    from tools.s3_provider_supervisor import SupervisionStatus, serve_s3_once_supervised
+
+    assert os.getresuid() == (role.PROVIDER,) * 3
+    config = json.loads(Path("p/config").read_text())
+    binding = StorageBinding(config["workspace_id"], BUCKET, OWNER, "us-west-2", "aws", 633)
+
+    def make_client():
+        s3 = client(config["endpoint"], Path("p/ca.pem").resolve(), "fixture-reader", config["secret"])
+
+        def observe(request, **_):
+            url = urlsplit(request.url)
+            assert request.method == "GET"
+            assert url.path == f"/{BUCKET}/{config['key']}"
+            assert parse_qs(url.query, strict_parsing=True) == {"versionId": [config["version"]]}
+            assert request.headers["x-amz-expected-bucket-owner"] == OWNER.encode()
+            print("EXACT_GET", flush=True)
+
+        s3.meta.events.register("before-send.s3.GetObject", observe)
+        return s3
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind("p/s")
+        os.chmod("p/s", 0o660)
+        listener.listen(1)
+        os.write(ready, b"R")
+        os.close(ready)
+        listener.settimeout(role.remaining(deadline))
+        conn, _ = listener.accept()
+    assert serve_s3_once_supervised(
+        conn, DeploymentRoles(role.PROVIDER, role.CALLER, role.TASK), binding,
+        make_client, deadline=deadline, operation="G",
+    ) is SupervisionStatus.EXITED
+
+
+def mapped():
+    role.check_namespace()
+    try:
+        mapped_journey()
+    finally:
+        for directory in ("db", "p"):
+            if Path(directory).exists():
+                shutil.rmtree(directory)
+
+
+def mapped_journey():
+    for directory, uid, mode in (("db", role.CALLER, 0o700), ("p", role.PROVIDER, 0o750)):
+        os.mkdir(directory, mode)
+        os.chown(directory, uid, role.FIXTURE_GID)
+    initialized = setup("init")
+    print("WORKSPACE " + initialized["workspace_id"], flush=True)
+    supplied = json.loads(sys.stdin.readline(16384))
+    config = dict(supplied["reader"], workspace_id=initialized["workspace_id"], version=supplied["version"])
+    for name, contents in (("config", json.dumps(config)), ("ca.pem", supplied["ca"])):
+        path = Path("p") / name
+        path.write_text(contents)
+        path.chmod(0o400)
+        os.chown(path, role.PROVIDER, role.FIXTURE_GID)
+    selection = setup("register", workspace_id=initialized["workspace_id"], bucket=BUCKET,
+                      version=supplied["version"])
+    frame = dict(version=1, workspace_path=str(Path("db/store").resolve()),
+                 provider_path="/proc/self/cwd/p/s", bucket=BUCKET,
+                 provider_uid=role.PROVIDER, task_uid=role.TASK, **initialized, **selection)
+    deadline = monotonic() + 12
+    read_fd, write_fd = os.pipe()
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-I", "-S", "-B", "-c",
+             "import sys; sys.path[:0] = ['.', 'deps']; from tools.tests.installed_observation_reader import provider; provider(int(sys.argv[1]), float(sys.argv[2]))",
+             str(write_fd), str(deadline)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, pass_fds=(write_fd,),
+            **run_as(role.PROVIDER),
+        ) as proc:
+            os.close(write_fd)
+            write_fd = None
+            try:
+                assert select.select([read_fd], [], [], 4)[0] and os.read(read_fd, 1) == b"R"
+                fresh = provisioned_turn(frame)
+                trace, _ = proc.communicate(timeout=role.remaining(deadline))
+                assert proc.returncode == 0 and trace.splitlines() == [b"EXACT_GET"]
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    proc.wait(timeout=3)
+    finally:
+        os.close(read_fd)
+        if write_fd is not None:
+            os.close(write_fd)
+    assert fresh["source_access"] == "EXACT_VERSION" and fresh["native_authority"] is False
+    Path("p/s").unlink()
+    replay = provisioned_turn(frame)
+    assert replay == dict(fresh, source_access="NOT_REQUIRED")
+    retained = setup("inspect")
+    turn = retained["turn"]
+    assert turn["receipt"] == fresh["receipt"]
+    data = turn["record"]["payload"]["data"]
+    assert data["status"] == "APPLIED"
+    raw = Path("payload").read_bytes()
+    capture = data["capture_bytes"].encode("latin1")
+    assert capture == raw
+    assert data["file_witness"]["artifact"] == {
+        "format":"artifact-ref-v1", "backend":"s3", "workspace_id":initialized["workspace_id"],
+        "blob_digest":"sha256:" + DIGEST, "byte_count":"633",
+        "bucket":BUCKET, "version_id":supplied["version"],
+    }
+    assert [item["event_offset"] for item in data["occurrences"]] == ["0", "260", "442"]
+    for row, record in zip(data["occurrences"], raw.splitlines(), strict=True):
+        assert row["payload_digest"] == "sha256:" + sha256(record).hexdigest()
+        offset, length = int(row["event_offset"]), int(row["event_length"])
+        assert capture[offset:offset + length] == record
+    view = retained["view"]
+    assert view["native_authority"] is False
+    assert len(view["projection"]) == 3
+    assert any(c.get("state") == "COMPLETE" for c in view["diagnostics"]["contexts"])
+    print("PASS installed sealed observation " + json.dumps({
+        "workspace":initialized["workspace_id"], "key":config["key"],
+        "version":supplied["version"], "newer_version":supplied["newer_version"],
+        "receipt":fresh["receipt"], "exact_gets":1, "offline_replay":True,
+    }), flush=True)
+
+
+def main():
+    sys.path.insert(0, str(ROOT / "tests/installed"))
+    from postgres_preview import Journey
+
+    assert __debug__ and os.getuid() != 0
+    assert sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14)
+    expected = os.environ["RF_M501_SOURCE"]
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip() == expected
+    assert not subprocess.check_output(["git", "status", "--porcelain=v1", "--untracked-files=all"], cwd=ROOT)
+    deps = Path(os.environ["NATIVE_PROVIDER_FIXTURE_DEPS"]).resolve(strict=True)
+    sys.path.insert(0, str(deps))
+    from botocore import __version__ as botocore_version
+
+    assert botocore_version == "1.44.10"
+    docker = shutil.which("docker")
+    assert docker is not None, "local Docker and the cached fixture image are required"
+    raw = (ROOT / "crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl").read_bytes()
+    assert len(raw) == 633 and sha256(raw).hexdigest() == DIGEST
+    with TemporaryDirectory(prefix="m501-live-", dir="/tmp/opencode") as name:
+        scratch = Path(name)
+        scratch.chmod(0o755)
+        for item, env in (("reader", "RF_M501_INSTALLED_READER"), ("setup", "RF_M501_SETUP")):
+            path = Path(os.environ[env]).resolve(strict=True)
+            with path.open("rb") as artifact:
+                assert file_digest(artifact, "sha256").hexdigest() == os.environ[env + "_SHA256"]
+            shutil.copyfile(path, scratch / item)
+            (scratch / item).chmod(0o555)
+        (scratch / "payload").write_bytes(raw)
+        # Copy only the existing provider fixture inputs needed in the UID
+        # namespace; no role reads checkout or coordinator-private credentials.
+        shutil.copytree(deps, scratch / "deps")
+        for item in ("provider_upload_ipc.py", "s3_provider.py", "s3_provider_ipc.py",
+                     "s3_provider_supervisor.py", "tests/versioned_https_fixture.py",
+                     "tests/provider_upload_ipc_subprocess.py", "tests/installed_observation_reader.py"):
+            target = scratch / "tools" / item
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(ROOT / "tools" / item, target)
+        with subprocess.Popen(
+            ["unshare", "--user", "--map-root-user", "--map-auto", sys.executable, "-I", "-S", "-B", "-c",
+             "import sys; sys.path[:0] = ['.', 'deps']; from tools.tests.installed_observation_reader import mapped; mapped()"],
+            cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV,
+        ) as mapped_process:
+            try:
+                assert select.select([mapped_process.stdout], [], [], 10)[0]
+                line = mapped_process.stdout.readline(128).decode().strip()
+                assert line.startswith("WORKSPACE workspace:r128:")
+                workspace = line.removeprefix("WORKSPACE ")
+                journey = Journey(scratch, docker)
+                image = journey.command("identify cached stock MinIO", [
+                    *journey.docker, "image", "inspect", "--format", "{{.Id}}", MINIO,
+                ], timeout=5).strip()
+                print("Observation fixture inputs: " + json.dumps({
+                    "source":expected, "image":MINIO, "image_id":image, "botocore":botocore_version,
+                    "reader_sha256":os.environ["RF_M501_INSTALLED_READER_SHA256"],
+                    "setup_sha256":os.environ["RF_M501_SETUP_SHA256"], "payload_sha256":DIGEST,
+                }), flush=True)
+                with server(journey, scratch, workspace, observation_payload=raw) as (directory, endpoint):
+                    ca = directory / "certs/CAs/root.crt"
+                    managed = key(workspace, raw)
+                    put = client(endpoint, ca, "fixture-provider", (directory / "provider.secret").read_text())
+                    admin = client(endpoint, ca, "fixture-admin", (directory / "root.secret").read_text())
+                    try:
+                        pinned = put.put_object(Bucket=BUCKET, Key=managed, Body=raw)["VersionId"]
+                        newer = put.put_object(Bucket=BUCKET, Key=managed, Body=b"x" * len(raw))["VersionId"]
+                        assert pinned != newer and versions(admin, workspace, raw) == {pinned: False, newer: True}
+                        supplied = dict(version=pinned, newer_version=newer, ca=ca.read_text(), reader=dict(
+                            endpoint=endpoint, key=managed, secret=(directory / "reader.secret").read_text()))
+                        stdout, _ = mapped_process.communicate(json.dumps(supplied).encode() + b"\n", timeout=25)
+                        assert mapped_process.returncode == 0
+                        print(stdout.decode().strip())
+                    finally:
+                        put.close()
+                        admin.close()
+            finally:
+                if mapped_process.returncode is None:
+                    # EOF lets the namespace owner remove its role-owned files.
+                    if mapped_process.stdin is not None and not mapped_process.stdin.closed:
+                        mapped_process.stdin.close()
+                    try:
+                        mapped_process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        mapped_process.kill()
+                        mapped_process.wait(timeout=3)
+
+
+if __name__ == "__main__":
+    main()

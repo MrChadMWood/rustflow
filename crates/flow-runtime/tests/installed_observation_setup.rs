@@ -1,0 +1,95 @@
+#![cfg(target_os = "linux")]
+
+//! Fixture-only setup and authenticated inspection. Ingestion is performed
+//! exclusively by the installed operator executable.
+use flow_model::{
+    artifact_ref::ArtifactRef,
+    identity,
+    observation::indexed::{Registration, SealedS3, standard_bundle_digest},
+    profile,
+};
+use flow_runtime::observation::{indexed, sealed_s3};
+use flow_store::{Initializer, Snapshot, Store};
+use serde_json::{Value, json};
+use std::{io::Read, path::Path};
+
+#[test]
+#[ignore = "controlled by tools.tests.installed_observation_reader"]
+fn installed_observation_setup() {
+    let mut request = String::new();
+    std::io::stdin()
+        .take(8193)
+        .read_to_string(&mut request)
+        .unwrap();
+    assert!(request.len() <= 8192);
+    let args: Value = serde_json::from_str(&request).unwrap();
+    let dir = Path::new(args["workspace_path"].as_str().unwrap());
+    let mut p: Value = serde_json::from_slice(include_bytes!(
+        "../../../profiles/candidates/prepared-python-linux-dx008.json"
+    ))
+    .unwrap();
+    let limits = flow_model::Limits {
+        bytes: 32768,
+        depth: 16,
+        nodes: 1024,
+        integer_digits: 20,
+    };
+    p["limits"]["observation_invocation_work"] = json!("50000");
+    p["limits"]["parser_work"] = json!("8000000");
+    p.as_object_mut().unwrap().remove("profile_id");
+    p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
+    let raw_profile = identity::canonical(&p, limits).unwrap();
+    let profile = profile::parse(&raw_profile, true).unwrap();
+    let intent = |n| format!("command:r128:{n:032x}");
+    let out = match args["phase"].as_str().unwrap() {
+        "init" => {
+            let initialized =
+                Initializer::prepare_indexed_observation_development(dir, &intent(1), &profile)
+                    .unwrap()
+                    .finish()
+                    .unwrap();
+            json!({"workspace_id":initialized["workspace_id"],"profile":std::str::from_utf8(&raw_profile).unwrap()})
+        }
+        "register" => {
+            let payload = include_bytes!("fixtures/sealed-openlineage.jsonl");
+            let artifact = ArtifactRef::s3(
+                args["workspace_id"].as_str().unwrap(),
+                &identity::blob_digest(payload),
+                payload.len() as u64,
+                args["bucket"].as_str().unwrap(),
+                args["version"].as_str().unwrap(),
+            )
+            .unwrap();
+            let support = standard_bundle_digest();
+            let registration = Registration::parse(&json!({
+                "source":{"schema_version":1,"profile":"SEALED_ATTEMPT/1","source_id":"fixture",
+                          "locator_scope":"sealed-managed-s3/1","source_policy_id":"immutable-generation/1",
+                          "privacy_policy_id":"EXACT_NONSECRET_OBSERVATION_V1","operational_profile_id":profile.profile_id,
+                          "producer_registration_id":"operator"},
+                "wire":"rf-local-indexed-observation-dev/1","producer_id":"fixture","generation_id":"sealed",
+                "head_locator":"sealed-object","producer_order_contract":"rf-generation-u64-order/1",
+                "event_key_contract":null,"event_schema_bundle_digest":support,"facet_schema_bundle_digest":support,
+                "required_facets":[],"head_policy":"sealed-managed-s3/1","framing":"openlineage-2-0-2-jsonl/1"
+            }), profile.limits).unwrap();
+            let (source, catalog, turn) = (intent(2), intent(3), intent(4));
+            let mut store = Store::open(dir, &profile).unwrap();
+            sealed_s3::register(
+                &mut store,
+                &source,
+                &registration,
+                &SealedS3::new(artifact, 3).unwrap(),
+            )
+            .unwrap();
+            indexed::catalog(&mut store, &catalog, &[json!(source)]).unwrap();
+            json!({"source_intent":source,"catalog_intent":catalog,"turn_intent":turn})
+        }
+        "inspect" => {
+            let snapshot = Snapshot::open(dir, &profile).unwrap();
+            let turn = snapshot.observation_intent(&intent(4)).unwrap();
+            let view = snapshot.indexed_inspect(&intent(3)).unwrap();
+            json!({"turn":turn,"view":view})
+        }
+        _ => panic!("unexpected observation fixture phase"),
+    };
+    println!("OBSERVATION_FIXTURE {out}");
+}

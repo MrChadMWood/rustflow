@@ -185,6 +185,65 @@ the no-service test substitutes only the deployment connection and does not
 qualify those provisioned boundaries. No arbitrary S3 keys, latest fallback,
 or installed live result are implied.
 
+#### Disposable installed verification (coordinator run)
+
+`tools.tests.installed_observation_reader` supplies the fixture launcher and
+setup. It reuses the stock HTTPS MinIO fixture and supervised provider callback.
+Only this fixture mode provisions a PUT-only producer and a
+`GetObjectVersion`-only reader for the same exact managed key. The ordinary
+shared-worker fixture keeps its existing policy. The reader and provider run as
+distinct mapped nonroot UIDs. The observation caller runs from a fresh
+installation; only setup and inspection use a Rust test executable.
+No PostgreSQL, worker, wheel or task execution is needed.
+
+Use a clean assigned checkout, a dedicated run directory, absolute CPython 3.14
+and provisioned Botocore **1.44.10** with dependencies. Requires Linux user
+namespaces (`unshare --user --map-root-user --map-auto`), local Docker on its
+Unix socket with **cached** `minio/minio:RELEASE.2024-08-17T01-24-54Z`, and
+OpenSSL. Docker uses `--pull=never` and publishes a fresh loopback HTTPS port;
+the fixture's private CA is used for every S3 call. No existing service,
+credential, installation or qualification resource is an input.
+
+```sh
+set -eu
+unset PYTHONPATH PYTHONHOME PYTHONOPTIMIZE DOCKER_HOST DOCKER_CONTEXT
+: "${RF_M501_SOURCE:?supply the assigned full fixture commit}"
+: "${NATIVE_PROVIDER_FIXTURE_DEPS:?supply the provisioned Botocore package directory}"
+: "${PYTHON:?supply the absolute CPython 3.14 executable}"
+export RF_M501_SOURCE NATIVE_PROVIDER_FIXTURE_DEPS
+test "$(git rev-parse HEAD)" = "$RF_M501_SOURCE"
+test -z "$(git status --porcelain=v1 --untracked-files=all)"
+r=$(mktemp -d /tmp/opencode/m501-installed-build.XXXXXX)
+mkdir "$r/tmp"
+export TMPDIR="$r/tmp" CARGO_TARGET_DIR="$r/target" CARGO_INCREMENTAL=0
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+cargo install --offline --locked --debug -j2 --path crates/flow-cli \
+  --features operator-observation-reader --bin flow-observation-reader --root "$r/install"
+cargo test --offline --locked -j2 -p flow-runtime --test installed_observation_setup \
+  --no-run --message-format=json >"$r/setup.jsonl"
+export RF_M501_INSTALLED_READER="$r/install/bin/flow-observation-reader"
+RF_M501_SETUP=$("$PYTHON" -Ic '
+import json, sys
+paths = [x["executable"] for line in open(sys.argv[1]) if
+         (x := json.loads(line)).get("target", {}).get("name") == "installed_observation_setup"
+         and x.get("executable")]
+path, = paths
+print(path)
+' "$r/setup.jsonl")
+export RF_M501_SETUP
+export RF_M501_INSTALLED_READER_SHA256=$(sha256sum "$RF_M501_INSTALLED_READER" | cut -d' ' -f1)
+export RF_M501_SETUP_SHA256=$(sha256sum "$RF_M501_SETUP" | cut -d' ' -f1)
+"$PYTHON" -I -B -c \
+  'import sys; sys.path.insert(0, "."); from tools.tests.installed_observation_reader import main; main()'
+```
+
+The fixture verifies the 633-byte payload before upload, checks that the two
+provider versions are distinct and only the second is latest, and requires one
+actual GET with the older `versionId` and expected-owner header. It verifies
+the exact bytes and digests of all three indexed occurrences and replays the
+same receipt after the provider exits and its socket is removed. It does not
+probe denied writes or issue an unversioned GET.
+
 ## Passive catalog handoff
 
 Use `flow observation indexed-lineage-snapshot --json --candidate-profile

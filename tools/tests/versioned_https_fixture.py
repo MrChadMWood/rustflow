@@ -19,7 +19,7 @@ def key(workspace, value):
 
 
 @contextmanager
-def server(journey, tls_directory, workspace):
+def server(journey, tls_directory, workspace, *, observation_payload=None):
     from tools.tests.publication_tls_fixture import container_relay
 
     directory = tls_directory / "minio"
@@ -41,24 +41,35 @@ def server(journey, tls_directory, workspace):
     (config / "extensions").write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
     openssl("x509", "-req", "-days", "1", "-in", "leaf.csr", "-CA", "CAs/root.crt", "-CAkey", "ca.key",
             "-CAcreateserial", "-extfile", "extensions", "-out", "public.crt")
-    for name in ("root", "provider"):
+    standalone = observation_payload is not None
+    for name in (("root", "provider", "reader") if standalone else ("root", "provider")):
         path = directory / f"{name}.secret"
         path.write_text(secrets.token_hex(24))
         path.chmod(0o400)
     prefix = key(workspace, PRODUCED).rsplit("/", 1)[0]
-    (directory / "provider.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": [
+    statements = [
         {"Effect": "Allow", "Action": "s3:GetBucketVersioning", "Resource": f"arn:aws:s3:::{BUCKET}"},
         {"Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObjectVersion"],
          "Resource": f"arn:aws:s3:::{BUCKET}/{prefix}/*"},
-    ]}))
+    ]
+    if standalone:
+        resource = f"arn:aws:s3:::{BUCKET}/{key(workspace, observation_payload)}"
+        statements = [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": resource}]
+        (directory / "reader.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": ["s3:GetObjectVersion"], "Resource": resource},
+        ]}))
+    (directory / "provider.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": statements}))
     cidfile = directory / "cid"
     try:
+        network = (["--publish", "127.0.0.1::9000"] if standalone
+                   else ["--network", f"container:{journey.name}"])
+        listen = "0.0.0.0:9000" if standalone else "127.0.0.1:9000"
         journey.command("start disposable versioned HTTPS object store", [*journey.docker, "run", "-d",
-            "--pull=never", "--cidfile", cidfile, "--network", f"container:{journey.name}",
+            "--pull=never", "--cidfile", cidfile, *network,
             "--cpus=1", "--memory=256m", "--tmpfs", "/fixture-data", "--mount",
-            f"type=bind,src={directory},dst=/fixture,readonly", "--entrypoint", "sh", MINIO, "-ec", '''
+            f"type=bind,src={directory},dst=/fixture,readonly", "--entrypoint", "sh", MINIO, "-ec", f'''
             export MINIO_ROOT_USER=fixture-admin MINIO_ROOT_PASSWORD="$(cat /fixture/root.secret)"
-            exec minio server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 \
+            exec minio server --address {listen} --console-address 127.0.0.1:9001 \
                 --certs-dir /fixture/certs /fixture-data
         '''], timeout=12)
         cid = cidfile.read_text().strip()
@@ -73,7 +84,19 @@ def server(journey, tls_directory, workspace):
             mc admin user add fixture fixture-provider "$(cat /fixture/provider.secret)"
             mc admin policy create fixture fixture-provider /fixture/provider.json
             mc admin policy attach fixture fixture-provider --user fixture-provider
+            if test -f /fixture/reader.json; then
+                mc admin user add fixture fixture-reader "$(cat /fixture/reader.secret)"
+                mc admin policy create fixture fixture-reader /fixture/reader.json
+                mc admin policy attach fixture fixture-reader --user fixture-reader
+            fi
         '''], timeout=12)
+        if standalone:
+            address = journey.command("resolve isolated observation HTTPS port",
+                                      [*journey.docker, "port", cid, "9000/tcp"], timeout=5).strip()
+            host, port = address.split(":")
+            assert host == "127.0.0.1" and 0 < int(port) < 65536
+            yield directory, f"https://{address}"
+            return
         container_relay(journey, tls_directory, "s3-relay", 9000)
         yield directory
     finally:
