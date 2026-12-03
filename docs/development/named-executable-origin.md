@@ -1,9 +1,9 @@
 # Named return from an admitted executable origin (R32-M4-02)
 
-This is a proposed private SQLite composition, not an enabled route. The
-checked scalar origin and the private named native graph at `527600dc` are
-separate. The contract fixture exercises the latter, not a workspace-admitted
-named body. See [result bundles](result-bundles.md) and
+This is a private builder and inert SQLite submission, not an enabled named
+execution route. The checked scalar origin and the private unbound named
+native graph are separate. Neither fixture runs a workspace-admitted named
+body. See [result bundles](result-bundles.md) and
 [exact asset-port planning](scopes/core.md#exact-asset-port-planning-finite-native-slice).
 
 ## Which identities join
@@ -36,18 +36,36 @@ to the asset planner or invent an acceptance cut for it.
 
 ## Minimum integration for coordinator ownership
 
-1. **Builder and submission.** Introduce a separate bounded *named shape* for
-   the checked builder, not a relaxation of `validate_local_scalar`. Derive the
-   executable revision from the checked entry and exact graph, including the
-   ordered canonical names/codec descriptors and planned argument/slot
-   selector. Derive those preimage fields **before** building
-   `NamedReturnContract` and `LocalNamedInput`: their canonical data already
-   includes the revision through the owner or producer ID, so hashing the
-   finalized values to derive that revision would be circular. Retain the
-   final invocation, origin association, named contract and planned dependent
-   together at `submit_local_named_dependency`'s transaction boundary; no
-   retrofit or separate pin setter. Keep private unbound named and origin
-   scalar routes distinct.
+1. **Builder and submission.** `port_origin::build_named_origin` checks one
+   admitted no-input producer with two required JSON-v1 slots and one
+   in-graph consumer with one named argument and a scalar return contract.
+   The fixture places a bounded literal declaration on the first captured
+   source line (`# rustflow-private-named-v1: …`), independent of the
+   registered asset output. This test-only adapter compares the checked
+   source declaration to the requested one without importing the module; it
+   is not a Python/YAML authoring interface or proof of the body’s return.
+   The domain-separated named revision hashes the workspace and admission
+   digest, existing canonical plan digest, sorted slot/codec declarations and
+   exact producer/slot/consumer/argument selector, **before** deriving
+   `TaskOwner`, `NamedReturnContract` or `LocalNamedInput`. Hashing the
+   finalized values to derive that revision would be circular. A different
+   valid slot is a different graph, not a substitution for an existing edge.
+   `NamedOriginGraph::submission()` returns the registered origin, checked
+   source, producer invocation and contract, and consumer invocation and
+   input together. `submit_local_named_origin` checks the exact captured
+   source, callable and portable requirement, reconstructs the graph’s
+   revision and declarations without trusting the tuple's digests, and joins
+   the requested active deployment. It writes both rows, their ordinary
+   named contract and predecessor edge, and the same canonical named graph
+   pin on both rows at `submit_local_named_dependency`'s transaction boundary.
+   SQLite format 68 and its schema are unchanged. Exact pending replay and
+   `verify_local_named_origin` compare both rows and pins in a single
+   snapshot. An incomplete graph, a missing or changed pin, or an existing
+   unbound graph refuses rather than being repaired. The caller supplies the
+   exact source for validation; replay does not load source or CAS.
+   Both marked rows are excluded from readiness and existing ordinary and
+   unbound private claims. A surviving peer marker also refuses a claim when
+   one row loses its marker. No separate setter or retrofit.
 2. **Claim and worker.** At the existing named producer claim / attempt insert,
    require the complete retained origin and named contract together, and the
    exact allowed dependent (at most the existing one-input consumer shape).
@@ -86,8 +104,34 @@ and out-of-batch asset evidence without an authenticated cut. The Rust fixture
 supplies the staged bytes and consumer result; it proves neither Python
 execution nor admission of the proposed named shape.
 
-At coordinator integration, add the same assertions with an actually admitted
-named producer and the normal staged consumer decoder. In that exact journey
+To run the builder-to-native submission and rollback checks against a fresh
+private workspace (no Python process needed):
+
+```sh
+scratch=$(mktemp -d)
+export RF_NAMED_ORIGIN_FIXTURE="$scratch/workspace"
+cargo test --offline -p flow-store --lib native_port_registry_exports_admitted_named_builder_fixture
+cargo test --offline -p flow-cli --bin flow-local \
+  admitted_named_builder_binds_exact_invocations_before_contract_and_input -- --ignored
+cargo test --offline -p flow-store --lib \
+  named_origin_replay_rolls_back_and_requires_both_pins_without_claim_authority -- --ignored
+```
+
+The real workspace admission authenticates `up` and its captured declaration;
+the built graph binds `up.right` to `down.payload`. The test checks identical
+rebuild, different revision for a different valid slot, and refusal of
+changed source/declaration, wrong owner/slot and out-of-batch edges. That exact
+builder tuple submits and reopens read-only. The native fault test aborts
+after both invocation inserts and before retaining the second pin, proving
+neither row or pin survives. It also refuses forged digests, incorrect
+deployment, unbound retrofit, missing or mismatched retained pins, and claims
+that lack the future named-origin authority. The scalar origin builder still
+refuses this graph.
+
+At the next native/worker boundary, join the retained graph pin and named
+contract under the same existing attempt writer before exposing staged
+descriptors. Then execute the admitted producer and normal staged consumer
+decoder and check the terminal evidence. In that exact journey
 also refuse missing/mismatched origin, mutated source/callable/interpreter,
 ordinary or unbound-private claim, wrong slot or incomplete staged output,
 and stale attempt before receipt publication. Inject rollback between receipt

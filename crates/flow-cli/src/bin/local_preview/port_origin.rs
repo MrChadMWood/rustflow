@@ -1,14 +1,25 @@
-//! Private, fenced, import-free scalar fixture through the existing builder and worker.
+//! Private admitted executable relations. Only the scalar fixture has a worker.
 use super::{
     Entry, Graph, Plan, child,
     wire::{AttemptReply, WireValue, parse_reply},
 };
-use flow_model::Error;
+use flow_model::{
+    Error, Limits,
+    identity::blob_digest,
+    native_task::Invocation,
+    ordinary_object::{CodecId, MAX_OBJECT_BYTES, ObjectCodec},
+    result_bundle::NamedReturnContract,
+    workflow::partitions::ports::TaskOwner,
+};
 use flow_store::{
     RegisteredPortOrigin,
-    native_task::{ExecutableOriginPin, LocalExecutableAttempt, SqliteTaskStore},
+    native_task::{
+        ExecutableOriginPin, LocalExecutableAttempt, LocalNamedInput, SqliteTaskStore,
+        named_return_evidence::matches_invocation,
+    },
 };
-use std::{path::Path, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 fn admitted_graph<'a>(plan: &'a Plan, origin: &RegisteredPortOrigin) -> Result<Graph<'a>, Error> {
     let ordinary = plan
@@ -42,6 +53,187 @@ fn build_pin(plan: &Plan, origin: &RegisteredPortOrigin) -> Result<ExecutableOri
         return Err(Error("PORT_EXECUTABLE_PLAN_UNSUPPORTED"));
     }
     ExecutableOriginPin::validate_local_scalar(origin, entry.source, &entry.invocation)
+}
+
+const NAMED_DECLARATION: &str = "# rustflow-private-named-v1: ";
+const NAMED_LIMITS: Limits = Limits {
+    bytes: 1024,
+    depth: 8,
+    nodes: 64,
+    integer_digits: 20,
+};
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NamedDeclaration {
+    pub(super) producer: String,
+    pub(super) slots: BTreeMap<String, ObjectCodec>,
+}
+
+#[derive(Serialize)]
+pub(super) struct PlannedNamedEdge<'a> {
+    pub(super) producer: &'a str,
+    pub(super) slot: &'a str,
+    pub(super) consumer: &'a str,
+    pub(super) parameter: &'a str,
+}
+
+/// Builder output, not a native origin pin or a dispatch grant. The atomic
+/// submission owner consumes this as a unit, including the exact source and
+/// admitted origin, not as independently supplied invocations and digests.
+pub(super) struct NamedOriginGraph<'a> {
+    origin: &'a RegisteredPortOrigin,
+    source: &'a str,
+    producer: Invocation,
+    contract: NamedReturnContract,
+    consumer: Invocation,
+    input: LocalNamedInput,
+}
+
+impl NamedOriginGraph<'_> {
+    pub(super) fn submission(
+        &self,
+    ) -> (
+        &RegisteredPortOrigin,
+        &str,
+        &Invocation,
+        &NamedReturnContract,
+        &Invocation,
+        &LocalNamedInput,
+    ) {
+        (
+            self.origin,
+            self.source,
+            &self.producer,
+            &self.contract,
+            &self.consumer,
+            &self.input,
+        )
+    }
+}
+
+pub(super) fn build_named_origin<'a>(
+    plan: &'a Plan,
+    origin: &'a RegisteredPortOrigin,
+    declaration: &NamedDeclaration,
+    edge: &PlannedNamedEdge<'_>,
+) -> Result<NamedOriginGraph<'a>, Error> {
+    let task = origin.port().owner().task_path();
+    if declaration.producer != task {
+        return Err(Error("PORT_NAMED_OWNER_MISMATCH"));
+    }
+    origin.verify_source_and_callable(plan.source.as_bytes(), "rustflow_captured", task)?;
+    if origin.portable_python().is_none() {
+        return Err(Error("PORT_EXECUTABLE_ENVIRONMENT_UNSUPPORTED"));
+    }
+    // The fixture's private literal declaration is part of the captured
+    // source. Decode it without importing/evaluating the source. The strict
+    // bounded parser rejects duplicate keys before conversion to the map.
+    let captured = plan
+        .source
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix(NAMED_DECLARATION))
+        .ok_or(Error("PORT_NAMED_DECLARATION_INVALID"))?;
+    let captured: NamedDeclaration = flow_model::json::parse(captured.as_bytes(), NAMED_LIMITS)
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .ok_or(Error("PORT_NAMED_DECLARATION_INVALID"))?;
+    if &captured != declaration {
+        return Err(Error("PORT_NAMED_DECLARATION_MISMATCH"));
+    }
+    if captured.slots.len() != 2
+        || !captured
+            .slots
+            .values()
+            .all(|codec| codec.id == CodecId::Json && codec.is_valid())
+        || captured
+            .slots
+            .values()
+            .map(|codec| codec.max_bytes)
+            .sum::<u64>()
+            > MAX_OBJECT_BYTES
+    {
+        return Err(Error("PORT_NAMED_DECLARATION_INVALID"));
+    }
+    if !plan.tasks.iter().any(|entry| entry.name == edge.producer)
+        || !plan.tasks.iter().any(|entry| entry.name == edge.consumer)
+    {
+        return Err(Error("PORT_NAMED_EDGE_OUTSIDE_SUBMISSION"));
+    }
+    if edge.producer != task {
+        return Err(Error("PORT_NAMED_OWNER_MISMATCH"));
+    }
+    if !captured.slots.contains_key(edge.slot) {
+        return Err(Error("PORT_NAMED_SLOT_MISMATCH"));
+    }
+    if plan.tasks.len() != 2
+        || edge.producer == edge.consumer
+        || plan.artifacts
+        || plan.placement.is_some()
+        || plan.repair_source.is_some()
+        || plan.requested_asset.is_some()
+        || plan.requested_assets.is_some()
+        || plan.completed_empty
+        || plan.empty_asset.is_some()
+        || plan.tasks.iter().any(|entry| {
+            entry.retry.is_some()
+                || entry.deadline_at_ms.is_some()
+                || entry.trigger_rule.is_some()
+                || entry.output_codec.is_some()
+                || !entry.assets.is_empty()
+                || entry.subsettable
+                || !entry.after.is_empty()
+                || if entry.name == task {
+                    !entry.inputs.is_empty()
+                } else {
+                    entry.inputs.len() != 1
+                        || entry.inputs.get(edge.parameter).map(String::as_str) != Some(task)
+                }
+        })
+    {
+        return Err(Error("PORT_NAMED_PLAN_UNSUPPORTED"));
+    }
+
+    // Neither final TaskOwner/NamedReturnContract nor LocalNamedInput is
+    // hashed here: each contains the resulting revision and would be circular.
+    let plan_digest = plan
+        .digest()
+        .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
+    let mut preimage = b"rustflow/admitted-local-named/v1\0".to_vec();
+    serde_json::to_writer(
+        &mut preimage,
+        &(
+            origin.workspace(),
+            origin.admission_digest(),
+            plan_digest,
+            &captured,
+            edge,
+        ),
+    )
+    .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
+    let revision = blob_digest(&preimage);
+    let graph =
+        Graph::build(plan, revision.clone()).map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
+    let mut producer = entry_for(&graph, task)?.invocation.clone();
+    let mut consumer = entry_for(&graph, edge.consumer)?.invocation.clone();
+    let owner = TaskOwner::new(&format!("definition:{revision}"), task, NAMED_LIMITS)?;
+    let contract = NamedReturnContract::new(owner, captured.slots.into_iter().collect())?;
+    producer.output_contract = contract.digest();
+    if !matches_invocation(&contract, &producer) {
+        return Err(Error("PORT_EXECUTABLE_ENTRY_MISMATCH"));
+    }
+    let input = LocalNamedInput::new(edge.parameter, &producer.id, &contract, edge.slot)
+        .map_err(|_| Error("PORT_NAMED_EDGE_INVALID"))?;
+    consumer.inputs = input.digest();
+    Ok(NamedOriginGraph {
+        origin,
+        source: plan.source.as_str(),
+        producer,
+        contract,
+        consumer,
+        input,
+    })
 }
 
 fn entry_for<'g, 'p>(graph: &'g Graph<'p>, path: &str) -> Result<&'g Entry<'p>, Error> {
@@ -120,9 +312,8 @@ mod tests {
     use flow_store::native_task::CommandError;
     use std::path::PathBuf;
 
-    fn fixture() -> (PathBuf, PathBuf, String, RegisteredPortOrigin) {
-        let root = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_FIXTURE").unwrap());
-        let python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
+    fn origin_fixture(variable: &str) -> (PathBuf, String, RegisteredPortOrigin) {
+        let root = PathBuf::from(std::env::var_os(variable).unwrap());
         let profile = flow_model::profile::parse(
             include_bytes!("../../../../../profiles/candidates/builder-linux-dx008.json"),
             true,
@@ -138,12 +329,13 @@ mod tests {
                 fixture["binding"].as_str().unwrap(),
             )
             .unwrap();
-        (
-            root,
-            python,
-            fixture["source"].as_str().unwrap().to_owned(),
-            origin,
-        )
+        (root, fixture["source"].as_str().unwrap().to_owned(), origin)
+    }
+
+    fn fixture() -> (PathBuf, PathBuf, String, RegisteredPortOrigin) {
+        let (root, source, origin) = origin_fixture("RF_PORT_ORIGIN_FIXTURE");
+        let python = PathBuf::from(std::env::var_os("RF_PORT_ORIGIN_PYTHON").unwrap());
+        (root, python, source, origin)
     }
 
     fn plan(source: &str) -> Plan {
@@ -153,6 +345,183 @@ mod tests {
                 .as_bytes(),
         )
         .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires the isolated admitted workspace exported by the named builder fixture"]
+    fn admitted_named_builder_binds_exact_invocations_before_contract_and_input() {
+        let (root, source, origin) = origin_fixture("RF_NAMED_ORIGIN_FIXTURE");
+        let author_plan = |source: &str| {
+            Plan::read(
+                serde_json::json!({"version":1,"source":source,"tasks":[
+                    {"name":"up","inputs":{}},{"name":"down","inputs":{"payload":"up"}}
+                ]})
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let plan = author_plan(&source);
+        let json = |max_bytes| ObjectCodec {
+            id: CodecId::Json,
+            version: 1,
+            max_bytes,
+            module: None,
+        };
+        let mut declaration = NamedDeclaration {
+            producer: "up".into(),
+            slots: BTreeMap::from([("left".into(), json(16)), ("right".into(), json(32))]),
+        };
+        let edge = PlannedNamedEdge {
+            producer: "up",
+            slot: "right",
+            consumer: "down",
+            parameter: "payload",
+        };
+        let built = build_named_origin(&plan, &origin, &declaration, &edge).unwrap();
+        let (registered, checked_source, producer, contract, consumer, input) = built.submission();
+        assert_eq!(registered, &origin);
+        assert_eq!(checked_source.as_bytes(), source.as_bytes());
+        assert!(matches_invocation(contract, producer));
+        assert_eq!(input.producer(), &producer.id);
+        assert_eq!(consumer.inputs, input.digest());
+        assert_eq!(built.producer.id.task, "up");
+        assert_eq!(built.consumer.id.task, "down");
+        assert_eq!(built.producer.id.revision, built.consumer.id.revision);
+        assert_eq!(built.producer.definition, built.producer.id.revision);
+        assert_eq!(built.consumer.definition, built.producer.definition);
+        assert_ne!(built.producer.definition, plan.digest().unwrap());
+        assert_eq!(
+            built.contract.task().definition_id(),
+            format!("definition:{}", built.producer.definition)
+        );
+        assert_ne!(built.contract.task(), origin.port().owner());
+        assert_eq!(origin.port().name(), "other"); // workspace asset output, not a return slot
+        assert_eq!(built.contract.slots(), &declaration.slots);
+        assert_eq!(built.producer.output_contract, built.contract.digest());
+        assert_eq!(built.input.producer(), &built.producer.id);
+        assert_eq!(built.input.parameter(), "payload");
+        assert_eq!(built.input.slot(), "right");
+        assert_eq!(built.consumer.inputs, built.input.digest());
+        assert_eq!(
+            built.consumer.output_contract,
+            super::super::output_contract()
+        );
+
+        let rebuilt = build_named_origin(&plan, &origin, &declaration, &edge).unwrap();
+        assert_eq!(built.producer, rebuilt.producer);
+        assert_eq!(built.consumer, rebuilt.consumer);
+        assert_eq!(
+            built.contract.canonical_bytes(),
+            rebuilt.contract.canonical_bytes()
+        );
+        assert_eq!(built.input.digest(), rebuilt.input.digest());
+
+        // An actual checked Graph tuple, not separately assembled store IDs.
+        let db = root.parent().unwrap().join("named-origin-builder.sqlite");
+        let mut store = SqliteTaskStore::initialize(&db, super::super::NAMESPACE).unwrap();
+        let deployment = store.deployment().clone();
+        assert!(
+            !store
+                .verify_local_named_origin(&deployment, built.submission())
+                .unwrap()
+        );
+        store
+            .submit_local_named_origin(&deployment, built.submission())
+            .unwrap();
+        store
+            .submit_local_named_origin(&deployment, rebuilt.submission())
+            .unwrap();
+        assert!(
+            SqliteTaskStore::open_read_only(&db)
+                .unwrap()
+                .verify_local_named_origin(&deployment, rebuilt.submission())
+                .unwrap()
+        );
+
+        let sibling = build_named_origin(
+            &plan,
+            &origin,
+            &declaration,
+            &PlannedNamedEdge {
+                slot: "left",
+                ..edge
+            },
+        )
+        .unwrap();
+        assert_ne!(built.producer.id.revision, sibling.producer.id.revision);
+        assert_ne!(built.contract.digest(), sibling.contract.digest());
+        assert_ne!(built.consumer.inputs, sibling.consumer.inputs);
+        for slot in ["other", "missing", "result"] {
+            assert!(matches!(
+                build_named_origin(
+                    &plan,
+                    &origin,
+                    &declaration,
+                    &PlannedNamedEdge { slot, ..edge }
+                ),
+                Err(Error("PORT_NAMED_SLOT_MISMATCH"))
+            ));
+        }
+        assert!(matches!(
+            build_named_origin(
+                &plan,
+                &origin,
+                &declaration,
+                &PlannedNamedEdge {
+                    consumer: "elsewhere",
+                    ..edge
+                }
+            ),
+            Err(Error("PORT_NAMED_EDGE_OUTSIDE_SUBMISSION"))
+        ));
+        assert!(matches!(
+            build_named_origin(
+                &plan,
+                &origin,
+                &declaration,
+                &PlannedNamedEdge {
+                    producer: "down",
+                    ..edge
+                }
+            ),
+            Err(Error("PORT_NAMED_OWNER_MISMATCH"))
+        ));
+        assert!(matches!(
+            build_named_origin(
+                &plan,
+                &origin,
+                &declaration,
+                &PlannedNamedEdge {
+                    parameter: "other",
+                    ..edge
+                }
+            ),
+            Err(Error("PORT_NAMED_PLAN_UNSUPPORTED"))
+        ));
+        declaration.slots.insert("right".into(), json(31));
+        assert!(matches!(
+            build_named_origin(&plan, &origin, &declaration, &edge),
+            Err(Error("PORT_NAMED_DECLARATION_MISMATCH"))
+        ));
+        assert!(matches!(
+            build_named_origin(
+                &author_plan(&source.replace("\"max_bytes\":32", "\"max_bytes\":31")),
+                &origin,
+                &declaration,
+                &edge
+            ),
+            Err(Error("PORT_EXECUTABLE_SOURCE_MISMATCH"))
+        ));
+        assert!(matches!(
+            build_pin(&plan, &origin),
+            Err(Error("PORT_EXECUTABLE_PLAN_UNSUPPORTED"))
+        ));
+        assert_eq!(
+            ExecutableOriginPin::validate_local_scalar(&origin, &source, &built.producer)
+                .unwrap_err(),
+            Error("PORT_EXECUTABLE_ENTRY_MISMATCH")
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Exact origin for the admitted singleton scalar builder entry.
+//! Exact origin for the admitted scalar entry and inert named graph.
 use super::{
     local_preview::{NAMESPACE, RUN, output_contract},
     *,
@@ -6,6 +6,15 @@ use super::{
 use crate::RegisteredPortOrigin;
 use flow_model::{Error, identity::blob_digest};
 use serde::Serialize;
+#[cfg(target_os = "linux")]
+use {
+    flow_model::{
+        Limits, ordinary_object::ObjectCodec, result_bundle::NamedReturnContract,
+        workflow::partitions::ports::TaskOwner,
+    },
+    serde::Deserialize,
+    std::collections::BTreeMap,
+};
 
 const FORMAT: &str = "rustflow/native-executable-origin/v1";
 const MAX_PIN_BYTES: usize = 8192;
@@ -76,6 +85,40 @@ struct Evidence<'a> {
     portable_python: (u8, u8),
 }
 
+fn evidence<'a>(
+    origin: &'a RegisteredPortOrigin,
+    invocation: &'a Invocation,
+    portable_python: (u8, u8),
+) -> Evidence<'a> {
+    let slot = origin.slot();
+    Evidence {
+        namespace: NAMESPACE,
+        invocation,
+        workspace: origin.workspace(),
+        registry_sequence: origin.registry_sequence(),
+        admission: origin.admission_digest(),
+        plan: origin.admitted_plan_id(),
+        definition: origin.port().owner().definition_id(),
+        port_name: origin.port().name(),
+        binding: &slot.binding,
+        coordinate: &slot.coordinate,
+        asset: &slot.asset,
+        source: origin.source_digest(),
+        callable: origin.callable(),
+        environment: origin.environment_id(),
+        portable_python,
+    }
+}
+
+fn valid_entry_name(name: &str) -> bool {
+    name.len() <= 64
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 impl ExecutableOriginPin {
     /// `invocation` is the actual builder entry, not an independently chosen
     /// ID or digest. V1 supports only a one-task scalar plan with no inputs,
@@ -89,12 +132,7 @@ impl ExecutableOriginPin {
         if source.is_empty()
             || source.len() > MAX_SOURCE_BYTES
             || source.contains('\0')
-            || task.len() > 64
-            || !task
-                .bytes()
-                .next()
-                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-            || !task.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || !valid_entry_name(task)
         {
             return Err(Error("PORT_EXECUTABLE_PLAN_UNSUPPORTED"));
         }
@@ -105,28 +143,9 @@ impl ExecutableOriginPin {
         if &singleton_invocation(origin, source)? != invocation {
             return Err(Error("PORT_EXECUTABLE_ENTRY_MISMATCH"));
         }
-        let slot = origin.slot();
-        let canonical = serde_json::to_vec(&(
-            FORMAT,
-            Evidence {
-                namespace: NAMESPACE,
-                invocation,
-                workspace: origin.workspace(),
-                registry_sequence: origin.registry_sequence(),
-                admission: origin.admission_digest(),
-                plan: origin.admitted_plan_id(),
-                definition: origin.port().owner().definition_id(),
-                port_name: origin.port().name(),
-                binding: &slot.binding,
-                coordinate: &slot.coordinate,
-                asset: &slot.asset,
-                source: origin.source_digest(),
-                callable: origin.callable(),
-                environment: origin.environment_id(),
-                portable_python,
-            },
-        ))
-        .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
+        let canonical =
+            serde_json::to_vec(&(FORMAT, evidence(origin, invocation, portable_python)))
+                .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
         if canonical.len() > MAX_PIN_BYTES {
             return Err(Error("RESOURCE_LIMIT"));
         }
@@ -160,36 +179,44 @@ impl ExecutableOriginPin {
 // Plan/Task serializers. No parser for other plan shapes and no opaque plan
 // digest supplied by the caller. Builder changes must preserve this preimage
 // or introduce a new contract.
-fn singleton_invocation(
-    origin: &RegisteredPortOrigin,
-    source: &str,
-) -> std::result::Result<Invocation, Error> {
+#[derive(Serialize)]
+struct PlanTask<'a> {
+    name: &'a str,
+    inputs: std::collections::BTreeMap<&'a str, &'a str>,
+}
+
+fn ordinary_digest(source: &str, tasks: &[PlanTask<'_>]) -> std::result::Result<String, Error> {
     #[derive(Serialize)]
     struct Plan<'a> {
         version: u8,
         source: &'a str,
-        tasks: [Task<'a>; 1],
+        tasks: &'a [PlanTask<'a>],
     }
-    #[derive(Serialize)]
-    struct Task<'a> {
-        name: &'a str,
-        inputs: std::collections::BTreeMap<&'a str, &'a str>,
-    }
-    let task = origin.port().owner().task_path();
     let mut bytes = b"rustflow/local-preview/plan/v1\0".to_vec();
     serde_json::to_writer(
         &mut bytes,
         &Plan {
             version: 1,
             source,
-            tasks: [Task {
-                name: task,
-                inputs: Default::default(),
-            }],
+            tasks,
         },
     )
     .map_err(|_| Error("PORT_EXECUTABLE_PLAN_INVALID"))?;
-    let ordinary = blob_digest(&bytes);
+    Ok(blob_digest(&bytes))
+}
+
+fn singleton_invocation(
+    origin: &RegisteredPortOrigin,
+    source: &str,
+) -> std::result::Result<Invocation, Error> {
+    let task = origin.port().owner().task_path();
+    let ordinary = ordinary_digest(
+        source,
+        &[PlanTask {
+            name: task,
+            inputs: Default::default(),
+        }],
+    )?;
     let revision = blob_digest(
         format!(
             "rustflow/admitted-local-scalar/v1\0{ordinary}\0{}\0{}",
@@ -198,24 +225,232 @@ fn singleton_invocation(
         )
         .as_bytes(),
     );
-    Ok(Invocation {
+    Ok(local_invocation(task, &revision, output_contract()))
+}
+
+fn local_invocation(task: &str, revision: &str, output_contract: String) -> Invocation {
+    Invocation {
         id: InvocationId {
             run: RUN.into(),
-            revision: revision.clone(),
+            revision: revision.into(),
             task: task.into(),
         },
-        definition: revision,
+        definition: revision.into(),
         inputs: blob_digest(b"rustflow/local-preview/bindings/v1\0{}"),
-        output_contract: output_contract(),
+        output_contract,
         loss_policy: LossPolicy::Hold,
-    })
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub type NamedOriginSubmission<'a> = (
+    &'a RegisteredPortOrigin,
+    &'a str,
+    &'a Invocation,
+    &'a NamedReturnContract,
+    &'a Invocation,
+    &'a LocalNamedInput,
+);
+
+#[cfg(target_os = "linux")]
+const NAMED_LIMITS: Limits = Limits {
+    bytes: 1024,
+    depth: 8,
+    nodes: 64,
+    integer_digits: 20,
+};
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedDeclaration {
+    producer: String,
+    slots: BTreeMap<String, ObjectCodec>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize)]
+struct NamedEdge<'a> {
+    producer: &'a str,
+    slot: &'a str,
+    consumer: &'a str,
+    parameter: &'a str,
+}
+
+/// Rebuild the supported Plan/Task preimage from the checked source and exact
+/// planned edge, not from a caller-supplied revision or output digest.
+#[cfg(target_os = "linux")]
+fn named_identity(
+    origin: &RegisteredPortOrigin,
+    source: &str,
+    edge: &NamedEdge<'_>,
+) -> std::result::Result<(String, NamedDeclaration, (u8, u8)), Error> {
+    let unsupported = Error("PORT_NAMED_PLAN_UNSUPPORTED");
+    if source.len() > MAX_SOURCE_BYTES
+        || source.contains('\0')
+        || edge.producer != origin.port().owner().task_path()
+        || edge.producer == edge.consumer
+        || ![edge.producer, edge.consumer, edge.parameter]
+            .into_iter()
+            .all(valid_entry_name)
+    {
+        return Err(unsupported);
+    }
+    origin.verify_source_and_callable(source.as_bytes(), "rustflow_captured", edge.producer)?;
+    let python = origin
+        .portable_python()
+        .ok_or(Error("PORT_EXECUTABLE_ENVIRONMENT_UNSUPPORTED"))?;
+    let line = source
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# rustflow-private-named-v1: "))
+        .ok_or(unsupported)?;
+    let declaration: NamedDeclaration =
+        serde_json::from_value(flow_model::json::parse(line.as_bytes(), NAMED_LIMITS)?)
+            .map_err(|_| unsupported)?;
+    if declaration.producer != edge.producer || !declaration.slots.contains_key(edge.slot) {
+        return Err(unsupported);
+    }
+    let mut tasks = [
+        PlanTask {
+            name: edge.producer,
+            inputs: Default::default(),
+        },
+        PlanTask {
+            name: edge.consumer,
+            inputs: BTreeMap::from([(edge.parameter, edge.producer)]),
+        },
+    ];
+    tasks.sort_unstable_by_key(|task| task.name);
+    let ordinary = ordinary_digest(source, &tasks)?;
+    let mut preimage = b"rustflow/admitted-local-named/v1\0".to_vec();
+    serde_json::to_writer(
+        &mut preimage,
+        &(
+            origin.workspace(),
+            origin.admission_digest(),
+            ordinary,
+            &declaration,
+            edge,
+        ),
+    )
+    .map_err(|_| unsupported)?;
+    Ok((blob_digest(&preimage), declaration, python))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn named_pin(submission: NamedOriginSubmission<'_>) -> Result<Vec<u8>> {
+    let (origin, source, producer, contract, consumer, input) = submission;
+    let edge = NamedEdge {
+        producer: &producer.id.task,
+        consumer: &consumer.id.task,
+        parameter: input.parameter(),
+        slot: input.slot(),
+    };
+    let (revision, declaration, python) =
+        named_identity(origin, source, &edge).map_err(|_| Rejection::Invalid)?;
+    let owner = TaskOwner::new(
+        &format!("definition:{revision}"),
+        edge.producer,
+        NAMED_LIMITS,
+    )
+    .map_err(|_| Rejection::Invalid)?;
+    let expected = NamedReturnContract::new(owner, declaration.slots.clone().into_iter().collect())
+        .map_err(|_| Rejection::Invalid)?;
+    require(
+        super::named_returns::local_shape(&expected)
+            && &expected == contract
+            && &local_invocation(edge.producer, &revision, expected.digest()) == producer,
+    )?;
+    let checked_input = LocalNamedInput::new(edge.parameter, &producer.id, &expected, edge.slot)?;
+    let mut checked_consumer = local_invocation(edge.consumer, &revision, output_contract());
+    checked_consumer.inputs = checked_input.digest();
+    require(input == &checked_input && consumer == &checked_consumer)?;
+    let canonical = serde_json::to_vec(&(
+        "rustflow/native-named-executable-origin/v1",
+        evidence(origin, producer, python),
+        consumer,
+        declaration,
+        edge,
+    ))
+    .map_err(|_| Rejection::Invalid)?;
+    require(canonical.len() <= MAX_PIN_BYTES)?;
+    Ok(canonical)
+}
+
+/// The same graph pin on both existing invocation rows keeps both claims
+/// fail-closed under the established origin guard. No new table or format.
+pub(super) fn retain(conn: &Connection, id: &InvocationId, canonical: &[u8]) -> Result<()> {
+    if conn.execute(
+        "UPDATE invocation SET origin_required = 1, executable_origin = ?4
+         WHERE (run,revision,task) = (?1,?2,?3) AND epoch = 0 AND state = 'ready'
+             AND origin_required = 0 AND executable_origin IS NULL",
+        params![id.run, id.revision, id.task, canonical],
+    )? != 1
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn matches_named(
+    conn: &Connection,
+    producer: &Invocation,
+    contract: &NamedReturnContract,
+    consumer: &Invocation,
+    input: &LocalNamedInput,
+    canonical: &[u8],
+) -> Result<bool> {
+    match (
+        read_invocation(conn, &producer.id)?,
+        read_invocation(conn, &consumer.id)?,
+    ) {
+        (None, None) => return Ok(false),
+        (Some(_), Some(_)) => (),
+        _ => return Err(Rejection::Conflict.into()),
+    }
+    for invocation in [producer, consumer] {
+        let id = &invocation.id;
+        let exact = conn.query_row(
+            "SELECT origin_required = 1 AND executable_origin IS ?4
+               AND epoch = 0 AND state = 'ready'
+               AND NOT EXISTS (SELECT 1 FROM attempt WHERE (run,revision,task) = (?1,?2,?3))
+             FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+            params![id.run, id.revision, id.task, canonical],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !exact || !write_scope::matches_declaration(conn, id, None)? {
+            return Err(Rejection::Conflict.into());
+        }
+    }
+    if super::named_returns::read_contract(conn, &producer.id)?.as_ref() != Some(contract)
+        || super::named_returns::read_raw(conn, &consumer.id)?.is_some()
+        || conn.query_row(
+            "SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT 3)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? != 2
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    super::preview_retry::verify_pins(conn, producer, &[], None, None)?;
+    input.verify_pins(conn, consumer)?;
+    Ok(true)
 }
 
 pub(super) fn guarded(conn: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(conn
         .query_row(
-            "SELECT origin_required OR executable_origin IS NOT NULL FROM invocation
-        WHERE (run,revision,task) = (?1,?2,?3)",
+            "SELECT i.origin_required OR i.executable_origin IS NOT NULL
+                OR (i.run = 'local-preview-v1' AND EXISTS (
+                    SELECT 1 FROM invocation peer
+                    WHERE (peer.run,peer.revision) = (i.run,i.revision)
+                        AND peer.task <> i.task
+                        AND (i.named_only OR i.named_returns IS NOT NULL
+                             OR peer.named_only OR peer.named_returns IS NOT NULL)
+                        AND (peer.origin_required OR peer.executable_origin IS NOT NULL)))
+             FROM invocation i WHERE (i.run,i.revision,i.task) = (?1,?2,?3)",
             params![id.run, id.revision, id.task],
             |r| r.get(0),
         )
@@ -243,17 +478,7 @@ impl SqliteTaskStore {
                 return Ok(());
             }
             submit(tx, current)?;
-            let id = &invocation.id;
-            if tx.execute(
-                "UPDATE invocation SET origin_required = 1, executable_origin = ?4
-                WHERE (run,revision,task) = (?1,?2,?3) AND epoch = 0 AND state = 'ready'
-                    AND origin_required = 0 AND executable_origin IS NULL",
-                params![id.run, id.revision, id.task, pin.canonical_bytes()],
-            )? != 1
-            {
-                return Err(CommandError::Format);
-            }
-            Ok(())
+            retain(tx, &invocation.id, pin.canonical_bytes())
         })
     }
 
@@ -350,7 +575,7 @@ impl SqliteTaskStore {
     }
 }
 
-fn require_deployment(actual: &Deployment, expected: &Deployment) -> Result<()> {
+pub(super) fn require_deployment(actual: &Deployment, expected: &Deployment) -> Result<()> {
     if actual != expected || actual.namespace != NAMESPACE {
         return Err(Rejection::Conflict.into());
     }
@@ -397,3 +622,6 @@ pub(super) fn check_first_claim(conn: &Connection, pin: &ExecutableOriginPin) ->
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod named_submission_tests;
