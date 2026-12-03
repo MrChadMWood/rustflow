@@ -1,7 +1,8 @@
 import os
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools import combined_store_fixture as fixture
 
@@ -35,7 +36,7 @@ class CombinedStoreFixture(unittest.TestCase):
             self.assertNotIn(key, env)
 
     def test_frozen_test_arguments(self):
-        for case in ('format', 'cutoff', 'ordered'):
+        for case in ('format', 'cutoff', 'ordered', 'completion-replay'):
             build, runner = fixture.test_args(case)
             self.assertIn('--locked', build)
             self.assertIn('--offline', build)
@@ -43,3 +44,38 @@ class CombinedStoreFixture(unittest.TestCase):
         build, runner = fixture.test_args('named')
         self.assertEqual(build[-1], 'native_named_acceptance_postgres')
         self.assertEqual(runner, ['--', '--ignored', '--test-threads=1'])
+
+    def test_completion_uses_exact_address_input(self):
+        self.assertEqual(fixture.CASES['completion-replay'], (
+            'ordinary_object_postgres', 'ordinary_exact_completion_replays_after_lost_commit_ack',
+            'RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR',
+        ))
+
+    def test_published_port_must_be_one_ipv4_loopback_address(self):
+        journey = Mock(docker=['docker'])
+        journey.command.return_value = '127.0.0.1:43123\n'
+        self.assertEqual(fixture.loopback_address(journey, 'container', '5432/tcp'), '127.0.0.1:43123')
+        for output in ('0.0.0.0:43123', '127.0.0.1:65536', '127.0.0.1:0',
+                       '127.0.0.1:43123\n[::]:43123', ''):
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, 'IPv4 loopback'):
+                journey.command.return_value = output
+                fixture.loopback_address(journey, 'container', '5432/tcp')
+
+    def test_completion_removes_captured_container_on_test_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journey = Mock(docker=['docker'], root=Path(folder), name='rf-combined-test')
+
+            def command(label, args, **kwargs):
+                if label == 'start private completion PostgreSQL':
+                    self.assertIn('--pull=never', args)
+                    self.assertIn('127.0.0.1::5432', args)
+                    (journey.root / 'completion-pg-id').write_text('captured-id\n')
+                return {'wait for completion PostgreSQL': '160004',
+                        'read published port': '127.0.0.1:43123'}.get(label, '')
+
+            journey.command.side_effect = command
+            with self.assertRaisesRegex(RuntimeError, 'test failed'):
+                with fixture.completion_postgres(journey, 'pinned-image') as address:
+                    self.assertEqual(address, '127.0.0.1:43123')
+                    raise RuntimeError('test failed')
+            self.assertEqual(journey.command.call_args.args[1], ['docker', 'rm', '-fv', 'captured-id'])

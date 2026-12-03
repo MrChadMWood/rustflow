@@ -20,6 +20,8 @@ CASES = {
                "RUSTFLOW_TEST_POSTGRES_COMBINED_FORMAT"),
     "cutoff": ("ordinary_object_postgres", "shared_object_cutoff_caps_renewal_and_is_rechecked_after_acceptance_wait",
                "RUSTFLOW_TEST_POSTGRES_OBJECT_CUTOFF"),
+    "completion-replay": ("ordinary_object_postgres", "ordinary_exact_completion_replays_after_lost_commit_ack",
+                          "RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR"),
     "named": ("native_named_acceptance_postgres", None, "M402_ISOLATED_PG_SOCKET"),
     "ordered": ("s3_bundle_postgres", "ordered_capture::strict_order_checks_scoped_confirmation_and_native_write_anchors",
                 "RUSTFLOW_TEST_POSTGRES"),
@@ -69,6 +71,48 @@ def cargo_run(args, repo, env, timeout):
             raise subprocess.CalledProcessError(code, args)
 
 
+def loopback_address(journey, cid, container_port):
+    address = journey.command("read published port", [*journey.docker, "port", cid, container_port],
+                              timeout=5).strip()
+    match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", address)
+    if not match or int(match[1]) > 65535:
+        raise ValueError("expected one Docker-assigned IPv4 loopback port")
+    return address
+
+
+@contextmanager
+def completion_postgres(journey, image):
+    """The existing completion test needs a TCP upstream, not Journey's socket."""
+    cidfile = journey.root / "completion-pg-id"
+    try:
+        journey.command("start private completion PostgreSQL", [*journey.docker, "run", "-d",
+                        "--pull=never", "--name", journey.name, "--cidfile", cidfile,
+                        "--memory=320m", "--cpus=1", "--tmpfs", "/var/lib/postgresql/data",
+                        "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture-only",
+                        image, "-c", "fsync=on", "-c", "synchronous_commit=on"], timeout=20)
+        cid = cidfile.read_text().strip()
+        # Test TCP with the same password and database as the Rust test. A
+        # Unix-socket readiness probe could see the temporary init server.
+        version = journey.command("wait for completion PostgreSQL", [*journey.docker, "exec", cid,
+                        "sh", "-ec", '''
+export PGPASSWORD=fixture-only
+for i in $(seq 40); do
+    if psql -XAtw -h 127.0.0.1 -U postgres -d postgres -c 'SHOW server_version_num' 2>/dev/null; then
+        exit 0
+    fi
+    sleep .25
+done
+exit 1
+'''], timeout=25).strip()
+        if version != "160004":
+            raise ValueError(f"expected PostgreSQL 16.4, got {version}")
+        yield loopback_address(journey, cid, "5432/tcp")
+    finally:
+        if cidfile.is_file():
+            journey.command("remove completion PostgreSQL", [*journey.docker, "rm", "-fv",
+                            cidfile.read_text().strip()], timeout=30)
+
+
 @contextmanager
 def minio(journey, image):
     cidfile = journey.root / "minio-id"
@@ -86,10 +130,7 @@ def minio(journey, image):
                         "-e", "MINIO_ROOT_USER=fixture-user", "-e", "MINIO_ROOT_PASSWORD=fixture-password",
                         image, "server", "/data"], timeout=20)
         cid = cidfile.read_text().strip()
-        address = journey.command("read MinIO port", [*journey.docker, "port", cid, "9000/tcp"], timeout=5).strip()
-        match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", address)
-        if not match or int(match[1]) > 65535:
-            raise ValueError("expected one Docker-assigned IPv4 loopback port")
+        address = loopback_address(journey, cid, "9000/tcp")
         endpoint = f"http://{address}"
         for _ in range(30):
             if subprocess.run(["curl", "-qfsS", "--noproxy", "*", "--max-time", "1",
@@ -135,6 +176,11 @@ def run(repo, case):
     cargo_run([*command, "--no-run"], repo, env, timeout=600)
     verify_source(repo)
     journey = Journey(root, Path(docker).resolve())
+    if case == "completion-replay":
+        with completion_postgres(journey, identity[PG]) as address:
+            env[CASES[case][2]] = address
+            cargo_run([*command, *runner], repo, env, timeout=180)
+        return
     # Journey's PostgreSQL server has no published port and uses a tmpfs.
     with journey.server(identity[PG], expected_major=16) as version:
         if version != "160004":
