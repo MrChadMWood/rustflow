@@ -19,8 +19,19 @@ enum Evidence {
     VerifiedLateS3,
 }
 
+pub(super) struct PreparedAcceptance<'a> {
+    completion: &'a Completion,
+    capture: Option<&'a EmptyCapture>,
+    bundle: Option<&'a ResultBundle>,
+    confirmation: Option<&'a ConsumptionConfirmation>,
+    route: Evidence,
+    named: Option<NamedEvidence<'a>>,
+    prepared: Option<(&'a EmptyCapture, i64, String)>,
+    batch_digest: Option<String>,
+}
+
 pub(super) fn read_contract(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<Option<String>, Error> {
     Ok(tx.query_one("SELECT capture_contract FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?.try_get(0)?)
@@ -53,12 +64,14 @@ impl PostgresTasks {
         limit: u32,
     ) -> Result<CaptureBatchPage, Error> {
         validate(valid_key(source) && CaptureBatchPage::valid_range(cut, after, limit))?;
-        self.inspect(|tx| self.read_capture_batches(tx, source, cut, after, limit))
+        self.inspect(|tx| {
+            Self::read_capture_batches(tx, &self.deployment.namespace, source, cut, after, limit)
+        })
     }
 
     pub(super) fn read_capture_batches(
-        &self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
+        namespace: &str,
         source: &str,
         cut: i64,
         after: i64,
@@ -75,7 +88,7 @@ impl PostgresTasks {
             let capture = evidence(&row)?;
             let commit: String = row.try_get(5)?;
             let digest: &str = row.try_get(6)?;
-            let bundle = bundle::decode_bytes(row.try_get(7)?, digest, &self.deployment.namespace)?;
+            let bundle = bundle::decode_bytes(row.try_get(7)?, digest, namespace)?;
             if !valid_key(&commit)
                 || !row.try_get::<_, bool>(9)?
                 || capture.batch_outcome_digest(digest).as_deref() != Some(row.try_get(8)?)
@@ -129,42 +142,6 @@ impl PostgresTasks {
             Evidence::VerifiedCheckedS3,
             None,
         )
-    }
-
-    pub(super) fn complete_verified_s3_return(
-        &self,
-        completion: &Completion,
-        bundle: &ResultBundle,
-    ) -> Result<Receipt, Error> {
-        self.accept_evidence(
-            completion,
-            None,
-            Some(bundle),
-            None,
-            Evidence::VerifiedS3Return,
-            None,
-        )
-    }
-
-    pub(super) fn replay_s3_return(
-        &self,
-        completion: &Completion,
-        bundle: &ResultBundle,
-    ) -> Result<Receipt, Error> {
-        self.command(|tx| {
-            let prior = replay_completion(
-                tx,
-                &self.deployment.namespace,
-                completion,
-                None,
-                Some(bundle.canonical_bytes()),
-                None,
-                false,
-            )?
-            .ok_or(Error::Invariant)?;
-            ordinary_object::validate_replay(tx, &self.deployment, completion, Some(bundle), true)?;
-            Ok(prior)
-        })
     }
 
     pub(super) fn complete_verified_s3_late(
@@ -348,6 +325,55 @@ impl PostgresTasks {
         route: Evidence,
         named: Option<NamedEvidence<'_>>,
     ) -> Result<Receipt, Error> {
+        let prepared =
+            PreparedAcceptance::new(completion, capture, bundle, confirmation, route, named)?;
+        self.command(|tx| prepared.decide(tx, &self.deployment))
+    }
+}
+
+pub(super) fn prepare_verified_s3_return(
+    verified: bundle::VerifiedS3Return<'_>,
+) -> Result<PreparedAcceptance<'_>, Error> {
+    let (completion, bundle) = verified.exact();
+    PreparedAcceptance::new(
+        completion,
+        None,
+        Some(bundle),
+        None,
+        Evidence::VerifiedS3Return,
+        None,
+    )
+}
+
+pub(super) fn replay_s3_return(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: &ResultBundle,
+) -> Result<Receipt, Error> {
+    let prior = replay_completion(
+        tx,
+        &deployment.namespace,
+        completion,
+        None,
+        Some(bundle.canonical_bytes()),
+        None,
+        false,
+    )?
+    .ok_or(Error::Invariant)?;
+    ordinary_object::validate_replay(tx, deployment, completion, Some(bundle), true)?;
+    Ok(prior)
+}
+
+impl<'a> PreparedAcceptance<'a> {
+    fn new(
+        completion: &'a Completion,
+        capture: Option<&'a EmptyCapture>,
+        bundle: Option<&'a ResultBundle>,
+        confirmation: Option<&'a ConsumptionConfirmation>,
+        route: Evidence,
+        named: Option<NamedEvidence<'a>>,
+    ) -> Result<Self, Error> {
         validate(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
@@ -397,142 +423,220 @@ impl PostgresTasks {
             })
             .transpose()?;
 
-        self.command(|tx| {
-            let bytes = bundle.map(ResultBundle::canonical_bytes).or_else(|| named.as_ref().map(|n| n.bundle().canonical_bytes()));
-            let consumed = confirmation.map(ConsumptionConfirmation::canonical_json);
-            let ordinary = capture.is_none() && confirmation.is_none();
-            let replay = |tx: &mut Transaction<'_>| {
-                let prior = replay_completion(tx, &self.deployment.namespace, completion, capture, bytes, consumed.as_deref(), named.is_some())?;
-                if prior.is_some() {
-                    if route == Evidence::VerifiedLateS3 && !materialization::late_route(tx, &completion.fence.invocation)? {
-                        return Err(Error::Invariant);
-                    }
-                    ordinary_object::validate_replay(tx, &self.deployment, completion, bundle, ordinary)?;
-                }
-                Ok::<_, Error>(prior)
-            };
-            let id = &completion.fence.invocation;
-            if route == Evidence::VerifiedLocalMixed && id.run != preview_materialization::RUN {
-                return Err(Rejection::Conflict.into());
-            }
-            if id.run != preview_materialization::RUN && let Some(accepted) = replay(tx)? {
-                return Ok(accepted);
-            }
-            let materialization_head = if id.run == preview_materialization::RUN {
-                if capture.is_some() || confirmation.is_some() {
-                    return Err(Rejection::Conflict.into());
-                }
-                Some(placement::lock_head_state(tx, false)?)
-            } else {
-                if route == Evidence::VerifiedLocalMaterialization {
-                    return Err(Rejection::Conflict.into());
-                }
-                None
-            };
-            if route == Evidence::VerifiedLocalReturn && materialization_head.is_none() {
-                local_preview::require_preview(tx, &self.deployment)?;
-                // The unplaced route checks the head in claim lock order.
-                let head = placement::lock_head_state(tx, false)?;
-                if head.revision.is_some() || head.installed_preview {
-                    return Err(Rejection::Conflict.into());
-                }
-            }
-            let invocation = lock_invocation(tx, id)?;
-            if route == Evidence::VerifiedLocalMixed {
-                preview_materialization::verify_mixed_request(
-                    tx, &self.deployment, id,
-                    materialization_head.as_ref().ok_or(Error::Invariant)?,
-                    bundle.ok_or(Error::Invariant)?,
-                )?;
-            }
-            // A same-task completion may have committed while we waited on its lock.
-            if let Some(accepted) = replay(tx)? {
-                if route != Evidence::VerifiedLocalMixed && let Some(head) = &materialization_head {
-                    preview_materialization::verify_route(tx, &self.deployment, id, head)?;
-                }
-                return Ok(accepted);
-            }
-            if completion.fence.deployment != self.deployment {
-                return Err(Rejection::Stale.into());
-            }
-            if let Some((capture, _, contract)) = &prepared {
-                let invocation = invocation.as_ref().ok_or(Rejection::Stale)?;
-                let pinned = read_contract(tx, id)?;
-                if if bundle.is_some() { pinned.as_ref() != Some(contract) }
-                    else { pinned.is_some() || invocation.invocation.output_contract != *contract } {
-                    return Err(Rejection::Conflict.into());
-                }
-                // A dynamic empty capture binds only an opaque digest at
-                // submission. It cannot share a route with a worker checkpoint.
-                if invocation.invocation.loss_policy == LossPolicy::RetrySafe
-                    && worker_checkpoint::has_pin(tx, id)?
+        Ok(Self {
+            completion,
+            capture,
+            bundle,
+            confirmation,
+            route,
+            named,
+            prepared,
+            batch_digest,
+        })
+    }
+
+    // The adapter must have taken the active deployment lock in this transaction.
+    pub(super) fn decide<T: TransactionSql>(
+        self,
+        tx: &mut T,
+        deployment: &Deployment,
+    ) -> Result<Receipt, Error> {
+        let Self {
+            completion,
+            capture,
+            bundle,
+            confirmation,
+            route,
+            named,
+            prepared,
+            batch_digest,
+        } = self;
+        let bytes = bundle
+            .map(ResultBundle::canonical_bytes)
+            .or_else(|| named.as_ref().map(|n| n.bundle().canonical_bytes()));
+        let consumed = confirmation.map(ConsumptionConfirmation::canonical_json);
+        let ordinary = capture.is_none() && confirmation.is_none();
+        let replay = |tx: &mut T| {
+            let prior = replay_completion(
+                tx,
+                &deployment.namespace,
+                completion,
+                capture,
+                bytes,
+                consumed.as_deref(),
+                named.is_some(),
+            )?;
+            if prior.is_some() {
+                if route == Evidence::VerifiedLateS3
+                    && !materialization::late_route(tx, &completion.fence.invocation)?
                 {
-                    return Err(Rejection::Conflict.into());
+                    return Err(Error::Invariant);
                 }
-                lock_source(tx, &capture.source)?;
+                ordinary_object::validate_replay(tx, deployment, completion, bundle, ordinary)?;
             }
-            // Sample the database clock *after* the source lock wait, not before it.
-            let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
-            let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
-            let contract = named_returns::read_contract(tx, id)?;
-            match (&contract, &named) {
-                (Some(contract), Some(named)) => named.check_verified(contract).map_err(Error::Artifact)?,
-                (Some(_), None) if completion.status == OutcomeStatus::Failed && bundle.is_none() && ordinary => (),
-                (None, None) => (),
-                _ => return Err(Rejection::Conflict.into()),
+            Ok::<_, Error>(prior)
+        };
+        let id = &completion.fence.invocation;
+        if route == Evidence::VerifiedLocalMixed && id.run != preview_materialization::RUN {
+            return Err(Rejection::Conflict.into());
+        }
+        if id.run != preview_materialization::RUN
+            && let Some(accepted) = replay(tx)?
+        {
+            return Ok(accepted);
+        }
+        let materialization_head = if id.run == preview_materialization::RUN {
+            if capture.is_some() || confirmation.is_some() {
+                return Err(Rejection::Conflict.into());
             }
-            ordinary_object::validate_completion(tx, &self.deployment, invocation, completion, bundle, ordinary)?;
-            if let Some(head) = materialization_head {
-                use preview_materialization::Role;
-                let role = if route == Evidence::VerifiedLocalMixed {
-                    Role::MixedProducer // checked above under the same lock
-                } else {
-                    preview_materialization::verify_route(tx, &self.deployment, id, &head)?
-                };
-                if !match completion.status {
-                    OutcomeStatus::Succeeded => match role {
-                        Role::Producer => route == Evidence::VerifiedLocalMaterialization,
-                        Role::CompletedEmptyProducer => route == Evidence::Standard && bundle.is_some_and(|b| b.empty_outputs().is_some()),
-                        Role::MixedProducer => route == Evidence::VerifiedLocalMixed,
-                        Role::ArtifactPrerequisite if route == Evidence::VerifiedLocalReturn => true,
-                        Role::ArtifactPrerequisite | Role::Scalar => bundle.is_some_and(ResultBundle::is_inline_ordinary),
-                    },
-                    OutcomeStatus::Failed => bundle.is_none() && (!role.is_producer() || completion.outcome == failed_outcome()),
-                } {
-                    return Err(Rejection::Conflict.into());
+            Some(placement::lock_head_state(tx, false)?)
+        } else {
+            if route == Evidence::VerifiedLocalMaterialization {
+                return Err(Rejection::Conflict.into());
+            }
+            None
+        };
+        if route == Evidence::VerifiedLocalReturn && materialization_head.is_none() {
+            local_preview::require_preview(tx, deployment)?;
+            // The unplaced route checks the head in claim lock order.
+            let head = placement::lock_head_state(tx, false)?;
+            if head.revision.is_some() || head.installed_preview {
+                return Err(Rejection::Conflict.into());
+            }
+        }
+        let invocation = lock_invocation(tx, id)?;
+        if route == Evidence::VerifiedLocalMixed {
+            preview_materialization::verify_mixed_request(
+                tx,
+                deployment,
+                id,
+                materialization_head.as_ref().ok_or(Error::Invariant)?,
+                bundle.ok_or(Error::Invariant)?,
+            )?;
+        }
+        // A same-task completion may have committed while we waited on its lock.
+        if let Some(accepted) = replay(tx)? {
+            if route != Evidence::VerifiedLocalMixed
+                && let Some(head) = &materialization_head
+            {
+                preview_materialization::verify_route(tx, deployment, id, head)?;
+            }
+            return Ok(accepted);
+        }
+        if &completion.fence.deployment != deployment {
+            return Err(Rejection::Stale.into());
+        }
+        if let Some((capture, _, contract)) = &prepared {
+            let invocation = invocation.as_ref().ok_or(Rejection::Stale)?;
+            let pinned = read_contract(tx, id)?;
+            if if bundle.is_some() {
+                pinned.as_ref() != Some(contract)
+            } else {
+                pinned.is_some() || invocation.invocation.output_contract != *contract
+            } {
+                return Err(Rejection::Conflict.into());
+            }
+            // A dynamic empty capture binds only an opaque digest at
+            // submission. It cannot share a route with a worker checkpoint.
+            if invocation.invocation.loss_policy == LossPolicy::RetrySafe
+                && worker_checkpoint::has_pin(tx, id)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            lock_source(tx, &capture.source)?;
+        }
+        // Sample the database clock *after* the source lock wait, not before it.
+        let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+        let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
+        let contract = named_returns::read_contract(tx, id)?;
+        match (&contract, &named) {
+            (Some(contract), Some(named)) => {
+                named.check_verified(contract).map_err(Error::Artifact)?
+            }
+            (Some(_), None)
+                if completion.status == OutcomeStatus::Failed && bundle.is_none() && ordinary => {}
+            (None, None) => (),
+            _ => return Err(Rejection::Conflict.into()),
+        }
+        ordinary_object::validate_completion(
+            tx, deployment, invocation, completion, bundle, ordinary,
+        )?;
+        if let Some(head) = materialization_head {
+            use preview_materialization::Role;
+            let role = if route == Evidence::VerifiedLocalMixed {
+                Role::MixedProducer // checked above under the same lock
+            } else {
+                preview_materialization::verify_route(tx, deployment, id, &head)?
+            };
+            if !match completion.status {
+                OutcomeStatus::Succeeded => match role {
+                    Role::Producer => route == Evidence::VerifiedLocalMaterialization,
+                    Role::CompletedEmptyProducer => {
+                        route == Evidence::Standard
+                            && bundle.is_some_and(|b| b.empty_outputs().is_some())
+                    }
+                    Role::MixedProducer => route == Evidence::VerifiedLocalMixed,
+                    Role::ArtifactPrerequisite if route == Evidence::VerifiedLocalReturn => true,
+                    Role::ArtifactPrerequisite | Role::Scalar => {
+                        bundle.is_some_and(ResultBundle::is_inline_ordinary)
+                    }
+                },
+                OutcomeStatus::Failed => {
+                    bundle.is_none()
+                        && (!role.is_producer() || completion.outcome == failed_outcome())
                 }
-            } else if route == Evidence::VerifiedLocalReturn {
-                bundle::validate_artifact_invocation(tx, invocation)?;
-            } else if self.deployment.namespace == NAMESPACE
-                && id.run == RUN
-                && invocation.invocation.output_contract == artifact_output_contract()
-                && !(capture.is_none() && confirmation.is_none() && match completion.status {
-                    OutcomeStatus::Succeeded => bundle.is_some_and(ResultBundle::is_inline_ordinary),
-                    OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
+            } {
+                return Err(Rejection::Conflict.into());
+            }
+        } else if route == Evidence::VerifiedLocalReturn {
+            bundle::validate_artifact_invocation(tx, invocation)?;
+        } else if deployment.namespace == NAMESPACE
+            && id.run == RUN
+            && invocation.invocation.output_contract == artifact_output_contract()
+            && !(capture.is_none()
+                && confirmation.is_none()
+                && match completion.status {
+                    OutcomeStatus::Succeeded => {
+                        bundle.is_some_and(ResultBundle::is_inline_ordinary)
+                    }
+                    OutcomeStatus::Failed => {
+                        bundle.is_none() && completion.outcome == failed_outcome()
+                    }
                 })
-            {
-                return Err(Rejection::Conflict.into());
-            }
-            ordinary_retry::validate_completion(invocation, completion, bundle)?;
-            if invocation.gated_dispatch
-                && dispatch_gate::gate(tx, &attempt.id)? != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized) {
-                return Err(Rejection::Conflict.into());
-            }
-            let protected_consumption = consumption::validate_completion(tx, &invocation.invocation, completion, confirmation)?;
-            // A checked S3 bundle does not advance a source. It cannot satisfy
-            // a capture pin, and coverage below still requires its checked pin.
-            if prepared.is_none() && completion.status == OutcomeStatus::Succeeded && read_contract(tx, id)?.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
-            coverage::validate_completion(tx, &invocation.invocation,
-                completion, bundle, &self.deployment.namespace)?;
-            if let Some((capture, _, _)) = &prepared
-                && read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision
-            {
-                return Err(Rejection::Stale.into());
-            }
-            let [run, rev, task] = params(id);
-            let inserted = tx.execute(
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        ordinary_retry::validate_completion(invocation, completion, bundle)?;
+        if invocation.gated_dispatch
+            && dispatch_gate::gate(tx, &attempt.id)?
+                != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let protected_consumption =
+            consumption::validate_completion(tx, &invocation.invocation, completion, confirmation)?;
+        // A checked S3 bundle does not advance a source. It cannot satisfy
+        // a capture pin, and coverage below still requires its checked pin.
+        if prepared.is_none()
+            && completion.status == OutcomeStatus::Succeeded
+            && read_contract(tx, id)?.is_some()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        coverage::validate_completion(
+            tx,
+            &invocation.invocation,
+            completion,
+            bundle,
+            &deployment.namespace,
+        )?;
+        if let Some((capture, _, _)) = &prepared
+            && read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision
+        {
+            return Err(Rejection::Stale.into());
+        }
+        let [run, rev, task] = params(id);
+        let inserted = tx.execute(
                 "INSERT INTO flow_native_v1.acceptance
                    (commit_id, run, revision, task, attempt, succeeded, outcome, captured, bundle, bundled, consumption, named_bundle)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (commit_id) DO NOTHING",
@@ -551,24 +655,33 @@ impl PostgresTasks {
                     &named.is_some(),
                 ],
             )?;
-            if inserted == 0 {
-                // Cross-task commit-ID collision. A new statement sees the winner
-                // after the unique index wait; a conflict rolls back this transaction.
-                return replay(tx)?.ok_or(Error::Invariant);
-            }
-            if let Some(confirmation) = confirmation {
-                consumption::record(tx, &completion.commit, confirmation, protected_consumption)?;
-            }
-            if let (Some(contract), Some(named)) = (&contract, &named) {
-                named.check_verified(contract).map_err(Error::Artifact)?;
-            }
-            // Competing inserts may have waited on receipt or application keys.
-            if clock_ms(tx)? >= attempt.deadline {
-                return Err(Rejection::Stale.into());
-            }
-            write_scope::finish(tx, completion)?;
-            if let Some((capture, revision, _)) = prepared {
-                tx.execute(
+        if inserted == 0 {
+            // Cross-task commit-ID collision. A new statement sees the winner
+            // after the unique index wait; a conflict rolls back this transaction.
+            return replay(tx)?.ok_or(Error::Invariant);
+        }
+        if let Some(confirmation) = confirmation {
+            consumption::record(tx, &completion.commit, confirmation, protected_consumption)?;
+        }
+        if let (Some(contract), Some(named)) = (&contract, &named) {
+            named.check_verified(contract).map_err(Error::Artifact)?;
+        }
+        // Competing inserts may have waited on receipt or application keys.
+        let accepted_at = clock_ms(tx)?;
+        if accepted_at >= cap_lease(attempt.deadline, invocation.deadline_at_ms) {
+            return Err(Rejection::Stale.into());
+        }
+        if invocation.deadline_at_ms.is_some() {
+            // Preserve the post-wait database decision time, not the
+            // original fence check or the caller's artifact I/O time.
+            tx.execute(
+                    "UPDATE flow_native_v1.acceptance SET cutoff_accepted_at_ms = $2 WHERE commit_id = $1",
+                    &[&completion.commit, &accepted_at],
+                )?;
+        }
+        write_scope::finish(tx, completion)?;
+        if let Some((capture, revision, _)) = prepared {
+            tx.execute(
                     "INSERT INTO flow_native_v1.source_capture
                        (source, revision, commit_id, next_cursor, window_digest, schema_digest, batch_digest)
                      VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -582,16 +695,15 @@ impl PostgresTasks {
                         &batch_digest,
                     ],
                 )?;
-            }
-            end_attempt(tx, id, &attempt.id, "complete", "complete")?;
-            Ok(Receipt {
-                completion: completion.clone(),
-            })
+        }
+        end_attempt(tx, id, &attempt.id, "complete", "complete")?;
+        Ok(Receipt {
+            completion: completion.clone(),
         })
     }
 }
 
-fn lock_source(tx: &mut Transaction<'_>, source: &str) -> Result<(), Error> {
+fn lock_source(tx: &mut impl TransactionSql, source: &str) -> Result<(), Error> {
     tx.execute(
         "INSERT INTO flow_native_v1.capture_source (source) VALUES ($1) ON CONFLICT DO NOTHING",
         &[&source],
@@ -605,7 +717,7 @@ fn lock_source(tx: &mut Transaction<'_>, source: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_checkpoint(tx: &mut Transaction<'_>, source: &str) -> Result<Checkpoint, Error> {
+fn read_checkpoint(tx: &mut impl TransactionSql, source: &str) -> Result<Checkpoint, Error> {
     Ok(tx
         .query_opt(
             "SELECT revision, next_cursor FROM flow_native_v1.source_capture
@@ -632,7 +744,7 @@ fn evidence(row: &Row) -> Result<EmptyCapture, Error> {
 }
 
 fn replay_completion(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     namespace: &str,
     requested: &Completion,
     capture: Option<&EmptyCapture>,
@@ -643,6 +755,9 @@ fn replay_completion(
     let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
         return Ok(None);
     };
+    if !row.try_get::<_, bool>("cutoff_valid")? {
+        return Err(Error::Invariant);
+    }
     let captured: bool = row.try_get(10)?;
     let retained: Option<&[u8]> = row.try_get(11)?;
     if retained != bundle
@@ -651,11 +766,12 @@ fn replay_completion(
     {
         return Err(Rejection::Conflict.into());
     }
+    let named_accepted = named_returns::validate_accepted(tx, &row, namespace)?;
     let accepted = receipt(row, namespace);
     if &accepted.completion != requested || captured != capture.is_some() {
         return Err(Rejection::Conflict.into());
     }
-    if named_returns::read_accepted(tx, &requested.commit, namespace)?.is_some() != named {
+    if named_accepted.is_some() != named {
         return Err(Rejection::Conflict.into());
     }
     if let Some(capture) = capture {

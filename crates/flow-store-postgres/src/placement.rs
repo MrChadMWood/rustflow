@@ -5,6 +5,7 @@ use super::*;
 pub(super) enum CompletionPin<'a> {
     Named(&'a flow_model::result_bundle::NamedReturnContract),
     PreviewRetry(Option<RetryPolicy>),
+    SharedObject(Option<i64>),
     Once {
         gated: bool,
     },
@@ -168,10 +169,14 @@ pub(super) fn submit_bound_in(
         None
     };
     let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
-    let preview = matches!(&pin, Some(CompletionPin::PreviewRetry(_)));
-    let retry = match &pin {
-        Some(CompletionPin::PreviewRetry(retry)) => *retry,
-        _ => None,
+    let preview = matches!(
+        &pin,
+        Some(CompletionPin::PreviewRetry(_) | CompletionPin::SharedObject(_))
+    );
+    let (retry, cutoff) = match &pin {
+        Some(CompletionPin::PreviewRetry(retry)) => (*retry, None),
+        Some(CompletionPin::SharedObject(cutoff)) => (None, *cutoff),
+        _ => (None, None),
     };
     validate(retry.is_none_or(|policy| policy.is_valid() && !policy.is_extended()))?;
     let delay = retry.map(|policy| policy.delay_ms as i32);
@@ -201,6 +206,7 @@ pub(super) fn submit_bound_in(
         Some(
             CompletionPin::PreviewRetry(_)
             | CompletionPin::Named(_)
+            | CompletionPin::SharedObject(_)
             | CompletionPin::Checked(_)
             | CompletionPin::LateReported,
         )
@@ -209,10 +215,10 @@ pub(super) fn submit_bound_in(
     let [run, rev, task] = params(&invocation.id);
     let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
     let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms, named_returns, named_only)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms, named_returns, named_only, deadline_at_ms)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay, &named, &named.is_some()],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay, &named, &named.is_some(), &cutoff],
             )?;
     if written == 0 {
         let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
@@ -223,6 +229,7 @@ pub(super) fn submit_bound_in(
             || prior.once_only != once_only
             || prior.retry != retry
             || named_returns::read_raw(tx, &invocation.id)?.as_deref() != named
+            || prior.deadline_at_ms != cutoff
             || (preview && !prior.ordinary)
             || !write_scope::matches_declaration(tx, &invocation.id, writes)?
             || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding
@@ -269,7 +276,7 @@ impl Head {
     }
 }
 
-fn query_head(tx: &mut Transaction<'_>, lock: &str) -> Result<Head, Error> {
+fn query_head(tx: &mut impl TransactionSql, lock: &str) -> Result<Head, Error> {
     let row = tx.query_opt(
         &format!("SELECT revision, installed_preview FROM flow_native_v1.placement_head WHERE singleton{lock}"),
         &[],
@@ -292,7 +299,10 @@ pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Op
     Ok(lock_head_state(tx, activation)?.revision)
 }
 
-pub(super) fn lock_head_state(tx: &mut Transaction<'_>, activation: bool) -> Result<Head, Error> {
+pub(super) fn lock_head_state(
+    tx: &mut impl TransactionSql,
+    activation: bool,
+) -> Result<Head, Error> {
     // In READ COMMITTED the locking read returns the latest row after a wait.
     // Do not join the snapshot here: it may have committed while this statement waited.
     query_head(
@@ -306,7 +316,7 @@ pub(super) fn lock_head_state(tx: &mut Transaction<'_>, activation: bool) -> Res
 }
 
 pub(super) fn registered_slot(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     incarnation: &str,
 ) -> Result<String, Error> {
@@ -321,7 +331,7 @@ pub(super) fn registered_slot(
 }
 
 pub(super) fn check_claim(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     revision: i64,
     invocation: &LockedInvocation,
     incarnation: &str,

@@ -36,18 +36,23 @@ impl PostgresTasks {
         suffix: Option<CaptureOrderSuffix<'_>>,
     ) -> Result<CaptureOrderRead, Error> {
         validate(order.namespace == self.deployment.namespace && valid_key(order.source))?;
-        self.inspect(|tx| self.read_order_window(tx, order, suffix))
+        self.inspect(|tx| Self::read_order_window(tx, order, suffix))
     }
 
     pub(super) fn read_order_window(
-        &self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
         order: &AuthorizedOrder<'_>,
         suffix: Option<CaptureOrderSuffix<'_>>,
     ) -> Result<CaptureOrderRead, Error> {
         let after = coverage_after(order.cut, suffix).map_err(Error::Selection)?;
-        let page =
-            self.read_capture_batches(tx, order.source, order.cut, after, MAX_CAPTURE_BATCH_PAGE)?;
+        let page = Self::read_capture_batches(
+            tx,
+            order.namespace,
+            order.source,
+            order.cut,
+            after,
+            MAX_CAPTURE_BATCH_PAGE,
+        )?;
         let coverage = tx.query_one(
             "SELECT count(*), count(c.batch_digest), count(a.commit_id)
                  FROM flow_native_v1.source_capture c LEFT JOIN flow_native_v1.acceptance a
@@ -73,7 +78,7 @@ impl PostgresTasks {
 }
 
 fn check_empty_coverage(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     order: &AuthorizedOrder<'_>,
     after: i64,
 ) -> Result<(), Error> {
@@ -99,7 +104,7 @@ fn check_empty_coverage(
 }
 
 fn confirmations(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     order: &AuthorizedOrder<'_>,
     page: &CaptureBatchPage,
 ) -> Result<BTreeMap<String, String>, Error> {
@@ -135,7 +140,7 @@ fn confirmations(
 }
 
 fn confirmation(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     order: &AuthorizedOrder<'_>,
     commit: &str,
 ) -> Result<ConsumptionConfirmation, Error> {

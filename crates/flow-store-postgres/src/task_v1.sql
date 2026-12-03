@@ -45,6 +45,7 @@ CREATE TABLE flow_native_v1.invocation (
     predecessors text[] NOT NULL DEFAULT ARRAY[]::text[] CHECK (cardinality(predecessors) <= 64),
     retry_safe boolean NOT NULL,
     ordinary_retry_delay_ms integer,
+    deadline_at_ms bigint,
     scope_count integer NOT NULL DEFAULT 0 CHECK (scope_count BETWEEN 0 AND 256 AND (scope_count = 0 OR NOT retry_safe)),
     protected_binding text CHECK (protected_binding IS NULL OR (scope_count > 0 AND octet_length(protected_binding) BETWEEN 1 AND 19209)),
     required_outputs text CHECK (required_outputs IS NULL OR (scope_count > 0 AND octet_length(required_outputs) BETWEEN 1 AND 24576)),
@@ -66,6 +67,14 @@ CREATE TABLE flow_native_v1.invocation (
     ))),
     PRIMARY KEY (run, revision, task),
     CONSTRAINT invocation_no_preview_materialization CHECK (run <> 'local-materialization-v1'),
+    CONSTRAINT invocation_absolute_cutoff CHECK (deadline_at_ms IS NULL OR (
+        deadline_at_ms > 0 AND run = 'local-preview-v1' AND definition = revision
+        AND epoch <= 1 AND placement IS NULL AND ordinary_retry_delay_ms IS NULL
+        AND NOT retry_safe AND scope_count = 0
+        AND protected_binding IS NULL AND required_outputs IS NULL AND capture_contract IS NULL
+        AND consumption_contract IS NULL AND protected_consumption IS NULL
+        AND NOT gated_dispatch AND NOT once_only
+    )),
     CONSTRAINT invocation_dispatch_route_v2 CHECK (NOT gated_dispatch OR protected_consumption IS NOT NULL OR once_only),
     CONSTRAINT invocation_protected_consumption CHECK (
         (protected_consumption IS NOT NULL) = (protected_binding IS NOT NULL AND consumption_contract IS NOT NULL)
@@ -125,6 +134,7 @@ CREATE TABLE flow_native_v1.acceptance (
     task text COLLATE "C" NOT NULL,
     attempt text COLLATE "C" NOT NULL,
     succeeded boolean NOT NULL,
+    cutoff_accepted_at_ms bigint CHECK (cutoff_accepted_at_ms > 0),
     outcome text NOT NULL,
     captured boolean NOT NULL DEFAULT false CHECK (NOT captured OR succeeded),
     bundle bytea CONSTRAINT acceptance_bundle_v5 CHECK (bundle IS NULL OR (succeeded AND octet_length(bundle) BETWEEN 1 AND 131072)),

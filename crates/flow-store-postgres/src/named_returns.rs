@@ -7,7 +7,7 @@ pub(super) use flow_store::native_task::named_return_evidence as evidence;
 use std::time::Instant;
 
 pub(super) fn read_raw(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<Option<Vec<u8>>, Error> {
     let Some(row) = tx.query_opt(
@@ -22,7 +22,7 @@ pub(super) fn read_raw(
 }
 
 pub(super) fn read_contract(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<Option<NamedReturnContract>, Error> {
     let Some(bytes) = read_raw(tx, id)? else {
@@ -114,13 +114,24 @@ impl PostgresTasks {
 }
 
 pub(super) fn read_accepted(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     commit: &str,
     namespace: &str,
 ) -> Result<Option<(Receipt, NamedReturnBundle)>, Error> {
     let Some(row) = tx.query_opt(LOOKUP, &[&commit])? else {
         return Ok(None);
     };
+    validate_accepted(tx, &row, namespace)
+}
+
+pub(super) fn validate_accepted(
+    tx: &mut impl TransactionSql,
+    row: &Row,
+    namespace: &str,
+) -> Result<Option<(Receipt, NamedReturnBundle)>, Error> {
+    if !row.try_get::<_, bool>("cutoff_valid")? {
+        return Err(Error::Invariant);
+    }
     let accepted = receipt(row.clone(), namespace);
     let named: bool = row.try_get("named_bundle")?;
     let Some(contract) = read_contract(tx, &accepted.completion.fence.invocation)? else {
@@ -141,7 +152,7 @@ pub(super) fn read_accepted(
         || tx
             .query_opt(
                 "SELECT 1 FROM flow_native_v1.source_capture WHERE commit_id = $1",
-                &[&commit],
+                &[&accepted.completion.commit],
             )?
             .is_some()
     {

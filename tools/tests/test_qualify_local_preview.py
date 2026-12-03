@@ -47,6 +47,18 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(len(pool), 17)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
 
+    def test_postgres_object_harness_provisions_both_databases_once(self):
+        (spec,) = [
+            spec
+            for spec in dict(qualify.NATIVE)["native-postgres"]
+            if "ordinary_object_postgres" in spec.args
+        ]
+        self.assertEqual(spec.args[-2:], ("--", "--ignored"))
+        self.assertEqual(
+            dict(spec.databases),
+            {"OBJECT_PLAN": "object_plan", "OBJECT_CUTOFF": "object_cutoff"},
+        )
+
     def test_missing_deadline_refuses_before_interpreter_or_native(self):
         with (
             patch.object(qualify, "INSTALLED", self.root),

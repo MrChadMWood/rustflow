@@ -39,11 +39,14 @@ struct Binding {
     policy: String,
     initial: Pin,
 }
-fn binding(tx: &mut Transaction<'_>, scope: &ConsumptionScope) -> Result<Option<Binding>, Error> {
+fn binding(
+    tx: &mut impl TransactionSql,
+    scope: &ConsumptionScope,
+) -> Result<Option<Binding>, Error> {
     tx.query_opt("SELECT source, policy, initial_revision, initial_commit FROM flow_native_v1.ordered_capture_scope WHERE scope = $1", &[&scope.digest()])?
         .map(|row| Ok(Binding { source: row.try_get(0)?, policy: row.try_get(1)?, initial: Pin(row.try_get(2)?, row.try_get(3)?) })).transpose()
 }
-pub(super) fn present(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn present(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM flow_native_v1.ordered_capture_scope)",
@@ -52,7 +55,7 @@ pub(super) fn present(tx: &mut Transaction<'_>) -> Result<bool, Error> {
         .try_get(0)?)
 }
 pub(super) fn refuse_transfer(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     intent: &ProtectedConsumptionIntent,
 ) -> Result<(), Error> {
     if binding(tx, intent.scope())?.is_some() {
@@ -102,7 +105,14 @@ impl PostgresTasks {
         if tx.query_one("SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE consumption_contract IS NOT NULL)", &[])?.try_get::<_, bool>(0)? {
             return Err(Rejection::Conflict.into());
         }
-        let page = self.read_capture_batches(&mut tx, source, initial.revision, 0, 1)?;
+        let page = Self::read_capture_batches(
+            &mut tx,
+            &self.deployment.namespace,
+            source,
+            initial.revision,
+            0,
+            1,
+        )?;
         if !matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
             && first.commit == initial.commit && first.materializations.len() == 1)
         {
@@ -118,7 +128,7 @@ impl PostgresTasks {
             acceptance: AcceptancePolicy::StrictPerBatch,
             on_unsatisfied: UnsatisfiedAction::WaitForRepair,
         };
-        self.read_order_window(&mut tx, &order, None)?;
+        Self::read_order_window(&mut tx, &order, None)?;
         tx.execute(
             "INSERT INTO flow_native_v1.ordered_capture_scope VALUES ($1,$2,$3,$4,$5)",
             &[
@@ -169,8 +179,9 @@ impl PostgresTasks {
         )?;
         self.command(|tx| {
             let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
-            let page = self.read_capture_batches(
+            let page = Self::read_capture_batches(
                 tx,
+                &self.deployment.namespace,
                 request.source,
                 request.cut,
                 request.after,
@@ -184,7 +195,14 @@ impl PostgresTasks {
                 .map_err(Error::Selection)?;
             let admission = protected_admission(&selection, &operation, writes.clone())
                 .map_err(Error::Selection)?;
-            self.check_order(tx, &active, &intent, exact, &recipe)?;
+            Self::check_order(
+                tx,
+                &self.deployment.namespace,
+                &active,
+                &intent,
+                exact,
+                &recipe,
+            )?;
             let invocation = Invocation {
                 id,
                 definition,
@@ -246,8 +264,8 @@ impl PostgresTasks {
     }
 
     pub(super) fn order_allows(
-        &self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
+        namespace: &str,
         id: &InvocationId,
         intent: Option<&ProtectedConsumptionIntent>,
         ordered: bool,
@@ -276,12 +294,12 @@ impl PostgresTasks {
         }
         let exact =
             ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| Error::Invariant)?;
-        self.check_order(tx, &active, intent, &exact, &recipe)
+        Self::check_order(tx, namespace, &active, intent, &exact, &recipe)
     }
 
     fn check_order(
-        &self,
-        tx: &mut Transaction<'_>,
+        tx: &mut impl TransactionSql,
+        namespace: &str,
         active: &Binding,
         intent: &ProtectedConsumptionIntent,
         exact: &ExactCaptureRequest,
@@ -299,7 +317,7 @@ impl PostgresTasks {
             return Err(Rejection::Conflict.into());
         }
         let order = AuthorizedOrder {
-            namespace: &self.deployment.namespace,
+            namespace,
             scope: intent.scope(),
             source: &active.source,
             policy: &active.policy,
@@ -315,7 +333,7 @@ impl PostgresTasks {
                 prior: prior.get(),
                 first: first.get(),
             });
-        let read = self.read_order_window(tx, &order, suffix)?;
+        let read = Self::read_order_window(tx, &order, suffix)?;
         let plan = read.plan(&order, exact).map_err(Error::Selection)?;
         let [unit] = plan.units.as_slice() else {
             return Err(Rejection::Conflict.into());
@@ -336,7 +354,7 @@ impl PostgresTasks {
 }
 
 fn read_recipe(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<Option<(String, String)>, Error> {
     tx.query_opt("SELECT scope, recipe FROM flow_native_v1.ordered_capture_recipe WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?

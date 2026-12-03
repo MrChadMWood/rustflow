@@ -25,6 +25,85 @@ pub(super) fn s3_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
     }
 }
 
+pub(super) struct S3Return<'a> {
+    completion: &'a Completion,
+    bundle: &'a ResultBundle,
+    reference: &'a ArtifactRef,
+}
+
+/// The private constructor ties trusted verification to the exact envelope,
+/// including the canonical bundle and its version pin.
+pub(super) struct VerifiedS3Return<'a>(S3Return<'a>);
+
+impl<'a> S3Return<'a> {
+    pub(super) fn new(
+        deployment: &Deployment,
+        completion: &'a Completion,
+        bundle: &'a ResultBundle,
+    ) -> Result<Self, Error> {
+        validate(
+            valid_fence(&completion.fence)
+                && valid_key(&completion.commit)
+                && bundle.workspace() == deployment.namespace
+                && bundle.status() == completion.status
+                && bundle.outcome_digest() == completion.outcome,
+        )?;
+        let reference = s3_return(bundle).ok_or(Rejection::Invalid)?;
+        Ok(Self {
+            completion,
+            bundle,
+            reference,
+        })
+    }
+
+    pub(super) fn replay(
+        &self,
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+    ) -> Result<Receipt, Error> {
+        checkpoint::replay_s3_return(tx, deployment, self.completion, self.bundle)
+    }
+
+    pub(super) fn byte_limit(
+        &self,
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+        byte_limit: u64,
+    ) -> Result<u64, Error> {
+        let Some(plan) = ordinary_object::read(tx, deployment)? else {
+            return Ok(byte_limit);
+        };
+        require_active_snapshot(tx)?;
+        if &self.completion.fence.deployment != deployment {
+            return Err(Rejection::Stale.into());
+        }
+        let invocation = read_invocation(tx, &self.completion.fence.invocation, false)?
+            .ok_or(Rejection::Stale)?;
+        let codec = plan.codec(tx, &invocation)?.ok_or(Rejection::Conflict)?;
+        if !ordinary_object::matches_success(self.bundle, Some(codec)) {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(byte_limit.min(codec.max_bytes))
+    }
+
+    pub(super) fn verify(
+        self,
+        reader: &impl S3VersionReader,
+        byte_limit: u64,
+        deadline: Instant,
+    ) -> Result<VerifiedS3Return<'a>, Error> {
+        verify_configured_s3_version(reader, self.reference, byte_limit, deadline)
+            .map_err(Error::Artifact)?;
+        Ok(VerifiedS3Return(self))
+    }
+}
+
+impl<'a> VerifiedS3Return<'a> {
+    pub(super) fn exact(&self) -> (&'a Completion, &'a ResultBundle) {
+        (self.0.completion, self.0.bundle)
+    }
+}
+
 impl PostgresTasks {
     /// Accept a successful inline null, Boolean or signed 64-bit integer return.
     pub fn complete_bundle(
@@ -99,41 +178,19 @@ impl PostgresTasks {
         byte_limit: u64,
         deadline: Instant,
     ) -> Result<Receipt, Error> {
-        validate(
-            valid_fence(&completion.fence)
-                && valid_key(&completion.commit)
-                && bundle.workspace() == self.deployment.namespace
-                && bundle.status() == completion.status
-                && bundle.outcome_digest() == completion.outcome,
-        )?;
-        let reference = s3_return(bundle).ok_or(Rejection::Invalid)?;
+        let exact = S3Return::new(&self.deployment, completion, bundle)?;
         // Historic replay needs no object and cannot grant new authority.
         if self.lookup(&completion.commit)?.is_some() {
-            return self.replay_s3_return(completion, bundle);
+            return self.command(|tx| exact.replay(tx, &self.deployment));
         }
         let byte_limit = if self.deployment.namespace == NAMESPACE {
-            self.inspect(|tx| {
-                let Some(plan) = ordinary_object::read(tx, &self.deployment)? else {
-                    return Ok(byte_limit);
-                };
-                require_active_snapshot(tx)?;
-                if completion.fence.deployment != self.deployment {
-                    return Err(Rejection::Stale.into());
-                }
-                let invocation = read_invocation(tx, &completion.fence.invocation, false)?
-                    .ok_or(Rejection::Stale)?;
-                let codec = plan.codec(tx, &invocation)?.ok_or(Rejection::Conflict)?;
-                if !ordinary_object::matches_success(bundle, Some(codec)) {
-                    return Err(Rejection::Conflict.into());
-                }
-                Ok(byte_limit.min(codec.max_bytes))
-            })?
+            self.inspect(|tx| exact.byte_limit(tx, &self.deployment, byte_limit))?
         } else {
             byte_limit
         };
-        verify_configured_s3_version(reader, reference, byte_limit, deadline)
-            .map_err(Error::Artifact)?;
-        self.complete_verified_s3_return(completion, bundle)
+        let prepared =
+            checkpoint::prepare_verified_s3_return(exact.verify(reader, byte_limit, deadline)?)?;
+        self.command(|tx| prepared.decide(tx, &self.deployment))
     }
 
     /// Read and verify canonical metadata, including on an inactive copy.
@@ -250,7 +307,7 @@ pub(super) fn read_bundle(
 /// The caller checks store identity and the acceptance shape. Definition and
 /// revision are separate pins for a linked preview, not interchangeable digests.
 pub(super) fn validate_artifact_invocation(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
 ) -> Result<(), Error> {
     let pins = &invocation.invocation;

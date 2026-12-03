@@ -190,7 +190,7 @@ pub(super) fn initialize_preview(
 
 // Keep the expected mode outside the manifest relation. Losing that relation
 // (or its singleton) must not make a linked store look like an ordinary one.
-fn expects_link(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+fn expects_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     let row = tx
         .query_opt(
             "SELECT p.linked, c.relkind::text, c.relpersistence::text
@@ -207,7 +207,7 @@ fn expects_link(tx: &mut Transaction<'_>) -> Result<bool, Error> {
     }
 }
 
-pub(super) fn check_link_presence(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn check_link_presence(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     let linked = expects_link(tx)?;
     if linked
         && !tx

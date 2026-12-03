@@ -30,6 +30,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "admission.rs"]
+#[allow(
+    dead_code,
+    reason = "private shared composition; no installed selector"
+)]
+mod admission;
 #[path = "child.rs"]
 mod child;
 #[path = "inbox_delivery.rs"]
@@ -40,11 +46,20 @@ mod lease;
 mod materialize;
 #[path = "object_io.rs"]
 mod object_io;
+#[cfg(feature = "operator-shared-worker")]
+#[path = "operator_worker.rs"]
+pub(crate) mod operator_worker;
 #[path = "placement.rs"]
 mod placement;
 #[cfg(test)]
 #[path = "port_origin.rs"]
 mod port_origin;
+#[cfg(test)]
+#[path = "postgres_test_support.rs"]
+mod postgres_test_support;
+#[path = "provider_attempt.rs"]
+#[allow(dead_code, reason = "no installed shared preparation route")]
+mod provider_attempt;
 #[path = "recovery.rs"]
 mod recovery;
 #[path = "store.rs"]
@@ -75,6 +90,8 @@ enum Error {
     CancelUnknown,
     Child,
     LeaseLost,
+    #[cfg(any(test, feature = "operator-shared-worker"))]
+    LeaseRenewalStale,
     CompletionStale,
     CompletionUnknown,
     Output,
@@ -119,6 +136,8 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::LeaseLost => "local worker authority could not be confirmed; inspect the retained task state",
+            #[cfg(any(test, feature = "operator-shared-worker"))]
+            Self::LeaseRenewalStale => "local worker renewal refused by the native fence",
             Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
             Self::Output => "could not write local report",
@@ -1945,7 +1964,7 @@ fn preflight_linked_objects(
         {
             continue;
         }
-        let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+        let mut remaining = admission::MAX_INPUT_STAGE_BYTES;
         let inputs: BTreeSet<_> = entry.task.inputs.values().collect();
         for producer in inputs {
             let Some(codec) = objects.outputs.get(producer) else {
@@ -2208,11 +2227,8 @@ fn execute<S: PreviewStore>(
 where
     Error: From<S::Error>,
 {
-    use object_io::StagedObject;
-
     check_claim(entry, claim)?;
     let deadline = timing.staging_deadline();
-    let mut stages = BTreeMap::new();
     let mut inline: BTreeMap<_, _> = entry
         .retained
         .iter()
@@ -2250,27 +2266,92 @@ where
             inline.insert(evidence.task.as_str(), value);
         }
     }
-    let mut remaining = 2 * flow_model::ordinary_object::MAX_OBJECT_BYTES;
+    let reply = stage_and_exchange(
+        entry,
+        (inline, references),
+        objects,
+        cas.map(object_io::InputResolver::Local),
+        deadline,
+        || timing.check(),
+        |request, descriptors| match timing {
+            Preparation::Legacy(started) => {
+                child::run_launched(launch, request, descriptors, started, claim.lease_until_ms)
+            }
+            Preparation::Renewing(watch) => child::run_renewed(launch, request, descriptors, watch),
+        },
+    )?;
+    let deadline = timing.staging_deadline();
+    match reply {
+        StagedReply::Object(stage, size, limit) => {
+            let cas = cas.ok_or(Error::Artifact)?;
+            Ok(
+                match stage
+                    .freeze(limit, size)
+                    .and_then(|prefix| prefix.install(cas, deadline))
+                {
+                    Ok(reference) => {
+                        AttemptResult::Finished(ReturnValue::Artifact(reference), Some(limit))
+                    }
+                    Err(stage) => AttemptResult::Failed(Some(stage)),
+                },
+            )
+        }
+        StagedReply::Other(AttemptReply::ObjectFailed(stage)) => {
+            Ok(AttemptResult::Failed(Some(stage)))
+        }
+        StagedReply::Other(AttemptReply::Succeeded(value)) => Ok(AttemptResult::Finished(
+            stage_wire_return(value, cas, deadline)?,
+            None,
+        )),
+        StagedReply::Other(AttemptReply::Failed) => Ok(AttemptResult::Failed(None)),
+        StagedReply::Other(AttemptReply::Retryable) => Ok(AttemptResult::Retryable),
+        _ => Err(Error::Child),
+    }
+}
+
+type ResolvedInputs<'a> = (
+    BTreeMap<&'a str, WireValue>,
+    BTreeMap<&'a str, flow_model::artifact_ref::ArtifactRef>,
+);
+
+enum StagedReply {
+    Object(object_io::StagedObject, u64, u64),
+    Other(AttemptReply),
+}
+
+fn stage_and_exchange(
+    entry: &Entry<'_>,
+    (inline, references): ResolvedInputs<'_>,
+    objects: Option<&ObjectPlan>,
+    resolver: Option<object_io::InputResolver<'_>>,
+    deadline: Instant,
+    check: impl Fn() -> Result<()>,
+    run: impl FnOnce(&Request<'_>, Vec<std::os::fd::OwnedFd>) -> Result<AttemptReply>,
+) -> Result<StagedReply> {
+    use object_io::StagedObject;
+    let failure = |stage| Ok(StagedReply::Other(AttemptReply::ObjectFailed(stage)));
+    let mut stages = BTreeMap::new();
+    let mut remaining = admission::MAX_INPUT_STAGE_BYTES;
     for (producer, reference) in &references {
-        timing.check()?;
+        check()?;
         let codec = objects
             .and_then(|plan| plan.outputs.get(*producer))
             .ok_or(Error::Native)?;
         let Some(left) = remaining.checked_sub(reference.byte_count()) else {
-            return Ok(AttemptResult::Failed(Some(ObjectFailure::SizeLimit)));
+            return failure(ObjectFailure::SizeLimit);
         };
         remaining = left;
         let Ok(stage) = StagedObject::input(
-            cas.ok_or(Error::Artifact)?,
+            resolver.ok_or(Error::Artifact)?,
             reference,
             codec.max_bytes,
             deadline,
         ) else {
-            return Ok(AttemptResult::Failed(Some(ObjectFailure::InputRead)));
+            return failure(ObjectFailure::InputRead);
         };
         stages.insert(*producer, (stage, codec));
     }
-    timing.check()?;
+    check()?;
     let mut inputs = BTreeMap::new();
     let mut files = BTreeMap::new();
     let mut descriptors = Vec::new();
@@ -2280,7 +2361,7 @@ where
                 return Err(Error::Native);
             }
             let Ok(fd) = stage.reader() else {
-                return Ok(AttemptResult::Failed(Some(ObjectFailure::InputRead)));
+                return failure(ObjectFailure::InputRead);
             };
             files.insert(
                 name.as_str(),
@@ -2302,10 +2383,10 @@ where
     let output_slot = descriptors.len();
     let output = if let Some(codec) = &entry.task.output_codec {
         let Ok(stage) = StagedObject::output(codec.max_bytes) else {
-            return Ok(AttemptResult::Failed(Some(ObjectFailure::OutputWrite)));
+            return failure(ObjectFailure::OutputWrite);
         };
         let Ok(fd) = stage.writer() else {
-            return Ok(AttemptResult::Failed(Some(ObjectFailure::OutputWrite)));
+            return failure(ObjectFailure::OutputWrite);
         };
         descriptors.push(fd);
         Some((stage, codec))
@@ -2325,42 +2406,21 @@ where
                 codec,
             }),
         }),
-        artifacts: objects.is_none() && cas.is_some(),
+        artifacts: objects.is_none() && resolver.is_some(),
         materialization_assets: &[],
         requested_asset: None,
         requested_assets: None,
         completed_empty: false,
         empty_asset: None,
     };
-    let reply = match timing {
-        Preparation::Legacy(started) => {
-            child::run_launched(launch, &request, descriptors, started, claim.lease_until_ms)
-        }
-        Preparation::Renewing(watch) => child::run_renewed(launch, &request, descriptors, watch),
-    }?;
-    timing.check()?;
-    let deadline = timing.staging_deadline();
+    let reply = run(&request, descriptors)?;
+    check()?;
     match reply {
         AttemptReply::Object(size) => {
             let (stage, codec) = output.ok_or(Error::Child)?;
-            Ok(
-                match stage.install(cas.ok_or(Error::Artifact)?, codec.max_bytes, size, deadline) {
-                    Ok(reference) => AttemptResult::Finished(
-                        ReturnValue::Artifact(reference),
-                        Some(codec.max_bytes),
-                    ),
-                    Err(stage) => AttemptResult::Failed(Some(stage)),
-                },
-            )
+            Ok(StagedReply::Object(stage, size, codec.max_bytes))
         }
-        AttemptReply::ObjectFailed(stage) => Ok(AttemptResult::Failed(Some(stage))),
-        AttemptReply::Succeeded(value) => Ok(AttemptResult::Finished(
-            stage_wire_return(value, cas, deadline)?,
-            None,
-        )),
-        AttemptReply::Failed => Ok(AttemptResult::Failed(None)),
-        AttemptReply::Retryable => Ok(AttemptResult::Retryable),
-        _ => Err(Error::Child),
+        reply => Ok(StagedReply::Other(reply)),
     }
 }
 

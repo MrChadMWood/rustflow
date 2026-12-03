@@ -114,7 +114,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Err
     if ordered_consumption::present(tx)?
         || head.installed_preview
         || head.revision.is_some()
-        || ordinary_object::exists(tx)?
+        || ordinary_object::blocks_restore(tx)?
     {
         return Err(Error::UnsupportedFormat);
     }

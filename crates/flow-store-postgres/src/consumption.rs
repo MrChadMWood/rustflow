@@ -62,7 +62,7 @@ impl PostgresTasks {
         )
         .map_err(Error::Selection)?;
         self.inspect(|tx| {
-            let page = self.read_capture_batches(tx, request.source, request.cut, request.after, request.limit)?;
+            let page = Self::read_capture_batches(tx, &self.deployment.namespace, request.source, request.cut, request.after, request.limit)?;
             let ids: Vec<_> = page.batches.iter().flat_map(|batch| &batch.materializations).map(|m| m.id.as_str()).collect();
             let confirmed = tx.query("SELECT materialization FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = ANY($2)",
                 &[&scope.digest(), &ids])?.into_iter().map(|row| row.try_get(0)).collect::<Result<_,_>>()?;
@@ -303,11 +303,11 @@ impl ProtectedConsumptionCommands for PostgresTasks {
     }
 }
 
-fn read_pins(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<Row, Error> {
-    Ok(tx.query_one("SELECT consumption_contract,protected_consumption,protected_binding FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?)
+fn read_pins(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<Row, Error> {
+    tx.query_one("SELECT consumption_contract,protected_consumption,protected_binding FROM flow_native_v1.invocation WHERE (run,revision,task) = ($1,$2,$3)", &params(id))
 }
 
-pub(super) fn has_contract(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+pub(super) fn has_contract(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
     Ok(read_pins(tx, id)?.try_get::<_, Option<&str>>(0)?.is_some())
 }
 
@@ -350,7 +350,7 @@ pub(super) fn retained_intent(
 }
 
 pub(super) fn read_protected_pins(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     namespace: &str,
 ) -> Result<(String, Option<ProtectedConsumptionIntent>), Error> {
@@ -368,7 +368,7 @@ pub(super) fn read_protected_pins(
 }
 
 pub(super) fn still_pending(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     intent: &ProtectedConsumptionIntent,
 ) -> Result<bool, Error> {
     let scope = intent.scope_digest();
@@ -379,7 +379,7 @@ pub(super) fn still_pending(
 }
 
 pub(super) fn validate_completion(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     completion: &Completion,
     confirmation: Option<&ConsumptionConfirmation>,
@@ -417,7 +417,7 @@ pub(super) fn validate_completion(
 }
 
 fn protected_overlap(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     confirmation: &ConsumptionConfirmation,
 ) -> Result<bool, Error> {
     let keys = confirmation
@@ -438,7 +438,7 @@ fn protected_overlap(
 }
 
 pub(super) fn record(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     commit: &str,
     confirmation: &ConsumptionConfirmation,
     protected: bool,

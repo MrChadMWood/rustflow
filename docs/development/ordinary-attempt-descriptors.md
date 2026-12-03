@@ -144,8 +144,159 @@ fallback, and trusted mode never retries by launching directly.
 The native runner and SDK worker must come from the same private-protocol cut.
 The runner still uses its own procfs for independent read-only input
 descriptions; the worker does not need access to the runner's process FD
-directory. Mapped launch still depends on provisioned Linux roles; this change
-adds no provider, PostgreSQL, UID-mode activation, or overall containment.
+directory. Mapped launch still depends on provisioned Linux roles and adds no
+UID-mode activation or overall containment.
+
+## Internal shared object stage bridge
+
+`local_preview::object_io` now freezes the same `FrozenPrefix` for either
+destination. It rejects logical lengths above the codec cap (`size_limit`),
+then obtains all four seals and checks that the physical extent is still the
+cap. Both destinations read exactly the logical prefix from offset zero,
+independently of the worker's cursor. The direct route still uses the existing
+CAS installer and native completion. The provider bridge copies into a
+**separate** private exact-length memfd using a fixed 64 KiB buffer, positional
+I/O and incremental SHA-256. This handles zero, a strict prefix and full cap
+without re-encoding, exposing the suffix, or letting any worker descriptor be
+the provider's source. Seal the copy before calling the native one-shot PUT;
+caller and provider descriptor/digest checks are unchanged. The original
+monotonic staging deadline is checked around copy/transport work, not enforced
+by interrupting memfd syscalls.
+
+`InputResolver` takes trusted local CAS or a prebound provider, never a worker
+path or storage selector. Both fill the same private input stage. The provider
+case uses `ProviderReadEndpoint::bind` and
+`read_configured_s3_version_into` to select and verify one accepted exact
+version (or a separately pinned retained input), including count, digest and
+EOF. If verification fails, drop the whole disposable stage. Only after it
+succeeds are aliases reopened as independent read-only sealed descriptions.
+An upload acknowledgement by itself is not authorization to use that
+reference as an ordinary input.
+
+PUT returns only a provisional reference or a typed error. Preparation failure,
+native `NotSent` and an authenticated pre-callback `Rejected` are distinct from
+`OutcomeUnknown`. No completion (including a failure), delete or repeat
+follows an unknown PUT here. The adapter that receives an already-constructed
+ordinary completion envelope binds its artifact to the native exact reader
+and calls `PostgresTasks::complete_s3_bundle`. Native verification runs before
+fresh fenced SQL acceptance; exact replay is handled by the store using
+metadata only, with no GET, PUT or codec work. Store errors do not authorize
+another PUT. See [the separate native PostgreSQL evidence](provider-deadline.md#native-provider-and-postgresql-fenced-completion-opt-in).
+
+The provider bridge is **not** selected by the ordinary runner or any public
+entry point. Before wiring it into the existing claim/exchange/finish loop:
+
+- Provision the existing trusted launcher, task identities, separately
+  authenticated caller/provider roles, protected socket and worker access
+  to the same pinned workspace/bucket/owner. The development cleanup seam below
+  requires an exclusive deployment-owned per-attempt control socket and an
+  owner of each one-shot listener/bootstrap. The internal
+  [deployment owner](provider-deadline.md#internal-deployment-owner) composes
+  those pieces in an offline role fixture, not an installed launch/handoff or
+  compatible-worker availability contract. Do not fall back to direct launch
+  or a private CAS for shared work.
+- The native shared PostgreSQL object plan excludes retry and can retain
+  absolute task cutoffs. PostgreSQL has native `renew`, but the ordinary
+  preview store adapter enables the acknowledged renewal/control loop only
+  for SQLite. See the [bounded renewal decision and lost-ack regression](native-task-postgres.md#bounded-ordinary-renewal-keep-postgresql-control-disabled).
+  Shared admission and renewal must preserve the same absolute task cutoff and
+  keep cancellation/renewal progress independent of codec, upload, GET and
+  acceptance. The local Unix socket configuration and SQL statement/lock
+  timeouts are not an end-to-end transport/ack budget. Failures after send or
+  completion submission must leave the exact attempt to native fencing and
+  recovery, not turn into an ordinary failure or another execution.
+- Wire the local admission envelope below into the existing ready/claim/execute
+  lifecycle, with deployment-owned limits and independent SQL/control
+  provisioning, before enabling shared execution.
+
+No remote PostgreSQL/TLS, real S3, replacement execution, public activation or
+separate executor is added.
+
+### Local admission envelope (internal only)
+
+`local_preview::admission` computes a conservative preclaim demand from the
+same task input bindings and object codec caps as ordinary staging. The
+existing ready loop must reserve the whole demand before attempting the
+native claim and drop it on a known claim refusal. The role-separated fixture
+now does this through `provider_attempt::claim_with`: the immutable entry and
+codec plan stay bound to the acknowledged claim and the same reservation
+through ordinary preparation. It does not select work or bound the synchronous
+claim. An acknowledged miss or typed native refusal releases the charge. An
+unacknowledged claim or a mismatched acknowledgment grants no execution and
+retains the task slot and ordinary attempt FD allowance in this admission
+instance. Stages, aliases and provider exchanges were never entered, so their
+charges are released. There is no automatic claim retry or capacity recovery.
+
+Saturation is not a task
+failure, a claim, or authorization to run; a shape that cannot fit even in an
+empty lane is a configuration/eligibility refusal. Keep the local permit until
+the owned stages and any task-side/queued FD aliases are gone, not merely
+until a reply or an exchange error. The bounded cleanup observation described
+above may require retaining that permit. Native selected references still
+need the codec and aggregate 128 MiB input checks before staging.
+
+- Local stage bytes cover all distinct input copies plus the fixed-cap output.
+  Input aliases share bytes but charge independent descriptors at both ends
+  of `SCM_RIGHTS`; stage owners and output writer aliases count too.
+- Reserve one separately owned provider exchange for any staged input or
+  output, with enough bytes for the largest possible individual GET source
+  or exact PUT copy, and separate FD headroom. This overlaps the local
+  charge: GET source plus its private copy, fixed-cap output plus exact
+  upload copy. Fresh completion verification also needs a GET source;
+  metadata-only SQL replay does not start a provider exchange.
+- The bridge marks the provider permit pending before calling a transport.
+  Known local preparation refusal before transport entry spends no exchange.
+  Once entered, `NotSent`, authenticated refusal, valid reply, timeout and
+  socket closure are **not** evidence of resource cleanup. More work on the
+  permit is refused until the trusted owner confirms terminal cleanup of the
+  matching exchange, including queued descriptors and bootstrap/children, or
+  proves no such resources started. The transport must also dispose of its
+  local sockets and rights. PUT closes the exact upload copy before observing
+  cleanup. GET holds the reservation through the read body's drop, even if the
+  remote has already exited or the verifier rejects the bytes. This is
+  independent of operation outcome: even confirmed cleanup does not resolve
+  an unknown PUT or grant repeat. The bridge permits only one PUT entry on
+  a reservation and bars further exchanges on it after an unknown outcome.
+  The caller may hand the permit to its cleanup owner without holding a task
+  slot. Dropping an unconfirmed permit leaves the exact dispatched byte count
+  (possibly zero), FD envelope and exchange slot charged to this admission
+  instance with no timed refund. The provider wire still has no terminal
+  cleanup acknowledgment. Only the separately provisioned
+  [cleanup owner](provider-deadline.md#attempt-correlated-local-cleanup)
+  can make sequential GETs, PUT and completion GET reuse one reservation.
+- Control slots and their FD allowance are reserved separately and cannot be
+  borrowed by ordinary work. Deployment must size launcher, ordinary SQL and
+  provider bootstrap/SDK FD allowances for the actual topology, provision the
+  control SQL connections and execution lane, and account for baseline/idle
+  handles and ordinary discovery too. The counters measure managed stage
+  extents, not physical shmem pages, arbitrary task allocations/FDs, server
+  availability or total host resources. Use one owner per managed local
+  population and do not replace it after a failure unless earlier resources
+  are proven gone or otherwise bounded by provisioning. There is no durable or
+  cluster-wide quota, scheduler, fairness rule, or SQL progress guarantee here.
+
+### Focused offline bridge checks
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target/m201-stage-bridge/rust"
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+cargo test --offline --locked -j 2 -p flow-cli --bin flow-local -- --test-threads=2
+NATIVE_PROVIDER_FIXTURE_PYTHON=/usr/bin/python3.14 \
+  cargo test --offline --locked -j 2 -p flow-cli --bin flow-local -- \
+  --ignored --exact runner::object_io::provider::tests::stage_provider_roles --nocapture
+```
+
+On Linux 6.18.48, Rust 1.98.1 and helper CPython 3.14.7 these passed. The role
+fixture uses distinct mapped UIDs and a private network namespace with the
+existing Python provider IPC handler and synthetic callbacks. It observes
+exact PUT and GET at zero, prefix and cap, independent sealed input aliases,
+same-length corruption rejected, authenticated refusal before the PUT callback,
+wrong peer without disclosure, and one unknown PUT after bytes were consumed.
+The listener stays open to detect repeated exchanges. The unit checks cover
+multi-chunk copy, cap vs logical extent, seal/FD properties, untouched cursor,
+and expiry before preparing even a zero-length upload. These tests exercise
+the stage/IPC boundary, not a task body under shared dispatch. The bridge's
+native completion delegation is compiled; no new live SQL fixture was run.
 
 ## Local evidence
 

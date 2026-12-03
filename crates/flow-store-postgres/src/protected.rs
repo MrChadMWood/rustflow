@@ -48,7 +48,7 @@ pub(super) fn read_binding(
 }
 
 fn reserve_keys(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     epoch: i64,
     operation: &str,
@@ -58,22 +58,18 @@ fn reserve_keys(
     // Claims on disjoint writes can still overlap application keys. Use the
     // unique index to arbitrate, taking keys in one fixed order across claims.
     // If any key already exists, discard every new key before returning None.
-    let mut keys = tx.savepoint("protected_keys")?;
-    let inserted = keys.execute(
-        "INSERT INTO flow_native_v1.protected_key (kind,key,run,revision,task,epoch)
+    tx.with_savepoint("protected_keys", |keys| {
+        let inserted = keys.execute(
+            "INSERT INTO flow_native_v1.protected_key (kind,key,run,revision,task,epoch)
          SELECT kind,key,$1,$2,$3,$4 FROM (
              SELECT 'operation' AS kind, $5::text AS key
              UNION ALL SELECT 'application', unnest($6::text[])
          ) k ORDER BY kind COLLATE \"C\", key COLLATE \"C\"
          ON CONFLICT (kind,key) DO NOTHING",
-        &[run, rev, task, &epoch, &operation, &applications],
-    )?;
-    if inserted != 1 + applications.len() as u64 {
-        keys.rollback()?;
-        return Ok(false);
-    }
-    keys.commit()?;
-    Ok(true)
+            &[run, rev, task, &epoch, &operation, &applications],
+        )?;
+        Ok(inserted == 1 + applications.len() as u64)
+    })
 }
 
 impl PostgresTasks {
@@ -151,6 +147,27 @@ impl PostgresTasks {
         lease_ms: u32,
         route: ClaimRoute<'_>,
     ) -> Result<Option<Admission>, Error> {
+        let Some(request) = ClaimRequest::new(id, worker_incarnation, lease_ms, route)? else {
+            return Ok(None);
+        };
+        self.command(|tx| request.decide(tx, &self.deployment))
+    }
+}
+
+pub(super) struct ClaimRequest<'a> {
+    id: &'a InvocationId,
+    worker_incarnation: &'a str,
+    lease_ms: u32,
+    route: ClaimRoute<'a>,
+}
+
+impl<'a> ClaimRequest<'a> {
+    pub(super) fn new(
+        id: &'a InvocationId,
+        worker_incarnation: &'a str,
+        lease_ms: u32,
+        route: ClaimRoute<'a>,
+    ) -> Result<Option<Self>, Error> {
         validate(
             id.is_valid()
                 && valid_key(worker_incarnation)
@@ -160,6 +177,28 @@ impl PostgresTasks {
         if (id.run == preview_materialization::RUN) != materialization {
             return Ok(None);
         }
+        Ok(Some(Self {
+            id,
+            worker_incarnation,
+            lease_ms,
+            route,
+        }))
+    }
+
+    /// The transaction owner must lock the active deployment first and must
+    /// acknowledge the commit before returning an admission or a miss.
+    pub(super) fn decide(
+        self,
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+    ) -> Result<Option<Admission>, Error> {
+        let Self {
+            id,
+            worker_incarnation,
+            lease_ms,
+            route,
+        } = self;
+        let materialization = matches!(&route, ClaimRoute::PreviewMaterialization);
         let (protected, once_only, gated) = match route {
             ClaimRoute::Ordinary | ClaimRoute::PreviewMaterialization => (None, false, false),
             ClaimRoute::Protected(claim) => {
@@ -169,145 +208,152 @@ impl PostgresTasks {
             ClaimRoute::Once { gated } => (None, true, gated),
         };
         let ordered = protected.as_ref().is_some_and(|claim| claim.ordered);
-        self.command(|tx| {
-            let policy = placement::lock_head_state(tx, false)?;
-            let slot = placement::registered_slot(tx, &self.deployment, worker_incarnation)?;
-            let Some(invocation) = lock_invocation(tx, id)?
-                .filter(|inv| matches!(inv.state.as_str(), "ready" | "retry_waiting"))
-            else {
-                return Ok(None);
-            };
-            if !invocation.invocation.is_valid() {
-                return Err(Error::Invariant);
-            }
-            if materialization && invocation.epoch != 0 {
-                return Err(Error::Invariant);
-            }
-            if invocation.once_only != once_only || invocation.gated_dispatch != gated {
-                return Ok(None);
-            }
-            if gated
-                && (repeat::is_selected_replacement(tx, id)?
-                    || (once_only && once_recovery::is_selected_replacement(tx, id)?))
-            {
-                return Ok(None);
-            }
-            let (retained, consumption_intent) = match (invocation.protected, protected) {
-                (false, None) => (None, None),
-                (
-                    true,
-                    Some(ProtectedClaim {
-                        admission, intent, ..
-                    }),
-                ) => {
-                    // This row is locked through commit. Validate its canonical
-                    // pin and compare the full intent, not just its repeat keys.
-                    let (raw, persisted) = consumption::read_protected_pins(
-                        tx,
-                        &invocation.invocation,
-                        &self.deployment.namespace,
-                    )?;
-                    if let Some(expected) = intent {
-                        let Some(persisted) = &persisted else {
-                            return Ok(None);
-                        };
-                        if persisted != expected {
-                            return Err(Rejection::Conflict.into());
-                        }
-                    }
-                    if admission.writes().namespace().as_str() != self.deployment.namespace
-                        || raw != admission.binding_pin()
-                        || !write_scope::matches_declaration(tx, id, Some(admission.writes()))?
-                    {
+        let policy = placement::lock_head_state(tx, false)?;
+        let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
+        let Some(invocation) = lock_invocation(tx, id)?
+            .filter(|inv| matches!(inv.state.as_str(), "ready" | "retry_waiting"))
+        else {
+            return Ok(None);
+        };
+        if !invocation.invocation.is_valid() {
+            return Err(Error::Invariant);
+        }
+        ordinary_object::check_cutoff_route(tx, deployment, &invocation)?;
+        if materialization && invocation.epoch != 0 {
+            return Err(Error::Invariant);
+        }
+        if invocation.once_only != once_only || invocation.gated_dispatch != gated {
+            return Ok(None);
+        }
+        if gated
+            && (repeat::is_selected_replacement(tx, id)?
+                || (once_only && once_recovery::is_selected_replacement(tx, id)?))
+        {
+            return Ok(None);
+        }
+        let (retained, consumption_intent) = match (invocation.protected, protected) {
+            (false, None) => (None, None),
+            (
+                true,
+                Some(ProtectedClaim {
+                    admission, intent, ..
+                }),
+            ) => {
+                // This row is locked through commit. Validate its canonical
+                // pin and compare the full intent, not just its repeat keys.
+                let (raw, persisted) = consumption::read_protected_pins(
+                    tx,
+                    &invocation.invocation,
+                    &deployment.namespace,
+                )?;
+                if let Some(expected) = intent {
+                    let Some(persisted) = &persisted else {
+                        return Ok(None);
+                    };
+                    if persisted != expected {
                         return Err(Rejection::Conflict.into());
                     }
-                    (Some(keys(&raw, &self.deployment.namespace)?), persisted)
                 }
-                _ => return Ok(None),
-            };
-            let predecessors = if materialization {
-                preview_materialization::claim_predecessors(
-                    tx,
-                    &self.deployment,
-                    &invocation,
-                    &policy,
-                )?
-            } else {
-                predecessors::successful(tx, id, &invocation.predecessors)?
-            };
-            let Some(predecessors) = predecessors else {
-                return Ok(None);
-            };
-            if let Some(revision) = policy.revision {
-                placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
+                if admission.writes().namespace().as_str() != deployment.namespace
+                    || raw != admission.binding_pin()
+                    || !write_scope::matches_declaration(tx, id, Some(admission.writes()))?
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                (Some(keys(&raw, &deployment.namespace)?), persisted)
             }
-            let Some(scoped) = write_scope::check_claim(tx, id, None)? else {
-                return Ok(None);
-            };
-            coverage::validate_pin(tx, &invocation.invocation, &self.deployment.namespace)?;
-            if let Some(intent) = &consumption_intent
-                && !consumption::still_pending(tx, intent)?
-            {
-                return Ok(None);
-            }
-            // Same progress lock held by confirmation writers, acquired by
-            // still_pending after the write anchors and before this fresh read.
-            if !self.order_allows(tx, id, consumption_intent.as_ref(), ordered)?
-                || (consumption_intent.is_none()
-                    && ordered_consumption::present(tx)?
-                    && consumption::has_contract(tx, id)?)
-            {
-                return Ok(None);
-            }
-            if !ordinary_retry::claimable(tx, &invocation, &self.deployment, &policy, scoped)? {
-                return Ok(None);
-            }
-            let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
-            if let Some((operation, applications)) = retained
-                && !reserve_keys(tx, id, epoch, &operation, &applications)?
-            {
-                return Ok(None);
-            }
-            let (attempt, lease_until_ms, _) = insert_claim(
-                tx,
-                &invocation,
+            _ => return Ok(None),
+        };
+        let predecessors = if materialization {
+            preview_materialization::claim_predecessors(tx, deployment, &invocation, &policy)?
+        } else {
+            predecessors::successful(tx, id, &invocation.predecessors)?
+        };
+        let Some(predecessors) = predecessors else {
+            return Ok(None);
+        };
+        if let Some(revision) = policy.revision {
+            placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
+        }
+        let Some(scoped) = write_scope::check_claim(tx, id, None)? else {
+            return Ok(None);
+        };
+        coverage::validate_pin(tx, &invocation.invocation, &deployment.namespace)?;
+        if let Some(intent) = &consumption_intent
+            && !consumption::still_pending(tx, intent)?
+        {
+            return Ok(None);
+        }
+        // still_pending holds the progress lock through this fresh order read.
+        if !PostgresTasks::order_allows(
+            tx,
+            &deployment.namespace,
+            id,
+            consumption_intent.as_ref(),
+            ordered,
+        )? || (consumption_intent.is_none()
+            && ordered_consumption::present(tx)?
+            && consumption::has_contract(tx, id)?)
+        {
+            return Ok(None);
+        }
+        if !ordinary_retry::claimable(tx, &invocation, deployment, &policy, scoped)? {
+            return Ok(None);
+        }
+        let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
+        if let Some((operation, applications)) = retained
+            && !reserve_keys(tx, id, epoch, &operation, &applications)?
+        {
+            return Ok(None);
+        }
+        let Some((attempt, lease_until_ms, _)) = insert_claim(
+            tx,
+            &invocation,
+            epoch,
+            worker_incarnation,
+            lease_ms,
+            policy.revision,
+            scoped,
+        )?
+        else {
+            return Ok(None);
+        };
+        if once_only {
+            once::retain(tx, id, &deployment.namespace, &attempt)?;
+        }
+        Ok(Some(Admission {
+            fence: Fence {
+                deployment: deployment.clone(),
+                invocation: id.clone(),
+                worker_incarnation: worker_incarnation.to_owned(),
+                attempt,
                 epoch,
-                worker_incarnation,
-                lease_ms,
-                policy.revision,
-                scoped,
-            )?;
-            if once_only {
-                once::retain(tx, id, &self.deployment.namespace, &attempt)?;
-            }
-            Ok(Some(Admission {
-                fence: Fence {
-                    deployment: self.deployment.clone(),
-                    invocation: id.clone(),
-                    worker_incarnation: worker_incarnation.to_owned(),
-                    attempt,
-                    epoch,
-                },
-                invocation: invocation.invocation,
-                lease_until_ms,
-                predecessors,
-            }))
-        })
+            },
+            invocation: invocation.invocation,
+            lease_until_ms,
+            predecessors,
+        }))
     }
 }
 
+type InsertedClaim = (String, i64, Option<i64>);
+
 pub(super) fn insert_claim(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &LockedInvocation,
     epoch: i64,
     worker: &str,
     lease_ms: u32,
     policy: Option<i64>,
     scoped: bool,
-) -> Result<(String, i64, Option<i64>), Error> {
+) -> Result<Option<InsertedClaim>, Error> {
     let id = &invocation.invocation.id;
     let [run, rev, task] = params(id);
-    let deadline = clock_ms(tx)? + i64::from(lease_ms);
+    let now = clock_ms(tx)?;
+    let deadline = cap_lease(now + i64::from(lease_ms), invocation.deadline_at_ms);
+    if deadline <= now {
+        return Ok(None);
+    }
     let gate = invocation
         .gated_dispatch
         .then_some(DispatchGate::Reserved.label());
@@ -321,7 +367,7 @@ pub(super) fn insert_claim(
         &[run, rev, task, &epoch])? != 1 {
         return Err(Error::Invariant);
     }
-    Ok((attempt, deadline, generation))
+    Ok(Some((attempt, deadline, generation)))
 }
 
 pub(super) fn validate_attempt_keys(

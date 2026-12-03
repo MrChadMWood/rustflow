@@ -172,7 +172,7 @@ fn supported_route(tx: &mut Transaction<'_>, writer: &Fence) -> Result<bool, Err
     }).transpose()?.unwrap_or(false))
 }
 
-pub(super) fn has_pin(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
+pub(super) fn has_pin(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
     Ok(tx
         .query_opt(
             "SELECT 1 FROM flow_native_v1.worker_checkpoint WHERE (run,revision,task) = ($1,$2,$3)",
