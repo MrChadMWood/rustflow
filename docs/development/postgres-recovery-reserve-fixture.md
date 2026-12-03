@@ -45,7 +45,9 @@ owner must read exactly `commit-1` from inventory; the independent replay
 owner must read exactly `accepted:version-1` for that receipt key. Cross-role
 queries and the replay mutation must fail with `42501`, and control and admin
 must complete positive SQL exchanges with both recovery sessions still live.
-Commands and expected results are in the JSON plan.
+The admin observes the positive occupant count, then each ordinary client
+proves it still responds on the same held psql pipe. Commands and expected
+results are in the JSON plan.
 
 The fixtures in this plan use small synthetic SQL rows. They do not run a
 RustFlow worker, replay native completion, exercise a cross-host link, or
@@ -54,3 +56,37 @@ fixture mechanism under measured session occupancy, not establish production
 provisioning, permission to repeat work, or release qualification. Absence
 from `pg_stat_activity`, loss of a connection, and a missing receipt are
 not release or rollback evidence.
+
+## Coordinator-only live command
+
+From a fresh clean checkout at the exact fixture tooling commit selected by
+the coordinator, with `FIXTURE_SOURCE` set to that full SHA:
+
+```sh
+set -eu
+test "$(git rev-parse --verify HEAD)" = "${FIXTURE_SOURCE:?set the reviewed full SHA}"
+test -z "$(git --no-optional-locks status --porcelain=v1 --untracked-files=all)"
+env -u DOCKER_HOST -u DOCKER_CONTEXT python3 -I -B tools/recovery_reserve_fixture.py \
+  --ordinary-slots 2 --run-authorized
+```
+
+The driver resolves the **local** cached image ID before `--pull=never`
+launch, retains a private `/tmp/opencode/rf-recovery-reserve-*` allocation,
+and provisions separate in-container SCRAM files readable only by their
+assigned numeric UIDs (or the fixture operator/root). Setup uses its own
+peer-admin start. The readiness poll uses the container socket file and
+postmaster status without starting another SQL session. Held psql sessions
+must acknowledge each statement on the same pipe; there is no reconnect.
+The SQLSTATE `53300` noted in the plan describes the expected PostgreSQL
+startup rejection. At startup psql exposes the `FATAL` message and exit
+status, not a structured SQLSTATE: require exit 2 and the specific reserved
+band diagnostic, not just any failure. SQL ACL probes on established
+sessions check their exact SQLSTATE.
+
+Retain the printed root, pinned image ID, probe output and cleanup result.
+The runner reaps started clients and then removes only the captured full
+container ID, retaining the primary failure if cleanup also fails. If
+Docker does not return a valid ID, do not guess which resource to remove.
+Inspect the generated allocation name and any persisted `container-id`
+on `unix:///var/run/docker.sock`; confirm ownership before removing
+anything. A teardown error after successful probes still fails the run.
