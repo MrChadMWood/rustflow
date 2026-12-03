@@ -3,7 +3,7 @@ use crate::test_scratch::Scratch;
 
 #[test]
 #[ignore = "requires RF_NAMED_ORIGIN_FIXTURE from the real workspace fixture exporter"]
-fn named_origin_replay_rolls_back_and_requires_both_pins_without_claim_authority() {
+fn named_origin_submission_and_first_claim_are_exact_and_atomic() {
     let root = std::path::PathBuf::from(std::env::var_os("RF_NAMED_ORIGIN_FIXTURE").unwrap());
     let profile = flow_model::profile::parse(
         include_bytes!("../../../../../profiles/candidates/builder-linux-dx008.json"),
@@ -227,10 +227,221 @@ fn named_origin_replay_rolls_back_and_requires_both_pins_without_claim_authority
         .verify_local_named_dependency(&producer, &contract, &consumer, &input)
         .unwrap();
     let worker = unbound.register_worker("fixture").unwrap();
+    assert!(matches!(
+        unbound.claim_local_named_origin(&deployment, tuple, &worker, 1_000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     assert!(
         unbound
             .claim_local_named_plan(&producer, &contract, &worker, 1_000)
             .unwrap()
             .is_some()
     );
+
+    probe_named_origin_producer_claim(scratch.path(), tuple);
+}
+
+fn probe_named_origin_producer_claim(root: &std::path::Path, tuple: NamedOriginSubmission<'_>) {
+    let (origin, source, producer, contract, consumer, input) = tuple;
+    let db = root.join("claim.sqlite");
+    let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+    let deployment = store.deployment().clone();
+    store.submit_local_named_origin(&deployment, tuple).unwrap();
+    let worker = store.register_worker("fixture").unwrap();
+    let competitor = store.register_worker("competitor").unwrap();
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    let raw = Connection::open(&db).unwrap();
+    let count_attempts = || {
+        raw.query_row("SELECT count(*) FROM attempt", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let wrong = Deployment {
+        incarnation: "wrong-deployment".into(),
+        ..deployment.clone()
+    };
+    assert!(matches!(
+        store.claim_local_named_origin(&wrong, tuple, &worker, 1_000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        store.claim_local_named_origin(&deployment, tuple, "not-registered", 1_000),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    for bad in [0, MAX_LEASE_MS + 1] {
+        assert!(matches!(
+            store.claim_local_named_origin(&deployment, tuple, &worker, bad),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    let altered = format!("{source}\n");
+    assert!(matches!(
+        store.claim_local_named_origin(
+            &deployment,
+            (origin, &altered, producer, contract, consumer, input),
+            &worker,
+            1_000
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    // A well-formed alternate input cannot borrow the originally pinned edge.
+    let other_input = LocalNamedInput::new("payload", &producer.id, contract, "left").unwrap();
+    let mut other_consumer = consumer.clone();
+    other_consumer.inputs = other_input.digest();
+    assert!(matches!(
+        store.claim_local_named_origin(
+            &deployment,
+            (
+                origin,
+                source,
+                producer,
+                contract,
+                &other_consumer,
+                &other_input
+            ),
+            &worker,
+            1_000
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let canonical = named_pin(tuple).unwrap();
+    for task in [&producer.id.task, &consumer.id.task] {
+        raw.execute(
+            "UPDATE invocation SET executable_origin = x'00' WHERE task = ?1",
+            [task],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.claim_local_named_origin(&deployment, tuple, &worker, 1_000),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        raw.execute(
+            "UPDATE invocation SET origin_required = 0, executable_origin = NULL WHERE task = ?1",
+            [task],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.claim_local_named_origin(&deployment, tuple, &worker, 1_000),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            store
+                .claim_local_named_plan(producer, contract, &worker, 1_000)
+                .unwrap()
+                .is_none()
+        );
+        raw.execute(
+            "UPDATE invocation SET origin_required = 1, executable_origin = ?2 WHERE task = ?1",
+            params![task, &canonical],
+        )
+        .unwrap();
+    }
+    raw.execute(
+        "UPDATE invocation SET predecessors = '[]' WHERE task = 'down'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.claim_local_named_origin(&deployment, tuple, &worker, 1_000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    raw.execute(
+        "UPDATE invocation SET predecessors = '[\"up\"]' WHERE task = 'down'",
+        [],
+    )
+    .unwrap();
+
+    // The existing attempt writer inserts before updating the invocation.
+    raw.execute_batch(
+        "CREATE TRIGGER fail_claim BEFORE UPDATE OF state ON invocation
+        WHEN NEW.state = 'claimed' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+    )
+    .unwrap();
+    assert!(matches!(
+        store.claim_local_named_origin(&deployment, tuple, &worker, 1_000),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert_eq!(count_attempts(), 0);
+    assert!(
+        reader
+            .verify_local_named_origin(&deployment, tuple)
+            .unwrap()
+    );
+    raw.execute_batch("DROP TRIGGER fail_claim").unwrap();
+
+    let barrier = std::sync::Barrier::new(2);
+    let mut peer = SqliteTaskStore::open(&db).unwrap();
+    let (first, second) = std::thread::scope(|scope| {
+        let launch = scope.spawn(|| {
+            barrier.wait();
+            peer.claim_local_named_origin(&deployment, tuple, &competitor, 30_000)
+                .unwrap()
+        });
+        barrier.wait();
+        (
+            store
+                .claim_local_named_origin(&deployment, tuple, &worker, 30_000)
+                .unwrap(),
+            launch.join().unwrap(),
+        )
+    });
+    assert_ne!(first.is_some(), second.is_some());
+    let attempt = first.or(second).unwrap();
+    assert_eq!(count_attempts(), 1);
+    assert_eq!(&attempt.admission().invocation, producer);
+    assert!(attempt.admission().predecessors.is_empty());
+    let fence = &attempt.admission().fence;
+    assert_eq!(fence.epoch, 1);
+    assert!(
+        store
+            .claim_local_named_origin(&deployment, tuple, &worker, 1_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.claim(&consumer.id, &worker, 1_000).unwrap().is_none());
+    assert!(
+        store
+            .claim_local_named_consumer(consumer, input, &worker, 1_000)
+            .unwrap()
+            .is_none()
+    );
+    reader.verify_local_named_origin_attempt(&attempt).unwrap();
+    let completion = Completion {
+        fence: fence.clone(),
+        commit: format!("local:{}", fence.attempt),
+        status: OutcomeStatus::Failed,
+        outcome: local_preview::failed_outcome(),
+    };
+    assert!(matches!(
+        store.complete(&completion),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(reader.lookup(&completion.commit).unwrap().is_none());
+
+    raw.execute(
+        "UPDATE invocation SET executable_origin = x'00' WHERE task = 'down'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        reader.verify_local_named_origin_attempt(&attempt),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    raw.execute(
+        "UPDATE invocation SET executable_origin = ?1 WHERE task = 'down'",
+        [&canonical],
+    )
+    .unwrap();
+    raw.execute("UPDATE attempt SET id = 'different-attempt'", [])
+        .unwrap();
+    assert!(matches!(
+        reader.verify_local_named_origin_attempt(&attempt),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    raw.execute("UPDATE attempt SET id = ?1, deadline = 0", [&fence.attempt])
+        .unwrap();
+    assert!(matches!(
+        reader.verify_local_named_origin_attempt(&attempt),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(count_attempts(), 1);
 }

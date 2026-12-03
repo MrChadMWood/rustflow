@@ -438,6 +438,20 @@ mod tests {
                 .verify_local_named_origin(&deployment, rebuilt.submission())
                 .unwrap()
         );
+        // Real builder tuple to the first native producer fence, with only
+        // a synthetic worker registration. Nothing is staged or launched.
+        let worker = store.register_worker("named-origin-builder").unwrap();
+        let attempt = store
+            .claim_local_named_origin(&deployment, rebuilt.submission(), &worker, 30_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(attempt.admission().invocation, rebuilt.producer);
+        assert_eq!(attempt.admission().fence.worker_incarnation, worker);
+        assert_eq!(attempt.admission().fence.epoch, 1);
+        SqliteTaskStore::open_read_only(&db)
+            .unwrap()
+            .verify_local_named_origin_attempt(&attempt)
+            .unwrap();
 
         let sibling = build_named_origin(
             &plan,

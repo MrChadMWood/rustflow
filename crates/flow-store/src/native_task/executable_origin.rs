@@ -1,4 +1,4 @@
-//! Exact origin for the admitted scalar entry and inert named graph.
+//! Exact origin for the admitted scalar entry and the private named graph.
 use super::{
     local_preview::{NAMESPACE, RUN, output_contract},
     *,
@@ -253,6 +253,51 @@ pub type NamedOriginSubmission<'a> = (
 );
 
 #[cfg(target_os = "linux")]
+pub(super) struct CheckedNamedOrigin<'a> {
+    submission: NamedOriginSubmission<'a>,
+    canonical: Vec<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> CheckedNamedOrigin<'a> {
+    pub(super) fn new(submission: NamedOriginSubmission<'a>) -> Result<Self> {
+        Ok(Self {
+            canonical: named_pin(submission)?,
+            submission,
+        })
+    }
+
+    pub(super) fn producer(&self) -> &Invocation {
+        self.submission.2
+    }
+
+    /// The shared attempt insert calls this under the same writer transaction.
+    pub(super) fn check_first_claim(&self, conn: &Connection, id: &InvocationId) -> Result<()> {
+        if &self.producer().id != id || !self.matches(conn, false)? {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn matches_live_producer(&self, conn: &Connection) -> Result<bool> {
+        self.matches(conn, true)
+    }
+
+    fn matches(&self, conn: &Connection, live_producer: bool) -> Result<bool> {
+        let (_, _, producer, contract, consumer, input) = self.submission;
+        matches_named_in_state(
+            conn,
+            producer,
+            contract,
+            consumer,
+            input,
+            &self.canonical,
+            live_producer,
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
 const NAMED_LIMITS: Limits = Limits {
     bytes: 1024,
     depth: 8,
@@ -402,6 +447,19 @@ pub(super) fn matches_named(
     input: &LocalNamedInput,
     canonical: &[u8],
 ) -> Result<bool> {
+    matches_named_in_state(conn, producer, contract, consumer, input, canonical, false)
+}
+
+#[cfg(target_os = "linux")]
+fn matches_named_in_state(
+    conn: &Connection,
+    producer: &Invocation,
+    contract: &NamedReturnContract,
+    consumer: &Invocation,
+    input: &LocalNamedInput,
+    canonical: &[u8],
+    live_producer: bool,
+) -> Result<bool> {
     match (
         read_invocation(conn, &producer.id)?,
         read_invocation(conn, &consumer.id)?,
@@ -412,12 +470,15 @@ pub(super) fn matches_named(
     }
     for invocation in [producer, consumer] {
         let id = &invocation.id;
+        let live = live_producer && id == &producer.id;
+        let (epoch, state) = if live { (1, "claimed") } else { (0, "ready") };
         let exact = conn.query_row(
             "SELECT origin_required = 1 AND executable_origin IS ?4
-               AND epoch = 0 AND state = 'ready'
-               AND NOT EXISTS (SELECT 1 FROM attempt WHERE (run,revision,task) = (?1,?2,?3))
+               AND epoch = ?5 AND state = ?6
+               AND NOT EXISTS (SELECT 1 FROM attempt a WHERE (run,revision,task) = (?1,?2,?3)
+                   AND (?5 = 0 OR a.epoch <> ?5 OR a.placement_revision IS NOT NULL OR a.dispatch_gate IS NOT NULL))
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-            params![id.run, id.revision, id.task, canonical],
+            params![id.run, id.revision, id.task, canonical, epoch, state],
             |row| row.get::<_, bool>(0),
         )?;
         if !exact || !write_scope::matches_declaration(conn, id, None)? {

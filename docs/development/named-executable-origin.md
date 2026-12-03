@@ -1,7 +1,7 @@
 # Named return from an admitted executable origin (R32-M4-02)
 
-This is a private builder and inert SQLite submission, not an enabled named
-execution route. The checked scalar origin and the private unbound named
+This is a private builder, SQLite submission and producer first-attempt
+fence, not an enabled named execution route. The checked scalar origin and the private unbound named
 native graph are separate. Neither fixture runs a workspace-admitted named
 body. See [result bundles](result-bundles.md) and
 [exact asset-port planning](scopes/core.md#exact-asset-port-planning-finite-native-slice).
@@ -66,11 +66,18 @@ to the asset planner or invent an acceptance cut for it.
    Both marked rows are excluded from readiness and existing ordinary and
    unbound private claims. A surviving peer marker also refuses a claim when
    one row loses its marker. No separate setter or retrofit.
-2. **Claim and worker.** At the existing named producer claim / attempt insert,
-   require the complete retained origin and named contract together, and the
-   exact allowed dependent (at most the existing one-input consumer shape).
-   An origin-bound producer cannot use the unbound named claim. Reuse the
-   attempt-owned output stages; the current admitted Python request is
+2. **Claim and worker.** `claim_local_named_origin` independently checks the
+   builder tuple, then compares both retained rows, pins, named contract and
+   exact edge at the existing attempt insert, in the same SQLite writer as
+   the registered-worker, lease and first-epoch transition. Only the
+   producer can claim; neither ordinary nor unbound named claim can use this
+   marker. `verify_local_named_origin_attempt` rechecks the original graph
+   identity, still-pending consumer, and live producer fence in one snapshot.
+   The handle exposes only the native admission, not stages, a worker request
+   or completion authority. This check does not attest a running interpreter.
+
+   The next owner can reuse the attempt-owned output stages at a separately
+   authorized private launch call site; the current admitted Python request is
    scalar/no-input and cannot service this contract. A bounded private named
    request must recheck exact source bytes, callable and actual interpreter
    before evaluation and match all required descriptors to the declaration.
@@ -114,23 +121,26 @@ cargo test --offline -p flow-store --lib native_port_registry_exports_admitted_n
 cargo test --offline -p flow-cli --bin flow-local \
   admitted_named_builder_binds_exact_invocations_before_contract_and_input -- --ignored
 cargo test --offline -p flow-store --lib \
-  named_origin_replay_rolls_back_and_requires_both_pins_without_claim_authority -- --ignored
+  named_origin_submission_and_first_claim_are_exact_and_atomic -- --ignored
 ```
 
 The real workspace admission authenticates `up` and its captured declaration;
 the built graph binds `up.right` to `down.payload`. The test checks identical
 rebuild, different revision for a different valid slot, and refusal of
 changed source/declaration, wrong owner/slot and out-of-batch edges. That exact
-builder tuple submits and reopens read-only. The native fault test aborts
+builder tuple submits, claims the producer and verifies the live fence from
+a read-only reopen with a synthetic registered worker. No worker runs. The native fault test aborts
 after both invocation inserts and before retaining the second pin, proving
 neither row or pin survives. It also refuses forged digests, incorrect
 deployment, unbound retrofit, missing or mismatched retained pins, and claims
-that lack the future named-origin authority. The scalar origin builder still
-refuses this graph.
+that lack named-origin authority. An injected producer state-update failure
+rolls back the attempt insert, two SQLite writers yield exactly one first
+claim, and altered attempt identity, expired lease or changed retained pins
+fail live re-verification. The scalar origin builder still refuses this graph.
 
-At the next native/worker boundary, join the retained graph pin and named
-contract under the same existing attempt writer before exposing staged
-descriptors. Then execute the admitted producer and normal staged consumer
+At the next native/worker boundary, consume the checked named-origin handle
+and recheck it before allowing attempt-owned stages into the private launch.
+Then execute the admitted producer and normal staged consumer
 decoder and check the terminal evidence. In that exact journey
 also refuse missing/mismatched origin, mutated source/callable/interpreter,
 ordinary or unbound-private claim, wrong slot or incomplete staged output,

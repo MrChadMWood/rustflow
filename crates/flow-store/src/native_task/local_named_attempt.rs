@@ -1,4 +1,5 @@
 //! Private runner authority: an exact native admission owns the output stages.
+use super::executable_origin::{CheckedNamedOrigin, NamedOriginSubmission, require_deployment};
 use super::*;
 use crate::{
     artifact_verification::named_returns::NamedReturnStorage, native_artifacts::LocalArtifacts,
@@ -9,6 +10,20 @@ use flow_model::{
     result_bundle::{NamedReturnBundle, NamedReturnContract},
 };
 use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, time::Instant};
+
+/// A checked first attempt only. Unlike `LocalNamedAttempt`, this exposes no
+/// stage writers, worker request or completion authority.
+#[doc(hidden)]
+pub struct LocalNamedOriginAttempt<'a> {
+    admission: Admission,
+    origin: CheckedNamedOrigin<'a>,
+}
+
+impl LocalNamedOriginAttempt<'_> {
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+}
 
 /// In-memory runner binding, not a sandbox or a serializable dispatch token.
 #[doc(hidden)]
@@ -121,6 +136,48 @@ impl Authority<'_> {
 }
 
 impl SqliteTaskStore {
+    /// Claim the exact origin-bound producer, using native first-attempt and
+    /// registered worker authority. There is no stage allocation or dispatch.
+    #[doc(hidden)]
+    pub fn claim_local_named_origin<'a>(
+        &mut self,
+        expected: &Deployment,
+        submission: NamedOriginSubmission<'a>,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<LocalNamedOriginAttempt<'a>>> {
+        require_deployment(&self.deployment, expected)?;
+        let origin = CheckedNamedOrigin::new(submission)?;
+        let admission = self.claim_inner(
+            &origin.producer().id,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::LocalNamedOrigin(&origin),
+        )?;
+        Ok(admission.map(|admission| LocalNamedOriginAttempt { admission, origin }))
+    }
+
+    /// Check the original graph and current exact producer fence under one
+    /// read snapshot. Does not renew the lease or attest the actual runtime.
+    #[doc(hidden)]
+    pub fn verify_local_named_origin_attempt(
+        &self,
+        attempt: &LocalNamedOriginAttempt<'_>,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let fence = &attempt.admission.fence;
+        active_deadline(&tx, &self.deployment, fence, now(&tx)?)?;
+        placement::registered_slot(&tx, &self.deployment, &fence.worker_incarnation)?;
+        if !attempt.origin.matches_live_producer(&tx)? {
+            return Err(Rejection::Conflict.into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Claim through the ordinary native fence transition, with exact private plan pins.
     #[doc(hidden)]
     pub fn claim_local_named_plan(

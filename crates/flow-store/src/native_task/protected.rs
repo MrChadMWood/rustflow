@@ -44,6 +44,8 @@ pub(super) enum ClaimRoute<'a> {
     #[cfg(target_os = "linux")]
     LocalExecutable(&'a ExecutableOriginPin),
     #[cfg(target_os = "linux")]
+    LocalNamedOrigin(&'a super::executable_origin::CheckedNamedOrigin<'a>),
+    #[cfg(target_os = "linux")]
     LocalNamed {
         invocation: &'a Invocation,
         contract: &'a flow_model::result_bundle::NamedReturnContract,
@@ -62,6 +64,12 @@ pub(super) enum ClaimRoute<'a> {
         recipe: &'a str,
         contract: &'a flow_model::native_consumption::CombinedConsumptionContract,
     },
+}
+
+enum AttemptOrigin<'a> {
+    Scalar(&'a ExecutableOriginPin),
+    #[cfg(target_os = "linux")]
+    Named(&'a super::executable_origin::CheckedNamedOrigin<'a>),
 }
 
 impl SqliteTaskStore {
@@ -154,7 +162,9 @@ impl SqliteTaskStore {
             };
             let origin = match &route {
                 #[cfg(target_os = "linux")]
-                ClaimRoute::LocalExecutable(pin) => Some(*pin),
+                ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(*pin)),
+                #[cfg(target_os = "linux")]
+                ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(*pin)),
                 _ => None,
             };
             if state != "ready" {
@@ -168,6 +178,13 @@ impl SqliteTaskStore {
             }
             let private = super::named_returns::private_task(tx, id)?;
             let private_admitted = match &route {
+                #[cfg(target_os = "linux")]
+                ClaimRoute::LocalNamedOrigin(pin) => {
+                    if !private || &invocation != pin.producer() {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    true
+                }
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalNamed { invocation: expected, contract } => {
                     if !private || !super::named_returns::is_local(tx, id)? || epoch != 0 || protected.is_some() || expected_consumption.is_some()
@@ -475,16 +492,27 @@ fn begin_attempt_until(
     placement_revision: Option<i64>,
     gate: Option<&str>,
     private_admitted: bool,
-    origin: Option<&ExecutableOriginPin>,
+    origin: Option<AttemptOrigin<'_>>,
 ) -> Result<(Fence, i64)> {
     // All attempt inserts, including recovery replacements, use this seam.
-    if let Some(pin) = origin {
-        if pin.invocation().id != *id || epoch != 1 || private_admitted || gate.is_some() {
+    match origin {
+        Some(AttemptOrigin::Scalar(pin)) => {
+            if pin.invocation().id != *id || epoch != 1 || private_admitted || gate.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            super::executable_origin::check_first_claim(conn, pin)?;
+        }
+        #[cfg(target_os = "linux")]
+        Some(AttemptOrigin::Named(pin)) => {
+            if epoch != 1 || !private_admitted || gate.is_some() || placement_revision.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            pin.check_first_claim(conn, id)?;
+        }
+        None if super::executable_origin::guarded(conn, id)? => {
             return Err(Rejection::Conflict.into());
         }
-        super::executable_origin::check_first_claim(conn, pin)?;
-    } else if super::executable_origin::guarded(conn, id)? {
-        return Err(Rejection::Conflict.into());
+        None => (),
     }
     if super::named_returns::private_task(conn, id)? != private_admitted {
         return Err(Rejection::Conflict.into());
