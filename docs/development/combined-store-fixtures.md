@@ -20,7 +20,9 @@ env -u DOCKER_HOST -u DOCKER_CONTEXT python3 -I -B tools/combined_store_fixture.
 Plan mode checks source and prints exact Cargo arguments without accessing
 Docker or compiling. Authorized mode pins image IDs from the explicitly local
 Docker socket and uses `--pull=never`. It compiles the selected target offline
-before starting a service, rechecks source, and puts target, temporary files,
+before starting a service, selects the exact test executable from Cargo's JSON
+output, and runs it directly, without rebuilding or invoking a Cargo target
+runner while services are live. It rechecks source and puts target, temporary files,
 container IDs, and any inboxes under a fresh private `/tmp/opencode/rf-combined-*`
 directory. Keep the toolchain and its existing stock Cargo inputs available;
 do not point Cargo configuration at a prior target, custom runner, or registry
@@ -67,3 +69,12 @@ allocation. If Docker times out before writing an ID, or cleanup is interrupted,
 the owner must reconcile the generated `rf-combined-*` names and retained ID
 files on the same local daemon; do not reuse the allocation or infer retirement
 from a closed socket. The driver does not run installed or maintained gates.
+
+Source review of all four socket cases confirmed that format and cutoff use
+the fresh default database, named expects the socket directory and creates its
+own databases, and ordered alone needs the MinIO endpoint and inbox directory.
+All four share the exact cut's socket-only PostgreSQL helper and its
+captured-container cleanup. Ordered attempts MinIO container and network
+cleanup independently. On SIGINT or SIGTERM the driver kills an in-flight
+build or test process group and unwinds fixture cleanup. SIGKILL cannot do so;
+captured IDs and the printed allocation are still needed for reconciliation.

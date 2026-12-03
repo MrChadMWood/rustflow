@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -8,6 +9,43 @@ from tools import combined_store_fixture as fixture
 
 
 class CombinedStoreFixture(unittest.TestCase):
+    def test_selects_only_the_exact_executable_under_private_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            target = root / 'target'
+            target.mkdir()
+            binary = target / 'test-binary'
+            binary.touch(mode=0o700)
+            record = {'reason': 'compiler-artifact', 'executable': str(binary),
+                      'target': {'name': 'ordinary_object_postgres', 'kind': ['test']}}
+            self.assertEqual(fixture.compiled_test([json.dumps(record)], 'ordinary_object_postgres', target), binary)
+            with self.assertRaisesRegex(ValueError, 'expected one'):
+                fixture.compiled_test([json.dumps(record)] * 2, 'ordinary_object_postgres', target)
+            record['executable'] = '/bin/sh'
+            with self.assertRaisesRegex(ValueError, 'private target'):
+                fixture.compiled_test([json.dumps(record)], 'ordinary_object_postgres', target)
+
+    def test_ordered_removes_network_even_if_container_cleanup_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journey = Mock(docker=['docker'], root=Path(folder))
+            journey.name = 'rf-combined-test'
+            network = 'a' * 64
+
+            def command(label, args, **kwargs):
+                if label == 'create private MinIO network':
+                    return network
+                if label == 'start private MinIO':
+                    (journey.root / 'minio-id').write_text('captured-id\n')
+                    raise ValueError('startup interrupted')
+                if label == 'remove private MinIO':
+                    raise ValueError('container cleanup unconfirmed')
+
+            journey.command.side_effect = command
+            with self.assertRaisesRegex(ValueError, 'container cleanup unconfirmed'):
+                with fixture.minio(journey, 'pinned-image'):
+                    self.fail('startup failure must not reach test')
+            self.assertEqual(journey.command.call_args.args[1], ['docker', 'network', 'rm', network])
+
     def test_exact_checkout_and_cleanliness_required(self):
         repo = Path('/private/source')
         with patch.object(fixture, 'check_output', side_effect=[str(repo), 'wrong']):

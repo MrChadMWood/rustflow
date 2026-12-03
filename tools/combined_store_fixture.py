@@ -1,6 +1,7 @@
 """Run one affected check on the frozen combined-store cut, or print its plan."""
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -48,6 +49,23 @@ def test_args(case):
     return ["--offline", "--locked", "-j2", "-p", "flow-store-postgres", "--test", target], runner
 
 
+def compiled_test(messages, target, target_dir):
+    executables = [
+        Path(record["executable"])
+        for line in messages
+        if (record := json.loads(line)).get("reason") == "compiler-artifact"
+        and record.get("executable")
+        and record["target"]["name"] == target
+        and record["target"]["kind"] == ["test"]
+    ]
+    if len(executables) != 1:
+        raise ValueError(f"expected one compiled test executable for {target}")
+    binary = executables[0].resolve(strict=True)
+    if not binary.is_relative_to(target_dir) or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError(f"{target}: executable must be in the private target")
+    return binary
+
+
 def run_env(root):
     # Keep toolchain/cache discovery, not inherited databases, proxies,
     # target/runners, Docker endpoints, or credentials.
@@ -56,12 +74,12 @@ def run_env(root):
             "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
 
 
-def cargo_run(args, repo, env, timeout):
-    with subprocess.Popen(args, cwd=repo, env=env, start_new_session=True) as process:
+def run_bounded(args, repo, env, timeout, *, stdout=None):
+    with subprocess.Popen(args, cwd=repo, env=env, start_new_session=True, stdout=stdout) as process:
         try:
             code = process.wait(timeout=timeout)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            # Cargo can have a compiler or the test executable as a child.
+            # Cargo and fixture tests can have subprocesses of their own.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -141,10 +159,12 @@ def minio(journey, image):
             sleep(0.2)
         raise ValueError("private MinIO did not become ready")
     finally:
-        if cidfile.is_file():
-            journey.command("remove private MinIO", [*journey.docker, "rm", "-fv",
-                            cidfile.read_text().strip()], timeout=30)
-        journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id], timeout=15)
+        try:
+            if cidfile.is_file():
+                journey.command("remove private MinIO", [*journey.docker, "rm", "-fv",
+                                cidfile.read_text().strip()], timeout=30)
+        finally:
+            journey.command("remove private MinIO network", [*journey.docker, "network", "rm", network_id], timeout=15)
 
 
 def run(repo, case):
@@ -172,14 +192,20 @@ def run(repo, case):
     print(f"private allocation: {root} (retain for evidence and cleanup checks)", flush=True)
     env = run_env(root)
     build, runner = test_args(case)
-    command = ["cargo", "test", *build]
-    cargo_run([*command, "--no-run"], repo, env, timeout=600)
+    build_log = root / "cargo-build.jsonl"
+    with build_log.open("w") as messages:
+        run_bounded(["cargo", "test", *build, "--no-run", "--message-format=json-render-diagnostics"],
+                    repo, env, timeout=600, stdout=messages)
+    with build_log.open() as messages:
+        binary = compiled_test(messages, CASES[case][0], root / "target")
+    # Translate only Cargo's argument separator; libtest gets the same flags.
+    command = [binary, *(arg for arg in runner if arg != "--")]
     verify_source(repo)
     journey = Journey(root, Path(docker).resolve())
     if case == "completion-replay":
         with completion_postgres(journey, identity[PG]) as address:
             env[CASES[case][2]] = address
-            cargo_run([*command, *runner], repo, env, timeout=180)
+            run_bounded(command, repo, env, timeout=180)
         return
     # Journey's PostgreSQL server has no published port and uses a tmpfs.
     with journey.server(identity[PG], expected_major=16) as version:
@@ -195,7 +221,7 @@ def run(repo, case):
                 inbox = root / "inbox"
                 inbox.mkdir(mode=0o700)
                 env.update(RUSTFLOW_TEST_MINIO=endpoint, RUSTFLOW_TEST_ORDERED_SCRATCH=str(inbox))
-            cargo_run([*command, *runner], repo, env, timeout=180)
+            run_bounded(command, repo, env, timeout=180)
 
 
 def main():
@@ -214,7 +240,16 @@ def main():
         if args.run_authorized:
             if any(os.environ.get(key) for key in ("DOCKER_HOST", "DOCKER_CONTEXT")):
                 raise ValueError("unset ambient Docker endpoint overrides")
-            run(repo, args.case)
+            def terminate(_signum, _frame):
+                raise KeyboardInterrupt
+
+            previous = signal.signal(signal.SIGTERM, terminate)
+            try:
+                run(repo, args.case)
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+    except KeyboardInterrupt:
+        parser.exit(130, "combined store fixture interrupted; verify retirement of the printed allocation\n")
     except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(2, f"combined store fixture: {error}\n")
 
