@@ -731,20 +731,9 @@ comparison or matching ABI alone cannot authorize arbitrary pickle or code.
 The supplied interpreters and their standard libraries are trusted test
 inputs. The fixture does not claim sandboxing or package attestation.
 
-The first missing producer for an actual retained named launch is a
-**committed workspace Definition output port carrying an authoritative ordinary
-object codec selection**. SDK `Output` and
-`task_output::validate_runtime_contract` admit only managed JSON/file v1;
-the reviewed named YAML front end and `ordinary_named::lower_definition`
-narrow this further to JSON v1.
-Rehashing a checked Definition after changing `right` to pickle still returns
-`UNSUPPORTED_OUTPUT_CONTRACT`. The reviewed launch would also need
-independent executable-decoder and compatible-environment evidence tied to
-the exact attempt: `named_returns::local_shape` and the SDK named child are
-JSON-only. The fixture supplies a private pin to the non-preview embedding
-instead of bypassing those gates. It does not run the SDK named claim or
-permission exchange, accept a native consumer receipt, or change either the
-retained selector or the generic installed worker.
+That embedding supplies its pins separately from the workspace Definition.
+It does not run the SDK named claim or permission exchange, accept a native
+consumer receipt, or change the retained selector or generic installed worker.
 
 Run on Linux x86_64 with private local storage and pre-provisioned CPython:
 
@@ -753,6 +742,60 @@ export RF_NAMED_MIXED_PYTHON=/absolute/path/to/python3.14
 export RF_NAMED_MIXED_WRONG_PYTHON=/absolute/path/to/python3.13
 cargo test --offline --locked -j2 -p flow-store --test native_named_acceptance \
   -p flow-core --test ordinary_named -- --include-ignored
+```
+
+### Private mixed-codec Definition construction
+
+The `trusted_builder` example's `build-reviewed-named-codec` is a separate
+**metadata-only construction entry**. It pins one Definition ID in the
+example binary, independently of the offered Definition, and pins the exact
+reviewed Python capture and environment. It uses the existing trusted-compile
+approval and supervised SDK compile to witness the implementation and graph.
+The witness must match the entire reviewed Definition after changing only
+`producer.right` from JSON to pickle and recomputing the ID. Python source-map
+spans are not used to attribute that owner-authored change to the witness.
+The existing construction transaction commits the exact offered Definition;
+the plan is projected from authenticated construction readback, including on
+a new owner reopening the same request. The test does not invoke either task.
+
+The Definition carries each required slot's codec ID and version in its
+existing `OutputContract`. The closed candidate mapping pins the remaining
+`ObjectCodec` fields (producer JSON v1 at 8 bytes, built-in pickle v1 at 32,
+no module); these are **fixed candidate ceilings**, not general authorable
+Definition fields. `ordinary_named::lower_reviewed_mixed_definition` checks
+the actual Definition graph and ID and reuses the existing runtime validation
+on a scratch JSON compatibility view. The scratch ID never becomes a port
+owner. The resulting `NamedPlan` ties `producer.right` and `consumer.payload`
+to the mixed Definition ID and selects right's exact descriptor, not left's
+or the consumer's own JSON result descriptor. Stale IDs, rehashed but
+unreviewed Definitions, sibling selection, source byte substitutions, and
+unreviewed interpreters/environments are refused. Neither this declaration
+nor its receipt is decode approval; this path accepts no object bytes and
+never loads pickle.
+
+The ordinary `lower_definition`, SDK `Output`, and
+`task_output::validate_runtime_contract` still refuse the mixed slot;
+the reviewed YAML authoring path is unchanged. Before adopting a general
+Definition descriptor, coordinate the shared validator and schema with
+workflow/task candidate admission, normalization/file staging, completion
+proposal validation, and SDK Python/YAML declaration consumers. Before an
+installed mixed-codec run, the retained launch must bind reviewed executable
+decoder and compatible-environment evidence to the exact attempt, and
+`named_returns::local_shape` and the SDK named child must preserve the pinned
+slot descriptors through encoding, fenced acceptance, selected input
+verification and decoding. No public launch, worker wire, native SQL format,
+or PostgreSQL changes are part of this proof.
+
+Focused Linux x86_64 private build and test (set `RF_NAMED_PLAN_PYTHON` to the
+reviewed CPython 3.13 interpreter):
+
+```sh
+export CARGO_TARGET_DIR=/tmp/opencode/r32-window2-named-codec-definition-target
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --offline --locked -j1 \
+  -p flow-cli -p flow-runtime -p flow-store --bin flow \
+  --example trusted_builder --example execution_policy
+RF_NAMED_CODEC_TARGET="$CARGO_TARGET_DIR" \
+  python3 -B -m unittest discover -s tools/tests -p test_named_codec_definition.py -v
 ```
 
 ### Existing local named execution tests

@@ -18,6 +18,8 @@ use std::{
 
 #[path = "trusted_builder/named.rs"]
 mod named;
+#[path = "trusted_builder/named_codec.rs"]
+mod named_codec;
 #[path = "trusted_builder/named_yaml.rs"]
 mod named_yaml;
 
@@ -172,6 +174,7 @@ fn run(args: &[String]) -> Result<Value, Error> {
     }
     if ![
         "build",
+        "build-reviewed-named-codec",
         "build-reviewed-named-yaml",
         "build-trusted-results",
         "before-permission",
@@ -198,16 +201,30 @@ fn run(args: &[String]) -> Result<Value, Error> {
         &["interpreter", "source_path", "cwd", "capture_policy_id"],
     )?;
     let text = |field: &str| input[field].as_str().ok_or(Error("ARGUMENTS"));
-    let reviewed_yaml = match (args[1].as_str(), &args[6..]) {
-        ("build-reviewed-named-yaml", [yaml, review]) => Some(named_yaml::Review::read(
-            yaml,
-            review,
-            text("source_path")?,
-            Path::new(text("interpreter")?),
-            &profile,
-        )?),
-        ("build-reviewed-named-yaml", _) | (_, [_, ..]) => return Err(Error("ARGUMENTS")),
-        (_, []) => None,
+    let (reviewed_yaml, reviewed_codec) = match (args[1].as_str(), &args[6..]) {
+        ("build-reviewed-named-yaml", [yaml, review]) => (
+            Some(named_yaml::Review::read(
+                yaml,
+                review,
+                text("source_path")?,
+                Path::new(text("interpreter")?),
+                &profile,
+            )?),
+            None,
+        ),
+        ("build-reviewed-named-codec", [definition]) => (
+            None,
+            Some(named_codec::Review::read(
+                definition,
+                text("source_path")?,
+                Path::new(text("interpreter")?),
+                &profile,
+            )?),
+        ),
+        ("build-reviewed-named-yaml" | "build-reviewed-named-codec", _) | (_, [_, ..]) => {
+            return Err(Error("ARGUMENTS"));
+        }
+        (_, []) => (None, None),
     };
     let mut store = Store::open(Path::new(&args[2]), &profile)?;
     let construction_intent = "command:r128:77777777777777777777777777777777";
@@ -216,10 +233,17 @@ fn run(args: &[String]) -> Result<Value, Error> {
         command["operation"] = "build_reviewed_named_yaml".into();
         command["named_yaml"] = review.provenance();
     }
+    if let Some(review) = &reviewed_codec {
+        command["operation"] = "build_reviewed_named_codec".into();
+        command["named_codec"] = review.provenance();
+    }
     if args[1] == "build-trusted-results" {
         command["arguments"]["result_reporting"] = "TRUSTED_PYTHON_V1".into();
     }
     if let Some(receipt) = store.construction_outcome(construction_intent, &command)? {
+        if let Some(review) = &reviewed_codec {
+            return review.report(&receipt, &profile);
+        }
         if reviewed_yaml.is_some() {
             return Ok(receipt);
         }
@@ -240,9 +264,10 @@ fn run(args: &[String]) -> Result<Value, Error> {
         "command:r128:00000000000000000000000000000001",
         &source_policy,
     )?;
-    let source_bytes = match &reviewed_yaml {
-        Some(review) => review.python_bytes(),
-        None => &read(
+    let source_bytes = match (&reviewed_yaml, &reviewed_codec) {
+        (Some(review), _) => review.python_bytes(),
+        (_, Some(review)) => &review.source,
+        _ => &read(
             text("source_path")?,
             flow_store::source_capture_budget(&profile)?,
         )?,
@@ -264,7 +289,9 @@ fn run(args: &[String]) -> Result<Value, Error> {
     } else {
         None
     };
-    let environment = if let Some(review) = &reviewed_yaml {
+    let environment = if let Some(review) = &reviewed_codec {
+        review.environment.clone()
+    } else if let Some(review) = &reviewed_yaml {
         review.environment().clone()
     } else if args[1].starts_with("semantic-identity-") {
         python_builder::environment_for_source(
@@ -349,6 +376,14 @@ fn run(args: &[String]) -> Result<Value, Error> {
         )
         .map_err(|failure| failure.error())?;
     let observed = result.observe(&mut store, &launch)?;
+    if let Some(review) = reviewed_codec {
+        let proposal = review.proposal(observed.proposal(), &profile)?;
+        store.commit_construction(&store.stamp(), construction_intent, &proposal)?;
+        let retained = store
+            .construction_outcome(construction_intent, &command)?
+            .ok_or(Error("CONSTRUCTION_NOT_FOUND"))?;
+        return review.report(&retained, &profile);
+    }
     if let Some(review) = reviewed_yaml {
         let proposal = review.proposal(observed.proposal(), &profile)?;
         return store.commit_construction(&store.stamp(), construction_intent, &proposal);
