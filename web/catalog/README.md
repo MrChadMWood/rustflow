@@ -53,6 +53,11 @@ archive scan. It does not read artifact bytes or change a static generation.
 Verdicts are native accepted check evidence, not check declarations, proof of
 actual input consumption, observed lineage, or gate decisions.
 
+Trusted Rust callers can use `PostgresTasks::read_catalog_version_check` for
+the same evidence on PostgreSQL. It checks the exact active deployment and
+reads the subject and evaluation in one read-only snapshot. It returns typed
+native evidence; the CLI command above is SQLite-only.
+
 ### Opt in to acknowledged native history
 
 Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after
