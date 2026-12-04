@@ -18,6 +18,48 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Private SQLite exact upstream lineage (R32-M5-02)
+
+The store unit-test build can traverse upstream from an **acceptance event and
+asset coordinate ID**. The historical publication lookup authenticates the
+selected root and binding at the event's original cut. A later publication of
+the same coordinate cannot redirect that read. The lookup still verifies the
+existing publication chain and map; it is not a constant-time catalog lookup.
+
+Each hop reuses the DATA proof validator behind direct materialization
+dependencies, at the consumer's original admission cut. The indexed native
+completion and output slot must match the original command, attempt, output
+name and Result ID. The Result ID is an equality check, never a reverse lookup.
+Intermediate outputs do not have to be published. The graph retains each
+consumer's input name and proof, including any pinned partition mapping, while
+visiting a shared physical output only once.
+
+`COMPLETE_NATIVE_DATA` means the graph exhausted the supported **supplied
+native DATA** links, at whole-producing-task precision. It is not evidence of
+an actual read or per-output/column derivation. Declared dependencies and
+OpenLineage observations are not traversal edges. A named collection proof is
+retained as `COLLECTION_NOT_TRAVERSED` with no upstream node and an
+`INCOMPLETE` graph; a family template is not a physical output identity.
+`NO_ACCEPTED_BINDING` means the coordinate was not bound at the requested
+event, not that it had no dependencies. Missing or contradictory required
+native evidence fails the read. Limits and deadline errors return no graph
+rather than a truncated success. Resolution and all hops share one inherited
+read operation and its bounds.
+
+The genuine SQLite fixture commits a three-hop native diamond with equal
+Result IDs on distinct command/attempt/output tuples, republishes the same
+coordinate from an equal-Result sibling output, and exercises exact and one-short
+inherited work budgets. Collector fixtures check the unsupported frontier
+against genuine retained collection proofs, separately from publication.
+Process and worker messages are synthetic; no installed reader, archive
+format, engine activation, or schema change is involved.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  CARGO_TARGET_DIR=/tmp/opencode/r32-exact-lineage-target \
+  cargo test --offline --locked -j1 -p flow-store --lib exact_accepted_upstream_lineage
+```
+
 The [SQLite ordinary cooperative deferral candidate](../ordinary-sqlite-deferral.md)
 exercises a private fenced producer and consumer on the existing claim path
 in opt-in format 72. Default format 70 does not support it; an explicit
