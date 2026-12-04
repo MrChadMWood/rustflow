@@ -1,4 +1,4 @@
-"""SDK/CLI checks at the passive YAML projection and ordinary worker boundaries."""
+"""SDK/CLI checks at the YAML projection and ordinary execution boundaries."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
@@ -98,6 +98,31 @@ class LocalYamlSDK(unittest.TestCase):
         self.assertEqual(updated["source"], lowered.replace(digest, sha256(self.yaml.read_bytes()).hexdigest()))
         self.assertEqual(self.source.read_bytes(), _PYTHON.encode())
 
+    def test_resume_reuses_run_frame_and_native_report_contract(self):
+        run_args, run_frame = local._run_request(
+            self.source, None, 2, postgres=True, yaml=self.yaml,
+        )
+        report = {"version": 1, "tasks": dict.fromkeys(
+            ("gate", "join", "root"), {"status": "pending"},
+        )}
+
+        def resume(request, *, capture, diagnostic=False):
+            args, frame = request
+            if args == ["authoring-yaml"]:
+                return self.project(request, capture=capture, diagnostic=diagnostic)
+            self.assertEqual(args, ["resume", *run_args[1:]])
+            self.assertEqual(frame, run_frame)
+            return subprocess.CompletedProcess(args, 1, stdout=local._encode(report))
+
+        self.native.side_effect = resume
+        with self.assertRaises(local.LocalRunIncomplete) as incomplete:
+            local.resume(self.source, postgres=True, yaml=self.yaml, workers=2)
+        self.assertEqual(incomplete.exception.report, report)
+        self.assertEqual(_local_cli.main([
+            "resume", str(self.source), "--yaml", str(self.yaml), "--postgres",
+            "--workers", "2",
+        ]), 1)
+
     def test_lowering_refuses_with_original_coordinates_before_run(self):
         cases = (
             ("def missing(): return None", r"YAML line 9, column 3: task needs"),
@@ -113,9 +138,10 @@ class LocalYamlSDK(unittest.TestCase):
             with self.subTest(ending=ending):
                 self.native.reset_mock()
                 self.source.write_bytes(_PYTHON.replace("def gate(): return None", ending).encode())
-                with self.assertRaisesRegex(ValueError, diagnostic):
-                    local.run(self.source, self.db, yaml=self.yaml)
-                self.native.assert_called_once()
+                for execute in (local.run, local.resume):
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        execute(self.source, self.db, yaml=self.yaml)
+                self.assertEqual(self.native.call_count, 2)
                 self.assertFalse(self.db.exists())
 
     def test_refuses_unusable_native_projections_before_lowering(self):
@@ -144,21 +170,34 @@ class LocalYamlSDK(unittest.TestCase):
                 self.assertFalse(self.db.exists())
 
     def test_bounds_and_unsupported_options_refuse_before_subprocess(self):
-        for args in ({"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3}, {"postgres": True}):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                local.run(self.source, self.db, yaml=self.yaml, **args)
-        for verb in ("resume", "resume-linked", "rerun", "materialize"):
+        for execute in (local.run, local.resume):
+            for args in (
+                {"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3},
+                {"postgres": True}, {"deferral": True},
+            ):
+                with self.subTest(execute=execute, args=args), self.assertRaises(ValueError):
+                    execute(self.source, self.db, yaml=self.yaml, **args)
+        for verb, options in (
+            ("resume-linked", ["--db", str(self.db), "--repair-source", "repair.py"]),
+            ("rerun", ["--from-db", str(self.db), "--task", "root", "--dry-run"]),
+            ("materialize", ["--asset", "key", "--dry-run"]),
+        ):
             with self.subTest(verb=verb), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                _local_cli.main([verb, str(self.source), "--yaml", str(self.yaml), "--db", str(self.db)])
+                _local_cli.main([verb, str(self.source), "--yaml", str(self.yaml), *options])
             self.assertEqual(error.exception.code, 2)
-        for option in ("--artifact-root", "--placement"):
-            with self.subTest(option=option), redirect_stderr(io.StringIO()) as error:
-                self.assertEqual(_local_cli.main([
-                    "run", str(self.source), "--yaml", str(self.yaml), "--db", str(self.db),
-                    option, "private-path-not-in-output",
-                ]), 2)
-            self.assertIn("YAML execution", error.getvalue())
-            self.assertNotIn("private-path-not-in-output", error.getvalue())
+        for verb in ("run", "resume"):
+            for extras, diagnostic in (
+                (["--artifact-root", "private-path-not-in-output"], "YAML execution"),
+                (["--placement", "private-path-not-in-output"], "YAML execution"),
+                (["--deferral"], "--deferral requires unconfigured scalar Python"),
+            ):
+                with self.subTest(verb=verb, extras=extras), redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(_local_cli.main([
+                        verb, str(self.source), "--yaml", str(self.yaml),
+                        "--db", str(self.db), *extras,
+                    ]), 2)
+                self.assertIn(diagnostic, error.getvalue())
+                self.assertNotIn("private-path-not-in-output", error.getvalue())
         self.yaml.write_bytes(b"#" * (local._SOURCE_LIMIT + 1))
         with self.assertRaisesRegex(ValueError, "64 KiB"):
             local.plan(self.source, yaml=self.yaml)

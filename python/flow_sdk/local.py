@@ -1344,10 +1344,10 @@ def _execution_request(
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
     if yaml is not None and (
-        command != "run" or artifact_root is not None or placement is not None
+        command not in ("run", "resume") or artifact_root is not None or placement is not None
         or repair_source is not None
     ):
-        raise ValueError("YAML execution supports only ordinary run without placement or artifacts")
+        raise ValueError("YAML execution supports only ordinary run and resume without placement or artifacts")
     artifact_args = []
     if artifact_root is not None:
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
@@ -2078,8 +2078,8 @@ def run(
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
     Pass ``yaml=PATH`` to use a scalar YAML DAG over unadorned functions.
-    YAML is supported for plan and fresh run only, without artifacts or
-    placement; it uses the same ordinary worker as decorator authoring.
+    YAML uses the same ordinary worker as decorator authoring, without
+    artifacts or placement. To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful
     task's report contains a local ArtifactRef in "artifact" instead of a
@@ -2970,7 +2970,7 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
 
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    max_attempts=None, deferral=False,
+    yaml=None, max_attempts=None, deferral=False,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -2984,6 +2984,9 @@ def resume(
     SQLite object plans with one worker may use ``max_attempts=1``.
     PostgreSQL object plans support only unconfigured built-in JSON v1 and
     require the original local CAS bytes for pending consumers.
+    For an ordinary scalar YAML run, pass the implementation file as source
+    and the manifest as ``yaml=PATH``. Both must match the original bytes.
+    YAML continuation does not support placement, artifacts, or deferral.
 
     For an authored format-72 SQLite run, pass ``deferral=True`` again.
     The original absolute cutoff still applies, and future wakes return incomplete.
@@ -2993,7 +2996,7 @@ def resume(
     if _deferral_selected(deferral):
         return _run_deferral(
             "resume", db, postgres=postgres, source=source, workers=workers,
-            incompatible=any(v is not None for v in (artifact_root, placement, max_attempts)),
+            incompatible=any(v is not None for v in (artifact_root, placement, yaml, max_attempts)),
         )
     return _report(
         _native(
@@ -3003,6 +3006,7 @@ def resume(
                 workers,
                 postgres=postgres,
                 command="resume",
+                yaml=yaml,
                 artifact_root=artifact_root,
                 placement=placement,
                 max_attempts=max_attempts,

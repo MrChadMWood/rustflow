@@ -43,7 +43,7 @@ flow inspect --db run.sqlite
 list as `flow list ... --json`: names, direct input bindings, `after` edges and
 the default `all_success` trigger. Listing validates both files through the
 same passive YAML plan path, without importing `tasks.py`, dispatching work, or
-opening a store. It does not enable YAML rerun or other execution routes.
+opening a store.
 
 For an ordering dependency that passes no value, use `after: [read_flag]`
 instead of an input binding. Both kinds of dependency require a successful
@@ -51,8 +51,21 @@ parent. To run on the supported local PostgreSQL path, use the
 [Unix-socket setup](postgres-preview.md) and replace `--db run.sqlite` with
 `--postgres`. Inspection does not need either authoring file.
 
+After the original runner exits, use both exact original files to
+[continue the same run](ordinary-resume.md):
+
+```sh
+flow resume tasks.py --yaml dag.yaml --db run.sqlite
+```
+
+The SDK equivalent is `flow_sdk.local.resume("tasks.py", yaml="dag.yaml", db="run.sqlite")`.
+The original Python bytes and the digest of the exact YAML bytes are part of
+the native plan pin. Even a comment-only manifest change is refused; identical
+task declarations alone are not enough. Accepted producers do not run again.
+
 Each producer names a matching top-level function without decorators. The
 supported output is `result`, with an ordinary `None`, Boolean, or signed
-64-bit integer value. This route does not support YAML resume, rerun,
-materialization, assets, retries, deadlines, placement, groups, mapped inputs,
-or prepared projects. Existing Python-authored routes are unchanged.
+64-bit integer value. This route does not support YAML rerun, linked resume
+or repair, materialization, artifacts, assets, retries, deadlines, deferral,
+placement, groups, mapped inputs, or prepared projects. Existing
+Python-authored routes are unchanged.
