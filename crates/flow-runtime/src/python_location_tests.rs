@@ -22,6 +22,110 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn fixed_location_verification_is_not_tree_evidence() {
+    let fixture = Fixture::new();
+    // Exercise the fixed branch without requiring a particular host path.
+    // This is not even a valid relocated layout (lib exists but bin does not).
+    let location = Location {
+        executable: fixture.0.join(EXE),
+        relocated_root: None,
+    };
+    assert_eq!(location.verify_import_tree(), Ok(None));
+}
+
+#[test]
+fn unreviewed_tree_is_not_observed() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.0.join("bin")).unwrap();
+    let executable = fixture.0.join(EXE);
+    File::create(&executable).unwrap();
+    fs::write(fixture.0.join("lib/os.py"), b"unreviewed").unwrap();
+    let location = Location {
+        executable,
+        relocated_root: Some(fixture.0.clone()),
+    };
+    assert_eq!(location.verify_import_tree(), Err(MISMATCH));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires RUSTFLOW_TEST_FIXED_PYTHON pointing to the reviewed local installation"]
+fn reviewed_local_bytes_produce_registration_pin() {
+    use crate::python_worker::ObservedInterpreter;
+    use std::io::{Seek, Write};
+
+    // Prepare a private byte-only copy; do not launch Python or alter the input.
+    fn copy_lib(source: &Path, destination: &Path, relative: &Path) {
+        for entry in fs::read_dir(source.join(relative)).unwrap() {
+            let entry = entry.unwrap();
+            let child = relative.join(entry.file_name());
+            if entry.file_name() == "__pycache__"
+                || [
+                    "lib/pkgconfig",
+                    "lib/libpython3.13.so",
+                    "lib/python3.13/site-packages",
+                ]
+                .iter()
+                .any(|skip| child == Path::new(skip))
+            {
+                continue;
+            }
+            let ty = entry.file_type().unwrap();
+            if ty.is_dir() {
+                fs::create_dir(destination.join(&child)).unwrap();
+                copy_lib(source, destination, &child);
+            } else {
+                assert!(ty.is_file(), "unexpected fixture entry: {child:?}");
+                fs::copy(entry.path(), destination.join(&child)).unwrap();
+            }
+        }
+    }
+
+    let fixed = Location::select(Path::new(
+        &std::env::var_os("RUSTFLOW_TEST_FIXED_PYTHON").expect("reviewed local Python path"),
+    ))
+    .unwrap();
+    assert_eq!(fixed.verify_import_tree(), Ok(None));
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.0.join("bin")).unwrap();
+    let executable = fixture.0.join(EXE);
+    fs::copy(&fixed.executable, &executable).unwrap();
+    copy_lib(
+        fixed.executable.ancestors().nth(2).unwrap(),
+        &fixture.0,
+        Path::new("lib"),
+    );
+
+    let location = Location::select(&executable).unwrap();
+    let image = ObservedInterpreter::capture(&executable).unwrap();
+    let (class, tree) = location
+        .verify_import_tree()
+        .unwrap()
+        .unwrap()
+        .into_pin_parts();
+    assert_eq!(
+        (class, image.digest(), tree.as_str()),
+        (
+            "INTERNAL_CPYTHON_313_LINUX_X86_64_GNU_RELOCATION_V1",
+            "sha256:8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f",
+            "sha256:6ebc62f0d78b5b5356b1a4c05e0d99789d080c262933a2bc8ea5161a984e8644",
+        )
+    );
+
+    // Change a byte without changing the entry count or total size.
+    let mut stdlib = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fixture.0.join("lib/python3.13/os.py"))
+        .unwrap();
+    let mut byte = [0];
+    stdlib.read_exact(&mut byte).unwrap();
+    stdlib.rewind().unwrap();
+    stdlib.write_all(&[byte[0] ^ 1]).unwrap();
+    assert_eq!(location.verify_import_tree(), Err(MISMATCH));
+}
+
+#[test]
 fn tree_entry_cap_charges_pending_siblings_across_directories() {
     let fixture = Fixture::new();
     let lib = fixture.0.join("lib");
