@@ -196,8 +196,8 @@ inconsistent point evidence refuses rather than appearing absent. The read
 does not traverse prior attempts, validate resolution audit history, or cover
 the special preview materialization route. Neither a declaration nor a hold
 is asset coverage, and absence of a hold is not proof of settlement or
-physical stop. These records do not grant current authority. This evidence is
-not serialized into the static export.
+physical stop. These records do not grant current authority. Do not append
+standalone point reads to any existing export.
 
 The SQLite point test creates its own disposable WAL database:
 
@@ -215,7 +215,7 @@ cargo test --offline --locked -p flow-store-postgres --lib \
   -- --ignored --exact
 ```
 
-An internal fixture passes that PostgreSQL read result to the **same** catalog
+An internal fixture passes the PostgreSQL accepted-run read to the **same** catalog
 projection, sealing and local publication code as the SQLite CLI. It closes
 the reader before export, emits native-only v1 pages, and leaves archive and
 observation coverage unknown. The read-result digest uses a PostgreSQL domain
@@ -225,9 +225,9 @@ command, connection configuration or credential path is added.
 To check the complete fixture, use a fresh `catalog_static` database in an
 isolated PostgreSQL 16.4 instance listening on a private Unix socket. Set
 `CATALOG_PG_SOCKET` to that socket directory, `CATALOG_PG_CAS` to an empty
-private local CAS directory, and `CATALOG_PG_OUTPUT` to `HTTP_ROOT/catalog`
-(an existing empty directory dedicated to serving the export). The fixture
-uses the disposable `postgres` role to set up acceptance and a SELECT-only
+owner-only (`0700`) local CAS directory, and `CATALOG_PG_OUTPUT` to
+`HTTP_ROOT/catalog` (an existing empty directory dedicated to serving the
+export). The fixture uses the disposable `postgres` role to set up acceptance and a SELECT-only
 role to read it. Do not point it at an existing deployment.
 
 ```sh
@@ -242,6 +242,42 @@ With prepared Playwright/Chromium, the browser test verifies exact run and
 asset lookup, accepted attempt identity, unknown lineage, and GET-only access
 to the pinned generation on the stock static HTTP handler. Keep private
 fixture inputs and logs outside the served directory.
+
+For exact invocation evidence, the internal
+`PostgresTasks::read_catalog_export` adapter takes the same accepted-run
+selection and up to 64 strictly sorted, distinct native `(run, revision,
+task)` triples belonging to that run. It refuses points on the dedicated
+preview materialization run. The accepted-run scan and exact point reads
+share one read-only repeatable-read transaction and capture time. Full
+receipts must agree between the two reads, and the point validator checks
+hold/attempt/receipt consistency separately. Invalid or inconsistent
+selections refuse the entire read; an exact miss is retained.
+Neither the read nor the fixture supplies archive/observation joins,
+retention protection, current authority, or a public PostgreSQL exporter.
+
+The `catalog_holds` test above commits an audited release from a second
+session between reading the accepted run and its invocation points. The
+original snapshot still returns the exact receipt and hold; the successor
+returns the same receipt without that hold. Invalid selectors, a wrong
+deployment and contradictory evidence refuse. To check the private
+static preview, use a fresh `catalog_static_holds` database on the same
+kind of disposable socket-only instance and a separate empty
+`CATALOG_PG_OUTPUT=HTTP_ROOT/catalog`. No CAS is needed for this fixture:
+
+```sh
+cargo test --offline --locked -j 1 -p flow-cli --bin flow \
+  commands::catalog::postgres_fixture::postgres_static_invocation_generations \
+  -- --ignored --exact --nocapture > fixture-holds.log
+# Stop the disposable PostgreSQL instance first.
+python3 -B web/catalog/postgres_browser_test.py HTTP_ROOT fixture-holds.log --invocations
+```
+
+This uses the existing v1 page producer and browser. The test replays the
+two captured roots with only static HTTP running: an open view lazily
+reads the original held generation, while a fresh view reads the
+hold-free successor and the same receipt. Both read only their own
+generation's pages by GET. This is a native-only fixture, not an installed,
+public, or managed PostgreSQL export route.
 
 Focused PostgreSQL check (two disposable empty databases named
 `catalog_tasks` and `catalog_assets` on an isolated 16.4 Unix-socket fixture,
@@ -347,7 +383,7 @@ and identity-bearing (including its namespace); not a display label or URL.
     64 lowercase hex digits: the SHA-256 of the domain-tagged bounded selection
     (deployment, projected run including any exact invocation points and
     their capture time, exact accepted receipt identities, named materialization
-    identities, and any selected archive pins) taken under one native SQLite transaction. It
+    identities, and any selected archive pins) taken under one native read transaction. It
     identifies these read results, not a global sequence, snapshot signature,
     resumable as-of token, or coverage claim about unselected state. Neither
     kind is a wall clock or an object modification sequence.
@@ -426,8 +462,9 @@ The optional run-detail member is
 `invocation_evidence: {format: "rustflow.catalog-invocation-evidence/1", points: [...]}`.
 It is inline in the sealed run detail, not a new root, link or collection.
 An omitted member is unknown; an explicit empty list means no exact
-invocations selected. The synthetic fixture and the opt-in SQLite exporter
-produce this projection. The managed and PostgreSQL paths do not.
+invocations selected. The synthetic fixture, opt-in SQLite exporter and
+private PostgreSQL invocation fixture produce this projection. The managed
+path does not.
 
 - Up to 64 unique exact triples, each with the typed `invocation-sqlite`
   point shape `{invocation: {run, revision, task}, found, captured_at,
