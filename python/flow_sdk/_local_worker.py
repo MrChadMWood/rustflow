@@ -33,6 +33,7 @@ from .local import (
     _reject_objects,
     _reject_subsettable,
     _scalar,
+    _semantic_yield_producer,
     _subset_pair_producer,
     _subset_producer,
     _task_entries,
@@ -403,7 +404,19 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     # Inline input bytes have their own limit, independent of the output batch.
     inputs = {key: _input_value(value, artifacts) for key, value in inputs.items()}
     parameter = "requested_assets" if pair else "requested_asset" if singular else None
-    code, tasks = _plan(message["source"], subset_parameter=parameter)
+    code, tasks = _plan(
+        message["source"], subset_parameter=parameter,
+        allow_semantic_yield=parameter is None and object_io is _NO_OBJECT_IO,
+    )
+    collect_yields = False
+    if any("semantic_yield" in options for options in tasks.values()):
+        producer = _semantic_yield_producer(_task_entries(tasks))
+        if name == producer["name"]:
+            if not artifacts or inputs or materialization_assets != producer["assets"]:
+                raise ValueError("semantic yield requires exact admitted batch slots")
+            collect_yields = True
+        elif artifacts or materialization_assets is not None:
+            raise ValueError("semantic yield followers require ordinary scalar requests")
     if _has_objects(tasks.values()):
         if artifacts or parameter is not None or materialization_assets is not None:
             raise ValueError("invalid route for object worker request")
@@ -450,7 +463,33 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         # A two-input batch requires the exact static materialization graph.
         # A scalar-compatible frame alone does not prove distinct ordinary roots.
         _materialization_graph(_task_entries(tasks))
+    if collect_yields:
+        materialization_assets = _YieldSlots(materialization_assets)
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
+
+
+class _YieldSlots(tuple):
+    """The worker's validated semantic mode and exact required slots, not a wire field."""
+
+
+def _collect_yields(generator, slots):
+    if type(generator) is not types.GeneratorType:
+        raise ValueError("semantic yield task must produce a synchronous generator")
+    outputs = {}
+    total = 0
+    for record in generator:
+        if type(record) is not tuple or len(record) != 2:
+            raise ValueError("invalid semantic yield record")
+        key, data = record
+        if type(key) is not str or type(data) is not bytes or key not in slots or key in outputs:
+            raise ValueError("invalid or duplicate semantic yield slot")
+        total += len(data)
+        if total > _ARTIFACT_LIMIT:
+            raise ValueError("semantic yield byte budget exceeded")
+        outputs[key] = data
+    if len(outputs) != len(slots):
+        raise ValueError("missing required semantic yield slots")
+    return outputs
 
 
 class _FixtureDefer:
@@ -570,6 +609,10 @@ def _execute(
         return {"version": 1, "status": "failed"}
     try:
         value = function(**inputs)
+        if type(materialization_assets) is _YieldSlots:
+            # Nothing leaves the worker until normal exhaustion. Exact slot
+            # membership and uniqueness bound the record count as we iterate.
+            value = _collect_yields(value, materialization_assets)
     except RetryTask as exc:
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}

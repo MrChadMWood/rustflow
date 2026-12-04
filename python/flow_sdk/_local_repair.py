@@ -24,6 +24,7 @@ from .local import (
     _reject_extended_retry,
     _reject_objects,
     _reject_subsettable,
+    _semantic_yield_producer,
     _subset_pair_producer,
     _subset_producer,
     _task_entries,
@@ -128,7 +129,16 @@ def _verify(raw):
     ):
         parameter = next(iter(message.keys() - static_fields), None)
         subset_parameter = parameter if parameter in ("requested_asset", "requested_assets") else None
-        _, tasks = _plan(message["original"], subset_parameter=subset_parameter)
+        expected = message["tasks"]
+        semantic_yield = parameter is None and type(expected) is list and any(
+            type(entry) is dict and "semantic_yield" in entry for entry in expected
+        )
+        _, tasks = _plan(
+            message["original"], subset_parameter=subset_parameter,
+            allow_semantic_yield=semantic_yield,
+        )
+        if semantic_yield:
+            _semantic_yield_producer(_task_entries(tasks))
         if parameter is not None:
             _reject_objects(tasks.values())
             _reject_deadlines(tasks.values())
