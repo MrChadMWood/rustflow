@@ -189,7 +189,9 @@ def mapped_journey(provider_module):
     assert failure["previous_source_turn"] == intent(7)
     assert failure["occurrences"] == [] and failure["capture_bytes"] == ""
     assert failure["projection_delta"] == []
-    assert failure["cuts"]["ingested"] == failure["cuts"]["applied"] == turn_data(local_applied["turn"])["input_cut"]
+    prior = turn_data(local_applied["turn"])
+    assert failure["progress"] == prior["progress"]
+    assert failure["cuts"]["ingested"] == failure["cuts"]["applied"] == prior["input_cut"]
 
     shutil.rmtree(local.directory)
     for path in ("p/s", "p/config", "p/ca.pem", "payload"):
@@ -252,10 +254,10 @@ def turn_data(turn):
 
 
 class LocalProducer:
-    directory = Path("local-source")
     source = intent(5)
 
     def __init__(self, sealed):
+        self.directory = Path("local-source").absolute()
         # Reuse the pinned framing and support inventory from the S3
         # registration, but enroll a separate local source and authority.
         self.registration = dict(
@@ -399,6 +401,8 @@ def inspect_offline(initialized, selection, singleton_catalog, local, local_appl
         assert cut["scope"] == "OBSERVATION_WORKSPACE_ONLY" and cut["native_authority"] is False
         assert (cut["as_of_cut"], cut["workspace_id"]) == (view["as_of_cut"], initialized["workspace_id"])
         assert (cut["catalog_intent"], cut["source_intent"], cut["source_id"]) == (catalog, source, offsets[0][0])
+        registration = public_inspection("intent", "--intent", source)
+        assert cut["source_registration_record_id"] == registration["record"]["record_id"]
         assert cut["latest_source_turn"] == {"status": turn_data(latest)["status"], "receipt": receipt_ref(latest)}
         assert cut["applied_progress"] == {
             "receipt": receipt_ref(applied), "applied_input_cut": turn_data(applied)["input_cut"],

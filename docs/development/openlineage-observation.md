@@ -218,8 +218,8 @@ through the deployment-owned procedure below; the fixture then places a newer
 version with different bytes at the same key. Require exactly one GET for the
 retained version, four occurrence receipts at offsets 0/260/716/1051, passive
 `COMPLETE`, and exact receipt recovery with the service and reader endpoint gone.
-The owner of the live
-fixture must supply the launcher, registration setup, role credentials and protected socket;
+The live fixture owner supplies the launcher, registration setup, role
+credentials and protected socket;
 the no-service test substitutes only the deployment connection and does not
 qualify those provisioned boundaries. No arbitrary S3 keys, latest fallback,
 or installed live result are implied.
@@ -437,8 +437,9 @@ version report, even from a producer allowed to PUT to the bucket.
    checks the payload identity and calls `ArtifactRef::s3`, `SealedS3::new`
    with frame count `4`, `sealed_s3::register` and `indexed::catalog` for the
    singleton catalog. The composed fixture uses a second catalog containing
-   the local and sealed registrations in that order. Setup gets its source/producer/generation names from
-   trusted configuration (fixed fixture values here). The seal and catalog are
+   the local and sealed registrations in that order. Setup gets its source,
+   producer and generation names from trusted configuration (fixed fixture
+   values here). The seal and catalog are
    separate journal commands. If setup's reply is lost, reconcile the retained
    intents and repeat only identical metadata setup as needed; a different
    seal for the same generation conflicts.
@@ -525,7 +526,7 @@ evidence for a newly composed cut.
 ```sh
 PYTHONPATH="$NATIVE_PROVIDER_FIXTURE_DEPS" "$PYTHON" -B -m unittest -v \
   tools.tests.observation_retained_provider_offline tools.tests.observation_enrollment_offline
-cargo test --offline --locked -j2 -p flow-runtime --lib \
+cargo test --offline --locked --jobs 1 -p flow-runtime --lib \
   --features operator-observation-reader provider_read::tests
 ```
 
