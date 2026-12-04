@@ -1,4 +1,4 @@
-//! One private operator invocation, no clock discovery, scheduler or worker.
+//! One trusted operator invocation, no clock discovery, scheduler or worker.
 use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_core::schedule::{
     DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, ScheduleAdmission,
@@ -7,7 +7,7 @@ use flow_core::schedule::{
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
-    native_task::{Deployment, TaskCommands, valid_key},
+    native_task::{Deployment, InvocationId, TaskCommands, valid_key},
     native_trigger::{CatalogTaskCut, MAX_TRIGGER_REQUESTS},
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
@@ -184,7 +184,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         Mode::empty(),
     )
     .map_err(|_| INVALID)?;
-    // Serialize this private entry in the same handoff directory, never a
+    // Serialize this entry in the same handoff directory, never a
     // deployment-wide scheduler lock. No waiting or creation of a lock file.
     fs::flock(
         &directory,
@@ -212,8 +212,14 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         let admitted = files
             .resolve_admission(&deployment, &schedule, &store, &mut meter)
             .map_err(wake_error)?;
-        json!({"acceptance": if accepted { "retained" } else { "inconclusive" },
-            "admission": if admitted.is_some() { "retained" } else { "inconclusive" }})
+        json!({
+            "acceptance": resolution(accepted.map(|result| {
+                evaluation(&result.id, result.observed_utc)
+            })),
+            "admission": resolution(admitted.map(|result| {
+                selection(&result.evaluation_id, &result.request_key, Some(&result.invocation))
+            })),
+        })
     } else {
         let input = config.wake.ok_or(INVALID)?;
         let cursor = store
@@ -235,6 +241,9 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             },
             &mut meter,
         )?;
+        let accepted = wake
+            .evaluation()
+            .map(|page| evaluation(&page.id, input.observed_utc));
         match files
             .wake(
                 &wake,
@@ -246,24 +255,56 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             )
             .map_err(wake_error)?
         {
-            WakeProgress::EvaluationReplay => json!({"status":"evaluation_replay"}),
+            WakeProgress::EvaluationReplay => json!({
+                "status": "evaluation_replay", "evaluation": accepted, "selected": null, "next": null,
+            }),
             WakeProgress::Discovery { next, selected } => {
-                let status = if let Some(command) = selected {
-                    match files
+                let (status, selected) = if let Some(command) = selected {
+                    let occurrence = command.occurrence();
+                    let (status, invocation) = match files
                         .admit(&command, &mut store, &schedule, &mut meter)
                         .map_err(wake_error)?
                     {
-                        ScheduleAdmission::Waiting => "waiting",
-                        ScheduleAdmission::Admitted(_) => "admitted",
-                    }
+                        ScheduleAdmission::Waiting => ("waiting", None),
+                        ScheduleAdmission::Admitted(invocation) => ("admitted", Some(invocation)),
+                    };
+                    (
+                        status,
+                        Some(selection(
+                            &occurrence.evaluation_id,
+                            &occurrence.request.key,
+                            invocation.as_ref(),
+                        )),
+                    )
                 } else {
-                    "no_candidate"
+                    ("no_candidate", None)
                 };
-                json!({"status":status,"next":next})
+                json!({"status":status,"evaluation":accepted,"selected":selected,"next":next})
             }
         }
     };
     Ok(data)
+}
+
+fn evaluation(id: &str, observed_utc: i64) -> Value {
+    json!({"id": id, "observed_utc": observed_utc})
+}
+
+fn selection(evaluation_id: &str, request_key: &str, invocation: Option<&InvocationId>) -> Value {
+    json!({
+        "evaluation_id": evaluation_id,
+        "request_key": request_key,
+        "invocation": invocation.map(|id| json!({"run": id.run, "revision": id.revision, "task": id.task})),
+    })
+}
+
+fn resolution(result: Option<Value>) -> Value {
+    let status = if result.is_some() {
+        "retained"
+    } else {
+        "inconclusive"
+    };
+    json!({"status": status, "result": result})
 }
 
 fn wake_error<E>(error: WakeError<E>) -> Error {

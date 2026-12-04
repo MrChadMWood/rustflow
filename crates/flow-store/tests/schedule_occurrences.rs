@@ -647,6 +647,7 @@ fn restrictive_umask_blocks_both_caller_native_writes() {
             .unwrap()
             .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
             .unwrap()
+            .is_some()
     );
     let key = &selected.occurrence().request.key;
     let admission_dir = directory("masked-admission");
@@ -686,8 +687,10 @@ fn restrictive_umask_blocks_both_caller_native_writes() {
         CallerCommandFiles::open(&positive_dir)
             .unwrap()
             .resolve_admission(&deployment, &schedule, &store, &mut meter)
-            .unwrap(),
-        Some(id)
+            .unwrap()
+            .unwrap()
+            .invocation,
+        id
     );
 }
 
@@ -743,9 +746,10 @@ fn caller_files_reopen_exact_commands_without_resuming_writes() {
     store.register_daily_schedule(&schedule).unwrap();
     let mut files = CallerCommandFiles::open(&miss).unwrap();
     assert!(
-        !files
+        files
             .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
             .unwrap()
+            .is_none()
     );
     assert!(matches!(
         files.wake(&wake, &mut store, &schedule, 0, 1, &mut meter),
@@ -772,6 +776,7 @@ fn caller_files_reopen_exact_commands_without_resuming_writes() {
         files
             .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
             .unwrap()
+            .is_some()
     );
     assert!(
         files
@@ -818,9 +823,10 @@ fn caller_files_reopen_exact_commands_without_resuming_writes() {
         .unwrap();
     let mut interrupted = CallerCommandFiles::open(&interrupted).unwrap();
     assert!(
-        !interrupted
+        interrupted
             .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
             .unwrap()
+            .is_none()
     );
     assert!(matches!(
         interrupted.wake(&no_page, &mut store, &schedule, 0, 1, &mut meter),
@@ -842,8 +848,10 @@ fn caller_files_reopen_exact_commands_without_resuming_writes() {
     assert_eq!(
         files
             .resolve_admission(&deployment, &schedule, &store, &mut meter)
-            .unwrap(),
-        Some(id.clone())
+            .unwrap()
+            .unwrap()
+            .invocation,
+        id
     );
     assert!(matches!(
         files.admit(&selected, &mut store, &schedule, &mut meter),
