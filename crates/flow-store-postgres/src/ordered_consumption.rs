@@ -34,6 +34,22 @@ struct Recipe {
 }
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
+impl Recipe {
+    fn new(exact: &ExactCaptureRequest, boundary: OrderedCaptureBoundary<'_>) -> Self {
+        Self {
+            exact: exact.canonical_json(),
+            edge: match boundary {
+                OrderedCaptureBoundary::Initial => None,
+                OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
+            },
+        }
+    }
+
+    fn encode(&self) -> Result<String, Error> {
+        serde_json::to_string(&(FORMAT, self)).map_err(|_| Error::Invariant)
+    }
+}
+
 struct Binding {
     source: String,
     policy: String,
@@ -160,14 +176,8 @@ impl PostgresTasks {
             flow_store::native_task::capture_order::coverage_after(request.cut, Some(*edge))
                 .map_err(Error::Selection)?;
         }
-        let recipe = Recipe {
-            exact: exact.canonical_json(),
-            edge: match boundary {
-                OrderedCaptureBoundary::Initial => None,
-                OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
-            },
-        };
-        let raw = serde_json::to_string(&(FORMAT, &recipe)).map_err(|_| Error::Invariant)?;
+        let recipe = Recipe::new(exact, boundary);
+        let raw = recipe.encode()?;
         validate(
             raw.len() <= ExactCaptureRequest::MAX_BYTES
                 && writes.namespace().as_str() == self.deployment.namespace
@@ -241,6 +251,103 @@ impl PostgresTasks {
         })
     }
 
+    /// Match the exact retained declaration in one active, read-only snapshot.
+    /// `false` means the invocation is absent; a different or incomplete
+    /// declaration refuses. A match is not readiness or replay authority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matches_ordered_gated_consumption(
+        &self,
+        deployment: &Deployment,
+        id: &InvocationId,
+        definition: &str,
+        scope: &ConsumptionScope,
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+        first: InitialBoundary<'_>,
+        writes: &WriteSet,
+    ) -> Result<bool, Error> {
+        let request = exact.as_request();
+        let Some([input]) = request.exact_inputs else {
+            return Err(Rejection::Invalid.into());
+        };
+        validate(
+            id.is_valid()
+                && valid_digest(definition)
+                && valid_key(first.commit)
+                && first.revision > 0,
+        )?;
+        if deployment != &self.deployment
+            || !scope.is_in_namespace(&deployment.namespace)
+            || writes.namespace().as_str() != deployment.namespace
+            || writes.scopes().is_empty()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let recipe = Recipe::new(exact, boundary);
+        let expected = recipe.encode()?;
+        validate(expected.len() <= ExactCaptureRequest::MAX_BYTES)?;
+        self.inspect(|tx| {
+            require_active_snapshot(tx)?;
+            let Some(stored) = read_invocation(tx, id, false)? else {
+                return Ok(false);
+            };
+            let Some((scope_pin, raw)) = read_recipe(tx, id)? else {
+                return Err(Rejection::Conflict.into());
+            };
+            let invocation = &stored.invocation;
+            if scope_pin != scope.digest()
+                || raw != expected
+                || invocation.definition != definition
+                || invocation.loss_policy != LossPolicy::Hold
+                || !stored.gated_dispatch
+                || stored.once_only
+                || stored.placement.is_some()
+                || !stored.predecessors.is_empty()
+                || !write_scope::matches_declaration(tx, id, Some(writes))?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+            let page = Self::read_capture_batches(
+                tx,
+                &deployment.namespace,
+                request.source,
+                request.cut,
+                request.after,
+                request.limit,
+            )?;
+            let selection = CaptureSelection::from_page(&deployment.namespace, &request, page)
+                .map_err(Error::Selection)?;
+            if selection.scope() != scope
+                || !matches!(selection.batches(), [selected]
+                    if selected.batch.capture.revision() == Some(first.revision)
+                    && selected.batch.commit == first.commit
+                    && selected.batch.materializations.len() == 1)
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            let operation = scope.application_digest(input).map_err(Error::Selection)?;
+            let expected_intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
+                .map_err(Error::Selection)?;
+            let (_, retained) =
+                consumption::read_protected_pins(tx, invocation, &deployment.namespace)?;
+            if retained.as_ref() != Some(&expected_intent) {
+                return Err(Rejection::Conflict.into());
+            }
+            // Validate the retained edge and capture coverage, not whether the
+            // predecessor is confirmed. Even a waiting declaration can match.
+            Self::check_order(
+                tx,
+                &deployment.namespace,
+                &active,
+                &expected_intent,
+                exact,
+                &recipe,
+            )?;
+            Ok(true)
+        })
+    }
+
     pub fn reserve_ordered_gated_consumption(
         &mut self,
         id: &InvocationId,
@@ -287,9 +394,7 @@ impl PostgresTasks {
         }
         let (format, recipe): (&str, Recipe) =
             serde_json::from_str(&raw).map_err(|_| Error::Invariant)?;
-        if format != FORMAT
-            || serde_json::to_string(&(FORMAT, &recipe)).ok().as_deref() != Some(&raw)
-        {
+        if format != FORMAT || recipe.encode()? != raw {
             return Err(Error::Invariant);
         }
         let exact =
