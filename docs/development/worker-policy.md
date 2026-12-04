@@ -197,8 +197,106 @@ returns `None`. The query separates `Unconfigured`, declared `Compatible`, and
 always `Unknown`. This is a native inspection seam, not an installed API.
 `PostgresTasks::explain_retained_placement` uses the same result types and claim
 policy predicate in a read-only `REPEATABLE READ` transaction. It also requires
-the exact invocation and registered worker incarnation. The focused parity
-fixture compiled offline; its live assertions have not run on this change.
+the exact invocation and registered worker incarnation.
+
+### Source-built PostgreSQL operator (local Linux only)
+
+Use this example to reopen one retained pair in a fresh process, without the
+planner or worker running. The store must already exist with an active
+deployment, registered incarnation and retained invocation. This example never
+initializes a store, registers workers, publishes policy, or attempts a claim.
+It is not installed, and stock prospective `explain` is unchanged.
+
+Before using it, the deployment owner reviews the endpoint, database, reader
+role, deployment and exact pair, then supplies a version-1 JSON profile:
+
+```json
+{
+  "version": 1,
+  "socket_dir": "/absolute/owner/private/socket",
+  "port": 5432,
+  "database": "flow_db",
+  "reader_role": "placement_reader",
+  "namespace": "example",
+  "deployment_incarnation": "deployment-one",
+  "run": "run",
+  "revision": "run-revision",
+  "task": "mapped-0",
+  "worker_incarnation": "exact-id-from-registration",
+  "worker_slot": "loader"
+}
+```
+
+- Provision a trusted local PostgreSQL Unix socket (no TCP) using peer
+  authentication for the dedicated reader login. The socket and its directory
+  must belong to the operator's effective UID, both with mode `0700`.
+  The profile must be an absolute path to a regular file with mode `0600` in
+  a directory with mode `0700`, both owned by that same UID. Prefixes must
+  be real directories owned by root or that UID, without group/other write
+  access (a root-owned sticky prefix such as `/tmp` is allowed). Symlinked
+  prefixes, profiles and endpoints are refused. This is one trusted local
+  owner, not isolation against code running with the same UID or against the
+  database administrator. Do not delegate profile creation to task code.
+- On the **already initialized** database, provision the reader with `CONNECT`
+  on that database, `USAGE` on `flow_native_v1` and `SELECT` on its `deployment`,
+  `invocation`, `worker`, `placement_head` and `placement_policy` tables.
+  Give it no ownership, write privileges, writable security-definer entry
+  points, or membership in elevated roles. Configure this OS/DB role mapping
+  in the server's local peer rules. The example does not administer or certify
+  server configuration. The fixture provisions the grants and proves that
+  the reader login cannot update the store even on a session with ordinary
+  transaction defaults.
+- Take all three invocation keys and the registered worker incarnation from
+  trusted native provisioning; the slot is an additional expected binding,
+  not an alias for the incarnation. The profile is limited to 4096 bytes;
+  unknown fields and unsupported versions refuse. Use lowercase ASCII
+  letters, digits and underscores (1–63 bytes) for the database and role.
+  There is no DSN, password, stdin request, environment fallback, or command
+  line identity override.
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/pg-placement-build.XXXXXX)
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+cargo build --offline --locked -j1 -p flow-store-postgres --example retained_placement
+"$CARGO_TARGET_DIR/debug/examples/retained_placement" "$OWNER_PROFILE"
+```
+
+Success prints one version-1 JSON line with the retained invocation,
+definition, deployment, worker incarnation and slot. `placement_revision` is
+the current policy snapshot's revision, not an attempt or cached profile
+revision. It is `null` when `policy` is `unconfigured`. `policy` can also be
+`compatible` (accepted declarations match) or `denied` (machine-readable
+`reasons`, such as `outside_allow_list` or `worker_not_accepted`, from that
+same snapshot). A denial is a successful advisory read. A fresh process
+using the same profile sees a committed group edit without changing the
+invocation or registration. Every successful read has `runtime: "unknown"`,
+independent of policy incompatibility, `liveness: "not_assessed"` and
+`admission_authority: false`.
+
+Missing or unsafe provisioning, an inactive or wrong deployment, an
+unregistered incarnation, a missing exact invocation, or a mismatched
+expected slot returns a nonzero exit with no report. No sibling, old
+revision, or alternate worker is substituted. There are short connection,
+statement and lock timeouts and a 15-second local process deadline (exit
+124); a timeout reports no compatibility or cleanup guarantee. The native
+snapshot and read-only login are used for the read, not for exercising any
+write capability.
+
+Run the separate-process regression from the repository root using the
+already-cached `postgres:16.4` image and Docker:
+
+```sh
+bash tests/postgres_retained_placement_fixture.sh
+```
+
+This uses a private Unix socket with no network and fresh disposable
+databases. It checks repeated exact reads across a group edit and a refused
+stale edit, wrong deployment/slot/revision and missing provisioning, unchanged
+native table rows (including row versions), and a ready invocation with zero
+epoch and no attempt. It also runs the adjacent native placement races and
+same-slot replacement checks. No installed, cross-host or live dispatch
+acceptance is implied.
 
 ### Decision: retain the requirement and observation separately
 

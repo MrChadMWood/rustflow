@@ -16,6 +16,10 @@ use flow_store::native_task::{RetainedPlacementStatus, RuntimeCompatibility};
 use flow_store_postgres::{Error, PlacementDenial, PolicySnapshot, PostgresTasks, TaskPlacement};
 use postgres::{Client, Config, NoTls};
 
+#[cfg(target_os = "linux")]
+#[path = "configured_placement/retained_entry.rs"]
+mod retained_entry;
+
 const TASK: &str = "pipeline.load";
 
 fn client(url: &str) -> Client {
