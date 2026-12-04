@@ -82,8 +82,9 @@ DAG namespace. This cut uses explicit codec selection and imports of these
 packages inside task bodies; broader project loading remains open.
 
 The wire normalizes each opted-in output to `id`, `version`, `max_bytes` and
-optional `module`. The complete task-to-descriptor map is retained canonically
-and its digest is the ordinary graph's output contract. The exact plan pins
+optional `module`. The complete task-to-descriptor map is retained canonically.
+Its digest is the ordinary graph's output contract in SQLite; PostgreSQL local
+CAS also binds the storage provider into the contract. The exact plan pins
 the same map; inputs resolve the producing task from its accepted receipt,
 never a current default. `ReturnValue::Artifact` records the accepted bytes,
 not decoder meaning or logical asset coverage. Native gives the worker only
@@ -109,6 +110,23 @@ unknown outcomes retain the same fences and holds. Linked JSON rerun does not
 support retry declarations. Shared or configured access, checkpoints, deadlines,
 named outputs, YAML choices, required scientific fixture qualification, and
 resource/asset composition remain release obligations, not implied support.
+
+The source-built PostgreSQL route supports **fresh unconfigured Python runs**
+with built-in JSON v1 and inline scalars:
+
+```sh
+flow run dag.py --postgres --artifact-root /absolute/private/cas --workers 2
+flow inspect --postgres
+```
+
+Set `RUSTFLOW_POSTGRES_DSN` to the trusted Unix socket and a dedicated empty
+database; use an existing private directory for the CAS. `local.run` takes
+`postgres=True` and `artifact_root=...`. Both CLI and SDK inspection read the
+retained codec and reference without source, worker processes, or CAS bytes.
+PostgreSQL object runs do not admit retries, deadlines, attempt cuts, placement,
+YAML, asset or extended routes, pickle/custom decoding, or resume, rerun and
+restore. They do not launch a shared provider or authorize cross-host access.
+See the [source-built fixture](../../../benchmarks/ordinary-postgres-microbatch.md#source-built-strict-json-v1-successor-boundary).
 
 #### Opt-in scientific object fixture
 
