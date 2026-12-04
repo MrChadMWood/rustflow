@@ -471,6 +471,38 @@ passes its admitted write set to the adapter. The inbox commits the delivery
 rows and terminal record together and refuses conflicting operations. An exact
 duplicate reads the original receipt without adding delivery rows.
 
+#### Private shared ordered S3 handoff
+
+The Linux Rust embedding `capture_inbox::ordered_s3` is separate from the
+SQLite `InboxDelivery` operator. For PostgreSQL, configure its native ports
+with `PostgresTasks::matches_ordered_gated_consumption` and
+`PostgresTasks::reserve_ordered_gated_consumption` directly. The deployment
+supplies the exact invocation, definition, consumption scope (including target
+incarnation and generation), capture recipe and boundary, and full writes.
+For a suffix, `first` identifies the selected batch, not the scope's origin.
+`inspect` checks those native pins only, even for a waiting or completed
+invocation. It performs no artifact or destination I/O and never authorizes
+an attempt. Do not cache its result as a dispatch input.
+
+The trusted caller of `run` separately supplies worker identity, lease,
+deployment-bound exact-version S3 reader, artifact byte limit and absolute
+read deadline, and a destination adapter for that scope and write set. The
+handoff matches the retained recipe afresh, then reads one selected S3
+materialization at its original version. The payload limit bounds the
+in-memory body; the reader must also allow the one-byte EOF probe and bound
+blocking I/O. Only the bytes from that verified GET are passed to the adapter
+after a fresh ordered reservation and a separately acknowledged dispatch
+grant. The destination must not reopen the reference or hide retries. Native
+acceptance still requires exact destination confirmation; an uncertain result
+never authorizes a new attempt.
+
+No installed CLI, SDK, shared worker, or DB-host launcher selects this
+embedding. The deterministic handoff fixture exercises the Rust composition
+at the native command and exact-version reader ports, not live PostgreSQL,
+S3, or an installed shared delivery. The native retained match is
+metadata-only evidence, not evidence of byte availability or destination
+finality.
+
 #### Worked example: an accepted capture and its selected consumer
 
 The [ordered inbox fixture](../../../crates/flow-cli/tests/local_capture_inbox.rs)
