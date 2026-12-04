@@ -223,6 +223,49 @@ fn retained_explanation_matches_claim_policy_without_dispatching() {
 }
 
 #[test]
+fn retained_explanation_unpinned_slot_replacement_is_not_runtime_evidence() {
+    let scratch = Scratch::new("retained-placement-incarnation");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let mut foreign =
+        SqliteTaskStore::initialize(&scratch.path().join("foreign.db"), "deployment").unwrap();
+    let old = writer.register_worker("loader").unwrap();
+    let external = foreign.register_worker("loader").unwrap();
+    let invocation = bound(&mut writer, "mapped-instance");
+    let v1 = writer
+        .activate_placement(None, &snapshot(&old, &invocation.definition))
+        .unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+
+    let replacement = writer.register_worker("loader").unwrap();
+    let v2 = writer
+        .activate_placement(Some(v1), &snapshot(&replacement, &invocation.definition))
+        .unwrap();
+    for (incarnation, policy) in [
+        (
+            &old,
+            RetainedPlacementStatus::Denied(PlacementDenial::WorkerNotAccepted),
+        ),
+        (&replacement, RetainedPlacementStatus::Compatible),
+    ] {
+        let report = reader
+            .explain_retained_placement(&invocation.id, incarnation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.worker_incarnation, *incarnation);
+        assert_eq!(report.worker_slot, "loader");
+        assert_eq!(report.placement_revision, Some(v2));
+        assert_eq!(report.policy, policy);
+        assert_eq!(report.runtime, RuntimeCompatibility::Unknown);
+    }
+    assert!(matches!(
+        reader.explain_retained_placement(&invocation.id, &external),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_not_dispatched(&reader, &invocation.id);
+}
+
+#[test]
 fn retained_explanation_keeps_one_snapshot_across_policy_commit() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 

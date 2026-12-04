@@ -228,9 +228,82 @@ fence and verify the actual image and import tree at the launch gate; a
 retained observation is not proof that the next process will execute with
 that runtime.
 
-The runtime pin producer/consumer design and positive runtime fixture are
-follow-on work. The current declared match and runtime `Unknown` do not enable
-dispatch or qualify the installed runner or WP06.
+### SQLite format candidate — not enabled
+
+The two existing producers closest to this seam are **not** a trusted pair:
+the configured preview runner submits the proposed graph and registers the
+cohort in `configure_local_preview` before starting the workers;
+`ObservedInterpreter::capture` runs inside runtime code and has no link to
+that transaction or to a launch assigned to one of those incarnations.
+The named SDK submission has authenticated construction evidence, but does not
+submit this class of placed task. Leave all three paths unpinned. In particular,
+do not let the preview submitter fill a worker observation for each slot, even
+if it can see the approved runtime manifest or can probe its own interpreter.
+
+The smallest proposed format change is two nullable columns:
+`invocation.runtime_requirement` and `worker.runtime_observation`. Each is a
+nullable `BLOB` constrained to 65 bytes when present: class tag `1`, the
+32-byte image SHA-256, then the 32-byte tree SHA-256. A nullable field on each
+existing row avoids a second lookup key and prevents multiple pins on that row.
+The invocation field must be null when `placement` is null. Both fields are
+insert-only in native commands; no backfill or update command. Since native
+open checks the exact SQLite schema, this proposes a coordinated format
+increment from 70 to 71 (number subject to integration), not a runtime probe
+for optional columns. No migration is proposed. An inactive copy retains both
+rows, but a fresh deployment incarnation makes all old worker observations
+ineligible. The invocation's requirement survives unchanged.
+
+The proposed call path for review is confined to an owner-private SQLite
+inspection candidate. Do not hand its database or its returned incarnations
+to the ordinary runner: current claims do not enforce retained runtime pins.
+
+1. **Plan before selecting a worker.** A trusted planner owns an approved
+   mapping from exact executable definition and task binding to this reviewed
+   release runtime. It verifies the bounded scalar/no-extra-dependency class
+   from authenticated executable evidence, then hands off the already-bound
+   `Invocation`, `TaskPlacement`, and requirement together. A private
+   `submit_placed` variant threads this through `prepare_bound_submission`.
+   Insert with the invocation in the existing active `BEGIN IMMEDIATE`
+   transaction. Duplicate success requires equality of the optional pin in
+   addition to the existing invocation/binding checks: neither a pinned nor
+   an unpinned replay can fill, replace or strip it. Leave the trigger
+   catalog's separate invocation insert unpinned.
+2. **Measure on the worker host.** The trusted launcher selects the path
+   from worker-local provisioning and controls its stability while binding the
+   launch. In `flow-runtime` it consumes
+   `ObservedInterpreter::capture(path)?.into_relocated_observation()` for that
+   selection. On error or `None`, refuse pinned registration before writing
+   anything. Carry only those measured parts across the private native
+   registration seam. In `register_worker_in_transaction`, write them with the
+   active deployment and newly allocated incarnation in the same worker
+   insert. Return that incarnation to the controlling launcher; never accept
+   an existing incarnation as a destination for the measurement. If the
+   registration result is lost, do not recover the observation by looking up
+   the slot; register a new launch with its own measurement. Ordinary
+   registration and configured preview keep passing no observation.
+3. **Read the exact pair.** In `explain_retained_placement`, read the
+   requirement on the exact retained placed invocation and the observation on
+   the same `(deployment, incarnation)` row that supplies the slot. Compare
+   only supported class and valid digests, in the existing snapshot. Keep a
+   mismatch or unverifiable pin `Unknown` and keep the declared policy result
+   independent. A worker in another deployment still fails the existing
+   registration check (`Stale`); it does not supply evidence. A fresh
+   registration of the *same slot* without its own measurement is valid
+   registration but has runtime `Unknown`.
+
+Before adopting this delta, the launcher owner must provide a deployment-owned
+path selection and fresh-incarnation handoff, and the planner owner must
+provide an independently approved requirement for the authenticated placed
+scalar definition. Do not substitute a general method accepting raw runtime
+strings from a request. The first composed check should use a private byte-only
+copy of the reviewed image/tree for the exact pair above. No Python process or
+claim is needed. In addition to the query controls, verify exact replay in both
+directions (including omitted versus present requirement), a new unmeasured
+incarnation in the same slot, and unchanged ready state, epoch zero and zero
+attempts after the read-only query. The existing capture fixture validates
+measurement separately; it supplies neither a native registration nor the
+independent planner input. No SQLite runtime `Match`, schema change, or
+installed runner qualification is claimed by this candidate.
 
 Focused behavioral tests:
 
