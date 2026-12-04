@@ -172,26 +172,187 @@ impl Fixture {
         let dir = self.scratch.0.join(handoff);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let path = self.scratch.0.join(name);
+        let profile = self.profile(
+            &dir,
+            json!({"observed_utc":observed_utc,"page_days":1,"after_revision":0,"evaluation_limit":2}),
+        );
+        write_private(&path, &serde_json::to_vec(&profile).unwrap());
+        (path, dir)
+    }
+
+    fn profile(&self, handoff: &Path, wake: Value) -> Value {
         let deployment = self.store.deployment();
         let cut = &self.cut;
         let spec = &self.spec;
-        let cfg = json!({"version":1,"native_db":self.db,"commands_dir":dir,
+        json!({"version":1,"native_db":self.db,"commands_dir":handoff,
             "namespace": deployment.namespace, "incarnation": deployment.incarnation, "trigger":"daily",
             "first_day":spec.first_day,"last_day":spec.last_day,"second_of_day":spec.second_of_day,
             "max_lateness_seconds":spec.max_lateness_seconds,
             "tzif":self.tzif,"horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
             "task":cut.task,"definition":cut.definition,"inputs":cut.inputs,"output_contract":cut.output_contract,
-            "wake":{"observed_utc":observed_utc,"page_days":1,"after_revision":0,"evaluation_limit":2}});
-        fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap()
-            .write_all(&serde_json::to_vec(&cfg).unwrap())
-            .unwrap();
-        (path, dir)
+            "wake":wake})
     }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) {
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "requires RF_M405_TIMER_PYTHON (absolute CPython 3.13+ with Linux timerfd)"]
+fn private_timer_wakes_sqlite_once_and_refuses_stale_designations() {
+    let python = PathBuf::from(std::env::var_os("RF_M405_TIMER_PYTHON").unwrap());
+    assert!(python.is_absolute());
+    let mut fixture = fixture(SPEC);
+    let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
+    let flow = fixture.scratch.0.join("flow");
+    // Test-only shim; equivalent schedule operands reach the real source-built
+    // native command. The separate wheel tests cover the actual public shim.
+    write_private(
+        &flow,
+        b"#!/bin/sh\n[ \"$1\" = schedule ] || exit 99\nshift\nexec \"$TIMER_TEST_NATIVE\" __daily_schedule_operator \"$@\"\n",
+    );
+    fs::set_permissions(&flow, fs::Permissions::from_mode(0o700)).unwrap();
+    let run_timer = |owner: &Path, cut: i64, mode: &str| {
+        Command::new(&python)
+            .args(["-I", "-B", "-c"])
+            .arg(
+                r#"
+import os
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from schedule_timer_owner import Refused, revoke, wake_on_notification
+owner = Path(sys.argv[2])
+if sys.argv[4] == "revoke":
+    revoke(owner)
+fd = os.timerfd_create(time.CLOCK_MONOTONIC)
+try:
+    os.timerfd_settime_ns(fd, initial=1)
+    assert int.from_bytes(os.read(fd, 8), sys.byteorder) == 1
+finally:
+    os.close(fd)
+try:
+    # Taken at notification handling, deliberately unrelated to the monotonic timer.
+    sys.exit(wake_on_notification(owner, lambda: int(sys.argv[3]) * 10**9 + 999).returncode)
+except Refused as exc:
+    sys.exit(str(exc))
+"#,
+            )
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+            .arg(owner)
+            .arg(cut.to_string())
+            .arg(mode)
+            .env("TIMER_TEST_NATIVE", binary)
+            .output()
+            .unwrap()
+    };
+    let designate = |name: &str, day| {
+        let owner = fixture.scratch.0.join(name);
+        let handoff = fixture.scratch.0.join(format!("{name}-handoff"));
+        for dir in [&owner, &handoff] {
+            fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let profile = fixture.profile(
+            &handoff,
+            json!({"page_days":1,"after_revision":0,"evaluation_limit":2,
+                "expected_cursor_revision":0}),
+        );
+        write_private(
+            &owner.join("designation.json"),
+            &serde_json::to_vec(&json!({
+                "flow": flow, "not_before_utc": day, "not_after_utc": day, "profile": profile,
+            }))
+            .unwrap(),
+        );
+        (owner, handoff)
+    };
+    let (winner, handoff) = designate("winner", DAY);
+    let (stale, stale_handoff) = designate("stale", 2 * DAY);
+    let (late, late_handoff) = designate("late", DAY);
+    let (revoked, revoked_handoff) = designate("revoked", 2 * DAY);
+    assert_eq!(fixture.store.trigger_cursor("daily").unwrap().revision, 0);
+    let output = run_timer(&winner, DAY, "wake");
+    assert!(output.status.success(), "{:?}", output);
+    let wake: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(wake["status"], "admitted");
+    assert_eq!(wake["evaluation"]["observed_utc"], DAY);
+    let id = wake["evaluation"]["id"].as_str().unwrap();
+    let key = "schedule-tick-v1:86400";
+    assert_eq!(wake["selected"]["request_key"], key);
+    let ready = fixture.store.ready(None, 8).unwrap().ready;
+    assert_eq!(ready.len(), 1);
+    fixture.store.cancel(&ready[0]).unwrap(); // The next tick would have a free slot.
+
+    for (owner, cut, mode, error) in [
+        (&winner, 2 * DAY, "wake", "designation spent or interrupted"),
+        (&late, 2 * DAY, "wake", "designation expired"),
+        (&revoked, 2 * DAY, "revoke", "designation revoked"),
+        (
+            &stale,
+            2 * DAY,
+            "wake",
+            "flow-local: DAILY_OPERATOR_STALE_CURSOR",
+        ),
+    ] {
+        let output = run_timer(owner, cut, mode);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8(output.stderr).unwrap().trim(), error);
+    }
+    for dir in [stale_handoff, late_handoff, revoked_handoff] {
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+    assert!(!late.join("wake.json").exists());
+    assert!(!revoked.join("wake.json").exists());
+
+    let commands =
+        || ["wake.command", "occurrence.command"].map(|name| fs::read(handoff.join(name)).unwrap());
+    let retained_commands = commands();
+    let profile = winner.join("wake.json");
+    let inspect = run(
+        binary,
+        "__daily_schedule_operator",
+        "inspect",
+        &profile,
+        &[id, key],
+        true,
+    );
+    assert_eq!(inspect["observed_utc"], DAY);
+    assert_eq!(inspect["catalog_cut_digest"], fixture.cut.digest().unwrap());
+    assert_eq!(
+        run(
+            binary,
+            "__daily_schedule_operator",
+            "resolve",
+            &profile,
+            &[],
+            true
+        ),
+        json!({
+            "acceptance": {"status":"retained", "result":wake["evaluation"]},
+            "admission": {"status":"retained", "result":wake["selected"]},
+        })
+    );
+    assert_eq!(commands(), retained_commands);
+    let reopened = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+    assert_eq!(reopened.trigger_cursor("daily").unwrap().revision, 1);
+    assert!(reopened.lookup_trigger_run("daily", key).unwrap().is_some());
+    assert!(
+        reopened
+            .lookup_trigger_run("daily", "schedule-tick-v1:172800")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(reopened.ready(None, 8).unwrap().scanned, 0);
 }
 
 fn operator_journey(binary: &Path, group: &str) {
@@ -207,6 +368,10 @@ fn operator_journey(binary: &Path, group: &str) {
     let (duplicate, duplicate_dir) = write("duplicate.json", "duplicate-handoff", 1);
     let (invalid, _) = write("invalid.json", "invalid-handoff", 2);
     let (lost_reply, _) = write("lost-reply.json", "lost-reply-handoff", 2);
+    let (pinned, pinned_dir) = write("pinned.json", "pinned-handoff", 2);
+    let mut pinned_profile: Value = serde_json::from_slice(&fs::read(&pinned).unwrap()).unwrap();
+    pinned_profile["wake"]["expected_cursor_revision"] = json!(2);
+    fs::write(&pinned, serde_json::to_vec(&pinned_profile).unwrap()).unwrap();
     let Fixture {
         db,
         store,
@@ -412,6 +577,13 @@ fn operator_journey(binary: &Path, group: &str) {
             .is_none()
     );
     assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
+    // A revision-pinned no-page wake does not use an advisory cursor read
+    // to select the pending tick, even though the slot is now free.
+    assert_eq!(
+        invoke("wake-once", &pinned, true),
+        json!({"status":"no_candidate","evaluation":null,"selected":null,"next":null})
+    );
+    assert_eq!(fs::read_dir(pinned_dir).unwrap().count(), 0);
     // A later intentional wake with a new handoff can select the original
     // pending occurrence. Discard the reply before reading either result.
     let lost = Command::new(binary)

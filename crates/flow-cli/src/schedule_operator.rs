@@ -63,6 +63,9 @@ struct Wake {
     page_days: usize,
     after_revision: i64,
     evaluation_limit: u32,
+    // Optional for manual callers; a one-shot owner pins the revision at
+    // designation time. This narrows the manual command, not its authority.
+    expected_cursor_revision: Option<i64>,
 }
 
 enum Operation<'a> {
@@ -111,6 +114,9 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
                 !(1..=MAX_TRIGGER_REQUESTS).contains(&wake.page_days)
                     || wake.after_revision < 0
                     || !(1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&wake.evaluation_limit)
+                    || wake
+                        .expected_cursor_revision
+                        .is_some_and(|revision| revision < 0)
             }))
     {
         return Err(INVALID);
@@ -225,9 +231,22 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         let cursor = store
             .trigger_cursor(schedule.trigger())
             .map_err(|_| Error("DAILY_OPERATOR_CURSOR_READ"))?;
+        if input
+            .expected_cursor_revision
+            .is_some_and(|revision| revision != cursor.revision)
+        {
+            return Err(Error("DAILY_OPERATOR_STALE_CURSOR"));
+        }
         let page = schedule.prepare(&cursor, input.observed_utc, input.page_days, &mut meter)?;
         let id = match &page {
             ScheduleWake::Prepared(page) => Some(page.evaluation.id.as_str()),
+            // Without a page there is no native compare-and-accept. A pinned
+            // wake must not discover work after an advisory cursor read alone.
+            _ if input.expected_cursor_revision.is_some() => {
+                return Ok(json!({
+                    "status": "no_candidate", "evaluation": null, "selected": null, "next": null,
+                }));
+            }
             _ => None,
         };
         let wake = prepare_wake(
