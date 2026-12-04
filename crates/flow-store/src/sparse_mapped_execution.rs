@@ -294,19 +294,27 @@ pub(super) fn check(
     workflow: &str,
     binding: &str,
     materialization: &str,
+    native: Option<(&std::path::Path, &Value)>,
 ) {
     let p = store.profile;
     let interpreter_identity = identity::content_id(
         "fingerprint",
-        &object!({"fixture":"native interpreter observation"}),
+        &native.map_or_else(
+            || object!({"fixture":"native interpreter observation"}),
+            |(_, observation)| observation.clone(),
+        ),
         p.limits,
     )
     .unwrap();
     let interpreter_digest = identity::blob_digest(b"native fixture interpreter");
     let interpreter = environment::Selection {
         interpreter_identity: &interpreter_identity,
-        interpreter_digest: &interpreter_digest,
-        abi: "fixture-abi",
+        interpreter_digest: native.map_or(interpreter_digest.as_str(), |(_, observed)| {
+            observed["image"].as_str().unwrap()
+        }),
+        abi: native.map_or("fixture-abi", |(_, observed)| {
+            observed["abi"].as_str().unwrap()
+        }),
         profile_id: &p.profile_id,
     };
     // Test controller declaration; never take this from the candidate request.
@@ -398,9 +406,11 @@ pub(super) fn check(
                 );
                 assert_eq!(
                     prepared.executable.source,
-                    identity::blob_digest(
+                    identity::blob_digest(if native.is_some() {
+                        NATIVE_SOURCE.as_bytes()
+                    } else {
                         b"def up(context): return None\ndef down(context): return None\n"
-                    )
+                    })
                 );
                 assert_eq!(
                     prepared.executable.callable,
@@ -509,11 +519,61 @@ pub(super) fn check(
                     .err(),
                     Some(Error("ENVIRONMENT_MISMATCH"))
                 );
+                if let Some((path, observation)) = native {
+                    let pin = x.selected[0].evidence;
+                    let receipt = accepted.task_completion(pin.commit())?.unwrap();
+                    let result = &receipt["outputs"][x.upstream.name()]["result"];
+                    let value = identity::canonical(&result["payload"]["value"], p.limits)?;
+                    let environment = store.resolve_environment(
+                        &prepared.executable.environment,
+                        interpreter.interpreter_identity,
+                        interpreter.interpreter_digest,
+                        interpreter.abi,
+                    )?;
+                    let offer = object!({
+                        "executable": {
+                            "owner":prepared.executable.owner,
+                            "construction":prepared.executable.construction,
+                            "request_digest":prepared.executable.request_digest,
+                            "committed_sequence":prepared.executable.committed_sequence,
+                            "implementation":prepared.executable.implementation,
+                            "source":prepared.executable.source,
+                            "environment":environment,
+                            "callable":prepared.executable.callable,
+                            "outputs":prepared.executable.outputs,
+                        },
+                        "observation":observation,
+                        "workspace_plan":prepared.workspace_plan,
+                        "workspace_invocation":prepared.workspace_invocation,
+                        "target":prepared.target,
+                        "pins":std::str::from_utf8(prepared.pins.canonical_bytes()).unwrap(),
+                        "writes":{"namespace":prepared.declared_writes.namespace().as_str(),
+                                  "resource":destination.as_str()},
+                        "input":{
+                            "port":x.input,
+                            "upstream":x.upstream,
+                            "slice":x.selected[0].slice,
+                            "pin":pin,
+                            "binding":binding,
+                            "receipt_digest":identity::blob_digest(&identity::canonical(&receipt, p.limits)?),
+                            "result_id":result["record_id"],
+                            "value_digest":identity::blob_digest(&value),
+                        },
+                        "value_bytes":std::str::from_utf8(&value).unwrap(),
+                    });
+                    std::fs::write(path.join("mapped-origin-test.json"), offer.to_string()).unwrap();
+                }
                 Ok(prepared.executable)
             },
         )
         .unwrap();
     assert_eq!(store.connection.total_changes(), changes);
+    assert_eq!(before.connection.total_changes(), 0);
+    assert_eq!(accepted.connection.total_changes(), 0);
+    if native.is_some() {
+        // Keep this exact cut for the independent read-only CLI consumer.
+        return;
+    }
     let old_generation = store.stamp().generation;
     // Isolate the native fence transition; normal open would refuse the
     // deliberately unfinished SOURCE/workflow in this fixture.
@@ -548,6 +608,4 @@ pub(super) fn check(
             },
         )
         .unwrap();
-    assert_eq!(before.connection.total_changes(), 0);
-    assert_eq!(accepted.connection.total_changes(), 0);
 }

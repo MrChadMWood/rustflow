@@ -20,6 +20,10 @@ use flow_store::{
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+#[cfg(test)]
+#[path = "port_origin/mapped.rs"]
+mod mapped;
+
 fn admitted_graph<'a>(plan: &'a Plan, origin: &RegisteredPortOrigin) -> Result<Graph<'a>, Error> {
     let ordinary = plan
         .digest()

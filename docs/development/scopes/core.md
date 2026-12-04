@@ -378,16 +378,65 @@ that other paths cannot see is insufficient. Existing
 queued admission predicate. PostgreSQL needs the same atomic decision, not a
 second execution path.
 
-The first unimplemented join is the workspace construction/task and accepted
-materialization pins to an independently verified **native** executable
-revision, loader and accepted-input references. The `workspace_invocation`
-and workspace completion references in the fixture are not native identities;
-passing their digests to an ordinary submit or forging an execution permit
-would not supply that join. Native destination confirmation must be bound
-to the same executable target and native coordination namespace. No native
-writer consumes the type yet. Concurrent readers can still see the same
-condition eligibility; neither grants dispatch. This is private readback,
-not installed automation or full S11/S15 acceptance.
+### Private mapped loader check (S11/S15 handoff)
+
+The opt-in sparse native-origin fixture uses the same authenticated planner
+preparation with a reviewed SDK callable `down.__wrapped__`. It exports the
+typed planner's retained pins and the exact workspace cut with the upstream
+output accepted, not an admission request decoder. The existing stock
+admitted worker handles no-input
+scalar or one named JSON slot; neither contract can load this sparse
+two-port binding. The separate fixture probe loads only checked Python
+definitions with the pinned SDK's `@task` and `return None`. It verifies
+the actual `Task` wrapper and underlying callable, source and argument binding
+(`x` contains one text value; `y` is a checked empty selection), and never
+calls the task or issues a context. It checks the SDK authoring bytes, image
+digest and CPython ABI against the reviewed environment. The rest of the
+environment closure and the fixture upstream process observation are
+synthetic, not installed-worker evidence.
+
+The `port_origin` consumer reopens the exact workspace cut, independently
+reads the accepted materialization, completion and output record and compares
+the full receipt digest and canonical inline value bytes. Same-value sibling
+outputs are not interchangeable. `Graph` supplies the native loader entry
+and ordinary output contract. The native revision binds the actual local
+Plan and probe identities to the reviewed workspace construction, Definition,
+source, environment and callable; the native input pin separately binds the
+base input digest, exact target, workspace Plan, full port pins and accepted
+reference. Workspace invocation and completion identities are **not** native
+task-store IDs. This route reads the workspace receipt directly; it does not
+fabricate a corresponding native task-store receipt or copy its digest into
+an ordinary predecessor binding.
+
+The private `CheckedMappedEntry::admission_input` is the exact candidate for
+the transaction above: versioned canonical bytes with the native invocation
+(the fixture's local run only), loader identity, input binding and full pins,
+and destination in the configured native coordination namespace. The
+accepted reference includes downstream port, upstream port, slice,
+materialization/commit pin, asset binding, receipt digest, output result ID
+and value digest. The consumer can reproduce these bytes or refuse a
+proposed invocation. A future writer must bind a real deployment/run and
+authenticated producer and launcher input, revalidate the complete destination
+scope and authoritative input references, and compare the stable operation
+key and exact input before atomically checking overlap and inserting the one
+intent/reservation in the common exclusion path. This check does none of
+those durable operations; concurrent readers can still see the same
+eligibility. No public dispatch, overlap exclusion, or S11/S15 completion is
+claimed.
+
+Focused example (from the checkout; set `RF_MAPPED_ORIGIN_PYTHON` and
+`RF_MAPPED_ORIGIN_WRONG_PYTHON` to different absolute CPython paths, e.g.
+3.13 and 3.11):
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/r32-mapped-native.XXXXXX)
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
+export RF_MAPPED_ORIGIN_FIXTURE="$scratch/workspace"
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --offline --locked -j1 -p flow-store --lib sparse_port_planner -- --include-ignored
+cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
+  mapped_native_loader_checks_retained_origin_and_exact_accepted_input -- --ignored
+```
 
 ### Stable partition write scope
 
