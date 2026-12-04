@@ -117,6 +117,8 @@ if sys.prefix == sys.base_prefix or not Path(local.__file__).resolve().is_relati
 action, source, manifest, *storage = sys.argv[1:]
 if action == "plan":
     report = local.plan(source, yaml=manifest)
+elif action == "list":
+    report = local.list_tasks(source, yaml=manifest or None)
 else:
     backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
     report = local.run(source, yaml=manifest, workers=2, **backend)
@@ -150,12 +152,14 @@ class Case:
             error=error,
         )
 
-    def sdk(self, action, *storage):
+    def sdk(self, action, *storage, python_source=None):
+        source = self.source if python_source is None else python_source
+        manifest = self.manifest if python_source is None else ""
         return self.journey.command(
             f"SDK YAML {action}",
             [
                 self.journey.flow.with_name("python"), "-I", "-c", SDK,
-                action, self.source, self.manifest, *storage,
+                action, source, manifest, *storage,
             ],
             cwd=self.cwd,
             env=self.env,
@@ -173,8 +177,9 @@ class Case:
 def check_plan(journey):
     case = Case(journey, "plan")
     raw = case.cwd / "python_dag.py"
-    raw.write_text(PYTHON, encoding="utf-8")
-    case.source.write_text(TASKS, encoding="utf-8")
+    import_probe = "from fractions import rustflow_listing_must_not_import_source\n"
+    raw.write_text(import_probe + PYTHON, encoding="utf-8")
+    case.source.write_text(import_probe + TASKS, encoding="utf-8")
     case.manifest.write_text(YAML, encoding="utf-8")
     # Planning needs neither a provisioned database nor a task worker.
     case.env = {**case.env, DSN: "host=/nonexistent/rustflow-yaml-socket"}
@@ -190,6 +195,27 @@ def check_plan(journey):
             set(case.cwd.iterdir()) == {raw, case.source, case.manifest},
             f"{route}: plan executed a body or left local state",
         )
+
+    listing = {
+        "version": 1,
+        "tasks": [
+            {**task, "after": task.get("after", []), "trigger_rule": "all_success"}
+            for task in PLAN["tasks"]
+        ],
+    }
+    python_json = case.cli("CLI Python list", "list", raw, "--json")
+    yaml_json = case.cli("CLI YAML list", "list", case.source, "--yaml", case.manifest, "--json")
+    require(python_json == yaml_json, "Python and YAML listings differ")
+    for route, output in (
+        ("CLI", python_json),
+        ("SDK Python", case.sdk("list", python_source=raw)),
+        ("SDK YAML", case.sdk("list")),
+    ):
+        require(json.loads(output) == listing, f"{route}: wrong task listing")
+    require(
+        set(case.cwd.iterdir()) == {raw, case.source, case.manifest},
+        "listing executed a body or left local state",
+    )
 
 
 def check_preflight(journey, postgres):
@@ -232,7 +258,7 @@ def check_preflight(journey, postgres):
     ):
         require(manifest != YAML, f"{name}: fixture mutation did not apply")
         case.manifest.write_text(manifest, encoding="utf-8")
-        for action, options in (("plan", ["--json"]), ("run", case.storage)):
+        for action, options in (("plan", ["--json"]), ("list", ["--json"]), ("run", case.storage)):
             output = case.cli(
                 f"{name} {action}", action, case.source,
                 "--yaml", case.manifest, *options, code=2, error=diagnostic,
