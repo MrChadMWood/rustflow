@@ -351,6 +351,39 @@ configuration. It is not a stored consumer cursor, a pending-only view,
 admission, or confirmation of destination application. Reader and policy
 digests pin declared configuration, not proof of compatibility or execution.
 
+#### Mixed historical schemas (R32-W07 fixture)
+
+`cargo test --locked --offline --jobs 1 -p flow-store --test capture_schema_history`
+exercises a private Linux SQLite handoff. Two separate extract completions
+publish an integer source schema and a decimal-text source schema. Each
+completion binds its own source-schema digest and exact landing artifact. A
+third, empty capture reports a newer source schema and advances the source
+checkpoint without replacing either batch or consuming it.
+
+The loader reopens SQLite read-only and parses the canonical
+`ExactCaptureRequest` saved at the two-batch cut. Native selection supplies the
+ordered materialization IDs, their exact artifact references and each retained
+source-schema/reader pair. The fixture adapter verifies each artifact on read
+and decodes its schema-tagged landing row. The first reader uses the integer
+as-is; the second explicitly normalizes decimal text (`"0042"`) to the same
+integer representation. The adapter returns the accepted commit, source
+revision, materialization, artifact, source and landing identities, and
+reader alongside each in-memory result. It does not publish a target result.
+
+The native capture row does not have an independent landing-schema field.
+In this fixture the landing evidence comes from the extractor's typed payload
+under the exact accepted artifact reference, not from copying the source
+digest or consulting a current catalog or imported observation. A loader whose
+adapter cannot establish landing evidence must leave it unknown. A missing
+reader mapping refuses the native exact selection; an unknown reader or absent
+schema evidence is not a known mismatch. An available reader that names a
+different source or landing schema is incompatible. The fixture refuses the
+whole load without a fallback, destination write or consumption confirmation.
+Both batches remain pending even after successful adaptation. This does not
+enable a loader, scheduler policy, DDL, or public route, and is not evidence
+for an independent persisted landing-schema pin, PostgreSQL/S3, or installed
+dispatch.
+
 ### Exact consumption evidence
 
 The shared `native_consumption` model keys each input application by stable
