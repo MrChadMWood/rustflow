@@ -83,6 +83,49 @@ than labelled never started. Cancellation replay returns the retained dispositio
 unknown tasks do not create tombstones. Dependency success still requires an
 accepted successful outcome. Run-wide intent and physical cancellation are separate.
 
+### Private SQLite outcome hook
+
+The `flow-runtime` integration target `committed_outcome_hook` contains a
+private adapter for one trusted, independently configured ordinary producer
+invocation and one no-input notification. The configuration pins the active
+deployment, the complete producer invocation key and the notification's
+immutable catalog task cut. This is not a general classifier for arbitrary
+accepted tasks: the deploying caller selects the ordinary producer, owns this
+hook's trigger key, and provisions the catalog cut separately.
+
+An explicit observation uses the native read-only invocation point lookup.
+An unavailable invocation, an uncommitted attempt, a recovery hold or a
+committed failure cannot create a request. The exact committed success envelope
+and a single ordinary catalog request are retained together by the existing
+trigger evaluation command. The slot is stable per producer; the receipt
+commit is the request key, and the target cut digest is pinned in the request.
+An exact replay returns the same evaluation. A changed target cannot fork a
+second request. No producer acknowledgment, wake hint or history-outbox
+acknowledgment is required.
+
+The consumer rechecks the point lookup and exact retained evaluation before
+calling ordinary trigger delivery. It creates or recovers the same logical
+run, plans an ordinary root from the exact provisioned cut and acknowledges
+delivery only after the plan exists. If the cut is absent, the request remains
+pending. The ordinary worker claim governs execution; delivery is not a claim
+or permission to repeat an external effect. Failed notification acceptance
+belongs to the notification's own run and task, not the producer's. This path
+does not use ordered capture delivery or destination confirmation: there is no
+captured data or external consumption checkpoint.
+
+```sh
+TMPDIR=/tmp/opencode CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target/private-outcome-hook \
+  cargo test --offline --locked -j1 -p flow-runtime --test committed_outcome_hook -- --test-threads=1
+```
+
+The fixture uses real format-70 acceptance and exact completion replay,
+including a false return, a failure in the follow-up, and separate native
+histories. It discards the initial observation and delivery responses, races
+two repeat observations, and reads across independent connections before
+completion is submitted. There is no schema change, background observer,
+second queue, public selector, nesting, or restore/shared-backend support.
+
 The commands do not yet perform artifact/output-scope admission,
 remote reconciliation, retry budgeting, or cross-run protected admissions.
 Do not route protected external operations through it until those predicates
