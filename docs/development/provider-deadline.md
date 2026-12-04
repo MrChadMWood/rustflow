@@ -902,12 +902,13 @@ three worker-operation starts. Readiness is a separate pre-launch worker
 suballocation, not renewal, claim, acceptance, issuer authentication, or an
 extra draw against their budgets. The six operation starts remain charged
 but unused by this fixture. `Downstream` carries the exact purpose, service
-instance and registration binding (including Unix socket, authenticated target,
-server generation, role, deployment, invocation, plan digest and task cutoff)
-plus the original decoder pin and monotonic cutoff. The owner compares them
-with its independent pins before debit; a caller cannot select a different
-endpoint, purpose or cutoff. No new record or grant format is needed. The
-new start is imported in process, after exact registration ACK, into the
+instance, the independently pinned readiness Unix socket, and the registration
+binding (including authenticated target, server generation, role, deployment,
+invocation, plan digest and task cutoff), plus the original decoder pin and
+monotonic cutoff. The owner compares them with its independent pins before
+debit; a caller cannot select a different endpoint, purpose or cutoff.
+No new record or grant format is needed. The new start is imported in
+process, after exact registration ACK, into the
 existing `PeerStartup::guarded` and `fixture_transaction` read-only path.
 The real peer must show the pinned PostgreSQL identity, postmaster generation
 and active deployment, the selected invocation still ready at epoch zero
@@ -1019,21 +1020,26 @@ bash tools/tests/db_host_native_owner_fixture.sh /absolute/path/to/flow-local-te
 
 The optional live harness uses only a cached PostgreSQL 16.4 image, a
 nonroot Unix peer identity, no container capabilities, no network, and a
-fresh disposable local socket. Wrong purpose, database OID or local cutoff
-refuses before debit or dial on the same root that goes on to succeed. Across
-six fresh databases the test observes just one debit and one registration's
-inserts and commit per case, the exact retained invocation/plan/cutoff/worker,
-and zero attempts. A dropped registration ACK never dials downstream. An
-agreed local operand naming the wrong live postmaster generation dials once
-downstream but cannot ACK it. The other cases each see one separate guarded
-peer readiness startup and exact committed result. Only the positive case
-releases three usable endpoints. Withholding the real readiness ACK from
-the release path, expiring the original cutoff or injecting a closed epoch
-releases none. Re-entry cannot dial, replace or refund the debit, or create
-a new selection. The Python v1 encoder independently checks the debit bytes,
+fresh disposable local socket. Wrong purpose, database OID, readiness socket
+or local cutoff refuses before debit or dial on the same root that goes on
+to succeed. Across seven fresh databases the test observes just one debit
+and one registration's inserts and commit per case, the exact retained
+invocation/plan/cutoff/worker, and zero attempts. A dropped registration ACK
+never dials downstream. An agreed local operand naming the wrong live
+postmaster generation dials once downstream but cannot ACK it. The other
+cases each see one separate guarded readiness startup and real PostgreSQL
+COMMIT. Only the positive case releases three usable endpoints.
+In the wire-loss case registration still dials the
+server directly. The separately pinned readiness socket leads to the existing
+local relay, whose one upstream session authenticates by Unix peer. It withholds
+the real readiness COMMIT completion and idle `ReadyForQuery` until the
+owner's original deadline retires the socket. The server committed but the
+owner never sees the readiness ACK. Discarding the result at the owner
+boundary, expiring the cutoff after ACK, or injecting a closed epoch also
+releases none. Re-entry cannot dial, replace or refund the debit, or create a
+new selection. The Python v1 encoder independently checks the debit bytes,
 and both Python admission paths still refuse the native manifests. The
-withheld result is at the owner boundary, not packet loss; the injected
-close tests defensive re-read, not authorized concurrent maintenance.
+injected close tests defensive re-read, not authorized concurrent maintenance.
 This does not qualify deployment fencing, task execution, installed dispatch,
 backend cleanup, or capacity recovery.
 
