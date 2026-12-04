@@ -202,7 +202,7 @@ mod tests {
         let reader = SqliteTaskStore::open_read_only(&db).unwrap();
         assert_eq!(
             reader.ready(None, 2).unwrap().ready,
-            [invocation.id.clone()]
+            std::slice::from_ref(&invocation.id)
         );
     }
 
