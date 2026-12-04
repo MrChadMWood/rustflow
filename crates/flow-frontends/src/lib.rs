@@ -13,7 +13,7 @@ mod schema_number;
 mod schema_ref;
 pub mod typed_scalar;
 pub mod yaml;
-pub use ordinary_yaml::validate_ordinary_yaml;
+pub use ordinary_yaml::{validate_named_yaml, validate_ordinary_yaml};
 pub use yaml::{Backend, Limits, Location, Rejection, Report, inspect};
 pub(crate) use yaml::{fail, inspect_capture};
 

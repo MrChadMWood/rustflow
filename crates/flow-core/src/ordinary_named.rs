@@ -1,5 +1,7 @@
 //! Checked declaration lowering for the finite ordinary named-output graph.
 
+pub mod yaml;
+
 use flow_model::{
     Error, identity,
     ordinary_object::{CodecId, DEFAULT_OBJECT_BYTES, ObjectCodec},

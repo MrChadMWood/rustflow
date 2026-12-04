@@ -15,6 +15,11 @@ pub(crate) const MAX_TASKS: usize = 64;
 pub(crate) const MAX_INPUTS: usize = 64;
 const DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
+pub(crate) enum Projection<'a> {
+    Scalar(&'a str),
+    Named,
+}
+
 /// Validate admitted AssetWorkflow YAML and return a version-1 ordinary task
 /// graph with raw source identity and task-key anchors. This is static authoring:
 /// it does not read any files, import callables or grant execution authority.
@@ -23,6 +28,18 @@ const DIAGNOSTIC_BYTES: usize = 16 * 1024;
 /// `{task: upstream, output: result}` and `after` waits for successful tasks.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
+    validate(source, Projection::Scalar(source))
+}
+
+/// Parse the finite named-return YAML authoring form into a passive manifest.
+/// The manifest preserves explicit output declarations and exact output
+/// bindings. Native Definition lowering must still validate their graph join.
+/// This is not the scalar installed-run report and grants no execution authority.
+pub fn validate_named_yaml(source: &str) -> Result<String, Failure> {
+    validate(source, Projection::Named)
+}
+
+fn validate(source: &str, projection: Projection<'_>) -> Result<String, Failure> {
     let failure = |error: Error| Failure {
         code: error.code,
         diagnostic: document::error_report(&error, DIAGNOSTIC_BYTES).ok(),
@@ -50,8 +67,9 @@ pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
     )
     .map_err(failure)?;
     let response_bytes = budget.remaining.min(512 * 1024);
-    let report = asset_authoring::render(&root, &mut budget, response_bytes, limits, Some(source))
-        .map_err(|error| failure(document::anchor_error(&root, error, &mut budget)))?;
+    let report =
+        asset_authoring::render(&root, &mut budget, response_bytes, limits, Some(projection))
+            .map_err(|error| failure(document::anchor_error(&root, error, &mut budget)))?;
     if report.len() > budget.remaining {
         return Err(failure(asset_authoring::fail(&root, "RESOURCE_LIMIT")));
     }
