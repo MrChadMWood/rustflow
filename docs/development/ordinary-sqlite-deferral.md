@@ -1,8 +1,9 @@
-# SQLite ordinary cooperative deferral: native proposal
+# SQLite ordinary cooperative deferral: private native candidate
 
-**Review status:** proposed format change, not enabled. R32-M2-02 / r3.2 plan
-§6.2. The format-70 fixture below is evidence of the storage boundary, not a
-deferral acceptance result. R32-P06 remains the adjacent retry regression.
+**Review status:** opt-in Linux native SQLite format 72. Default development
+and installed dispatch stay at format 70. R32-M2-02 / r3.2 plan §6.2;
+R32-P06 remains the adjacent retry regression. Use a fresh disposable
+database, not an existing deployment. Format 71 is not part of this route.
 
 ## First supported journey
 
@@ -21,14 +22,20 @@ or a task exception is not that end. No worker serializes its stack. A
 checkpoint does not attest to external effects; protected work remains
 unsupported.
 
-Proposed **inherent SQLite methods**, not additions to `TaskCommands`:
+Private **inherent SQLite methods**, not additions to `TaskCommands`:
 
 ```text
 defer_ordinary_preview(fence, delay_ms, canonical_checkpoint)
     -> DeferredOrdinary { writer: Fence, eligible_at_ms: i64 }
 claim_deferred_ordinary_preview(invocation, worker_incarnation, lease_ms)
     -> Option<(Admission, exact_checkpoint_bytes)>
+lookup_ordinary_deferral(invocation) -> Option<DeferredOrdinary>
+next_deferred_ordinary_preview_wake(invocation) -> Option<eligible_at_ms>
 ```
+
+The passive reads distinguish the original historical acknowledgement from
+the time of the **currently waiting** deferral or classified retry. A returned
+time is not admission or a promise that the cutoff has not passed.
 
 - **Producer:** validate the request and route, then in the existing immediate
   writer transaction check the active deployment, exact invocation, epoch,
@@ -71,40 +78,24 @@ claim_deferred_ordinary_preview(invocation, worker_incarnation, lease_ms)
   Dependents still require an accepted success; while waiting, an unrelated
   eligible task progresses through ordinary claim and completion.
 
-## Specific shared SQLite change for review
+## SQLite format boundary
 
-Use a fresh native schema version (successor to 70; reserve the exact version
-on composition). Keep the existing object and checkpoint contracts separate.
+`flow-store/sqlite-deferral-candidate` selects format 72 on Linux only. A single
+schema builder applies the candidate delta to the exact format-70 seams, both
+for initialization and catalog verification on attach. It refuses a changed
+baseline seam rather than applying an uncertain delta. Keep the existing
+object and checkpoint contracts separate.
 The `worker_checkpoint` v1 CAS pin deliberately covers RetrySafe replacement,
 does not end the current attempt and refuses local preview. Reuse its
 exact-writer replay pattern and the shared fence checks, not its loss policy,
 table or reader. `preview_retry_failure` continues to mean a known failure.
 
-Add `deferred` to the attempt-state `CHECK` and add this keyed record (version
-is supplied by the native schema, not by task bytes):
-
-```sql
-CREATE TABLE ordinary_deferral (
-    run TEXT NOT NULL CHECK (run = 'local-preview-v1'),
-    revision TEXT NOT NULL,
-    task TEXT NOT NULL,
-    epoch INTEGER NOT NULL CHECK (epoch = 1),
-    deferred_at_ms INTEGER NOT NULL CHECK (deferred_at_ms > 0),
-    delay_ms INTEGER NOT NULL CHECK (delay_ms BETWEEN 1 AND 60000),
-    eligible_at_ms INTEGER NOT NULL CHECK (
-        eligible_at_ms - deferred_at_ms = delay_ms
-    ),
-    checkpoint BLOB NOT NULL CHECK (length(checkpoint) BETWEEN 2 AND 4096),
-    checkpoint_digest TEXT NOT NULL CHECK (length(checkpoint_digest) = 71),
-    PRIMARY KEY (run, revision, task),
-    FOREIGN KEY (run, revision, task, epoch)
-        REFERENCES attempt (run, revision, task, epoch)
-) STRICT, WITHOUT ROWID;
-```
-
-Add immutable update/delete and duplicate-insert (including `REPLACE`)
-guards, as for the object plan. Keep the writer identity in the immutable
-attempt's fence; validate deployment and worker against existing history.
+Format 72 adds the epoch-one `deferred` attempt state and the keyed
+[`ordinary_deferral` record](../../crates/flow-store/src/native_task/ordinary_deferral.sql).
+The row binds the original attempt by foreign key. Update/delete and
+duplicate-insert (including `REPLACE`) guards protect both the row and the
+ended attempt. The reader validates the writer's deployment and worker
+against existing history.
 The row and the epoch-one `deferred` state must agree in both directions.
 Require `deferred_at_ms < original attempt.deadline` and no receipt or
 retry-failure row for that attempt. The indexed point check looks for either
@@ -113,9 +104,9 @@ Ordinary claims after the first epoch in this Hold route must still have one
 of the positive predecessor boundaries (classified retry or exact deferral);
 even a missing row **and** absent first-attempt marker do not imply readiness.
 
-| Existing seam | Proposed change |
+| Existing seam | Candidate change |
 | --- | --- |
-| `protected.rs::claim_inner`, `ready.sql` | Recognize deferral only in the private route, checking both witnesses. Ordinary discovery and ordinary claim exclude the bound invocation, including its later retry waits; private discovery, if needed, uses the same bounded cursor and scheduler predicates. Join the eligible time to the **latest** ended attempt: deferral on epoch one, existing classified retry record on later epochs. Never treat deferral alone as a way around a later retry delay. |
+| `protected.rs::claim_inner`, ordinary ready scan | Recognize deferral only in the private claim route, checking both witnesses. Ordinary discovery and ordinary claim exclude the bound invocation, including its later retry waits. Private scheduling reads the exact invocation's next wake by point lookup. The claim uses the **latest** ended attempt: deferral on epoch one, existing classified retry record on later epochs. Deferral cannot bypass a later retry delay. |
 | `native_task.sql` retry bound, `preview_retry.rs`, `protected.rs`, preview history projection | Preserve the current retry count and backoff by using `ordinal = epoch - 1` after the validated epoch-one deferral, `ordinal = epoch` otherwise. Validate all ended epochs are contiguous and each is a classified retry except the single deferred epoch. The retry-failure epoch SQL limit grows from 3 to 4; invocation absolute epoch ceiling becomes `retry_max + 2`, with an epoch-update guard allowing the extra slot **only** if the exact deferred row and attempt exist. The no-policy deferral permits only a single continuation. Check the ordinal and same persisted backoff in recording, replay, discovery, claim and history. |
 | `native_task.rs::cancel_in_transaction`, expiry and completion | Waiting continuation: change invocation to cancelled without rewriting ended evidence or producing success; do not permit future private claim. A live successor follows normal cancellation, expiry and acceptance. Reuse `active_deadline` to fence renewal, terminal acceptance and classified retry on a deferred writer. |
 | `local_preview.rs`, `catalog_read.rs`, rerun and `restore.rs` | Use a private native waiting-state readback; do not present deferred as `RetryWaiting`, `Queued` or a recovery hold in a legacy projection. Refuse unsupported projection/rerun/restore on this private state until coordinated. Opening the same WAL after shutdown is not restore or a new incarnation. Ordinary no-deferral files created in the successor format retain existing semantics. |
@@ -125,24 +116,27 @@ Do not relax the normal format gate or alias the new schema under 70. Missing
 wake/bytes/attempt state fails closed; neither old readers nor raw
 `invocation.state = 'ready'` qualify the invocation for a new segment.
 
-## Native fixture and release exit
+## Native verification
 
-The format successor test must run a small trusted segment outside SQL that
-emits `{"cursor":7,"poll":"pending"}` on its live fence. On a peer connection,
-prove no receipt/outbox/failed-retry row or live dispatch for that segment,
-the success-dependent has epoch zero, and unrelated work completes. Close
-both writable connections. On fresh open verify exact replay preserves the
-original eligibility, altered delay/bytes are refused, and early direct
-private claim and generic claim cannot start the continuation. Race two
-fresh eligible private claims; exactly one returns epoch two and the exact
-bytes. The successor must actually read the checkpoint to compute its result,
-accept it through ordinary `complete_bundle`, and then let the blocked
-dependent claim against that exact receipt. A separate fail-on-resume case
-must prove an original configured retry still remains and keeps the retained
-checkpoint and classified delay across another reopen. Include missing-state,
-transaction rollback, cancellation, cutoff, stale original completion/renewal
-and lost-worker controls. Do not advance the clock or mutate state in the
-positive sequence.
+`ordinary_deferral_candidate` runs a small trusted segment outside SQL that
+emits `{"cursor":7,"poll":"pending"}` on its live fence. A peer finds no
+receipt, outcome event, failed-retry row or live dispatch for that segment.
+The success-dependent has epoch zero and independent work completes. After
+all connections close, fresh connections verify exact replay, stale and
+conflicting refusal, and early-claim refusal. After the actual SQLite clock
+reaches the original time, two private claimants race: one gets epoch two
+and the exact bytes. The successor reads the bytes to compute its result and
+accepts it through ordinary `complete_bundle`. The dependent finally claims
+against that exact receipt.
+
+A second journey proves two original exponential retries still remain after
+deferral and preserve ordinal backoff and exact checkpoint across reopen,
+then exhaust without permitting a cold claim. Negative controls cover
+malformed and missing checkpoint state, producer rollback, actual successor
+COMMIT failure and simulated reply loss followed by hold, cutoffs, waiting
+cancellation, restore refusal, and stale original completion, renewal and
+retry. Only fault-injection controls change state directly; the positive
+timing paths use the real database clock.
 
 Today `ordinary_deferral_boundary` uses real peer/reopen connections in
 format 70: the exact preview worker cannot pin the durable JSON under
@@ -156,4 +150,8 @@ deferral using direct SQLite writes.
 TMPDIR=/tmp/opencode CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
   CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/tmp/opencode/r32-ordinary-deferral-private \
   cargo test --offline --locked -j1 -p flow-store --test ordinary_deferral_boundary
+TMPDIR=/tmp/opencode CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/tmp/opencode/r32-ordinary-deferral-private \
+  cargo test --offline --locked -j1 -p flow-store --features sqlite-deferral-candidate \
+  --test ordinary_deferral_candidate
 ```

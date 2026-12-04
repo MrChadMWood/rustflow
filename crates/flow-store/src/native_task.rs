@@ -77,8 +77,12 @@ mod non_start;
 mod once;
 mod once_provenance;
 mod once_recovery;
+#[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+mod ordinary_deferral;
 #[cfg(target_os = "linux")]
 mod ordinary_object;
+#[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+pub use ordinary_deferral::DeferredOrdinary;
 mod outbox;
 mod placement;
 mod predecessors;
@@ -114,9 +118,19 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-// Named executable-origin v2 changes retained graph identity and replay.
+#[cfg(not(all(target_os = "linux", feature = "sqlite-deferral-candidate")))]
 const FORMAT_VERSION: i32 = 70;
+#[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+const FORMAT_VERSION: i32 = 72;
 const SCHEMA: &str = include_str!("native_task.sql");
+
+fn install_schema(conn: &Connection) -> Result<()> {
+    #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+    conn.execute_batch(&ordinary_deferral::schema()?)?;
+    #[cfg(not(all(target_os = "linux", feature = "sqlite-deferral-candidate")))]
+    conn.execute_batch(SCHEMA)?;
+    Ok(())
+}
 
 pub enum CommandError {
     Rejected(Rejection),
@@ -190,7 +204,7 @@ impl SqliteTaskStore {
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         check_wal(&mode)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
+        install_schema(&tx)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
         tx.execute(
@@ -353,6 +367,10 @@ fn ready_page_scoped(
         page.scanned += 1;
         if page.scanned == limit {
             page.next = Some(id.clone());
+        }
+        #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+        if eligible && sql == ORDINARY_READY_SQL && ordinary_deferral::bound(conn, &id)? {
+            continue;
         }
         if eligible
             && match all_done_keys {
@@ -670,7 +688,7 @@ impl TaskCommands for SqliteTaskStore {
 
     fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation> {
         require(id.is_valid())?;
-        self.write(|tx, _| cancel_in_transaction(tx, id))
+        self.write(|tx, deployment| cancel_in_transaction(tx, deployment, id))
     }
 
     fn complete(&mut self, completion: &Completion) -> Result<Receipt> {
@@ -700,7 +718,11 @@ fn register_worker_in_transaction(
     )?)
 }
 
-fn cancel_in_transaction(tx: &Connection, id: &InvocationId) -> Result<Cancellation> {
+fn cancel_in_transaction(
+    tx: &Connection,
+    _deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<Cancellation> {
     if named_returns::private_task(tx, id)? {
         return Err(Rejection::Conflict.into());
     }
@@ -708,9 +730,14 @@ fn cancel_in_transaction(tx: &Connection, id: &InvocationId) -> Result<Cancellat
     if preview_materialization::standalone_coverage_route(tx, id)? {
         return Err(Rejection::Conflict.into());
     }
-    let Some(StoredInvocation { epoch, state, .. }) = read_invocation(tx, id)? else {
+    let Some(stored) = read_invocation(tx, id)? else {
         return Ok(Cancellation::NotFound);
     };
+    #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+    if ordinary_deferral::cancel_waiting(tx, _deployment, &stored)? {
+        return Ok(Cancellation::CancelledBeforeDispatch);
+    }
+    let StoredInvocation { epoch, state, .. } = stored;
     if matches!(state.as_str(), "held" | "cancel_held") && hold::exclusion_released(tx, id)? {
         return Ok(Cancellation::ExclusionReleased);
     }

@@ -32,6 +32,8 @@ impl SqliteTaskStore {
         let snapshot = source
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)?;
+        #[cfg(feature = "sqlite-deferral-candidate")]
+        super::ordinary_deferral::refuse_present(&snapshot)?;
         let active: bool = snapshot.query_row(
             "SELECT active FROM deployment WHERE singleton = 1",
             [],
@@ -237,7 +239,7 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<()> {
     const CATALOG: &str = "SELECT type, name, tbl_name, sql FROM main.sqlite_schema
          ORDER BY type COLLATE BINARY, name COLLATE BINARY";
     let fresh = Connection::open_in_memory()?;
-    fresh.execute_batch(SCHEMA)?;
+    install_schema(&fresh)?;
     let mut reference = fresh.prepare(CATALOG)?;
     let mut stored = conn.prepare(CATALOG)?;
     let mut expected = reference.query([])?;
@@ -258,6 +260,8 @@ pub(super) fn validate_schema(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
+    #[cfg(feature = "sqlite-deferral-candidate")]
+    super::ordinary_deferral::refuse_present(conn)?;
     if super::ordered_consumption::present(conn)?
         || super::executable_origin::present(conn)?
         || predecessors::object_graph(conn)?
