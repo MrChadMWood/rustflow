@@ -51,6 +51,42 @@ The exclusion does not control unregistered writers or fence external writes,
 and acceptance is not atomic with the warehouse. The fixture does not
 compact RustFlow history or claim source checkpoint or asset coverage.
 
+### PostgreSQL shared resource admission (R32-S24)
+
+`PostgresTasks::submit_scoped_placed` pins native `TaskPlacement` and the
+declared `WriteSet` together through existing PostgreSQL submission. It uses
+the same hold-on-loss rule as `submit_scoped`. Placement decides who can claim;
+the declared resource decides which participating claims can overlap across
+runs. Successful ordinary `complete_bundle` accepts the inline result and
+releases its reservation in the same control transaction.
+
+The live fixture uses independent native worker registrations and PostgreSQL
+sessions. The two task bodies run `VACUUM (FULL)` and insert into the same
+disposable warehouse database, outside the control transactions. A placement
+denial creates no attempt; eligible ingestion remains blocked even after the
+compaction body finishes, until the ordinary null result is accepted.
+Unrelated scoped work can finish in the meantime. Fresh-session receipt and
+bundle lookup preserve the exact null result with no asset materialization.
+Exact replay preserves the original receipt, while changing the outcome or
+using a new commit with the old claim is refused.
+
+On a disposable PostgreSQL 16.4 server listening only on a private Unix
+socket, set `RUSTFLOW_TEST_POSTGRES` to the connection string for a fresh
+control database. The fixture uses a role that can initialize native control
+and create the separate `s24_warehouse` database, which must not already exist.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  CARGO_TARGET_DIR=target/s24-pg-private \
+  cargo test --offline --locked -j1 -p flow-store-postgres --test write_scope_postgres \
+    ordinary_compaction_and_ingestion_share_resource_admission -- --ignored --exact
+```
+
+This is native PostgreSQL evidence only, not installed SDK/CLI or production
+deployment support. The reservation does not fence warehouse writers that do
+not participate in native admission. Warehouse effects and control acceptance
+are not one transaction; no retry or external finality guarantee follows.
+
 ### Combined PostgreSQL deployment format (internal)
 
 Provision a fresh, independently allocated database, deployment incarnation,
