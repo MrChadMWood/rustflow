@@ -538,17 +538,59 @@ select or deliver a *completed* immutable root pin. The mutable pointer
 alone is not evidence of completion: a rename can precede its durable
 completion record.
 
-The existing restore check (`check_restore_catalog_in`) requires absent
-packed pins. Before any production activation, the inactive restore path
-must verify the completed predecessor chain, selected root and page/copy
-pins against the target's exact ACKs, recheck layout/data and row-group
-membership, and verify the retained projection against that checked
-selection. It must preserve original pins reachable from old readers and
-pending exports, and keep historical reservation/capture incarnations
-distinct from the new active incarnation. The example is local Linux
-SQLite with a file-only static client; it adds no installed/browser or
-PostgreSQL selector, restore/rebind qualification, power-loss or performance
-claim, or reclamation authority.
+The example is local Linux SQLite with a file-only static client; it
+adds no installed/browser or PostgreSQL selector, power-loss or
+performance claim, or reclamation authority.
+
+#### Verified inactive packed copy (private example)
+
+The existing scoped restore preflight (`check_restore_catalog_in`) requires
+absent packed pins, and the format-3/4 restore enrollment does not accept
+format 5. The private consumer does not change either boundary. In a
+quiescent fixture, the producer backs up the original native snapshot,
+marks only the unpublished detached backup inactive, and uses
+`restore_inactive` on that backup. It copies the immutable generation and
+archive files to separate directories, with no target-side serving head,
+enrollment, restore intent or sidecar. The live source remains active
+under its original incarnation.
+
+The consumer takes the publisher's exact completed root pin and run.
+Under the existing scope guard it reads the original completion facts,
+refuses an unresolved switch (including rename without completion), and
+checks the two-entry chain: an ordinary predecessor and the selected
+packed successor. It reopens the candidate database read-only and checks
+inactive state and original deployment. For **both** generations it loads
+the batch records from the candidate snapshot, compares the source
+records and verifies the pinned original ACKs and Parquet, generation-local
+ACK copies, sealed roots and pages in the candidate's directories. For the
+successor it also rechecks the pinned layout, packed Parquet and exact
+row groups, and compares all projected rows and ACK pins to that checked
+selection. The pre-ACK reservation remains unacknowledged; the candidate
+must have the exact reservation and both visible original object pins.
+That test is positive reachability for this reservation, not evidence that
+a missing manifest elsewhere means no staged work.
+
+Wrong root, run or candidate SQL ACK, missing predecessor/page/copy or
+archive references, and corrupt packed bytes prevent a checked result
+even when the source objects are intact. With the candidate database and
+archive then removed, the same original completed pin reopens the bounded
+static page with four exact outcomes. The live database/WAL, serving head
+and sidecar bytes are unchanged by the copy/check; the old reader's root
+and original archive pins still resolve. Verification is not a lease or a
+durable restore authorization.
+
+**Missing production restore seam:** At inactive-target validation, make
+the existing restore preparation/seal accept one explicitly versioned
+packed selection proof. Its inputs are the exact completed root and
+predecessor facts under the existing publication boundary, and the bound
+inactive target snapshot and its immutable object locators. Reuse the
+existing target identity/seal and reservation-pin records to bind the
+checked cut, including the predecessor's objects, original ACKs, layout,
+packed data and pages; recheck that same cut on reopen. Do not infer the
+selection from a mutable head, add another registry, or reinterpret v1
+roots. Historical capture and reservation incarnations stay original.
+This example neither adds that seal/reopen integration nor makes any
+activation, rebind or reclamation decision.
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
