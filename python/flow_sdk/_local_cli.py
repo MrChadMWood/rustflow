@@ -51,8 +51,8 @@ def _add_deferral(parser):
     )
 
 
-def _print_yaml_plan(report):
-    print(f"DAG plan: {len(report['tasks'])} tasks")
+def _print_task_summary(report, heading):
+    print(f"{heading}: {len(report['tasks'])} tasks")
     for task in report["tasks"]:
         notes = [
             f"{parameter} <- {upstream}.result"
@@ -60,6 +60,8 @@ def _print_yaml_plan(report):
         ]
         if task.get("after"):
             notes.append("after " + ", ".join(task["after"]))
+        if task.get("trigger_rule", "all_success") != "all_success":
+            notes.append(f"trigger {task['trigger_rule']}")
         print(f"  {task['name']}" + (f": {'; '.join(notes)}" if notes else ""))
 
 
@@ -96,7 +98,7 @@ def main(argv=None):
     parser = _ArgumentParser(
         prog="flow",
         description=(
-            "Plan, explain placement, run, resume, rerun, or inspect a local Python DAG, "
+            "Plan, list tasks, explain placement, run, resume, rerun, or inspect a local DAG, "
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
             "recover a local deployment, or operate a provisioned SQLite schedule."
         ),
@@ -115,6 +117,12 @@ def main(argv=None):
     plan.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
     _add_yaml(plan)
     plan.add_argument("--json", action="store_true", help="show the YAML DAG plan as JSON")
+    listing = commands.add_parser(
+        "list", help="list tasks and direct dependencies from source", allow_abbrev=False
+    )
+    listing.add_argument("source", metavar="SOURCE", help="UTF-8 Python file")
+    _add_yaml(listing)
+    listing.add_argument("--json", action="store_true", help="show the task list as JSON")
     explain = commands.add_parser(
         "explain", help="explain prospective worker placement as JSON", allow_abbrev=False
     )
@@ -501,9 +509,16 @@ def main(argv=None):
         if options.command == "plan":
             report = local.plan(options.source, yaml=options.yaml)
             if options.yaml is not None and not options.json:
-                _print_yaml_plan(report)
+                _print_task_summary(report, "DAG plan")
             else:
                 print(json.dumps(report, separators=(",", ":")))
+            return 0
+        if options.command == "list":
+            report = local.list_tasks(options.source, yaml=options.yaml)
+            if options.json:
+                print(json.dumps(report, separators=(",", ":")))
+            else:
+                _print_task_summary(report, "DAG task list")
             return 0
         if options.command == "explain":
             values = options.task if options.task is not None else options.worker
@@ -662,7 +677,7 @@ def main(argv=None):
             message = "cannot resolve artifact restoration paths"
         else:
             message = "cannot read local source"
-            if options.command not in ("plan", "explain"):
+            if options.command not in ("plan", "list", "explain"):
                 message += " or resolve database path"
         print(f"flow: {message}", file=sys.stderr)
     return 2
