@@ -1,12 +1,59 @@
 //! Static catalog byte and envelope boundary. No store, filesystem or HTTP access.
 use crate::header::read_bounded;
 use flow_model::{Error, identity, value::exact_fields};
+use flow_model::{
+    native_task::Receipt,
+    result_bundle::{NativeMaterialization, ProposedCheck},
+};
 use serde_json::{Value, json};
 use std::io::Read;
 
 pub const FORMAT: &str = "rustflow.static-catalog/1";
 pub const MAX_PAGE_BYTES: usize = 65_536;
 const MAX_EXACT_JSON_INTEGER: u64 = (1 << 53) - 1;
+
+/// Project one exact accepted native materialization and one explicitly selected
+/// evaluation commit. Neither a retained verdict nor its absence is a gate
+/// decision, proof of a read, or an observed lineage claim.
+pub fn version_check_detail(
+    materialization: &NativeMaterialization,
+    evaluation_commit: &str,
+    evaluation: Option<(&Receipt, &[ProposedCheck])>,
+) -> Result<Value, Error> {
+    let subject = materialization.check_subject();
+    let (attempt, checks) = match evaluation {
+        None => (Value::Null, Value::Null),
+        Some((receipt, checks)) => {
+            let completion = &receipt.completion;
+            if completion.commit != evaluation_commit {
+                return Err(Error("CATALOG_EVALUATION_BINDING"));
+            }
+            let fence = &completion.fence;
+            let checks = checks
+                .iter()
+                .filter(|check| check.subject == subject)
+                .map(|check| json!({"contract": check.contract, "verdict": check.verdict}))
+                .collect::<Vec<_>>();
+            (
+                json!({
+                    "invocation": fence.invocation,
+                    "id": fence.attempt,
+                    "epoch": fence.epoch.to_string(),
+                    "accepted_status": completion.status,
+                }),
+                Value::Array(checks),
+            )
+        }
+    };
+    Ok(json!({
+        "kind": "native-accepted-check-detail",
+        "subject_commit": materialization.commit,
+        "subject": subject,
+        "evaluation_commit": evaluation_commit,
+        "evaluation_attempt": attempt,
+        "checks": checks,
+    }))
+}
 
 #[derive(Clone, Copy)]
 pub enum MemberKind {

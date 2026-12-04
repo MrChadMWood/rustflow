@@ -1,4 +1,4 @@
-//! Local publication of a read-only native catalog projection.
+//! Read-only native catalog queries and local snapshot publication.
 use super::Success;
 use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
 use flow_model::{Error, command, identity, native_history::OutcomeBatch};
@@ -17,6 +17,7 @@ use std::{
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
 const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
+mod checked;
 #[cfg(test)]
 mod composition;
 mod observed;
@@ -68,6 +69,11 @@ fn catalog_archive_browser_fixture() {
 }
 
 pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
+    if let [verb, keys @ ..] = args
+        && verb == "check-sqlite"
+    {
+        return checked::execute(keys);
+    }
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
