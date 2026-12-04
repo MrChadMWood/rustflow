@@ -1,6 +1,7 @@
 //! Collector asset controls over genuine native admission, grants and completion.
 //! Process observations are synthetic. No Python execution or approval claim.
 use super::*;
+use flow_model::publication_policy::{AllowedProducer, ProducerEligibility, PublicationMember};
 use std::collections::BTreeSet;
 
 thread_local! {
@@ -293,6 +294,53 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
     );
     drop(old);
     assets::handoff_controls_check(store, &binding, command_id, record);
+    if CASE.with(Cell::get) == Some(Case::ClosedEmpty) {
+        // The empty collector fits publication within this writer's original
+        // invocation lifetime. The longer nonempty campaigns below keep their
+        // direct committed-slot frontier check without changing the profile.
+        let coordinate = flow_model::release::AssetCoordinate {
+            asset_key_id: key,
+            scope: serde_json::from_value(scope).unwrap(),
+            partition: None,
+        };
+        let coordinate_id = coordinate.id(store.profile.limits).unwrap();
+        let genesis = state(&store.connection).unwrap()["head_acceptance"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // This fixture uses construction controls, not an authorized source
+        // run. Bind the exact native producer in the policy.
+        let member = PublicationMember {
+            coordinate,
+            producer_rule: ProducerEligibility::Exact {
+                allowed_producers: vec![AllowedProducer {
+                    asset_definition_id: asset,
+                    producer_binding_id: producer,
+                }],
+            },
+        };
+        let policy = exact_upstream_tests::activate(store, &owner, 515, &genesis, member);
+        let accepted = exact_upstream_tests::publish(store, &owner, 516, &policy, id);
+        let reader = Snapshot::open(&path, store.profile).unwrap();
+        let graph = reader
+            .exact_accepted_upstream(&coordinate_id, &accepted)
+            .unwrap();
+        assert_eq!(graph["status"], "INCOMPLETE");
+        assert_eq!(graph["root_materialization_id"], id);
+        assert_eq!(graph["root_node"], 0);
+        assert_eq!(graph["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(graph["nodes"][0]["producer_command_id"], command_id);
+        let edges = graph["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 2);
+        for (name, edge) in ["a", "b"].into_iter().zip(edges) {
+            assert_eq!(edge["input_name"], name);
+            assert_eq!(edge["status"], "COLLECTION_NOT_TRAVERSED");
+            assert_eq!(edge["upstream_node"], Value::Null);
+            assert_eq!(edge["proof"], proof[name]);
+        }
+        assert_eq!(reader.connection.total_changes(), 0);
+        exact_upstream_tests::operator_reads(&path, &[(&coordinate_id, &accepted, Ok(&graph))]);
+    }
     expansion_families::encoding_controls::check(store, initial, "down");
     let reuse_image = image(&store.connection);
     let reuse_header = fs::read(store.root.path("format.json")).unwrap();
@@ -658,8 +706,10 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
     assert!(sources[0].exists());
 
     forged_materialization_controls(store, record);
-    let reader = Snapshot::open(&path, store.profile).unwrap();
-    assets::exact_upstream::assert_collection_frontier(&reader, &owner, &completed, proof);
+    if !members.is_empty() {
+        let reader = Snapshot::open(&path, store.profile).unwrap();
+        assets::exact_upstream::assert_collection_frontier(&reader, &owner, &completed, proof);
+    }
     eprintln!(
         "collector_downstream_controls=COMPLETE members={} source_restored=true",
         members.len(),
