@@ -1,0 +1,283 @@
+//! Linux unit-test-only composition of ordinary acceptance and trigger progress.
+//! No deployment or runtime selector exposes format 77.
+
+use super::{EvaluationKind, SensorEvaluationOrigin, accept_in_transaction, catalog, sensor};
+use super::{TriggerEvaluation, read_evaluation, sensor_output_contract};
+use crate::native_artifacts::LocalArtifacts;
+use crate::native_task::{
+    CommandError, Completion, Deployment, Invocation, NativeSchema, OutcomeStatus, Receipt,
+    Rejection, Result, SqliteTaskStore, bundle, connect, connect_with_access, read_invocation,
+    require,
+};
+use flow_model::{identity::blob_digest, result_bundle::ResultBundle};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::{path::Path, time::Instant};
+
+pub(in crate::native_task) struct Evidence<'a> {
+    origin: &'a SensorEvaluationOrigin<'a>,
+    invocation: &'a Invocation,
+    completion: &'a Completion,
+    bundle: &'a ResultBundle,
+    /// Only the verified CAS path can supply a fresh proposal.
+    prepared: Option<TriggerEvaluation>,
+}
+
+impl SqliteTaskStore {
+    pub(super) fn initialize_sensor_fixture(path: &Path, namespace: &str) -> Result<Self> {
+        Self::initialize_schema(path, namespace, NativeSchema::SensorFixture)
+    }
+
+    pub(super) fn open_sensor_fixture(path: &Path, read_only: bool) -> Result<Self> {
+        NativeSchema::SensorFixture.version()?;
+        let conn = if read_only {
+            connect_with_access(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else {
+            connect(path)?
+        };
+        Self::load_existing_schema(conn, NativeSchema::SensorFixture)
+    }
+
+    pub(super) fn complete_sensor_evaluation(
+        &mut self,
+        origin: &SensorEvaluationOrigin<'_>,
+        invocation: &Invocation,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt> {
+        let mut evidence = self.sensor_evidence(origin, invocation, completion, bundle)?;
+        // No filesystem work in the writer. Preserve ordinary local artifact
+        // durability and decode only bytes that independently match the ref.
+        let reference = bundle::artifact_return(bundle).ok_or(Rejection::Invalid)?;
+        cas.verify_durable(reference, sensor::WIRE.bytes as u64, deadline)
+            .map_err(CommandError::Artifact)?;
+        evidence.prepared = Some(origin.read_result(reference, cas, deadline)?);
+        self.complete_with(completion, Some(bundle), None, None, evidence, None, None)
+    }
+
+    /// Metadata-only completion retry, never permission to accept afresh.
+    pub(super) fn replay_sensor_evaluation(
+        &mut self,
+        origin: &SensorEvaluationOrigin<'_>,
+        invocation: &Invocation,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<Receipt> {
+        let evidence = self.sensor_evidence(origin, invocation, completion, bundle)?;
+        self.complete_with(completion, Some(bundle), None, None, evidence, None, None)
+    }
+
+    fn sensor_evidence<'a>(
+        &self,
+        origin: &'a SensorEvaluationOrigin<'a>,
+        invocation: &'a Invocation,
+        completion: &'a Completion,
+        bundle: &'a ResultBundle,
+    ) -> Result<Evidence<'a>> {
+        require(matches!(self.schema, NativeSchema::SensorFixture))?;
+        let evidence = Evidence {
+            origin,
+            invocation,
+            completion,
+            bundle,
+            prepared: None,
+        };
+        evidence.check_target(&self.deployment, completion, bundle)?;
+        Ok(evidence)
+    }
+}
+
+impl Evidence<'_> {
+    fn check_target(
+        &self,
+        deployment: &Deployment,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<()> {
+        sensor::check_identity(deployment, self.origin, self.invocation, completion)?;
+        require(
+            self.completion == completion
+                && self.bundle.canonical_bytes() == bundle.canonical_bytes()
+                && bundle::artifact_return(bundle).is_some()
+                && bundle.workspace() == deployment.namespace
+                && bundle.outcome_digest() == completion.outcome
+                && bundle.status() == completion.status,
+        )
+    }
+
+    pub(in crate::native_task) fn stage_fresh(
+        &self,
+        tx: &Connection,
+        deployment: &Deployment,
+        completion: &Completion,
+        bundle: &ResultBundle,
+    ) -> Result<()> {
+        let evaluation = self.prepared.as_ref().ok_or(Rejection::Conflict)?;
+        self.check_target(deployment, completion, bundle)?;
+        sensor::check_retained_invocation(tx, self.origin, self.invocation)?;
+        require(
+            evaluation.trigger == self.origin.trigger
+                && evaluation.id == self.origin.occurrence
+                && evaluation.expected_revision == self.origin.cursor.revision,
+        )?;
+        for request in &evaluation.requests {
+            let cut = request.catalog_cut()?.ok_or(Rejection::Invalid)?;
+            if catalog::read_cut(tx, cut)?.is_none() {
+                return Err(Rejection::Conflict.into());
+            }
+        }
+        let revision = evaluation
+            .validated_next_revision()
+            .ok_or(Rejection::Invalid)?;
+        accept_in_transaction(
+            tx,
+            deployment,
+            evaluation,
+            revision,
+            EvaluationKind::FreshSensor(self.origin.cursor),
+        )?;
+        Ok(())
+    }
+
+    /// Called after the canonical accepted row and its outbox event exist in
+    /// this same transaction, not after COMMIT.
+    pub(in crate::native_task) fn bind(
+        &self,
+        tx: &Connection,
+        completion: &Completion,
+    ) -> Result<()> {
+        let evaluation = self.prepared.as_ref().ok_or(Rejection::Conflict)?;
+        tx.execute(
+            "INSERT INTO sensor_acceptance
+             (trigger_key, evaluation_id, commit_id, input_digest, evaluation_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                evaluation.trigger,
+                evaluation.id,
+                completion.commit,
+                self.invocation.inputs,
+                evaluation_digest(evaluation)?
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// A bound success cannot use another completion route, even before a
+/// receipt exists. Unrelated tasks and definitive ordinary failures keep
+/// their existing behavior in this isolated fixture.
+pub(in crate::native_task) fn require_attachment(
+    tx: &Connection,
+    completion: &Completion,
+) -> Result<()> {
+    if completion.status == OutcomeStatus::Succeeded
+        && read_invocation(tx, &completion.fence.invocation)?
+            .is_some_and(|stored| stored.invocation.output_contract == sensor_output_contract())
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+pub(super) fn require_unbound(tx: &Connection, evaluation: &TriggerEvaluation) -> Result<()> {
+    let bound: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sensor_acceptance
+         WHERE (trigger_key, evaluation_id) = (?1, ?2))",
+        params![evaluation.trigger, evaluation.id],
+        |row| row.get(0),
+    )?;
+    if bound {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+// Registration must not redirect existing ordinary intents to the
+// schedule-only consumer, even before the first logical run is created.
+pub(super) fn require_not_sensor_trigger(tx: &Connection, trigger: &str) -> Result<()> {
+    let sensor: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sensor_acceptance WHERE trigger_key = ?1)",
+        [trigger],
+        |row| row.get(0),
+    )?;
+    if sensor {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+pub(in crate::native_task) fn compare_replay(
+    tx: &Connection,
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+    evidence: Option<&Evidence<'_>>,
+) -> Result<()> {
+    let binding = tx
+        .query_row(
+            "SELECT trigger_key, evaluation_id, input_digest, evaluation_digest
+             FROM sensor_acceptance WHERE commit_id = ?1",
+            [&completion.commit],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (trigger, occurrence, input, digest, evidence) = match (binding, evidence) {
+        (None, None) => return require_attachment(tx, completion),
+        (Some((trigger, occurrence, input, digest)), Some(evidence)) => {
+            (trigger, occurrence, input, digest, evidence)
+        }
+        _ => return Err(Rejection::Conflict.into()),
+    };
+    evidence.check_target(deployment, completion, bundle.ok_or(Rejection::Invalid)?)?;
+    let origin = evidence.origin;
+    if trigger != origin.trigger
+        || occurrence != origin.occurrence
+        || input != evidence.invocation.inputs
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    sensor::check_retained_invocation(tx, origin, evidence.invocation)?;
+    sensor::check_original_cursor(tx, origin)?;
+    let accepted = read_evaluation(tx, &trigger, &occurrence)?.ok_or(CommandError::Format)?;
+    if accepted.expected_revision != origin.cursor.revision
+        || evaluation_digest(&accepted)? != digest
+    {
+        return Err(CommandError::Format);
+    }
+    if evidence
+        .prepared
+        .as_ref()
+        .is_some_and(|prepared| prepared != &accepted)
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+/// Commit to the decoded ordered proposal as well as to the raw artifact
+/// identity (which is already in the canonical accepted bundle). This checks
+/// the exact retained cursor and request links without reopening CAS.
+fn evaluation_digest(evaluation: &TriggerEvaluation) -> Result<String> {
+    evaluation
+        .validated_next_revision()
+        .ok_or(CommandError::Format)?;
+    let mut bytes = b"rustflow/native/sensor-accepted-proposal/v1\0".to_vec();
+    bytes.extend_from_slice(&evaluation.expected_revision.to_be_bytes());
+    bytes.extend_from_slice(&(evaluation.next_cursor.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(&evaluation.next_cursor);
+    for request in &evaluation.requests {
+        let cut = request.catalog_cut()?.ok_or(CommandError::Format)?;
+        bytes.extend_from_slice(request.key.as_bytes());
+        bytes.push(0); // valid keys cannot contain NUL; cut pins are fixed length.
+        bytes.extend_from_slice(cut.as_bytes());
+    }
+    Ok(blob_digest(&bytes))
+}

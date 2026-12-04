@@ -85,10 +85,16 @@ impl SqliteTaskStore {
     /// Trusted deployment writer only. Bind one schedule to an already
     /// published exact cut. Re-registration is exact replay, never an edit.
     pub fn register_daily_schedule(&mut self, schedule: &DailyCivilSchedule<'_>) -> Result<()> {
+        #[cfg(all(test, target_os = "linux"))]
+        let sensor_fixture = matches!(self.schema, super::super::NativeSchema::SensorFixture);
         self.write(|tx, deployment| {
             require_schedule_store(tx, deployment)?;
             require_schedule_cut(tx, schedule)?;
             let trigger = schedule.trigger();
+            #[cfg(all(test, target_os = "linux"))]
+            if sensor_fixture {
+                super::sensor_fixture::require_not_sensor_trigger(tx, trigger)?;
+            }
             if let Some(registration) = read_registration(tx, trigger)? {
                 return registration.require_match(schedule);
             }
@@ -696,7 +702,7 @@ fn publish_cut(tx: &Connection, cut: &CatalogTaskCut, digest: String) -> Result<
     Ok(digest)
 }
 
-fn read_cut(tx: &Connection, digest: &str) -> Result<Option<CatalogTaskCut>> {
+pub(super) fn read_cut(tx: &Connection, digest: &str) -> Result<Option<CatalogTaskCut>> {
     let cut = tx.query_row("SELECT task, definition, inputs, output_contract FROM catalog_task_cut WHERE digest = ?1", [digest], |row| {
         Ok(CatalogTaskCut { task: row.get(0)?, definition: row.get(1)?, inputs: row.get(2)?, output_contract: row.get(3)? })
     }).optional()?;

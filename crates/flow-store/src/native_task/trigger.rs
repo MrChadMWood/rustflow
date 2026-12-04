@@ -2,7 +2,8 @@
 //! catalog changes nor task planning/execution are part of these commands.
 
 use super::{
-    CommandError, MAX_DISCOVERY_PAGE, Rejection, Result, SqliteTaskStore, require, valid_key,
+    CommandError, Deployment, MAX_DISCOVERY_PAGE, Rejection, Result, SqliteTaskStore, require,
+    valid_key,
 };
 pub use flow_model::native_trigger::{
     MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES, MAX_TRIGGER_REQUESTS, TriggerCursor,
@@ -19,6 +20,8 @@ pub use dispatch::TriggerRun;
 mod sensor;
 #[cfg(target_os = "linux")]
 pub use sensor::{SensorEvaluationOrigin, sensor_output_contract};
+#[cfg(all(test, target_os = "linux"))]
+pub(super) mod sensor_fixture;
 
 #[cfg(test)]
 mod journey;
@@ -61,50 +64,15 @@ impl SqliteTaskStore {
         let revision = evaluation
             .validated_next_revision()
             .ok_or(Rejection::Invalid)?;
-
-        let trigger = &evaluation.trigger;
-        let id = &evaluation.id;
+        #[cfg(all(test, target_os = "linux"))]
+        let sensor_fixture = matches!(self.schema, super::NativeSchema::SensorFixture);
         self.write(|tx, deployment| {
-            #[cfg(target_os = "linux")]
-            if super::preview_materialization::closed(tx)? {
-                return Err(Rejection::Conflict.into());
+            #[cfg(all(test, target_os = "linux"))]
+            if sensor_fixture {
+                sensor_fixture::require_unbound(tx, evaluation)?;
             }
-            if super::predecessors::closed_preview_graph(tx)? {
-                return Err(Rejection::Conflict.into());
-            }
-            if let Some((schedule, _)) = schedule {
-                require(schedule.trigger() == trigger)?;
-                catalog::require_schedule_store(tx, deployment)?;
-                catalog::require_registration(tx, schedule)?;
-            }
-            // BEGIN IMMEDIATE serializes the read/compare/write across connections.
-            let fresh = if let Some(accepted) = read_evaluation(tx, trigger, id)? {
-                if &accepted != evaluation {
-                    return Err(Rejection::Conflict.into());
-                }
-                false
-            } else {
-                let current = read_cursor(tx, trigger)?;
-                if current.revision != evaluation.expected_revision
-                    || schedule.is_some_and(|(_, original)| original != &current)
-                {
-                    return Err(Rejection::Stale.into());
-                }
-                tx.execute(
-                    "INSERT INTO trigger_evaluation (trigger_key, evaluation_id, revision, cursor)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![trigger, id, revision, evaluation.next_cursor],
-                )?;
-                record_requests(tx, evaluation)?;
-                true
-            };
-            Ok((
-                TriggerCursor {
-                    revision,
-                    value: evaluation.next_cursor.clone(),
-                },
-                fresh,
-            ))
+            let kind = schedule.map_or(EvaluationKind::Detached, EvaluationKind::Schedule);
+            accept_in_transaction(tx, deployment, evaluation, revision, kind)
         })
     }
 
@@ -134,6 +102,77 @@ impl SqliteTaskStore {
         )?;
         read_requests(&mut query, params![after, limit])
     }
+}
+
+enum EvaluationKind<'a> {
+    Detached,
+    Schedule(
+        (
+            &'a flow_core::schedule::DailyCivilSchedule<'a>,
+            &'a TriggerCursor,
+        ),
+    ),
+    #[cfg(all(test, target_os = "linux"))]
+    FreshSensor(&'a TriggerCursor),
+}
+
+/// Run only inside the active native writer. Both the standalone trigger
+/// command and the sensor attachment use this cursor and intent transaction.
+fn accept_in_transaction(
+    tx: &Connection,
+    deployment: &Deployment,
+    evaluation: &TriggerEvaluation,
+    revision: i64,
+    kind: EvaluationKind<'_>,
+) -> Result<(TriggerCursor, bool)> {
+    let trigger = &evaluation.trigger;
+    let id = &evaluation.id;
+    #[cfg(target_os = "linux")]
+    if super::preview_materialization::closed(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
+    if super::predecessors::closed_preview_graph(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
+    let (original, allow_replay) = match kind {
+        EvaluationKind::Detached => (None, true),
+        EvaluationKind::Schedule((schedule, original)) => {
+            require(schedule.trigger() == trigger)?;
+            catalog::require_schedule_store(tx, deployment)?;
+            catalog::require_registration(tx, schedule)?;
+            (Some(original), true)
+        }
+        #[cfg(all(test, target_os = "linux"))]
+        EvaluationKind::FreshSensor(original) => (Some(original), false),
+    };
+    // BEGIN IMMEDIATE serializes the read/compare/write across connections.
+    let fresh = if let Some(accepted) = read_evaluation(tx, trigger, id)? {
+        if !allow_replay || &accepted != evaluation {
+            return Err(Rejection::Conflict.into());
+        }
+        false
+    } else {
+        let current = read_cursor(tx, trigger)?;
+        if current.revision != evaluation.expected_revision
+            || original.is_some_and(|original| original != &current)
+        {
+            return Err(Rejection::Stale.into());
+        }
+        tx.execute(
+            "INSERT INTO trigger_evaluation (trigger_key, evaluation_id, revision, cursor)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![trigger, id, revision, evaluation.next_cursor],
+        )?;
+        record_requests(tx, evaluation)?;
+        true
+    };
+    Ok((
+        TriggerCursor {
+            revision,
+            value: evaluation.next_cursor.clone(),
+        },
+        fresh,
+    ))
 }
 
 fn read_requests(
