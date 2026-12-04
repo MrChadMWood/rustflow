@@ -51,17 +51,22 @@ pub fn register_db_host_once(
             && pins.task_cutoff_ms > 0
             && pins.predecessors <= 1
             && tasks.iter().any(|task| {
-                &task.invocation.id == pins.invocation && task.predecessors.len() == pins.predecessors
+                &task.invocation.id == pins.invocation
+                    && task.predecessors.len() == pins.predecessors
             }),
     )?;
     let deadlines = BTreeMap::from([(pins.invocation.task.clone(), pins.task_cutoff_ms)]);
-    let plan = ordinary_object::NewSharedPlan::validate(pins.deployment, tasks, objects, &deadlines)?;
+    let plan =
+        ordinary_object::NewSharedPlan::validate(pins.deployment, tasks, objects, &deadlines)?;
     let mut config = Config::new();
     config
         .user(pins.role)
         .dbname(pins.database)
         .ssl_mode(SslMode::Disable);
-    let mut session = Session::connect_peer(PeerStartup::guarded(pins.socket, &config, &mut allowance), until)?;
+    let mut session = Session::connect_peer(
+        PeerStartup::guarded(pins.socket, &config, &mut allowance),
+        until,
+    )?;
     session.transaction(
         until,
         "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
@@ -90,14 +95,23 @@ fn identifier(value: &str) -> bool {
 
 fn valid_socket(path: &Path) -> bool {
     let Some(s) = path.to_str() else { return false };
-    let Some((directory, name)) = s.rsplit_once('/') else { return false };
-    let Some(port) = name.strip_prefix(".s.PGSQL.") else { return false };
+    let Some((directory, name)) = s.rsplit_once('/') else {
+        return false;
+    };
+    let Some(port) = name.strip_prefix(".s.PGSQL.") else {
+        return false;
+    };
     s.starts_with('/')
         && s.len() <= 107
         && s.bytes().all(|b| (b'!'..=b'~').contains(&b))
         && (directory.is_empty()
-            || directory[1..].split('/').all(|p| !matches!(p, "" | "." | "..")))
-        && port.as_bytes().first().is_some_and(|b| matches!(b, b'1'..=b'9'))
+            || directory[1..]
+                .split('/')
+                .all(|p| !matches!(p, "" | "." | "..")))
+        && port
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b'1'..=b'9'))
         && port.bytes().all(|b| b.is_ascii_digit())
         && port.parse::<u16>().is_ok()
 }

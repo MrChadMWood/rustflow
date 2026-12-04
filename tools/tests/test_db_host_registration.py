@@ -3,19 +3,26 @@
 import hashlib
 import json
 import multiprocessing as mp
+import os
 import socket
+import struct
+import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
-from time import monotonic_ns
+from time import monotonic_ns, sleep, time_ns
 from unittest.mock import Mock, patch
 
 from tools.deployment_assignment import (
     AssignmentError, AssignmentPlan, AssignmentStore, DbHostRegistration, RegistrationAck,
 )
 from tools.deployment_maintenance import CompleteStop, ServiceRun, SqlEpochAdmission
+
+
+NATIVE_TEST = os.environ.get("RF_DB_HOST_REGISTRATION_TEST")
 
 
 class DbHostRegistrationJoin(unittest.TestCase):
@@ -265,3 +272,271 @@ class DbHostRegistrationJoin(unittest.TestCase):
                     self.start(assignment, refused)
                 refused.assert_not_called()
                 self.refuse_redebit(admission)
+
+    def native_setup(self, socket_path, deployment, system_identifier, database_oid, role, seconds):
+        # Canonical native plan JSON for this single task (the invocation
+        # revision is intentionally distinct from the raw launch digest).
+        self.codec = {"id": "json", "version": 1, "max_bytes": 64}
+        self.plan_bytes = json.dumps({
+            "version": 1, "source": "def produce():\n    return {'count': 41}\n",
+            "tasks": [{"name": "produce", "inputs": {}, "output_codec": self.codec}],
+            "artifacts": True,
+        }, separators=(",", ":")).encode()
+        self.run = ServiceRun("db-host-fixture", str(system_identifier), "native-1")
+        self.plan = AssignmentPlan(**deployment, server_run=self.run.generation, slots=1,
+                                   sql_starts_per_slot=7, stage_bytes_per_slot=4096, fds_per_slot=32)
+        self.admission = self.epoch(self.path, self.plan)
+        self.registration = replace(
+            self.registration, **deployment, server_run=self.run.generation,
+            socket_path=str(socket_path), system_identifier=system_identifier,
+            database_oid=database_oid, database="postgres", role=role,
+            plan_sha256="sha256:" + hashlib.sha256(self.plan_bytes).hexdigest(),
+            run="local-preview-v1", revision="sha256:" + hashlib.sha256(
+                b"rustflow/local-preview/plan/v1\0" + self.plan_bytes).hexdigest(),
+            task_cutoff_ms=time_ns() // 1_000_000 + 60_000,
+        )
+        self.cutoff = monotonic_ns() + seconds * 1_000_000_000
+
+    def native_test(self, name, request=None, env=None, timeout=10):
+        result = subprocess.run(
+            [NATIVE_TEST, "--ignored", "--exact",
+             f"runner::db_host_registration::{name}", "--nocapture"],
+            input=json.dumps(request) if request is not None else "",
+            capture_output=True, text=True, timeout=timeout, check=True, env=env,
+        )
+        prefix = "DB_HOST_REGISTRATION "
+        replies = [line.split(prefix, 1)[1] for line in result.stdout.splitlines() if prefix in line]
+        self.assertEqual(len(replies), 1, result.stdout + result.stderr)
+        return json.loads(replies[0])
+
+    def native_connect(self, pinned, plan_bytes, cutoff_ns):
+        with self.assertRaisesRegex(AssignmentError, "transition in progress"):
+            self.admission.current_assignments()
+        pins = asdict(pinned)
+        request = {key: pins[key] for key in (
+            "plan_sha256", "socket_path", "system_identifier", "database_oid", "database",
+            "role", "predecessors", "task_cutoff_ms",
+        )}
+        self.native_reply = self.native_test("import_live_fixture_start", {
+            **request, "plan": plan_bytes.decode(), "cutoff_ns": cutoff_ns,
+            "deployment": {"namespace": pinned.namespace, "incarnation": pinned.incarnation},
+            "invocation": pinned.invocation,
+        }, timeout=max(0, (cutoff_ns - monotonic_ns()) / 1e9) + 3)
+        if "status" in self.native_reply:
+            return None
+        self.assertEqual(self.native_reply["invocation"], pinned.invocation)
+        return RegistrationAck(pinned, self.native_reply["worker"])
+
+    def check_debit(self, assignment):
+        record = self.path / "assignments-0" / "slot-0"
+        self.assertEqual(json.loads(record.read_bytes()), {
+            "commit": assignment.commit, "cutoff_ns": self.cutoff,
+            "registration": asdict(self.registration),
+        })
+        return record
+
+    @unittest.skipUnless(NATIVE_TEST, "requires the private flow-local test binary")
+    def test_native_start_without_ready_retains_debit(self):
+        pins = self.registration
+        self.path = self.path.with_name("unknown-native")
+        self.native_setup(Path(pins.socket_path),
+                          {"namespace": "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912",
+                           "incarnation": pins.incarnation},
+                          pins.system_identifier, pins.database_oid, pins.role, seconds=2)
+        with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(1) as pool:
+            listener.bind(pins.socket_path)
+            listener.listen(2)
+            listener.settimeout(5)
+            assignment = self.debit()
+            debit = self.check_debit(assignment)
+
+            def hold_startup():
+                peer, _ = listener.accept()
+                with peer, peer.makefile("rb") as stream:
+                    peer.settimeout(5)
+                    size, version = struct.unpack("!II", stream.read(8))
+                    self.assertEqual(version, 196608)
+                    self.assertTrue(8 < size < 512)
+                    self.assertIn(b"user\0" + pins.role.encode() + b"\0",
+                                  stream.read(size - 8))
+                    # Auth OK but no ReadyForQuery: the native owner must
+                    # close on its original cutoff without sending any SQL.
+                    peer.sendall(b"R\0\0\0\x08\0\0\0\0")
+                    self.assertEqual(stream.read(1), b"")
+
+            waiting = pool.submit(hold_startup)
+            with self.assertRaisesRegex(AssignmentError, "expired"):
+                self.start(assignment, self.native_connect)
+            self.assertEqual(self.native_reply, {"status": "unacknowledged"})
+            waiting.result()
+            refused = Mock()
+            with self.assertRaisesRegex(AssignmentError, "expired"):
+                self.start(assignment, refused)
+            with self.assertRaisesRegex(AssignmentError, "expired"):
+                self.consume(assignment, "guessed-worker", refused)
+            refused.assert_not_called()
+            listener.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                listener.accept()
+            self.assertEqual(self.check_debit(assignment), debit)
+            self.assertFalse(debit.with_name("slot-0-selection").exists())
+            with self.assertRaisesRegex(AssignmentError, "spent or interrupted"):
+                self.admission.current_assignments().debit(
+                    0, cutoff_ns=monotonic_ns() + 1_000_000_000, registration=self.registration,
+                )
+
+    @unittest.skipUnless(NATIVE_TEST and os.environ.get("RF_DB_HOST_REGISTRATION_PG"),
+                         "requires an authorized disposable cached PostgreSQL 16.4 fixture")
+    def test_live_peer_registration_one_dial_and_exact_selection(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd(), prefix="")))
+        endpoint = directory / ".s.PGSQL.5432"
+        self.assertLessEqual(len(os.fsencode(endpoint)), 107)
+        uid, gid = os.getuid(), os.getgid()
+        self.assertNotEqual(uid, 0, "the fixture must run as a nonroot host user")
+
+        def run(*args, check=True):
+            return subprocess.run(["docker", *args], capture_output=True, text=True,
+                                  timeout=25, check=check)
+
+        cidfile = directory / "cid"
+
+        def cleanup():
+            if cidfile.is_file():
+                run("rm", "-fv", cidfile.read_text().strip())
+
+        self.addCleanup(cleanup)
+        run("run", "-d", "--pull=never", "--network=none", "--cpus=1", "--memory=320m",
+            "--cidfile", str(cidfile), "--tmpfs", "/fixture:rw,size=128m",
+            "--mount", f"type=bind,src={directory},dst=/wire",
+            "-e", f"FIXTURE_UID={uid}", "-e", f"FIXTURE_GID={gid}",
+            "--entrypoint", "sh", "postgres:16.4", "-ec", r"""
+            if ! getent passwd "$FIXTURE_UID" >/dev/null; then
+                getent group "$FIXTURE_GID" >/dev/null || groupadd -g "$FIXTURE_GID" rf_fixture
+                useradd -M -u "$FIXTURE_UID" -g "$FIXTURE_GID" rf_fixture
+            fi
+            owner=$(id -nu "$FIXTURE_UID")
+            install -d -m 0700 -o "$FIXTURE_UID" -g "$FIXTURE_GID" /fixture/db
+            gosu "$owner" initdb -U postgres --auth-local=peer --auth-host=reject -D /fixture/db
+            printf 'local all all peer map=fixture\n' > /fixture/db/pg_hba.conf
+            printf 'fixture %s postgres\nfixture %s rf_register\n' "$owner" "$owner" \
+                > /fixture/db/pg_ident.conf
+            exec gosu "$owner" postgres -D /fixture/db -c listen_addresses='' \
+                -c unix_socket_directories=/wire -c log_line_prefix='%p ' \
+                -c log_connections=on -c log_statement=all
+            """)
+        cid = cidfile.read_text().strip()
+
+        def sql(statement, check=True):
+            return run("exec", "-u", str(uid), cid, "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+                       "-h", "/wire", "-U", "postgres", "-d", "postgres", "-c", statement,
+                       check=check)
+
+        def logs():
+            result = run("logs", cid)
+            return (result.stdout + result.stderr).splitlines()
+
+        for _ in range(60):
+            if sql("SELECT 1", check=False).returncode == 0:
+                break
+            sleep(0.1)
+        else:
+            self.fail("\n".join(logs()))
+        self.assertEqual(sql("SHOW server_version_num").stdout.strip(), "160004")
+        deployment = self.native_test("initialize_fixture_database", env={
+            **os.environ, "RF_DB_HOST_FIXTURE_SOCKET_DIR": str(directory),
+        })
+        sql("""
+            CREATE ROLE rf_register LOGIN;
+            CREATE ROLE rf_unmapped LOGIN;
+            GRANT USAGE ON SCHEMA flow_native_v1 TO rf_register;
+            GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO rf_register;
+            GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO rf_register;
+            GRANT UPDATE (singleton) ON flow_native_v1.deployment,
+                flow_native_v1.placement_head TO rf_register;
+            GRANT UPDATE ON flow_native_v1.invocation TO rf_register;
+            GRANT INSERT ON flow_native_v1.invocation, flow_native_v1.preview_object_plan,
+                flow_native_v1.worker TO rf_register;
+        """)
+        identity = sql("""
+            SELECT system_identifier, oid FROM pg_catalog.pg_control_system(),
+                pg_catalog.pg_database WHERE datname = current_database();
+        """).stdout.strip()
+        system, oid = map(int, identity.split("|"))
+
+        for case, role, database_oid, status in (
+            ("wrong-peer", "rf_unmapped", oid, "unacknowledged"),
+            ("wrong-identity", "rf_register", oid + 1, "refused"),
+            ("registered", "rf_register", oid, None),
+        ):
+            with self.subTest(case=case):
+                self.path = self.path.with_name(case)
+                self.native_setup(endpoint, deployment, system, database_oid, role, seconds=6)
+                assignment = self.debit()
+                debit = self.check_debit(assignment)
+                before = len(logs())
+                if status:
+                    with self.assertRaisesRegex(AssignmentError, "acknowledgement unconfirmed"):
+                        self.start(assignment, self.native_connect)
+                    self.assertEqual(self.native_reply, {"status": status})
+                else:
+                    ack = self.start(assignment, self.native_connect)
+                refused = Mock()
+                with self.assertRaisesRegex(AssignmentError, "not available"):
+                    self.start(assignment, refused)
+                if status:
+                    with self.assertRaisesRegex(AssignmentError, "exact DB-host registration ACK"):
+                        self.consume(assignment, "guessed-worker", refused)
+                else:
+                    def selected(stdin):
+                        frame = json.loads(stdin.recv(128 * 1024))
+                        self.assertEqual(frame["invocation"], ack.registration.invocation)
+                        self.assertEqual(frame["worker"], ack.worker)
+                        self.assertEqual(frame["commit"], assignment.commit)
+                        self.assertNotIn("registration", frame)
+                        return "started"
+
+                    self.assertEqual(self.consume(assignment, ack.worker, selected), "started")
+                refused.assert_not_called()
+                self.refuse_redebit()
+                self.check_debit(assignment)
+                self.assertEqual(debit.with_name("slot-0-selection").exists(), not status)
+
+                trace = logs()[before:]
+                starts = [line for line in trace if "connection received:" in line]
+                self.assertEqual(len(starts), 1, trace)
+                pid = starts[0].split()[0]
+                if case == "wrong-peer":
+                    self.assertTrue(any(
+                        line.startswith(pid + " ") and "Peer authentication failed" in line
+                        for line in trace
+                    ), trace)
+                writes = [line for line in trace if "INSERT INTO flow_native_v1." in line]
+                if status:
+                    self.assertFalse(writes, trace)
+                    self.assertEqual(sql("""
+                        SELECT (SELECT count(*) FROM flow_native_v1.invocation),
+                               (SELECT count(*) FROM flow_native_v1.preview_object_plan),
+                               (SELECT count(*) FROM flow_native_v1.worker);
+                    """).stdout.strip(), "0|0|0")
+                else:
+                    self.assertEqual(len(writes), 3, trace)
+                    self.assertTrue(all(line.startswith(pid + " ") for line in writes), trace)
+                    self.assertTrue(any(line.startswith(pid + " ") and "statement: COMMIT" in line
+                                        for line in trace), trace)
+                    observed = sql("""
+                        SELECT i.run, i.revision, i.task, i.deadline_at_ms, i.state,
+                               w.logical_id, w.incarnation, p.revision,
+                               convert_from(p.plan, 'UTF8'),
+                               (SELECT count(*) FROM flow_native_v1.attempt)
+                        FROM flow_native_v1.invocation i CROSS JOIN flow_native_v1.worker w
+                        CROSS JOIN flow_native_v1.preview_object_plan p;
+                    """).stdout.splitlines()
+                    self.assertEqual(len(observed), 1)
+                    run_id, rev, task, cutoff, state, logical, worker, plan_rev, plan, attempts = (
+                        observed[0].split("|"))
+                    pins = self.registration
+                    self.assertEqual((run_id, rev, task, cutoff, state, logical, worker, plan_rev,
+                                      json.loads(plan), attempts),
+                                     (pins.run, pins.revision, pins.task, str(pins.task_cutoff_ms),
+                                      "ready", pins.task, ack.worker, pins.revision,
+                                      {"outputs": {"produce": self.codec}}, "0"))

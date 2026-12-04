@@ -97,3 +97,23 @@ fn import_live_fixture_start() {
     };
     println!("DB_HOST_REGISTRATION {reply}");
 }
+
+#[test]
+#[ignore = "provision a fresh, disposable DB-host registration test database only"]
+fn initialize_fixture_database() {
+    let directory = std::env::var_os("RF_DB_HOST_FIXTURE_SOCKET_DIR").unwrap();
+    let client = postgres::Config::new()
+        .host_path(directory)
+        .dbname("postgres")
+        .user("postgres")
+        .ssl_mode(postgres::config::SslMode::Disable)
+        .connect_timeout(Duration::from_secs(3))
+        .options("-c statement_timeout=3000 -c lock_timeout=2000")
+        .connect(postgres::NoTls)
+        .unwrap();
+    let store = PostgresTasks::initialize_local_preview(client).unwrap();
+    println!(
+        "DB_HOST_REGISTRATION {}",
+        serde_json::to_string(store.deployment()).unwrap()
+    );
+}
