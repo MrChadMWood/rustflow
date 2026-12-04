@@ -220,3 +220,101 @@ cargo build --offline --locked -j1 -p flow-cli --bin flow
 cargo test --offline --locked -j1 -p flow-store --lib \
   native_point_reopens_authenticated_workspace_source_prefix -- --ignored
 ```
+
+### Detached acceptance and retention example
+
+`native_source_reference_retained_closure_reopens_exact_operands` uses the same
+prepared-Python producer and exact coverage reader. Unlike the earlier binding
+fixture, its native output is ordinary bytes and its invocation has an ordinary
+revision. Neither carries evidence authority. The test prepares the attachment
+against the live claim and candidate bundle, then performs real fenced
+acceptance, exact replay and history publish/ACK. The attachment and policy are
+**detached test inputs**; no native persistence of either is demonstrated.
+
+- `rustflow.native-source-evidence.v1` carries the full original `Completion`
+  (deployment, invocation, worker, attempt, epoch, commit, terminal status and
+  ordinary outcome digest), output coordinate/binding and the exact
+  materialization/Result pair. The source locator carries workspace/incarnation,
+  explicit acceptance and coverage selector, member index, publication root,
+  asset/producer bindings, source command/attempt and source materialization/Result
+  pair. It contains a digest of the separate policy bytes, not a watermarked
+  assertion or verdict. The source reader repeats grant and producer
+  authentication and compares the derived locator to the reference.
+- `rustflow.native-pinned-prefix-unix-seconds.v1` is separately provisioned and
+  pinned by exact bytes, not read by mutable policy name. It binds the native
+  producer deployment/invocation and slot, source snapshot and observation
+  second, required exclusive prefix, exclusive expiry and explicit evaluation
+  second. The example uses observation **110**, native horizon **99**, expiry
+  **118** and evaluation **111**; the authenticated producer testifies to
+  completeness strictly before **100**. The native answer is recomputed as
+  `FRESH`. Deliberately provisioning evaluation **118** recomputes `EXPIRED`
+  but is not replay of the original attachment.
+
+Both operands use the existing canonical JSON encoder, a 4096-byte per-operand
+cap, closed typed shapes and exact decode/re-encode comparison. Digests use
+SHA-256 of the canonical bytes, including the format tag. The test prints both
+exact operands and the archive pins with `--nocapture`. Set
+`FRESHNESS_KEEP_CLOSURE=1` to preserve its private example directory. It checks
+changed and missing operands, a same-byte native successor, a same-Result source
+successor, and a missing retained root while the original workspace remains
+available. The reader gets both expected digests from the trusted harness; it
+does not treat a self-reported digest as authority.
+There is no current-head, current-policy, quality-verdict or CAS fallback.
+
+**Retained root and handoff.** The test reopens the original native accepted
+closure plus the SQL-acknowledged one-event history batch, verifies its exact
+manifest and Parquet object references (also readable before ACK), and uses an
+owned copy of the stopped source workspace plus the exact policy bytes. The
+existing publication root walker resolves `Acceptance(event_id)` at that
+event's cut and visits the exact source Result and producer, not the current
+map. It does not pin all the files needed by the freshness reader: keep the
+source initialization/grant, publication closure, exact attempt, Result and
+prepared-code capture available to the authenticated reader. The standalone
+source profile refuses the retention-pin API; the copied workspace is custody
+for the example, not an authorized backup/restore or a deletion decision.
+Inactive restore does not evaluate the workspace grant. Native history pins
+prove the archive objects, not the attachment or either operand.
+
+**Recommended native insertion, pending format review.** Use the existing
+acceptance transaction, not a second registry. Stage a checked, bounded
+attachment under the native acceptance owner's authority (not a worker
+assertion) and acquire durable custody for the source root and independently
+provisioned policy *before* attempting acceptance; a passive read check is not a
+retention hold. This cannot be obtained atomically by opening the other workspace inside
+the native SQLite transaction. On first completion, inside `complete_with`
+after exact bundle/slot and live-fence validation, compare the prepared
+attachment to that original fence, commit and projected output. Insert the
+canonical bytes (or a retained exact reference and commitment) in the accepted
+closure at `INSERT INTO accepted`, with the outbox trigger, attempt/invocation
+transition and reservation release in the same transaction. In the
+prior-receipt branch compare exact attachment bytes or absence in addition
+to the existing completion and bundle/capture/named comparisons. Identical
+replay is metadata-only; changed, added or omitted attachment conflicts.
+Readback integrity or operand failure is not a verdict.
+
+There is **no existing field** that carries the attachment with those
+semantics. Reusing the bundle/Result, generic revision, check, capture or named
+input link changes or misstates identity. Review a versioned accepted-closure
+commitment in addition to the ordinary outcome digest: the canonical reference
+includes that digest and the original fence, so hashing the reference
+separately does not create a cycle. The receipt/replay contract must distinguish
+the commitment (or its absence); an outbox/archive that claims the complete
+closure must bind it too. Today's history event and archive format bind the
+ordinary outcome only. If kept unchanged, document them as index proofs that
+require the original accepted closure, never a substitute for it.
+
+On rollback release only an unreferenced staged hold; on lost reply first
+reconcile the exact receipt and attachment, and keep the hold while acceptance
+is uncertain. On commit, make the accepted closure the durable retention root
+for both operands. History publish or ACK alone cannot release that custody:
+retirement requires a separately verified replacement that preserves the
+commitment and both reopenable operands. Keep deletion disabled if the inventory
+cannot establish that handoff. This example tests the read/identity boundary,
+not a cross-store custody protocol or an archive-format revision.
+
+With the source journey above already run:
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_source_reference_retained_closure_reopens_exact_operands -- --ignored --nocapture
+```
