@@ -773,10 +773,12 @@ synchronous invocation, not an observation, persisted ACK, or handle.
 If the ABI cannot be approved, the safe alternative is to move the epoch gate,
 durable `O_EXCL` + fsync debit, and live launch custody into the same native
 owner as this session; Python could submit intent but could no longer issue
-the live grant. That changes the owner of the launcher lifecycle. A child that
+the live grant. The [native launch custody fixture](#native-launch-custody)
+checks this alternative without an ABI or a second debit authority. It does
+not replace the existing Python owner on any deployment. A child that
 simply receives serialized pins from Python cannot use the existing live
 assignment and cannot inherit its authority on parent loss. The ignored test
-executable and its JSON/stdout are strictly fixture transport, not either
+import executable and its JSON/stdout are strictly fixture transport, not either
 production design. Worker TLS/provider bindings and the separate setup
 connections remain independently provisioned.
 
@@ -867,6 +869,88 @@ released, even when given the exact committed worker afterward. These
 refusals neither retry nor return the debited slot. The discarded result is
 not a PostgreSQL wire-failure simulation.
 The fixture's peer mapping and grants are not production role provisioning.
+
+#### Native launch custody
+
+The source-only Rust DB-host fixture is a fresh, single-epoch, zero-predecessor
+ordinary object producer. It compares launch intent to an independently pinned
+registration (including service generation, deployment, target, slot, exact
+plan digest, invocation and task cutoff); it checks the exact plan with the
+existing parser before debit. The local monotonic cutoff, decoder digest and
+whole-slot allowances are independently provisioned by the owner.
+
+Under the existing directory `flock`, the native owner checks the ready epoch
+and assignment manifest, creates the v1 debit exclusively, and fsyncs the file
+and directory before importing one `StartupAllowance`. The existing guarded
+Unix session checks authenticated PostgreSQL identity and active deployment,
+then commits the plan, task cutoff and worker in one transaction. Only the
+exact synchronous ACK can reach the release boundary. With the gate still
+held, the owner re-reads the epoch and debit, checks the original cutoff,
+persists the exact selection, and checks cutoff again immediately before
+moving the three live worker-side endpoints to the in-process sink. The sink
+gets exact plan bytes and selection/budget/decoder metadata, not registration
+authority. This is a usable typed handoff with real endpoints, not yet the
+complete private worker stdin frame with TLS and provider operands. Disk
+records are evidence, never permits. Losing the registration result before
+release leaves no handoff, and no error permits a replacement start, debit,
+or refund.
+
+**Authority cutover.** Keep the v1 policy/run/close records, commit key,
+debit/selection bytes and directory lock. Use a distinct, exact `launch_owner`
+manifest field on **both** the root and assignment directory, not a lock shared
+by independent debit writers. The fixture marker is `native-db-host-fixture-v1`.
+Current Python epoch admission rejects the native root; a directly opened
+Python assignment store also rejects the marked child. The native owner
+rejects a Python manifest. Do not change either manifest in place or enable
+Python admission by removing the field.
+
+1. Before production cutover, freeze old launch admission and durably close the
+   Python epoch under its own lock. Fence the old service run and peer/remote
+   starts and disarm old launch/channel owners; require complete stop and
+   verified stale-access fencing before re-entry as specified above. Retain
+   existing roots and unresolved effects for exact operator observation. Do
+   not reconstruct live ACKs, transfer partially used slots, or refund the old
+   epoch's unused capacity.
+2. Choose one reviewed native owner image and a fresh private root with a
+   production native marker on both manifests. Provision against the
+   authenticated successor service generation and deployment; fund slots only
+   from an independently approved, unissued epoch envelope, not from a copied
+   plan or exhausted lifetime budget. Publish ready only after the setup and
+   fencing evidence. Provision exactly one admission root for the successor
+   generation; the manifest check is not a global registry across roots.
+   Keep the old root closed and out of the launch path.
+   Reversal requires another fenced, separately budgeted transition; it is
+   not a manifest edit or reactivation of the old root.
+3. Before activating that route, put the real worker, provider/publication and
+   downstream debit gates under the native owner, including the exact
+   worker/issuer startup suballocations and maintenance/recovery coordination.
+   Qualify the real handoff and loss across the provisioned service boundary.
+   Keep Python as an intent submitter only, not a debit or launch-grant
+   authority on that epoch. No authority handover, production launcher, or
+   installed shared route is enabled by the fixture.
+
+Run from the repository root using a private target and test executable:
+
+```sh
+export TMPDIR=/tmp/opencode
+export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/rf-native-owner-build.XXXXXX)"
+export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --offline --locked -j 1 -p flow-cli --bin flow-local native_owner -- --test-threads=1
+bash tools/tests/db_host_native_owner_fixture.sh /absolute/path/to/flow-local-test-executable
+```
+
+The optional live harness uses only a cached PostgreSQL 16.4 image, a
+nonroot Unix peer identity, no container capabilities, no network, and a
+fresh disposable local socket. For each of four fresh databases the test
+observes one connection, one backend's native inserts and commit, the exact
+retained invocation/plan/cutoff/worker, and zero attempts. Only the positive
+case releases three usable endpoints; a dropped real result, elapsed cutoff
+or injected closed epoch releases none. Re-entry cannot dial or replace the
+debit, and the Python v1 encoder independently checks its bytes while both
+Python admission paths refuse the native manifests. Dropping the result is
+not a PostgreSQL wire fault; the injected close exercises defensive re-read,
+not an authorized concurrent maintenance transition. There is no power-loss,
+full worker execution, or installed/independent-host claim.
 Neither case qualifies deployment fencing, task execution, installed
 dispatch, backend cleanup, or capacity recovery.
 

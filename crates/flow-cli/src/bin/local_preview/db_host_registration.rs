@@ -11,6 +11,9 @@ use flow_store_postgres::{
 use rustix::time::{ClockId, clock_gettime};
 use serde::Deserialize;
 
+#[path = "db_host_native_owner.rs"]
+mod native_owner;
+
 const MAX_LAUNCH: usize = 128 * 1024;
 const MAX_SCOPE: usize = 4096;
 const FIXTURE_REQUEST_BYTES: u64 = (6 * (MAX_LAUNCH + MAX_SCOPE) + 128) as u64;

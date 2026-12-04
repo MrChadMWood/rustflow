@@ -1,0 +1,430 @@
+use super::*;
+use crate::runner::{PostgresTasks, RUN, TaskCommands};
+use std::{
+    fs as std_fs,
+    os::unix::fs::DirBuilderExt,
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const PLAN: &[u8] = br#"{"version":1,"source":"def produce():\n    return {'count': 41}\n","tasks":[{"name":"produce","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":64}}],"artifacts":true}"#;
+
+fn mkdir(path: &Path) {
+    std_fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+}
+
+fn open_directory(path: &Path) -> File {
+    directory(fs::open(path, OPEN_READ | OFlags::DIRECTORY, Mode::empty())).unwrap()
+}
+
+fn setup(owner: &Owner, native: bool) {
+    let manifest = |owner: &Owner| {
+        let mut manifest = owner.manifest();
+        if !native {
+            manifest.as_object_mut().unwrap().remove("launch_owner");
+        }
+        encode(&manifest).unwrap()
+    };
+    mkdir(&owner.root);
+    open_directory(owner.root.parent().unwrap())
+        .sync_all()
+        .unwrap();
+    let root = open_directory(&owner.root);
+    let assignments = owner.root.join(ASSIGNMENTS);
+    mkdir(&assignments);
+    root.sync_all().unwrap();
+    for (dir, name, record) in [
+        (&open_directory(&assignments), "plan", manifest(owner)),
+        (&root, "plan", manifest(owner)),
+        (&root, "policy", encode(&owner.policy()).unwrap()),
+        (&root, "run-0", encode(&owner.run()).unwrap()),
+    ] {
+        write_once(dir, name, &record).unwrap();
+    }
+}
+
+fn millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap()
+}
+
+fn owner(
+    root: PathBuf,
+    socket: PathBuf,
+    deployment: Deployment,
+    system: u64,
+    database: &str,
+    oid: u32,
+) -> Owner {
+    Owner {
+        root,
+        service_instance: "native-owner-fixture".into(),
+        bounds: Bounds {
+            slots: 2,
+            sql_starts_per_slot: 7,
+            stage_bytes_per_slot: 4096,
+            fds_per_slot: 32,
+        },
+        approved: Registration {
+            server_run: "fixture-run".into(),
+            deployment,
+            slot: 0,
+            system_identifier: system,
+            database_oid: oid,
+            database: database.into(),
+            socket,
+            role: "rf_register".into(),
+            plan_sha256: blob_digest(PLAN),
+            invocation: InvocationId {
+                run: RUN.into(),
+                revision: Plan::read(PLAN).unwrap().digest().unwrap(),
+                task: "produce".into(),
+            },
+            task_cutoff_ms: millis() + 60_000,
+        },
+        decoder_sha256: blob_digest(b"independently approved fixture decoder"),
+        cutoff_ns: now_ns() + 5_000_000_000,
+    }
+}
+
+fn debit_path(owner: &Owner) -> PathBuf {
+    owner.root.join(ASSIGNMENTS).join("slot-0")
+}
+
+fn forbidden(_: Handoff<'_>) {
+    panic!("worker endpoints released");
+}
+
+fn no_ack(_: &RegistrationSelection) -> Result<()> {
+    panic!("connector returned a successful ACK");
+}
+
+#[test]
+fn preflight_and_interrupted_debit_fail_closed() {
+    let parent = std::env::temp_dir().join(format!("rf-owner-{}-{}", std::process::id(), now_ns()));
+    mkdir(&parent);
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std_fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(parent.clone());
+    // The fixture setup fsyncs a private parent; no production initializer.
+    let mut owner = owner(
+        parent.join("legacy"),
+        parent.join(".s.PGSQL.5432"),
+        Deployment {
+            namespace: NAMESPACE.into(),
+            incarnation: "incarnation".into(),
+        },
+        1234,
+        "postgres",
+        1,
+    );
+    setup(&owner, false);
+    let launch = |o: &Owner, r: &Registration, bytes: &[u8]| {
+        o.launch(r, bytes, pairs().unwrap().0, no_ack, forbidden)
+    };
+    assert_eq!(launch(&owner, &owner.approved, PLAN), Err(Stop::Refused));
+    assert!(!debit_path(&owner).exists());
+    owner.root = parent.join("native");
+    setup(&owner, true);
+    let mut wrong = owner.approved.clone();
+    wrong.database_oid += 1;
+    assert_eq!(launch(&owner, &wrong, PLAN), Err(Stop::Refused));
+    assert_eq!(
+        launch(&owner, &owner.approved, b"other bytes"),
+        Err(Stop::Refused)
+    );
+    owner.bounds.sql_starts_per_slot = 6;
+    assert_eq!(launch(&owner, &owner.approved, PLAN), Err(Stop::Refused));
+    owner.bounds.sql_starts_per_slot = 7;
+    assert!(!debit_path(&owner).exists());
+    // Same flock conflicts even for distinct opens in the same address space.
+    let gate = owner.gate().unwrap();
+    assert_eq!(launch(&owner, &owner.approved, PLAN), Err(Stop::Busy));
+    assert!(!debit_path(&owner).exists());
+    let dir = owner.assignment_dir(&gate).unwrap();
+    write_once(&dir, "slot-0", b"{").unwrap();
+    drop(gate);
+    assert_eq!(launch(&owner, &owner.approved, PLAN), Err(Stop::Spent));
+    assert_eq!(std_fs::read(debit_path(&owner)).unwrap(), b"{");
+    let root = open_directory(&owner.root);
+    write_once(&root, "closed-0", &encode(&owner.run()).unwrap()).unwrap();
+    assert_eq!(launch(&owner, &owner.approved, PLAN), Err(Stop::Refused));
+}
+
+fn admin(socket_dir: &Path, database: &str) -> postgres::Client {
+    postgres::Config::new()
+        .host_path(socket_dir)
+        .dbname(database)
+        .user("postgres")
+        .ssl_mode(postgres::config::SslMode::Disable)
+        .connect_timeout(Duration::from_secs(3))
+        .options("-c statement_timeout=3000 -c lock_timeout=2000")
+        .connect(postgres::NoTls)
+        .unwrap()
+}
+
+#[test]
+#[ignore = "use the disposable cached PG16.4 socket harness only"]
+fn live_native_launch_custody() {
+    let base = PathBuf::from(std::env::var_os("RF_NATIVE_OWNER_FIXTURE").unwrap());
+    let wire = base.join("wire");
+    let socket = wire.join(".s.PGSQL.5432");
+    let log = wire.join("server.log");
+    let mut provisioner = admin(&wire, "postgres");
+    assert_eq!(
+        provisioner
+            .query_one("SHOW server_version_num", &[])
+            .unwrap()
+            .get::<_, String>(0),
+        "160004"
+    );
+    let store = PostgresTasks::initialize_local_preview(admin(&wire, "postgres")).unwrap();
+    let deployment = store.deployment().clone();
+    drop(store);
+    provisioner.batch_execute("
+        CREATE ROLE rf_register LOGIN;
+        GRANT USAGE ON SCHEMA flow_native_v1 TO rf_register;
+        GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO rf_register;
+        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO rf_register;
+        GRANT UPDATE (singleton) ON flow_native_v1.deployment, flow_native_v1.placement_head TO rf_register;
+        GRANT UPDATE ON flow_native_v1.invocation TO rf_register;
+        GRANT INSERT ON flow_native_v1.invocation, flow_native_v1.preview_object_plan, flow_native_v1.worker TO rf_register;
+    ").unwrap();
+    for database in ["rf_lost", "rf_late", "rf_closed"] {
+        provisioner
+            .batch_execute(&format!("CREATE DATABASE {database} TEMPLATE postgres"))
+            .unwrap();
+    }
+    let system = provisioner
+        .query_one(
+            "SELECT system_identifier::text FROM pg_control_system()",
+            &[],
+        )
+        .unwrap()
+        .get::<_, String>(0)
+        .parse()
+        .unwrap();
+    for (database, failure) in [
+        ("postgres", None),
+        ("rf_lost", Some(Stop::Unconfirmed)),
+        ("rf_late", Some(Stop::Expired)),
+        ("rf_closed", Some(Stop::Refused)),
+    ] {
+        let oid = provisioner
+            .query_one(
+                "SELECT oid FROM pg_database WHERE datname = $1",
+                &[&database],
+            )
+            .unwrap()
+            .get(0);
+        let owner = owner(
+            base.join(database),
+            socket.clone(),
+            deployment.clone(),
+            system,
+            database,
+            oid,
+        );
+        setup(&owner, true);
+        let (ends, peers) = pairs().unwrap();
+        let mut worker = None;
+        let before = std_fs::metadata(&log).unwrap().len() as usize;
+        let debit = debit_path(&owner);
+        let selection = debit.with_file_name("slot-0-selection");
+        let result = owner.launch(
+            &owner.approved,
+            PLAN,
+            ends,
+            |ack| {
+                assert_eq!(ack.invocation, owner.approved.invocation);
+                assert_eq!(owner.gate().unwrap_err(), Stop::Busy);
+                assert!(debit.exists());
+                assert!(!selection.exists());
+                worker = Some(ack.worker.clone()); // observation only, not launch authority
+                match database {
+                    "rf_lost" => Err(Stop::Unconfirmed), // discard the real live result
+                    "rf_late" => {
+                        thread::sleep(Duration::from_nanos(
+                            owner.cutoff_ns.saturating_sub(now_ns()),
+                        ));
+                        Ok(())
+                    }
+                    "rf_closed" => {
+                        // Inject an out-of-band close record; compliant maintenance
+                        // cannot acquire the gate here. The live re-read must refuse.
+                        write_once(
+                            &open_directory(&owner.root),
+                            "closed-0",
+                            &encode(&owner.run())?,
+                        )
+                    }
+                    _ => Ok(()),
+                }
+            },
+            |handoff| {
+                assert_eq!(failure, None);
+                assert_eq!(owner.gate().unwrap_err(), Stop::Busy);
+                assert_eq!(handoff.exact_plan, PLAN);
+                assert_eq!(
+                    handoff.selection["invocation"],
+                    json!(owner.approved.invocation)
+                );
+                assert_eq!(
+                    handoff.selection["deployment"],
+                    json!(owner.approved.deployment)
+                );
+                assert_eq!(
+                    handoff.selection["plan_sha256"],
+                    blob_digest(handoff.exact_plan)
+                );
+                assert_eq!(handoff.selection["decoder_sha256"], owner.decoder_sha256);
+                assert_eq!(handoff.selection["cutoff_ns"], owner.cutoff_ns);
+                assert_eq!(
+                    handoff.selection["startup_budget"],
+                    json!({"renewal": 1, "claim": 1, "discovery": 0, "replay": 0, "acceptance": 1})
+                );
+                assert_eq!(handoff.selection["stage_bytes"], 4096);
+                assert_eq!(handoff.selection["fds"], 32);
+                assert_eq!(
+                    std_fs::read(&selection).unwrap(),
+                    encode(&handoff.selection).unwrap()
+                );
+                for (i, (end, peer)) in handoff.ends.0.into_iter().zip(&peers).enumerate() {
+                    assert_eq!(
+                        net::sockopt::socket_type(&end).unwrap(),
+                        [
+                            SocketType::SEQPACKET,
+                            SocketType::SEQPACKET,
+                            SocketType::DGRAM
+                        ][i]
+                    );
+                    assert_eq!(
+                        net::send(&end, b"live", net::SendFlags::DONTWAIT).unwrap(),
+                        4
+                    );
+                    let mut received = [0; 4];
+                    assert_eq!(
+                        net::recv(peer, &mut received[..], net::RecvFlags::DONTWAIT)
+                            .unwrap()
+                            .1,
+                        4
+                    );
+                    assert_eq!(&received, b"live");
+                }
+                handoff.selection["worker"].as_str().unwrap().to_owned()
+            },
+        );
+        let worker = worker.expect("real connector must ACK exactly once");
+        match failure {
+            Some(stop) => assert_eq!(result, Err(stop)),
+            None => assert_eq!(result, Ok(worker.clone())),
+        }
+        assert_eq!(selection.exists(), database == "postgres");
+        if database != "postgres" {
+            // Refusal dropped all three worker ends.
+            for peer in &peers[..2] {
+                let mut byte = [0; 1];
+                assert_eq!(
+                    net::recv(peer, &mut byte[..], net::RecvFlags::DONTWAIT)
+                        .unwrap()
+                        .1,
+                    0
+                );
+            }
+            assert_eq!(
+                net::send(&peers[2], b"closed", net::SendFlags::DONTWAIT),
+                Err(Errno::CONNREFUSED)
+            );
+        }
+        let written = std_fs::read(&debit).unwrap();
+        // Re-enter with only setup pins and a fresh local cutoff, not the
+        // previous call stack's result or any in-memory spent flag.
+        let owner = Owner {
+            cutoff_ns: now_ns() + 5_000_000_000,
+            ..owner
+        };
+        let duplicate = owner.launch(&owner.approved, PLAN, pairs().unwrap().0, no_ack, forbidden);
+        assert_eq!(
+            duplicate,
+            Err(if database == "rf_closed" {
+                Stop::Refused
+            } else {
+                Stop::Spent
+            })
+        );
+        assert_eq!(std_fs::read(&debit).unwrap(), written);
+
+        let full_log = std_fs::read_to_string(&log).unwrap();
+        let trace = &full_log[before..];
+        let starts: Vec<_> = trace
+            .lines()
+            .filter(|line| line.contains("connection received:"))
+            .collect();
+        assert_eq!(starts.len(), 1, "{trace}");
+        let pid = starts[0].split_whitespace().next().unwrap();
+        let writes: Vec<_> = trace
+            .lines()
+            .filter_map(|line| {
+                let (sender, message) = line.split_once(" LOG:")?;
+                let message = message.trim();
+                let sql = message.strip_prefix("statement: ").or_else(|| {
+                    message
+                        .strip_prefix("execute ")?
+                        .split_once(": ")
+                        .map(|(_, sql)| sql)
+                })?;
+                let table = sql
+                    .strip_prefix("INSERT INTO flow_native_v1.")?
+                    .split([' ', '('])
+                    .next()?;
+                Some((sender, table))
+            })
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                (pid, "invocation"),
+                (pid, "preview_object_plan"),
+                (pid, "worker")
+            ]
+        );
+        assert_eq!(
+            trace
+                .lines()
+                .filter(|line| line.ends_with("statement: COMMIT"))
+                .collect::<Vec<_>>(),
+            [format!("{pid} LOG:  statement: COMMIT")]
+        );
+        let row = admin(&wire, database).query_one("
+            SELECT i.run, i.revision, i.task, i.deadline_at_ms, i.state, w.logical_id, w.incarnation,
+                   p.revision, convert_from(p.plan, 'UTF8'), (SELECT count(*) FROM flow_native_v1.attempt)
+            FROM flow_native_v1.invocation i CROSS JOIN flow_native_v1.worker w
+            CROSS JOIN flow_native_v1.preview_object_plan p", &[]).unwrap();
+        let r = &owner.approved;
+        for (col, expected) in [
+            (0, &r.invocation.run),
+            (1, &r.invocation.revision),
+            (2, &r.invocation.task),
+            (5, &r.invocation.task),
+            (6, &worker),
+            (7, &r.invocation.revision),
+        ] {
+            assert_eq!(row.get::<_, String>(col), *expected);
+        }
+        assert_eq!(row.get::<_, i64>(3), r.task_cutoff_ms);
+        assert_eq!(row.get::<_, String>(4), "ready");
+        assert_eq!(
+            serde_json::from_str::<Value>(&row.get::<_, String>(8)).unwrap(),
+            json!({"outputs":{"produce":{"id":"json","version":1,"max_bytes":64}}})
+        );
+        assert_eq!(row.get::<_, i64>(9), 0);
+    }
+}
