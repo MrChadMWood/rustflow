@@ -394,7 +394,8 @@ mod tests {
             } else {
                 assert!(matches!(read, Err(CommandError::Format)));
                 assert!(
-                    LocalNamedInput::new_sdk("payload", &invocation.id, &contract, "right").is_err()
+                    LocalNamedInput::new_sdk("payload", &invocation.id, &contract, "right")
+                        .is_err()
                 );
             }
         }

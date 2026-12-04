@@ -1,9 +1,9 @@
 //! A retained SDK construction selection, independent of execution eligibility.
 
 use super::*;
-use flow_core::ordinary_named::{NamedPlan, lower_definition};
 #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
 use flow_core::ordinary_named::lower_reviewed_mixed_definition;
+use flow_core::ordinary_named::{NamedPlan, lower_definition};
 use flow_model::source::CapturedSource;
 
 /// Exact checked construction data. The SDK bundle is the one pinned by the
