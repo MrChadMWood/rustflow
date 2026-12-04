@@ -111,6 +111,114 @@ prebound commands still do not implement
 cross-run protected admission; denial is verified against native dispatch and
 epoch state only.
 
+## Retained pair inspection and runtime pin authority (WP06)
+
+The staged `d9b1d368` change, not present at development base `61cfb7c2`,
+adds `explain_retained_placement(id, worker_incarnation)` to both native stores.
+It reads one active deployment snapshot: the exact invocation and its binding,
+the exact registration and its slot, and the current placement head (not a
+prior attempt's policy). No invocation revision or worker slot fallback is
+allowed. An unregistered incarnation is stale; a registered incarnation omitted
+from an active policy is denied. With a valid registration, an absent invocation
+returns `None`. The query separates `Unconfigured`, declared `Compatible`, and
+`Denied` using the claim predicate; its runtime result is always `Unknown`.
+
+### Decision: retain the requirement and observation separately
+
+Start with one exact runtime class: the reviewed relocated CPython image and
+import tree on Linux x86-64 GNU, for a bounded scalar task with no additional
+runtime dependencies. Exact equality in this class establishes only a match
+of these runtime components. It is not a generic environment fingerprint or
+an admission rule for existing unpinned routes.
+
+- **Invocation producer — trusted planner/submitter.** Select the required
+  runtime from reviewed release inputs for the exact task definition, before
+  choosing a worker. For this class the required pair comes from the image and
+  tree digests in [`python-relocated-runtime.json`](../../contracts/python-relocated-runtime.json).
+  Retain the class and pair immutably alongside the full `InvocationId`,
+  `Invocation.definition` and `TaskPlacement` in the submission transaction.
+  Replaying the submission cannot add or change the runtime requirement.
+  `submit_placed` is the integration seam, not an existing runtime-pin writer.
+  The private SDK path has an example of the *producer* pattern:
+  [`SdkNamedOrigin::new`](../../crates/flow-store/src/native_task/executable_origin/sdk_named.rs)
+  projects authenticated construction loader requirements from
+  `ConstructedNamedPlan` into native executable-origin bytes. That route is
+  not a placed invocation and its environment record is not the relocated-tree
+  pin.
+- **Worker producer — trusted deployment launcher on the worker host.** Inspect
+  the selected local image and import tree independently of the invocation.
+  Reuse the byte observation in
+  [`ObservedInterpreter::capture`](../../crates/flow-runtime/src/python_worker.rs)
+  and the relocated tree walk in
+  [`Location::verify_import_tree`](../../crates/flow-runtime/src/python_location.rs).
+  The first
+  computes and checks the opened image digest; the second computes and checks
+  the tree but currently returns only success, and the fixed-path branch does
+  not check the tree. A registration producer must require the relocated lane
+  and retain the measured values, not copy the approved manifest into a worker
+  row or use a fixed-path success as evidence. The deployment controller binds
+  this observation to the fresh registration for the launch it controls, before
+  accepting that incarnation in placement. Bind immutably to the deployment
+  and exact worker incarnation; changing the runtime requires a new
+  registration. These are trusted deployment observations, not remote
+  attestation. Current `register_worker` records the incarnation and logical
+  slot, not the observation; the launcher-to-registration binding is new work.
+
+`TaskPlacement` capabilities, `PolicySnapshot` support declarations and the
+ordinary runner's projection of both sides from the proposed DAG are not these
+producers. The SQLite submitter launch diagnostics are not worker observations
+either. Do not infer an observation from the required value, a profile,
+a version string, a path, or an earlier incarnation.
+
+### One concrete retained query
+
+Extend the staged SQLite retained-pair fixture: in its `deployment`, submit
+`(one-run, run-v1, mapped-instance)` for `pipeline.load` with definition
+`sha256:0f7283ea438cc5a5df8e69813ca5b2f2ef94dd10739ad8b7cbd2b054175d7264`
+(the fixture's `blob_digest(b"pipeline.load executable v1")`) and capability
+`executor:python`.
+Use the second `register_worker("loader")` result as `W2`, not the slot name.
+At `v2` the accepted `W2` supports the exact definition and capability and is
+in the routed `loaders` pool. In the proposed fixture the planner retains the
+following requirement and the launcher observes the same values from a
+separately provisioned worker-local relocated runtime before retaining them for
+`W2`:
+
+```text
+class = INTERNAL_CPYTHON_313_LINUX_X86_64_GNU_RELOCATION_V1
+image = sha256:8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f
+tree  = sha256:6ebc62f0d78b5b5356b1a4c05e0d99789d080c262933a2bc8ea5161a984e8644
+```
+
+The read-only query `explain_retained_placement((one-run, run-v1,
+mapped-instance), W2)` should report `v2`, declared `Compatible`, and runtime
+`Match` for this class. The staged code demonstrates the declared match but
+reports runtime `Unknown`. Exercise the following controls on the same pair
+without claiming anything:
+
+| Retained runtime evidence | Expected runtime result |
+| --- | --- |
+| Either pin is absent, including a replacement `W2` with only `W1`'s observation available | `Unknown`: missing exact evidence |
+| Bytes differ (for example the observed tree digest differs), or the class is unsupported | `Unknown`: no verified match; explain the differing component or unsupported class |
+| Conflicting records, wrong binding or unverifiable provenance | `Unknown`: cannot establish a unique authoritative pair; never select a convenient value |
+
+The native retained reader is the comparison boundary: take both pins from the
+same snapshot as the declaration result, not from query arguments, fresh host
+probes, or another database. Keep policy and runtime results separate. A match
+does not turn a policy denial into compatibility, establish liveness,
+readiness or artifact access, or confer dispatch authority. Neither a match
+nor an unknown allocates an attempt, advances an epoch, or consumes protected
+admission. Any future route that requires runtime pins must check the same
+inputs under its **native claim transaction**, before any of those mutations,
+and refuse unknown evidence there. It must still use the existing attempt
+fence and verify the actual image and import tree at the launch gate; a
+retained observation is not proof that the next process will execute with
+that runtime.
+
+This is a producer/consumer decision and fixture specification, not an
+implemented positive runtime query. It neither enables public or PostgreSQL
+dispatch nor qualifies the installed runner or WP06.
+
 Focused behavioral tests:
 
 ```sh
