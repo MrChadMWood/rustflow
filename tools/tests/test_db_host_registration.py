@@ -28,6 +28,7 @@ NATIVE_TEST = os.environ.get("RF_DB_HOST_REGISTRATION_TEST")
 
 class DbHostRegistrationJoin(unittest.TestCase):
     plan_bytes = b'{"version":1,"tasks":[{"name":"produce"}]}'
+    decoder = "sha256:" + "a" * 64
 
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rf-reg-"))).resolve()
@@ -65,34 +66,69 @@ class DbHostRegistrationJoin(unittest.TestCase):
         with self.assertRaisesRegex(AssignmentError, "spent or interrupted"):
             self.debit(admission)
 
+    def launch_grant(self, assignment):
+        pins = self.registration
+        return {
+            "plan": self.plan_bytes.decode("ascii"), "plan_sha256": pins.plan_sha256,
+            "decoder_sha256": self.decoder,
+            "deployment": {"namespace": pins.namespace, "incarnation": pins.incarnation},
+            "commit": assignment.commit, "cutoff_ns": self.cutoff,
+            "invocation": pins.invocation,
+            "startup_budget": dict(renewal=1, claim=1, discovery=0, replay=0, acceptance=1),
+            "stage_bytes": self.plan.stage_bytes_per_slot, "fds": self.plan.fds_per_slot,
+        }
+
+    @staticmethod
+    def launch_ports(owned):
+        return [owned.enter_context(end) for kind in
+                (socket.SOCK_SEQPACKET, socket.SOCK_SEQPACKET, socket.SOCK_DGRAM)
+                for end in socket.socketpair(socket.AF_UNIX, kind)][::2]
+
+    def launch_registered(self, assignment, connect, start):
+        with ExitStack() as owned:
+            ports = self.launch_ports(owned)
+            try:
+                return assignment.start_registered_preselected(
+                    registration=self.registration, plan_bytes=self.plan_bytes, connect_once=connect,
+                    grant=self.launch_grant(assignment), endpoints=ports, start=start, decoder_sha256=self.decoder,
+                )
+            finally:
+                self.assertTrue(all(end.fileno() == -1 for end in ports))
+
     def consume(self, assignment, worker, start):
         pins = self.registration
         with ExitStack() as owned:
-            ports = [owned.enter_context(end) for kind in
-                     (socket.SOCK_SEQPACKET, socket.SOCK_SEQPACKET, socket.SOCK_DGRAM)
-                     for end in socket.socketpair(socket.AF_UNIX, kind)]
             return assignment.start_preselected(
                 plan_digest=pins.plan_sha256, invocation=pins.invocation, worker=worker,
-                predecessors=0, grant={
-                    "plan": self.plan_bytes.decode("ascii"), "plan_sha256": pins.plan_sha256,
-                    "deployment": {"namespace": pins.namespace, "incarnation": pins.incarnation},
-                    "commit": assignment.commit, "cutoff_ns": self.cutoff,
-                    "invocation": pins.invocation, "worker": worker,
-                    "startup_budget": dict(renewal=1, claim=1, discovery=0, replay=0, acceptance=1),
-                    "stage_bytes": self.plan.stage_bytes_per_slot, "fds": self.plan.fds_per_slot,
-                },
-                endpoints=ports[::2], start=start,
+                predecessors=0, grant={**self.launch_grant(assignment), "worker": worker},
+                endpoints=self.launch_ports(owned), start=start, decoder_sha256=self.decoder,
             )
 
     def test_one_physical_canary_dial_feeds_exact_preselected_consumer(self):
         assignment = self.debit()
         pins = self.registration
+        ack = RegistrationAck(pins, "registered-worker")
+        selection = self.path / "assignments-0" / "slot-0-selection"
+
+        def private_consumer(stdin):
+            frame = json.loads(stdin.recv(128 * 1024))
+            self.assertEqual(frame["invocation"], ack.registration.invocation)
+            self.assertEqual(frame["plan_sha256"], ack.registration.plan_sha256)
+            self.assertEqual(frame["worker"], ack.worker)
+            self.assertEqual(frame["commit"], assignment.commit)
+            self.assertEqual(frame["decoder_sha256"], self.decoder)
+            self.assertNotIn("registration", frame)
+            self.assertEqual(json.loads(selection.read_bytes()), {k: v for k, v in frame.items() if k != "plan"})
+            return "started"
+
+        spawn = Mock(side_effect=private_consumer)
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(pins.socket_path)
             listener.listen(2)
 
             def bounded_dry_run(pinned, plan_bytes, cutoff_ns):
                 self.assertEqual((pinned, plan_bytes, cutoff_ns), (pins, self.plan_bytes, self.cutoff))
+                self.assertFalse(selection.exists())
                 # The current-epoch gate remains held across the bounded adapter.
                 with self.assertRaisesRegex(AssignmentError, "transition in progress"):
                     self.admission.current_assignments()
@@ -100,28 +136,65 @@ class DbHostRegistrationJoin(unittest.TestCase):
                     client.settimeout((cutoff_ns - monotonic_ns()) / 1e9)
                     client.connect(pinned.socket_path)
                 # This is injected native ACK evidence, not a PostgreSQL reply.
-                return RegistrationAck(pinned, "registered-worker")
+                return ack
 
             connect = Mock(side_effect=bounded_dry_run)
-            ack = self.start(assignment, connect)
+            self.assertEqual(self.launch_registered(assignment, connect, spawn), "started")
             with self.assertRaisesRegex(AssignmentError, "not available"):
-                self.start(assignment, connect)
+                self.launch_registered(assignment, connect, spawn)
             connect.assert_called_once()
+            spawn.assert_called_once()
             listener.setblocking(False)
             peer, _ = listener.accept()
             peer.close()
             with self.assertRaises(BlockingIOError):
                 listener.accept()
 
-        def private_consumer(stdin):
-            frame = json.loads(stdin.recv(128 * 1024))
-            self.assertEqual(frame["invocation"], ack.registration.invocation)
-            self.assertEqual(frame["worker"], ack.worker)
-            self.assertEqual(frame["commit"], assignment.commit)
-            self.assertNotIn("registration", frame)
-            return "started"
+        self.refuse_redebit()
 
-        self.assertEqual(self.consume(assignment, ack.worker, private_consumer), "started")
+    def test_unwired_wrong_or_ambiguous_connector_never_spawns(self):
+        ack = RegistrationAck(self.registration, "registered-worker")
+        for case, connect, error in (
+            ("unwired", None, "no deployment-owned"),
+            ("no-ack", Mock(return_value=None), "unconfirmed"),
+            ("wrong-slot", Mock(return_value=replace(ack, registration=replace(self.registration, slot=1))),
+             "unconfirmed"),
+            ("lost-after-start", Mock(side_effect=TimeoutError("reply lost")), "reply lost"),
+        ):
+            with self.subTest(case=case):
+                path = self.path.with_name(case)
+                admission = self.epoch(path, self.plan)
+                assignment = self.debit(admission)
+                spawn = Mock()
+                with self.assertRaisesRegex((AssignmentError, TimeoutError), error):
+                    self.launch_registered(assignment, connect, spawn)
+                if connect is not None:
+                    connect.assert_called_once()
+                never_import = Mock(return_value=ack)
+                with self.assertRaisesRegex(AssignmentError, "not available"):
+                    self.launch_registered(assignment, never_import, spawn)
+                with self.assertRaisesRegex(AssignmentError, "exact DB-host registration ACK"):
+                    self.consume(assignment, ack.worker, spawn)
+                never_import.assert_not_called()
+                spawn.assert_not_called()
+                self.assertFalse((path / "assignments-0" / "slot-0-selection").exists())
+                self.refuse_redebit(admission)
+
+    def test_confirmed_registration_cannot_redial_or_redeliver_after_spawn_error(self):
+        assignment = self.debit()
+        ack = RegistrationAck(self.registration, "registered-worker")
+        connect = Mock(return_value=ack)
+        spawn = Mock(side_effect=OSError("spawn unconfirmed"))
+        with self.assertRaisesRegex(OSError, "spawn unconfirmed"):
+            self.launch_registered(assignment, connect, spawn)
+        with self.assertRaisesRegex(AssignmentError, "not available"):
+            self.launch_registered(assignment, connect, spawn)
+        with self.assertRaisesRegex(AssignmentError, "not available"):
+            self.consume(assignment, ack.worker, spawn)
+        connect.assert_called_once()
+        spawn.assert_called_once()
+        selection = self.path / "assignments-0" / "slot-0-selection"
+        self.assertEqual(json.loads(selection.read_bytes())["worker"], ack.worker)
         self.refuse_redebit()
 
     def test_failed_physical_start_cannot_retry_or_refund(self):
@@ -326,6 +399,7 @@ class DbHostRegistrationJoin(unittest.TestCase):
         }, timeout=max(0, (cutoff_ns - monotonic_ns()) / 1e9) + 3)
         if "status" in self.native_reply:
             return None
+        self.assertEqual(set(self.native_reply), {"invocation", "worker"})
         self.assertEqual(self.native_reply["invocation"], pinned.invocation)
         return RegistrationAck(pinned, self.native_reply["worker"])
 
@@ -367,11 +441,11 @@ class DbHostRegistrationJoin(unittest.TestCase):
                     self.assertEqual(stream.read(1), b"")
 
             waiting = pool.submit(hold_startup)
+            refused = Mock()
             with self.assertRaisesRegex(AssignmentError, "expired"):
-                self.start(assignment, self.native_connect)
+                self.launch_registered(assignment, self.native_connect, refused)
             self.assertEqual(self.native_reply, {"status": "unacknowledged"})
             waiting.result()
-            refused = Mock()
             with self.assertRaisesRegex(AssignmentError, "expired"):
                 self.start(assignment, refused)
             with self.assertRaisesRegex(AssignmentError, "expired"):
@@ -477,28 +551,25 @@ class DbHostRegistrationJoin(unittest.TestCase):
                 assignment = self.debit()
                 debit = self.check_debit(assignment)
                 before = len(logs())
+                refused = Mock()
                 if status:
                     with self.assertRaisesRegex(AssignmentError, "acknowledgement unconfirmed"):
-                        self.start(assignment, self.native_connect)
+                        self.launch_registered(assignment, self.native_connect, refused)
                     self.assertEqual(self.native_reply, {"status": status})
-                else:
-                    ack = self.start(assignment, self.native_connect)
-                refused = Mock()
-                with self.assertRaisesRegex(AssignmentError, "not available"):
-                    self.start(assignment, refused)
-                if status:
-                    with self.assertRaisesRegex(AssignmentError, "exact DB-host registration ACK"):
-                        self.consume(assignment, "guessed-worker", refused)
                 else:
                     def selected(stdin):
                         frame = json.loads(stdin.recv(128 * 1024))
-                        self.assertEqual(frame["invocation"], ack.registration.invocation)
-                        self.assertEqual(frame["worker"], ack.worker)
+                        self.assertEqual(frame["invocation"], self.native_reply["invocation"])
+                        self.assertEqual(frame["worker"], self.native_reply["worker"])
                         self.assertEqual(frame["commit"], assignment.commit)
                         self.assertNotIn("registration", frame)
                         return "started"
 
-                    self.assertEqual(self.consume(assignment, ack.worker, selected), "started")
+                    spawn = Mock(side_effect=selected)
+                    self.assertEqual(self.launch_registered(assignment, self.native_connect, spawn), "started")
+                    spawn.assert_called_once()
+                with self.assertRaisesRegex(AssignmentError, "not available"):
+                    self.launch_registered(assignment, refused, refused)
                 refused.assert_not_called()
                 self.refuse_redebit()
                 self.check_debit(assignment)
@@ -549,5 +620,5 @@ class DbHostRegistrationJoin(unittest.TestCase):
                     self.assertEqual((run_id, rev, task, cutoff, state, logical, worker, plan_rev,
                                       json.loads(plan), attempts),
                                      (pins.run, pins.revision, pins.task, str(pins.task_cutoff_ms),
-                                      "ready", pins.task, ack.worker, pins.revision,
+                                      "ready", pins.task, self.native_reply["worker"], pins.revision,
                                       {"outputs": {"produce": self.codec}}, "0"))

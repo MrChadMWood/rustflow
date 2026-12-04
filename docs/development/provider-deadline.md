@@ -688,7 +688,7 @@ exact replay confirms it or independent evidence establishes abort. No pin
 or receipt miss, socket close, role retirement or local reap refunds a start
 or authorizes repeat.
 
-**Joined DB-host plan/registration start (internal, injected only).** Use
+**Joined DB-host plan/registration and launch (internal, connector injected).** Use
 `admission.current_assignments().debit(slot, cutoff_ns=…, registration=pins)`
 on the DB host. `DbHostRegistration` binds the nonsecret operator pins to the
 actual slot: server run, deployment, cluster system identifier, database
@@ -697,10 +697,16 @@ plan digest, invocation, predecessor count and that task's persisted cutoff.
 The operator owns the socket path and all its ancestors. The local monotonic
 cutoff is separate from the native Unix-ms task cutoff.
 
-On the returned *live* assignment, call
-`start_db_host_registration(registration=pins, plan_bytes=exact_bytes,
-connect_once=bounded_registration)`. The assignment rechecks the current
-epoch and the exact durable debit before invoking the connector. Its one
+On the returned *live* assignment, the DB-host launcher calls
+`start_registered_preselected(registration=pins, plan_bytes=exact_bytes,
+connect_once=bounded_registration, grant=worker_fields, endpoints=ports,
+start=spawn, decoder_sha256=approved_decoder)`. Give it the usual private
+worker grant **without** `worker`; it gets the worker incarnation only from the
+ACK and invokes the same selection, durable write and private worker handoff as
+`start_preselected`. It owns the worker ends even if the connector fails.
+`start_db_host_registration` rechecks the current epoch and the exact durable
+debit before invoking the connector, and the worker handoff independently
+rechecks the current epoch, debit and cutoff before release. Its one registration
 start is additional to three publisher starts and three worker starts for
 `produce` (seven total), or five worker starts for `consume` (nine total).
 This joins only the plan/registration site, not the two existing bootstrap
@@ -731,24 +737,37 @@ final commit response and `ReadyForQuery`. The existing synchronous commands
 and this adapter share the same `TransactionSql` submission and worker
 registration decisions; the adapter does not open a second client. There
 is no installed or production Python-to-native importer in this slice.
+The missing deployment input is a DB-host-owner-only synchronous binding from the
+live debit callback to that exact native importer, returning only the matching
+live result before the original cutoff. The deployment must pin the executable
+code/ownership of that binding and the DB socket path, and provision the
+owner's Unix principal with the scoped PostgreSQL peer role for the already
+identified service run, database and deployment. The installed worker and
+publication owner do not provide this binding. The ignored Rust test importer
+reads fixture JSON from stdin; neither that JSON, nor a slot record, role name
+or stdout line pulled from another invocation, authorizes a production import.
+Do not run the test harness as the deployment connector. Worker TLS/provider
+bindings and the separate setup connections remain independently provisioned.
 
 Return `RegistrationAck(pins, acknowledged_worker)` from the connector.
 Only that live assignment can feed the ACK's invocation, digest and worker
-to `start_preselected`; a generic caller cannot bypass the join. No ACK
-means no caller release. Once attempted, the registration start cannot be
-retried, even after a failure or late or mismatched ACK. The live grant and
-ACK cannot be reconstructed from disk after owner loss. If native writes
-might have happened, stop and use exact operator observation; a lost ACK is
-neither a rollback nor retry authority.
+to the preselected launch; a generic caller cannot bypass the join. No
+connector or no exact ACK means no caller release. Once attempted, the
+registration start cannot be retried, even after a failure or late or
+mismatched ACK. The live grant and ACK cannot be reconstructed from disk after
+owner loss. If native writes might have happened, stop and use exact operator
+observation; a lost ACK is neither a rollback nor retry authority.
 
 ```sh
 TMPDIR=/tmp/opencode python3 -B -m unittest -v tools.tests.test_db_host_registration
 ```
 
 This checks one real local Unix canary connect and the exact private
-`start_preselected` frame using an injected registration ACK. It also
+preselected frame and durable selection using an injected registration ACK,
+without supplying a worker ID or making a second registration call. It also
 checks a physical connect failure, insufficiency, old epoch/expired
-cutoff, lost debit, scope/record mismatch and lost/late/wrong ACK. It does
+cutoff, lost debit, scope/record mismatch, missing connector, and
+lost/late/wrong-slot ACK (no caller or endpoint release to a worker). It does
 not run native provisioning SQL, install a worker, or enable shared dispatch.
 
 The native composition tests opt in with the absolute path of a `flow-local`
