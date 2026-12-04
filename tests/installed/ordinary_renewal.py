@@ -1,8 +1,10 @@
-"""Exercise real installed SQLite renewal past the native initial lease."""
+"""Exercise installed SQLite renewal, optionally through native runner loss."""
 
 import argparse
 import json
 import os
+import select
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +16,7 @@ from time import monotonic, sleep, time_ns
 
 from local_preview import NO_VALUE, ROOT, check_report, command, require
 from ordinary_objects import CODEC, CUSTOM, check_consumer, check_object, install
+from ordinary_resume import lose_runner
 
 WAIT = '''\
 from pathlib import Path
@@ -61,6 +64,54 @@ def producer():
 def consumer(value):
     from rf_object_fixture.model import Point
     assert type(value) is Point and (value.x, value.y) == (-7, "original")
+    return 42
+'''
+
+LOSS = '''\
+from os import getpid
+from pathlib import Path
+from time import monotonic, sleep, time_ns
+
+from flow_sdk.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("ab") as f:
+        f.write(b"once\\n")
+
+
+@task
+def a_seed():
+    record("a_seed")
+    return False
+
+
+@task(inputs={{"flag": "a_seed"}}, deadline_at_ms={cutoff})
+def producer(flag):
+    assert flag is False
+    Path("body.pid").write_text(str(getpid()), encoding="ascii")
+    record("producer")
+    until = monotonic() + 65
+    while not Path("release").exists():
+        if monotonic() >= until:
+            raise RuntimeError("test barrier not released")
+        sleep(0.02)
+    Path("return.ms").write_text(str(time_ns() // 1_000_000), encoding="ascii")
+    record("late_return")
+    return 99
+
+
+@task(inputs={{"value": "producer"}})
+def consumer(value):
+    record("consumer")
+    return value
+
+
+@task(inputs={{"flag": "a_seed"}})
+def z_independent(flag):
+    record("z_independent")
+    Path("independent.ms").write_text(str(time_ns() // 1_000_000), encoding="ascii")
+    assert flag is False
     return 42
 '''
 
@@ -195,10 +246,173 @@ def journey(root, flow, env, kind):
     )
 
 
+def loss_facts(db):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
+        attempts = {}
+        for task, *row in conn.execute(
+            "SELECT task, id, epoch, deployment, worker, deadline, state FROM attempt"
+        ):
+            require(task not in attempts, f"unexpected second attempt for {task}")
+            attempts[task] = tuple(row)
+        conn.row_factory = sqlite3.Row
+        receipts = {row["task"]: tuple(row) for row in conn.execute("SELECT * FROM accepted")}
+        pin = conn.execute(
+            "SELECT deadline_at_ms FROM invocation WHERE task = 'producer'"
+        ).fetchone()[0]
+        return attempts, receipts, pin
+
+
+def runner_loss(root, flow, env):
+    cwd = root / "runner-loss"
+    cwd.mkdir()
+    source, db = cwd / "dag.py", cwd / "run.sqlite"
+    cutoff = now_ms() + 50_000
+    source.write_text(LOSS.format(cutoff=cutoff), encoding="utf-8")
+    args = [source, "--db", db, "--workers", "1"]
+    body_fd = None
+    body_exit = select.poll()
+
+    def effects(*names):
+        require(
+            {p.stem: p.read_bytes() for p in cwd.glob("*.effect")}
+            == dict.fromkeys(names, b"once\n"),
+            "unexpected or repeated ordinary task execution",
+        )
+
+    def before_kill():
+        nonlocal body_fd, initial, renewed, receipts, initial_end
+        # Pin the fixture's direct worker before the helper orphans it. On
+        # failure, never signal anything other than this verified worker.
+        pid = int((cwd / "body.pid").read_text(encoding="ascii"))
+        fd = os.pidfd_open(pid)
+        try:
+            status = Path(f"/proc/{pid}/status").read_text()
+            ppid = next(
+                line.split()[1] for line in status.splitlines() if line.startswith("PPid:")
+            )
+            engine = Path(f"/proc/{ppid}/exe").resolve(strict=True)
+            require(
+                engine.name == "flow-local" and engine.is_relative_to(flow.parents[1]),
+                "body is not a child of the fixture's installed engine",
+            )
+            body_exit.register(fd, select.POLLIN)
+        except BaseException:
+            os.close(fd)
+            raise
+        body_fd = fd
+
+        initial, receipts, pin = loss_facts(db)
+        require(
+            initial.keys() == {"a_seed", "producer"} and receipts.keys() == {"a_seed"}
+            and initial["producer"][1] == 1 and initial["producer"][-1] == "dispatch"
+            and pin == cutoff,
+            "missing initial dispatch, seed receipt, or cutoff",
+        )
+        initial_end = initial["producer"][-2]
+        require(
+            25_000 < initial_end - now_ms() <= 35_000 and initial_end < cutoff,
+            "did not observe the original 35-second lease",
+        )
+        until = monotonic() + 38
+        while now_ms() <= initial_end + 100:
+            require(monotonic() < until, "timed out waiting past initial lease")
+            require(not body_exit.poll(20), "producer exited before runner loss")
+        renewed, accepted, pin = loss_facts(db)
+        require(
+            renewed == {**initial, "producer": (*initial["producer"][:-2], cutoff, "dispatch")}
+            and accepted == receipts and pin == cutoff and now_ms() < cutoff - 5_000,
+            "original dispatch did not renew to the original cutoff with time to reopen",
+        )
+        effects("a_seed", "producer")
+
+    initial = renewed = receipts = initial_end = None
+    try:
+        # Reuse the ordinary restart helper's PID-pinned SIGKILL of just the
+        # native coordinator, without cancelling or otherwise writing SQLite.
+        lose_runner([flow, "run", *args], cwd, env, flow, before_kill, held_task="producer")
+        require(body_exit.poll(5000), "released fixture worker did not exit")
+    finally:
+        if body_fd is not None:
+            try:
+                if not body_exit.poll(5000):
+                    try:
+                        signal.pidfd_send_signal(body_fd, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    require(body_exit.poll(5000), "owned worker did not exit after SIGKILL")
+            finally:
+                os.close(body_fd)
+
+    def marker_time(name):
+        return int((cwd / name).read_text(encoding="ascii"))
+
+    returned_at = marker_time("return.ms")
+    require(initial_end < returned_at < cutoff, "late return missed the renewed lease window")
+    before = (renewed, receipts, cutoff)
+    require(loss_facts(db) == before, "loss or late return changed native dispatch/receipts")
+    effects("a_seed", "producer", "late_return")
+
+    inspect = [flow, "inspect", "--db", db]
+    pending = ("pending", NO_VALUE)
+    seed = ("succeeded", False)
+    check_report(
+        command("inspect loss before cutoff", inspect, cwd, env),
+        {"a_seed": seed, "producer": pending, "consumer": pending, "z_independent": pending},
+    )
+    require(loss_facts(db) == before, "passive reopen changed native state")
+    reopened_at = now_ms()
+    require(reopened_at < cutoff, "resume did not start before the original cutoff")
+    expected = {
+        "a_seed": seed,
+        "producer": ("held", NO_VALUE),
+        "consumer": ("blocked", NO_VALUE),
+        "z_independent": ("succeeded", 42),
+    }
+    resume = [flow, "resume", *args]
+    finished = check_report(
+        command("resume across original cutoff", resume, cwd, env, code=1), expected
+    )
+    settled_at = now_ms()
+    independent_at = marker_time("independent.ms")
+    require(
+        reopened_at <= independent_at < cutoff <= settled_at,
+        "independent body did not run before the original cutoff or hold settled early",
+    )
+    final = loss_facts(db)
+    attempts, accepted, pin = final
+    require(
+        attempts.keys() == renewed.keys() | {"z_independent"}
+        and attempts["producer"] == (*renewed["producer"][:-1], "held")
+        and attempts["a_seed"] == renewed["a_seed"]
+        and attempts["z_independent"][1] == 1
+        and attempts["z_independent"][-1] == "accepted"
+        and accepted.keys() == receipts.keys() | {"z_independent"}
+        and accepted["a_seed"] == receipts["a_seed"] and pin == cutoff,
+        "reopen replaced the original fence/receipt/cutoff or admitted the wrong frontier",
+    )
+    retained = check_report(command("inspect retained results", inspect, cwd, env), expected)
+    replayed = check_report(command("resume retained results", resume, cwd, env, code=1), expected)
+    require(
+        retained == replayed == finished and loss_facts(db) == final,
+        "retained result or hold changed on repeat reopen",
+    )
+    effects("a_seed", "producer", "late_return", "z_independent")
+    print(
+        f"runner-loss epoch=1 initial_end_ms={initial_end} renewed_end_ms={cutoff} "
+        f"late_return_ms={returned_at} reopen_ms={reopened_at} independent_ms={independent_at} "
+        f"settled_ms={settled_at}"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument(
+        "--runner-loss", action="store_true", help="run the SQLite runner-loss case only"
+    )
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use Linux CPython compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -212,17 +426,21 @@ def main():
                 '    probe("encode")', '    barrier("codec")\n    probe("encode")'
             )
             flow, _ = install(root, wheel, env, codec_source=codec)
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                pending = [
-                    pool.submit(journey, root, flow, env, kind)
-                    for kind in ("scalar", "codec", "cutoff")
-                ]
-                for result in pending:
-                    result.result()
+            if args.runner_loss:
+                runner_loss(root, flow, env)
+            else:
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    pending = [
+                        pool.submit(journey, root, flow, env, kind)
+                        for kind in ("scalar", "codec", "cutoff")
+                    ]
+                    for result in pending:
+                        result.result()
     except (AssertionError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError) as error:
         print(f"FAIL installed ordinary renewal (SQLite): {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed ordinary renewal (SQLite): {wheel}")
+    lane = " runner loss" if args.runner_loss else ""
+    print(f"PASS installed ordinary renewal{lane} (SQLite): {wheel}")
     return 0
 
 
