@@ -105,7 +105,10 @@ pub fn validate_prepared(
         omit(&mut output);
         return Ok((Some(output), Vec::new()));
     }
-    if diagnostic["kind"] == "BLUEPRINT_EXPANSION_ERROR_V1" {
+    if matches!(
+        diagnostic["kind"].as_str(),
+        Some("BLUEPRINT_EXPANSION_ERROR_V1" | "GENERATED_PREDECESSOR_CONFLICT_V1")
+    ) {
         return crate::blueprint::validate_diagnostic(code, diagnostic, capture, profile);
     }
     let fields = diagnostic

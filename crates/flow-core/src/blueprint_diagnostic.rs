@@ -1,4 +1,4 @@
-//! Captured registry field geometry. Diagnostics never authorize construction.
+//! Captured Blueprint field and declaration geometry. Diagnostics never authorize construction.
 use flow_frontends::document::{Kind, Node};
 use flow_model::{
     Error, identity,
@@ -9,6 +9,9 @@ use flow_model::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+#[path = "generated_predecessor_diagnostic.rs"]
+mod predecessor;
 
 const INVALID: Error = Error("INVALID_BLUEPRINT_DIAGNOSTIC");
 
@@ -44,6 +47,9 @@ pub fn validate(
     capture: &CapturedSource,
     profile: &OperationalProfile,
 ) -> Result<(Option<Value>, Vec<CapturedSource>), Error> {
+    if diagnostic["kind"] == "GENERATED_PREDECESSOR_CONFLICT_V1" {
+        return predecessor::validate(code, diagnostic, capture, profile);
+    }
     exact_fields(
         diagnostic.as_object().ok_or(INVALID)?,
         &["kind", "origin", "instantiations", "site"],
