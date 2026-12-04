@@ -713,7 +713,10 @@ class LocalCommands(unittest.TestCase):
                 _local_cli.main(["run", "--help"])
         self.assertEqual(help_exit.exception.code, 0)
         self.assertIn("--workers {1,2}", output.getvalue())
-        self.assertIn("(--db PATH | --postgres)", output.getvalue())
+        self.assertIn(
+            "(--db PATH | --postgres | --retained NAME)",
+            " ".join(output.getvalue().split()),
+        )
         with (
             contextlib.redirect_stderr(io.StringIO()),
             patch("flow_sdk.local.subprocess.run") as native,
