@@ -14,6 +14,9 @@ const hex = s => s.length === 64 && !/[^0-9a-f]/.test(s);
 const digest = s => typeof s === "string" && s.startsWith("sha256:") && hex(s.slice(7));
 const decimal = s => typeof s === "string" && s.length > 0 && s.length <= 20
     && !/[^0-9]/.test(s) && (s === "0" || s[0] !== "0") && (s.length < 20 || s <= "18446744073709551615");
+const nativeKey = s => typeof s === "string" && s.length > 0 && s.length <= 128 && !/[^a-zA-Z0-9_.:-]/.test(s);
+const positiveI64 = s => decimal(s) && s !== "0" && s.length <= 19
+    && (s.length < 19 || s <= "9223372036854775807");
 const receipt = v => shape(v, "intent_id", "record_id", "committed_sequence")
     && entityId(v.intent_id) && entityId(v.record_id) && decimal(v.committed_sequence);
 const check = (ok, message = "Invalid catalog data") => { if (!ok) throw new Error(message); };
@@ -100,6 +103,45 @@ function rootSchema(v) {
     return v;
 }
 
+// This is the typed native point projection, not an interpretation of attempt
+// labels. Only accept it under the requested run and the pinned native capture.
+function invocationEvidence(v, run, root) {
+    const namespace = root.native.workspace;
+    const accepted = a => shape(a, "commit", "status", "outcome_digest", "namespace", "attempt_incarnation", "attempt", "epoch")
+        && nativeKey(a.commit) && ["succeeded", "failed"].includes(a.status) && digest(a.outcome_digest)
+        && nativeKey(a.namespace) && a.namespace === namespace && nativeKey(a.attempt_incarnation)
+        && nativeKey(a.attempt) && positiveI64(a.epoch);
+    const scope = s => shape(s, "kind", "name") && s.kind === "resource" && nativeKey(s.name)
+        || shape(s, "kind", "asset", "partition") && s.kind === "asset" && nativeKey(s.asset) && nullable(nativeKey, s.partition);
+    const hold = h => {
+        const common = ["kind", "attempt", "epoch", "reason"];
+        const scoped = shape(h, ...common, "reservation_generation", "namespace", "declared_write_scopes")
+            && h.kind === "scoped" && positiveI64(h.reservation_generation) && nativeKey(h.namespace) && h.namespace === namespace
+            && list(h.declared_write_scopes, 256, scope) && h.declared_write_scopes.length > 0
+            && new Set(h.declared_write_scopes.map(s => s.kind === "asset"
+                ? `asset/${s.asset}/${s.partition ?? ""}` : `resource/${s.name}`)).size === h.declared_write_scopes.length;
+        return (scoped || shape(h, ...common) && h.kind === "unscoped")
+            && nativeKey(h.attempt) && positiveI64(h.epoch)
+            && (shape(h.reason, "kind") && ["prior_dispatch_unresolved", "cancelled_after_admission"].includes(h.reason.kind)
+                || scoped && shape(h.reason, "kind", "commit") && h.reason.kind === "accepted_failure" && nativeKey(h.reason.commit));
+    };
+    const point = p => {
+        if (!shape(p, "invocation", "found", "captured_at", "accepted", "recovery_hold")) return false;
+        const {invocation: id, accepted: a, recovery_hold: h} = p;
+        if (!shape(id, "run", "revision", "task") || !Object.values(id).every(nativeKey) || id.run !== run) return false;
+        if (p.found === false) return p.captured_at === null && a === null && h === null;
+        if (p.found !== true || p.captured_at !== root.freshness.captured_at
+            || !nullable(accepted, a) || !nullable(hold, h)) return false;
+        if (h?.reason.kind === "accepted_failure") {
+            return a?.status === "failed" && a.commit === h.reason.commit && a.attempt === h.attempt && a.epoch === h.epoch;
+        }
+        return h === null || a === null;
+    };
+    return shape(v, "format", "points") && v.format === "rustflow.catalog-invocation-evidence/1"
+        && list(v.points, 64, point)
+        && new Set(v.points.map(({invocation: i}) => `${i.revision}/${i.task}`)).size === v.points.length;
+}
+
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
@@ -134,12 +176,16 @@ export async function openCatalog() {
         },
         async detail(kind, id, ref) {
             const v = await page(ref, "detail", kind);
-            check(shape(v, "id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage")
+            const hasInvocationEvidence = kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, "invocation_evidence");
+            const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
+            if (hasInvocationEvidence) fields.push("invocation_evidence");
+            check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
             check(kind === "run" ? nullable(a => list(a, 64, attempt), v.attempts)
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
+            if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
             return v;
         },
     });
