@@ -103,10 +103,18 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         }
         None => (assets, None, &[][..]),
     };
+    let (assets, invocation_args) = match assets.iter().position(|a| a == "--invocations") {
+        Some(i) => (&assets[..i], Some(&assets[i + 1..])),
+        None => (assets, None),
+    };
     if verb != "export-sqlite" || assets.len() > 4 {
         return Err(Error("INVALID_ARGUMENTS"));
     }
     let run = run.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;
+    let invocations = invocation_args
+        .map(|args| invocation_detail::selection(run, args))
+        .transpose()?
+        .unwrap_or_default();
     let mut assets = assets
         .iter()
         .map(|s| {
@@ -134,23 +142,30 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     }
     let store = SqliteTaskStore::open_read_only(Path::new(db))
         .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
-    let read = store
-        .read_accepted_catalog_run_with_batches(run, &assets, &batches)
+    let (read, points) = store
+        .read_catalog_export(run, &assets, &batches, &invocations)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+    let invocation_evidence = invocation_args.map(|_| {
+        let points: Vec<_> = invocations
+            .iter()
+            .zip(&points)
+            .map(|(id, evidence)| invocation_detail::project_point(id, evidence.as_ref()))
+            .collect();
+        json!({"format":"rustflow.catalog-invocation-evidence/1","points":points})
+    });
     let observation = observation.map(observed::capture).transpose()?;
-    export_selected(
+    export_selected_with_invocations(
         NativeBackend::Sqlite,
         Path::new(destination),
         run,
         read,
         archive_root,
         observation,
+        invocation_evidence,
     )
 }
 
-// The authenticated store read has already committed its read transaction.
-// No backend connection enters projection/publication. The matching archive
-// stays append-only; its directory handle is reused for both verifications.
+#[cfg(test)]
 fn export_selected(
     backend: NativeBackend,
     destination: &Path,
@@ -158,6 +173,29 @@ fn export_selected(
     read: CatalogAcceptedRun,
     archive_root: Option<&Path>,
     observation: Option<observed::Capture>,
+) -> Result<Success, Error> {
+    export_selected_with_invocations(
+        backend,
+        destination,
+        run,
+        read,
+        archive_root,
+        observation,
+        None,
+    )
+}
+
+// The authenticated store read has already committed its read transaction.
+// No backend connection enters projection/publication. The matching archive
+// stays append-only; its directory handle is reused for both verifications.
+fn export_selected_with_invocations(
+    backend: NativeBackend,
+    destination: &Path,
+    run: &str,
+    read: CatalogAcceptedRun,
+    archive_root: Option<&Path>,
+    observation: Option<observed::Capture>,
+    invocation_evidence: Option<Value>,
 ) -> Result<Success, Error> {
     if archive_root.is_some() == read.archives.is_empty() {
         return Err(ARCHIVE_UNAVAILABLE);
@@ -185,13 +223,14 @@ fn export_selected(
         pages,
         manifests,
         root,
-    } = project(
+    } = project_with_invocations(
         backend,
         &generation,
         run,
         &read,
         manifest_bytes,
         observation,
+        invocation_evidence,
     )?;
     let prepared = prepare_root(destination, &generation, &pages, &manifests, &root)?;
     switch_root(
@@ -214,6 +253,7 @@ struct Projection {
     root: Value,
 }
 
+#[cfg(target_os = "linux")]
 fn project(
     backend: NativeBackend,
     generation: &str,
@@ -221,6 +261,26 @@ fn project(
     read: &CatalogAcceptedRun,
     manifest_bytes: Vec<Vec<u8>>,
     observation: Option<observed::Capture>,
+) -> Result<Projection, Error> {
+    project_with_invocations(
+        backend,
+        generation,
+        run,
+        read,
+        manifest_bytes,
+        observation,
+        None,
+    )
+}
+
+fn project_with_invocations(
+    backend: NativeBackend,
+    generation: &str,
+    run: &str,
+    read: &CatalogAcceptedRun,
+    manifest_bytes: Vec<Vec<u8>>,
+    observation: Option<observed::Capture>,
+    invocation_evidence: Option<Value>,
 ) -> Result<Projection, Error> {
     let manifests = manifest_bytes
         .into_iter()
@@ -251,8 +311,16 @@ fn project(
             completion.status
         ]));
     }
-    let run_detail = json!({"id":run,"label":run,"status":"Retained accepted tasks only; overall run state not evaluated",
+    let mut run_detail = json!({"id":run,"label":run,"status":"Retained accepted tasks only; overall run state not evaluated",
         "source_url":null,"attempts":attempts,"lineage":null});
+    let exact_points = invocation_evidence.is_some();
+    if let Some(evidence) = invocation_evidence {
+        run_detail["status"] = json!(
+            "Retained accepted tasks and exact invocation points only; overall run state not evaluated"
+        );
+        run_detail["invocation_evidence"] = evidence;
+    }
+    // Hash the exact detail we will seal, including selected misses and holds.
     let selected = serde_json::to_vec(&json!([
         backend.selection_domain(),
         read.deployment,
@@ -295,7 +363,12 @@ fn project(
     let archived = !manifests.is_empty();
     let source = backend.label();
     let note = format!(
-        "One selected {source} run's accepted tasks and explicitly selected unpartitioned materializations. Native lineage, checks and schemas not evaluated. {} {}",
+        "One selected {source} run's accepted tasks and explicitly selected unpartitioned materializations. {}Native lineage, checks and schemas not evaluated. {} {}",
+        if exact_points {
+            "Exact invocation points only; unlisted invocations unknown. "
+        } else {
+            ""
+        },
         if archived {
             format!(
                 "Selected SQL-acknowledged archive manifests cover {member_count} accepted outcomes at the same native read cut; no completeness or archive watermark claimed."
