@@ -111,21 +111,26 @@ support retry declarations. Shared or configured access, checkpoints, deadlines,
 named outputs, YAML choices, required scientific fixture qualification, and
 resource/asset composition remain release obligations, not implied support.
 
-The source-built PostgreSQL route supports **fresh unconfigured Python runs**
-with built-in JSON v1 and inline scalars:
+The source-built PostgreSQL route supports **unconfigured Python runs and exact
+source resume** with built-in JSON v1 and inline scalars:
 
 ```sh
 flow run dag.py --postgres --artifact-root /absolute/private/cas --workers 2
 flow inspect --postgres
+flow resume dag.py --postgres --artifact-root /absolute/private/cas --workers 2
 ```
 
 Set `RUSTFLOW_POSTGRES_DSN` to the trusted Unix socket and a dedicated empty
-database; use an existing private directory for the CAS. `local.run` takes
-`postgres=True` and `artifact_root=...`. Both CLI and SDK inspection read the
-retained codec and reference without source, worker processes, or CAS bytes.
-PostgreSQL object runs do not admit retries, deadlines, attempt cuts, placement,
-YAML, asset or extended routes, pickle/custom decoding, or resume, rerun and
-restore. They do not launch a shared provider or authorize cross-host access.
+database for `run`; use an existing private directory for the CAS. `local.run`
+and `local.resume` take `postgres=True` and `artifact_root=...`. Resume uses
+the original database, complete source, and CAS. It checks the retained plan and
+required accepted inputs before registering a worker, then dispatches only
+never-dispatched work. Held or unresolved attempts are not repeated. Both CLI
+and SDK inspection read the retained codec and reference without source, worker
+processes, or CAS bytes. PostgreSQL object execution does not admit retries,
+deadlines, attempt cuts, placement, YAML, asset or extended routes, pickle/custom
+decoding, rerun, linked resume, or restore. It does not launch a shared provider
+or authorize cross-host access.
 See the [source-built fixture](../../../benchmarks/ordinary-postgres-microbatch.md#source-built-strict-json-v1-successor-boundary).
 
 #### Opt-in scientific object fixture

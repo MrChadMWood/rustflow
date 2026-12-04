@@ -1108,7 +1108,7 @@ fn command() -> Result<u8> {
             if (plan.has_objects() && artifact_root.is_none())
                 || (stop_after_attempt && (!plan.has_objects() || workers != 1 || pg_local_json))
                 || (pg_local_json
-                    && (!matches!(mode, Mode::Run)
+                    && (!matches!(mode, Mode::Run | Mode::Resume)
                         || plan.tasks.iter().any(|task| {
                             task.retry.is_some()
                                 || task
@@ -1636,7 +1636,7 @@ where
                     graph.objects.as_ref(),
                 )?,
                 Mode::Resume => {
-                    store
+                    let object_snapshot = store
                         .verify_local_preview_plan(
                             &tasks,
                             &all_done,
@@ -1644,7 +1644,9 @@ where
                             graph.objects.as_ref(),
                         )
                         .map_err(|_| Error::ResumeMismatch)?;
-                    if cas.is_some() && graph.objects.is_none() {
+                    if let Some(snapshot) = object_snapshot {
+                        preflight_objects(graph, &snapshot, cas, ObjectPreflight::NeverDispatched)?;
+                    } else if cas.is_some() && graph.objects.is_none() {
                         preflight_artifacts(&store.snapshot()?, graph, cas)?;
                     }
                 }
@@ -2006,6 +2008,21 @@ fn preflight_linked_objects(
     snapshot: &[TaskSnapshot],
     cas: Option<&LocalArtifacts>,
 ) -> Result<()> {
+    preflight_objects(graph, snapshot, cas, ObjectPreflight::Linked)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectPreflight {
+    Linked,
+    NeverDispatched,
+}
+
+fn preflight_objects(
+    graph: &Graph<'_>,
+    snapshot: &[TaskSnapshot],
+    cas: Option<&LocalArtifacts>,
+    scope: ObjectPreflight,
+) -> Result<()> {
     let objects = graph.objects.as_ref().ok_or(Error::Native)?;
     let cas = cas.ok_or(Error::Artifact)?;
     let deadline = Instant::now() + lease::STAGING_LIMIT;
@@ -2013,8 +2030,8 @@ fn preflight_linked_objects(
         .iter()
         .map(|row| (row.name.as_str(), &row.state))
         .collect();
-    // A definitive failed prerequisite in this success-only, no-retry graph
-    // cannot become an input. Leave held work distinct from definitive failure.
+    // Definitive failures cannot become inputs. In the never-dispatched
+    // route, neither can an already held prerequisite.
     let mut blocked: BTreeSet<_> = snapshot
         .iter()
         .filter(|row| {
@@ -2024,7 +2041,7 @@ fn preflight_linked_objects(
                     | TaskState::ObjectFailed { .. }
                     | TaskState::Cancelled
                     | TaskState::DeadlineExpired { .. }
-            )
+            ) || (scope == ObjectPreflight::NeverDispatched && matches!(row.state, TaskState::Held))
         })
         .map(|row| row.name.as_str())
         .collect();
@@ -2049,12 +2066,12 @@ fn preflight_linked_objects(
         if blocked.contains(entry.task.name.as_str()) {
             continue;
         }
-        if !snapshot.is_empty()
-            && !matches!(
-                states.get(entry.task.name.as_str()),
-                Some(TaskState::Queued | TaskState::InFlight)
-            )
-        {
+        let required = match states.get(entry.task.name.as_str()) {
+            Some(TaskState::Queued) => true,
+            Some(TaskState::InFlight) => scope == ObjectPreflight::Linked,
+            _ => snapshot.is_empty() && scope == ObjectPreflight::Linked,
+        };
+        if !required {
             continue;
         }
         let mut remaining = admission::MAX_INPUT_STAGE_BYTES;

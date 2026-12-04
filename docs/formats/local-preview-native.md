@@ -123,6 +123,15 @@ held and cancelled work is not repeated. Expired claims are recovered as holds
 under the existing fences, not made runnable. Required-success dependents stay
 blocked while unrelated pending work can continue.
 
+For PostgreSQL managed JSON v1, use `--artifact-root ABSOLUTE_PATH` with
+the original artifact-enabled plan. One active, read-only PostgreSQL snapshot
+checks the canonical tagged local-CAS descriptor, its digest, and the full
+invocation and predecessor pins. Before starting workers, the runner checks
+accepted object bytes needed by pending consumers. At dispatch it checks the
+claimed predecessor receipts and verifies the bytes again before decoding.
+This is not a restore or repair operation; it cannot adopt a shared plan, stage
+an unverified file, or grant a second attempt.
+
 A valid `retryable` reply schedules one durable retry if the task's policy allows
 it. Without a policy, or after the retry was used, it becomes an ordinary final
 failure. The retry runs under a fresh fenced attempt, with the same pinned

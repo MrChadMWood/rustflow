@@ -52,7 +52,8 @@ def consumer(value):
     let graph = Graph::new_postgres_local_json(&plan).unwrap();
     let objects = graph.objects.as_ref().unwrap();
 
-    check_shared_provider(&base, &Graph::new(&plan).unwrap(), objects);
+    check_shared_provider(&base, &Graph::new(&plan).unwrap(), &graph, objects);
+    fs::write(root.join("json_shared.py"), source).unwrap();
 
     let endpoint = base.for_target_database("json_run").unwrap();
     let run_path = root.join("json_run");
@@ -204,6 +205,33 @@ def consumer(value):
             Publication::Legacy(started),
         )
         .unwrap();
+        let snapshot = store
+            .verify_local_json_plan(&graph.submissions(), objects)
+            .unwrap();
+        assert!(snapshot.iter().any(|row| {
+            row.name == "producer" && matches!(row.state, TaskState::ObjectSucceeded { .. })
+        }));
+        assert!(
+            snapshot
+                .iter()
+                .any(|row| { row.name == "consumer" && matches!(row.state, TaskState::Queued) })
+        );
+        // Keep the provider, revision, canonical descriptor and task set all
+        // identical. A changed per-invocation binding pin must still refuse.
+        let mut changed = consumer.invocation.clone();
+        changed.inputs = blob_digest(b"not-the-original-binding");
+        let mut changed_tasks = graph.submissions();
+        changed_tasks
+            .iter_mut()
+            .find(|task| task.invocation.id == changed.id)
+            .unwrap()
+            .invocation = &changed;
+        assert!(matches!(
+            store.verify_local_json_plan(&changed_tasks, objects),
+            Err(PgError::Rejected(
+                flow_model::native_task::Rejection::Conflict
+            ))
+        ));
         let mut consumer_store = endpoint.open_worker(store.deployment()).unwrap();
         let worker = consumer_store.register_worker("pg-json-consumer").unwrap();
         let started = Instant::now();
@@ -464,7 +492,12 @@ fn change_plan(admin: &mut postgres::Client, digest: &str, bytes: &[u8]) {
     tx.commit().unwrap();
 }
 
-fn check_shared_provider(base: &SocketEndpoint, graph: &Graph<'_>, objects: &ObjectPlan) {
+fn check_shared_provider(
+    base: &SocketEndpoint,
+    graph: &Graph<'_>,
+    local_graph: &Graph<'_>,
+    objects: &ObjectPlan,
+) {
     let endpoint = base.for_target_database("json_shared").unwrap();
     let mut store = endpoint.initialize().unwrap();
     // The same codec descriptors but the S3 output pin must not submit
@@ -481,6 +514,12 @@ fn check_shared_provider(base: &SocketEndpoint, graph: &Graph<'_>, objects: &Obj
     store
         .verify_shared_object_plan(&graph.submissions(), objects)
         .unwrap();
+    assert!(matches!(
+        store.verify_local_json_plan(&local_graph.submissions(), objects),
+        Err(PgError::Rejected(
+            flow_model::native_task::Rejection::Conflict
+        ))
+    ));
     let mut admin = endpoint.connect(false).unwrap();
     let (digest, bytes) = retained_plan(&mut admin);
     assert_eq!(bytes, serde_json::to_vec(objects).unwrap());

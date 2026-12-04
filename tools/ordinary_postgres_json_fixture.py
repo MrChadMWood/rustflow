@@ -14,6 +14,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
+from ordinary_resume import lose_runner  # noqa: E402
 from postgres_preview import DSN, Journey, require  # noqa: E402
 
 
@@ -28,6 +29,50 @@ def producer():
 def consumer(value):
     assert value is False
     return {"from_producer": value, "null": None, "payload": "x" * 4096}
+"""
+
+RESUME_SOURCE = """\
+from pathlib import Path
+from time import monotonic, sleep
+
+from flow_sdk.local import task
+
+
+def record(name):
+    with Path(name + ".effect").open("ab") as effect:
+        effect.write(b"once\\n")
+
+
+@task(output_codec="json")
+def a_producer():
+    record("a_producer")
+    return {"flag": False, "null": None, "payload": "x" * 4096}
+
+
+@task(after=["a_producer"], output_codec="json")
+def b_held():
+    record("b_held")
+    deadline = monotonic() + 20
+    while not Path("release").is_file():
+        if monotonic() >= deadline:
+            raise RuntimeError("fixture barrier timed out")
+        sleep(0.01)
+    record("late_return")
+    return "not accepted"
+
+
+@task(inputs={"value": "b_held"})
+def c_blocked(value):
+    record("c_blocked")
+    return value
+
+
+@task(inputs={"value": "a_producer"}, output_codec="json")
+def z_consumer(value):
+    record("z_consumer")
+    assert type(value) is dict and value == {"flag": False, "null": None, "payload": "x" * 4096}
+    assert value["flag"] is False
+    return {"decoded": value}
 """
 
 
@@ -50,7 +95,9 @@ def pre_endpoint_controls(journey, native, python, source, cas):
         for args, error in (
             (cli + ["--max-attempts", "1"], "without retries or --max-attempts"),
             ([journey.flow, "run", source, "--postgres"], "output_codec requires"),
-            ([journey.flow, "resume", source, *storage], "output_codec requires"),
+            ([journey.flow, "resume", source, "--postgres"], "output_codec requires"),
+            ([journey.flow, "resume", source, *storage, "--max-attempts", "1"],
+             "without retries or --max-attempts"),
             ([journey.flow, "resume-linked", source, *storage], "linked output_codec requires"),
             ([journey.flow, "rerun", source, *storage, "--task", "consumer", "--dry-run"],
              "linked output_codec requires"),
@@ -68,10 +115,11 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             edited.write_text(SOURCE.replace(
                 '{"id": "json", "version": 1, "max_bytes": 64}', options,
             ), encoding="utf-8")
-            journey.command(
-                f"SDK {label} refusal", [journey.flow, "run", edited, *storage],
-                env=env, code=2, error=error,
-            )
+            for cmd in ("run", "resume"):
+                journey.command(
+                    f"SDK {cmd} {label} refusal", [journey.flow, cmd, edited, *storage],
+                    env=env, code=2, error=error,
+                )
 
         plan = {
             "version": 1, "source": SOURCE, "artifacts": True,
@@ -85,7 +133,7 @@ def pre_endpoint_controls(journey, native, python, source, cas):
         execution = ["--python", python, "--workers", "1"]
         for cmd, args, fields, update in (
             ("run", ["--postgres"], {}, {}),
-            ("resume", storage, {}, {}),
+            ("resume", ["--postgres"], {}, {}),
             ("resume-linked", storage, {}, {}),
             ("rerun-postgres", [*storage[1:], "--task", "consumer", "--dry-run"], {}, {}),
             ("run", [*storage, "--max-attempts", "1"], {}, {}),
@@ -96,6 +144,11 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             }}),
             ("run", storage, {}, {"retry": {"delay_ms": 1}}),
             ("run", storage, {}, {"deadline_at_ms": 1}),
+            ("resume", [*storage, "--max-attempts", "1"], {}, {}),
+            ("resume", storage, {"placement": placement}, {}),
+            ("resume", storage, {}, {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),
+            ("resume", storage, {}, {"retry": {"delay_ms": 1}}),
+            ("resume", storage, {}, {"deadline_at_ms": 1}),
         ):
             frame = {**plan, **fields, "tasks": [{**plan["tasks"][0], **update}, plan["tasks"][1]]}
             result = subprocess.run(
@@ -209,6 +262,177 @@ print(json.dumps(local.run(sys.argv[1], postgres=True, workers=2, artifact_root=
     print("PASS source-built CLI/SDK fresh PostgreSQL JSON and stopped-engine inspection", flush=True)
 
 
+def public_resume(journey, python, *, sdk):
+    # Real public interruption: a single worker is in the middle of b_held,
+    # so the accepted producer cannot be followed by a claim of z_consumer.
+    db = "json_resume_sdk" if sdk else "json_resume_cli"
+    cwd = journey.root / db
+    cwd.mkdir()
+    source = cwd / "dag.py"
+    source.write_text(RESUME_SOURCE, encoding="utf-8")
+    cas = cwd / "cas"
+    cas.mkdir(mode=0o700)
+    env = journey.flow_env(db)
+    storage = ["--postgres", "--artifact-root", cas]
+    run = [journey.flow, "run", source, *storage]
+    resume = [journey.flow, "resume", source, *storage]
+    inspect = [journey.flow, "inspect", "--postgres"]
+
+    def invoke(label, args, **kwargs):
+        return journey.command(label, args, env=env, cwd=cwd, **kwargs)
+
+    def effects(*names):
+        require({file.stem: file.read_bytes() for file in cwd.glob("*.effect")}
+                == dict.fromkeys(names, b"once\n"), "unexpected or repeated task body")
+
+    def hold():
+        if not sdk:
+            cancel = [journey.flow, "cancel", "b_held", "--postgres"]
+            ack = json.loads(invoke("fence live JSON attempt", cancel))
+            require(ack == {"version": 1, "task": "b_held", "disposition": "held"},
+                    "expected an explicit hold before CLI runner loss")
+
+    lose_runner(run, cwd, env, journey.flow, hold)
+    effects("a_producer", "b_held", "late_return")
+    pending = json.loads(invoke("inspect JSON frontier", inspect))["tasks"]
+    require(pending["z_consumer"] == {"status": "pending"}, "consumer is not pending")
+    if not sdk:
+        require(pending["b_held"] == {"status": "held"}, "cancelled dispatch not held")
+
+    def attempts():
+        return dict(line.split("|", 1) for line in journey.sql(db, """
+            SELECT task || '|' || id || ':' || epoch || ':' || state
+            FROM flow_native_v1.attempt ORDER BY task
+            """).splitlines())
+
+    before_attempts = attempts()
+    require(set(before_attempts) == {"a_producer", "b_held"}
+            and before_attempts["a_producer"].endswith(":1:complete")
+            and before_attempts["b_held"].endswith(":1:active" if sdk else ":1:held"),
+            "expected one accepted producer, one original live/held attempt and no consumer claim")
+
+    def receipts():
+        return dict(line.split("|", 1) for line in journey.sql(db, """
+            SELECT task || '|' || to_jsonb(a)::text FROM flow_native_v1.acceptance a
+            """).splitlines())
+
+    producer = receipts().get("a_producer")
+    require(producer is not None and set(receipts()) == {"a_producer"}
+            and json.loads(producer)["attempt"] == before_attempts["a_producer"].split(":")[0],
+            "producer not accepted under its original fence")
+    expected = b'{"flag":false,"null":null,"payload":"' + b"x" * 4096 + b'"}'
+
+    def exact_blob(item, data):
+        reference = item["object"]["artifact"]
+        blob = cas / reference["workspace_id"] / f"blob-{digest(data)[7:]}"
+        require(reference["backend"] == "local" and reference["blob_digest"] == digest(data)
+                and int(reference["byte_count"]) == len(data) and blob.read_bytes() == data,
+                "accepted JSON did not identify the exact CAS bytes")
+        return blob
+
+    blob = exact_blob(pending["a_producer"], expected)
+    if not sdk:
+        before = journey.snapshot(db)
+
+        def refuse(label, error):
+            require(not invoke(label, resume, code=2, error=error).strip(),
+                    f"{label} returned a report")
+            require(journey.snapshot(db) == before, f"{label} changed durable state")
+            effects("a_producer", "b_held", "late_return")
+
+        source.write_text(RESUME_SOURCE + "\n# Changed exact source, same declarations\n",
+                          encoding="utf-8")
+        refuse("changed exact source", "resume plan does not match")
+        source.write_text(RESUME_SOURCE, encoding="utf-8")
+        source.write_text(RESUME_SOURCE.replace(
+            '@task(output_codec="json")', '@task(output_codec={"id":"json", "max_bytes":8192})', 1,
+        ), encoding="utf-8")
+        refuse("changed codec plan", "resume plan does not match")
+        source.write_text(RESUME_SOURCE, encoding="utf-8")
+        saved = blob.with_name("saved")
+        blob.rename(saved)
+        refuse("missing accepted byte string", "verified bytes")
+        # Same length and valid JSON, but different content.
+        blob.write_bytes(expected.replace(b"x", b"y", 1))
+        blob.chmod(0o400)
+        refuse("wrong bytes under accepted digest", "verified bytes")
+        saved.replace(blob)
+
+    sdk_resume = """
+import json, sys
+from flow_sdk import local
+try:
+    local.resume(sys.argv[1], postgres=True, artifact_root=sys.argv[2])
+except local.LocalRunIncomplete as error:
+    print(json.dumps(error.report))
+    raise SystemExit(1)
+raise AssertionError("held work cannot succeed")
+"""
+    if sdk:
+        resume = [python, "-I", "-c", sdk_resume, source, cas]
+    report = json.loads(invoke("resume exact JSON frontier", resume, code=1, timeout=65))
+    rows = report["tasks"]
+    require(rows["a_producer"] == pending["a_producer"], "accepted producer report changed")
+    require(rows["b_held"] == {"status": "held"} and rows["c_blocked"] == {"status": "blocked"},
+            "held attempt or descendant was not excluded")
+    exact_blob(rows["a_producer"], expected)
+    consumed = b'{"decoded":' + expected + b"}"
+    exact_blob(rows["z_consumer"], consumed)
+    effects("a_producer", "b_held", "late_return", "z_consumer")
+    after_accept = receipts()
+    after_attempt = attempts()
+    require(set(after_accept) == {"a_producer", "z_consumer"}
+            and after_accept["a_producer"] == producer
+            and set(after_attempt) == {"a_producer", "b_held", "z_consumer"}
+            and after_attempt["a_producer"] == before_attempts["a_producer"]
+            and after_attempt["b_held"] == before_attempts["b_held"].rsplit(":", 1)[0] + ":held"
+            and after_attempt["z_consumer"].endswith(":1:complete")
+            and json.loads(after_accept["z_consumer"])["attempt"]
+            == after_attempt["z_consumer"].split(":")[0],
+            "resume changed an old fence or admitted something outside the frontier")
+    # The producer bytes are not required once its last eligible consumer has
+    # committed. This does not authorize repairing or replacing the blob.
+    blob.unlink()
+    require(json.loads(invoke("repeat exact resume without spent input", resume, code=1)) == report
+            and attempts() == after_attempt and receipts() == after_accept,
+            "repeat resume changed attempts or acceptance")
+    require(not blob.exists(), "resume recreated accepted producer bytes")
+    effects("a_producer", "b_held", "late_return", "z_consumer")
+
+    source.unlink()
+    cas.rename(cas.with_name("cas-offline"))
+    require(journey.sql(db, """
+        SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+        """).strip() == "0", "engine sessions still present")
+    retained = journey.snapshot(db)
+    journey.sql("postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on")
+    require(journey.sql(db, "SHOW transaction_read_only").strip() == "on",
+            "inspection database is not read-only")
+    require(json.loads(invoke("stopped-engine inspection without CAS or source", inspect)) == report
+            and journey.snapshot(db) == retained, "inspection changed resumed report or database")
+    print(f"PASS public {db}: accepted producer and queued consumer across runner loss; "
+          f"{'uncertain dispatch expired' if sdk else 'live dispatch fenced'}; exact read-only inspect",
+          flush=True)
+    print(f"  producer {len(expected)} B {digest(expected)}; "
+          f"consumer {len(consumed)} B {digest(consumed)}; both accepted at epoch 1",
+          flush=True)
+
+
+def public_wrong_provider(journey):
+    db = "json_shared"
+    before = journey.snapshot(db)
+    # Same source/revision and descriptors as the native S3-plan fixture;
+    # the alternative CAS directory is usable but the provider is not.
+    require(not journey.command(
+        "wrong retained provider",
+        [journey.flow, "resume", journey.root / "json_shared.py", "--postgres",
+         "--artifact-root", journey.root / "json_run.offline"],
+        env=journey.flow_env(db), code=2, error="resume plan does not match",
+    ).strip() and journey.snapshot(db) == before, "wrong provider was not refused without writes")
+    print("PASS public exact-source resume refuses immutable S3 plan", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("test_binary", type=Path, help="exact-source flow-local Rust test binary")
@@ -257,7 +481,7 @@ def main():
             for name in ("json_run", "json_exact", "json_corrupt", "json_stale", "json_shared"):
                 journey.sql("postgres", f"CREATE DATABASE {name}")
             if args.source_native:
-                for name in ("json_public", "json_sdk"):
+                for name in ("json_public", "json_sdk", "json_resume_cli", "json_resume_sdk"):
                     journey.sql("postgres", f"CREATE DATABASE {name}")
                 public_journey(journey, native, python)
             subprocess.run(
@@ -271,6 +495,10 @@ def main():
                 check=True,
                 timeout=90,
             )
+            if args.source_native:
+                public_wrong_provider(journey)
+                public_resume(journey, python, sdk=False)
+                public_resume(journey, python, sdk=True)
 
 
 if __name__ == "__main__":

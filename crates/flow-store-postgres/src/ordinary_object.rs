@@ -7,7 +7,7 @@ use flow_model::{
     preview_submission::{PreviewSubmission, validate_preview_plan},
     result_bundle::ResultBundle,
 };
-use flow_store::native_task::local_preview::{NAMESPACE, RUN, failed_outcome};
+use flow_store::native_task::local_preview::{NAMESPACE, RUN, TaskSnapshot, failed_outcome};
 use std::collections::BTreeMap;
 
 const MAX_PLAN_BYTES: usize = 65_536;
@@ -42,8 +42,7 @@ impl PostgresTasks {
 
     /// Install a fresh ordinary strict JSON v1 graph in a dedicated local
     /// preview. Managed outputs require the trusted runner's local CAS; other
-    /// tasks use inline scalars. This grants no shared provider or resume
-    /// authority.
+    /// tasks use inline scalars. This grants no shared provider authority.
     pub fn submit_local_json_plan(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -58,6 +57,17 @@ impl PostgresTasks {
             Storage::LocalCas,
         )?;
         self.command(|tx| plan.install(tx))
+    }
+
+    /// Verify the exact tagged local JSON graph on an active deployment and
+    /// return the same read-only cut for input preflight. This does not grant
+    /// a fence or read the CAS; a later claim must bind its own predecessors.
+    pub fn verify_local_json_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        self.verify_object_plan(tasks, objects, &BTreeMap::new(), Storage::LocalCas)
     }
 
     /// Install a fresh ordinary graph with immutable output codec pins. Tasks
@@ -104,22 +114,31 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<(), Error> {
-        let (digest, bytes) = validate_request(
-            &self.deployment,
-            tasks,
-            objects,
-            deadlines,
-            Storage::SharedS3,
-        )?;
+        self.verify_object_plan(tasks, objects, deadlines, Storage::SharedS3)
+            .map(drop)
+    }
+
+    fn verify_object_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        deadlines: &BTreeMap<String, i64>,
+        storage: Storage,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        let (digest, bytes) =
+            validate_request(&self.deployment, tasks, objects, deadlines, storage)?;
         self.inspect_preview(|tx| {
             let plan = read(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
-            if plan.revision != tasks[0].invocation.id.revision
+            if plan.storage != storage
+                || plan.revision != tasks[0].invocation.id.revision
                 || plan.digest != digest
                 || plan.bytes != bytes
-                || local_preview::read_tasks_with_objects(tx, &self.deployment, None, Some(&plan))?
-                    .len()
-                    != tasks.len()
             {
+                return Err(Rejection::Conflict.into());
+            }
+            let snapshot =
+                local_preview::read_tasks_with_objects(tx, &self.deployment, None, Some(&plan))?;
+            if snapshot.len() != tasks.len() {
                 return Err(Rejection::Conflict.into());
             }
             for task in tasks {
@@ -132,7 +151,7 @@ impl PostgresTasks {
                     deadlines.get(&task.invocation.id.task).copied(),
                 )?;
             }
-            Ok(())
+            Ok(snapshot)
         })
     }
 }

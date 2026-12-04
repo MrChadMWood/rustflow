@@ -80,8 +80,8 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
-_OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite run/resume or fresh PostgreSQL JSON run with --artifact-root"
-_PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires fresh unconfigured built-in JSON v1 run with --artifact-root, without retries or --max-attempts"
+_OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite or PostgreSQL JSON run/resume with --artifact-root"
+_PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires unconfigured built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
 _LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
@@ -1239,7 +1239,7 @@ def _execution_request(
     placement=None,
     unconfigured_scalar_sqlite=False,
     unconfigured_object_sqlite=False,
-    fresh_object_postgres=False,
+    unconfigured_object_postgres=False,
     linked_object_sqlite=False,
     max_attempts=None,
 ):
@@ -1261,7 +1261,7 @@ def _execution_request(
             if not linked_object_sqlite:
                 raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
             _check_linked_object_tasks(plan["tasks"])
-        elif fresh_object_postgres:
+        elif unconfigured_object_postgres:
             if max_attempts is not None or any(
                 entry.get("output_codec", {}).get("id", "json") != "json" or "retry" in entry
                 for entry in plan["tasks"]
@@ -1328,8 +1328,8 @@ def _run_request(
             and placement is None
             and yaml is None
         ),
-        fresh_object_postgres=(
-            command == "run"
+        unconfigured_object_postgres=(
+            command in ("run", "resume")
             and postgres
             and artifact_root is not None
             and placement is None
@@ -1960,8 +1960,8 @@ def run(
     persist return values as objects. A success reports "object" with its
     codec and reference; codec failures report a fixed "stage". With one
     worker, pass ``max_attempts=1`` to stop after one attempt and resume later.
-    Fresh unconfigured PostgreSQL runs also support built-in JSON v1 with a
-    private artifact_root, but not retries, deadlines, max_attempts or resume.
+    Unconfigured PostgreSQL runs also support built-in JSON v1 with a private
+    artifact_root, but not retries, deadlines or max_attempts.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement and artifact_root are mutually exclusive. A configured report
@@ -2817,7 +2817,9 @@ def resume(
     invocation.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
-    As in run, object plans with one worker may use ``max_attempts=1``.
+    SQLite object plans with one worker may use ``max_attempts=1``.
+    PostgreSQL object plans support only unconfigured built-in JSON v1 and
+    require the original local CAS bytes for pending consumers.
 
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
@@ -2839,7 +2841,8 @@ def resume(
         running=True,
         allow_artifacts=artifact_root is not None,
         allow_placement=placement is not None,
-        allow_objects=not postgres and artifact_root is not None,
+        allow_objects=artifact_root is not None,
+        json_objects_only=postgres,
     )
 
 

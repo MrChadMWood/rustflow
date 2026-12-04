@@ -50,13 +50,15 @@ pub(super) trait PreviewStore: TaskCommands {
         deadlines: &BTreeMap<String, i64>,
         objects: Option<&ObjectPlan>,
     ) -> Result<()>;
+    // Certain object routes also return their verified metadata cut for
+    // byte preflight before any worker is registered.
     fn verify_local_preview_plan(
         &self,
         tasks: &[PreviewSubmission<'_>],
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
         objects: Option<&ObjectPlan>,
-    ) -> Result<()>;
+    ) -> Result<Option<Vec<TaskSnapshot>>>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
     fn lookup_bundle(&self, commit: &str) -> Result<Option<ResultBundle>>;
@@ -113,7 +115,7 @@ macro_rules! impl_preview_store {
                 all_done: &[String],
                 deadlines: &BTreeMap<String, i64>,
                 objects: Option<&ObjectPlan>,
-            ) -> Result<()> {
+            ) -> Result<Option<Vec<TaskSnapshot>>> {
                 $verify(self, tasks, all_done, deadlines, objects)
             }
 
@@ -204,15 +206,13 @@ fn verify_sqlite(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
-) -> Result<()> {
+) -> Result<Option<Vec<TaskSnapshot>>> {
     if let Some(objects) = objects {
-        return store
-            .verify_local_object_plan(tasks, objects)
-            .map_err(Into::into);
+        store.verify_local_object_plan(tasks, objects)?;
+    } else {
+        store.verify_local_preview_plan_with_deadlines(tasks, all_done, deadlines)?;
     }
-    store
-        .verify_local_preview_plan_with_deadlines(tasks, all_done, deadlines)
-        .map_err(Into::into)
+    Ok(None)
 }
 
 fn submit_postgres(
@@ -240,11 +240,15 @@ fn verify_postgres(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
-) -> Result<()> {
-    if !all_done.is_empty() || !deadlines.is_empty() || objects.is_some() {
+) -> Result<Option<Vec<TaskSnapshot>>> {
+    if !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
     }
-    store.verify_local_preview_plan(tasks).map_err(Into::into)
+    if let Some(objects) = objects {
+        return Ok(Some(store.verify_local_json_plan(tasks, objects)?));
+    }
+    store.verify_local_preview_plan(tasks)?;
+    Ok(None)
 }
 
 impl_preview_store!(

@@ -181,3 +181,17 @@ unsupported execution routes before connecting or initializing CAS. Object
 restore is also refused. This is not matching installed wheel evidence and
 does not replace the historical installed refusal or qualify parity or
 performance.
+
+For continuation, the same fixture interrupts a real one-worker public run
+while a barrier task is dispatched, after a JSON producer is durably accepted
+and before the ready consumer is claimed. One database uses public cancellation
+before runner loss; the other loses the runner with a live, unresolved attempt
+and lets native expiry hold it. Fresh CLI and SDK processes resume the exact
+source and verify the original producer receipt and bytes, one consumer
+attempt, no repeated body, and no execution of the held task's dependent.
+Changed source/descriptor, an exact-source shared-provider plan, and
+missing or same-length corrupt local bytes are refused without durable state
+changes. Passive inspection reproduces the exact resumed report after source and
+CAS removal with no engine sessions and a read-only database. The positive
+frontier is not seeded; only the wrong-provider control uses the native fixture.
+Matching clean installed CLI/SDK qualification is still required.

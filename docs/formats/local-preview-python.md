@@ -241,6 +241,17 @@ exit semantics are the same as for SQLite. Two workers use separate database
 sessions; inspection needs the database server, but not the source or an
 active RustFlow process.
 
+For unconfigured tasks with `output_codec="json"` (built-in v1), use
+`flow run dag.py --postgres --artifact-root /absolute/private/cas` with a
+dedicated database and existing private directory. To continue pending work,
+use `flow resume dag.py --postgres --artifact-root /absolute/private/cas` with
+the original database, exact source and CAS. The SDK accepts the same root as
+`artifact_root=`. This route does not repeat uncertain work or permit retries,
+deadlines, `--max-attempts`, configured placement, linked resume, rerun, restore,
+or shared storage. Missing or corrupt retained bytes needed by pending consumers
+prevent continuation. `flow inspect --postgres` still reads the retained
+report without source or CAS access.
+
 ## Static source rules
 
 - The input is a regular UTF-8 file of at most 64 KiB. The planner validates
