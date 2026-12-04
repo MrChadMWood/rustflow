@@ -883,17 +883,39 @@ Under the existing directory `flock`, the native owner checks the ready epoch
 and assignment manifest, creates the v1 debit exclusively, and fsyncs the file
 and directory before importing one `StartupAllowance`. The existing guarded
 Unix session checks authenticated PostgreSQL identity and active deployment,
-then commits the plan, task cutoff and worker in one transaction. Only the
-exact synchronous ACK can reach the release boundary. With the gate still
-held, the owner re-reads the epoch and debit, checks the original cutoff,
+then commits the plan, task cutoff and worker in one transaction. Registration
+ACK alone is insufficient to release anything. Under the same lock, after
+re-reading the epoch and debit and checking the original cutoff, the owner
+uses a second, independently reserved start to check worker readiness. Only
+the exact synchronous ACK of both exchanges reaches the release boundary.
+The owner again re-reads the epoch and debit, checks the original cutoff,
 persists the exact selection, and checks cutoff again immediately before
 moving the three live worker-side endpoints to the in-process sink. The sink
 gets exact plan bytes and selection/budget/decoder metadata, not registration
-authority. This is a usable typed handoff with real endpoints, not yet the
-complete private worker stdin frame with TLS and provider operands. Disk
-records are evidence, never permits. Losing the registration result before
-release leaves no handoff, and no error permits a replacement start, debit,
+authority. Disk records are evidence, never permits. Losing either result
+before release leaves no handoff; no error permits a replacement start, debit,
 or refund.
+
+**Checked downstream operand.** This fixture reserves exactly eight starts
+in one slot: one registration, one `worker-readiness-v1`, three issuer and
+three worker-operation starts. Readiness is a separate pre-launch worker
+suballocation, not renewal, claim, acceptance, issuer authentication, or an
+extra draw against their budgets. The six operation starts remain charged
+but unused by this fixture. `Downstream` carries the exact purpose, service
+instance and registration binding (including Unix socket, authenticated target,
+server generation, role, deployment, invocation, plan digest and task cutoff)
+plus the original decoder pin and monotonic cutoff. The owner compares them
+with its independent pins before debit; a caller cannot select a different
+endpoint, purpose or cutoff. No new record or grant format is needed. The
+new start is imported in process, after exact registration ACK, into the
+existing `PeerStartup::guarded` and `fixture_transaction` read-only path.
+The real peer must show the pinned PostgreSQL identity, postmaster generation
+and active deployment, the selected invocation still ready at epoch zero
+with its original live SQL cutoff, matching plan revision and output
+contract, and the exact new worker incarnation. The returned invocation
+and worker must match the registration ACK exactly, and the read-only
+transaction must acknowledge COMMIT before the local release checks.
+This read cannot recreate a lost live registration or readiness acknowledgment.
 
 **Authority cutover.** Keep the v1 policy/run/close records, commit key,
 debit/selection bytes and directory lock. Use a distinct, exact `launch_owner`
@@ -924,6 +946,8 @@ Python admission by removing the field.
 3. Before activating that route, put the real worker, provider/publication and
    downstream debit gates under the native owner, including the exact
    worker/issuer startup suballocations and maintenance/recovery coordination.
+   The checked readiness operand above exercises one such join, not the
+   remaining serving operations.
    Qualify the real handoff and loss across the provisioned service boundary.
    Keep Python as an intent submitter only, not a debit or launch-grant
    authority on that epoch. No authority handover, production launcher, or
@@ -958,9 +982,9 @@ record, a different owner or changed reservation (even on the same service
 and deployment), and a real interrupted exclusive debit all refuse. There
 is no refund, reconstruction or override path. Only the confirmed test
 transition proceeds to exclusive native root setup and the real native
-registration. One seven-start native slot is independent of the old
-two-slot, nine-start-per-slot envelope; neither the spent slot nor the unused
-slot funds native admission. The new commit key differs; the old debit is
+registration and downstream readiness. One eight-start native slot is
+independent of the old two-slot, nine-start-per-slot envelope; neither the
+spent slot nor the unused slot funds native admission. The new commit key differs; the old debit is
 unchanged. The server trace covers the handoff and sees no old-owner dial.
 
 For live service cutover the missing operand is an **operator-authenticated
@@ -995,18 +1019,38 @@ bash tools/tests/db_host_native_owner_fixture.sh /absolute/path/to/flow-local-te
 
 The optional live harness uses only a cached PostgreSQL 16.4 image, a
 nonroot Unix peer identity, no container capabilities, no network, and a
-fresh disposable local socket. For each of four fresh databases the test
-observes one connection, one backend's native inserts and commit, the exact
-retained invocation/plan/cutoff/worker, and zero attempts. Only the positive
-case releases three usable endpoints; a dropped real result, elapsed cutoff
-or injected closed epoch releases none. Re-entry cannot dial or replace the
-debit, and the Python v1 encoder independently checks its bytes while both
-Python admission paths refuse the native manifests. Dropping the result is
-not a PostgreSQL wire fault; the injected close exercises defensive re-read,
-not an authorized concurrent maintenance transition. There is no power-loss,
-full worker execution, or installed/independent-host claim.
-Neither case qualifies deployment fencing, task execution, installed
-dispatch, backend cleanup, or capacity recovery.
+fresh disposable local socket. Wrong purpose, database OID or local cutoff
+refuses before debit or dial on the same root that goes on to succeed. Across
+six fresh databases the test observes just one debit and one registration's
+inserts and commit per case, the exact retained invocation/plan/cutoff/worker,
+and zero attempts. A dropped registration ACK never dials downstream. An
+agreed local operand naming the wrong live postmaster generation dials once
+downstream but cannot ACK it. The other cases each see one separate guarded
+peer readiness startup and exact committed result. Only the positive case
+releases three usable endpoints. Withholding the real readiness ACK from
+the release path, expiring the original cutoff or injecting a closed epoch
+releases none. Re-entry cannot dial, replace or refund the debit, or create
+a new selection. The Python v1 encoder independently checks the debit bytes,
+and both Python admission paths still refuse the native manifests. The
+withheld result is at the owner boundary, not packet loss; the injected
+close tests defensive re-read, not authorized concurrent maintenance.
+This does not qualify deployment fencing, task execution, installed dispatch,
+backend cleanup, or capacity recovery.
+
+**Native launcher integration boundary.** Use the trusted provisioner's
+independent worker-readiness operand as an input to the native owner, not as
+a worker-supplied message or persisted grant. At the owner's synchronous
+sink, replace the fixture consumer with the fixed launcher adapter which
+composes the locally provisioned TLS and provider operands (see the frame
+fields below), checks the original deadline, and moves the three endpoints
+into the single private worker frame. Do not run the Python `debit` or
+`start_preselected` grant path on this epoch or mint permits from the
+selection file. The native owner must remain the sole grant owner; import
+the other, disjoint prepaid starts at their exact trusted dial boundaries
+and join the acknowledged claim to the native publication binding. The
+checked Unix readiness identity is not permission to start TLS or an issuer.
+The fixed adapter, scoped serving identities, live fencing, and recovery must
+still be composed and qualified before exposing any installed shared route.
 
 **Positive provisioner-to-worker example.** Assume the operator has confirmed
 the exact retained `produce` → `consume` plan and both worker registrations

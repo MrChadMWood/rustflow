@@ -66,7 +66,7 @@ fn owner(
         service_instance: "native-owner-fixture".into(),
         bounds: Bounds {
             slots: 2,
-            sql_starts_per_slot: 7,
+            sql_starts_per_slot: JOINED_STARTS,
             stage_bytes_per_slot: 4096,
             fds_per_slot: 32,
         },
@@ -100,8 +100,34 @@ fn forbidden(_: Handoff<'_>) {
     panic!("worker endpoints released");
 }
 
-fn no_ack(_: &RegistrationSelection) -> Result<()> {
+fn no_ack(_: AckPhase, _: &RegistrationSelection) -> Result<()> {
     panic!("connector returned a successful ACK");
+}
+
+fn readiness(owner: &Owner) -> Downstream<'_> {
+    Downstream {
+        purpose: WORKER_READINESS,
+        service_instance: &owner.service_instance,
+        target: &owner.approved,
+        decoder_sha256: &owner.decoder_sha256,
+        cutoff_ns: owner.cutoff_ns,
+    }
+}
+
+fn closed(peers: &[OwnedFd; 3]) {
+    for peer in &peers[..2] {
+        let mut byte = [0; 1];
+        assert_eq!(
+            net::recv(peer, &mut byte[..], net::RecvFlags::DONTWAIT)
+                .unwrap()
+                .1,
+            0
+        );
+    }
+    assert_eq!(
+        net::send(&peers[2], b"closed", net::SendFlags::DONTWAIT),
+        Err(Errno::CONNREFUSED)
+    );
 }
 
 #[test]
@@ -129,7 +155,14 @@ fn preflight_and_interrupted_debit_fail_closed() {
     );
     setup(&owner, false);
     let launch = |o: &Owner, r: &Registration, bytes: &[u8]| {
-        o.launch(r, bytes, pairs().unwrap().0, no_ack, forbidden)
+        o.launch(
+            r,
+            readiness(o),
+            bytes,
+            pairs().unwrap().0,
+            no_ack,
+            forbidden,
+        )
     };
     assert_eq!(launch(&owner, &owner.approved, PLAN), Err(Stop::Refused));
     assert!(!debit_path(&owner).exists());
@@ -142,9 +175,9 @@ fn preflight_and_interrupted_debit_fail_closed() {
         launch(&owner, &owner.approved, b"other bytes"),
         Err(Stop::Refused)
     );
-    owner.bounds.sql_starts_per_slot = 6;
+    owner.bounds.sql_starts_per_slot -= 1;
     assert_eq!(launch(&owner, &owner.approved, PLAN), Err(Stop::Refused));
-    owner.bounds.sql_starts_per_slot = 7;
+    owner.bounds.sql_starts_per_slot = JOINED_STARTS;
     assert!(!debit_path(&owner).exists());
     // Same flock conflicts even for distinct opens in the same address space.
     let gate = owner.gate().unwrap();
@@ -242,7 +275,13 @@ fn live_native_launch_custody() {
         GRANT UPDATE ON flow_native_v1.invocation TO rf_register;
         GRANT INSERT ON flow_native_v1.invocation, flow_native_v1.preview_object_plan, flow_native_v1.worker TO rf_register;
     ").unwrap();
-    for database in ["rf_lost", "rf_late", "rf_closed"] {
+    for database in [
+        "rf_registration_lost",
+        "rf_wrong_generation",
+        "rf_lost",
+        "rf_late",
+        "rf_closed",
+    ] {
         provisioner
             .batch_execute(&format!("CREATE DATABASE {database} TEMPLATE postgres"))
             .unwrap();
@@ -263,8 +302,11 @@ fn live_native_launch_custody() {
         )
         .unwrap()
         .get(0);
+    let instance = std_fs::read_to_string(base.join("cid")).unwrap();
     for (database, failure) in [
         ("postgres", None),
+        ("rf_registration_lost", Some(Stop::Unconfirmed)),
+        ("rf_wrong_generation", Some(Stop::Unconfirmed)),
         ("rf_lost", Some(Stop::Unconfirmed)),
         ("rf_late", Some(Stop::Expired)),
         ("rf_closed", Some(Stop::Refused)),
@@ -284,41 +326,88 @@ fn live_native_launch_custody() {
             database,
             oid,
         );
+        owner.service_instance = instance.trim().into();
+        owner.approved.server_run = generation.clone();
+        if database == "rf_wrong_generation" {
+            // Both local operands agree, but the authenticated peer is not
+            // the pinned postmaster generation. Registration alone cannot
+            // satisfy this downstream session check.
+            owner.approved.server_run = "different-generation".into();
+        }
+        if database == "postgres" {
+            owner.bounds.slots = 1;
+        }
         let before = std_fs::metadata(&log).unwrap().len() as usize;
         if database == "postgres" {
-            owner.service_instance = std_fs::read_to_string(base.join("cid"))
-                .unwrap()
-                .trim()
-                .into();
-            owner.approved.server_run = generation.clone();
-            owner.bounds.slots = 1;
             check_cutover(&base, &owner);
-            owner.cutoff_ns = now_ns() + 5_000_000_000;
         }
+        owner.cutoff_ns = now_ns() + 5_000_000_000;
         setup(&owner, true);
-        let (ends, peers) = pairs().unwrap();
-        let mut worker = None;
         let debit = debit_path(&owner);
         let selection = debit.with_file_name("slot-0-selection");
+        if database == "postgres" {
+            let mut substituted = owner.approved.clone();
+            substituted.database_oid += 1;
+            for downstream in [
+                Downstream {
+                    purpose: "issuer-allocation",
+                    ..readiness(&owner)
+                },
+                Downstream {
+                    target: &substituted,
+                    ..readiness(&owner)
+                },
+                Downstream {
+                    cutoff_ns: owner.cutoff_ns + 1,
+                    ..readiness(&owner)
+                },
+            ] {
+                let (ends, peers) = pairs().unwrap();
+                assert_eq!(
+                    owner.launch(&owner.approved, downstream, PLAN, ends, no_ack, forbidden),
+                    Err(Stop::Refused)
+                );
+                closed(&peers);
+                assert!(!debit.exists());
+                assert!(!selection.exists());
+            }
+            assert_eq!(std_fs::metadata(&log).unwrap().len() as usize, before);
+        }
+        let (ends, peers) = pairs().unwrap();
+        let mut acks = Vec::new();
         let result = owner.launch(
             &owner.approved,
+            readiness(&owner),
             PLAN,
             ends,
-            |ack| {
+            |phase, ack| {
                 assert_eq!(ack.invocation, owner.approved.invocation);
                 assert_eq!(owner.gate().unwrap_err(), Stop::Busy);
-                assert!(debit.exists());
+                let slot: Value = serde_json::from_slice(&std_fs::read(&debit).unwrap()).unwrap();
+                assert_eq!(
+                    std_fs::read(&debit).unwrap(),
+                    owner
+                        .debit(&owner.approved, slot["commit"].as_str().unwrap())
+                        .unwrap()
+                );
                 assert!(!selection.exists());
-                worker = Some(ack.worker.clone()); // observation only, not launch authority
-                match database {
-                    "rf_lost" => Err(Stop::Unconfirmed), // discard the real live result
-                    "rf_late" => {
+                if phase == AckPhase::Downstream {
+                    assert_eq!(
+                        acks.as_slice(),
+                        &[(AckPhase::Registration, ack.worker.clone())]
+                    );
+                }
+                acks.push((phase, ack.worker.clone())); // observation, not authority
+                match (database, phase) {
+                    ("rf_registration_lost", AckPhase::Registration)
+                    | ("rf_lost", AckPhase::Downstream) => Err(Stop::Unconfirmed),
+                    ("rf_late", AckPhase::Downstream) => {
                         thread::sleep(Duration::from_nanos(
                             owner.cutoff_ns.saturating_sub(now_ns()),
                         ));
                         Ok(())
                     }
-                    "rf_closed" => {
+                    ("rf_closed", AckPhase::Downstream) => {
                         // Inject an out-of-band close record; compliant maintenance
                         // cannot acquire the gate here. The live re-read must refuse.
                         write_once(
@@ -383,27 +472,17 @@ fn live_native_launch_custody() {
                 handoff.selection["worker"].as_str().unwrap().to_owned()
             },
         );
-        let worker = worker.expect("real connector must ACK exactly once");
+        let worker = &acks[0].1;
+        let downstream_dial = database != "rf_registration_lost";
+        let downstream_ack = downstream_dial && database != "rf_wrong_generation";
+        assert_eq!(acks.len(), if downstream_ack { 2 } else { 1 });
         match failure {
             Some(stop) => assert_eq!(result, Err(stop)),
-            None => assert_eq!(result, Ok(worker.clone())),
+            None => assert_eq!(result, Ok(worker.to_owned())),
         }
         assert_eq!(selection.exists(), database == "postgres");
         if database != "postgres" {
-            // Refusal dropped all three worker ends.
-            for peer in &peers[..2] {
-                let mut byte = [0; 1];
-                assert_eq!(
-                    net::recv(peer, &mut byte[..], net::RecvFlags::DONTWAIT)
-                        .unwrap()
-                        .1,
-                    0
-                );
-            }
-            assert_eq!(
-                net::send(&peers[2], b"closed", net::SendFlags::DONTWAIT),
-                Err(Errno::CONNREFUSED)
-            );
+            closed(&peers);
         }
         let written = std_fs::read(&debit).unwrap();
         if database == "postgres" {
@@ -420,7 +499,7 @@ fn live_native_launch_custody() {
             ] {
                 assert_eq!(old["registration"][shared], new["registration"][shared]);
             }
-            assert_eq!(owner.bounds.sql_starts_per_slot, 7);
+            assert_eq!(owner.bounds.sql_starts_per_slot, JOINED_STARTS);
             assert_eq!(owner.bounds.slots, 1);
         }
         // Re-enter with only setup pins and a fresh local cutoff, not the
@@ -429,7 +508,15 @@ fn live_native_launch_custody() {
             cutoff_ns: now_ns() + 5_000_000_000,
             ..owner
         };
-        let duplicate = owner.launch(&owner.approved, PLAN, pairs().unwrap().0, no_ack, forbidden);
+        let (ends, peers) = pairs().unwrap();
+        let duplicate = owner.launch(
+            &owner.approved,
+            readiness(&owner),
+            PLAN,
+            ends,
+            no_ack,
+            forbidden,
+        );
         assert_eq!(
             duplicate,
             Err(if database == "rf_closed" {
@@ -438,7 +525,19 @@ fn live_native_launch_custody() {
                 Stop::Spent
             })
         );
+        closed(&peers);
         assert_eq!(std_fs::read(&debit).unwrap(), written);
+        let names = std_fs::read_dir(debit.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut expected = ["plan".into(), "slot-0".into()]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        if database == "postgres" {
+            expected.insert("slot-0-selection".into());
+        }
+        assert_eq!(names, expected);
 
         let full_log = std_fs::read_to_string(&log).unwrap();
         let trace = &full_log[before..];
@@ -446,8 +545,22 @@ fn live_native_launch_custody() {
             .lines()
             .filter(|line| line.contains("connection received:"))
             .collect();
-        assert_eq!(starts.len(), 1, "{trace}");
+        assert_eq!(starts.len(), if downstream_dial { 2 } else { 1 }, "{trace}");
         let pid = starts[0].split_whitespace().next().unwrap();
+        let mut commits = vec![format!("{pid} LOG:  statement: COMMIT")];
+        if downstream_dial {
+            let downstream = starts[1].split_whitespace().next().unwrap();
+            assert_ne!(pid, downstream);
+            assert!(trace.contains(&format!(
+                "{downstream} LOG:  connection authorized: user=rf_register database={database}"
+            )));
+            assert!(trace.contains(&format!(
+                "{downstream} LOG:  statement: START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+            )));
+            if downstream_ack {
+                commits.push(format!("{downstream} LOG:  statement: COMMIT"));
+            }
+        }
         let writes: Vec<_> = trace
             .lines()
             .filter_map(|line| {
@@ -479,7 +592,7 @@ fn live_native_launch_custody() {
                 .lines()
                 .filter(|line| line.ends_with("statement: COMMIT"))
                 .collect::<Vec<_>>(),
-            [format!("{pid} LOG:  statement: COMMIT")]
+            commits
         );
         let row = admin(&wire, database).query_one("
             SELECT i.run, i.revision, i.task, i.deadline_at_ms, i.state, w.logical_id, w.incarnation,
@@ -492,7 +605,7 @@ fn live_native_launch_custody() {
             (1, &r.invocation.revision),
             (2, &r.invocation.task),
             (5, &r.invocation.task),
-            (6, &worker),
+            (6, worker),
             (7, &r.invocation.revision),
         ] {
             assert_eq!(row.get::<_, String>(col), *expected);
@@ -504,5 +617,11 @@ fn live_native_launch_custody() {
             json!({"outputs":{"produce":{"id":"json","version":1,"max_bytes":64}}})
         );
         assert_eq!(row.get::<_, i64>(9), 0);
+        println!(
+            "{database}: {} guarded starts, {} exact ACKs, one retained debit, release={}",
+            starts.len(),
+            acks.len(),
+            selection.exists(),
+        );
     }
 }
