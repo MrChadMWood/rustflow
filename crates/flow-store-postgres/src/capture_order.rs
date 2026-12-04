@@ -3,7 +3,7 @@
 use super::*;
 use flow_core::capture_order::AuthorizedOrder;
 use flow_model::{
-    native_consumption::ConsumptionConfirmation,
+    native_consumption::{ConsumptionConfirmation, ConsumptionScope},
     native_task::{CaptureBatchPage, EmptyCapture, MAX_CAPTURE_BATCH_PAGE},
 };
 use flow_store::native_task::capture_order::{
@@ -128,7 +128,7 @@ fn confirmations(
     }
     let mut confirmed = BTreeMap::new();
     for (commit, ids) in by_commit {
-        let confirmation = confirmation(tx, order, &commit)?;
+        let (_, confirmation) = confirmed_receipt(tx, order.namespace, order.scope, &commit)?;
         for id in ids {
             if !confirmation.applied().contains(&id) {
                 return Err(Error::Invariant);
@@ -139,20 +139,22 @@ fn confirmations(
     Ok(confirmed)
 }
 
-fn confirmation(
+pub(super) fn confirmed_receipt(
     tx: &mut impl TransactionSql,
-    order: &AuthorizedOrder<'_>,
+    namespace: &str,
+    scope: &ConsumptionScope,
     commit: &str,
-) -> Result<ConsumptionConfirmation, Error> {
+) -> Result<(Receipt, ConsumptionConfirmation), Error> {
     validate(valid_key(commit))?;
     let row = tx.query_opt(LOOKUP, &[&commit])?.ok_or(Error::Invariant)?;
     if row.try_get::<_, bool>(10)? || row.try_get::<_, Option<&[u8]>>(11)?.is_some() {
         return Err(Error::Invariant);
     }
-    let confirmation = ConsumptionConfirmation::parse_retained(row.try_get(12)?, order.namespace)
+    let confirmation = ConsumptionConfirmation::parse_retained(row.try_get(12)?, namespace)
         .map_err(|_| Error::Invariant)?;
-    let receipt = receipt(row, order.namespace).completion;
-    let id = &receipt.fence.invocation;
+    let receipt = receipt(row, namespace);
+    let completion = &receipt.completion;
+    let id = &completion.fence.invocation;
     let pins = tx
         .query_opt(
             "SELECT inputs,consumption_contract,output_contract
@@ -161,15 +163,15 @@ fn confirmation(
         )?
         .ok_or(Error::Invariant)?;
     let contract: &str = pins.try_get(1)?;
-    if !valid_fence(&receipt.fence)
-        || receipt.status != OutcomeStatus::Succeeded
-        || confirmation.scope() != order.scope
-        || confirmation.outcome_digest() != receipt.outcome
+    if !valid_fence(&completion.fence)
+        || completion.status != OutcomeStatus::Succeeded
+        || confirmation.scope() != scope
+        || confirmation.outcome_digest() != completion.outcome
         || confirmation.selection_digest() != pins.try_get::<_, &str>(0)?
         || confirmation.contract_digest() != contract
         || contract != pins.try_get::<_, &str>(2)?
     {
         return Err(Error::Invariant);
     }
-    Ok(confirmation)
+    Ok((receipt, confirmation))
 }
