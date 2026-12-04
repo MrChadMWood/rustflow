@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -118,19 +118,20 @@ fn independently_provisioned_retained_placement_is_a_read_only_point_query() {
     owner.submit_placed(&task, &binding).unwrap();
 
     let profile_path = socket_dir.join("entry-profile.json");
-    let invoke = |profile: &Value| {
+    let invoke_bytes = |profile: &[u8]| {
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&profile_path)
             .unwrap();
-        file.write_all(profile.to_string().as_bytes()).unwrap();
+        file.write_all(profile).unwrap();
         drop(file);
         let output = command(&operator).arg(&profile_path).output().unwrap();
         fs::remove_file(&profile_path).unwrap();
         output
     };
+    let invoke = |profile: &Value| invoke_bytes(profile.to_string().as_bytes());
     let profile = json!({
         "version": 1,
         "socket_dir": socket_dir,
@@ -243,6 +244,14 @@ fn independently_provisioned_retained_placement_is_a_read_only_point_query() {
         command(&operator).arg(&profile_path).output().unwrap(),
         "invalid_owner_profile",
     );
+    // Reject extra authority fields and otherwise-valid JSON above the byte limit.
+    let mut unknown = profile.clone();
+    unknown["dsn"] = json!("host=ambient.invalid");
+    assert_refused(invoke(&unknown), "invalid_owner_profile");
+    let mut oversized = profile.to_string().into_bytes();
+    oversized.resize(4097, b' ');
+    assert_refused(invoke_bytes(&oversized), "invalid_owner_profile");
+
     // A correct JSON payload is not sufficient without private custody.
     fs::write(&profile_path, profile.to_string()).unwrap();
     fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -250,7 +259,24 @@ fn independently_provisioned_retained_placement_is_a_read_only_point_query() {
         command(&operator).arg(&profile_path).output().unwrap(),
         "invalid_owner_profile",
     );
+    fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let profile_link = socket_dir.join("entry-profile-link.json");
+    symlink(&profile_path, &profile_link).unwrap();
+    assert_refused(
+        command(&operator).arg(&profile_link).output().unwrap(),
+        "invalid_owner_profile",
+    );
+    fs::remove_file(profile_link).unwrap();
     fs::remove_file(&profile_path).unwrap();
+
+    // Even a symlink resolving to the real owner-provisioned socket directory
+    // cannot be used as a second route to that endpoint.
+    let socket_link = socket_dir.join("entry-socket-link");
+    symlink(&socket_dir, &socket_link).unwrap();
+    let mut via_link = profile.clone();
+    via_link["socket_dir"] = json!(&socket_link);
+    assert_refused(invoke(&via_link), "invalid_owner_profile");
+    fs::remove_file(socket_link).unwrap();
     assert_eq!(native_rows(&mut observer), before);
     assert_ready_without_attempt(&mut observer, &task);
 }

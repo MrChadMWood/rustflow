@@ -292,11 +292,12 @@ bash tests/postgres_retained_placement_fixture.sh
 
 This uses a private Unix socket with no network and fresh disposable
 databases. It checks repeated exact reads across a group edit and a refused
-stale edit, wrong deployment/slot/revision and missing provisioning, unchanged
-native table rows (including row versions), and a ready invocation with zero
-epoch and no attempt. It also runs the adjacent native placement races and
-same-slot replacement checks. No installed, cross-host or live dispatch
-acceptance is implied.
+stale edit, wrong deployment/slot/revision, and refusal of missing, oversized,
+or unsafe provisioning (including symlink aliases). It verifies unchanged
+native table rows (including row versions) and a ready invocation with epoch
+zero and no attempt. It also runs the adjacent native placement races and
+same-slot replacement checks. No installed, cross-host or live dispatch acceptance
+is implied.
 
 ### Decision: retain the requirement and observation separately
 
