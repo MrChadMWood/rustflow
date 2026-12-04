@@ -1254,7 +1254,7 @@ enum PortOriginFixture {
 #[derive(Clone, Copy)]
 enum PartitionPlannerFixture {
     Weekly,
-    SparseRegions,
+    SparseRegions { executable: bool },
 }
 
 fn port_origin_fixture(fixture: PortOriginFixture) {
@@ -1708,11 +1708,12 @@ fn genuine_fixture_mode(
         let mut relations = None;
         let weekly = matches!(partition_planner, Some(PartitionPlannerFixture::Weekly))
             .then(|| weekly_planner_tests::register(&mut store, &owner));
-        let sparse = matches!(
-            partition_planner,
-            Some(PartitionPlannerFixture::SparseRegions)
-        )
-        .then(|| sparse_port_planner_tests::register(&mut store, &owner));
+        let sparse = match partition_planner {
+            Some(PartitionPlannerFixture::SparseRegions { executable }) => Some(
+                sparse_port_planner_tests::register(&mut store, &owner, executable),
+            ),
+            _ => None,
+        };
         if let Some(sparse) = &sparse {
             assignments = Some(sparse.assignments());
             relations = Some((sparse.mapping.clone(), sparse.excluded.clone()));
