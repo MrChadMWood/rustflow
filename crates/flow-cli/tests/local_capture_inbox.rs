@@ -5,7 +5,8 @@ use flow_model::{
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     native_task::{
-        Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+        Cancellation, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, TaskCommands,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
@@ -107,6 +108,7 @@ fn inbox_journey(engine: &Path) {
         },
     )
     .unwrap();
+    let mut acknowledged = Vec::new();
     for expected in 0..4 {
         let batch = expected != 1;
         let capture = EmptyCapture {
@@ -155,18 +157,53 @@ fn inbox_journey(engine: &Path) {
                 capture.outcome_digest().unwrap()
             },
         };
-        if batch {
+        let receipt = if batch {
             store
                 .complete_local_capture_batch(&completion, &bundle, &capture, &cas, 2, deadline())
-                .unwrap();
+                .unwrap()
         } else {
-            store.complete_empty_capture(&completion, &capture).unwrap();
-        }
+            store.complete_empty_capture(&completion, &capture).unwrap()
+        };
+        assert_eq!(receipt.completion, completion);
+        let head = store.checkpoint("orders").unwrap();
+        assert_eq!(head.revision, expected + 1);
+        assert_eq!(head.cursor.as_deref(), Some(capture.next_cursor.as_str()));
+        acknowledged.push((receipt, capture));
     }
+    let head = store.checkpoint("orders").unwrap();
+    let (producer_receipt, producer_capture) = &acknowledged[2];
+    // Replay capture-2 at head 4, not a fresh attempt at expected revision 2.
+    assert_eq!(
+        &store
+            .complete_local_capture_batch(
+                &producer_receipt.completion,
+                &bundle,
+                producer_capture,
+                &cas,
+                2,
+                deadline(),
+            )
+            .unwrap(),
+        producer_receipt
+    );
+    assert_eq!(store.checkpoint("orders").unwrap(), head);
     let batches = store.capture_batches("orders", 4, 0, 3).unwrap().batches;
+    assert_eq!(batches[1].commit, producer_receipt.completion.commit);
+    assert_eq!(&batches[1].capture, producer_capture);
+    assert!(
+        store
+            .materializations(&acknowledged[1].0.completion.commit)
+            .unwrap()
+            .is_empty()
+    );
     let first = [batches[0].materializations[0].id.clone()];
     let later = [batches[1].materializations[0].id.clone()];
     let last = [batches[2].materializations[0].id.clone()];
+    assert_eq!(
+        batches[0].materializations[0].artifact,
+        batches[1].materializations[0].artifact
+    );
+    assert_ne!(first, later); // accepted materialization identity, not a payload hash
     let policy = blob_digest(b"policy");
     let readers = [(schema, blob_digest(b"reader"))].into();
     let request = |consumer, after, ids| CaptureSelectionRequest {
@@ -266,6 +303,12 @@ fn inbox_journey(engine: &Path) {
     };
     call(&next, "run", 2); // missing exact invocation cannot create a recipe
     assert_eq!(call(&origin, "bind", 0)["status"], "bound");
+    let mut wrong = next.clone();
+    wrong["order"]["prior"]["commit"] = json!("missing-commit");
+    call(&wrong, "submit", 2);
+    let mut missing = next.clone();
+    missing["order"].as_object_mut().unwrap().remove("prior");
+    call(&missing, "submit", 2);
     call(&next, "submit", 0);
     assert_eq!(call(&next, "run", 1)["status"], "not_admitted");
     assert_eq!(call(&next, "resolve", 1)["status"], "unconfirmed");
@@ -281,6 +324,7 @@ fn inbox_journey(engine: &Path) {
     call(&other, "submit", 0);
     assert_eq!(call(&other, "run", 0)["status"], "accepted");
     assert_eq!(other_inbox.effect_count().unwrap(), 1);
+    assert_eq!(call(&next, "run", 1)["status"], "not_admitted");
     assert_eq!(ordered_inbox.effect_count().unwrap(), 0);
     call(&origin, "submit", 0);
     assert_eq!(call(&origin, "run", 0)["status"], "accepted");
@@ -292,18 +336,28 @@ fn inbox_journey(engine: &Path) {
     );
     let receipt = call(&next, "run", 0);
     assert_eq!(receipt["status"], "accepted");
+    assert_eq!(
+        store
+            .consumed_input(&ordered_scope, &later[0])
+            .unwrap()
+            .as_deref(),
+        receipt["commit"].as_str()
+    );
     let retained = store
         .lookup(receipt["commit"].as_str().unwrap())
         .unwrap()
         .unwrap();
     assert_eq!(retained.completion.fence.epoch, 1); // waiting spent no attempt or repeat key
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
-    assert_eq!(store.checkpoint("orders").unwrap().revision, 4);
+    assert_eq!(store.checkpoint("orders").unwrap(), head);
     let ordered_bytes = durable_database_bytes(&ordered_path);
     let native_bytes = durable_database_bytes(&db);
     let mut changed = next.clone();
     changed["order"]["prior"]["commit"] = json!("wrong");
     call(&changed, "resolve", 2);
+    let mut unqualified = next.clone();
+    unqualified.as_object_mut().unwrap().remove("order");
+    call(&unqualified, "run", 2); // cannot recover this ordered invocation as unordered
     next["artifact_root"] = json!(root.0.join("unavailable-cas"));
     next["inbox_db"] = json!(root.0.join("unavailable-inbox"));
     let mut changed = next.clone();
@@ -313,6 +367,7 @@ fn inbox_journey(engine: &Path) {
     changed["selection"] = origin["selection"].clone();
     call(&changed, "resolve", 2);
     assert_eq!(call(&next, "resolve", 0), receipt);
+    assert_eq!(call(&next, "run", 0), receipt);
     assert!(
         durable_database_bytes(&db) == native_bytes,
         "resolution changed native durable bytes"
@@ -321,12 +376,18 @@ fn inbox_journey(engine: &Path) {
         durable_database_bytes(&ordered_path) == ordered_bytes,
         "resolution changed inbox durable bytes"
     );
-    assert_eq!(call(&next, "run", 0), receipt);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
 
     let mut lost = descriptor("ordered", "ordered", &ordered_path, "lost-run", 3, &last);
     lost["order"] = json!({"kind":"after","prior":{"commit":"capture-2","revision":3},"first":{"commit":"capture-3","revision":4}});
+    let mut stale = lost.clone();
+    stale["order"]["prior"] = origin["order"]["first"].clone();
+    call(&stale, "submit", 2); // capture-0 is real but not adjacent to capture-3
     call(&lost, "submit", 0);
+    let alternate_revision = "lost-alternate-run";
+    let mut alternate = lost.clone();
+    alternate["revision"] = json!(alternate_revision);
+    call(&alternate, "submit", 0);
     let id = InvocationId {
         run: "local-preview-inbox-v1".into(),
         revision: "lost-run".into(),
@@ -358,18 +419,34 @@ fn inbox_journey(engine: &Path) {
         store.recover_expired(&id).unwrap(),
         flow_model::native_task::Recovery::Held
     );
+    let original_hold = store.inspect_hold(&id).unwrap().unwrap();
+    let native_bytes = durable_database_bytes(&db);
+    let ordered_bytes = durable_database_bytes(&ordered_path);
     assert_eq!(call(&lost, "resolve", 1)["status"], "unconfirmed");
     assert_eq!(
         call(&lost, "observe", 1)["status"],
         "held_delivery_verified"
     );
+    assert_eq!(durable_database_bytes(&db), native_bytes);
+    assert_eq!(durable_database_bytes(&ordered_path), ordered_bytes);
     assert_eq!(call(&lost, "run", 1)["status"], "not_admitted");
+    assert_eq!(call(&alternate, "run", 1)["status"], "not_admitted");
+    assert_eq!(
+        store
+            .cancel(&InvocationId {
+                revision: alternate_revision.into(),
+                ..id.clone()
+            })
+            .unwrap(),
+        Cancellation::CancelledBeforeDispatch // still ready at epoch zero
+    );
     assert!(
         store
             .consumed_input(&ordered_scope, &last[0])
             .unwrap()
             .is_none()
     );
-    assert!(store.inspect_hold(&id).unwrap().is_some());
+    assert_eq!(store.inspect_hold(&id).unwrap(), Some(original_hold));
+    assert_eq!(store.checkpoint("orders").unwrap(), head);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 3);
 }

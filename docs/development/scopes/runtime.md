@@ -471,6 +471,81 @@ passes its admitted write set to the adapter. The inbox commits the delivery
 rows and terminal record together and refuses conflicting operations. An exact
 duplicate reads the original receipt without adding delivery rows.
 
+#### Worked example: an accepted capture and its selected consumer
+
+The [ordered inbox fixture](../../../crates/flow-cli/tests/local_capture_inbox.rs)
+uses `orders` and an unpartitioned `warehouse`. The producer calls the native
+`complete_local_capture_batch` or `complete_empty_capture`; the private operator
+does not run the producer. These are the acknowledged source records:
+
+| Commit | Expected → accepted checkpoint revision | Landing output |
+| --- | --- | --- |
+| `capture-0` | 0 → 1 | `M1` |
+| `capture-1` | 1 → 2 | Explicit completed-empty, no materialization |
+| `capture-2` | 2 → 3 | `M3` |
+| `capture-3` | 3 → 4 | `M4` |
+
+`M1`, `M3`, and `M4` stand for the exact IDs read from accepted batch metadata,
+not task names or payload digests. `M1` and `M3` have the same stored bytes
+but are different materializations. The `capture-2` receipt names the original
+fence and outcome; its acceptance transaction binds cursor, window, schema,
+and `M3`. Replaying that exact completion at head 4 returns the original
+receipt and leaves the head unchanged. A *new* completion expecting revision
+2 at head 4 is stale; the native compare is not relaxed by historical replay
+(see the [checkpoint race fixture](../../../crates/flow-store/src/native_task/checkpoint/tests.rs)).
+
+The `next-run/deliver` invocation uses `ExactCaptureRequest` with source
+`orders`, cut `4`, exclusive `after: 1`, limit `1`, and `exact_inputs: [M3]`.
+It pins consumer `ordered`, target `warehouse`, target incarnation
+`warehouse-v1`, generation `1`, `blob_digest(b"policy")`, and the mapping from
+the accepted schema digest `blob_digest(b"schema")` to reader digest
+`blob_digest(b"reader")`. The caller sends `ExactCaptureRequest::canonical_json()`
+as the config's `selection` string. The separate `order` object is:
+
+```json
+{"kind":"after","prior":{"revision":1,"commit":"capture-0"},"first":{"revision":3,"commit":"capture-2"}}
+```
+
+`prior` must be the adjacent accepted nonempty capture in the checked source
+history. `capture-1` proves empty coverage, not an extra batch. The producer
+receipt answers **which input exists**; it does not confirm its application.
+Even with source head 4 and another consumer having confirmed `M1`, `run`
+for `next-run` reports `not_admitted` until `first-run/deliver` confirms `M1`
+in the `ordered` scope. The native transaction checks that scoped predecessor
+and reserves the successor together. The first admitted `next-run` attempt
+is epoch 1, and its consumer receipt is the recorded consumption of `M3`.
+
+An unknown prior commit or an omitted `prior` field refuses ordered
+submission. A real but stale predecessor is also refused: `capture-0` cannot
+be used as the predecessor of `capture-3` because it skips `capture-2`.
+Dropping `order` cannot recover an existing ordered invocation as unordered.
+With the original pins, both `resolve` and `run` return the accepted
+`next-run` receipt even when the inbox and CAS paths are unavailable.
+They leave the databases and inbox effect count unchanged.
+
+For `lost-run`, select `M4` at cut 4 after revision 3 with `capture-2` as
+prior. The fixture applies the inbox delivery, then loses the attempt before
+native acceptance. The original attempt stays held: `resolve` reports
+`unconfirmed`, read-only `observe` reports `held_delivery_verified`, and
+`run` is `not_admitted` both for the original and for a differently named
+invocation with the same pins. The latter can still cancel before dispatch.
+Neither run adds an effect or advances consumer progress; the source checkpoint
+also stays unchanged. This fault models a lost native acceptance boundary,
+not a power-loss test or an adapter for arbitrary writes.
+
+This is a bounded example for R32-M4-03/M4-04 (notably W04, W09, W10, W23
+and P25), not the full exits. The [native PostgreSQL fixture](store.md#postgresql-ordered-capture-native-reservation)
+already exercises accepted PostgreSQL/S3 captures, SQLite inbox evidence
+through direct library calls, wrong origin/grouping refusal, scoped waits,
+and a successor reservation at epoch 1. It cancels that successor before
+dispatch; it does not verify a packaged PostgreSQL consumer accepting and
+resolving it. Parity still needs a supported shared caller and an independent
+real PostgreSQL/versioned-storage journey proving exact accepted and held
+replay with no new admission. Neither the SQLite example nor the PostgreSQL
+native test establishes that installed route, grouped acceptance, or restore.
+
+#### Inbox recovery and stop
+
 `InboxRecovery` opens a separately provisioned read-only connection and checks
 the retained intent, receipt, deliveries and full write set. This is finality
 only for destinations where **all** writes use this inbox protocol and the
