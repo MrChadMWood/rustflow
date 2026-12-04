@@ -22,6 +22,11 @@ class NamedInstalledOperator(unittest.TestCase):
         fixture.setUpClass()
         fixture.check_named_operator(inspect_status=True)
 
+    def test_wheel_installed_named_launch_redeems_only_the_exact_approved_execution(self):
+        fixture = construction.NamedPlanConstruction()
+        fixture.setUpClass()
+        fixture.check_named_operator(public_launch=True)
+
 
 @unittest.skipUnless(
     os.environ.get("RF_NAMED_STATUS_SOURCE_BIN_DIR") and os.environ.get("RF_NAMED_PLAN_PYTHON"),

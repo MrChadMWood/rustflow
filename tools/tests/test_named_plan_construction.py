@@ -867,6 +867,11 @@ class NamedPlanConstruction(unittest.TestCase):
                 self.assertIsNone(status_read["consumer"])
                 self.assertEqual(status_read["producer"] is not None, bool(accepted_roles))
                 refuse(approval_error if fault == "spent" else native_error)
+                if fault == "spent":
+                    private_json(current, self.named_operator_approval(
+                        native, Path(config["profile"]), fresh, binding, fresh_config,
+                    ))
+                    refuse(approval_error, [native, "__named_sqlite_operator", fresh_config])
                 self.assertEqual(durable_sqlite_files(fresh), failure)
                 self.assertEqual(spent.read_bytes(), redemption)
                 self.assertEqual(trace.read_bytes(), seen)
