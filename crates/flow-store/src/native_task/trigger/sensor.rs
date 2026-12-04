@@ -8,17 +8,17 @@ use super::{
 use crate::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, Deployment, Invocation, InvocationId, OutcomeStatus, Receipt, bundle, lookup,
-        read_invocation, require_active, valid_digest, valid_fence,
+        CommandError, Completion, Deployment, Invocation, InvocationId, OutcomeStatus, Receipt,
+        bundle, lookup, read_invocation, require_active, valid_digest, valid_fence,
     },
 };
-use flow_model::{Limits, identity::blob_digest, json};
-use rusqlite::{OptionalExtension, params};
+use flow_model::{Limits, artifact_ref::ArtifactRef, identity::blob_digest, json};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::time::Instant;
 
 const FORMAT: &str = "sensor-evaluation-v1";
-const WIRE: Limits = Limits {
+pub(super) const WIRE: Limits = Limits {
     bytes: 32 * 1024,
     nodes: 1 + 3 + MAX_TRIGGER_CURSOR_BYTES + 3 * MAX_TRIGGER_REQUESTS,
     depth: 3,
@@ -78,6 +78,18 @@ impl SensorEvaluationOrigin<'_> {
         Ok(blob_digest(&bytes))
     }
 
+    pub(super) fn read_result(
+        &self,
+        reference: &ArtifactRef,
+        artifacts: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<TriggerEvaluation> {
+        let bytes = artifacts
+            .read_verified(reference, WIRE.bytes as u64, deadline)
+            .map_err(CommandError::Artifact)?;
+        self.decode(&bytes)
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<TriggerEvaluation> {
         let wire = json::parse(bytes, WIRE).map_err(|_| Rejection::Invalid)?;
         let result: SensorResult = serde_json::from_value(wire).map_err(|_| Rejection::Invalid)?;
@@ -117,6 +129,66 @@ struct CatalogRequest {
     catalog_cut: String,
 }
 
+pub(super) fn check_identity(
+    deployment: &Deployment,
+    origin: &SensorEvaluationOrigin<'_>,
+    invocation: &Invocation,
+    completion: &Completion,
+) -> Result<()> {
+    require(
+        invocation.is_valid()
+            && invocation.inputs == origin.input_digest(&invocation.id)?
+            && invocation.output_contract == sensor_output_contract()
+            && origin.deployment == deployment
+            && &completion.fence.deployment == origin.deployment
+            && completion.fence.invocation == invocation.id
+            && valid_fence(&completion.fence)
+            && valid_key(&completion.commit)
+            && completion.status == OutcomeStatus::Succeeded,
+    )
+}
+
+pub(super) fn check_retained_invocation(
+    tx: &Connection,
+    origin: &SensorEvaluationOrigin<'_>,
+    invocation: &Invocation,
+) -> Result<()> {
+    let stored = read_invocation(tx, &invocation.id)?.ok_or(Rejection::Stale)?;
+    if &stored.invocation != invocation {
+        return Err(Rejection::Conflict.into());
+    }
+    let registered_schedule: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM daily_schedule_registration WHERE trigger_key = ?1)",
+        [origin.trigger],
+        |row| row.get(0),
+    )?;
+    if registered_schedule {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_original_cursor(
+    tx: &Connection,
+    origin: &SensorEvaluationOrigin<'_>,
+) -> Result<()> {
+    // Check immutable history, not the head, even if the trigger has advanced.
+    let original = if origin.cursor.revision == 0 {
+        Some(Vec::new())
+    } else {
+        tx.query_row(
+            "SELECT cursor FROM trigger_evaluation WHERE trigger_key = ?1 AND revision = ?2",
+            params![origin.trigger, origin.cursor.revision],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+    };
+    if original.as_ref() != Some(&origin.cursor.value) {
+        return Err(Rejection::Stale.into());
+    }
+    Ok(())
+}
+
 impl SqliteTaskStore {
     /// Reopen one already accepted evaluator result against trusted planner
     /// inputs and the original receipt. Suitable for a read-only SQLite
@@ -132,50 +204,17 @@ impl SqliteTaskStore {
         deadline: Instant,
     ) -> Result<TriggerEvaluation> {
         let completion = &receipt.completion;
-        require(
-            invocation.is_valid()
-                && invocation.inputs == origin.input_digest(&invocation.id)?
-                && invocation.output_contract == sensor_output_contract()
-                && origin.deployment == &self.deployment
-                && &completion.fence.deployment == origin.deployment
-                && completion.fence.invocation == invocation.id
-                && valid_fence(&completion.fence)
-                && valid_key(&completion.commit)
-                && completion.status == OutcomeStatus::Succeeded,
-        )?;
+        check_identity(&self.deployment, origin, invocation, completion)?;
         let reference = {
             let tx = self.conn.unchecked_transaction()?;
             require_active(&tx, origin.deployment)?;
-            let stored = read_invocation(&tx, &invocation.id)?.ok_or(Rejection::Stale)?;
-            if &stored.invocation != invocation
-                || lookup(&tx, &origin.deployment.namespace, &completion.commit)?.as_ref()
-                    != Some(receipt)
+            check_retained_invocation(&tx, origin, invocation)?;
+            if lookup(&tx, &origin.deployment.namespace, &completion.commit)?.as_ref()
+                != Some(receipt)
             {
                 return Err(Rejection::Conflict.into());
             }
-            let registered_schedule: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM daily_schedule_registration WHERE trigger_key = ?1)",
-                [origin.trigger],
-                |row| row.get(0),
-            )?;
-            if registered_schedule {
-                return Err(Rejection::Conflict.into());
-            }
-            // Check immutable history so an exact replay does not accidentally
-            // bind the returned result to a newer cursor head.
-            let original = if origin.cursor.revision == 0 {
-                Some(Vec::new())
-            } else {
-                tx.query_row(
-                    "SELECT cursor FROM trigger_evaluation WHERE trigger_key = ?1 AND revision = ?2",
-                    params![origin.trigger, origin.cursor.revision],
-                    |row| row.get::<_, Vec<u8>>(0),
-                )
-                .optional()?
-            };
-            if original.as_ref() != Some(&origin.cursor.value) {
-                return Err(Rejection::Stale.into());
-            }
+            check_original_cursor(&tx, origin)?;
             let bundle = self
                 .read_bundle(&tx, &completion.commit)?
                 .ok_or(Rejection::Conflict)?;
@@ -186,10 +225,7 @@ impl SqliteTaskStore {
             tx.commit()?;
             reference
         };
-        let bytes = artifacts
-            .read_verified(&reference, WIRE.bytes as u64, deadline)
-            .map_err(CommandError::Artifact)?;
-        origin.decode(&bytes)
+        origin.read_result(&reference, artifacts, deadline)
     }
 }
 

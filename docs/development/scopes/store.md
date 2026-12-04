@@ -1226,7 +1226,7 @@ original inputs and receipt can resume the handoff across a close/reopen
 between ordinary completion and the trigger commit. It does not make the
 two commits atomic or provide a production scan for interrupted producers.
 
-#### Native SQLite evaluator contract and production seam
+#### Native SQLite evaluator contract and atomic acceptance fixture
 
 The bounded Linux shape is a success `ResultBundle` with one local CAS
 return and no outputs or checks. The invocation reserves
@@ -1249,38 +1249,52 @@ pins and there are no opaque requests, schedule markers, catalog mutations,
 or extra fields. The result cannot select its trigger, occurrence, invocation,
 or prior cursor. The bounded verified read occurs outside SQL. It produces a
 proposal, not authorization to dispatch or to select arbitrary catalog cuts.
-The fixture separately calls existing trigger acceptance; it does not install
-a sensor route.
+The stock fixture separately calls existing trigger acceptance.
 
-For production, the SQLite native acceptance/schema owner must attach the
-prepared sensor evidence to `bundle::complete_with`. Prepare and verify the
-bounded artifact outside the write lock, binding the exact bundle bytes to the
-original fenced command. In the fresh branch under that same `BEGIN IMMEDIATE`,
-recheck active deployment and live fence, the retained invocation/pins, sensor
-and cut authority, and the full prior cursor (revision and bytes). Refuse a
-registered schedule trigger. Alongside the `accepted` insert (and its
-outbox event), insert the trigger evaluation and its ordered request links
-using the existing trigger SQL; persist an immutable binding keyed by
-`(trigger_key, evaluation_id)` and uniquely linked to the evaluator commit.
-The binding must retain the original input commitment and exact result
-reference through the accepted bundle, and join the accepted evaluation,
-including its cursor and request payloads. A pre-existing unbound evaluation
-is not a successful sensor replay. Any conflict rolls back receipt, outbox
-and trigger writes together. The bound evaluator path must not admit an
-ordinary success that omits its trigger attachment.
+Linux unit tests also exercise the same checked input and consumer in **fresh
+SQLite format 77**. Stock format 70 has no attachment or format selector;
+formats 71–76 cannot attach format 77, and restore/activation of the fixture
+is refused. The test writer verifies durable CAS content and decodes an
+independently verified read outside SQL. The prepared result is tied to the
+exact canonical bundle and fenced command. Under the existing
+`bundle::complete_with` transaction it verifies the active deployment, live
+fence, retained invocation and origin pin, and compares both revision and
+bytes of the original cursor. Registered schedules are refused, and a bound
+sensor trigger cannot be switched to schedule delivery, even before its first
+logical run is created. Each request must name a cut already published by the
+trusted fixture.
 
-In the original-commit replay branch of `complete_with`, compare that retained
-binding, full fenced command and canonical bundle; changed, absent or added
-attachments must conflict even if normalized request payloads are equal.
-Recover the original receipt and evaluation/acknowledged cursor through the
-binding after an uncertain reply, without requiring a live lease, rereading a
-new cursor, making another occurrence or rerunning user code. Do not infer
-atomic success from a bare evaluator receipt. Production insertion, replay,
-and installed activation remain unwired. Once trigger acceptance is durable,
-the checked consumer handoff is
+The ordinary receipt, outbox event and lifecycle, and the trigger evaluation,
+cursor and ordered request intents commit together. Trigger acceptance uses the
+same cursor and request-key checks as the detached command. An immutable row
+keys the acceptance by `(trigger_key, evaluation_id)` and uniquely joins the
+evaluator commit to the original input commitment and the exact ordered
+evaluation. The artifact reference remains in the native canonical bundle.
+An identical but previously unbound evaluation cannot be adopted. Ordinary
+success on the evaluator output pin cannot omit the attachment in format 77.
+
+Metadata-only replay compares the full original fenced command, canonical
+bundle, invocation/origin and retained binding, including the historical
+cursor and ordered request payloads. It cannot create acceptance and does not
+need the artifact, a live lease, or a second evaluator run. It appends no
+event, evaluation or intent. Changed, omitted or added attachment evidence
+does not replay, even when different artifact bytes decode to the same
+requests. The fixture forces an abort after all acceptance records are
+staged, verifies their absence on reopen, and then loses the reply at the
+original WAL commit. The existing consumer restarts and completes both
+requests with no new evaluator attempt. Two independent writers using the
+same original cursor can commit only one occurrence. The checked consumer
+handoff is
 `pending_trigger_requests` → `create_or_get_trigger_run` →
 `plan_catalog_trigger_task` → `acknowledge_trigger_request` → ordinary work.
-No second evaluator or task engine is needed.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib native_task::trigger:: -- --test-threads=1
+```
+
+This is private transaction and process-loss evidence only. Production still
+needs authorized planner/cut selection, artifact custody and worker/consumer
+wiring. No installed, public, or PostgreSQL sensor acceptance is enabled.
 
 These delivery primitives do not run a sensor or dispatcher, establish execution
 or external-effect success, or implement reset or retention. They do not activate the legacy

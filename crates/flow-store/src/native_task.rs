@@ -192,6 +192,8 @@ enum NativeSchema {
     Configured,
     #[cfg(all(test, target_os = "linux"))]
     FreshnessFixture,
+    #[cfg(all(test, target_os = "linux"))]
+    SensorFixture,
 }
 
 impl NativeSchema {
@@ -202,6 +204,10 @@ impl NativeSchema {
             Self::FreshnessFixture if FORMAT_VERSION == 70 => Ok(76),
             #[cfg(all(test, target_os = "linux"))]
             Self::FreshnessFixture => Err(CommandError::Format),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::SensorFixture if FORMAT_VERSION == 70 => Ok(77),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::SensorFixture => Err(CommandError::Format),
         }
     }
 
@@ -209,8 +215,14 @@ impl NativeSchema {
         self.version()?;
         install_schema(conn)?;
         #[cfg(all(test, target_os = "linux"))]
-        if matches!(self, Self::FreshnessFixture) {
-            conn.execute_batch(include_str!("native_task/freshness_fixture.sql"))?;
+        match self {
+            Self::Configured => (),
+            Self::FreshnessFixture => {
+                conn.execute_batch(include_str!("native_task/freshness_fixture.sql"))?;
+            }
+            Self::SensorFixture => {
+                conn.execute_batch(include_str!("native_task/trigger/sensor_fixture.sql"))?;
+            }
         }
         Ok(())
     }

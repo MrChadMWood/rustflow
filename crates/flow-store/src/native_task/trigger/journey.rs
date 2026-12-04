@@ -23,6 +23,8 @@ use std::{
     process::{self, Command},
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+mod atomic;
 
 // Use the same name for the sensor and source: the two revisions are still
 // independent. The fixture is a trusted in-process evaluator, not a runner.
@@ -270,6 +272,10 @@ const RESTART_STAGE: &str = "RUSTFLOW_TEST_TRIGGER_RESTART_STAGE";
 #[cfg(target_os = "linux")]
 const RESTART_RECEIPT: &str = "RUSTFLOW_TEST_TRIGGER_RESTART_RECEIPT";
 #[cfg(target_os = "linux")]
+const RESTART_BUNDLE: &str = "RUSTFLOW_TEST_TRIGGER_RESTART_BUNDLE";
+#[cfg(target_os = "linux")]
+const RESTART_ATOMIC: &str = "RUSTFLOW_TEST_TRIGGER_RESTART_ATOMIC";
+#[cfg(target_os = "linux")]
 const EXIT_AT_WAL_COMMIT: i32 = 87;
 #[cfg(target_os = "linux")]
 const RESTART_TRIGGER: &str = "restart-sensor";
@@ -281,6 +287,23 @@ const EVALUATOR_COMMIT: &str = "evaluator-original";
 const RESTART_WORKSPACE: &str = "workspace:r128:00000000000000000000000000000001";
 #[cfg(target_os = "linux")]
 const RESTART_ITEMS: [&str; 2] = ["item-1", "item-2"];
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum RestartMode {
+    Detached,
+    Atomic,
+}
+
+#[cfg(target_os = "linux")]
+impl RestartMode {
+    fn open(self, path: &Path) -> Result<SqliteTaskStore> {
+        match self {
+            Self::Detached => SqliteTaskStore::open(path),
+            Self::Atomic => SqliteTaskStore::open_sensor_fixture(path, false),
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 fn restart_cut(item: &str) -> CatalogTaskCut {
@@ -365,11 +388,11 @@ fn evaluator_result() -> Vec<u8> {
 }
 
 #[cfg(target_os = "linux")]
-fn produce_restart_result(
+fn prepare_restart_result(
     store: &mut SqliteTaskStore,
     invocation: &Invocation,
     cas: &LocalArtifacts,
-) -> (Receipt, ResultBundle) {
+) -> (Completion, ResultBundle) {
     let worker = store.register_worker("sensor-worker").unwrap();
     store.submit(invocation).unwrap();
     let admission = store
@@ -382,21 +405,13 @@ fn produce_restart_result(
     let result = evaluator_result();
     let reference = cas.install(result.as_slice(), bound, deadline).unwrap();
     let bundle = restart_bundle(ReturnValue::Artifact(reference));
-    let receipt = store
-        .complete_local_bundle(
-            &Completion {
-                fence: admission.fence,
-                commit: EVALUATOR_COMMIT.into(),
-                status: bundle.status(),
-                outcome: bundle.outcome_digest(),
-            },
-            &bundle,
-            cas,
-            bound,
-            deadline,
-        )
-        .unwrap();
-    (receipt, bundle)
+    let completion = Completion {
+        fence: admission.fence,
+        commit: EVALUATOR_COMMIT.into(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+    (completion, bundle)
 }
 
 #[cfg(target_os = "linux")]
@@ -441,9 +456,14 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
         return;
     };
     let path = Path::new(&path);
-    let mut store = SqliteTaskStore::open(path).unwrap();
+    let mode = if std::env::var_os(RESTART_ATOMIC).is_some() {
+        RestartMode::Atomic
+    } else {
+        RestartMode::Detached
+    };
+    let mut store = mode.open(path).unwrap();
     let stage = std::env::var(RESTART_STAGE).unwrap();
-    let prepared = (stage == "accept").then(|| {
+    let prepared = (stage == "accept" && matches!(mode, RestartMode::Detached)).then(|| {
         // No evaluator body here: recover the original proposal by its receipt.
         let receipt: Receipt =
             serde_json::from_str(&std::env::var(RESTART_RECEIPT).unwrap()).unwrap();
@@ -471,11 +491,33 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
         }
         Ok(())
     }));
-    match stage.as_str() {
-        "accept" => {
+    match (stage.as_str(), mode) {
+        ("accept", RestartMode::Detached) => {
             store.accept_trigger_evaluation(&prepared.unwrap()).unwrap();
         }
-        "create" => {
+        ("accept", RestartMode::Atomic) => {
+            let completion: Completion =
+                serde_json::from_str(&std::env::var(RESTART_RECEIPT).unwrap()).unwrap();
+            let bundle =
+                ResultBundle::parse(std::env::var(RESTART_BUNDLE).unwrap().as_bytes()).unwrap();
+            let cas = LocalArtifacts::open(path.parent().unwrap(), RESTART_WORKSPACE).unwrap();
+            let cursor = TriggerCursor::default();
+            let source = blob_digest(b"fixed input: item-1,item-2");
+            let origin = evaluator_origin(&completion.fence.deployment, &cursor, &source);
+            // Finish the original live attempt using its exact CAS result;
+            // neither this child nor the restarted consumer runs its body.
+            store
+                .complete_sensor_evaluation(
+                    &origin,
+                    &evaluator_invocation(&origin),
+                    &completion,
+                    &bundle,
+                    &cas,
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .unwrap();
+        }
+        ("create", _) => {
             // This consumer is passed no request key, evaluator or scan token.
             let pending = store.pending_trigger_requests(1).unwrap();
             let [intent] = pending.as_slice() else {
@@ -485,7 +527,7 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
                 .create_or_get_trigger_run(&intent.trigger, &intent.request)
                 .unwrap();
         }
-        other => panic!("unexpected trigger restart stage: {other}"),
+        _ => panic!("unexpected trigger restart stage: {stage}"),
     }
     panic!("native command returned before fault injection");
 }
@@ -511,8 +553,16 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     let source = blob_digest(b"fixed input: item-1,item-2");
     let origin = evaluator_origin(&deployment, &original_cursor, &source);
     let invocation = evaluator_invocation(&origin);
-    let (evaluator_receipt, evaluator_bundle) =
-        produce_restart_result(&mut store, &invocation, &cas);
+    let (completion, evaluator_bundle) = prepare_restart_result(&mut store, &invocation, &cas);
+    let evaluator_receipt = store
+        .complete_local_bundle(
+            &completion,
+            &evaluator_bundle,
+            &cas,
+            32 * 1024,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
     assert!(store.pending_trigger_requests(1).unwrap().is_empty());
     drop(store);
 
@@ -618,32 +668,82 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     );
     drop(reader);
 
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let lose_reply = |stage: &str| {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                &format!("{module}::subprocess_loses_reply_at_trigger_wal_commit"),
-            ])
-            .env(RESTART_DB, &path)
-            .env(RESTART_STAGE, stage);
-        if stage == "accept" {
-            command.env(
-                RESTART_RECEIPT,
-                serde_json::to_string(&evaluator_receipt).unwrap(),
-            );
-        }
-        let child = command.output().unwrap();
-        assert_eq!(
-            child.status.code(),
-            Some(EXIT_AT_WAL_COMMIT),
-            "{stage}: {child:?}"
-        );
-    };
-    lose_reply("accept");
+    lose_restart_reply(
+        &path,
+        RestartMode::Detached,
+        Some((&evaluator_receipt, &evaluator_bundle)),
+    );
+    recover_restart_journey(
+        &path,
+        &cas,
+        &evaluator_receipt,
+        &evaluator_bundle,
+        &alternate,
+        RestartMode::Detached,
+    );
+}
 
-    let mut store = SqliteTaskStore::open(&path).unwrap();
+#[cfg(target_os = "linux")]
+fn lose_restart_reply(path: &Path, mode: RestartMode, accept: Option<(&Receipt, &ResultBundle)>) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    let stage = if accept.is_some() { "accept" } else { "create" };
+    command
+        .args([
+            "--exact",
+            &format!("{module}::subprocess_loses_reply_at_trigger_wal_commit"),
+        ])
+        .env(RESTART_DB, path)
+        .env(RESTART_STAGE, stage)
+        .env_remove(RESTART_ATOMIC)
+        .env_remove(RESTART_RECEIPT)
+        .env_remove(RESTART_BUNDLE);
+    if matches!(mode, RestartMode::Atomic) {
+        command.env(RESTART_ATOMIC, "1");
+    }
+    if let Some((receipt, bundle)) = accept {
+        match mode {
+            RestartMode::Detached => {
+                command.env(RESTART_RECEIPT, serde_json::to_string(receipt).unwrap());
+            }
+            RestartMode::Atomic => {
+                command.env(
+                    RESTART_RECEIPT,
+                    serde_json::to_string(&receipt.completion).unwrap(),
+                );
+                command.env(
+                    RESTART_BUNDLE,
+                    std::str::from_utf8(bundle.canonical_bytes()).unwrap(),
+                );
+            }
+        }
+    }
+    let child = command.output().unwrap();
+    assert_eq!(
+        child.status.code(),
+        Some(EXIT_AT_WAL_COMMIT),
+        "{stage}: {child:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn recover_restart_journey(
+    path: &Path,
+    cas: &LocalArtifacts,
+    evaluator_receipt: &Receipt,
+    evaluator_bundle: &ResultBundle,
+    alternate: &CatalogTaskCut,
+    mode: RestartMode,
+) {
+    let mut store = mode.open(path).unwrap();
+    let original_cursor = TriggerCursor::default();
+    let source = blob_digest(b"fixed input: item-1,item-2");
+    let origin = evaluator_origin(
+        &evaluator_receipt.completion.fence.deployment,
+        &original_cursor,
+        &source,
+    );
+    let invocation = evaluator_invocation(&origin);
     let accepted = store
         .lookup_trigger_evaluation(RESTART_TRIGGER, RESTART_EVALUATION)
         .unwrap()
@@ -662,7 +762,30 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
         value: vec![2],
     };
     assert_eq!(store.trigger_cursor(RESTART_TRIGGER).unwrap(), cursor);
-    assert_eq!(store.accept_trigger_evaluation(&accepted).unwrap(), cursor);
+    match mode {
+        RestartMode::Detached => {
+            assert_eq!(store.accept_trigger_evaluation(&accepted).unwrap(), cursor);
+        }
+        RestartMode::Atomic => {
+            assert_eq!(store.pending_outcomes(4).unwrap(), [EVALUATOR_COMMIT]);
+            atomic::assert_schedule_reclassification_refused(&mut store);
+            assert_eq!(
+                store
+                    .replay_sensor_evaluation(
+                        &origin,
+                        &invocation,
+                        &evaluator_receipt.completion,
+                        evaluator_bundle
+                    )
+                    .unwrap(),
+                *evaluator_receipt
+            );
+            assert!(matches!(
+                store.accept_trigger_evaluation(&accepted),
+                Err(CommandError::Rejected(Rejection::Conflict))
+            ));
+        }
+    }
     let history = store.discover_trigger_requests(0, 3).unwrap();
     let [first, second] = history.as_slice() else {
         panic!("expected exactly two durable intents");
@@ -699,9 +822,9 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     drop(store);
     // Only the database path and stage are passed. The new dispatcher has
     // neither a wake hint nor a request or run ID from the accept process.
-    lose_reply("create");
+    lose_restart_reply(path, mode, None);
 
-    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let mut store = mode.open(path).unwrap();
     assert_eq!(
         store.lookup(&first_receipt.completion.commit).unwrap(),
         Some(first_receipt.clone())
@@ -726,26 +849,39 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
         finish_restart_request(&mut store, intent, &second_run, &worker);
     drop(store);
 
-    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let mut store = mode.open(path).unwrap();
     // Retry the original evaluator reply and both delivery commands without
     // calling the evaluator again or minting a new occurrence.
-    let from_original_receipt = store
-        .read_sensor_evaluation(
+    match mode {
+        RestartMode::Detached => {
+            let from_original_receipt = store
+                .read_sensor_evaluation(
+                    &origin,
+                    &invocation,
+                    evaluator_receipt,
+                    cas,
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .unwrap();
+            assert_eq!(from_original_receipt, accepted);
+            assert_eq!(
+                store
+                    .accept_trigger_evaluation(&from_original_receipt)
+                    .unwrap(),
+                cursor
+            );
+        }
+        RestartMode::Atomic => atomic::check_metadata_replay(
+            &mut store,
             &origin,
             &invocation,
-            &evaluator_receipt,
-            &cas,
-            Instant::now() + Duration::from_secs(10),
-        )
-        .unwrap();
-    assert_eq!(from_original_receipt, accepted);
-    assert_eq!(
-        store
-            .accept_trigger_evaluation(&from_original_receipt)
-            .unwrap(),
-        cursor
-    );
-    let changed = TriggerRequest::for_catalog_task(&second.request.key, &alternate).unwrap();
+            evaluator_receipt,
+            evaluator_bundle,
+            cas,
+            path.parent().unwrap(),
+        ),
+    }
+    let changed = TriggerRequest::for_catalog_task(&second.request.key, alternate).unwrap();
     let mut conflicting = accepted.clone();
     conflicting.requests[1] = changed.clone();
     assert!(matches!(
@@ -820,22 +956,31 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     );
     assert_eq!(
         store.lookup_bundle(EVALUATOR_COMMIT).unwrap(),
-        Some(evaluator_bundle)
+        Some(evaluator_bundle.clone())
     );
     assert!(store.pending_trigger_requests(1).unwrap().is_empty());
     assert_eq!(store.discover_trigger_requests(0, 3).unwrap(), history);
     assert!(store.ready(None, 8).unwrap().ready.is_empty());
-    let counts: (i64, i64, i64, i64) = store
+    let counts: (i64, i64, i64, i64, i64) = store
         .conn
         .query_row(
             "SELECT (SELECT count(*) FROM trigger_evaluation),
                     (SELECT count(*) FROM trigger_logical_run),
                     (SELECT count(*) FROM attempt),
-                    (SELECT count(*) FROM accepted)",
+                    (SELECT count(*) FROM accepted),
+                    (SELECT count(*) FROM outcome_outbox)",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .unwrap();
     // One sensor attempt/receipt plus one for each of its two requested roots.
-    assert_eq!(counts, (1, 2, 3, 3));
+    assert_eq!(counts, (1, 2, 3, 3, 3));
 }
