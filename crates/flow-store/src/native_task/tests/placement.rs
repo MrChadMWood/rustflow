@@ -543,3 +543,285 @@ fn policy_edit_races_real_claim_and_preserves_admitted_completion() {
         Some(v3)
     );
 }
+
+#[test]
+fn regrouping_held_write_preserves_exact_once_recovery_authority() {
+    use flow_model::{
+        native_dispatch_gate::DispatchGate,
+        native_hold::HoldReason,
+        native_repeat::RepeatRisk,
+        once_recovery::{OnceRecoveryAction, OnceRecoveryRequest},
+        protected_admission::{StableKey, WriteScope, WriteSet},
+    };
+
+    let scratch = Scratch::new("held-placement");
+    let path = scratch.path().join("tasks.db");
+    let mut admin = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let mut worker = SqliteTaskStore::open(&path).unwrap();
+    let old = admin.register_worker("loader").unwrap();
+    let new = admin.register_worker("recovery-loader").unwrap();
+    let key = |value| StableKey::new(value).unwrap();
+    let writes = WriteSet::new(
+        key("deployment"),
+        &[WriteScope::Asset {
+            asset: key("orders"),
+            partition: Some(key("partition-1")),
+        }],
+    )
+    .unwrap();
+    let original = Invocation {
+        id: InvocationId {
+            run: "original".into(),
+            revision: "v1".into(),
+            task: "write".into(),
+        },
+        definition: blob_digest(b"pipeline.load executable"),
+        inputs: blob_digest(b"exact inputs"),
+        output_contract: blob_digest(b"output contract"),
+        loss_policy: LossPolicy::Hold,
+    };
+    let mut replacement = original.clone();
+    replacement.id.run = "exact-replacement".into();
+    let mut unselected = original.clone();
+    unselected.id.run = "unselected-repeat".into();
+    let placement = binding().encode_for_submit().unwrap();
+    // Use the native submission seam to compose the two immutable pins.
+    // Public placed submission cannot attach a protected admission.
+    for inv in [&original, &replacement, &unselected] {
+        admin
+            .submit_bound(
+                inv,
+                Some(&placement),
+                &[],
+                Some(&writes),
+                None,
+                Some(super::super::placement::CompletionPin::Once { gated: true }),
+            )
+            .unwrap();
+    }
+
+    const ORDINARY: &str = "pipeline.observe";
+    let ordinary = Invocation {
+        id: InvocationId {
+            task: "observe".into(),
+            ..original.id.clone()
+        },
+        definition: blob_digest(b"pipeline.observe executable"),
+        loss_policy: LossPolicy::RetrySafe,
+        ..original.clone()
+    };
+    admin
+        .submit_placed(
+            &ordinary,
+            &TaskPlacement {
+                task: ORDINARY.into(),
+                ..binding()
+            },
+        )
+        .unwrap();
+    let new_group = GroupSelector {
+        name: "recovery-loading".into(),
+        scope: GroupScope::Direct,
+    };
+    let mut policy = snapshot(&old, &original.definition);
+    policy.tasks.insert(ORDINARY.into());
+    policy.groups.insert(
+        new_group.name.clone(),
+        TaskGroup {
+            tasks: labels([ORDINARY]),
+            ..TaskGroup::default()
+        },
+    );
+    policy.group_routes.push((
+        new_group.clone(),
+        Route {
+            pools: Some(labels(["recovery-loaders"])),
+            ..Route::default()
+        },
+    ));
+    let mut facts = policy.workers[&old].clone();
+    facts.slot = "recovery-loader".into();
+    facts.pools = labels(["recovery-loaders"]);
+    facts.allow.as_mut().unwrap().groups = BTreeSet::from([new_group.clone()]);
+    facts.supported.insert(DefinitionRevision {
+        task: ORDINARY.into(),
+        revision: ordinary.definition.clone(),
+    });
+    policy.workers.insert(new.clone(), facts);
+    let v1 = admin.activate_placement(None, &policy).unwrap();
+    let before_move = worker.reserve_gated_once(&original.id, &new, 60_000);
+    assert!(matches!(
+        before_move,
+        Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(ref reasons)))
+            if reasons.contains(&Ineligible::PoolMismatch)
+                && reasons.contains(&Ineligible::OutsideAllowList)
+    ));
+    assert_not_dispatched(&worker, &original.id);
+    let first = worker
+        .reserve_gated_once(&original.id, &old, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded_policy(&admin, &first.attempt), Some(v1));
+    assert!(worker.authorize_gated_dispatch(&first).unwrap());
+    // Expire only the fixture lease; use native recovery to create the hold.
+    admin
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+            [&first.attempt],
+        )
+        .unwrap();
+    assert_eq!(admin.recover_expired(&original.id).unwrap(), Recovery::Held);
+    let hold = worker.inspect_hold(&original.id).unwrap().unwrap();
+    assert_eq!(hold.summary.attempt, first.attempt);
+    assert_eq!(hold.summary.epoch, first.epoch);
+    assert_eq!(hold.summary.reason, HoldReason::PriorDispatchUnresolved);
+    assert_eq!(hold.writes, writes);
+
+    // Relocate the task by membership only: definitions, workers, pools and
+    // the underlying invocation/guard identities are unchanged.
+    assert!(policy.groups.get_mut("loading").unwrap().tasks.remove(LOAD));
+    assert!(
+        policy
+            .groups
+            .get_mut(&new_group.name)
+            .unwrap()
+            .tasks
+            .insert(LOAD.into())
+    );
+    let v2 = admin.activate_placement(Some(v1), &policy).unwrap();
+    assert!(v2 > v1);
+    let report = worker
+        .explain_retained_placement(&original.id, &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.placement_revision, Some(v2));
+    assert_eq!(report.definition, original.definition);
+    assert_eq!(report.policy, RetainedPlacementStatus::Compatible);
+    let still_blocked = |worker: &mut SqliteTaskStore| {
+        for inv in [&original, &replacement, &unselected] {
+            assert!(worker.claim(&inv.id, &new, 60_000).unwrap().is_none());
+            assert!(
+                worker
+                    .reserve_gated_once(&inv.id, &new, 60_000)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert_not_dispatched(worker, &replacement.id);
+        assert_not_dispatched(worker, &unselected.id);
+        assert_eq!(
+            worker.inspect_hold(&original.id).unwrap().as_ref(),
+            Some(&hold)
+        );
+    };
+    still_blocked(&mut worker);
+    let ordinary_claim = worker.claim(&ordinary.id, &new, 60_000).unwrap().unwrap();
+    assert_eq!(ordinary_claim.invocation, ordinary);
+    assert_eq!(
+        recorded_policy(&worker, &ordinary_claim.fence.attempt),
+        Some(v2)
+    );
+    let request = completion(ordinary_claim, "ordinary-completed-during-hold");
+    assert_eq!(worker.complete(&request).unwrap().completion, request);
+
+    let decision = OnceRecoveryRequest {
+        authority: admin.deployment().clone(),
+        original: hold.clone(),
+        replacement: replacement.id.clone(),
+        actor: key("operator"),
+        reason: key("reviewed-possible-repeat"),
+        action: OnceRecoveryAction::DeliberateRepeat {
+            risk: RepeatRisk::AcceptPossibleOverlapAndDuplicateEffects,
+        },
+    };
+    assert!(
+        worker
+            .reserve_once_recovery(&decision, &new, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let mut stale = decision.clone();
+    stale.original.summary.attempt = "different-attempt".into();
+    assert!(matches!(
+        admin.record_once_recovery(&stale),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(worker.lookup_once_recovery(&original.id).unwrap(), None);
+    assert!(admin.record_once_recovery(&decision).unwrap());
+    let mut changed = decision.clone();
+    changed.replacement = unselected.id.clone();
+    assert!(matches!(
+        worker.reserve_once_recovery(&changed, &new, 60_000),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        worker.reserve_once_recovery(&decision, &old, 60_000),
+        Err(CommandError::PlacementDenied(PlacementDenial::Incompatible(ref reasons)))
+            if reasons.contains(&Ineligible::PoolMismatch)
+                && reasons.contains(&Ineligible::OutsideAllowList)
+    ));
+    still_blocked(&mut worker);
+
+    let next = worker
+        .reserve_once_recovery(&decision, &new, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.invocation, replacement.id);
+    assert_eq!(next.worker_incarnation, new);
+    assert_eq!(next.epoch, 1);
+    assert_ne!(next.attempt, first.attempt);
+    assert_eq!(recorded_policy(&worker, &next.attempt), Some(v2));
+    assert_eq!(
+        dispatch_gate::gate(&worker.conn, &next.attempt).unwrap(),
+        Some(DispatchGate::Reserved)
+    );
+    let recovered = Completion {
+        fence: next.clone(),
+        commit: "exact-replacement-completed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: blob_digest(b"replacement outcome"),
+    };
+    assert!(matches!(
+        worker.complete(&recovered),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(
+        admin
+            .reserve_once_recovery(&decision, &new, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(worker.authorize_gated_dispatch(&next).unwrap());
+    assert!(!worker.authorize_gated_dispatch(&next).unwrap());
+    assert_eq!(worker.complete(&recovered).unwrap().completion, recovered);
+    assert!(worker.inspect_hold(&original.id).unwrap().is_none());
+    assert_eq!(
+        worker.lookup_once_recovery(&original.id).unwrap(),
+        Some(decision)
+    );
+    assert_eq!(recorded_policy(&worker, &first.attempt), Some(v1));
+    let guard: (String, String, String) = worker
+        .conn
+        .query_row("SELECT asset, slice, attempt FROM once_guard", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        guard,
+        ("orders".into(), "partition-1".into(), first.attempt)
+    );
+    assert!(
+        worker
+            .reserve_gated_once(&original.id, &new, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        worker
+            .reserve_gated_once(&unselected.id, &new, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert_not_dispatched(&worker, &unselected.id);
+}
