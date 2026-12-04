@@ -62,6 +62,44 @@ class NamedPlanConstruction(unittest.TestCase):
             native, _, capture = self.check_construction(Path(tmp), "right", verify_loader=False)
             self.check_producer_attempt(native, capture[1])
 
+    def test_sdk_named_journey_accepts_exact_selected_managed_result(self):
+        with tempfile.TemporaryDirectory(prefix="named-producer-journey-") as tmp:
+            path = Path(tmp)
+            native, _, _ = self.check_construction(path, "right", verify_loader=False)
+            cas = path / "cas"
+            cas.mkdir(mode=0o700)
+            result = self.call([
+                native[0], "named-native-journey", *native[2:],
+                os.environ["RF_NAMED_PLAN_PYTHON"], cas,
+            ])
+            self.assertEqual(result["slots"], {"left": False, "right": 20})
+            self.assertEqual(result["value"], 42)
+            with database(native[-1]) as sql:
+                self.assertEqual(sql.execute("SELECT task, epoch, state FROM invocation ORDER BY task").fetchall(),
+                                 [("consumer", 1, "accepted"), ("producer", 1, "accepted")])
+                self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone()[0], 2)
+                (link,) = sql.execute("SELECT named_input FROM accepted WHERE task = 'consumer'").fetchone()
+                link = json.loads(link)
+                self.assertEqual(link["port"]["name"], "right")
+                self.assertEqual(link["parameter"], "payload")
+            for task, accepted in (("producer", []), ("consumer", [("producer",)])):
+                with self.subTest(rollback=task):
+                    db = path / f"abort-{task}.db"
+                    self.call([*native[:-1], db])
+                    root = path / f"cas-{task}"
+                    root.mkdir(mode=0o700)
+                    command = [
+                        native[0], "named-native-journey", *native[2:-1], db,
+                        os.environ["RF_NAMED_PLAN_PYTHON"], root, f"abort-{task}",
+                    ]
+                    self.assert_refused(command, f"NAMED_{task.upper()}_ACCEPTANCE")
+                    with database(db) as sql:
+                        self.assertEqual(sql.execute("SELECT task FROM accepted").fetchall(), accepted)
+                        self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone()[0], len(accepted))
+                        self.assertEqual(sql.execute("SELECT epoch,state FROM invocation WHERE task=?", [task]).fetchone(),
+                                         (1, "claimed"))
+                    self.assert_refused(command, "NAMED_NATIVE_PREIMPORT_NO_ATTEMPT")
+
     def test_sdk_native_permission_resolves_only_the_exact_producer(self):
         with tempfile.TemporaryDirectory(prefix="named-native-resolve-") as tmp:
             path = Path(tmp)

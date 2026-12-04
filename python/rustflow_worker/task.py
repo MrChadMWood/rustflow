@@ -290,15 +290,19 @@ def _resolve_task_callable(selected_module, name, decorated, sdk, source_id, pre
     return module, function
 
 
-def _resolve_native_producer(binding, task, permission):
+def _resolve_native_producer(channel, binding, task, permission):
+    import os
     import sysconfig
     import time
 
+    staged = "native_outputs" in task
+    consuming = "native_input" in task
     exact(task, {
         "source_record", "source_utf8", "implementation_identity",
         "implementation_descriptor", "callable", "authoring", "native_resolve",
         "interpreter_abi",
-    })
+    } | ({"native_outputs", "output_fds"} if staged else set())
+      | ({"native_input", "input_fd"} if consuming else set()))
     expected = task["native_resolve"]
     exact(expected, {"fence", "origin_digest"})
     fence = permission["fence"]
@@ -316,12 +320,14 @@ def _resolve_native_producer(binding, task, permission):
     )
     fmt, origin = permission["origin_pin"]
     require(fmt == "rustflow/native-sdk-named-origin/v1")
-    producer = origin["producer"]
+    role = "consumer" if consuming else "producer"
+    selected = origin[role]
+    edge = origin["edge"]
     selector = task["callable"]
     require(
-        origin["edge"]["producer"] == fence["invocation"]["task"]
-        and origin["edge"]["consumer"] != fence["invocation"]["task"]
-        and selector == {"module": producer["module"], "qualname": producer["qualname"]}
+        edge[role] == fence["invocation"]["task"]
+        and edge["consumer"] != edge["producer"]
+        and selector == {"module": selected["module"], "qualname": selected["qualname"]}
         and selector == {
             "module": "rustflow_captured",
             "qualname": binding["task_path"] + ".__wrapped__",
@@ -345,6 +351,29 @@ def _resolve_native_producer(binding, task, permission):
     with open("/proc/self/exe", "rb") as image:
         require("sha256:" + hashlib.file_digest(image, "sha256").hexdigest() == loader["interpreter_digest"])
     tree = _verify_task_source(task)
+    codecs = {"result": selected["codec"]} if consuming else selected["slots"]
+    kwargs = {}
+    if consuming:
+        argument = task["native_input"]
+        exact(argument, {"parameter", "slot", "sha256", "handle", "commit", "outcome"})
+        require(argument == permission["input"] and argument["parameter"] == edge["parameter"]
+                and argument["slot"] == edge["slot"])
+        fd = task["input_fd"]
+        handle(argument["handle"], origin["producer"]["slots"][edge["slot"]], 0, fd)
+        with os.fdopen(fd, "rb", buffering=0) as source:
+            require("sha256:" + hashlib.file_digest(source, "sha256").hexdigest() == argument["sha256"])
+            source.seek(0)
+            kwargs[edge["parameter"]] = decode(argument["handle"], source)
+    if staged:
+        outputs = task["native_outputs"]
+        require(outputs == permission["outputs"] and outputs.keys() == codecs.keys())
+        for index, (name, fd) in enumerate(zip(sorted(outputs), task["output_fds"], strict=True)):
+            stage = outputs[name]
+            exact(stage, {"handle", "identity"})
+            handle(stage["handle"], codecs[name], index, fd, output=True)
+            info = os.fstat(fd)
+            require(stage["identity"] == [str(info.st_dev), str(info.st_ino)])
+            require(os.lseek(fd, 0, os.SEEK_CUR) == 0)
     lease = permission["lease_until_ms"]
     def live():
         require(type(lease) is int and time.time_ns() // 1_000_000 < lease)
@@ -356,14 +385,36 @@ def _resolve_native_producer(binding, task, permission):
         source_id = record["record_id"]
         try:
             module = _load_captured_task_module(tree, source_id, live)
-            _resolve_task_callable(selector["module"], name, decorated, sdk, source_id, {})
+            _, function = _resolve_task_callable(selector["module"], name, decorated, sdk, source_id, {})
             declaration = module.__dict__[name]
             require(
-                not declaration.signature.parameters
-                and set(declaration.outputs) == set(producer["slots"])
+                list(declaration.signature.parameters) == list(kwargs)
+                and set(declaration.outputs) == set(codecs)
                 and all(output.codec == "json" and not output.optional
                         for output in declaration.outputs.values())
             )
+            if staged:
+                live()
+                returned = function(**kwargs)
+                if consuming:
+                    returned = {"result": returned}
+                require(type(returned) is dict and returned.keys() == outputs.keys())
+                slots = []
+                for slot, fd in zip(sorted(outputs), task["output_fds"], strict=True):
+                    length = encode(outputs[slot]["handle"], os.fdopen(fd, "wb", buffering=0), returned[slot])
+                    require(type(length) is int and length > 0)
+                    slots.append({"tag": "map", "entries": {
+                        "name": text(slot), "size": {"tag": "int", "decimal": str(length)},
+                    }})
+                channel.send(dict(
+                    binding, major=1, minor=0, type="COMPLETION_PROPOSED", sequence="1",
+                    message_id=message_id(binding["channel_id"], "WORKER_TO_PARENT", 1),
+                    payload={"tag": "map", "entries": {
+                        "outcome": text("SUCCEEDED"), "output_slots": {"tag": "list", "items": slots},
+                        "effect_intent_ids": {"tag": "list", "items": []},
+                        "diagnostic_id": {"tag": "null"},
+                    }},
+                ))
         except BaseException:
             raise ValueError("NATIVE_PRODUCER_RESOLUTION_REFUSED") from None
 

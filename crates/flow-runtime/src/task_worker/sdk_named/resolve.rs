@@ -1,7 +1,7 @@
 //! A private, one-child use of the existing bootstrap task channel.
 
 use super::super::{task_accept, task_hello};
-use super::SdkNamedPreImport;
+use super::{PreparedSdkNamedProducer, SdkNamedPreImport};
 use crate::{ipc, python_worker, sdk_bundle::send_descriptor, source_handle};
 use flow_model::{
     Error, identity,
@@ -9,13 +9,23 @@ use flow_model::{
     profile::OperationalProfile,
     worker::{Binding, Sender},
 };
-use flow_store::native_task::SqliteTaskStore;
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{
+        BoundSdkNamedProducer, SdkConsumerAttempt, SdkConsumerResult, SdkConsumerStages,
+        SdkNamedProducerEvidence, SdkProducerResult, SdkProducerStages, SqliteTaskStore,
+    },
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::Read,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::Path,
     process::{Child, Stdio},
     thread,
@@ -87,7 +97,24 @@ impl Drop for OwnedChild {
     }
 }
 
-impl SdkNamedPreImport<'_> {
+enum ProducerAuthority<'a> {
+    Resolve(BoundSdkNamedProducer<'a>),
+    Invoke(SdkProducerStages<'a>),
+    Consume(Box<SdkConsumerStages<'a>>),
+}
+
+impl ProducerAuthority<'_> {
+    fn verify(&self, native: &SqliteTaskStore) -> Result<SdkNamedProducerEvidence<'_>, Error> {
+        match self {
+            Self::Resolve(bound) => bound.verify(native),
+            Self::Invoke(stages) => stages.verify(native),
+            Self::Consume(stages) => stages.verify(native),
+        }
+        .map_err(|_| REFUSED)
+    }
+}
+
+impl<'a> SdkNamedPreImport<'a> {
     /// Consume the sole native handoff, negotiate one isolated child, then
     /// reverify immediately before sending sequence 1. There is no retry or
     /// completion handle; each return destroys ownership of the exchange.
@@ -101,7 +128,136 @@ impl SdkNamedPreImport<'_> {
         probe: ResolveProbe,
         before_release: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let evidence = self.bound.verify(native).map_err(|_| REFUSED)?;
+        ProducerExchange {
+            loader: self.loader,
+            selector: self.selector,
+            authority: ProducerAuthority::Resolve(self.bound),
+            writers: Vec::new(),
+            input: None,
+        }
+        .run(native, interpreter, cwd, profile, probe, before_release)
+        .map(|_| ())
+    }
+
+    #[doc(hidden)]
+    pub fn run_producer_fixture(
+        self,
+        native: &SqliteTaskStore,
+        interpreter: &Path,
+        cwd: &Path,
+        profile: &OperationalProfile,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<SdkProducerResult<'a>, Error> {
+        let (stages, writers) = self.bound.lend(native).map_err(|_| REFUSED)?;
+        let (authority, sizes) = ProducerExchange {
+            loader: self.loader,
+            selector: self.selector,
+            authority: ProducerAuthority::Invoke(stages),
+            writers: writers.into_iter().map(File::from).collect(),
+            input: None,
+        }
+        .run(
+            native,
+            interpreter,
+            cwd,
+            profile,
+            ResolveProbe::Exact,
+            || Ok(()),
+        )?;
+        let ProducerAuthority::Invoke(stages) = authority else {
+            return Err(REFUSED);
+        };
+        stages
+            .install(native, &sizes, cas, deadline)
+            .map_err(|_| REFUSED)
+    }
+}
+
+impl PreparedSdkNamedProducer {
+    #[doc(hidden)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit worker and artifact bounds for the private fixture"
+    )]
+    pub fn run_consumer_fixture<'a>(
+        self,
+        native: &SqliteTaskStore,
+        attempt: SdkConsumerAttempt<'a>,
+        interpreter: &Path,
+        cwd: &Path,
+        profile: &OperationalProfile,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<SdkConsumerResult<'a>, Error> {
+        let (stages, writer) = attempt.lend(native, &self.origin).map_err(|_| REFUSED)?;
+        let (receipt, codec, reference) = stages.argument();
+        let bytes = cas.read_verified(reference, codec.max_bytes, deadline)?;
+        let sealed = crate::sdk_bundle::seal_bytes(&bytes, reference.blob_digest())?;
+        let reader =
+            File::open(format!("/proc/self/fd/{}", sealed.as_raw_fd())).map_err(|_| REFUSED)?;
+        let (_, edge) = self.origin.consumer();
+        let input = json!({
+            "parameter": edge.parameter(), "slot": edge.slot(), "sha256": reference.blob_digest(),
+            "commit": receipt.completion.commit, "outcome": receipt.completion.outcome,
+            "handle": {"slot": 0, "codec": codec, "size": reference.byte_count()},
+        });
+        let (authority, sizes) = ProducerExchange {
+            loader: self.loader,
+            selector: self.consumer_selector,
+            authority: ProducerAuthority::Consume(Box::new(stages)),
+            writers: vec![writer],
+            input: Some((input, reader)),
+        }
+        .run(
+            native,
+            interpreter,
+            cwd,
+            profile,
+            ResolveProbe::Exact,
+            || Ok(()),
+        )?;
+        let ProducerAuthority::Consume(stages) = authority else {
+            return Err(REFUSED);
+        };
+        if sizes.len() != 1 {
+            return Err(REFUSED);
+        }
+        stages
+            .install(native, *sizes.get("result").ok_or(REFUSED)?, cas, deadline)
+            .map_err(|_| REFUSED)
+    }
+}
+
+struct ProducerExchange<'a> {
+    loader: super::NamedSdkLoader,
+    selector: Value,
+    authority: ProducerAuthority<'a>,
+    writers: Vec<File>,
+    input: Option<(Value, File)>,
+}
+
+impl<'a> ProducerExchange<'a> {
+    fn run(
+        self,
+        native: &SqliteTaskStore,
+        interpreter: &Path,
+        cwd: &Path,
+        profile: &OperationalProfile,
+        probe: ResolveProbe,
+        before_release: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(ProducerAuthority<'a>, BTreeMap<String, u64>), Error> {
+        let evidence = self.authority.verify(native)?;
+        let invoke = !matches!(self.authority, ProducerAuthority::Resolve(_));
+        let (capability, action) = match self.authority {
+            ProducerAuthority::Resolve(_) => (CAPABILITY, "resolve_producer_only"),
+            ProducerAuthority::Invoke(_) => {
+                ("task.native-named-producer.v1", "invoke_named_producer")
+            }
+            ProducerAuthority::Consume(_) => {
+                ("task.native-named-consumer.v1", "invoke_named_consumer")
+            }
+        };
         let fence = evidence.fence();
         let binding = Binding {
             channel_id: event("channel")?,
@@ -133,9 +289,17 @@ impl SdkNamedPreImport<'_> {
         }
         let source = task["source_utf8"].take();
         let source = source.as_str().ok_or(REFUSED)?;
-        source_handle::admit_payloads(source, 3, profile)?;
+        let descriptor_count = 3 + self.writers.len() + usize::from(self.input.is_some());
+        source_handle::admit_payloads(source, descriptor_count, profile)?;
         let project = source_handle::seal(source)?;
-        let executor_source = python_worker::TASK_SOURCE;
+        let executor_source = if invoke {
+            self.loader
+                .installed_executor
+                .as_deref()
+                .unwrap_or(python_worker::NAMED_TASK_SOURCE)
+        } else {
+            python_worker::TASK_SOURCE
+        };
         let executor = source_handle::seal(executor_source)?;
         let sdk = self.loader.package().sealed_file()?;
         task.as_object_mut().ok_or(REFUSED)?.remove("source_utf8");
@@ -154,12 +318,40 @@ impl SdkNamedPreImport<'_> {
         };
         task["native_resolve"] =
             json!({"fence": fence, "origin_digest": fence.invocation.revision});
+        if invoke {
+            let codecs = if let Some((input, _)) = &self.input {
+                task["native_input"] = input.clone();
+                json!({"result": pin[1]["consumer"]["codec"]})
+            } else {
+                pin[1]["producer"]["slots"].clone()
+            };
+            let slots = codecs.as_object().ok_or(REFUSED)?;
+            if slots.len() != self.writers.len() {
+                return Err(REFUSED);
+            }
+            let mut outputs = serde_json::Map::new();
+            for (index, ((slot, codec), fd)) in slots.iter().zip(&self.writers).enumerate() {
+                let stat = rustix::fs::fstat(fd).map_err(|_| REFUSED)?;
+                outputs.insert(
+                    slot.clone(),
+                    json!({
+                        "handle": {"slot":index, "codec":codec},
+                        "identity":[stat.st_dev.to_string(), stat.st_ino.to_string()],
+                    }),
+                );
+            }
+            task["native_outputs"] = Value::Object(outputs);
+        }
+        let outputs = task.get("native_outputs").cloned();
         let challenge = event("channel")?;
         let challenge = challenge.trim_start_matches("channel:r128:");
         let initial = json!({"binding":python_worker::binding_value(&binding),
             "profile_id":profile.profile_id,"challenge":challenge,"task":task});
         let mut budget = ipc::Budget::from_profile(profile)?;
-        let mut remaining = budget.total_bytes.checked_sub(3).ok_or(REFUSED)?;
+        let mut remaining = budget
+            .total_bytes
+            .checked_sub(descriptor_count)
+            .ok_or(REFUSED)?;
         let initial = ipc::encode_budgeted(&initial, budget, &mut remaining)?;
         let (mut parent, child_socket) = UnixStream::pair().map_err(|_| UNKNOWN)?;
         let argv0 = location.executable.to_str().ok_or(REFUSED)?;
@@ -178,7 +370,11 @@ impl SdkNamedPreImport<'_> {
                 .map_err(|_| UNKNOWN)?,
         );
         python_worker::write_until(&mut parent, &initial, deadline)?;
-        for file in [&sdk, &project, &executor] {
+        for file in [&sdk, &project, &executor]
+            .into_iter()
+            .chain(&self.writers)
+            .chain(self.input.iter().map(|(_, file)| file))
+        {
             parent
                 .set_write_timeout(Some(left(deadline)?))
                 .map_err(|_| UNKNOWN)?;
@@ -199,14 +395,14 @@ impl SdkNamedPreImport<'_> {
             .checked_sub(receiver.counters().bytes_read())
             .ok_or(REFUSED)?;
         if hello["type"] != "HELLO"
-            || hello["payload"]["entries"] != task_hello(CAPABILITY, challenge)
+            || hello["payload"]["entries"] != task_hello(capability, challenge)
         {
             return Err(REFUSED);
         }
         let accept = python_worker::envelope(
             &binding,
             "ACCEPT",
-            task_accept(CAPABILITY, profile),
+            task_accept(capability, profile),
             0,
             budget.limits,
         )?;
@@ -216,12 +412,18 @@ impl SdkNamedPreImport<'_> {
             deadline,
         )?;
         before_release()?;
-        let live = self.bound.verify(native).map_err(|_| REFUSED)?;
+        let live = self.authority.verify(native)?;
         let release_deadline = deadline.min(lease_deadline(live.lease_until_ms())?);
         let mut fields = json!({"native_resolve": NativeResolvePermission {
             fence: live.fence(), lease_until_ms: live.lease_until_ms(),
-            origin_pin: pin.clone(), action: "resolve_producer_only",
+            origin_pin: pin.clone(), action,
         }});
+        if let Some((input, _)) = &self.input {
+            fields["native_resolve"]["input"] = input.clone();
+        }
+        if let Some(outputs) = outputs {
+            fields["native_resolve"]["outputs"] = outputs;
+        }
         if probe == ResolveProbe::Fence {
             fields["native_resolve"]["fence"]["worker_incarnation"] = "wrong-worker".into();
         }
@@ -264,11 +466,26 @@ impl SdkNamedPreImport<'_> {
             let _ = parent.read(&mut [0]);
             return Err(UNKNOWN);
         }
+        let sizes = if invoke {
+            let mut reply = ipc::BoundReceiver::new(
+                parent.try_clone().map_err(|_| UNKNOWN)?,
+                binding,
+                Sender::Worker,
+                ipc::Budget {
+                    total_bytes: remaining,
+                    timeout: left(release_deadline)?,
+                    ..budget
+                },
+            )?;
+            reply_sizes(&reply.receive(1).map_err(|_| UNKNOWN)?.envelope)?
+        } else {
+            BTreeMap::new()
+        };
         loop {
             left(release_deadline).map_err(|_| UNKNOWN)?;
             if let Some(exit) = child.0.try_wait().map_err(|_| UNKNOWN)? {
                 return match exit.code() {
-                    Some(0) => Ok(()),
+                    Some(0) => Ok((self.authority, sizes)),
                     Some(125) => Err(REFUSED),
                     _ => Err(UNKNOWN),
                 };
@@ -276,4 +493,31 @@ impl SdkNamedPreImport<'_> {
             thread::sleep(Duration::from_millis(2));
         }
     }
+}
+
+fn reply_sizes(frame: &Value) -> Result<BTreeMap<String, u64>, Error> {
+    let entries = &frame["payload"]["entries"];
+    if frame["type"] != "COMPLETION_PROPOSED"
+        || entries.as_object().map(|v| v.len()) != Some(4)
+        || entries["outcome"] != json!({"tag":"text","value":"SUCCEEDED"})
+        || entries["effect_intent_ids"] != json!({"tag":"list","items":[]})
+        || entries["diagnostic_id"] != json!({"tag":"null"})
+    {
+        return Err(REFUSED);
+    }
+    let mut sizes = BTreeMap::new();
+    for slot in entries["output_slots"]["items"].as_array().ok_or(REFUSED)? {
+        let fields = &slot["entries"];
+        let name = fields["name"]["value"].as_str().ok_or(REFUSED)?;
+        let size = fields["size"]["decimal"].as_str().ok_or(REFUSED)?;
+        let size = flow_model::worker::unsigned(size)?;
+        if fields.as_object().map(|v| v.len()) != Some(2)
+            || fields["name"]["tag"] != "text"
+            || fields["size"]["tag"] != "int"
+            || sizes.insert(name.to_owned(), size).is_some()
+        {
+            return Err(REFUSED);
+        }
+    }
+    Ok(sizes)
 }

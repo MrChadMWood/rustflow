@@ -25,8 +25,40 @@ const MAX_SOURCE_BYTES: usize = 64 * 1024;
 mod sdk_named;
 #[cfg(target_os = "linux")]
 pub use sdk_named::{
-    BoundSdkNamedProducer, SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence,
+    BoundSdkNamedProducer, SdkConsumerAttempt, SdkConsumerResult, SdkConsumerStages,
+    SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence, SdkProducerResult,
+    SdkProducerStages,
 };
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub(super) enum NamedConsumerOrigin<'a> {
+    ImportFree(&'a CheckedNamedOrigin<'a>),
+    Sdk(&'a SdkNamedOrigin),
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> NamedConsumerOrigin<'a> {
+    pub(super) fn consumer(self) -> &'a Invocation {
+        match self {
+            Self::ImportFree(origin) => origin.consumer(),
+            Self::Sdk(origin) => origin.consumer().0,
+        }
+    }
+
+    pub(super) fn input(self) -> &'a LocalNamedInput {
+        match self {
+            Self::ImportFree(origin) => origin.input(),
+            Self::Sdk(origin) => origin.consumer().1,
+        }
+    }
+
+    pub(super) fn matches(self, conn: &Connection, phase: (i64, &str)) -> Result<bool> {
+        match self {
+            Self::ImportFree(origin) => origin.matches(conn, (1, "accepted"), Some(phase)),
+            Self::Sdk(origin) => origin.matches_consumer_phase(conn, phase),
+        }
+    }
+}
 
 /// An opaque, checked submission/read expectation, not a worker token. It
 /// can only be built from a store-verified registered port origin and the

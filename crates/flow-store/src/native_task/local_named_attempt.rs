@@ -50,7 +50,7 @@ impl LocalNamedOriginAttempt<'_> {
     }
 }
 
-fn prepare_stages(contract: &NamedReturnContract) -> Result<BTreeMap<String, File>> {
+pub(super) fn prepare_stages(contract: &NamedReturnContract) -> Result<BTreeMap<String, File>> {
     let mut stages = BTreeMap::new();
     for (name, codec) in contract.slots() {
         use rustix::fs::{self, MemfdFlags, Mode};
@@ -69,7 +69,7 @@ fn prepare_stages(contract: &NamedReturnContract) -> Result<BTreeMap<String, Fil
     Ok(stages)
 }
 
-fn stage_writers(
+pub(super) fn stage_writers(
     stages: &BTreeMap<String, File>,
 ) -> std::result::Result<Vec<OwnedFd>, ObjectFailure> {
     stages
@@ -143,6 +143,11 @@ impl LocalNamedAttempt {
 pub(super) enum Authority<'a> {
     Producer(&'a LocalNamedAttempt),
     OriginProducer(&'a LocalNamedOriginAttempt<'a>),
+    SdkProducer(&'a super::executable_origin::SdkProducerResult<'a>),
+    SdkConsumer {
+        result: &'a super::executable_origin::SdkConsumerResult<'a>,
+        replay_only: bool,
+    },
     OriginConsumer {
         attempt: &'a LocalNamedOriginConsumer<'a>,
         replay_only: bool,
@@ -210,6 +215,16 @@ impl Authority<'_> {
             } if contract.is_none() && named.is_none() && (!replay_only || replay) => attempt
                 .check_completion(tx, completion, ordinary, replay)
                 .map(Some),
+            Self::SdkProducer(result) if ordinary.is_none() => {
+                result.check(tx, completion, contract, named, replay)?;
+                Ok(None)
+            }
+            Self::SdkConsumer {
+                result,
+                replay_only,
+            } if contract.is_none() && named.is_none() && (!replay_only || replay) => {
+                result.check(tx, completion, ordinary, replay).map(Some)
+            }
             Self::ExecutableOrigin(attempt) if contract.is_none() && named.is_none() => {
                 attempt.check(tx, &completion.fence)?;
                 Ok(None)
@@ -311,37 +326,13 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         require(attempt.installed.is_none())?;
         // Leave Some(empty) even on refusal: this attempt never lends again.
-        let mut stages = std::mem::take(attempt.stages.as_mut().ok_or(Rejection::Conflict)?);
+        let stages = std::mem::take(attempt.stages.as_mut().ok_or(Rejection::Conflict)?);
         self.verify_local_named_origin_attempt(attempt)?;
         let contract = attempt.origin.contract();
         let sizes = origin_reply_sizes(reply)?;
-        require(stages.keys().eq(contract.slots().keys()) && sizes.keys().eq(stages.keys()))?;
-        // Linux SCM_RIGHTS retains the shared open-file position. The bounded
-        // JSON writer is sequential, so a valid-looking truncated or extended
-        // prefix must still match the position left on its original file.
-        for (name, file) in &mut stages {
-            let size = sizes[name];
-            require(size > 0 && size <= contract.slots()[name].max_bytes)?;
-            if file.stream_position().map_err(CommandError::Io)? != size {
-                return Err(Rejection::Conflict.into());
-            }
-        }
-        let mut refs = Vec::with_capacity(stages.len());
-        for (name, file) in stages {
-            let reference = ordinary_output_stage::install(
-                file,
-                cas,
-                contract.slots()[&name].max_bytes,
-                sizes[&name],
-                deadline,
-            )
-            .map_err(|_| CommandError::Artifact(flow_model::Error("NAMED_STAGE_INSTALL")))?;
-            refs.push((name, reference));
-        }
-        attempt.installed = Some(
-            NamedReturnBundle::new_named(local_preview::NAMESPACE, contract, refs)
-                .map_err(CommandError::Artifact)?,
-        );
+        attempt.installed = Some(install_origin_stages(
+            stages, contract, &sizes, cas, deadline,
+        )?);
         Ok(())
     }
 
@@ -498,6 +489,38 @@ impl SqliteTaskStore {
             Some(Authority::Producer(attempt)),
         )
     }
+}
+
+pub(super) fn install_origin_stages(
+    mut stages: BTreeMap<String, File>,
+    contract: &NamedReturnContract,
+    sizes: &BTreeMap<String, u64>,
+    cas: &LocalArtifacts,
+    deadline: Instant,
+) -> Result<NamedReturnBundle> {
+    require(stages.keys().eq(contract.slots().keys()) && sizes.keys().eq(stages.keys()))?;
+    // SCM_RIGHTS preserves the shared sequential writer position.
+    for (name, file) in &mut stages {
+        let size = sizes[name];
+        require(size > 0 && size <= contract.slots()[name].max_bytes)?;
+        if file.stream_position().map_err(CommandError::Io)? != size {
+            return Err(Rejection::Conflict.into());
+        }
+    }
+    let mut refs = Vec::with_capacity(stages.len());
+    for (name, file) in stages {
+        let reference = ordinary_output_stage::install(
+            file,
+            cas,
+            contract.slots()[&name].max_bytes,
+            sizes[&name],
+            deadline,
+        )
+        .map_err(|_| CommandError::Artifact(flow_model::Error("NAMED_STAGE_INSTALL")))?;
+        refs.push((name, reference));
+    }
+    NamedReturnBundle::new_named(local_preview::NAMESPACE, contract, refs)
+        .map_err(CommandError::Artifact)
 }
 
 pub(super) fn completion(

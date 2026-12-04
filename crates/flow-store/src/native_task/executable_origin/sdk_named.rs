@@ -1,9 +1,20 @@
 //! Native retention and first producer attempt for an authenticated SDK construction.
 
+use super::super::{
+    local_named_attempt::{self, Authority},
+    named_return_evidence::Evidence,
+};
 use super::*;
 use crate::ConstructedNamedPlan;
+use crate::{
+    artifact_verification::named_returns::NamedReturnStorage, native_artifacts::LocalArtifacts,
+};
 use flow_model::{identity, profile::OperationalProfile};
+use flow_model::{ordinary_object::MAX_OBJECT_BYTES, result_bundle::NamedReturnBundle};
+mod consumer;
+pub use consumer::{SdkConsumerAttempt, SdkConsumerResult, SdkConsumerStages};
 use serde_json::json;
+use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, time::Instant};
 
 const FORMAT: &str = "rustflow/native-sdk-named-origin/v1";
 const MANAGED_RETURN_DOMAIN: &[u8] = b"rustflow/native-sdk-named-managed-return/v1\0";
@@ -16,6 +27,7 @@ pub struct SdkNamedOrigin {
     contract: NamedReturnContract,
     consumer: Invocation,
     input: LocalNamedInput,
+    consumer_codec: ObjectCodec,
 }
 
 impl SdkNamedOrigin {
@@ -87,6 +99,7 @@ impl SdkNamedOrigin {
             contract,
             consumer,
             input,
+            consumer_codec: plan.consumer_result,
         })
     }
 
@@ -112,6 +125,23 @@ impl SdkNamedOrigin {
             &self.canonical,
             phase,
             Some((0, "ready")),
+        )
+    }
+
+    pub(super) fn matches_consumer_phase(
+        &self,
+        conn: &Connection,
+        phase: (i64, &str),
+    ) -> Result<bool> {
+        matches_named_in_state(
+            conn,
+            &self.producer,
+            &self.contract,
+            &self.consumer,
+            &self.input,
+            &self.canonical,
+            (1, "accepted"),
+            Some(phase),
         )
     }
 }
@@ -157,7 +187,155 @@ impl SdkNamedProducerEvidence<'_> {
     }
 }
 
+/// Attempt-owned producer extents, lent in canonical contract order.
+pub struct SdkProducerStages<'a> {
+    bound: BoundSdkNamedProducer<'a>,
+    stages: BTreeMap<String, File>,
+}
+
+pub struct SdkProducerResult<'a> {
+    bound: BoundSdkNamedProducer<'a>,
+    bundle: NamedReturnBundle,
+}
+
+impl<'a> BoundSdkNamedProducer<'a> {
+    pub fn lend(self, native: &SqliteTaskStore) -> Result<(SdkProducerStages<'a>, Vec<OwnedFd>)> {
+        self.verify(native)?;
+        let stages = local_named_attempt::prepare_stages(&self.attempt.origin.contract)?;
+        let writers = local_named_attempt::stage_writers(&stages)
+            .map_err(|_| CommandError::Artifact(Error("NAMED_STAGE_DUP")))?;
+        self.verify(native)?;
+        Ok((
+            SdkProducerStages {
+                bound: self,
+                stages,
+            },
+            writers,
+        ))
+    }
+}
+
+impl<'a> SdkProducerStages<'a> {
+    pub fn verify(&self, native: &SqliteTaskStore) -> Result<SdkNamedProducerEvidence<'_>> {
+        self.bound.verify(native)
+    }
+
+    /// Install only the original extents after the owned exchange exits.
+    pub fn install(
+        self,
+        native: &SqliteTaskStore,
+        sizes: &BTreeMap<String, u64>,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<SdkProducerResult<'a>> {
+        self.verify(native)?;
+        let bundle = local_named_attempt::install_origin_stages(
+            self.stages,
+            &self.bound.attempt.origin.contract,
+            sizes,
+            cas,
+            deadline,
+        )?;
+        Ok(SdkProducerResult {
+            bound: self.bound,
+            bundle,
+        })
+    }
+}
+
+impl SdkProducerResult<'_> {
+    pub(in crate::native_task) fn check(
+        &self,
+        tx: &Connection,
+        completion: &Completion,
+        contract: Option<&NamedReturnContract>,
+        named: Option<&NamedReturnBundle>,
+        replay: bool,
+    ) -> Result<()> {
+        let attempt = &self.bound.attempt;
+        let origin = attempt.origin;
+        if attempt.fence != completion.fence
+            || completion.status != OutcomeStatus::Succeeded
+            || contract != Some(&origin.contract)
+            || named != Some(&self.bundle)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let (phase, peer) = if replay {
+            ((1, "accepted"), None)
+        } else {
+            placement::registered_slot(
+                tx,
+                &attempt.fence.deployment,
+                &attempt.fence.worker_incarnation,
+            )?;
+            ((1, "claimed"), Some((0, "ready")))
+        };
+        if !matches_named_in_state(
+            tx,
+            &origin.producer,
+            &origin.contract,
+            &origin.consumer,
+            &origin.input,
+            &origin.canonical,
+            phase,
+            peer,
+        )? {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+}
+
 impl SqliteTaskStore {
+    #[doc(hidden)]
+    pub fn complete_sdk_named_producer(
+        &mut self,
+        result: &SdkProducerResult<'_>,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt> {
+        let verified = NamedReturnStorage::default()
+            .with_local(cas)
+            .verify(
+                &self.deployment.namespace,
+                &result.bound.attempt.origin.contract,
+                &result.bundle,
+                MAX_OBJECT_BYTES,
+                deadline,
+            )
+            .map_err(CommandError::Artifact)?;
+        self.complete_sdk_producer_with(result, Evidence::Verified(verified))
+    }
+
+    #[doc(hidden)]
+    pub fn replay_sdk_named_producer(&mut self, result: &SdkProducerResult<'_>) -> Result<Receipt> {
+        self.complete_sdk_producer_with(result, Evidence::Replay(&result.bundle))
+    }
+
+    fn complete_sdk_producer_with(
+        &mut self,
+        result: &SdkProducerResult<'_>,
+        evidence: Evidence<'_>,
+    ) -> Result<Receipt> {
+        let fence = result.bound.attempt.fence.clone();
+        let completion = Completion {
+            commit: format!("local:{}", fence.attempt),
+            fence,
+            status: result.bundle.status(),
+            outcome: result.bundle.outcome_digest(),
+        };
+        self.complete_with(
+            &completion,
+            None,
+            None,
+            None,
+            false,
+            Some(evidence),
+            Some(Authority::SdkProducer(result)),
+        )
+    }
+
     /// Take the first producer attempt through the ordinary native writer
     /// with named-origin checks. There is no worker launch or stage allocation.
     #[doc(hidden)]

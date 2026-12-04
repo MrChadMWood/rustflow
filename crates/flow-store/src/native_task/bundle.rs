@@ -317,17 +317,21 @@ impl SqliteTaskStore {
             #[cfg(not(target_os = "linux"))]
             let scalar_origin = false;
             #[cfg(target_os = "linux")]
-            let named_origin = matches!(private, Some(PrivateAuthority::OriginProducer(_)));
+            let named_origin = matches!(private, Some(PrivateAuthority::OriginProducer(_) | PrivateAuthority::SdkProducer(_)));
             #[cfg(not(target_os = "linux"))]
             let named_origin = false;
             #[cfg(target_os = "linux")]
-            let consumer_origin = matches!(private, Some(PrivateAuthority::OriginConsumer { .. }));
+            let consumer_origin = matches!(private, Some(PrivateAuthority::OriginConsumer { .. } | PrivateAuthority::SdkConsumer { .. }));
+            #[cfg(target_os = "linux")]
+            let managed_named_consumer = matches!(private, Some(PrivateAuthority::SdkConsumer { .. }));
+            #[cfg(not(target_os = "linux"))]
+            let managed_named_consumer = false;
             #[cfg(not(target_os = "linux"))]
             let consumer_origin = false;
             let origin = scalar_origin || named_origin || consumer_origin;
             if private_task != (private.is_some() && !scalar_origin)
                 || super::executable_origin::guarded(tx, &fence.invocation)? != origin
-                || (origin && (capture.is_some() || confirmation.is_some() || local_artifact))
+                || (origin && (capture.is_some() || confirmation.is_some() || local_artifact != managed_named_consumer))
             {
                 return Err(Rejection::Conflict.into());
             }
@@ -419,6 +423,7 @@ impl SqliteTaskStore {
             }
             #[cfg(target_os = "linux")]
             if objects.is_none()
+                && !managed_named_consumer
                 && deployment.namespace == super::local_preview::NAMESPACE
                 && fence.invocation.run == super::local_preview::RUN
                 && let Some(bundle) = bundle

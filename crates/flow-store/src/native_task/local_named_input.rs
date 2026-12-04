@@ -1,7 +1,7 @@
 //! The one supported named input of a private SQLite ordinary graph.
 use super::executable_origin::{
-    CheckedNamedOrigin, ExecutableWorkerPin, NamedOriginSubmission, SdkNamedOrigin,
-    require_deployment,
+    CheckedNamedOrigin, ExecutableWorkerPin, NamedConsumerOrigin, NamedOriginSubmission,
+    SdkNamedOrigin, require_deployment,
 };
 use super::*;
 use crate::native_artifacts::LocalArtifacts;
@@ -16,9 +16,9 @@ use flow_model::{
 // retained separately from the consumer's ordinary result.
 #[derive(PartialEq, Eq)]
 pub(super) struct ResolvedInput {
-    receipt: Receipt,
-    codec: ObjectCodec,
-    reference: ArtifactRef,
+    pub(super) receipt: Receipt,
+    pub(super) codec: ObjectCodec,
+    pub(super) reference: ArtifactRef,
 }
 
 /// Claimed input and independently checked construction identity. The child
@@ -55,22 +55,32 @@ impl LocalNamedOriginConsumer<'_> {
     }
 
     fn verify_input(&self, tx: &Connection) -> Result<()> {
-        let input = self.origin.input();
-        if input.resolve(tx, &self.admission.predecessors)? != self.resolved {
-            return Err(Rejection::Conflict.into());
-        }
-        let fence = &self.admission.fence;
-        let expected = input.admission_link(fence, &self.resolved)?;
-        let retained: Option<Vec<u8>> = tx.query_row(
+        verify_origin_input(tx, self.origin.input(), &self.admission, &self.resolved)
+    }
+}
+
+pub(super) fn verify_origin_input(
+    tx: &Connection,
+    input: &LocalNamedInput,
+    admission: &Admission,
+    resolved: &ResolvedInput,
+) -> Result<()> {
+    if &input.resolve(tx, &admission.predecessors)? != resolved {
+        return Err(Rejection::Conflict.into());
+    }
+    let fence = &admission.fence;
+    let expected = input.admission_link(fence, resolved)?;
+    let retained: Option<Vec<u8>> = tx.query_row(
             "SELECT CASE WHEN length(named_input) BETWEEN 1 AND 8192 THEN named_input END FROM attempt WHERE id = ?1",
             [&fence.attempt], |row| row.get(0),
         )?;
-        if retained.as_deref() != Some(expected.as_slice()) {
-            return Err(Rejection::Conflict.into());
-        }
-        Ok(())
+    if retained.as_deref() != Some(expected.as_slice()) {
+        return Err(Rejection::Conflict.into());
     }
+    Ok(())
+}
 
+impl LocalNamedOriginConsumer<'_> {
     pub(super) fn check_completion(
         &self,
         tx: &Connection,
@@ -223,7 +233,11 @@ impl LocalNamedInput {
             reference: reference.clone(),
         })
     }
-    fn canonical_link(&self, consumer: &Completion, resolved: &ResolvedInput) -> Result<Vec<u8>> {
+    pub(super) fn canonical_link(
+        &self,
+        consumer: &Completion,
+        resolved: &ResolvedInput,
+    ) -> Result<Vec<u8>> {
         self.link("local-named-input-v1", consumer, resolved)
     }
 
@@ -259,7 +273,7 @@ impl LocalNamedInput {
         Ok(bytes)
     }
 
-    fn verify_accepted(&self, tx: &Connection, consumer: &InvocationId) -> Result<()> {
+    pub(super) fn verify_accepted(&self, tx: &Connection, consumer: &InvocationId) -> Result<()> {
         let commit: Option<String> = tx
             .query_row(
                 "SELECT commit_id FROM accepted WHERE (run,revision,task) = (?1,?2,?3)",
@@ -286,18 +300,18 @@ impl LocalNamedInput {
 
 pub(super) fn retain_origin_admission_link(
     tx: &Connection,
-    origin: &CheckedNamedOrigin<'_>,
+    input: &LocalNamedInput,
     expected: &Receipt,
     fence: &Fence,
     predecessors: &[PredecessorEvidence],
 ) -> Result<ResolvedInput> {
-    let resolved = origin.input().resolve(tx, predecessors)?;
+    let resolved = input.resolve(tx, predecessors)?;
     if &resolved.receipt != expected
         || resolved.receipt.completion.fence.deployment != fence.deployment
     {
         return Err(Rejection::Conflict.into());
     }
-    let canonical = origin.input().admission_link(fence, &resolved)?;
+    let canonical = input.admission_link(fence, &resolved)?;
     if tx.execute(
         "UPDATE attempt SET named_input = ?2 WHERE id = ?1 AND named_input IS NULL",
         params![fence.attempt, canonical],
@@ -390,7 +404,7 @@ impl SqliteTaskStore {
             None,
             None,
             protected::ClaimRoute::NamedOriginConsumer {
-                origin: &origin,
+                origin: NamedConsumerOrigin::ImportFree(&origin),
                 producer,
                 resolved: &mut resolved,
             },
