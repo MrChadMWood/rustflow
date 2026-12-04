@@ -94,7 +94,10 @@ actual external effects or asset coverage. The command reads no artifact
 bytes, changes no native records, and grants no execution or recovery
 authority. SQLite may use its usual WAL coordination sidecars. This command
 does not change or populate the static catalog, and has no PostgreSQL CLI
-route.
+route. Do not attach this command's output to an existing snapshot: its
+separate point read is not evidence from that snapshot's native cut. In
+current static exports, **Native invocation evidence** is marked **Unknown**;
+an attempt in the older summary is not a receipt or a hold.
 
 The focused fixture opens a disposable native database with the writer
 closed for each read phase, checks the scoped fence alongside acceptance,
@@ -283,6 +286,16 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory "$fixture"
 
 Open `http://127.0.0.1:8000/`. Browse assets, find `run:alpha` by exact
 ID, and follow its lineage through `mart:daily`, `stage:orders` and `raw:orders`.
+On the run page, expand the entries under **Native invocation evidence**
+(Tab to a summary, Enter or Space to expand). `rev:1 / publish` shows an
+accepted failure **and** a scoped recovery hold. `rev:2 / publish` is a
+different invocation with a successful receipt and no hold visible at
+capture. `rev:2 / notify` shows unscoped uncertainty without acceptance;
+`rev:2 / waiting` matched an invocation with neither record visible;
+`rev:3 / publish` is an exact miss. None of these conveys release or retry
+authority. An unlisted invocation is unknown. Expansion does not make a
+network request.
+
 Display names are not identity. This is a **synthetic fixture**, not a native
 export. No RustFlow service, session, credential, mutation, or live fallback is
 used. Browser verification requires Web Crypto (HTTPS or loopback HTTP). Serve
@@ -293,9 +306,10 @@ deployment concern; never stage secrets, raw facets, object data or signed URLs.
 
 ## Narrow wire schema
 
-All files are UTF-8 JSON. Fields below are required; do not emit duplicate keys
-or extra fields. `null` means unknown/unavailable, never an empty set, success,
-or absence of an event. Strings displayed as metadata are nonblank and at most
+All files are UTF-8 JSON. Fields below are required except where noted; do not
+emit duplicate keys or extra fields. `null` means unknown/unavailable except
+where explicitly defined for point evidence; it never means an empty set or
+success. Strings displayed as metadata are nonblank and at most
 2,048 UTF-16 code units. An ID is 1–160 characters from `[a-zA-Z0-9_.:/-]`, opaque
 and identity-bearing (including its namespace); not a display label or URL.
 
@@ -358,6 +372,8 @@ and identity-bearing (including its namespace); not a display label or URL.
     text, `checks` is up to 32 text results or `null`. Runs list up to 64
     `{id, status}` attempts (ID and text) or `null`. Empty lists mean no
     entries *in the declared scope*. This fixture has no deep detail paging.
+    A run detail may also contain the versioned `invocation_evidence`
+    member described below. Current exporters omit it.
   - `lineage`: up to 64 upstream evidence entries or `null`. An entry is
     `{kind, source, evidence_id, at, confidence, mapping, target}`.
     Kind is `declared`, `supplied`, `execution`, `observed` or `attested`;
@@ -378,6 +394,46 @@ edges (not joins by label or input/output cross-products), up to a 16-entity
 navigation path. No lake scan, arbitrary page URL fetch, background prefetch,
 or auto-refresh. A broken referenced page is an error, not a request for
 current data. The v1 caps bound this fixture, not a claim of general M5 scale.
+
+### Fixture-first native invocation evidence
+
+The optional run-detail member is
+`invocation_evidence: {format: "rustflow.catalog-invocation-evidence/1", points: [...]}`.
+It is inline in the sealed run detail, not a new root, link or collection.
+An omitted member is unknown; an explicit empty list means no exact
+invocations selected. This projection is currently produced **only** by the
+synthetic fixture.
+
+- Up to 64 unique exact triples, each with the typed `invocation-sqlite`
+  point shape `{invocation: {run, revision, task}, found, captured_at,
+  accepted, recovery_hold}`. `run` must equal the detail ID; revision and
+  task remain distinct even when one key or a display label repeats. Point
+  keys, commit, attempt, namespace, incarnation and declared scope keys
+  use native control-plane keys (1–128 ASCII letters, digits, `_`, `-`,
+  `.`, `:`).
+- `found: false` is an explicitly selected miss; the last three fields
+  must be `null`. For `found: true`, `captured_at` is the root's native
+  capture time; a null receipt or hold means no such record was visible at
+  that cut, not that the task succeeded, stopped, settled, or can be retried.
+- Receipt fields are `commit`, `status` (`succeeded` or `failed`),
+  `outcome_digest` (`sha256:` plus lowercase hex), `namespace`,
+  `attempt_incarnation`, `attempt` and `epoch`. The original attempt
+  incarnation need not equal the capture incarnation. Hold fields are
+  `kind`, `attempt`, `epoch` and typed `reason`. Scoped holds additionally
+  include `reservation_generation`, `namespace`, and 1–256 distinct
+  `declared_write_scopes` (`{kind: "resource", name}` or
+  `{kind: "asset", asset, partition}` where a null partition covers the
+  whole asset). Epochs and reservation generations are canonical positive
+  signed-64-bit decimal strings. Both namespaces must match the pinned
+  deployment namespace. Reason is `{kind: "prior_dispatch_unresolved"}`,
+  `{kind: "cancelled_after_admission"}`, or `{kind: "accepted_failure", commit}`.
+  Only an accepted-failure scoped hold can coexist with a receipt; it
+  must match the failed receipt's commit, attempt and epoch.
+
+Malformed or contradictory evidence fails the selected detail rather than
+looking like a miss. This member does not expand the existing page byte cap or
+attempt, asset, archive or observed coverage. Page hashing binds the bytes,
+not whether a publisher actually captured them coherently.
 
 ## Exporter interface and blocker
 
@@ -407,6 +463,16 @@ external event time are distinct. Selection/retention must account for archived
 evidence required by old-run lookup; a missing required pin is a failure, not
 permission to report complete or substitute a newer manifest. Projection caps
 require a documented narrower selection or refusal, not silent truncation.
+
+For the invocation member, the next exporter step is to agree a bounded
+exact-triple selection and reuse the typed native point read **inside** the
+accepted-run export transaction at its capture time. Include the selected
+triples (including misses), receipts and holds in the domain-tagged native
+selection digest. Fail on inconsistent rows or a page beyond its byte cap;
+do not substitute a second connection, point CLI call, attempt status, or a
+latest lookup. Before activating this member for real exports, verify on
+native data that a hold release across root turnover leaves an old open view
+on the original hold and a fresh view on the successor with the same receipt.
 
 The exporter resolves each projected detail to an exact page reference, validates
 the whole referenced graph and indexes, and makes all referenced pages and
@@ -447,11 +513,14 @@ M5 task.
 - `CARGO_TARGET_DIR=/tmp/opencode/m504-static-catalog-target cargo test --offline --locked -j 2 -p flow-inspect catalog::tests`
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/browser_test.py`
   (prepared Playwright). Uses Python's unmodified static request handler under
-  a subpath and starts no RustFlow process. Exercises navigation and bounded
-  fetches, separate declared and supplied claims for the same upstream ID,
-  and an attributed conflicting observation with no navigable target.
-  Also checks inert text/URLs, root turnover, corruption, missing pages,
-  cross-generation binding and path rejection.
+  a subpath and starts no RustFlow process. Exercises keyboard navigation and
+  exact receipt and hold detail, unknown legacy pages, typed point misses and
+  contradictory sealed point refusals. An already open page retains the held
+  view after root turnover; reload shows the same receipt without the hold.
+  Also verifies bounded GETs, original discovery/lineage/partition/check
+  routes, separate declared and supplied claims, conflicting observations,
+  inert text/URLs, corruption, missing pages, cross-generation binding and
+  path rejection.
 - `cargo test --offline --locked -p flow-store --lib catalog_read_keeps_the_transaction_cut`
   commits a second real accepted receipt on another connection after the read
   pins its transaction; only the refreshed read can see that receipt.

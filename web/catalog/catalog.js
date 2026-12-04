@@ -27,6 +27,64 @@ const list = (parent, title, records, render) => {
     }
 };
 
+function showInvocations(parent, evidence) {
+    add(parent, "h3", "Native invocation evidence");
+    if (!evidence) {
+        add(parent, "p", "Unknown — exact invocation evidence was not captured for this run.");
+        return;
+    }
+    add(parent, "p", "Selected exact invocations at this pinned native cut only. Unlisted invocations are unknown. No visible hold does not prove settlement, physical stop, or permission to retry.");
+    if (!evidence.points.length) {
+        add(parent, "p", "No exact invocations selected.");
+        return;
+    }
+    const entries = add(parent, "ul", "");
+    for (const {invocation: id, found, accepted, recovery_hold: hold} of evidence.points) {
+        const entry = add(add(entries, "li", ""), "details", "");
+        const receiptStatus = accepted ? `Receipt: accepted ${accepted.status}` : "Receipt: none visible at capture";
+        const holdStatus = hold ? `Hold: ${hold.kind} recovery hold` : "Hold: none visible at capture";
+        add(entry, "summary", `${id.revision} / ${id.task} — ${found ? `${receiptStatus}; ${holdStatus}` : "No exact invocation at capture"}`);
+        const keys = add(entry, "dl", "");
+        field(keys, "Run", id.run);
+        field(keys, "Revision", id.revision);
+        field(keys, "Task", id.task);
+        if (!found) {
+            add(entry, "p", "No invocation matched these three keys at this cut. Receipt and hold evidence are unavailable.");
+            continue;
+        }
+        add(entry, "h4", "Acceptance receipt");
+        if (accepted) {
+            const dl = add(entry, "dl", "");
+            field(dl, "Commit", accepted.commit);
+            field(dl, "Accepted outcome", accepted.status);
+            field(dl, "Outcome digest", accepted.outcome_digest);
+            field(dl, "Namespace", accepted.namespace);
+            field(dl, "Original attempt incarnation", accepted.attempt_incarnation);
+            field(dl, "Receipt attempt", accepted.attempt);
+            field(dl, "Receipt epoch", accepted.epoch);
+        } else add(entry, "p", "No accepted receipt visible at capture.");
+        add(entry, "h4", "Recovery hold");
+        if (hold) {
+            const dl = add(entry, "dl", "");
+            field(dl, "Kind", hold.kind);
+            field(dl, "Held attempt", hold.attempt);
+            field(dl, "Held epoch", hold.epoch);
+            field(dl, "Native reason", hold.reason.kind);
+            if (hold.reason.kind === "accepted_failure") field(dl, "Failure commit", hold.reason.commit);
+            if (hold.kind === "scoped") {
+                field(dl, "Reservation generation", hold.reservation_generation);
+                field(dl, "Reservation namespace", hold.namespace);
+                add(entry, "p", "Declared write scopes describe exclusion only, not asset coverage or external effects.");
+                const scopes = add(entry, "ul", "");
+                for (const scope of hold.declared_write_scopes) {
+                    add(scopes, "li", scope.kind === "resource" ? `Resource: ${scope.name}`
+                        : `Asset: ${scope.asset}; ${scope.partition === null ? "whole asset" : `partition: ${scope.partition}`}`);
+                }
+            } else add(entry, "p", "Native uncertainty without a scoped write reservation.");
+        } else add(entry, "p", "No unresolved hold visible at capture.");
+    }
+}
+
 let busy = false;
 async function action(fn) {
     if (busy) return;
@@ -93,7 +151,10 @@ async function start() {
             field(info, "Schema", p.schema);
             field(info, "Checks", p.checks === null ? null : p.checks.join("; ") || "None reported");
         });
-        else if (kind === "run") list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
+        else if (kind === "run") {
+            list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
+            showInvocations(detail, v.invocation_evidence);
+        }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
         list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
             const fields = add(li, "dl", "");
