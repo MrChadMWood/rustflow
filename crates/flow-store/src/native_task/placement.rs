@@ -1,4 +1,4 @@
-//! SQLite publication and transaction ordering for shared prebound placement.
+//! SQLite publication, snapshot inspection and transaction ordering for prebound placement.
 
 use super::*;
 
@@ -36,7 +36,75 @@ pub(super) enum CompletionPin<'a> {
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
 
+/// The current placement policy's result for one exact retained pair.
+/// This is not evidence of readiness, liveness, storage access, or dispatch authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetainedPlacementExplanation {
+    pub deployment: Deployment,
+    pub invocation: InvocationId,
+    pub definition: String,
+    pub worker_incarnation: String,
+    pub worker_slot: String,
+    pub placement_revision: Option<i64>,
+    pub policy: RetainedPlacementStatus,
+    pub runtime: RuntimeCompatibility,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RetainedPlacementStatus {
+    /// No accepted policy to compare against; not evidence of support.
+    Unconfigured,
+    /// The retained binding matches the policy's accepted declarations.
+    Compatible,
+    Denied(PlacementDenial),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuntimeCompatibility {
+    /// No independent required and observed runtime pins are retained here.
+    Unknown,
+}
+
 impl SqliteTaskStore {
+    /// Inspect the current policy for one exact invocation and worker incarnation
+    /// in the attached active deployment, in one read-only snapshot. A worker
+    /// not registered in that deployment is stale, not a policy denial. With
+    /// a valid registration, `None` means the invocation is absent.
+    /// The result is advisory and does not describe a prior attempt's policy.
+    pub fn explain_retained_placement(
+        &self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+    ) -> Result<Option<RetainedPlacementExplanation>> {
+        require(id.is_valid() && valid_key(worker_incarnation))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let worker_slot = registered_slot(&tx, &self.deployment, worker_incarnation)?;
+        let report = if let Some(stored) = read_invocation(&tx, id)? {
+            let (placement_revision, policy) = inspect_policy(
+                &tx,
+                &stored.invocation,
+                stored.placement.as_deref(),
+                worker_incarnation,
+                &worker_slot,
+            )?;
+            Some(RetainedPlacementExplanation {
+                deployment: self.deployment.clone(),
+                invocation: stored.invocation.id,
+                definition: stored.invocation.definition,
+                worker_incarnation: worker_incarnation.to_owned(),
+                worker_slot,
+                placement_revision,
+                policy,
+                runtime: RuntimeCompatibility::Unknown,
+            })
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(report)
+    }
+
     /// Activate a generic prebound snapshot using compare-and-set on its head.
     /// `None` is allowed only for first activation; no API restores unconfigured mode.
     /// Installed preview placement must be replaced through `configure_local_preview`,
@@ -346,6 +414,20 @@ pub(super) fn check_claim(
     incarnation: &str,
     slot: &str,
 ) -> Result<Option<i64>> {
+    match inspect_policy(tx, invocation, placement, incarnation, slot)? {
+        (_, RetainedPlacementStatus::Denied(reason)) => Err(CommandError::PlacementDenied(reason)),
+        (revision, _) => Ok(revision),
+    }
+}
+
+/// Evaluate declarations inside the caller's transaction, without admission.
+fn inspect_policy(
+    tx: &Connection,
+    invocation: &Invocation,
+    placement: Option<&[u8]>,
+    incarnation: &str,
+    slot: &str,
+) -> Result<(Option<i64>, RetainedPlacementStatus)> {
     let current: Option<(i64, Vec<u8>)> = tx
         .query_row(
             "SELECT revision, snapshot FROM placement_policy ORDER BY revision DESC LIMIT 1",
@@ -354,13 +436,13 @@ pub(super) fn check_claim(
         )
         .optional()?;
     let Some((revision, bytes)) = current else {
-        return Ok(None); // Explicit prebound, unrestricted coordination mode.
+        return Ok((None, RetainedPlacementStatus::Unconfigured));
     };
-    check_accepted(&bytes, placement, &invocation.definition, incarnation, slot).map_err(
-        |error| match error {
-            PlacementCheckError::Denied(reason) => CommandError::PlacementDenied(reason),
-            PlacementCheckError::InvalidStoredFacts => CommandError::Format,
-        },
-    )?;
-    Ok(Some(revision))
+    let status = match check_accepted(&bytes, placement, &invocation.definition, incarnation, slot)
+    {
+        Ok(()) => RetainedPlacementStatus::Compatible,
+        Err(PlacementCheckError::Denied(reason)) => RetainedPlacementStatus::Denied(reason),
+        Err(PlacementCheckError::InvalidStoredFacts) => return Err(CommandError::Format),
+    };
+    Ok((Some(revision), status))
 }
