@@ -32,8 +32,8 @@ class NamedPlanConstruction(unittest.TestCase):
         cls.builder = build_current_example(ROOT, "flow-runtime", "trusted_builder")
         cls.policy = build_current_example(ROOT, "flow-store", "execution_policy")
 
-    def call(self, command):
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    def call(self, command, *, cwd=None):
+        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
@@ -120,9 +120,21 @@ class NamedPlanConstruction(unittest.TestCase):
             self.assertTrue(native.is_file())
             (provenance_file,) = site.glob("rustflow_local_preview-*.dist-info/local-preview-source.json")
             provenance = json.loads(provenance_file.read_text())
-            self.assertEqual(provenance["commit"], subprocess.check_output(
+            head = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
+            ).strip()
+            cut = os.environ.get("RF_NAMED_OPERATOR_WHEEL_COMMIT", head)
+            self.assertRegex(cut, r"\A[0-9a-f]{40}\Z")
+            self.assertEqual(provenance["commit"], cut)
+            self.assertEqual(provenance["tree"], subprocess.check_output(
+                ["git", "rev-parse", f"{cut}^{{tree}}"], cwd=ROOT, text=True,
             ).strip())
+            if head != cut:
+                paths = subprocess.check_output(
+                    ["git", "diff", "--name-only", cut, head], cwd=ROOT, text=True,
+                ).splitlines()
+                self.assertTrue(all(name.startswith(("docs/", "tools/tests/test_named_"))
+                                    for name in paths), paths)
             self.assertEqual(provenance["native_sha256"], sha256(native.read_bytes()).hexdigest())
             # Setup ends before the installed executable is invoked. The task
             # bodies leave evidence of which executable actually started them.
@@ -175,10 +187,11 @@ class NamedPlanConstruction(unittest.TestCase):
                 self.assertEqual(sql.execute("SELECT count(*) FROM attempt").fetchone()[0], 0)
             shim = subprocess.run(
                 [venv / "bin/flow", "__named_sqlite_operator", config_path],
-                capture_output=True, timeout=10,
+                cwd=path, capture_output=True, timeout=10,
+                env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
             )
             self.assertNotEqual(shim.returncode, 0)
-            result = self.call(command)
+            result = self.call(command, cwd=path)
             self.assertEqual(result["edge"], {"slot": "right", "parameter": "payload"})
             self.assertEqual(result["result"]["codec"], retained["consumer_result_codec"])
             self.assertEqual({slot: item["codec"] for slot, item in result["outputs"].items()},
@@ -198,15 +211,20 @@ class NamedPlanConstruction(unittest.TestCase):
                 (link,) = sql.execute("SELECT named_input FROM accepted WHERE task='consumer'").fetchone()
                 self.assertEqual(json.loads(link)["reference"], result["outputs"]["right"]["reference"])
             trace = marker.read_text()
-            self.assertEqual(
-                [json.loads(line) for line in trace.splitlines()],
-                [[str(Path(python).resolve()), 1, 1, []]] * 2,
-            )
+            workers = [json.loads(line) for line in trace.splitlines()]
+            self.assertEqual(len(workers), 2)
+            for executable, isolated, no_site, environment in workers:
+                self.assertEqual((executable, isolated, no_site),
+                                 (str(Path(python).resolve()), 1, 1))
+                # CPython may set LC_CTYPE itself while starting under C locale.
+                self.assertLessEqual(set(environment), {"LC_CTYPE"})
             self.refuse_installed_operator(command, "NAMED_OPERATOR_NATIVE_REFUSED")
             self.assertEqual(marker.read_text(), trace)
 
     def refuse_installed_operator(self, command, error):
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(
+            command, cwd=command[-1].parent, capture_output=True, text=True, timeout=20,
+        )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr, f"flow-local: {error}\n")

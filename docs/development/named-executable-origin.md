@@ -331,6 +331,10 @@ native binary performs both worker exchanges, CAS writes and acceptance.
 The case checks `right → payload`, both JSON codecs, managed `42`, the
 accepted input link, and refusal of wrong slot, wrong deployment, modified
 codec, non-private config, public shim selection and repeat invocation.
+For a fixture or documentation-only follow-up, set
+`RF_NAMED_OPERATOR_WHEEL_COMMIT` to the full tested wheel source commit. The
+probe checks its tree and installed native digest and refuses source changes
+between that cut and the current checkout.
 
 ## Test boundary
 
