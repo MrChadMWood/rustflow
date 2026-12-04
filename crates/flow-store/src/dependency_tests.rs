@@ -1229,6 +1229,9 @@ fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8])
     genuine_fixture_mode(settings, profile_bytes, None, None);
 }
 
+#[path = "exact_upstream_tests.rs"]
+mod exact_upstream_tests;
+
 #[test]
 fn native_port_registry_reads_exact_admitted_named_output() {
     port_origin_fixture(PortOriginFixture::Scalar);
@@ -1637,6 +1640,22 @@ fn genuine_fixture_mode(
     origin_fixture: Option<PortOriginFixture>,
     partition_planner: Option<PartitionPlannerFixture>,
 ) {
+    genuine_fixture_with_lineage(
+        settings,
+        profile_bytes,
+        origin_fixture,
+        partition_planner,
+        false,
+    );
+}
+
+fn genuine_fixture_with_lineage(
+    settings: FixtureSettings,
+    profile_bytes: &[u8],
+    origin_fixture: Option<PortOriginFixture>,
+    partition_planner: Option<PartitionPlannerFixture>,
+    exact_lineage: bool,
+) {
     let port_origin = origin_fixture.is_some();
     let origin_pair = matches!(
         origin_fixture,
@@ -1776,6 +1795,7 @@ def up(): return {"left": False, "right": 20}
 def down(payload): return payload + 22
 "#,
                 None if native_mapped => sparse_port_planner_tests::NATIVE_SOURCE.as_bytes(),
+                None if exact_lineage => exact_upstream_tests::SOURCE,
                 None => b"def up(context): return None\ndef down(context): return None\n",
             },
             "python",
@@ -1994,6 +2014,9 @@ def down(payload): return payload + 22
             "edges":edges,"component_lock_ids":[],"construction_observation_ids":[],"parameters":{"tag":"map","entries":if discovery.is_some() {object!({"seed":{"tag":"int","decimal":"3"}})} else {object!({})}},"schedule_id":null,"partition_policy_ids":[],"required_outputs":[],"operational_policy_id":execution["record_id"]}),
             &p,
         );
+        if exact_lineage {
+            exact_upstream_tests::define(&mut definition, &p, task);
+        }
         if origin_pair {
             definition["payload"]["tasks"][0]["bindings"] =
                 object!({"payload":{"kind":"output","task_path":"up","output_name":"right"}});
@@ -2114,6 +2137,22 @@ def down(payload): return payload + 22
             .commit_construction(&owner, &construction, &proposal)
             .unwrap();
         store.profile = &p;
+        if exact_lineage {
+            exact_upstream_tests::exercise(
+                &mut store,
+                &source_command,
+                &definition,
+                Selection {
+                    interpreter_identity: &interpreter,
+                    interpreter_digest: &interpreter_digest,
+                    abi,
+                    profile_id: &p.profile_id,
+                },
+                bootstrap,
+                &path,
+            );
+            return;
+        }
         constructions::member_tests::verify_fixture(&store, &constructed);
         let workspace = state(&store.connection).unwrap()["workspace_id"].clone();
         let mut workflow_command = object!({"schema_version":1,"command_id":workflow_id,"workspace":workspace,"operation":"run_workflow",

@@ -3,6 +3,10 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "exact_upstream.rs"]
+pub(super) mod exact_upstream;
+
+#[cfg(test)]
 #[path = "materialization_handoff_controls.rs"]
 pub(super) mod handoff_controls;
 
