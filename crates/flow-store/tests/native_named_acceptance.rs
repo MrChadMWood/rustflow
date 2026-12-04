@@ -349,7 +349,14 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
     let version: i32 = sql
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 70);
+    let expected = if cfg!(feature = "sqlite-mapped-admission-candidate") {
+        73
+    } else if cfg!(feature = "sqlite-deferral-candidate") {
+        72
+    } else {
+        70
+    };
+    assert_eq!(version, expected);
     for parent in [60, 64, 65, 66, 67, 68, 69] {
         sql.pragma_update(None, "user_version", parent).unwrap();
         assert!(matches!(
