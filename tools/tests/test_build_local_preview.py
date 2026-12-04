@@ -63,6 +63,7 @@ class LocalPreviewPackage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "precomputed metadata"):
             hooks["build_wheel"](str(self.root), metadata_directory=str(self.root))
         for settings in (None, {"unexpected": "option"}, {"preview-out-dir": "relative"},
+                         {"preview-out-dir": str(self.root), "deferral72": "true"},
                          {"preview-out-dir": ["/one", "/two"]}):
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "preview-out-dir"):
                 hooks["build_wheel"](str(self.root), settings)
@@ -224,6 +225,172 @@ class LocalPreviewPackage(unittest.TestCase):
         self.assertTrue(native.is_relative_to(run_dir / "env"))
         self.assertTrue(native.stat().st_mode & stat.S_IXUSR)
         self.assertEqual(run(run_dir / "env/bin/flow").strip(), "fixture native")
+
+    def test_explicit_cli_selection_and_offline_requirement(self):
+        out = self.root / "output"
+        for extra, selected in (([], False), (["--deferral72"], True)):
+            with mock.patch.object(sys, "argv", ["builder", "--out-dir", str(out), "--offline", *extra]), \
+                    mock.patch.object(preview, "build", return_value=out / "fixture.whl") as build, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(preview.main(), 0)
+                self.assertEqual(build.call_args.kwargs,
+                                 {"offline": True, "jobs": None, "deferral72": selected})
+        with self.assertRaisesRegex(ValueError, "--deferral72 requires --offline"):
+            preview.build(self.root, out, offline=False, jobs=1, deferral72=True)
+        self.assertFalse(out.exists())
+
+    def test_deferral_wheel_plan_and_default_isolation_from_fixture_bytes(self):
+        repo = self.root / "source"
+        normal = ("local.py", "_local_cli.py", "_local_worker.py", "_local_repair.py", "_local_object.py")
+        extra = ("_local_deferral.py", "_local_deferral_worker.py", "_local_deferral_package.py")
+        native = "flow_sdk/_bin/flow-local"
+        sidecar = "flow_sdk/_bin/flow-local-deferral"
+        feature = "sqlite-deferral-package-candidate"
+        lock = '[[package]]\nname = "flow-cli"\nversion = "0.0.0"\n'
+        for name, data in {
+            **{f"python/flow_sdk/{name}": f"# fixture {name}\n" for name in (*normal, *extra, "client.py")},
+            **{name: "fixture license\n" for name in preview.REPO_NOTICES},
+            "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": "", "sidecar/Cargo.toml": "",
+        }.items():
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data)
+        preview.git(repo, "init", "-q")
+        preview.git(repo, "add", ".")
+        preview.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "synthetic source")
+        commit = preview.git(repo, "rev-parse", "HEAD")
+        tree = preview.git(repo, "rev-parse", "HEAD^{tree}")
+
+        header = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\x3e\x00" + bytes(44)
+        default_bytes, candidate_bytes = header + b"format70 fixture", header + b"format72 fixture"
+        run = subprocess.run
+        calls = []
+
+        def fixture_run(args, **kwargs):
+            if args[0] == "rustc":
+                return subprocess.CompletedProcess(args, 0, stdout=f"fixture rustc\nhost: {preview.TARGET}\n")
+            if args[:2] == ["cargo", "--version"]:
+                return subprocess.CompletedProcess(args, 0, stdout="fixture cargo\n")
+            if args[0] != "cargo":
+                return run(args, **kwargs)
+            self.assertEqual(args[:2], ["cargo", "build"])
+            env, source = kwargs["env"], kwargs["cwd"]
+            has_feature = "--features" in args
+            calls.append((args, source, env))
+            exe = Path(env["CARGO_TARGET_DIR"]) / preview.TARGET / "release/flow-local"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.write_bytes(candidate_bytes if has_feature else default_bytes)
+            exe.chmod(0o755)
+            manifest = str(source / "crates/flow-cli/Cargo.toml")
+            output = [{"reason": "compiler-artifact", "executable": str(exe), "manifest_path": manifest,
+                       "target": {"name": "flow-local", "kind": ["bin"]}}]
+            if has_feature:
+                output.append({"reason": "compiler-artifact", "manifest_path": str(source / "sidecar/Cargo.toml")})
+            return subprocess.CompletedProcess(args, 0, stdout="\n".join(map(json.dumps, output)))
+
+        try:
+            install_tag, _, _ = preview.platform_policy()
+            _, _, real_pin = preview.deferral_interpreter()
+        except (OSError, ValueError):
+            install_tag = None
+        for minor, selected in ((13, True), (14, True), (13, False), (14, False)):
+            with self.subTest(minor=minor, selected=selected):
+                calls.clear()
+                tag = f"cp3{minor}-none-linux_x86_64"
+                out = self.root / f"wheel-{minor}-{selected}"
+                pin = real_pin if tag == install_tag else hashlib.sha256(str(minor).encode()).hexdigest()
+                with mock.patch.object(preview, "platform_policy", return_value=(tag, ">=3.13", "glibc fixture")), \
+                        mock.patch.object(preview, "deferral_interpreter",
+                                          return_value=(Path("/fixture/python"), str(minor), pin)) as interpreter, \
+                        mock.patch.object(subprocess, "run", side_effect=fixture_run), \
+                        mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")), \
+                        mock.patch.object(preview, "native_notices", wraps=preview.native_notices) as notices:
+                    wheel = preview.build(repo, out, offline=True, jobs=1, deferral72=selected)
+                self.assertEqual(interpreter.call_count, int(selected))
+                self.assertEqual(len(calls), 1 + int(selected))
+                baseline, source, baseline_env = calls[0]
+                self.assertIn("--locked", baseline)
+                self.assertIn("--release", baseline)
+                self.assertIn("--offline", baseline)
+                self.assertNotIn("--features", baseline)
+                manifests = {source / "crates/flow-cli/Cargo.toml"}
+                if selected:
+                    args, candidate_source, env = calls[1]
+                    offset = baseline.index("--offline")
+                    self.assertEqual(args, baseline[:offset] + ["--features", feature] + baseline[offset:])
+                    self.assertEqual(candidate_source, source)
+                    self.assertEqual(env, dict(baseline_env, RF_DEFERRAL_BUILD_PYTHON_MINOR=str(minor),
+                                               RF_DEFERRAL_BUILD_PYTHON_SHA256=pin))
+                    manifests.add(source / "sidecar/Cargo.toml")
+                self.assertEqual(notices.call_args.args[2], manifests)
+
+                version = f"0.1.0.dev0+g{commit}" + (".deferral72" if selected else "")
+                info = f"rustflow_local_preview-{version}.dist-info"
+                self.assertEqual(wheel.name, f"rustflow_local_preview-{version}-{tag}.whl")
+                with zipfile.ZipFile(wheel) as archive:
+                    names = {"flow_sdk/__init__.py", native, *(f"flow_sdk/{name}" for name in normal)}
+                    if selected:
+                        names.update({sidecar, sidecar + ".sha256", *(f"flow_sdk/{name}" for name in extra)})
+                    self.assertEqual({n for n in archive.namelist() if not n.startswith(info + "/")}, names)
+                    self.assertEqual(archive.read(native), default_bytes)
+                    self.assertIn(f"\nVersion: {version}\n".encode(), archive.read(f"{info}/METADATA"))
+                    self.assertIn(f"\nTag: {tag}\n".encode(), archive.read(f"{info}/WHEEL"))
+                    self.assertEqual(archive.read(f"{info}/entry_points.txt"),
+                                     b"[console_scripts]\nflow = flow_sdk._local_cli:main\n")
+                    prov = json.loads(archive.read(f"{info}/local-preview-source.json"))
+                    self.assertEqual((prov["commit"], prov["tree"], prov["wheel_tag"]), (commit, tree, tag))
+                    self.assertEqual(prov["profile"], "release")
+                    self.assertEqual(prov["cargo"], "fixture cargo")
+                    self.assertEqual(prov["rustc"], f"fixture rustc\nhost: {preview.TARGET}")
+                    self.assertEqual(prov["cargo_lock_sha256"], hashlib.sha256(lock.encode()).hexdigest())
+                    self.assertEqual(prov["native_sha256"], hashlib.sha256(default_bytes).hexdigest())
+                    self.assertEqual(prov["source_archive"], f"rustflow-source-{commit}.tar.gz")
+                    self.assertEqual(prov["source_archive_sha256"],
+                                     hashlib.sha256((out / prov["source_archive"]).read_bytes()).hexdigest())
+                    if selected:
+                        self.assertEqual(archive.read(sidecar), candidate_bytes)
+                        self.assertEqual(archive.read(sidecar + ".sha256"),
+                                         hashlib.sha256(candidate_bytes).hexdigest().encode() + b"\n")
+                        self.assertEqual(prov["kind"], "private-deferral72-wheel")
+                        self.assertEqual(prov["features"], {native: [], sidecar: [feature]})
+                        self.assertEqual(prov["interpreter_sha256"], pin)
+                        self.assertEqual(prov["payload_sha256"],
+                                         {n: hashlib.sha256(archive.read(n)).hexdigest() for n in names})
+                    else:
+                        self.assertTrue({"kind", "features", "interpreter_sha256", "payload_sha256"}.isdisjoint(prov))
+                    self.assertEqual({n.filename for n in archive.infolist() if n.external_attr >> 16 & 0o111},
+                                     {native, sidecar} if selected else {native})
+                    for name in archive.namelist():
+                        mode = 0o755 if name in (native, sidecar) else 0o644
+                        self.assertEqual(stat.S_IMODE(archive.getinfo(name).external_attr >> 16), mode)
+                    record = list(csv.reader(io.StringIO(archive.read(f"{info}/RECORD").decode())))
+                    self.assertEqual({name for name, _, _ in record}, set(archive.namelist()))
+                    self.assertEqual(record[-1], [f"{info}/RECORD", "", ""])
+                    for name, checksum, size in record[:-1]:
+                        data = archive.read(name)
+                        expected = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+                        self.assertEqual((checksum, size), (f"sha256={expected}", str(len(data))))
+                if selected and tag == install_tag:
+                    # Install controlled bytes only. Exercise the exact same
+                    # verification as the later installed lifecycle, not the ELF.
+                    venv = out / "venv"
+                    subprocess.run([sys.executable, "-IB", "-m", "venv", venv], cwd=out, check=True)
+                    python = venv / "bin/python"
+                    subprocess.run([python, "-IB", "-m", "pip", "--isolated", "install", "--no-index",
+                                    "--no-deps", "--no-compile", wheel], cwd=out, check=True)
+                    lifecycle = Path(__file__).with_name("ordinary_deferral_lifecycle.py").resolve()
+                    verify = [python, "-IB", "-c",
+                              f"import runpy; runpy.run_path({str(lifecycle)!r})['verify_package']()"]
+                    env = dict(os.environ, RF_DEFERRAL_WHEEL=str(wheel))
+                    subprocess.run(verify, cwd=out, env=env, check=True)
+                    # The candidate cannot be accepted as an installed exact
+                    # artifact if the retained wheel is replaced after pip.
+                    with wheel.open("ab") as stream:
+                        stream.write(b"fixture tamper")
+                    refused = subprocess.run(verify, cwd=out, env=env, capture_output=True)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(b"expected an exact pip-installed private deferral72 wheel", refused.stderr)
 
 
 if __name__ == "__main__":

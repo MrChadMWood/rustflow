@@ -1,23 +1,27 @@
-"""One CLI/SDK lifecycle for the source fixture and private staged package."""
+"""One CLI/SDK lifecycle for source, private stage and exact installed wheel."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib
+from importlib.metadata import distribution
 import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zipfile
 
 from flow_sdk import _local_deferral as candidate, local
 
 _ENGINE = os.environ.get("RF_DEFERRAL_CANDIDATE_ENGINE")
-_STAGED = os.environ.get("RF_DEFERRAL_STAGED") == "1"
-if _STAGED:
+_WHEEL = os.environ.get("RF_DEFERRAL_WHEEL")
+_PACKAGED = _WHEEL is not None or os.environ.get("RF_DEFERRAL_STAGED") == "1"
+if _PACKAGED:
     from flow_sdk import _local_deferral_package as package
 
     _SDK = package
@@ -71,7 +75,7 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         return [
             _ENGINE if private else _DEFAULT, *([_SELECTOR] if private else []),
             verb, "--db", str(self.db),
-            *([] if verb == "inspect" or (_STAGED and private) else ["--python", sys.executable]),
+            *([] if verb == "inspect" or (_PACKAGED and private) else ["--python", sys.executable]),
             *([] if verb == "inspect" else ["--workers", "1"]),
         ]
 
@@ -304,8 +308,8 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.assertEqual(self.read("SELECT task FROM accepted"), [("z_independent",)])
         self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
 
-    @unittest.skipUnless(_STAGED, "package-only control")
-    def test_staged_authoring_does_not_activate_default_dispatch(self):
+    @unittest.skipUnless(_PACKAGED, "package-only control")
+    def test_package_authoring_does_not_activate_default_dispatch(self):
         self.source.write_text("from flow_sdk.local import task\n@task\ndef plain():\n    return False\n")
         with self.assertRaisesRegex(ValueError, "explicit opt-in"):
             _SDK.run(self.source, self.db)
@@ -313,6 +317,15 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         ordinary = local.run(self.source, self.db)
         self.assertIs(ordinary["tasks"]["plain"]["value"], False)
         self.assertEqual(self.read("PRAGMA user_version"), [(70,)])
+        if _WHEEL is not None:
+            cli_db = self.db.with_name("public-cli.sqlite")
+            result = subprocess.run(
+                [Path(sys.prefix) / "bin/flow", "run", self.source, "--db", cli_db, "--workers", "1"],
+                capture_output=True, timeout=12, check=True,
+            )
+            self.assertIs(json.loads(result.stdout)["tasks"]["plain"]["value"], False)
+            with closing(sqlite3.connect(cli_db.as_uri() + "?mode=ro", uri=True)) as conn:
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchall(), [(70,)])
         result = subprocess.run(
             [_ENGINE, "inspect", "--db", self.db], capture_output=True, timeout=5, check=False,
         )
@@ -327,7 +340,7 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
             local.run(self.source, self.db.with_name("refused.sqlite"))
         self.assertFalse(self.db.with_name("refused.sqlite").exists())
 
-    @unittest.skipUnless(_STAGED, "package-only control")
+    @unittest.skipUnless(_PACKAGED, "package-only control")
     def test_due_package_reentry_refuses_launcher_and_worker_substitutions_before_claim(self):
         self.author(delay=500)
         # `-I` alone would still execute a venv .pth on every worker spawn.
@@ -391,32 +404,78 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
-def verify_stage():
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_installed_wheel(wheel):
+    dist = distribution("rustflow-local-preview")
+    provenance = dist.read_text("local-preview-source.json")
+    prov = json.loads(provenance)
+    version = f"0.1.0.dev0+g{prov['commit']}.deferral72"
+    tag = f"cp3{sys.version_info.minor}-none-linux_x86_64"
+    info = f"rustflow_local_preview-{version}.dist-info"
+    direct = json.loads(dist.read_text("direct_url.json"))
+    expected_hash = direct["archive_info"]["hashes"]["sha256"]
+    if (not wheel.is_absolute() or sha256(wheel) != expected_hash
+            or prov["kind"] != "private-deferral72-wheel" or prov["profile"] != "release"
+            or prov["wheel_tag"] != tag or dist.version != version
+            or prov["cpython"] != sys.version.split()[0]
+            or wheel.name != f"rustflow_local_preview-{version}-{tag}.whl"):
+        raise AssertionError("expected an exact pip-installed private deferral72 wheel")
+    with zipfile.ZipFile(wheel) as archive:
+        if (archive.read(f"{info}/local-preview-source.json") != provenance.encode()
+                or f"Tag: {tag}\n" not in archive.read(f"{info}/WHEEL").decode()
+                or set(prov["payload_sha256"]) != {p for p in archive.namelist() if not p.startswith(info + "/")}):
+            raise AssertionError("wheel provenance, tag or membership mismatch")
+        for name, expected in prov["payload_sha256"].items():
+            mode = 0o755 if name in prov["features"] else 0o644
+            if (stat.S_IMODE(archive.getinfo(name).external_attr >> 16) != mode
+                    or hashlib.sha256(archive.read(name)).hexdigest() != expected):
+                raise AssertionError(f"wheel payload mismatch: {name}")
+    return prov
+
+
+def verify_package():
     venv = Path(sys.prefix)
-    stage = venv.parent
-    prov = json.loads((stage / "stage-source.json").read_bytes())
-    if (prov["kind"] != "private-deferral-stage-not-a-wheel"
-            or _SITE != venv / f"lib/python3.{sys.version_info.minor}/site-packages"
+    repo = Path(__file__).resolve().parents[2]
+    if (_SITE != venv / f"lib/python3.{sys.version_info.minor}/site-packages"
             or Path(local.__file__).parent != _SITE / "flow_sdk"
-            or stage.is_relative_to(Path(__file__).resolve().parents[2])
-            or Path.cwd().is_relative_to(Path(__file__).resolve().parents[2])):
-        raise AssertionError("run with the private staged venv from outside the checkout")
+            or venv.is_relative_to(repo) or Path.cwd().is_relative_to(repo)
+            or not sys.flags.isolated or not sys.dont_write_bytecode):
+        raise AssertionError("run with the private package venv and -IB from outside the checkout")
+    if _WHEEL is None:
+        retained = venv.parent
+        prov = json.loads((retained / "stage-source.json").read_bytes())
+        if prov["kind"] != "private-deferral-stage-not-a-wheel":
+            raise AssertionError("expected a private stage")
+    else:
+        wheel = Path(_WHEEL)
+        retained = wheel.parent
+        prov = verify_installed_wheel(wheel)
+    default, sidecar = "flow_sdk/_bin/flow-local", "flow_sdk/_bin/flow-local-deferral"
+    if (prov["features"] != {default: [], sidecar: ["sqlite-deferral-package-candidate"]}
+            or prov["payload_sha256"][default] == prov["payload_sha256"][sidecar]
+            or (_WHEEL is not None and prov["native_sha256"] != prov["payload_sha256"][default])
+            or (_SITE / (sidecar + ".sha256")).read_text() != prov["payload_sha256"][sidecar] + "\n"
+            or not all(os.access(_SITE / name, os.X_OK) for name in (default, sidecar))):
+        raise AssertionError("private package native feature, pin or executable mismatch")
     for path, expected in [
-        (stage / prov["source_archive"], prov["source_archive_sha256"]),
+        (retained / prov["source_archive"], prov["source_archive_sha256"]),
         (venv / "bin/python", prov["interpreter_sha256"]),
         *((_SITE / name, digest) for name, digest in prov["payload_sha256"].items()),
     ]:
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                raise AssertionError(f"staged provenance mismatch: {path.name}")
+        if sha256(path) != expected:
+            raise AssertionError(f"package provenance mismatch: {path.name}")
 
 
 if __name__ == "__main__":
-    if _STAGED:
-        verify_stage()
+    if _PACKAGED:
+        verify_package()
     if not _ENGINE or not Path(_ENGINE).is_absolute():
         raise SystemExit("Set RF_DEFERRAL_CANDIDATE_ENGINE to the private flow-local binary")
     result = unittest.main(exit=False)
-    if _STAGED:
-        verify_stage()
+    if _PACKAGED:
+        verify_package()
     raise SystemExit(not result.result.wasSuccessful())

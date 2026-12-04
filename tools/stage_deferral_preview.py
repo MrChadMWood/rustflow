@@ -12,11 +12,6 @@ import tempfile
 import build_local_preview as preview
 
 
-FEATURE = "sqlite-deferral-package-candidate"
-SIDECAR = "flow_sdk/_bin/flow-local-deferral"
-EXTRA = ("_local_deferral.py", "_local_deferral_worker.py", "_local_deferral_package.py")
-
-
 def stage(repo, out):
     tag, _, libc = preview.platform_policy()
     if out.is_relative_to(repo):
@@ -25,9 +20,7 @@ def stage(repo, out):
         raise ValueError("staging requires a clean committed checkout")
     commit = preview.git(repo, "rev-parse", "HEAD^{commit}")
     tree = preview.git(repo, "rev-parse", f"{commit}^{{tree}}")
-    interpreter = Path(sys.executable).resolve(strict=True)
-    python_digest = preview.digest(preview.checked_binary(interpreter))
-    minor = str(sys.version_info.minor)
+    interpreter, minor, python_digest = preview.deferral_interpreter()
     out.mkdir(mode=0o700)
     try:
         with tempfile.TemporaryDirectory(prefix="deferral-build-", dir=out.parent) as temporary:
@@ -42,14 +35,14 @@ def stage(repo, out):
                 tar.extractall(source, filter="data")
 
             env = preview.cargo_environment(work)
-            env.update(CARGO_PROFILE_DEV_DEBUG="0", RF_DEFERRAL_BUILD_PYTHON_MINOR=minor,
-                       RF_DEFERRAL_BUILD_PYTHON_SHA256=python_digest)
+            env.update(CARGO_PROFILE_DEV_DEBUG="0")
             rustc = subprocess.check_output(["rustc", "-vV"], cwd=source, env=env, text=True).strip()
             if f"host: {preview.TARGET}" not in rustc.splitlines():
                 raise ValueError(f"stage requires a native {preview.TARGET} Rust toolchain")
             cargo = subprocess.check_output(["cargo", "--version"], cwd=source, env=env, text=True).strip()
             default, baseline = preview.cargo_build(source, env, True, 1, stage=True)
-            binary, candidate = preview.cargo_build(source, env, True, 1, stage=True, stage_feature=FEATURE)
+            binary, candidate = preview.cargo_build(source, env, True, 1, stage=True,
+                                                   deferral_pin=(minor, python_digest))
             licenses, inventory = preview.native_notices(source, Path(env["CARGO_HOME"]), baseline | candidate)
 
             venv = out / "venv"
@@ -58,16 +51,12 @@ def stage(repo, out):
             site = venv / f"lib/python3.{minor}/site-packages"
             if not site.is_dir():
                 raise ValueError("stage requires the standard Linux venv site-packages layout")
-            files = preview.preview_payload(source, default)
-            files.update({f"flow_sdk/{name}": (source / "python/flow_sdk" / name).read_bytes()
-                          for name in EXTRA})
-            files[SIDECAR] = binary
-            files[SIDECAR + ".sha256"] = (preview.digest(binary) + "\n").encode()
+            files = preview.deferral_payload(source, default, binary)
             for name, body in files.items():
                 dest = site / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(body)
-                dest.chmod(0o555 if name in (preview.NATIVE, SIDECAR) else 0o444)
+                dest.chmod(0o555 if name in (preview.NATIVE, preview.DEFERRAL_NATIVE) else 0o444)
             for name, body in licenses.items():
                 dest = out / "licenses" / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +68,7 @@ def stage(repo, out):
                 "registry_build_inputs": inventory, "target": preview.TARGET, "profile": "dev",
                 "cargo": cargo, "rustc": rustc, "libc": libc, "prospective_wheel_tag": tag,
                 "cpython": sys.version.split()[0], "interpreter_sha256": python_digest,
-                "features": {preview.NATIVE: [], SIDECAR: [FEATURE]},
+                "features": {preview.NATIVE: [], preview.DEFERRAL_NATIVE: [preview.DEFERRAL_FEATURE]},
                 "payload_sha256": {name: preview.digest(body) for name, body in files.items()},
             }
             (out / "stage-source.json").write_bytes(preview.json_bytes(provenance))

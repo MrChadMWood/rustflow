@@ -326,22 +326,22 @@ modification of the installation/interpreter, or hostile task bodies.
 No alternate venv layout, custom interpreter wrapper, third-party
 worker dependencies, or deployment launcher is admitted here.
 
-**Build decision for later review:** produce a distinct **opt-in local
-candidate** of the *same distribution* `rustflow-local-preview`, with
+**Build selection (not build or activation approval):** select a distinct
+**opt-in local candidate** of the *same distribution* `rustflow-local-preview`, with
 version `0.1.0.dev0+g<commit>.deferral72`. Keeping the name prevents
 installing two distributions over the same `flow_sdk` namespace. Use
 distinct fresh standard venvs and explicit exact wheel installation; do
 not publish, select through an index, or change the ordinary PEP 517
-default. After coordinator approval, add a separate explicit candidate
-builder selection reusing `build_local_preview.py`'s clean Git archive,
-locked native build, registry notices, provenance and wheel `RECORD`.
-Build the default binary without candidate features and the sidecar with
-the private package feature from the same archive, and mark both executable
-in the wheel ZIP permissions. Add only `_local_deferral.py`,
+default. The direct builder's explicit `--deferral72 --offline` selector
+reuses `build_local_preview.py`'s clean Git archive, locked release builds,
+registry notices, provenance and wheel `RECORD`. It builds the default
+format-70 binary without candidate features and the format-72 sidecar with the
+private package feature from the same archive, and marks both executable in
+the wheel ZIP permissions. It adds only `_local_deferral.py`,
 `_local_deferral_worker.py`, `_local_deferral_package.py`, the sidecar and
-its pin to the normal payload. Bind both native digests and feature sets,
-all package member digests, interpreter executable SHA-256, source
-archive/lock, and actual toolchain to provenance. The existing platform
+its pin to the normal payload. Provenance records both native digests and
+feature sets, every payload digest, interpreter executable SHA-256, source
+archive/lock, and the actual toolchain. The existing platform
 policy yields `cp313-none-linux_x86_64` and
 `cp314-none-linux_x86_64`; provision the exact reviewed base interpreter
 for each lane, not merely one with a matching ABI tag. On each exact
@@ -351,7 +351,9 @@ retry, loss fencing, substitutions while a continuation is due, and
 default-path isolation. Candidate approval and exact dual-ABI testing
 are separate from public authoring/API and installed release approval.
 
-**Current check is stage-only.** `stage_deferral_preview.py` reuses the
+**Native lifecycle evidence is stage-only.** The wheel packaging checks use
+synthetic source and controlled executable bytes, not an actual candidate
+artifact. `stage_deferral_preview.py` reuses the
 preview payload, binary checks, locked Cargo dependency notices and
 source provenance conventions. It builds offline in a private single-job
 target from the clean committed Git archive and writes the payload at its
@@ -379,6 +381,74 @@ engine/worker replacement and an alternate interpreter without adding
 a worker or attempt. The restored approved package then accepts the
 exact checkpoint at epoch two and releases the dependent. A `.pth`
 startup hook is not evaluated on the staged worker route.
+
+### Coordinator handoff: exact offline cp313 and cp314 lanes
+
+Run only after approval, from the clean committed checkout being reviewed.
+Use the exact reviewed interpreter bytes, the pinned Rust toolchain and an
+already provisioned locked Cargo cache. The paths below select the local
+3.13.15 and 3.14.7 interpreters; review the resolved paths and SHA-256 before
+using them. Use distinct scratch directories and venvs; no index, shared target,
+PEP 517 build or default artifact is needed for these private checks.
+
+```sh
+repo="$(pwd -P)"
+py313="$HOME/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13"
+py314=/usr/bin/python3.14
+"$py313" -VV
+"$py314" -VV
+sha256sum "$py313" "$py314"
+
+stage_lane() (
+  set -eu
+  py="$1"
+  scratch="$(mktemp -d "/tmp/opencode/r32-deferral-stage-$2.XXXXXX")"
+  export TMPDIR="$scratch"
+  "$py" -EB "$repo/tools/stage_deferral_preview.py" --out-dir "$scratch/stage"
+  cd "$scratch"
+  env -u RF_DEFERRAL_WHEEL RF_DEFERRAL_STAGED=1 \
+    "$scratch/stage/venv/bin/python" -IB "$repo/tools/tests/ordinary_deferral_lifecycle.py" -v
+)
+
+wheel_lane() (
+  set -eu
+  py="$1"
+  tag="$2-none-linux_x86_64"
+  scratch="$(mktemp -d "/tmp/opencode/r32-deferral-wheel-$2.XXXXXX")"
+  export TMPDIR="$scratch"
+  commit="$(git -C "$repo" rev-parse 'HEAD^{commit}')"
+  wheel="$("$py" -IB "$repo/tools/build_local_preview.py" \
+    --deferral72 --offline --jobs 1 --out-dir "$scratch/pair")"
+  test "$wheel" = "$scratch/pair/rustflow_local_preview-0.1.0.dev0+g$commit.deferral72-$tag.whl"
+  sha256sum "$wheel" "$scratch/pair/rustflow-source-$commit.tar.gz"
+  cd "$scratch"
+  "$py" -IB -m venv "$scratch/venv"
+  PIP_CONFIG_FILE=/dev/null "$scratch/venv/bin/python" -IB -m pip --isolated \
+    --disable-pip-version-check install --no-index --no-deps --no-cache-dir --no-compile "$wheel"
+  RF_DEFERRAL_WHEEL="$wheel" "$scratch/venv/bin/python" -IB \
+    "$repo/tools/tests/ordinary_deferral_lifecycle.py" -v
+)
+```
+
+Run each command separately, leaving a failed lane's evidence intact:
+
+```sh
+stage_lane "$py313" cp313
+stage_lane "$py314" cp314
+# Only after explicit wheel-build approval:
+wheel_lane "$py313" cp313
+wheel_lane "$py314" cp314
+```
+
+Require all eight cases per lane. Before and after the installed cases, the
+driver checks the exact wheel against pip's recorded archive hash, matches
+installed provenance to the wheel, verifies the lane/version, ZIP modes,
+payload and pin, and checks the retained archive and exact venv Python digest.
+The console `flow` and ordinary SDK must still create format 70 and preserve
+`False`; the private path must create format 72 and pass the reopen, retry,
+loss-fencing and substitution cases. Record each artifact pair, interpreter,
+commit and result separately. A staged pass is not an installed pass, and
+neither enables a public authoring or dispatch path.
 
 ## Native verification
 
