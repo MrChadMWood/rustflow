@@ -1,3 +1,4 @@
+use super::super::placement::{RetainedPlacementStatus, RuntimeCompatibility};
 use super::*;
 use flow_core::worker_policy::{
     DefinitionRevision, GroupScope, GroupSelector, Ineligible, Route, TaskGroup, TaskSelection,
@@ -118,6 +119,170 @@ fn assert_not_dispatched(store: &SqliteTaskStore, invocation: &InvocationId) {
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
     ).unwrap();
     assert_eq!((state.as_str(), epoch, attempts), ("ready", 0, 0));
+}
+
+#[test]
+fn retained_explanation_matches_claim_policy_without_dispatching() {
+    let scratch = Scratch::new("retained-placement");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let worker = writer.register_worker("loader").unwrap();
+    let other = writer.register_worker("loader").unwrap();
+    let task = bound(&mut writer, "mapped-instance");
+    let unbound = submit(&mut writer, LOAD, LossPolicy::Hold);
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let explain = |id: &InvocationId, worker: &str| {
+        reader
+            .explain_retained_placement(id, worker)
+            .unwrap()
+            .unwrap()
+    };
+
+    let mut wrong_revision = task.id.clone();
+    wrong_revision.revision = "never-submitted".into();
+    assert_eq!(
+        reader
+            .explain_retained_placement(&wrong_revision, &worker)
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        reader.explain_retained_placement(&task.id, "loader"),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let mut invalid = task.id.clone();
+    invalid.revision.clear();
+    for (id, incarnation) in [(&invalid, worker.as_str()), (&task.id, "")] {
+        assert!(matches!(
+            reader.explain_retained_placement(id, incarnation),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    }
+    let initial = explain(&task.id, &worker);
+    assert_eq!(initial.placement_revision, None);
+    assert_eq!(initial.policy, RetainedPlacementStatus::Unconfigured);
+    assert_eq!(initial.runtime, RuntimeCompatibility::Unknown);
+
+    let mut bad = snapshot(&worker, &blob_digest(b"different executable"));
+    bad.workers.get_mut(&worker).unwrap().capabilities.clear();
+    bad.group_routes[0].1.pools = Some(labels(["other-pool"]));
+    let v1 = writer.activate_placement(None, &bad).unwrap();
+    let report = explain(&task.id, &worker);
+    assert_eq!(report.placement_revision, Some(v1));
+    assert_eq!(report.runtime, RuntimeCompatibility::Unknown);
+    let reasons = PlacementDenial::Incompatible(vec![
+        Ineligible::UnsupportedRevision,
+        Ineligible::PoolMismatch,
+        Ineligible::MissingCapability("executor:python".into()),
+    ]);
+    assert_eq!(
+        report.policy,
+        RetainedPlacementStatus::Denied(reasons.clone())
+    );
+    assert!(matches!(writer.claim(&task.id, &worker, 60_000),
+        Err(CommandError::PlacementDenied(denial)) if denial == reasons));
+    assert_eq!(
+        explain(&task.id, &other).policy,
+        RetainedPlacementStatus::Denied(PlacementDenial::WorkerNotAccepted)
+    );
+    assert_eq!(
+        explain(&unbound.id, &worker).policy,
+        RetainedPlacementStatus::Denied(PlacementDenial::UnboundInvocation)
+    );
+
+    let v2 = writer
+        .activate_placement(Some(v1), &snapshot(&other, &task.definition))
+        .unwrap();
+    let report = explain(&task.id, &other);
+    assert_eq!(report.deployment, *writer.deployment());
+    assert_eq!(report.invocation, task.id);
+    assert_eq!(report.definition, task.definition);
+    assert_eq!(report.worker_incarnation, other);
+    assert_eq!(report.worker_slot, "loader");
+    assert_eq!(report.placement_revision, Some(v2));
+    assert_eq!(report.policy, RetainedPlacementStatus::Compatible);
+    assert_eq!(report.runtime, RuntimeCompatibility::Unknown);
+    assert_eq!(
+        explain(&task.id, &worker).policy,
+        RetainedPlacementStatus::Denied(PlacementDenial::WorkerNotAccepted)
+    );
+    assert_not_dispatched(&reader, &task.id);
+    assert_not_dispatched(&reader, &unbound.id);
+    let admitted = writer.claim(&task.id, &other, 60_000).unwrap().unwrap();
+    assert_eq!(recorded_policy(&reader, &admitted.fence.attempt), Some(v2));
+    // The result does not depend on readiness or the existence of an attempt.
+    assert_eq!(explain(&task.id, &other), report);
+
+    for sql in ["UPDATE deployment SET active = 0", "DELETE FROM deployment"] {
+        writer.conn.execute(sql, []).unwrap();
+        assert!(matches!(
+            reader.explain_retained_placement(&task.id, &other),
+            Err(CommandError::Rejected(Rejection::Inactive))
+        ));
+    }
+}
+
+#[test]
+fn retained_explanation_keeps_one_snapshot_across_policy_commit() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let scratch = Scratch::new("retained-placement-snapshot");
+    let path = scratch.path().join("tasks.db");
+    let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    let worker = writer.register_worker("loader").unwrap();
+    let task = bound(&mut writer, "mapped-instance");
+    let mut policy = snapshot(&worker, &task.definition);
+    let v1 = writer.activate_placement(None, &policy).unwrap();
+    policy.groups.get_mut("loading").unwrap().tasks.clear();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let (before_head, entered) = mpsc::channel();
+    let (committed, after_commit) = mpsc::channel();
+    let mut before_head = Some((before_head, after_commit));
+    reader
+        .conn
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "placement_policy",
+                    ..
+                }
+            ) && let Some((before_head, after_commit)) = before_head.take()
+                && (before_head.send(()).is_err()
+                    || after_commit.recv_timeout(RACE_TIMEOUT).is_err())
+            {
+                return Authorization::Deny;
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    let (observed, v2) = thread::scope(|scope| {
+        let edit = scope.spawn(move || {
+            entered.recv_timeout(RACE_TIMEOUT).unwrap();
+            let v2 = writer.activate_placement(Some(v1), &policy).unwrap();
+            committed.send(()).unwrap();
+            v2
+        });
+        let observed = reader
+            .explain_retained_placement(&task.id, &worker)
+            .unwrap()
+            .unwrap();
+        (observed, edit.join().unwrap())
+    });
+    assert_eq!(observed.placement_revision, Some(v1));
+    assert_eq!(observed.policy, RetainedPlacementStatus::Compatible);
+    let fresh = reader
+        .explain_retained_placement(&task.id, &worker)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.placement_revision, Some(v2));
+    assert_eq!(
+        fresh.policy,
+        RetainedPlacementStatus::Denied(PlacementDenial::Incompatible(vec![
+            Ineligible::OutsideAllowList,
+        ]))
+    );
+    assert_not_dispatched(&reader, &task.id);
 }
 
 #[test]

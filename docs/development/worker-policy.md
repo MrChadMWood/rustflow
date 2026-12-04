@@ -113,15 +113,19 @@ epoch state only.
 
 ## Retained pair inspection and runtime pin authority (WP06)
 
-The staged `d9b1d368` change, not present at development base `61cfb7c2`,
-adds `explain_retained_placement(id, worker_incarnation)` to both native stores.
-It reads one active deployment snapshot: the exact invocation and its binding,
+The native SQLite `SqliteTaskStore::explain_retained_placement(id,
+worker_incarnation)` reads one snapshot on an attached store, including one
+opened with `open_read_only`. It reads the exact invocation and its binding,
 the exact registration and its slot, and the current placement head (not a
-prior attempt's policy). No invocation revision or worker slot fallback is
+prior attempt's policy). A missing or inactive attached deployment is rejected,
+as are malformed identities. No invocation revision or worker slot fallback is
 allowed. An unregistered incarnation is stale; a registered incarnation omitted
 from an active policy is denied. With a valid registration, an absent invocation
 returns `None`. The query separates `Unconfigured`, declared `Compatible`, and
-`Denied` using the claim predicate; its runtime result is always `Unknown`.
+`Denied` using the same policy evaluation as claim; its runtime result is
+always `Unknown`. This is a native inspection seam, not an installed API.
+PostgreSQL parity remains a follow-on; the staged `d9b1d368` change is not
+current PostgreSQL evidence.
 
 ### Decision: retain the requirement and observation separately
 
@@ -162,8 +166,14 @@ an admission rule for existing unpinned routes.
   accepting that incarnation in placement. Bind immutably to the deployment
   and exact worker incarnation; changing the runtime requires a new
   registration. These are trusted deployment observations, not remote
-  attestation. Current `register_worker` records the incarnation and logical
-  slot, not the observation; the launcher-to-registration binding is new work.
+  attestation. The next worker-side seam is binding the launcher's measured
+  observation durably in the native worker registration transaction, keyed to
+  the active deployment and the newly allocated incarnation. Current
+  `register_worker_in_transaction` records the incarnation and logical slot,
+  not the observation. It is also used by `configure_local_preview`, so the
+  persistence change needs a coordinated trusted registration input rather
+  than making a pin mandatory for the existing unpinned routes. This is
+  separate from the retained read seam.
 
 `TaskPlacement` capabilities, `PolicySnapshot` support declarations and the
 ordinary runner's projection of both sides from the proposed DAG are not these
@@ -173,7 +183,7 @@ a version string, a path, or an earlier incarnation.
 
 ### One concrete retained query
 
-Extend the staged SQLite retained-pair fixture: in its `deployment`, submit
+Extend the SQLite retained-pair test: in its `deployment`, submit
 `(one-run, run-v1, mapped-instance)` for `pipeline.load` with definition
 `sha256:0f7283ea438cc5a5df8e69813ca5b2f2ef94dd10739ad8b7cbd2b054175d7264`
 (the fixture's `blob_digest(b"pipeline.load executable v1")`) and capability
@@ -192,10 +202,10 @@ tree  = sha256:6ebc62f0d78b5b5356b1a4c05e0d99789d080c262933a2bc8ea5161a984e8644
 ```
 
 The read-only query `explain_retained_placement((one-run, run-v1,
-mapped-instance), W2)` should report `v2`, declared `Compatible`, and runtime
-`Match` for this class. The staged code demonstrates the declared match but
-reports runtime `Unknown`. Exercise the following controls on the same pair
-without claiming anything:
+mapped-instance), W2)` currently reports `v2`, declared `Compatible`, and
+runtime `Unknown`. A future implementation should report runtime `Match` for
+this class only when both exact pins are retained and equal. Exercise the
+following controls on the same pair without claiming anything:
 
 | Retained runtime evidence | Expected runtime result |
 | --- | --- |
@@ -216,14 +226,12 @@ fence and verify the actual image and import tree at the launch gate; a
 retained observation is not proof that the next process will execute with
 that runtime.
 
-This is a producer/consumer decision and fixture specification, not an
-implemented positive runtime query. It neither enables public or PostgreSQL
-dispatch nor qualifies the installed runner or WP06.
+The runtime pin producer/consumer design and positive runtime fixture are
+follow-on work. The current declared match and runtime `Unknown` do not enable
+dispatch or qualify the installed runner or WP06.
 
 Focused behavioral tests:
 
 ```sh
-cargo test -p flow-core --test worker_policy --locked
-cargo test -p flow-store --lib native_task::tests::placement --locked
-bash tools/test-native-postgres.sh
+cargo test --offline --locked -p flow-store --lib native_task::tests::placement
 ```
