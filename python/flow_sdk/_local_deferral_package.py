@@ -1,4 +1,4 @@
-"""Private opt-in for the staged format-72 sidecar; not a public SDK API."""
+"""Private launch adapter for the explicit format-72 SDK and CLI route."""
 
 import hashlib
 from pathlib import Path

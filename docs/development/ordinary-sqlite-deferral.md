@@ -1,4 +1,69 @@
-# SQLite ordinary cooperative deferral: private native candidate
+# SQLite ordinary cooperative deferral
+
+## Supported opt-in selector candidate
+
+This source candidate exposes a bounded SQLite route for review. It does not
+qualify a new installed artifact or add capability to the default wheel.
+It requires the explicitly selected `deferral72` package in a private standard
+Linux x86-64 venv with the exact reviewed CPython 3.13 or 3.14 executable.
+
+Save this trusted source as `poll.py`:
+
+```python
+from flow_sdk.local import defer, task
+
+
+@task(deferral="checkpoint_v1")
+def poll(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=3000, checkpoint=b'{"cursor":7}')
+    assert checkpoint == b'{"cursor":7}'
+    return 42
+
+
+@task(inputs={"value": "poll"})
+def downstream(value):
+    return value + 1
+```
+
+```sh
+flow run poll.py --db poll.sqlite --deferral
+flow inspect --db poll.sqlite --deferral
+# At or after eligible_at_ms, in a fresh process:
+flow resume poll.py --db poll.sqlite --deferral
+```
+
+`run` submits to a fresh format-72 database. If the wake is still in the
+future the command exits 1 with a report; `poll` is `deferred` with an
+absolute SQLite `eligible_at_ms`, and `downstream` has not run. `inspect`
+exits 0 and reads no task source or checkpoint bytes. With the exact
+original source, a due `resume` passes the same bytes into a new dispatch,
+then releases the dependent with result `43`. No command sleeps until a
+future wake. SDK equivalents are `flow_sdk.local.run(source, db, deferral=True)`,
+`inspect(db, deferral=True)` and `resume(source, db, deferral=True)`. An
+incomplete SDK execution raises `LocalRunIncomplete` with `.report`.
+
+| Selection and operands | Result |
+| --- | --- |
+| No selector / `deferral=False`, ordinary source and matching supported backend/format | Unchanged ordinary route; SQLite uses format 70, even with the sidecar present. |
+| No selector / `deferral=False`, opted-in source or format-72 DB | Refused; neither source nor DB selects a capability. |
+| `--deferral` / `deferral=True`, correct package, `run SOURCE --db NEW`, one or two workers | One unconfigured scalar Python DAG with exactly one `checkpoint_v1` root. |
+| Same selector and package, `inspect --db EXISTING` / `resume SOURCE --db EXISTING` | Only the matching format-72 authored route; resume requires exact original source and one or two workers. |
+| Selector on a default wheel, missing/changed sidecar, or wrong SQLite format (including 70/71) | Refused without fallback. |
+| Selector plus PostgreSQL, retained name, YAML, placement, artifact root, or max-attempts | Refused. Objects/codecs, assets, non-default trigger rules and protected routes are outside this DAG subset. |
+| Selector on other commands (including plan, rerun, resume-linked, cancel and restore), or caller engine/interpreter/worker path | Unsupported; no such flag or operand is admitted. |
+
+`checkpoint_v1` uses only `*, checkpoint` on one scalar root. Return `defer`
+from the initial dispatch to end it cooperatively; the checkpoint is a
+canonical JSON object in `bytes` (at most 2,048 bytes in this route), and
+the delay is 1–60,000 ms. No second deferral or cold restart of a deferred
+task is allowed. An original absolute `deadline_at_ms` still bounds admission
+and acceptance after restart. An explicitly classified retry keeps its
+original policy and, after deferral, the same checkpoint. An uncertain
+attempt is held, not retried. Use only trusted short tasks; deferral does not
+certify external effects or serialize a stack.
+
+## Native and transport contract
 
 **Review status:** opt-in Linux native SQLite format 72. Default development
 and installed dispatch stay at format 70. R32-M2-02 / r3.2 plan §6.2;
@@ -13,7 +78,7 @@ its first segment. Dependencies and the optional existing retry policy and
 absolute cutoff stay pinned to the invocation. Exclude placement, linked
 rerun, artifact/object and named routes, all_done on the deferring task,
 assets/capture/consumption, protected gates, write scopes and restore. No new
-queue, public command, standard Python wire, PostgreSQL, or installed activation.
+queue, standard Python wire, PostgreSQL, or default installed activation.
 
 A private trusted adapter consumes the worker's explicit cooperative end
 only after it has returned and stopped work for this segment, including
@@ -261,9 +326,8 @@ unchanged checkpoint and absolute cutoff, and a dependent released only by
 success. It races two reopened controllers, rejects changed plans and
 malformed, missing or additional retained evidence before registration,
 and kills a controller after the private claim to verify hold without
-replay. This remains a private short-exchange route, not public or installed
-qualification. The staged package below checks a launcher binding for the
-same authoring subset without approving it as public authoring.
+replay. These private source entry points are not the public spelling or
+installed qualification. The package route below uses the same bounded subset.
 
 Run the source-only ordinary process journey using the private interpreter
 prepared above:
@@ -298,8 +362,9 @@ accepts only `__sqlite_deferral_candidate {run,inspect,resume}`, using a
 separate fresh format-72 SQLite database. The private
 `flow_sdk._local_deferral_package` invokes this fixed sibling after checking
 its packaged digest; it has no `engine=`, `python=`, PATH search, environment
-override, or fallback. No default `flow` command, SDK export, ordinary
-`@task` opt-in, feature autodetection, or default wheel changes.
+override, or fallback. The ordinary `flow` and `flow_sdk.local` selectors
+above are thin callers of this adapter. The default wheel still does not
+contain the adapter or sidecar, and ordinary dispatch never looks for them.
 
 The sidecar accepts no worker launcher operand. It finds the exact
 `flow_sdk` under its own standard Linux venv
@@ -438,15 +503,20 @@ wheel_lane "$py313" cp313
 wheel_lane "$py314" cp314
 ```
 
-Require all eight cases per lane. Before and after the installed cases, the
+Require all ten cases per lane on the selector candidate (not the earlier
+private wheel cut). The installed CLI checks use the exact wheel's `bin/flow`;
+the stage runs the same console entry point as `python -IB -m flow_sdk._local_cli`
+because staging does not generate a console script. Before and after the installed cases, the
 driver checks the exact wheel against pip's recorded archive hash, matches
 installed provenance to the wheel, verifies the lane/version, ZIP modes,
 payload and pin, and checks the retained archive and exact venv Python digest.
 The console `flow` and ordinary SDK must still create format 70 and preserve
-`False`; the private path must create format 72 and pass the reopen, retry,
-loss-fencing and substitution cases. Record each artifact pair, interpreter,
-commit and result separately. A staged pass is not an installed pass, and
-neither enables a public authoring or dispatch path.
+`False`; `--deferral` and `deferral=True` must create format 72 and pass the
+reopen, retry, loss-fencing and substitution cases. Require both format
+directions, malformed authoring and retained evidence, unsupported option
+combinations, and refusal with the candidate payload temporarily absent.
+Record each artifact pair, interpreter,
+commit and result separately. A staged pass is not an installed pass.
 
 ### Verified private wheel cut
 
@@ -466,8 +536,8 @@ registration or claim. Ordinary `flow` and SDK dispatch still used format 70.
 
 Both interpreter pins and artifact manifests were verified before and after
 the installed checks. This verifies the private launcher and lifecycle on
-these artifacts. Public API review and a supported release packaging decision
-remain open.
+these artifacts, not the selectors in this source candidate. Public API
+review and qualification of any new artifact remain open.
 
 ## Native verification
 

@@ -24,8 +24,8 @@ _PACKAGED = _WHEEL is not None or os.environ.get("RF_DEFERRAL_STAGED") == "1"
 if _PACKAGED:
     from flow_sdk import _local_deferral_package as package
 
-    _SDK = package
-    _ENGINE_KW = {}
+    _SDK = local
+    _ENGINE_KW = {"deferral": True}
     _SITE = Path(package.__file__).absolute().parents[1]
     _ENGINE = _SITE / "flow_sdk/_bin/flow-local-deferral"
     _DEFAULT = _SITE / "flow_sdk/_bin/flow-local"
@@ -54,6 +54,12 @@ def wait_for(at):
         time.sleep(0.01)
 
 
+def console():
+    if _WHEEL is not None:
+        return [Path(sys.prefix) / "bin/flow"]
+    return [sys.executable, "-IB", "-m", "flow_sdk._local_cli"]
+
+
 class OrdinaryDeferralLifecycle(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -68,6 +74,9 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
                 .replace("def independent", "def z_independent")
                 .replace("@task\ndef z_independent", f"@task(deadline_at_ms={cutoff})\ndef z_independent")
                 .replace("delay_ms=2000", f"delay_ms={delay}"))
+        if _PACKAGED:
+            text = text.replace("from flow_sdk._local_deferral import defer",
+                                "from flow_sdk.local import defer")
         self.source.write_text(mutate(text), encoding="utf-8")
         return cutoff
 
@@ -83,10 +92,17 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         return local._encode(candidate._execution_plan(self.source))
 
     def cli(self, verb, code, *, private=True, frame=None):
-        if frame is None and verb != "inspect":
-            frame = self.plan()
+        if _PACKAGED and frame is None:
+            args = [
+                *console(), verb, *([] if verb == "inspect" else [self.source, "--workers", "1"]),
+                "--db", self.db, *(["--deferral"] if private else []),
+            ]
+        else:
+            args = self.argv(verb, private=private)
+            if frame is None and verb != "inspect":
+                frame = self.plan()
         result = subprocess.run(
-            self.argv(verb, private=private), input=frame, capture_output=True, timeout=12,
+            args, input=frame, capture_output=True, timeout=12,
             check=False,
         )
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
@@ -162,7 +178,9 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         original = self.source.read_text(encoding="utf-8")
         self.source.write_text(original.replace("return 42", "return 91"), encoding="utf-8")
         before_mismatch = self.authority()
-        self.assertIn(b"resume plan does not match the retained ordinary DAG", self.cli("resume", 2))
+        expected = (b"no usable report" if _PACKAGED
+                    else b"resume plan does not match the retained ordinary DAG")
+        self.assertIn(expected, self.cli("resume", 2))
         self.assertEqual(self.authority(), before_mismatch)
         self.source.write_text(original, encoding="utf-8")
 
@@ -311,21 +329,22 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
     @unittest.skipUnless(_PACKAGED, "package-only control")
     def test_package_authoring_does_not_activate_default_dispatch(self):
         self.source.write_text("from flow_sdk.local import task\n@task\ndef plain():\n    return False\n")
-        with self.assertRaisesRegex(ValueError, "explicit opt-in"):
-            _SDK.run(self.source, self.db)
+        with self.assertRaisesRegex(ValueError, "explicit checkpoint_v1 opt-in"):
+            _SDK.run(self.source, self.db, **_ENGINE_KW)
         self.assertFalse(self.db.exists())
         ordinary = local.run(self.source, self.db)
         self.assertIs(ordinary["tasks"]["plain"]["value"], False)
         self.assertEqual(self.read("PRAGMA user_version"), [(70,)])
-        if _WHEEL is not None:
-            cli_db = self.db.with_name("public-cli.sqlite")
-            result = subprocess.run(
-                [Path(sys.prefix) / "bin/flow", "run", self.source, "--db", cli_db, "--workers", "1"],
-                capture_output=True, timeout=12, check=True,
-            )
-            self.assertIs(json.loads(result.stdout)["tasks"]["plain"]["value"], False)
-            with closing(sqlite3.connect(cli_db.as_uri() + "?mode=ro", uri=True)) as conn:
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchall(), [(70,)])
+        self.assertIs(self.cli("inspect", 0, private=False)["plain"]["value"], False)
+        self.assertIs(self.cli("resume", 0, private=False)["plain"]["value"], False)
+        cli_db = self.db.with_name("public-cli.sqlite")
+        result = subprocess.run(
+            [*console(), "run", self.source, "--db", cli_db, "--workers", "1"],
+            capture_output=True, timeout=12, check=True,
+        )
+        self.assertIs(json.loads(result.stdout)["tasks"]["plain"]["value"], False)
+        with closing(sqlite3.connect(cli_db.as_uri() + "?mode=ro", uri=True)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchall(), [(70,)])
         result = subprocess.run(
             [_ENGINE, "inspect", "--db", self.db], capture_output=True, timeout=5, check=False,
         )
@@ -335,10 +354,82 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
             capture_output=True, timeout=5, check=False,
         )
         self.assertEqual((result.returncode, result.stdout), (2, b""))
+        before = self.read("SELECT * FROM attempt"), self.read("SELECT * FROM worker")
         self.author()
+        self.cli("inspect", 2)
+        self.cli("resume", 2)
+        with self.assertRaises(local.LocalCommandError):
+            local.inspect(self.db, deferral=True)
+        with self.assertRaises(local.LocalCommandError):
+            local.resume(self.source, self.db, deferral=True)
+        self.assertEqual((self.read("SELECT * FROM attempt"), self.read("SELECT * FROM worker")), before)
+        self.edit_retained("PRAGMA user_version=71")
+        self.cli("inspect", 2)
+        self.cli("resume", 2)
+        self.assertEqual(self.read("PRAGMA user_version"), [(71,)])
+        self.assertEqual((self.read("SELECT * FROM attempt"), self.read("SELECT * FROM worker")), before)
         with self.assertRaises(ValueError):
             local.run(self.source, self.db.with_name("refused.sqlite"))
         self.assertFalse(self.db.with_name("refused.sqlite").exists())
+
+    @unittest.skipUnless(_PACKAGED, "package-only control")
+    def test_public_selector_refuses_wrong_routes_and_malformed_authoring(self):
+        self.author()
+        sqlite = ["--db", self.db, "--deferral"]
+        for args in (
+            ["run", self.source, "--postgres", "--deferral"],
+            ["resume", self.source, "--postgres", "--deferral"],
+            ["inspect", "--postgres", "--deferral"],
+            ["run", "--retained", "owner", "--deferral"],
+            ["inspect", "--retained", "owner", "--deferral"],
+            *(
+                ["run", self.source, *sqlite, f"--{opt}", "1"]
+                for opt in ("yaml", "placement", "artifact-root", "max-attempts", "engine", "python")
+            ),
+            ["resume", self.source, *sqlite, "--artifact-root", "unused"],
+            ["plan", self.source, "--deferral"],
+            ["cancel", "poll", *sqlite],
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run([*console(), *args], capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout), (2, b""), result.stderr)
+                self.assertFalse(self.db.exists())
+        for options in (
+            {"postgres": True}, {"yaml": "missing"}, {"placement": {}},
+            {"artifact_root": ""}, {"max_attempts": 1}, {"deferral": "False"},
+            {"deferral": 1}, {"workers": True},
+        ):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                local.run(self.source, self.db, **({"deferral": True} | options))
+        self.author(mutate=lambda text: text.replace('"checkpoint_v1"', 'True'))
+        self.assertIn(b'literal "checkpoint_v1"', self.cli("run", 2))
+        with self.assertRaisesRegex(ValueError, 'literal "checkpoint_v1"'):
+            local.run(self.source, self.db, deferral=True)
+        self.assertFalse(self.db.exists())
+
+    @unittest.skipUnless(_PACKAGED, "package-only control")
+    def test_default_payload_without_capability_refuses_opt_in(self):
+        self.author()
+        # Simulate the default payload, without building/installing a second
+        # wheel or mocking the SDK. Fresh processes cannot reuse cached imports.
+        sdk = _SITE / "flow_sdk"
+        hidden = self.db.parent / "hidden"
+        hidden.mkdir()
+        removed = []
+        try:
+            for path in (*sdk.glob("_local_deferral*.py"), _ENGINE, _ENGINE.with_suffix(".sha256")):
+                path.rename(hidden / path.name)
+                removed.append(path)
+            self.assertIn(b"requires the opt-in deferral72 package", self.cli("run", 2))
+            self.assertIn(b"requires the opt-in deferral72 package", self.cli("inspect", 2))
+            self.assertIn(b"requires the opt-in deferral72 package", self.cli("resume", 2))
+            self.assertFalse(self.db.exists())
+            self.source.write_text("from flow_sdk.local import task\n@task\ndef plain(): return False\n")
+            self.assertIs(self.cli("run", 0, private=False)["plain"]["value"], False)
+            self.assertEqual(self.read("PRAGMA user_version"), [(70,)])
+        finally:
+            for path in reversed(removed):
+                (hidden / path.name).rename(path)
 
     @unittest.skipUnless(_PACKAGED, "package-only control")
     def test_due_package_reentry_refuses_launcher_and_worker_substitutions_before_claim(self):
@@ -357,8 +448,9 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         fake.write_text(f'#!/bin/sh\n: > "{marker}"\nexit 99\n')
         fake.chmod(0o700)
         frame = self.plan()
-        with self.assertRaises(TypeError):
-            _SDK.resume(self.source, self.db, engine=fake)
+        for operand in ("engine", "python"):
+            with self.subTest(operand=operand), self.assertRaises(TypeError):
+                local.resume(self.source, self.db, deferral=True, **{operand: fake})
         refusal = subprocess.run(
             [*self.argv("resume"), "--python", fake], input=frame, capture_output=True,
             timeout=5, check=False,
@@ -380,22 +472,26 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
 
         with replaced(_ENGINE, fake.read_bytes()):
             with self.assertRaisesRegex(local.LocalCommandError, "engine binding refused"):
-                _SDK.resume(self.source, self.db)
+                _SDK.resume(self.source, self.db, **_ENGINE_KW)
         with replaced(Path(sys.prefix) / "bin/python", fake.read_bytes()):
-            self.assertIn(b"package or interpreter binding refused", self.cli("resume", 2))
+            with self.assertRaises(local.LocalCommandError):
+                _SDK.resume(self.source, self.db, **_ENGINE_KW)
+            self.assertIn(b"package or interpreter binding refused", self.cli("resume", 2, frame=frame))
         worker = _SITE / "flow_sdk/_local_deferral_worker.py"
         # Keep the identical byte count so this must check content, not size.
         with replaced(worker, worker.read_bytes().replace(b"Private", b"Forged ", 1)):
-            self.assertIn(b"package or interpreter binding refused", self.cli("resume", 2))
+            with self.assertRaises(local.LocalCommandError):
+                _SDK.resume(self.source, self.db, **_ENGINE_KW)
         shadow = worker.with_suffix(".so")
         try:
             shadow.touch(exist_ok=False)
-            self.assertIn(b"package or interpreter binding refused", self.cli("resume", 2))
+            with self.assertRaises(local.LocalCommandError):
+                _SDK.resume(self.source, self.db, **_ENGINE_KW)
         finally:
             shadow.unlink(missing_ok=True)
         self.assertFalse(marker.exists())
         self.assertEqual(self.authority(), before)
-        final = _SDK.resume(self.source, self.db)["tasks"]
+        final = _SDK.resume(self.source, self.db, **_ENGINE_KW)["tasks"]
         self.assertEqual(final["poll"]["value"], 42)
         self.assertEqual(final["dependent"]["value"], 43)
         self.assertEqual(self.read("SELECT epoch, state FROM attempt WHERE task='poll'"),
