@@ -365,6 +365,8 @@ class LaunchAssignment:
             if (type(plan_bytes) is not bytes or not 0 < len(plan_bytes) <= _MAX_LAUNCH
                     or "sha256:" + hashlib.sha256(plan_bytes).hexdigest() != pinned.plan_sha256):
                 raise AssignmentError("DB-host registration plan bytes mismatch")
+            if not callable(connect_once):
+                raise AssignmentError("no deployment-owned DB-host registration connector")
             _live(self.cutoff_ns)
             ack = connect_once(pinned, plan_bytes, self.cutoff_ns)
             _live(self.cutoff_ns)
@@ -374,6 +376,28 @@ class LaunchAssignment:
             ack.registration.validate(self._store._plan, self.slot)
             self._registration_ack.append(ack)
             return ack
+
+    def start_registered_preselected(self, *, registration, plan_bytes, connect_once, grant, endpoints, start,
+                                     decoder_sha256=None):
+        """DB-host launcher only: feed this debit's live registration ACK into one launch.
+
+        `connect_once` is the trusted synchronous adapter, not a transport
+        supplied by the caller. The operator supplies the usual private worker
+        grant except for `worker`, which must come from this call's ACK. Take
+        ownership of the worker endpoints even if registration fails.
+        """
+        with ExitStack() as owned:
+            ports = tuple(owned.enter_context(endpoint) for endpoint in endpoints)
+            if type(grant) is not dict or "worker" in grant:
+                raise AssignmentError("registered launch requires an unbound worker grant")
+            ack = self.start_db_host_registration(
+                registration=registration, plan_bytes=plan_bytes, connect_once=connect_once,
+            )
+            pins = ack.registration
+            return self._start_preselected(
+                pins.plan_sha256, pins.invocation, ack.worker, pins.predecessors,
+                {**grant, "worker": ack.worker}, ports, start, decoder_sha256,
+            )
 
     def start_preselected(self, *, plan_digest, invocation, worker, predecessors, grant, endpoints, start,
                           decoder_sha256=None):
