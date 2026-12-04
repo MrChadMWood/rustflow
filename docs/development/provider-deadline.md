@@ -589,6 +589,168 @@ each pin and accepted receipt by TLS under the separate recovery UID after
 removing each attempt directory. Neither an earlier installed result nor a
 pass of the preflight's unit tests covers this exact composed run.
 
+#### Production join for one preselected shared launch
+
+This is the implementation handoff for R32-M2-01 (installed shared access,
+including R32-WP05) and R32-M3-03 (lost acknowledgement, R32-P03/P22). Source
+cut `34afd347` already includes the per-operation worker imports from
+`dbdd59ee`. The missing producer is a deployment-owned provisioner feeding
+`LaunchAssignment.start_preselected` and the assigned DB-host publication
+owner. Use this existing private entry for the first bounded strict JSON v1
+route. Public shared dispatch remains refused.
+
+**Charge the actual SQL owners.** Keep the dedicated PostgreSQL 16 profile.
+The operator pins the instance/service generation, cluster system identifier,
+database name and OID, and native namespace/incarnation before issuing
+allowances. One authorized issuer per slot, with disjoint allotments across
+hosts, spends the whole slot before launch; a local assignment directory does
+not arbitrate another host's copy. Size ordinary, renewal, independent recovery
+and operator allotments together, including pending authentication and unknown
+backend disposition. In the selected profile use PostgreSQL reserved-connection
+admission for the bounded renewal and recovery lanes, with no usable membership
+for ordinary roles. The operator must budget those lanes separately even
+though PostgreSQL does not partition its reserved slots by role.
+The [disposable saturation case](postgres-native-recovery-reserve-fixture.md)
+exercises native recovery in one fixture allocation; it does not size or
+provision these production allotments.
+
+- **DB-host setup and plan/registration — three starts.**
+  `publisher_owner::replacement_provision` opens two synchronous Unix clients
+  for native initialization and inventory/role setup.
+  `attempt_fenced_fixture::provision_installed_shared_worker_plan` opens one
+  for `submit_shared_object_plan_with_deadlines` and `register_worker`. Keep
+  this split on the DB host: the operator-owned provisioner should use bounded,
+  pre-debited owners at these three connection sites, with a fixed peer
+  socket/port, exact database and setup or registration role. Reuse the native
+  commands; replace the synchronous fixture connector at this boundary.
+  Pin the exact plan bytes and native task cutoffs, and return acknowledged
+  invocation IDs and worker incarnations. Attach and multiple registrations
+  on the same client add no starts. A separate verification, readiness scan,
+  or health/inspection client needs its own debit. The worker is preselected
+  and has no readiness dial.
+- **Worker renewal and claim — one start each.** `operator_worker::run` opens
+  `ReservedControl::attach_tls` before `claim_ordinary_once_tls`, with its own
+  login for each. Renewal stays on the attached owner under the confirmed
+  window; claim matches the selected deployment, invocation and worker
+  incarnation with the supplied lease duration. An unknown claim grants no
+  task launch.
+- **Retained predecessor — two starts only if selected.** `inventory::reopen`
+  via `FixtureEndpoint::Tls` uses the input-discovery login and the claim's
+  exact predecessor commit in the selected deployment. `Acceptance::attach_tls`
+  uses the input-replay login for `PreparedOrdinary::replay` through
+  `resolve_claimed_input`. Discovery needs scoped inventory reads. The replay
+  needs native reads and the existing `UPDATE (singleton)` lock privilege,
+  with no completion-table writes. These two worker logins are separate from
+  independent recovery.
+- **DB-host publication — three starts.** After the launcher durably binds
+  the exact acknowledged fence to the assigned commit,
+  `flow-publication-owner --assigned` imports one start each for
+  `inventory::allocate_cluster_publisher`, `publish_bound` in the restricted
+  peer child, and `retire_bound_publisher`. Pin cluster/database,
+  namespace/incarnation, attempt and commit, full fence, local Unix
+  socket/port, issuer/publisher/retirement roles and peer UID/GID mappings.
+  The DB-host operator provides the scope file, private one-spend directory,
+  forced key and each exact role. The existing catalog operations require a
+  reviewed privileged operator binding; do not copy fixture grants to a worker.
+- **Worker final acceptance — one start.** After a fresh publication ACK,
+  `operator_worker::run` opens `Acceptance::attach_tls` with its acceptance
+  login. Preflight and fenced completion use that owner; the exact-version
+  verification GET between them is provider I/O and adds no SQL start.
+- **Independent recovery — two starts; separate exact retirement — one.**
+  Authorize a recovery caller with the original durable binding and its own
+  trusted endpoint and metadata logins. Give `inventory::reopen` and
+  `PreparedOrdinary::replay` distinct discovery and native oracle owners.
+  Match the returned pin and receipt to the original attempt/commit and exact
+  invocation/bundle. `replacement_receipt_caller` demonstrates the call pattern
+  but hard-codes fixture endpoint, roles and UID. Reserve another DB-host start
+  for exact `retire_bound_publisher` if the issuer is lost; the installed owner
+  has no retirement-only entry. Neither read nor retirement reruns the issuer
+  or takes the recovery slot's new key as the lookup commit.
+
+Every TLS start imports the provisioner's exact numeric address and port, TLS
+certificate DNS name, DER CA, database and per-operation SCRAM role/secret.
+Native attach checks format and deployment; the operator pins service
+generation and database OID outside the worker frame.
+`Session::connect_tls` spends just before `TcpStream::connect`, and the
+guarded `Session::connect_peer` just before `UnixStream::connect`. The
+provisioner must ensure equivalent pre-dial enforcement for the bootstrap
+clients it owns. `StartupAllowance::provisioned_once()` trusts the importer:
+it enforces single use in-process, not the authority to issue an allowance.
+There is no DNS lookup, retry, reconnect, alternate route or fallback for a
+remote SQL operation. Even a pre-authentication failure spends the start;
+even if validation fails before the dial, the durably debited slot is held.
+Plan/registration unknown leaves the selection unavailable pending exact
+operator observation. Lost claim, renewal or publication authority stops the
+next effect; a lost final SQL ACK leaves the original operation unknown until
+exact replay confirms it or independent evidence establishes abort. No pin
+or receipt miss, socket close, role retirement or local reap refunds a start
+or authorizes repeat.
+
+**Positive provisioner-to-worker example.** Assume the operator has confirmed
+the exact retained `produce` → `consume` plan and both worker registrations.
+For the input-free `produce`, with six starts in its allocated slot, the
+host launcher takes the current serving store from
+`SqlEpochAdmission.current_assignments()` and calls
+`debit(producer_slot, cutoff_ns=local_cutoff_ns)` once. The slot's SQL split is
+three worker starts plus three DB-host starts; a uniform eight-start slot is
+also valid and its unused two remain charged. Use the acknowledged
+`{"run": ..., "revision": ..., "task": "produce"}` and worker incarnation,
+not a locally synthesized registration. Construct the one frame using:
+
+- `plan`, `plan_sha256` over the exact UTF-8 bytes, and `decoder_sha256`
+  from the local measured launch and independently approved SDK input;
+  `invocation`, `worker`, `deployment`, `commit` and `cutoff_ns` from the
+  confirmed selection and original debit.
+- `startup_budget: {"renewal":1,"claim":1,"discovery":0,"replay":0,"acceptance":1}`,
+  `stage_bytes` and `fds` from the allocation. Fill `address`, `server_name`,
+  `database`, `ca_der` (a byte array) and the `claim`, `renewal`, `acceptance`
+  login objects (`role`, `password`) from the operator's private bindings.
+  Supply structurally valid noncredentials for the unused `discovery` and
+  `replay` login objects, as in the reserve fixture. No recovery password
+  belongs in this frame.
+- `lease_ms` (e.g. 12000), `bucket`, `provider_path`, `provider_uid`, `task_uid`
+  and the fresh 16-byte `ticket` from the local provisioner. Create fresh
+  connected task/provider seqpackets and the publication datagram; the
+  operator retains only their opposite ends.
+
+The integration point is the positive `execute` handoff in
+`tools/tests/installed_shared_worker.py::journey`: the deployment launcher
+replaces that fixture's source of bindings and calls the same
+`start_preselected(plan_digest=…, invocation=…, worker=…, predecessors=0,
+decoder_sha256=…, grant=…, endpoints=(task, provider, publisher), start=…)`.
+The callback starts the fixed installed `flow-shared-worker --assigned-stdio
+OPERATOR_UID OPERATOR_GID` as the separate caller principal, with only the
+queued socket as stdin and no extra inherited FDs. The trusted launcher
+checks and persists the selection, not the credentials; it must source
+endpoint, role and other grant fields itself. On the matching claim reply it
+calls `bind_acknowledged` and `allocate_publisher`, binds the DB-host scope
+through the authorized operator and returns `A` to the worker when that
+handoff is ready. The bound task launcher and
+`AttemptProviderOwner.provision_assigned_for_caller` use that same assignment
+and cutoff. One fresh `F` after publication/retirement opens acceptance.
+The positive result is one body, one PUT, one exact verification GET and one
+native receipt/outbox entry for the assigned commit. Keep admission, scoped
+binding and exact receipt as the evidence chain. A dependent launch uses its
+own eight-start slot (five worker starts, three DB-host starts) and takes the
+input commit from its acknowledged claim; it has no producer grant or
+credentials. This example specifies the production join; the product
+provisioner, owner bindings and independent recovery entry still need
+implementation and qualification.
+
+**Separate exits.** Old attached TLS and peer fencing requires the service
+owner's actual ingress fence and complete stop evidence. The peer/native
+composition at `45252d17` and TLS observer preparation at `0e29b0ff` live in
+the [maintenance boundary](postgres-maintenance-access.md); the TLS run needs
+the separately authorized operator with `setns` and namespace firewall
+authority described there.
+Charging this launch does not revoke already delivered credentials or stop
+an attached backend. Independently, the
+[two-host handoff](two-host-ordinary-fixture.md) still needs a separately
+allocated Linux host with its own launch/consumer and metadata-recovery
+bindings, real service routes, and no producer-private files or credentials.
+Neither the maintenance fixture nor same-kernel Compose establishes that
+independent-host recovery and consumption.
+
 #### Dedicated SQL epoch maintenance (internal)
 
 The [stale-access maintenance plan](postgres-maintenance-access.md) specifies
@@ -697,14 +859,10 @@ portion of R32-WP05); do not claim full M2-01/M2-02, other codecs/checkpoints,
 protected operations, arbitrary-effect retry, shared restore activation,
 multi-tenant isolation or aggregate performance from this increment.
 
-**Unimplemented joins at the fixture cut:** an installed deployment launch and
-control entry with validated private roles/FDs, original-scope persistence and a
-production authenticated publisher/retirement binding, startup allowance and
-maintenance ownership, and clean installation of the provider/runtime against
-the selected live versioned endpoint. PostgreSQL transport is a separate join.
-The exact remote/role credentials and source of trusted launch allotments must
-be settled at composition; do not wire fixture UID mappings, role names or
-fault relays into a public runner.
+The [production launch join](#production-join-for-one-preselected-shared-launch)
+specifies the first private provisioner handoff. Public activation still needs
+the composed installed journey, including the service-owner maintenance
+boundary and independent-host replacement and recovery.
 
 ## Opt-in provider deadline supervision (development seam)
 
