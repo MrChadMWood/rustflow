@@ -3064,10 +3064,16 @@ def down(payload): return payload + 22
                         assert_eq!(reopened.stamp.generation, owner.generation + 2);
                         drop(reopened);
                     } else {
-                        assert_eq!(
-                            Store::open(&path, &p).err().map(|e| e.0),
-                            Some("UNFINISHED_LAUNCH")
-                        );
+                        let refused = if discovery
+                            .is_some_and(|(bytes, _)| bytes == discovery_controls::EXACT_KEYED_ROWS)
+                        {
+                            // The exact-key fixture retained child allocations;
+                            // opening a new writer cannot implicitly take them over.
+                            "WORKFLOW_RECOVERY_REQUIRED"
+                        } else {
+                            "UNFINISHED_LAUNCH"
+                        };
+                        assert_eq!(Store::open(&path, &p).err().map(|e| e.0), Some(refused));
                     }
                     let reader = Snapshot::open(&path, &p).unwrap();
                     let seal = reader

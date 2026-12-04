@@ -6,10 +6,12 @@ import copy
 import inspect
 import hashlib
 import importlib
+import json
 import math
 import os
 import struct
 import types
+import unicodedata
 from contextlib import contextmanager
 from collections.abc import Callable
 from typing import Any, NamedTuple
@@ -25,6 +27,10 @@ ERROR_CODES = frozenset(
         _CALLABLE,
         _CODEC,
         _LIMIT,
+        "DUPLICATE_EXPANSION_KEY",
+        "INVALID_EXPANSION_INPUTS",
+        "INVALID_EXPANSION_KEY",
+        "INVALID_EXPANSION_ROW",
         "INVALID_BLUEPRINT",
         "INVALID_BLUEPRINT_CALLABLE",
         "INVALID_BLUEPRINT_LOCK",
@@ -1794,6 +1800,69 @@ def provider_operation(
         provider_id=provider_id, operation=operation, resource_ref=resource
     )
     return declaration(**bindings)
+
+
+def encode_keyed_rows(
+    rows, *, input_names, max_bytes: int, max_rows: int = 1024
+) -> bytes:
+    """Encode (key, literal inputs) pairs for the managed file of a DAG.keyed_map.
+
+    Canonical NFC keys determine order; no ordinal or payload contributes to
+    key identity. Reject every duplicate, even if the inputs agree. No bytes
+    are returned until the whole batch passes. Native limits, Definition joins,
+    accepted-file verification and sealing still apply independently.
+    """
+    _require(type(max_bytes) is int and 0 < max_bytes <= 2**63 - 1, _LIMIT)
+    _require(type(max_rows) is int and 0 <= max_rows <= 2**63 - 1, _LIMIT)
+    _require(
+        type(input_names) in (tuple, list) and input_names, "INVALID_EXPANSION_INPUTS"
+    )
+    _require(len(input_names) <= 1024, _LIMIT)
+    names = {_identifier(name) for name in input_names}
+    _require(len(names) == len(input_names), "INVALID_EXPANSION_INPUTS")
+    pending: dict[bytes, bytes] = {}
+    remaining = max_bytes
+    for index, pair in enumerate(rows):
+        _require(index < max_rows, _LIMIT)
+        _require(type(pair) in (tuple, list) and len(pair) == 2, "INVALID_EXPANSION_ROW")
+        key, inputs = pair
+        _require(type(key) is str, "INVALID_EXPANSION_KEY")
+        _require(len(key) <= 1024, _LIMIT)
+        try:
+            _require(len(key.encode("utf-8")) <= 1024, _LIMIT)
+            key = unicodedata.normalize("NFC", key)
+            key_bytes = key.encode("utf-8")
+        except UnicodeEncodeError:
+            raise AuthoringError("INVALID_EXPANSION_KEY") from None
+        _require(len(key_bytes) <= 1024, _LIMIT)
+        _require(key_bytes not in pending, "DUPLICATE_EXPANSION_KEY")
+        _require(
+            type(inputs) is dict
+            and len(inputs) == len(names)
+            and all(type(name) is str for name in inputs)
+            and inputs.keys() == names,
+            "INVALID_EXPANSION_INPUTS",
+        )
+        budget = [4096, 16384]
+        try:
+            row = {
+                "key": key,
+                "inputs": {
+                    name: _value(value, budget=budget) for name, value in inputs.items()
+                },
+            }
+            encoded = (
+                json.dumps(
+                    row, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                )
+                + "\n"
+            ).encode("utf-8")
+        except UnicodeEncodeError:
+            raise AuthoringError("INVALID_EXPANSION_INPUTS") from None
+        remaining -= len(encoded)
+        _require(remaining >= 0, _LIMIT)
+        pending[key_bytes] = encoded
+    return b"".join(pending[key] for key in sorted(pending))
 
 
 def _keyed_expansion_specs(value):
