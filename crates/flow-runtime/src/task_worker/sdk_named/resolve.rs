@@ -36,6 +36,56 @@ const CAPABILITY: &str = "task.native-resolve.v1";
 const REFUSED: Error = Error("NAMED_NATIVE_PREIMPORT_REFUSED");
 const UNKNOWN: Error = Error("NAMED_RESOLVE_UNKNOWN");
 
+/// Resources shared by the two typed named execution paths.
+#[doc(hidden)]
+pub struct SdkNamedRun<'a> {
+    pub interpreter: &'a Path,
+    pub cwd: &'a Path,
+    pub profile: &'a OperationalProfile,
+    pub cas: &'a LocalArtifacts,
+    pub deadline: Instant,
+}
+
+/// The coordinator sees the role from the original staged attempt, not
+/// from caller operands or the worker's reply.
+#[doc(hidden)]
+pub struct SdkNamedRelease<'a> {
+    role: SdkNamedRole,
+    fence: &'a Fence,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SdkNamedRole {
+    Producer,
+    Consumer,
+}
+
+impl<'a> SdkNamedRelease<'a> {
+    pub fn into_parts(self) -> (SdkNamedRole, &'a Fence) {
+        (self.role, self.fence)
+    }
+}
+
+type ApprovalCheck<'a> = Box<dyn FnOnce(SdkNamedRelease<'_>) -> Result<i64, Error> + 'a>;
+
+enum Release<'a> {
+    Fixture {
+        probe: ResolveProbe,
+        before_release: Box<dyn FnOnce() -> Result<(), Error> + 'a>,
+    },
+    Approved(ApprovalCheck<'a>),
+}
+
+impl Release<'_> {
+    fn fixture() -> Self {
+        Self::Fixture {
+            probe: ResolveProbe::Exact,
+            before_release: Box::new(|| Ok(())),
+        }
+    }
+}
+
 /// Finite faults for the private consuming fixture. None can select a
 /// different executable or authorize the ordinary worker path.
 #[doc(hidden)]
@@ -135,7 +185,16 @@ impl<'a> SdkNamedPreImport<'a> {
             writers: Vec::new(),
             input: None,
         }
-        .run(native, interpreter, cwd, profile, probe, before_release)
+        .run(
+            native,
+            interpreter,
+            cwd,
+            profile,
+            Release::Fixture {
+                probe,
+                before_release: Box::new(before_release),
+            },
+        )
         .map(|_| ())
     }
 
@@ -149,6 +208,37 @@ impl<'a> SdkNamedPreImport<'a> {
         cas: &LocalArtifacts,
         deadline: Instant,
     ) -> Result<SdkProducerResult<'a>, Error> {
+        self.invoke_producer(
+            native,
+            SdkNamedRun {
+                interpreter,
+                cwd,
+                profile,
+                cas,
+                deadline,
+            },
+            Release::fixture(),
+        )
+    }
+
+    /// Release only the owned producer attempt. The coordinator consumes
+    /// current approval on that fence at the one permission send.
+    #[doc(hidden)]
+    pub fn run_approved_producer(
+        self,
+        native: &SqliteTaskStore,
+        run: SdkNamedRun<'_>,
+        consume_approval: impl FnOnce(SdkNamedRelease<'_>) -> Result<i64, Error>,
+    ) -> Result<SdkProducerResult<'a>, Error> {
+        self.invoke_producer(native, run, Release::Approved(Box::new(consume_approval)))
+    }
+
+    fn invoke_producer(
+        self,
+        native: &SqliteTaskStore,
+        run: SdkNamedRun<'_>,
+        release: Release<'_>,
+    ) -> Result<SdkProducerResult<'a>, Error> {
         let (stages, writers) = self.bound.lend(native).map_err(|_| REFUSED)?;
         let (authority, sizes) = ProducerExchange {
             loader: self.loader,
@@ -157,19 +247,12 @@ impl<'a> SdkNamedPreImport<'a> {
             writers: writers.into_iter().map(File::from).collect(),
             input: None,
         }
-        .run(
-            native,
-            interpreter,
-            cwd,
-            profile,
-            ResolveProbe::Exact,
-            || Ok(()),
-        )?;
+        .run(native, run.interpreter, run.cwd, run.profile, release)?;
         let ProducerAuthority::Invoke(stages) = authority else {
             return Err(REFUSED);
         };
         stages
-            .install(native, &sizes, cas, deadline)
+            .install(native, &sizes, run.cas, run.deadline)
             .map_err(|_| REFUSED)
     }
 }
@@ -190,9 +273,49 @@ impl PreparedSdkNamedProducer {
         cas: &LocalArtifacts,
         deadline: Instant,
     ) -> Result<SdkConsumerResult<'a>, Error> {
+        self.invoke_consumer(
+            native,
+            attempt,
+            SdkNamedRun {
+                interpreter,
+                cwd,
+                profile,
+                cas,
+                deadline,
+            },
+            Release::fixture(),
+        )
+    }
+
+    /// Release only the owned consumer attempt and its claim-time input.
+    #[doc(hidden)]
+    pub fn run_approved_consumer<'a>(
+        self,
+        native: &SqliteTaskStore,
+        attempt: SdkConsumerAttempt<'a>,
+        run: SdkNamedRun<'_>,
+        consume_approval: impl FnOnce(SdkNamedRelease<'_>) -> Result<i64, Error>,
+    ) -> Result<SdkConsumerResult<'a>, Error> {
+        self.invoke_consumer(
+            native,
+            attempt,
+            run,
+            Release::Approved(Box::new(consume_approval)),
+        )
+    }
+
+    fn invoke_consumer<'a>(
+        self,
+        native: &SqliteTaskStore,
+        attempt: SdkConsumerAttempt<'a>,
+        run: SdkNamedRun<'_>,
+        release: Release<'_>,
+    ) -> Result<SdkConsumerResult<'a>, Error> {
         let (stages, writer) = attempt.lend(native, &self.origin).map_err(|_| REFUSED)?;
         let (receipt, codec, reference) = stages.argument();
-        let bytes = cas.read_verified(reference, codec.max_bytes, deadline)?;
+        let bytes = run
+            .cas
+            .read_verified(reference, codec.max_bytes, run.deadline)?;
         let sealed = crate::sdk_bundle::seal_bytes(&bytes, reference.blob_digest())?;
         let reader =
             File::open(format!("/proc/self/fd/{}", sealed.as_raw_fd())).map_err(|_| REFUSED)?;
@@ -209,14 +332,7 @@ impl PreparedSdkNamedProducer {
             writers: vec![writer],
             input: Some((input, reader)),
         }
-        .run(
-            native,
-            interpreter,
-            cwd,
-            profile,
-            ResolveProbe::Exact,
-            || Ok(()),
-        )?;
+        .run(native, run.interpreter, run.cwd, run.profile, release)?;
         let ProducerAuthority::Consume(stages) = authority else {
             return Err(REFUSED);
         };
@@ -224,7 +340,12 @@ impl PreparedSdkNamedProducer {
             return Err(REFUSED);
         }
         stages
-            .install(native, *sizes.get("result").ok_or(REFUSED)?, cas, deadline)
+            .install(
+                native,
+                *sizes.get("result").ok_or(REFUSED)?,
+                run.cas,
+                run.deadline,
+            )
             .map_err(|_| REFUSED)
     }
 }
@@ -244,9 +365,12 @@ impl<'a> ProducerExchange<'a> {
         interpreter: &Path,
         cwd: &Path,
         profile: &OperationalProfile,
-        probe: ResolveProbe,
-        before_release: impl FnOnce() -> Result<(), Error>,
+        release: Release<'_>,
     ) -> Result<(ProducerAuthority<'a>, BTreeMap<String, u64>), Error> {
+        let probe = match &release {
+            Release::Fixture { probe, .. } => *probe,
+            Release::Approved(_) => ResolveProbe::Exact,
+        };
         let evidence = self.authority.verify(native)?;
         let invoke = !matches!(self.authority, ProducerAuthority::Resolve(_));
         let (capability, action) = match self.authority {
@@ -411,11 +535,38 @@ impl<'a> ProducerExchange<'a> {
             &ipc::encode_budgeted(&accept, budget, &mut remaining)?,
             deadline,
         )?;
-        before_release()?;
+        let approval = match release {
+            Release::Fixture { before_release, .. } => {
+                before_release()?;
+                None
+            }
+            Release::Approved(approval) => Some(approval),
+        };
         let live = self.authority.verify(native)?;
+        if live.fence() != fence || live.origin_pin() != evidence.origin_pin() {
+            return Err(REFUSED);
+        }
         let release_deadline = deadline.min(lease_deadline(live.lease_until_ms())?);
+        // Distinct from the native lease. The existing child frame carries a
+        // no-later-than bound for project evaluation and body entry, not
+        // authority to renew the claim or a deadline for native acceptance.
+        let permission_until_ms = match approval {
+            Some(consume) => {
+                let role = match self.authority {
+                    ProducerAuthority::Resolve(_) => return Err(REFUSED),
+                    ProducerAuthority::Invoke(_) => SdkNamedRole::Producer,
+                    ProducerAuthority::Consume(_) => SdkNamedRole::Consumer,
+                };
+                live.lease_until_ms().min(consume(SdkNamedRelease {
+                    role,
+                    fence: live.fence(),
+                })?)
+            }
+            None => live.lease_until_ms(),
+        };
+        let send_deadline = release_deadline.min(lease_deadline(permission_until_ms)?);
         let mut fields = json!({"native_resolve": NativeResolvePermission {
-            fence: live.fence(), lease_until_ms: live.lease_until_ms(),
+            fence: live.fence(), lease_until_ms: permission_until_ms,
             origin_pin: pin.clone(), action,
         }});
         if let Some((input, _)) = &self.input {
@@ -456,7 +607,7 @@ impl<'a> ProducerExchange<'a> {
             frame["channel_id"] = event("channel")?.into();
         }
         let frame = ipc::encode_budgeted(&frame, budget, &mut remaining)?;
-        python_worker::write_until(&mut parent, &frame, release_deadline).map_err(|_| UNKNOWN)?;
+        python_worker::write_until(&mut parent, &frame, send_deadline).map_err(|_| UNKNOWN)?;
         if probe == ResolveProbe::LostResponse {
             // Observe channel closure but deliberately do not use the exit
             // status as a resolution receipt.

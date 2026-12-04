@@ -1,10 +1,8 @@
 //! Owner-provisioned installed caller for one exact retained SDK pair.
 
-use crate::private_operator_config::{
-    read_private_config, read_private_file, validate_private_database,
-};
+use crate::private_operator_config::{read_private_file, validate_private_database};
 use flow_model::{
-    Error,
+    Error, identity,
     native_task::{Deployment, InvocationId, TaskCommands},
     profile,
     result_bundle::{ProposedOutcome, ReturnValue},
@@ -12,7 +10,7 @@ use flow_model::{
 };
 use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
-    task_worker::sdk_named::PreparedSdkNamedProducer,
+    task_worker::sdk_named::{PreparedSdkNamedProducer, SdkNamedRole as Role, SdkNamedRun},
 };
 use flow_store::{
     Snapshot,
@@ -28,6 +26,10 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+#[path = "named_operator/approval.rs"]
+mod approval;
+use approval::PendingApproval;
 
 const CONFIG: Error = Error("INVALID_NAMED_OPERATOR_CONFIG");
 const NATIVE: Error = Error("NAMED_OPERATOR_NATIVE_REFUSED");
@@ -147,17 +149,28 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return Err(Error("INVALID_ARGUMENTS"));
     };
     let uid = rustix::process::geteuid().as_raw();
-    let config: Config =
-        read_private_config(Path::new(path), uid, 16 * 1024).map_err(|_| CONFIG)?;
-    if config.version != 1 || !config.interpreter.is_absolute() {
+    let config_bytes = read_private_file(Path::new(path), uid, 16 * 1024).map_err(|_| CONFIG)?;
+    if config_bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(CONFIG);
+    }
+    let config: Config = serde_json::from_slice(&config_bytes).map_err(|_| CONFIG)?;
+    if config.version != 2 || !config.interpreter.is_absolute() {
         return Err(CONFIG);
     }
     private_directory(&config.workspace, uid)?;
     private_directory(&config.artifact_root, uid)?;
     validate_private_database(&config.native_db, uid).map_err(|_| CONFIG)?;
+    if fs::symlink_metadata(&config.native_db)
+        .map_err(|_| CONFIG)?
+        .nlink()
+        != 1
+    {
+        return Err(CONFIG);
+    }
     let cwd = config.native_db.parent().ok_or(CONFIG)?;
     private_directory(cwd, uid)?;
-    let profile = profile::parse(&read_private_file(&config.profile, uid, 64 * 1024)?, true)?;
+    let profile_bytes = read_private_file(&config.profile, uid, 64 * 1024)?;
+    let profile = profile::parse(&profile_bytes, true)?;
     let producer = TaskOwner::new(&config.definition_id, &config.producer, profile.limits)?;
     let consumer = TaskOwner::new(&config.definition_id, &config.consumer, profile.limits)?;
     let slot = TaskPort::named_output(&producer, &config.slot, profile.limits)?;
@@ -186,8 +199,6 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             installed,
         )
     };
-    let producer = preparation()?;
-    let consumer = preparation()?;
     let expected = Deployment {
         namespace: local_preview::NAMESPACE.into(),
         incarnation: config.incarnation,
@@ -196,43 +207,65 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if native.deployment() != &expected {
         return Err(NATIVE);
     }
-    native
-        .submit_sdk_named_origin(&expected, &origin)
-        .map_err(|_| NATIVE)?;
+    let approval = PendingApproval::load(
+        &config.native_db,
+        uid,
+        &approval::Binding {
+            deployment: expected.clone(),
+            producer: origin.producer().0.id.clone(),
+            consumer: origin.consumer().0.id.clone(),
+            config_digest: identity::blob_digest(&config_bytes),
+            profile_digest: identity::blob_digest(&profile_bytes),
+            native_digest: approval::running_image_digest()?,
+        },
+    )?;
+    if !native
+        .verify_sdk_named_origin(&expected, &origin)
+        .map_err(|_| NATIVE)?
+    {
+        return Err(NATIVE);
+    }
+    let producer = preparation()?;
+    let consumer = preparation()?;
+    let mut execution = approval.redeem()?;
     let cas = LocalArtifacts::initialize(&config.artifact_root, &expected.namespace)?;
-    let worker = native
-        .register_worker("installed-named-operator")
-        .map_err(|_| NATIVE)?;
+    let run = |deadline| SdkNamedRun {
+        interpreter: &config.interpreter,
+        cwd,
+        profile: &profile,
+        cas: &cas,
+        deadline,
+    };
+    execution.check_current(Role::Producer)?;
     let attempt = native
-        .claim_sdk_named_producer(&expected, &origin, &worker, 15_000)
+        .claim_sdk_named_producer(&expected, &origin, execution.worker(), 15_000)
         .map_err(|_| NATIVE)?
         .ok_or(NATIVE)?;
     let producer_deadline = Instant::now() + Duration::from_secs(10);
-    let staged = producer.bind(&native, attempt)?.run_producer_fixture(
+    let staged = producer.bind(&native, attempt)?.run_approved_producer(
         &native,
-        &config.interpreter,
-        cwd,
-        &profile,
-        &cas,
-        producer_deadline,
+        run(producer_deadline),
+        |release| execution.consume(release),
     )?;
     let producer_receipt = native
         .complete_sdk_named_producer(&staged, &cas, producer_deadline)
         .map_err(|_| NATIVE)?;
+    execution.check_current(Role::Consumer)?;
     let attempt = native
-        .claim_sdk_named_consumer(&expected, &origin, &producer_receipt, &worker, 15_000)
+        .claim_sdk_named_consumer(
+            &expected,
+            &origin,
+            &producer_receipt,
+            execution.worker(),
+            15_000,
+        )
         .map_err(|_| NATIVE)?
         .ok_or(NATIVE)?;
     let consumer_deadline = Instant::now() + Duration::from_secs(10);
-    let staged = consumer.run_consumer_fixture(
-        &native,
-        attempt,
-        &config.interpreter,
-        cwd,
-        &profile,
-        &cas,
-        consumer_deadline,
-    )?;
+    let staged =
+        consumer.run_approved_consumer(&native, attempt, run(consumer_deadline), |release| {
+            execution.consume(release)
+        })?;
     let consumer_receipt = native
         .complete_sdk_named_consumer(&staged, &cas, consumer_deadline)
         .map_err(|_| NATIVE)?;

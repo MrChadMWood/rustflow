@@ -295,16 +295,61 @@ local object codec, so the Rust harness verifies and uses the installed
 bootstrap still come from the source-built harness. The installed public
 orchestrator does not run this journey.
 
-### Installed private SQLite operator
+### Installed private SQLite operator with explicit launch approval
 
-The installed native binary has an owner-private fixture entry outside the
-`flow` shim and ordinary runner. Its test provisions owner-only configuration,
-an explicitly trusted committed named construction, a reviewed interpreter,
-and a private active SQLite deployment and artifact root. Local custody of
-those resources is fixture authority, not a public worker grant.
+The installed native binary's `__named_sqlite_operator` entry remains outside
+the `flow` shim and ordinary runner. The coordinator is the trusted local
+deployment owner (the invoking effective UID); there is no delegation to
+another caller, cross-user approval service or sandbox for hostile code.
+Provision a committed construction, the exact pending pair in a dedicated
+private active SQLite database, a registered local worker incarnation, an
+artifact root, and owner-only version-2 operator configuration. None of
+these, including construction approval and worker registration, permits a
+named launch by itself.
+
+Beside the database, provision the owner-only regular file
+`<native_db>.named-approval.json`. Do not pass its path or fields on the
+command line. The version-1 record contains:
+
+- `binding.deployment`, `binding.producer`, and `binding.consumer`: the active
+  `Deployment` and the original `InvocationId` for each approved role. The
+  shared native revision binds the authenticated origin, reviewed interpreter
+  and SDK, selectors, exact named contracts and selected edge.
+- `binding.config_digest`, `binding.profile_digest`, `binding.native_digest`:
+  `sha256:` followed by lowercase hex of the exact operator config bytes,
+  exact profile bytes and installed native executable bytes. The runner
+  checks the **running** executable (up to 256 MiB) and prepares the retained interpreter,
+  source, SDK and exact installed codec before redemption.
+- `worker_incarnation`, `expires_at_ms` (absolute Unix milliseconds), and
+  `revoked: false`. Use the original registered incarnation, not its logical
+  name. The approval authorizes both named roles, once each.
+
+The coordinator requires the pair to be already retained and pending. It
+serializes redemption by exclusively creating `<native_db>.named-execution.json`
+with the exact approved record and syncing the file and parent directory
+before any claim. An existing record, including an incomplete one, cannot
+be redeemed or repaired. Keep it in place for this deployment; it is not
+an editable approval or launch token. The private files and database must
+stay at their provisioned paths on one local filesystem with exclusive-create
+and sync semantics. Hard-linked databases, copied deployments, sidecar
+removal and restore are not execution routes. There is no SQLite format
+change.
+
+At each typed producer or consumer permission send the original owner
+rechecks the live native fence, both retained rows, role, worker and lease,
+and checks the still-exact immutable binding and current approval. Revocation
+is an atomic removal or replacement of the approval record; the file read
+at consumption orders release against that change. A replacement cannot
+extend the cutoff of an already redeemed execution. An already consumed
+release cannot be recalled. The child uses the earlier of the approval
+cutoff and native lease for permission to enter project evaluation and the
+body; approval neither renews the native lease nor changes acceptance
+authority. Unknown sends or owner loss keep the original claim subject to
+native hold-on-loss. No resend, new redemption or passive receipt lookup can
+give either role another exchange.
 
 The installed binary checks both ports at the requested cut, compares the
-deployment, retains the exact pair or checks its pending replay, and calls the
+deployment, verifies the exact pending pair, and calls the
 existing producer/consumer stages and fenced writers. It derives slot codecs
 from the authenticated Definition, never from the caller's config. Each worker
 uses the reviewed isolated interpreter, bootstrap and decorator SDK embedded
@@ -316,7 +361,7 @@ To exercise the installed operator, set `RF_NAMED_OPERATOR_WHEEL` to the
 matching local wheel and `RF_NAMED_PLAN_PYTHON` to the reviewed interpreter:
 
 ```sh
-CARGO_BUILD_JOBS=2 python3 -B tools/project.py test-tools --case \
+CARGO_BUILD_JOBS=1 python3 -B tools/project.py test-tools --case \
   test_named_installed_operator.NamedInstalledOperator.test_wheel_installed_named_operator_carries_exact_slot_and_codec
 ```
 
@@ -324,14 +369,15 @@ The case installs the wheel offline into a fresh venv. A source-built helper
 only provisions the retained construction and pending database; the wheel's
 native binary performs both worker exchanges, CAS writes and acceptance.
 The case checks `right → payload`, both JSON codecs, managed `42`, the
-accepted input link, and refusal of wrong slot, wrong deployment, modified
-codec, non-private config, public shim selection and repeat invocation.
+accepted input link, and refusal of missing, expired, revoked, ambiguous or
+substituted approval, wrong slot, wrong deployment, modified codec,
+non-private config, public shim selection and repeat invocation.
 For a fixture or documentation-only follow-up, set
 `RF_NAMED_OPERATOR_WHEEL_COMMIT` to the full tested wheel source commit. The
 probe checks its tree and installed native digest and refuses source changes
 between that cut and the current checkout.
 
-The recorded installed success is for the wheel built from
+The earlier, pre-approval installed success is for the wheel built from
 `e73d87ec672498d569c244e7ecad956c0e1b8bb5`. The focused test at `6a3f8b16`
 also checks that the two bodies ran in the reviewed isolated interpreter
 without inheriting the caller's environment. The provisioning helper is
@@ -390,9 +436,9 @@ TMPDIR=/tmp/opencode CARGO_BUILD_JOBS=2 \
 Use HEAD's wheel for this check, not the earlier execution-only wheel. The
 fixture installs offline into a fresh venv, retains both original bindings
 at provisioning, and makes the workspace and both CAS roots unavailable
-before invoking status. The complete acceptance comes from the installed
-operator; the existing source-built rollback fixture leaves only the
-producer accepted in a separate deployment. Both status reads use the
+before invoking status. Both journeys use the installed approved operator;
+revocation after the producer release in a separate deployment leaves only
+the producer accepted and prevents a consumer claim. Both status reads use the
 installed `flow-local`. The test checks exact receipts and references,
 rejection of changed bindings and non-private paths, shim refusal, and
 unchanged database bytes and worker trace.
@@ -474,8 +520,9 @@ The trusted runner resolves `named-example-01` in its configured deployment
    tied to its owned native attempt and channel. Check current approval at
    that release boundary, not just at request parsing; do not extend the
    cutoff with the attempt lease or vice versa. Unknown, changed, revoked or
-   expired authority fails closed. The existing owner-private config does
-   not implement this approval or authorize a production cutoff.
+   expired authority fails closed. The [installed private operator](#installed-private-sqlite-operator-with-explicit-launch-approval)
+   consumes a separate owner-only approval with a cutoff, but it has no
+   public reference resolution or caller authorization adapter.
 3. **Join authority at the worker boundary.** For this first slice approve
    only a provisioned local worker in unconfigured native placement mode;
    check the active registration and absence of configured placement at claim.
@@ -493,8 +540,8 @@ The trusted runner resolves `named-example-01` in its configured deployment
    `claim_sdk_named_producer` attempt via `bind_sdk_named_producer`. Before releasing either child,
    require still-valid launch authority and recheck the original active
    deployment, exact pair/role, registered worker, fence and lease in the
-   consuming handoff. The private `run_producer_fixture` and
-   `run_consumer_fixture` show the single-exchange binding: the child
+   consuming handoff. The owner-private `run_approved_producer` and
+   `run_approved_consumer` use the existing single-exchange binding: the child
    verifies the typed sequence-1 permission and loader evidence before
    project evaluation. A workspace `TaskExecutionPermit`, a native read
    snapshot or an accepted preview wheel alone is not this join.
