@@ -58,6 +58,10 @@ writers with one winner, disjoint admission, final-insert rollback and reopen,
 and ordinary submission/discovery/claim refusal. The only caller is the
 private test. No PostgreSQL, runner, public or installed path selects it.
 
+The [private mapped claim successor proposal](../mapped-claim-contract.md)
+joins the real binding to native fencing in an unversioned in-memory fixture.
+It does not change format 73 or authorize mapped dispatch.
+
 ### SQLite shared resource admission (R32-S24)
 
 For a native ordinary task requiring both placement and exclusion, a trusted

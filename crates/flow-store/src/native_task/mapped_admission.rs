@@ -4,6 +4,9 @@ use super::*;
 
 pub(super) const RUN_PREFIX: &str = "mapped-run-v1:";
 
+#[cfg(test)]
+pub(super) use binding::claim_fixture::VerifiedMappedBinding;
+
 pub(super) fn schema() -> Result<String> {
     // Keep format 70's schema unchanged. Use the existing origin guard bit
     // without interpreting format 73's separate binding as a preview pin.
@@ -205,6 +208,8 @@ mod binding {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::native_task) mod claim_fixture;
     #[cfg(test)]
     mod tests;
 }

@@ -5,12 +5,12 @@ use std::{path::PathBuf, sync::Barrier};
 
 const RESOURCE: &str = "fixture-business-sink";
 
-fn origin() -> Vec<u8> {
+pub(super) fn origin() -> Vec<u8> {
     let path = PathBuf::from(std::env::var_os("RF_MAPPED_ORIGIN_CHECKED_INPUT").unwrap());
     std::fs::read(path).unwrap()
 }
 
-fn key(s: &str) -> StableKey {
+pub(super) fn key(s: &str) -> StableKey {
     StableKey::new(s).unwrap()
 }
 
@@ -28,7 +28,7 @@ fn fixture(name: &str) -> (Scratch, PathBuf, SqliteTaskStore) {
     (scratch, path, store)
 }
 
-fn scoped_writer(store: &mut SqliteTaskStore, resource: &str) -> Invocation {
+pub(super) fn scoped_writer(store: &mut SqliteTaskStore, resource: &str) -> Invocation {
     let invocation = Invocation {
         id: InvocationId {
             run: resource.into(),
