@@ -1,4 +1,4 @@
-//! PostgreSQL publication and transaction ordering for shared prebound placement.
+//! PostgreSQL publication, snapshot inspection and transaction ordering for prebound placement.
 
 use super::*;
 
@@ -23,8 +23,55 @@ pub(super) enum CompletionPin<'a> {
 }
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
+use flow_store::native_task::{
+    RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
+};
 
 impl PostgresTasks {
+    /// Inspect the current policy for one exact invocation and worker incarnation
+    /// in the attached active deployment, in one read-only snapshot. A worker
+    /// not registered in that deployment is stale, not a policy denial. With
+    /// a valid registration, `None` means the invocation is absent.
+    /// The result is advisory and does not describe a prior attempt's policy.
+    pub fn explain_retained_placement(
+        &self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+    ) -> Result<Option<RetainedPlacementExplanation>, Error> {
+        validate(id.is_valid() && valid_key(worker_incarnation))?;
+        self.inspect(|tx| {
+            require_active_snapshot(tx)?;
+            let worker_slot =
+                read_registered_slot(tx, &self.deployment, worker_incarnation, false)?;
+            let Some(stored) = read_invocation(tx, id, false)? else {
+                return Ok(None);
+            };
+            if !stored.invocation.is_valid() {
+                return Err(Error::Invariant);
+            }
+            let placement_revision = read_head(tx)?;
+            let policy = if let Some(revision) = placement_revision {
+                match check_claim(tx, revision, &stored, worker_incarnation, &worker_slot) {
+                    Ok(()) => RetainedPlacementStatus::Compatible,
+                    Err(Error::PlacementDenied(denial)) => RetainedPlacementStatus::Denied(denial),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                RetainedPlacementStatus::Unconfigured
+            };
+            Ok(Some(RetainedPlacementExplanation {
+                deployment: self.deployment.clone(),
+                invocation: stored.invocation.id,
+                definition: stored.invocation.definition,
+                worker_incarnation: worker_incarnation.to_owned(),
+                worker_slot,
+                placement_revision,
+                policy,
+                runtime: RuntimeCompatibility::Unknown,
+            }))
+        })
+    }
+
     /// Publish a complete replacement snapshot with compare-and-set on the head.
     pub fn activate_placement(
         &mut self,
@@ -320,10 +367,20 @@ pub(super) fn registered_slot(
     deployment: &Deployment,
     incarnation: &str,
 ) -> Result<String, Error> {
+    read_registered_slot(tx, deployment, incarnation, true)
+}
+
+fn read_registered_slot(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    incarnation: &str,
+    lock: bool,
+) -> Result<String, Error> {
     let slot: String = tx.query_opt(
-        "SELECT logical_id FROM flow_native_v1.worker WHERE incarnation = $1 AND deployment = $2 FOR SHARE",
+        &format!("SELECT logical_id FROM flow_native_v1.worker WHERE incarnation = $1 AND deployment = $2{}",
+            if lock { " FOR SHARE" } else { "" }),
         &[&incarnation, &deployment.incarnation],
-    )?.ok_or(Rejection::Stale)?.get(0);
+    )?.ok_or(Rejection::Stale)?.try_get(0)?;
     if !valid_key(&slot) {
         return Err(Error::Invariant);
     }
