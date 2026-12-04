@@ -224,18 +224,29 @@ commit. Reservation rechecks the accepted empty outcome and verifies that
 the selected singleton is at the next revision and has the expected window.
 An empty poll from another window, a missing poll, and a generic success
 receipt without source acceptance cannot provision the boundary. An ordinary
-initial declaration cannot bypass it.
+initial declaration cannot bypass it, and an ordinary `After` edge cannot
+name the empty acceptance as its prior nonempty batch.
 
 Explicit completed-empty evidence satisfies `TaskSuccess`. It does not
 satisfy `Materialization`: the same successor stays at epoch zero under
 wait-for-repair. `read_completed_empty_capture` verifies the retained outcome
 against the exact source, revision, commit and window and returns the original
-native receipt without granting readiness. The P28 test in the command above
-runs the admitted successor through the native inbox and verifies the exact
-source and delivery receipts after a read-only reopen, with no materialization
-for the empty windows. This is an explicit source-origin boundary, not dense
-calendar activation, a change to sparse ordering after a nonempty batch, or
-an installed caller.
+native receipt without granting readiness. Later nonempty units use the same
+strict `After` edge as nonempty-origin scopes. The scope starts without any
+consumption declarations, so a later edge cannot bootstrap from the empty
+boundary: it needs the immediate nonempty predecessor's accepted confirmation
+in that same scope. A committed destination write, or a confirmation in
+another scope, is not enough. The ordinary `Initial` and `After` recipes keep
+their exact v1 encoding; only `AfterCompletedEmpty` retains the extra policy
+and next pin.
+
+The P28 test in the command above runs Thursday's first delivery and Friday's
+strict successor after a completed-empty Wednesday. Friday waits even after
+Thursday's destination commit and only reserves after native confirmation.
+The test verifies exact predecessor evidence, receipt replay after reopen,
+and continued refusal under the materialization and wrong-window bindings.
+This is an explicit source-origin boundary, not dense calendar activation,
+a change to sparse ordering after a nonempty batch, or an installed caller.
 
 Unqualified protected consumption and combined claims cannot reserve in an
 ordered scope. Legacy confirmation-only claims are refused in an ordered
