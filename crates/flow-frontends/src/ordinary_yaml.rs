@@ -160,6 +160,16 @@ pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {
     Ok(policy)
 }
 
+pub(crate) fn deadline_at_ms(node: &Node) -> Result<i64, Error> {
+    if let Kind::Scalar(Scalar::Int(integer)) = &node.kind
+        && let Ok(timestamp) = integer.parse::<i64>()
+        && timestamp > 0
+    {
+        return Ok(timestamp);
+    }
+    Err(asset_authoring::fail(node, "YAML_INVALID_DEADLINE"))
+}
+
 pub(crate) fn project(
     producers: &Node,
     dag: &str,
@@ -187,6 +197,9 @@ pub(crate) fn project(
         let mut task = json!({"name":name,"inputs":inputs});
         if let Some(retry) = producer.get("retry") {
             task["retry"] = retry.clone();
+        }
+        if let Some(deadline) = producer.get("deadline_at_ms") {
+            task["deadline_at_ms"] = deadline.clone();
         }
         let after = producer["after"].as_array().ok_or_else(invalid)?;
         if !after.is_empty() {

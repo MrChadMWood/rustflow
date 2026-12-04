@@ -140,6 +140,57 @@ fn rejects_malformed_retry_at_the_policy_field() {
 }
 
 #[test]
+fn projects_literal_deadline_with_retry_on_the_scalar_profile_only() {
+    let source = format!(
+        "{HEADER}{SEED}  timed: {{callable: tasks.timed, after: [seed], retry: {{delay_ms: 5}}, deadline_at_ms: {}}}\n",
+        i64::MAX
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name": "seed", "inputs": {}},
+            {"name": "timed", "inputs": {}, "after": ["seed"],
+             "retry": {"delay_ms": 5}, "deadline_at_ms": i64::MAX}
+        ])
+    );
+    let named = format!(
+        "{HEADER}  seed: {{callable: tasks.seed, outputs: {{result: {{codec: json}}}}, deadline_at_ms: 1}}\n"
+    );
+    assert_eq!(
+        validate_named_yaml(&named).unwrap_err().code,
+        "YAML_UNKNOWN_FIELD"
+    );
+    assert_rejected(
+        &format!("{HEADER}{SEED}deadline_at_ms: 1\n"),
+        "YAML_UNKNOWN_FIELD",
+        "/deadline_at_ms",
+        "deadline_at_ms",
+    );
+}
+
+#[test]
+fn rejects_malformed_deadlines_at_the_literal() {
+    for token in [
+        "0",
+        "-1",
+        "'1'",
+        "1.0",
+        "true",
+        "null",
+        "1 + 1",
+        "9223372036854775808",
+    ] {
+        assert_rejected(
+            &format!("{HEADER}  seed: {{callable: tasks.seed, deadline_at_ms: {token}}}\n"),
+            "YAML_INVALID_DEADLINE",
+            "/producers/seed/deadline_at_ms",
+            token,
+        );
+    }
+}
+
+#[test]
 fn refuses_richer_clauses_before_normalization_can_erase_them() {
     for field in [
         "aliases",

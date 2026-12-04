@@ -115,8 +115,10 @@ def finish():
 ```
 
 Replace the example integer with your cutoff in Unix epoch milliseconds. Use
-a positive signed 64-bit integer literal. The same cutoff applies to the
-initial attempt and every retry. Use exact source on resume; restarting does
+a positive signed 64-bit integer literal. The
+[scalar YAML equivalent](ordinary-yaml.md#set-an-absolute-task-deadline-on-sqlite)
+puts the same `deadline_at_ms` field under a producer. The same cutoff applies
+to the initial attempt and every retry. Use exact source on resume; restarting does
 not renew the cutoff or move a stored retry eligibility time. The cutoff uses
 the local store's wall clock, not elapsed time since a worker started.
 
@@ -130,8 +132,9 @@ remains accepted. The Linux worker exchange may stop earlier to leave time
 for acceptance, and its existing process-group limits still apply.
 
 Deadline-bearing plans cannot use PostgreSQL, configured placement, artifact
-mode, declared assets, `all_done`, materialization or linked rerun. This does
-not add a run-wide deadline, remote cancellation, or a relative task timeout.
+mode, declared assets, `all_done`, materialization, linked rerun or linked
+resume. This does not add a run-wide deadline, remote cancellation, or a
+relative task timeout.
 
 ## Verify the exact wheel
 
@@ -143,6 +146,7 @@ python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl
 ```
 
 Each invocation installs the wheel offline in a fresh venv and runs the public
@@ -152,3 +156,6 @@ it does not use your database. The fixture uses a longer delay for early checks
 and the reported deadline for bounded waits. It verifies read-only inspection,
 unchanged early resume, eligible changed-source refusal, exact retained `False`,
 `None`, and integer inputs, exhaustion, and an opted-in abrupt worker exit.
+The SQLite deadline journey checks Python and YAML run/resume, source-free
+inspection, rejection of independent source changes, and unchanged accepted
+receipts, attempt epochs and retry eligibility after expiry.

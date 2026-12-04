@@ -415,7 +415,14 @@ pub(crate) fn render(
             if named {
                 &["callable", "inputs", "outputs", "trigger_rule"]
             } else if ordinary {
-                &["callable", "inputs", "after", "trigger_rule", "retry"]
+                &[
+                    "callable",
+                    "inputs",
+                    "after",
+                    "trigger_rule",
+                    "retry",
+                    "deadline_at_ms",
+                ]
             } else {
                 &[
                     "callable",
@@ -687,6 +694,10 @@ pub(crate) fn render(
         }
         if let Some(retry) = properties.get("retry") {
             producer["retry"] = crate::ordinary_yaml::retry_policy(&retry.node)?;
+        }
+        if let Some(deadline) = properties.get("deadline_at_ms") {
+            producer["deadline_at_ms"] =
+                crate::ordinary_yaml::deadline_at_ms(&deadline.node)?.into();
         }
         if let Some(branch) = properties.get("branch") {
             let Kind::Scalar(Scalar::Bool(value)) = &branch.node.kind else {

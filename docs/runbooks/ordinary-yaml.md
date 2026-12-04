@@ -94,10 +94,36 @@ consume a retry or reset eligibility. The retry receives the original accepted
 predecessor value, not a fresh execution. See the
 [ordinary retry walkthrough](ordinary-retry.md) for exit statuses and timing.
 
+### Set an absolute task deadline on SQLite
+
+For unconfigured scalar SQLite `run` and exact `resume`, add
+`deadline_at_ms` under a producer, optionally alongside `retry`:
+
+```yaml
+  summarize:
+    callable: tasks.summarize
+    inputs:
+      flag: {task: read_flag, output: result}
+    deadline_at_ms: 1800000000000
+    retry: {delay_ms: 250}
+```
+
+Use an unquoted positive signed 64-bit integer in Unix epoch milliseconds;
+`flow plan --json` shows the literal cutoff. Neither restarting nor changing
+the manifest can renew it: resume requires both original files. A waiting
+retry retains its original eligibility, but at or after the cutoff no new
+attempt can start and no late result can be accepted. `flow inspect` shows
+`deadline_expired` and the original cutoff for expired unclaimed work.
+Previously accepted results remain unchanged. See the
+[ordinary deadline behavior](ordinary-retry.md#set-an-absolute-cutoff-on-a-task)
+for cases where an already-dispatched attempt stays held. YAML deadlines
+are not supported on PostgreSQL or on linked routes.
+
 ### Select tasks in a separate run
 
 To create a separate [selected revision](ordinary-rerun.md) rather than
-continue the original, use the same two files **without any retry declarations**:
+continue the original, use the same two files from a run **without any retry
+or deadline declarations**:
 
 ```sh
 flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --dry-run
@@ -114,6 +140,6 @@ scalar path works on [local PostgreSQL](postgres-preview.md#rerun-named-tasks-in
 Each producer names a matching top-level function without decorators. The
 supported output is `result`, with an ordinary `None`, Boolean, or signed
 64-bit integer value. This route does not support repair, materialization,
-artifacts, assets (including selection seeds), retries on linked routes, deadlines, deferral,
-placement, groups, mapped inputs, or prepared projects. Existing
+artifacts, assets (including selection seeds), deferral, placement, groups,
+mapped inputs, or prepared projects. Existing
 Python-authored routes are unchanged.
