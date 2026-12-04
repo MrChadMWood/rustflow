@@ -98,6 +98,11 @@ impl HistoryArchive {
         ))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_bound_directory(directory: File) -> Self {
+        Self(directory)
+    }
+
     /// One bounded reserve/publish/ack cycle. Schedule externally; an idle
     /// caller does not wait for a full batch before publishing a partial one.
     pub fn export_next<S: HistoryOutbox>(

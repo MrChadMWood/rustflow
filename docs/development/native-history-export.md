@@ -164,7 +164,7 @@ task database formats unchanged.
    are errors. Append-only retention gives every registered or possibly
    served generation indefinite protection in this slice.
 
-## SQLite integration decision — not implemented
+## SQLite integration decision — private enrollment and guard only
 
 ### Owning seams
 
@@ -217,6 +217,83 @@ alternative enrolled entry points. Ordinary task writes need not take the
 guard. Arbitrary filesystem/SQL writes by the operator, older binaries,
 and independent writable copies are outside the supported perimeter; a
 SQLite transaction does not fence them.
+
+#### Implemented private boundary and consumer handoff
+
+Linux `native_task::history_scope` implements enrollment and lock acquisition
+only. The module is internal and no installed command calls it. Trusted
+provisioning supplies **one** configuration per native deployment with
+separate, already durable absolute directories (control owner-private, none
+nested in another), a native file outside them, and an exact active
+`Deployment`. This is not a global enrollment service: do not provision a
+second independent archive/destination/control pairing for the same database.
+`enroll` requires empty archive, control and destination (except for the
+permanent lock). It returns a random scope ID to retain with that
+configuration. It never adopts existing publications, migrates a scope or
+re-enrolls a marked destination.
+
+The destination lock is `.rustflow-history.lock`. First-use creators open the
+existing inode on a race; managed reopen never creates it. Under that lock,
+enrollment syncs `.rustflow-history.managed` and the destination directory
+**before** committing the exact binding to `history-scope.sqlite` in the
+private control directory. The versioned singleton commit uses an immediate
+transaction, rollback journal and FULL sync; provisioning then syncs the
+control directory. The binding includes all four absolute locators and their
+device/inode identities, the lock, marker and sidecar inodes, the scope ID,
+namespace and incarnation. An interrupted enrollment can leave an empty or
+incomplete marker or sidecar. Marker **presence**, not contents, prevents
+unregistered use; a missing, corrupt or mismatched component never grants
+managed authority. Do not remove a marker or replace the lock to recover.
+Exclude both dotfiles from static serving before provisioning any installed
+route.
+
+`ScopeGuard::acquire` takes the nonblocking lock, checks that the named
+binding still matches the held descriptors and retained facts, and verifies
+the exact active native deployment. Absolute locators reject lexical and
+symlink aliases; regular authority entries reject hard links. Managed
+directories are pinned by descriptor. Native and sidecar SQLite still open
+by checked locator with SQLite's no-follow flag, not through a custom
+descriptor-based VFS. This assumes a trusted local filesystem and cooperating
+writers, not protection against adversarial mount/path changes, inode reuse
+after removal, or in-place operator modification.
+
+- **Catalog (`prepare_root` / `switch_root`):** before enabling any enrollment
+  path for users, route **every** existing unregistered switch, including
+  without `--archive`, through `UnregisteredGuard` on that destination.
+  Acquire before staging and hold from marker absence through rename and
+  final sync; the guard refuses even malformed marker entries. For managed
+  capture, acquire before the native read and keep the same guard through
+  capture recording, preparation, intent, switch and completion. Use
+  `open_active_native(true)` and the archive and destination descriptors
+  from `directories()`. Prepare relative to the pinned destination and
+  return the sealed locator, exact root pin, cut/coverage and references
+  needed for intent; do not pass `root.tmp` to the legacy `switch_root`.
+  Managed switch needs the separate expected-head and exact intent/reopen
+  protocol below, including a fresh active and identity check before rename.
+- **Outbox:** use `open_active_native(false)` and the borrowed enrolled
+  `HistoryArchive` from `directories()` under the same guard across native
+  reserve, durable publication and exact ACK. A bare `DurableBatch` does not
+  carry scope authority; do not use it to ACK in a different scope. No
+  native reservation or ACK state is duplicated in the sidecar.
+- **Restore:** the active guard intentionally refuses inactive files and
+  stale deployments. Lifecycle recovery will need an internal guard path
+  that opens the same locked sidecar without assuming active, then validates
+  the exact retained handoff before binding any new native file. Do not
+  re-enroll a restored copy, substitute its pathname, or call raw
+  `activate_restored` as a managed fallback. There is no scoped lifecycle
+  mutation or activation in this slice.
+
+Focused local unit tests:
+
+```sh
+cargo test --offline --locked -j2 -p flow-store --lib native_task::history_scope::tests::
+```
+
+They exercise independent opened locks, active SQLite attachment and reopen,
+scope/path/file substitution, and fail-closed marker-only/incomplete
+enrollment states. They do not simulate power loss or prove the composed
+catalog, outbox or restore protocol. In particular, the following durable
+capture, switch and handoff facts are not yet implemented.
 
 ### Durable facts and handoff
 
