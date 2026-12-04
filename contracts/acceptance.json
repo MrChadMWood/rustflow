@@ -197,8 +197,8 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "cargo test --locked -p flow-store --lib native_task::history_scope::tests:: -- --test-threads=1",
-        "covers": "Linux SQLite managed history: exact Parquet batch publication and acknowledgment replay, expected-head catalog switch and reopen after a lost response, and preservation of an old reader and pending export. A test-only packed layout reopens both acknowledged batches from one pinned Parquet file and verifies exact typed rows against the original batch evidence.",
-        "limitations": "The served catalog still selects the original batch objects. The packed layout fixture does not establish a compacted generation switch, a static browser journey, bounded old-run query cost, shared PostgreSQL history, or reclamation.",
+        "covers": "Linux SQLite managed history: exact Parquet batch publication and acknowledgment replay, and expected-head catalog switch and reopen after a lost response. A separate test-only catalog generation binds the packed layout into the guarded intent; a fresh reader returns each of the four typed rows from two acknowledged batches once from the pinned packed file, while prior reader and pending export pins survive. Changed layouts or ambiguous generations refuse without fallback.",
+        "limitations": "The packed generation is a private Linux SQLite fixture; this command does not establish public packed serving, the static browser journey, bounded old-run query cost, shared PostgreSQL history, or reclamation.",
         "inputs": "Linux host with the locked Rust toolchain and dependencies; tests create temporary SQLite, archive and catalog paths."
       }
     },
