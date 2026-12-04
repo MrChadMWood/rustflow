@@ -1,13 +1,13 @@
 #![cfg(target_os = "linux")]
 
 use flow_core::schedule::{
-    DailyCivilSchedule, DailyCivilSpec, SCHEDULE_EVALUATION_ID_PREFIX, ScheduleWake,
+    DailyCivilSchedule, DailyCivilSpec, SCHEDULE_EVALUATION_ID_PREFIX, ScheduleWake, TickDecision,
 };
 use flow_model::{
     Limits,
     calendar::PinnedCalendar,
     identity::blob_digest,
-    native_task::TaskCommands,
+    native_task::{Cancellation, Completion, OutcomeStatus, TaskCommands},
     native_trigger::{CatalogTaskCut, TriggerCursor},
 };
 use flow_store::native_task::SqliteTaskStore;
@@ -17,7 +17,7 @@ use std::{
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
 };
 
 const DAY: i64 = 86_400;
@@ -121,6 +121,29 @@ struct Fixture {
 }
 
 fn fixture(spec: DailyCivilSpec) -> Fixture {
+    let mut tzif = b"TZif\0".to_vec();
+    tzif.extend_from_slice(&[0u8; 15]);
+    for n in [0u32, 0, 0, 2, 1, 4] {
+        tzif.extend_from_slice(&n.to_be_bytes());
+    }
+    for n in [-2 * DAY, 10 * DAY] {
+        tzif.extend_from_slice(&(n as i32).to_be_bytes());
+    }
+    tzif.extend_from_slice(&[0u8; 8]); // Two transition indices and one UTC type.
+    tzif.extend_from_slice(b"UTC\0");
+    fixture_with_tzif(
+        spec,
+        tzif,
+        CatalogTaskCut {
+            task: "task".into(),
+            definition: blob_digest(b"def"),
+            inputs: blob_digest(b"in"),
+            output_contract: blob_digest(b"out"),
+        },
+    )
+}
+
+fn fixture_with_tzif(spec: DailyCivilSpec, tzif: Vec<u8>, cut: CatalogTaskCut) -> Fixture {
     let scratch = (0..)
         .find_map(|n| {
             let p = std::env::temp_dir()
@@ -134,24 +157,8 @@ fn fixture(spec: DailyCivilSpec) -> Fixture {
         .unwrap();
     let db = scratch.0.join("native.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, "operator-test").unwrap();
-    let mut tzif = b"TZif\0".to_vec();
-    tzif.extend_from_slice(&[0u8; 15]);
-    for n in [0u32, 0, 0, 2, 1, 4] {
-        tzif.extend_from_slice(&n.to_be_bytes());
-    }
-    for n in [-2 * DAY, 10 * DAY] {
-        tzif.extend_from_slice(&(n as i32).to_be_bytes());
-    }
-    tzif.extend_from_slice(&[0u8; 8]); // Two transition indices and one UTC type.
-    tzif.extend_from_slice(b"UTC\0");
     let mut charge = |_| Ok(());
     let calendar = PinnedCalendar::from_tzif(&tzif, -DAY, 9 * DAY, LIMITS, &mut charge).unwrap();
-    let cut = CatalogTaskCut {
-        task: "task".into(),
-        definition: blob_digest(b"def"),
-        inputs: blob_digest(b"in"),
-        output_contract: blob_digest(b"out"),
-    };
     let schedule =
         DailyCivilSchedule::new("daily", spec, &calendar, &cut, LIMITS, &mut charge).unwrap();
     store.publish_catalog_task_cut(&cut).unwrap();
@@ -205,13 +212,7 @@ fn write_private(path: &Path, bytes: &[u8]) {
         .unwrap();
 }
 
-#[test]
-#[ignore = "requires RF_M405_TIMER_PYTHON (absolute CPython 3.13+ with Linux timerfd)"]
-fn private_timer_wakes_sqlite_once_and_refuses_stale_designations() {
-    let python = PathBuf::from(std::env::var_os("RF_M405_TIMER_PYTHON").unwrap());
-    assert!(python.is_absolute());
-    let mut fixture = fixture(SPEC);
-    let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
+fn timer_shim(fixture: &Fixture) -> PathBuf {
     let flow = fixture.scratch.0.join("flow");
     // Test-only shim; equivalent schedule operands reach the real source-built
     // native command. The separate wheel tests cover the actual public shim.
@@ -220,11 +221,16 @@ fn private_timer_wakes_sqlite_once_and_refuses_stale_designations() {
         b"#!/bin/sh\n[ \"$1\" = schedule ] || exit 99\nshift\nexec \"$TIMER_TEST_NATIVE\" __daily_schedule_operator \"$@\"\n",
     );
     fs::set_permissions(&flow, fs::Permissions::from_mode(0o700)).unwrap();
-    let run_timer = |owner: &Path, cut: i64, mode: &str| {
-        Command::new(&python)
-            .args(["-I", "-B", "-c"])
-            .arg(
-                r#"
+    flow
+}
+
+fn notify_timer(owner: &Path, cut: i64, mode: &str) -> Output {
+    let python = PathBuf::from(std::env::var_os("RF_M405_TIMER_PYTHON").unwrap());
+    assert!(python.is_absolute());
+    Command::new(python)
+        .args(["-I", "-B", "-c"])
+        .arg(
+            r#"
 import os
 import sys
 import time
@@ -246,41 +252,68 @@ try:
 except Refused as exc:
     sys.exit(str(exc))
 "#,
-            )
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
-            .arg(owner)
-            .arg(cut.to_string())
-            .arg(mode)
-            .env("TIMER_TEST_NATIVE", binary)
-            .output()
-            .unwrap()
-    };
-    let designate = |name: &str, day| {
-        let owner = fixture.scratch.0.join(name);
-        let handoff = fixture.scratch.0.join(format!("{name}-handoff"));
-        for dir in [&owner, &handoff] {
-            fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
-        }
-        let profile = fixture.profile(
-            &handoff,
+        )
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+        .arg(owner)
+        .arg(cut.to_string())
+        .arg(mode)
+        .env("TIMER_TEST_NATIVE", env!("CARGO_BIN_EXE_flow-local"))
+        .output()
+        .unwrap()
+}
+
+fn designate_timer(
+    fixture: &Fixture,
+    flow: &Path,
+    name: &str,
+    cut: i64,
+    wake: Value,
+) -> (PathBuf, PathBuf) {
+    let owner = fixture.scratch.0.join(name);
+    let handoff = fixture.scratch.0.join(format!("{name}-handoff"));
+    for dir in [&owner, &handoff] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let profile = fixture.profile(&handoff, wake);
+    write_private(
+        &owner.join("designation.json"),
+        &serde_json::to_vec(&json!({
+            "flow": flow, "not_before_utc": cut, "not_after_utc": cut, "profile": profile,
+        }))
+        .unwrap(),
+    );
+    (owner, handoff)
+}
+
+fn timer_refused(owner: &Path, cut: i64, mode: &str, error: &str) {
+    let output = notify_timer(owner, cut, mode);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8(output.stderr).unwrap().trim(), error);
+}
+
+#[test]
+#[ignore = "requires RF_M405_TIMER_PYTHON (absolute CPython 3.13+ with Linux timerfd)"]
+fn private_timer_wakes_sqlite_once_and_refuses_stale_designations() {
+    let mut fixture = fixture(SPEC);
+    let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
+    let flow = timer_shim(&fixture);
+    let designate = |name, cut| {
+        designate_timer(
+            &fixture,
+            &flow,
+            name,
+            cut,
             json!({"page_days":1,"after_revision":0,"evaluation_limit":2,
                 "expected_cursor_revision":0}),
-        );
-        write_private(
-            &owner.join("designation.json"),
-            &serde_json::to_vec(&json!({
-                "flow": flow, "not_before_utc": day, "not_after_utc": day, "profile": profile,
-            }))
-            .unwrap(),
-        );
-        (owner, handoff)
+        )
     };
     let (winner, handoff) = designate("winner", DAY);
     let (stale, stale_handoff) = designate("stale", 2 * DAY);
     let (late, late_handoff) = designate("late", DAY);
     let (revoked, revoked_handoff) = designate("revoked", 2 * DAY);
     assert_eq!(fixture.store.trigger_cursor("daily").unwrap().revision, 0);
-    let output = run_timer(&winner, DAY, "wake");
+    let output = notify_timer(&winner, DAY, "wake");
     assert!(output.status.success(), "{:?}", output);
     let wake: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(wake["status"], "admitted");
@@ -303,10 +336,7 @@ except Refused as exc:
             "flow-local: DAILY_OPERATOR_STALE_CURSOR",
         ),
     ] {
-        let output = run_timer(owner, cut, mode);
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
-        assert_eq!(String::from_utf8(output.stderr).unwrap().trim(), error);
+        timer_refused(owner, cut, mode, error);
     }
     for dir in [stale_handoff, late_handoff, revoked_handoff] {
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
@@ -353,6 +383,330 @@ except Refused as exc:
             .is_none()
     );
     assert_eq!(reopened.ready(None, 8).unwrap().scanned, 0);
+}
+
+#[test]
+#[ignore = "requires RF_M405_TIMER_PYTHON (absolute CPython 3.13+ with Linux timerfd)"]
+fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
+    const LABEL: i64 = 9_000; // 02:30 local
+    const FOLD_LABEL: i64 = 4 * DAY + LABEL;
+    const FOLD_DUE: i64 = FOLD_LABEL - 3_600;
+    const FIRST: &str = "schedule-tick-v1:95400";
+    const GAP: &str = "schedule-tick-v1:181800";
+    const MISS: &str = "schedule-tick-v1:268200";
+    const FOLD: &str = "schedule-tick-v1:354600";
+    const LATER: &str = "schedule-tick-v1:441000";
+    const TASK: &str = "printf 'scheduled:%s\\n' \"$1\"";
+    const INPUT: &str = "pinned";
+    const EXPECTED_OUTPUT: &[u8] = b"scheduled:pinned\n";
+
+    let spec = DailyCivilSpec {
+        first_day: 1,
+        last_day: 5,
+        second_of_day: LABEL as u32,
+        max_lateness_seconds: 3_600,
+    };
+    // The supplied calendar jumps from UTC to +01:00 on day 2 at 02:00Z
+    // and back on day 4 at 02:00Z. No system timezone or wall clock is read.
+    let mut tzif = b"TZif\0".to_vec();
+    tzif.extend_from_slice(&[0; 15]);
+    for value in [0u32, 0, 0, 4, 2, 8] {
+        tzif.extend_from_slice(&value.to_be_bytes());
+    }
+    for utc in [-2 * DAY, 2 * DAY + 7_200, 4 * DAY + 7_200, 10 * DAY] {
+        tzif.extend_from_slice(&(utc as i32).to_be_bytes());
+    }
+    tzif.extend_from_slice(&[0, 1, 0, 0]); // Transition type indices.
+    tzif.extend_from_slice(&0i32.to_be_bytes());
+    tzif.extend_from_slice(&[0, 0]); // Standard time, abbreviation at byte 0.
+    tzif.extend_from_slice(&3_600i32.to_be_bytes());
+    tzif.extend_from_slice(&[1, 4]); // Daylight time, abbreviation at byte 4.
+    tzif.extend_from_slice(b"STD\0DST\0");
+    let fixture = fixture_with_tzif(
+        spec,
+        tzif,
+        CatalogTaskCut {
+            task: "task".into(),
+            definition: blob_digest(TASK.as_bytes()),
+            inputs: blob_digest(INPUT.as_bytes()),
+            output_contract: blob_digest(EXPECTED_OUTPUT),
+        },
+    );
+    let flow = timer_shim(&fixture);
+    let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
+    let operator = |mode, profile: &Path, keys: &[&str], ok| {
+        run(binary, "__daily_schedule_operator", mode, profile, keys, ok)
+    };
+    let (first_profile, _) = fixture.write_profile("first.json", "first-handoff", DAY + LABEL);
+    let (resumed_profile, _) =
+        fixture.write_profile("resumed.json", "resumed-handoff", 5 * DAY + LABEL);
+    let mut timer_wake = json!({
+        "page_days":3,"after_revision":0,"evaluation_limit":3,"expected_cursor_revision":1,
+    });
+    let (owner, handoff) =
+        designate_timer(&fixture, &flow, "catch-up", FOLD_LABEL, timer_wake.clone());
+    let (stale, stale_handoff) =
+        designate_timer(&fixture, &flow, "stale", FOLD_LABEL, timer_wake.clone());
+    timer_wake["expected_cursor_revision"] = json!(2);
+    let (pinned, pinned_handoff) =
+        designate_timer(&fixture, &flow, "pinned", FOLD_LABEL, timer_wake);
+    let Fixture {
+        db,
+        store,
+        calendar,
+        cut,
+        scratch: _scratch,
+        ..
+    } = fixture;
+    let schedule =
+        DailyCivilSchedule::new("daily", spec, &calendar, &cut, LIMITS, &mut |_| Ok(())).unwrap();
+    let prepare = |cursor: &TriggerCursor, utc, days| {
+        let ScheduleWake::Prepared(page) = schedule
+            .prepare(cursor, utc, days, &mut |_| Ok(()))
+            .unwrap()
+        else {
+            panic!("expected a prepared page");
+        };
+        page
+    };
+    let cursor = |store: &SqliteTaskStore| store.trigger_cursor("daily").unwrap();
+    let pending = |store: &SqliteTaskStore| {
+        store
+            .pending_daily_schedule_occurrences(&schedule, 0, 4, &mut |_| Ok(()))
+            .unwrap()
+            .occurrences
+    };
+    let first_page = prepare(&TriggerCursor::default(), DAY + LABEL, 1);
+    let first_reply = operator("wake-once", &first_profile, &[], true);
+    assert_eq!(first_reply["status"], "admitted");
+    assert_eq!(first_reply["selected"]["request_key"], FIRST);
+    let first_run = store.lookup_trigger_run("daily", FIRST).unwrap().unwrap();
+    let first_root = cut.invocation(&first_run.id).unwrap();
+    let first_cursor = cursor(&store);
+    assert_eq!(first_cursor.revision, 1);
+    assert_eq!(first_cursor.value, first_page.evaluation.next_cursor);
+    let folded_page = prepare(&first_cursor, FOLD_LABEL, 3);
+    assert_eq!(
+        folded_page.decisions,
+        [
+            TickDecision::CivilGap {
+                settled_utc: 2 * DAY + LABEL
+            },
+            TickDecision::MissedDeadline {
+                due_utc: 3 * DAY + LABEL - 3_600
+            },
+            TickDecision::Request { due_utc: FOLD_DUE },
+        ]
+    );
+    assert_eq!(folded_page.evaluation.requests.len(), 1);
+    let folded = &folded_page.evaluation.requests[0];
+    let folded_id = &folded_page.evaluation.id;
+    assert_eq!(folded.key, FOLD);
+    drop(store);
+
+    // All-off through the gap and the expired day: the owner has a designation
+    // but has not received a hint. Startup/read-back cannot prepare or admit.
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(cursor(&read), first_cursor);
+    assert!(pending(&read).is_empty());
+    assert!(
+        read.lookup_trigger_evaluation("daily", folded_id)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(read.ready(None, 8).unwrap().ready, [first_root.id.clone()]);
+    assert!(!owner.join("wake.json").exists());
+    assert_eq!(fs::read_dir(&handoff).unwrap().count(), 0);
+    drop(read);
+
+    // A new owner process samples the later fold instant, also the inclusive
+    // deadline for the earlier chosen instant. The prior root still owns
+    // the SQLite overlap slot, so acceptance commits but admission waits.
+    let reply = notify_timer(&owner, FOLD_LABEL, "wake");
+    assert!(reply.status.success(), "{reply:?}");
+    let waiting: Value = serde_json::from_slice(&reply.stdout).unwrap();
+    assert_eq!(waiting["status"], "waiting");
+    assert_eq!(
+        waiting["evaluation"],
+        json!({"id":folded_id,"observed_utc":FOLD_LABEL})
+    );
+    assert_eq!(
+        waiting["selected"],
+        json!({"evaluation_id":folded_id,"request_key":FOLD,"invocation":null})
+    );
+    let profile = owner.join("wake.json");
+    let commands =
+        || ["wake.command", "occurrence.command"].map(|name| fs::read(handoff.join(name)).unwrap());
+    let command_bytes = commands();
+    let inspect = || operator("inspect", &profile, &[folded_id, FOLD], true);
+    let inspected = inspect();
+    assert_eq!(
+        inspected,
+        json!({
+            "evaluation_id":folded_id,"request_key":FOLD,"observed_utc":FOLD_LABEL,
+            "catalog_cut_digest":cut.digest().unwrap(),
+            "target":{"task":cut.task,"definition":cut.definition,"inputs":cut.inputs,
+                "output_contract":cut.output_contract},
+        })
+    );
+    let waiting_resolution = json!({
+        "acceptance":{"status":"retained","result":waiting["evaluation"]},
+        "admission":{"status":"inconclusive","result":null},
+    });
+    assert_eq!(operator("resolve", &profile, &[], true), waiting_resolution);
+    let mut reopened = SqliteTaskStore::open(&db).unwrap();
+    let second_cursor = cursor(&reopened);
+    assert_eq!(second_cursor.revision, 2);
+    assert_eq!(second_cursor.value, folded_page.evaluation.next_cursor);
+    let backlog = pending(&reopened);
+    assert_eq!(backlog.len(), 1);
+    assert_eq!(&backlog[0].evaluation_id, folded_id);
+    assert_eq!(&backlog[0].request, folded);
+    assert_eq!(
+        reopened.cancel(&first_root.id).unwrap(),
+        Cancellation::CancelledBeforeDispatch
+    );
+    drop(reopened);
+
+    // After restart with a free slot, resolve and duplicate/stale notifications
+    // cannot substitute a fresh selection for the original inconclusive write.
+    assert_eq!(operator("resolve", &profile, &[], true), waiting_resolution);
+    timer_refused(
+        &owner,
+        FOLD_LABEL,
+        "wake",
+        "designation spent or interrupted",
+    );
+    timer_refused(
+        &stale,
+        FOLD_LABEL,
+        "wake",
+        "flow-local: DAILY_OPERATOR_STALE_CURSOR",
+    );
+    let no_page = notify_timer(&pinned, FOLD_LABEL, "wake");
+    assert!(no_page.status.success(), "{no_page:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&no_page.stdout).unwrap(),
+        json!({"status":"no_candidate","evaluation":null,"selected":null,"next":null})
+    );
+    for dir in [&stale_handoff, &pinned_handoff] {
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+    assert_eq!(commands(), command_bytes);
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(cursor(&read), second_cursor);
+    assert_eq!(pending(&read), backlog);
+    assert_eq!(read.ready(None, 8).unwrap().scanned, 0);
+    assert!(read.lookup_trigger_run("daily", FOLD).unwrap().is_none());
+    drop(read);
+
+    // Separately authorized manual wake: accept day 5, discover only the first
+    // two evaluations, and admit the original day-4 request, now past its
+    // preparation deadline. Lose the reply after both commits.
+    let later_page = prepare(&second_cursor, 5 * DAY + LABEL, 1);
+    let status = Command::new(binary)
+        .args(["__daily_schedule_operator", "wake-once"])
+        .arg(&resumed_profile)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut reopened = SqliteTaskStore::open(&db).unwrap();
+    let run = reopened.lookup_trigger_run("daily", FOLD).unwrap().unwrap();
+    assert_eq!(&run.request, folded);
+    let root = cut.invocation(&run.id).unwrap();
+    assert_ne!(root.id, first_root.id);
+    let retained_admission = json!({"status":"retained","result":{
+        "evaluation_id":folded_id,"request_key":FOLD,
+        "invocation":{"run":root.id.run,"revision":root.id.revision,"task":root.id.task},
+    }});
+    assert_eq!(
+        operator("resolve", &resumed_profile, &[], true),
+        json!({
+            "acceptance":{"status":"retained","result":{
+                "id":later_page.evaluation.id,"observed_utc":5 * DAY + LABEL}},
+            "admission":retained_admission,
+        })
+    );
+    // The original resolve can now see admission of the same exact pair.
+    // It does not claim which handoff eventually drove that admission.
+    assert_eq!(
+        operator("resolve", &profile, &[], true),
+        json!({
+            "acceptance":waiting_resolution["acceptance"],
+            "admission":retained_admission,
+        })
+    );
+    assert_eq!(inspect(), inspected);
+    assert_eq!(reopened.ready(None, 8).unwrap().ready, [root.id.clone()]);
+    let worker = reopened.register_worker("schedule-fixture-worker").unwrap();
+    let grant = reopened.claim(&root.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(grant.invocation, root);
+    assert_eq!(grant.fence.epoch, 1);
+    assert!(reopened.claim(&root.id, &worker, 60_000).unwrap().is_none());
+    // An independent fixture worker runs only the exact catalog definition and
+    // input authorized by the grant. This is not an installed Python launcher.
+    let output = Command::new("/bin/sh")
+        .args(["-c", TASK, "schedule-fixture", INPUT])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, EXPECTED_OUTPUT);
+    let completion = Completion {
+        fence: grant.fence,
+        commit: "scheduled-fold-result".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: blob_digest(&output.stdout),
+    };
+    let receipt = reopened.complete(&completion).unwrap();
+    drop(reopened);
+
+    // No hint or owner loop to drain the later request after settlement.
+    assert_eq!(
+        operator("wake-once", &resumed_profile, &[], false),
+        "flow-local: DAILY_CALLER_COMMAND_ALREADY_RETAINED"
+    );
+    let mut reopened = SqliteTaskStore::open(&db).unwrap();
+    assert_eq!(reopened.lookup(&completion.commit).unwrap(), Some(receipt));
+    assert!(reopened.claim(&root.id, &worker, 60_000).unwrap().is_none());
+    assert_eq!(reopened.ready(None, 8).unwrap().scanned, 0);
+    assert_eq!(cursor(&reopened).revision, 3);
+    assert_eq!(cursor(&reopened).value, later_page.evaluation.next_cursor);
+    for page in [&first_page, &folded_page, &later_page] {
+        assert_eq!(
+            reopened
+                .lookup_trigger_evaluation("daily", &page.evaluation.id)
+                .unwrap(),
+            Some(page.evaluation.clone())
+        );
+    }
+    assert_eq!(
+        reopened.lookup_trigger_run("daily", FIRST).unwrap(),
+        Some(first_run)
+    );
+    assert_eq!(
+        reopened.lookup_trigger_run("daily", FOLD).unwrap(),
+        Some(run)
+    );
+    assert_eq!(
+        operator("resolve", &first_profile, &[], true),
+        json!({
+            "acceptance":{"status":"retained","result":first_reply["evaluation"]},
+            "admission":{"status":"retained","result":first_reply["selected"]},
+        })
+    );
+    for key in [GAP, MISS, LATER] {
+        assert!(
+            reopened.lookup_trigger_run("daily", key).unwrap().is_none(),
+            "{key}"
+        );
+    }
+    let deferred = pending(&reopened);
+    assert_eq!(deferred.len(), 1);
+    assert_eq!(deferred[0].evaluation_id, later_page.evaluation.id);
+    assert_eq!(deferred[0].request.key, LATER);
+    assert_eq!(deferred[0].request, later_page.evaluation.requests[0]);
+    assert_eq!(commands(), command_bytes);
 }
 
 fn operator_journey(binary: &Path, group: &str) {
