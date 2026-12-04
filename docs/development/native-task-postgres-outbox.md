@@ -27,31 +27,52 @@ does not remove the event from the history sink.
 
 ## Standalone real-server verification
 
-`bash tools/test-native-postgres.sh` runs this case alongside the other native
-PostgreSQL fixtures, using a separate database.
+`bash tools/test-native-postgres.sh` runs `outbox_commit_order_and_rollback`
+alongside the other native PostgreSQL fixtures, using a separate database.
+The standalone command below also runs the Unix-socket lost-reply case.
 
-Use a fresh, disposable local database (the fixture installs schema objects
-and intentionally fails one transaction). With local `postgres:16.4`:
+Use fresh databases in a private container (the tests initialize the native
+schema, and the rollback case adds a fault trigger). With cached
+`postgres:16.4`, from the repository root:
 
 ```bash
 (
-  set -e
-  cid=$(docker run -d --pull=never -e POSTGRES_PASSWORD=fixture-only \
-    -p 127.0.0.1::5432 postgres:16.4)
-  trap 'docker rm -fv "$cid" >/dev/null' EXIT
-  for attempt in {1..60}; do
-    if docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then break; fi
+  set -euo pipefail
+  r=$(mktemp -d /tmp/opencode/rf-pg-ack.XXXXXX)
+  mkdir "$r/socket"
+  chmod 1777 "$r/socket"  # The mode-0700 parent keeps the host-side socket private.
+  cid=
+  cleanup() {
+    if [[ -n $cid ]]; then docker rm -fv "$cid" >/dev/null; fi
+    rm -rf -- "$r"
+  }
+  trap cleanup EXIT
+  cid=$(docker run -d --pull=never --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
+    --mount "type=bind,src=$r/socket,dst=/fixture-socket" postgres:16.4 \
+    -c listen_addresses= -c unix_socket_directories=/var/run/postgresql,/fixture-socket \
+    -c fsync=on -c full_page_writes=on -c synchronous_commit=on)
+  for ((i = 0; i < 60; i++)); do
+    if [[ -S $r/socket/.s.PGSQL.5432 ]] && docker exec "$cid" sh -c \
+      '[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -h /fixture-socket -U postgres -q'; then
+      break
+    fi
     sleep 0.5
   done
-  docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres -q
-  address=$(docker port "$cid" 5432/tcp)
-  RUSTFLOW_TEST_POSTGRES="postgresql://postgres:fixture-only@$address/postgres" \
-    cargo test --locked -p flow-store-postgres --test outbox_postgres -- --ignored
+  docker exec "$cid" psql -X -h /fixture-socket -U postgres -Atc \
+    'SHOW server_version; SHOW fsync; SHOW full_page_writes; SHOW synchronous_commit; SHOW listen_addresses;'
+  docker exec "$cid" createdb -h /fixture-socket -U postgres history_ack
+  docker exec "$cid" createdb -h /fixture-socket -U postgres outbox
+  export TMPDIR="$r" CARGO_TARGET_DIR="$r/target"
+  export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+  export RUSTFLOW_TEST_POSTGRES="host=$r/socket port=5432 user=postgres dbname=outbox sslmode=disable"
+  export RUSTFLOW_TEST_POSTGRES_HISTORY_ACK="host=$r/socket port=5432 user=postgres dbname=history_ack sslmode=disable"
+  cargo test --offline --locked -j1 -p flow-store-postgres --test outbox_postgres -- --ignored
 )
 ```
 
-The test checks the PostgreSQL lock wait while the lower-sorting completion
-has inserted its receipt and event but cannot yet commit. A separate writer
+`outbox_commit_order_and_rollback` checks the lock wait while the
+lower-sorting completion has inserted its receipt and event but cannot yet
+commit. A separate writer
 completes the higher-sorting event and a sink acknowledges it before releasing
 the lower transaction. A newly attached sink then finds the lower event and
 does not rediscover the acknowledged higher one. The test also injects a
@@ -60,3 +81,28 @@ accepts the same request successfully after removing the fault. This fixture
 also races two history reservations, verifies publication recovery across a
 reconnect, and exports the earlier-sorting commit without a watermark. It does
 not make additional durability or failover claims.
+
+### R32-P18: commit before reply loss
+
+`history_ack::history_ack_replays_after_commit_reply_loss` publishes real
+Parquet and a manifest for two exact PostgreSQL outbox events while the SQL
+batch is still unacknowledged. The existing Unix-socket test relay receives
+the server's ACK transaction `CommandComplete(COMMIT)` and idle
+`ReadyForQuery`; an independent SQL session sees the exact ACK before the relay
+disconnects the caller without delivering either reply. This is a lost reply
+after the production ACK committed, not a pre-commit error or a discarded
+successful Rust return value.
+
+The test opens a new database session and archive handle, loads the original
+logical batch by ID, verifies both retained object pins and the typed Parquet
+rows, and repeats the exact ACK. The sole SQL batch row (including its
+`xmin`) stays unchanged, and no next export is due. A genuine publisher proof
+for changed membership with an unreserved batch ID fails. A separate scratch
+archive also yields a valid proof with the same membership and Parquet but
+different manifest bytes; PostgreSQL refuses to replace the original pin.
+
+The standalone command passed both tests on PostgreSQL 16.4 with
+`fsync`, `full_page_writes`, and `synchronous_commit` enabled. This is native
+PostgreSQL client reconnect evidence for R32-P18. It does not test PostgreSQL
+restart, host power loss, independent-host archive access, compaction,
+reclamation, or an installed exporter route.
