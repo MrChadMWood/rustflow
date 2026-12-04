@@ -55,6 +55,7 @@ mod restore;
 mod transaction_sql;
 mod trigger;
 mod trigger_delivery;
+mod version_check_gate;
 mod worker_checkpoint;
 mod write_scope;
 pub use flow_model::native_trigger::{CatalogTaskCut, TriggerRun};
