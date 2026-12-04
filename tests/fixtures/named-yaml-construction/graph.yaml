@@ -1,0 +1,14 @@
+schema_version: 1
+dag_id: reviewed_yaml
+producers:
+  producer:
+    callable: rustflow_captured.producer
+    outputs:
+      left: {codec: json}
+      right: {codec: json}
+  consumer:
+    callable: rustflow_captured.consumer
+    inputs:
+      payload: {task: producer, output: right}
+    outputs:
+      result: {codec: json}

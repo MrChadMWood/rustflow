@@ -1,0 +1,10 @@
+{
+  "source_digest": "sha256:7dbce0df669a917e16baf5f9f0105380b9ce748912151e82140883d45b049c94",
+  "implementation_identity": "fingerprint:sha256:f03af0e1ce3e4489db16807f28368dbdd6b36220a4a7eaa2ffda209ae3117368",
+  "environment_id": "environment:sha256:e38cc7ad6a645e7a29066de31ba77bec78a447fd11d97cb9ed54360622eb90a5",
+  "definition_id": "definition:sha256:ceb2f6f2a02f062ab3f06144384697a2bce5b4f0365b3f340448c12fc6709298",
+  "producer": "producer",
+  "slot": "right",
+  "consumer": "consumer",
+  "parameter": "payload"
+}

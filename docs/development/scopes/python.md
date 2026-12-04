@@ -389,6 +389,55 @@ the exact `producer.right → consumer.payload` edge. It also checks malformed
 or missing slots, sibling and same-spelled asset-port substitutions, and
 the unchanged scalar/asset parser boundaries. Neither task body runs.
 
+#### Retaining one reviewed YAML named construction
+
+The private `trusted_builder` example's `build-reviewed-named-yaml` mode
+exercises construction after lowering. Its owner-provisioned review file
+pins the original Python byte digest, the implementation fingerprint, the
+exact builder environment ID and the Definition-owned output/input ports.
+The operator must supply that file through the trusted side of the fixture,
+independently of both authoring inputs. Neither a YAML digest nor an equal
+SDK Definition is compile approval.
+
+The fixture checks the candidate bytes and the reviewed interpreter and
+environment before authorizing compilation. It captures those same Python
+bytes, uses the existing source/environment-scoped trusted-compile approval,
+and observes the supervised builder exit. The Python proposal witnesses the
+implementation fingerprint, callable selectors, output declarations and
+consumer keyword; it deliberately declares a different DAG and selects the
+`left` slot. The committed Definition comes from the reviewed YAML, which
+selects `right`. The construction request records the YAML digest and the
+review. The retained source map names the Python capture but does not reuse
+the Python DAG's call-site spans for the YAML graph or claim that the YAML
+bytes were captured.
+
+The same `named-plan` reader reopens the exact committed cut and ports without
+either original file. It verifies the retained Python capture, compile
+approval and environment, and still reports the import-free launch
+environment mismatch. The fixture never requests task admission, never runs
+either body, and does not change the installed YAML route.
+
+Run with a private target and the exact
+[reviewed interpreter](../../../contracts/python-builder-interpreter.json):
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/named-yaml.XXXXXX)
+CARGO_TARGET_DIR="$scratch/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo build --offline --locked -j 2 -p flow-cli -p flow-runtime -p flow-store \
+  --bin flow --example trusted_builder --example execution_policy
+RF_NAMED_YAML_TARGET="$scratch/target" \
+  RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python TMPDIR="$scratch" \
+  python3 -B tools/project.py test-tools --case \
+  test_named_yaml_construction.NamedYamlConstruction.test_retained_yaml_graph_binds_exact_reviewed_implementation
+```
+
+The frozen fixture review is deliberately exact: changes to the reviewed
+Python bytes, built-in SDK/builder dependencies, or the builder profile may
+require a fresh independent review. Do not regenerate the pins from the
+candidate under test.
+
+#### Related SDK checks
+
 The focused tests exercise real SDK construction, checked planner lowering
 and the bounded private SQLite journey:
 

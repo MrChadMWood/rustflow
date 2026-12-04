@@ -18,6 +18,8 @@ use std::{
 
 #[path = "trusted_builder/named.rs"]
 mod named;
+#[path = "trusted_builder/named_yaml.rs"]
+mod named_yaml;
 
 fn read(path: &str, maximum: usize) -> Result<Vec<u8>, Error> {
     let file: File = rustix::fs::open(
@@ -165,11 +167,12 @@ fn run(args: &[String]) -> Result<Value, Error> {
         };
         return named::check(Path::new(workspace), &profile, &selector, interpreter);
     }
-    if args.len() != 6 || args[5] != "--trust-project" {
+    if args.get(5).map(String::as_str) != Some("--trust-project") {
         return Err(Error("TRUST_REQUIRED"));
     }
     if ![
         "build",
+        "build-reviewed-named-yaml",
         "build-trusted-results",
         "before-permission",
         "before-compile",
@@ -195,13 +198,31 @@ fn run(args: &[String]) -> Result<Value, Error> {
         &["interpreter", "source_path", "cwd", "capture_policy_id"],
     )?;
     let text = |field: &str| input[field].as_str().ok_or(Error("ARGUMENTS"));
+    let reviewed_yaml = match (args[1].as_str(), &args[6..]) {
+        ("build-reviewed-named-yaml", [yaml, review]) => Some(named_yaml::Review::read(
+            yaml,
+            review,
+            text("source_path")?,
+            Path::new(text("interpreter")?),
+            &profile,
+        )?),
+        ("build-reviewed-named-yaml", _) | (_, [_, ..]) => return Err(Error("ARGUMENTS")),
+        (_, []) => None,
+    };
     let mut store = Store::open(Path::new(&args[2]), &profile)?;
     let construction_intent = "command:r128:77777777777777777777777777777777";
     let mut command = object!({"operation":"trusted_builder","arguments":input,"profile_id":profile.profile_id,"trust_project":true});
+    if let Some(review) = &reviewed_yaml {
+        command["operation"] = "build_reviewed_named_yaml".into();
+        command["named_yaml"] = review.provenance();
+    }
     if args[1] == "build-trusted-results" {
         command["arguments"]["result_reporting"] = "TRUSTED_PYTHON_V1".into();
     }
     if let Some(receipt) = store.construction_outcome(construction_intent, &command)? {
+        if reviewed_yaml.is_some() {
+            return Ok(receipt);
+        }
         return Ok(
             object!({"definition":receipt["definition"],"source_map":receipt["source_map"],
             "implementation_identity":receipt["implementation_identity"],"implementation_descriptor":receipt["implementation_descriptor"],
@@ -219,11 +240,15 @@ fn run(args: &[String]) -> Result<Value, Error> {
         "command:r128:00000000000000000000000000000001",
         &source_policy,
     )?;
-    let captured = CapturedSource::capture(
-        &read(
+    let source_bytes = match &reviewed_yaml {
+        Some(review) => review.python_bytes(),
+        None => &read(
             text("source_path")?,
             flow_store::source_capture_budget(&profile)?,
         )?,
+    };
+    let captured = CapturedSource::capture(
+        source_bytes,
         "python",
         text("capture_policy_id")?,
         profile.limits,
@@ -239,7 +264,9 @@ fn run(args: &[String]) -> Result<Value, Error> {
     } else {
         None
     };
-    let environment = if args[1].starts_with("semantic-identity-") {
+    let environment = if let Some(review) = &reviewed_yaml {
+        review.environment().clone()
+    } else if args[1].starts_with("semantic-identity-") {
         python_builder::environment_for_source(
             Path::new(text("interpreter")?),
             &profile,
@@ -322,6 +349,10 @@ fn run(args: &[String]) -> Result<Value, Error> {
         )
         .map_err(|failure| failure.error())?;
     let observed = result.observe(&mut store, &launch)?;
+    if let Some(review) = reviewed_yaml {
+        let proposal = review.proposal(observed.proposal(), &profile)?;
+        return store.commit_construction(&store.stamp(), construction_intent, &proposal);
+    }
     if args[1].starts_with("semantic-identity-") {
         // Actual current supervised builder output; no forged worker response.
         // The parent observes authoritative tables at both pauses while this
