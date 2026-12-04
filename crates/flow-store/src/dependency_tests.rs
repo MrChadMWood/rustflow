@@ -2139,7 +2139,7 @@ def down(payload): return payload + 22
         store.profile = &p;
         if exact_lineage {
             exact_upstream_tests::exercise(
-                &mut store,
+                store,
                 &source_command,
                 &definition,
                 Selection {

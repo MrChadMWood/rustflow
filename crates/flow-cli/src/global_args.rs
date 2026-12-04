@@ -11,6 +11,8 @@ pub struct Globals {
 
 fn arity(flag: &OsStr) -> usize {
     match flag.to_str() {
+        #[cfg(feature = "operator-sqlite-exact-upstream")]
+        Some("--work-limit") => 1,
         Some("--select-output") => 2,
         Some("--secret-env") => 3,
         Some("--postgres-socket") => 6,

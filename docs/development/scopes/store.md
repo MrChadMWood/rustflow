@@ -20,24 +20,29 @@ verification and staging/acceptance boundary.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
-The source-built `exact_upstream` example traverses upstream from an
-**asset coordinate ID and acceptance event ID** in an existing local SQLite
-workspace. It requires the workspace's matching profile file. This is an
-explicit private build, not a `flow` command, packaged route, or web query;
-the existing direct materialization dependency response is unchanged.
+In an explicitly opted-in native `flow` build, `asset exact-upstream` reads
+upstream from an **asset coordinate ID and acceptance event ID** in an existing,
+trusted local SQLite workspace. Use its matching regular profile file and
+explicit candidate-profile admission, as for the other native asset reads. The
+command opens a read-only snapshot, not a writer or worker. It is not enabled in
+the default build or public wheel and has no PostgreSQL, archive, or web route.
+`flow asset dependencies MATERIALIZATION_ID` still returns only the direct
+dependency response.
 
 ```sh
-cargo run --offline --locked -j1 -p flow-store --features exact-upstream-reader \
-  --example exact_upstream -- "$WORKSPACE" "$PROFILE" "$COORDINATE_ID" "$ACCEPTANCE_ID"
+cargo build --offline --locked -j1 -p flow-cli --bin flow \
+  --features operator-sqlite-exact-upstream
+target/debug/flow asset exact-upstream "$COORDINATE_ID" --at "$ACCEPTANCE_ID" \
+  --workspace "$WORKSPACE" --profile "$PROFILE" --candidate-profile
 ```
 
 Use exact IDs (`asset_coordinate:sha256:` plus 64 lowercase hex digits and
 `acceptance:r128:` plus 32 lowercase hex digits); there is no current-head
-default or selector by asset name. The historical publication lookup authenticates
-the selected root and binding at the event's original `publication_cut`. A later
-publication of the same coordinate cannot redirect that read, though the
-snapshot's `read_cut` may advance. The lookup still verifies the existing
-publication chain and map; it is not a constant-time catalog lookup.
+default, `--head` selector, or discovery by asset name. The historical publication
+lookup authenticates the selected root and binding at the event's original
+`publication_cut`. A later publication of the same coordinate cannot redirect
+that read, though the snapshot's `read_cut` may advance. The lookup still verifies
+the existing publication chain and map; it is not a constant-time catalog lookup.
 
 Each hop reuses the DATA proof validator behind direct materialization
 dependencies, at the consumer's original admission cut. The indexed native
@@ -46,42 +51,56 @@ name and Result ID. The Result ID is an equality check, never a reverse lookup.
 Intermediate outputs do not have to be published. The graph retains each
 consumer's input name and proof, including any pinned partition mapping, while
 visiting a shared physical output only once.
-The example emits one JSON graph on stdout. Node indices follow breadth-first
-order from `root_node`; each consumer's named proof edges have stable order.
+The command emits one JSON graph on stdout (with `--json`, under the terminal
+envelope's `data`). Node indices follow breadth-first order from `root_node`;
+each consumer's named proof edges have stable order.
 
 `COMPLETE_NATIVE_DATA` means the graph exhausted the supported **supplied
 native DATA** links, at whole-producing-task precision. It is not evidence of
-an actual read or per-output/column derivation. Declared dependencies and
-OpenLineage observations are not traversal edges. A named collection proof is
+an actual read or per-output/column derivation. Declared dependencies and passive
+[OpenLineage observations](../openlineage-observation.md) are not traversal
+edges or native execution authority. A named collection proof is
 retained as `COLLECTION_NOT_TRAVERSED` with no upstream node and an
 `INCOMPLETE` graph; a family template is not a physical output identity.
 `NO_ACCEPTED_BINDING` means the coordinate was not bound at the requested
 event, not that it had no dependencies. Missing or contradictory required
-native evidence, malformed IDs, or an unknown acceptance fail the read. On
-query failure the example reports the error code on stderr, exits nonzero and
-emits no graph. Limits and deadline errors do not yield truncated success.
-Resolution and all hops share one inherited read operation and its bounds.
+native evidence, malformed IDs, or an unknown acceptance fail the read.
+On query failure the command exits nonzero and emits no graph: stderr carries
+the error code in raw mode, and `--json` returns an error envelope with null
+`data`. Limits and deadline errors do not yield truncated success. Resolution and
+all hops share one inherited read operation and its hard profile bounds.
+`--work-limit N` optionally tightens the metered query work ceiling (including
+publication resolution), in the same units as the profile's `parser_work`.
+It cannot raise that ceiling or relax any other limit.
 
-The genuine SQLite fixture commits a three-hop native diamond with equal
-Result IDs on distinct command/attempt/output tuples, republishes the same
-coordinate from an equal-Result sibling output, and exercises exact and one-short
-inherited work budgets. The published collector fixture checks the unsupported
-frontier for two named proofs of an empty family. Nonempty families retain
-their committed-slot frontier controls without publication.
-When `RF_EXACT_UPSTREAM_EXAMPLE` points to the built example, the publication tests run
-separate reader processes and compare JSON plus workspace file digests (excluding
-SQLite's transient WAL shared-memory bookkeeping). Writer fixture process and
-worker messages are synthetic; no installed reader, archive format, engine
-activation, or schema change is involved.
+The fixture makes genuine SQLite commits for a three-hop diamond with equal
+Result IDs on distinct command/attempt/output tuples. It republishes the same
+coordinate from an equal-Result sibling output, closes the writer, and invokes
+the operator in a separate process to read both the original and newer accepted
+graphs by ID. At the newer read cut, the historical query succeeds with the
+measured exact work budget and fails with one unit less, without partial graph
+output. The published collector fixture checks the incomplete frontier for two
+named proofs of an empty family. Nonempty families retain their committed-slot
+frontier controls without publication.
+
+Both binaries are built from the same source below. The tests compare subprocess
+JSON, verify the default build refuses the new action, and verify the direct
+dependency response is unchanged in both builds. They compare workspace file
+digests, including the database and WAL but excluding SQLite's transient WAL
+shared-memory bookkeeping. Fixture process and worker messages are synthetic;
+the reader runs no workflow or user code.
 
 ```sh
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/r32-exact-upstream.XXXXXX)"
-cargo build --offline --locked -j1 -p flow-store --features exact-upstream-reader \
-  --example exact_upstream
-RF_EXACT_UPSTREAM_EXAMPLE="$CARGO_TARGET_DIR/debug/examples/exact_upstream" \
-  cargo test --offline --locked -j1 -p flow-store --features exact-upstream-reader \
-    --lib -- --test-threads=1 --nocapture exact_accepted_upstream_lineage \
+cargo build --offline --locked -j1 -p flow-cli --bin flow
+cp "$CARGO_TARGET_DIR/debug/flow" "$CARGO_TARGET_DIR/flow-default"
+cargo build --offline --locked -j1 -p flow-cli --bin flow \
+  --features operator-sqlite-exact-upstream
+RF_EXACT_UPSTREAM_FLOW="$CARGO_TARGET_DIR/debug/flow" \
+RF_EXACT_UPSTREAM_DEFAULT_FLOW="$CARGO_TARGET_DIR/flow-default" \
+  cargo test --offline --locked -j1 -p flow-store --lib -- \
+    --test-threads=1 --nocapture exact_accepted_upstream_lineage \
     native_empty_collector_asset_preserves_named_empty_family_dependencies \
     native_two_member_collector_asset_queries_exact_physical_sources \
     native_equal_result_collector_asset_does_not_conflate_member_commands

@@ -45,6 +45,8 @@ flow-store-postgres = { path = "../flow-store-postgres", features = ["unix-contr
 tokio-postgres = "=0.7.18"
 
 [features]
+# Source-built SQLite historical lineage reader; not packaged.
+operator-sqlite-exact-upstream = ["flow-store/exact-upstream-reader"]
 # Private source-built selector for check-free SQLite semantic byte batches.
 sqlite-semantic-yield-candidate = []
 # Enables an explicit disposable transport fixture, not a shipped selector.

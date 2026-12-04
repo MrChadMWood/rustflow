@@ -4,7 +4,14 @@ use flow_model::{Error, asset, command, json, value};
 use serde_json::json as object;
 use std::{ffi::OsString, io::Read, path::PathBuf};
 
+#[cfg(feature = "operator-sqlite-exact-upstream")]
+mod exact_upstream;
+
 pub fn execute(arguments: &[OsString]) -> Result<Output, Error> {
+    #[cfg(feature = "operator-sqlite-exact-upstream")]
+    if arguments.first().is_some_and(|arg| arg == "exact-upstream") {
+        return exact_upstream::execute(&arguments[1..]);
+    }
     if arguments
         .first()
         .and_then(|value| value.to_str())
