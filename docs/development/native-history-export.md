@@ -546,11 +546,78 @@ enrollment, archived objects and all generations.
 To enable this in production, the native lifecycle and managed-history
 owners must agree on who excludes raw restore/activate and worker startup
 throughout the handoff and selects the replacement on every reopen. They
-must also define recovery custody for interruption before intent append
-(possibly an inactive source and copied file, but no activation grant) and
-approve the production sidecar contract. Format 2 cannot express this
-authority; a normal scope cannot reopen the fixture and neither ordinary
-native activation nor the fixture authorizes any installed route.
+must review the pre-intent authority input below and approve the production
+sidecar contract. Format 2 cannot express this authority; a normal scope
+cannot reopen the fixture and neither ordinary native activation nor the
+fixture authorizes any installed route.
+
+### Process loss before the restore intent
+
+The sidecar-3 fixture exits a subprocess after `prepare` has committed
+source deactivation and published the checked inactive SQLite copy, but
+before `Handoff::begin` can write the target marker or `restore_intent`.
+The restarted trusted owner supplies the original enrollment and the
+preselected target independently of any discovery. `reopen_source` can
+reacquire the original scope's lock for restore only. With no intent row,
+`Handoff::reopen` (and thus `ScopeGuard::rebind`) returns
+`CommandError::Format`, even for the exact original copy. Calling `begin`
+again refuses the occupied target with `Rejected(Invalid)`; a fresh guessed target refuses
+with `Rejected(Inactive)` against the enrolled source and is not created.
+A byte-identical SQLite file at the preselected pathname on another inode
+also refuses. Both have valid history and the same inactive deployment;
+those facts, the pathname, and matching catalog bytes prove readability,
+not which inode the owner produced. The enrolled archive marker still
+denies unmanaged publication. A scan or guessed locator supplies no
+additional authority.
+
+The owner can explicitly leave both files inactive and preserve the
+enrollment and archive. The fixture verifies both sealed generations and
+their SQL batch and object pins after the loss, reads the original head
+through an already-open descriptor, and checks the outstanding reservation
+and visible manifest/Parquet without ACKing it. Nothing publishes, activates,
+or rewrites the sidecar in this disposition. The fixture injects trusted
+owner inputs; it does not implement operator authentication or record a
+durable abandonment decision. Raw lifecycle methods are not a managed
+recovery fallback, and must remain outside this custody boundary.
+
+**Proposed persist-before-deactivate input (requires format review).**
+For a positive recovery, a separately authenticated lifecycle owner must
+select one exact operation under the existing scope lock, before deactivating
+anything. The missing input is a durable preparation record bound to the
+original enrollment digest, exact target parent and locator, planned fresh
+incarnation, expected catalog head and pending reservation pins. Validate
+that the target and its marker/journal paths are absent; commit and sync the
+record before deactivation. This record is not an activation intent. An
+empty pathname at preparation time does not prove the provenance of a file
+found there later.
+
+For example, the producer selects `T` and `I2` for scope `S` at `I1` with
+head `G2` and pending batch `B3`. It persists the preparation, deactivates
+`I1`, rechecks the inactive source and the retained pins, and uses the
+native inactive-copy logic to prepare a validated file in private staging.
+Before linking anything at `T`, sync the staged file and its directory and
+persist a seal binding this operation to the exact staging locator,
+device/inode and closed-file digest. Bind the staged scope marker's identity
+too. Sync the seal, then publish the sealed file and marker without
+replacement, and sync the target parent. Preserve the staged links through
+the intent commit. These ordering changes are proposals, not behavior of
+the current `restore_inactive` API.
+
+If the producer dies after linking `T` but before intent commit, the
+authenticated consumer reopens that exact preparation under the original
+lock. It verifies the inactive source, retained pins and sealed file and
+marker identities; it may finish missing links from the verified staging
+entries, but refuses a conflicting occupant even with identical bytes.
+With preparation but no seal, it may make a new private staged copy of the
+verified inactive source only while the final paths are still absent; it
+never adopts an unsealed file from a scan. A missing or conflicting required
+pin leaves the handoff inactive. With the exact published target verified,
+append the existing `restore_intent` for `T`, `I2`, `G2` and `B3`, and
+use the existing `Handoff::reopen` / settlement path. The rebound owner
+can then ACK the same `B3` at `I2` and publish a successor to `G2` without
+changing either pinned generation. The intent, not preparation or staging,
+is the first activation grant. This design needs no new dispatch queue or
+second native activation route.
 
 ### Ordered producer/consumer example
 
@@ -611,7 +678,8 @@ run's batch. Legacy composition also checks unregistered success and
 refusal. The `restore_handoff` fixtures additionally check inactive SQL copy,
 catalog and pending-batch preservation, refusal before deactivation for an
 unresolved switch or unregistered head, exact activation from durable intent,
-crash after native commit, and settlement without adopting a foreign
+real subprocess loss before intent with exact missing-intent refusal, crash
+after native commit, and settlement without adopting a foreign
 incarnation, inode or head or activating twice. The opt-in format-3 journey
 also checks exact export ACK, successor publication, passive retention
 verification and the still-open old root descriptor. These tests do not

@@ -248,11 +248,12 @@ fn unresolved_switch_or_unregistered_head_refuses_before_deactivation() {
 
 const CHILD_ENV: &str = "RUSTFLOW_TEST_SCOPED_RESTORE_CHILD";
 const CHILD_STAGE: &str = "RUSTFLOW_TEST_SCOPED_RESTORE_STAGE";
-const CHILD_TEST: &str = "native_task::history_scope::tests::managed_catalog::restore_handoff::native_commit_without_reply_child";
+const CHILD_TEST: &str =
+    "native_task::history_scope::tests::managed_catalog::restore_handoff::restore_loss_child";
 const CRASH: i32 = 72;
 
 #[test]
-fn native_commit_without_reply_child() {
+fn restore_loss_child() {
     let Some(root) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
         return;
     };
@@ -262,16 +263,28 @@ fn native_commit_without_reply_child() {
         destination: root.join("catalog"),
         control: root.join("control"),
     };
-    let source = SqliteTaskStore::open_read_only(&paths.native)
-        .unwrap()
-        .deployment()
-        .clone();
+    let source = Deployment {
+        namespace: std::env::var("RUSTFLOW_TEST_SCOPED_RESTORE_NAMESPACE").unwrap(),
+        incarnation: std::env::var("RUSTFLOW_TEST_SCOPED_RESTORE_INCARNATION").unwrap(),
+    };
     let scope = std::env::var("RUSTFLOW_TEST_SCOPED_RESTORE_SCOPE").unwrap();
-    let guard = reopen_source(paths, &scope, &source).unwrap();
     let target = root.join("target.sqlite");
+    let stage = std::env::var(CHILD_STAGE).unwrap();
+    if stage == "pre-intent" {
+        let guard =
+            ScopeGuard::acquire_format(paths, &scope, &source, SidecarFormat::RestoreFixture)
+                .unwrap();
+        // The first phase of Handoff::begin, not a simulation with inactive
+        // files assembled by the parent. Exit before creating the marker or
+        // intent, with the guard and native handles still live.
+        let prepared = prepare(&guard, &target).unwrap();
+        assert!(!active(&prepared.source) && !active(&prepared.copy));
+        std::process::exit(CRASH);
+    }
+    let guard = reopen_source(paths, &scope, &source).unwrap();
     let handoff = Handoff::reopen(&guard, &target).unwrap();
     let _keep_wal = SqliteTaskStore::open_read_only(&target).unwrap();
-    match std::env::var(CHILD_STAGE).unwrap().as_str() {
+    match stage.as_str() {
         "native" => drop(restore::activate_scoped(&handoff).unwrap()),
         "completion" => drop(handoff.settle().unwrap()),
         _ => panic!("unknown restore loss boundary"),
@@ -287,9 +300,154 @@ fn lose_reply(f: &Fixture, scope: &str, stage: &str) {
         .env(CHILD_ENV, f.root.path())
         .env(CHILD_STAGE, stage)
         .env("RUSTFLOW_TEST_SCOPED_RESTORE_SCOPE", scope)
+        .env(
+            "RUSTFLOW_TEST_SCOPED_RESTORE_NAMESPACE",
+            &f.deployment.namespace,
+        )
+        .env(
+            "RUSTFLOW_TEST_SCOPED_RESTORE_INCARNATION",
+            &f.deployment.incarnation,
+        )
         .output()
         .unwrap();
     assert_eq!(outcome.status.code(), Some(CRASH), "{outcome:?}");
+}
+
+#[test]
+fn pre_intent_process_loss_leaves_only_passive_custody() {
+    let f = fixture();
+    let scope = f.enroll().unwrap();
+    let publish = |generation, event, expected| {
+        let batch = selection(&f, &scope, event);
+        let req = request(generation, &batch, expected);
+        f.acquire(&scope)
+            .unwrap()
+            .publish_catalog(&req, |read, bytes| render(&req, read, bytes))
+            .unwrap()
+    };
+    let old = publish("first", "accepted", None);
+    let head_path = f.paths.destination.join("catalog-v1.json");
+    let mut reader = File::open(&head_path).unwrap();
+    let head = publish("next", "successor", Some(old.clone()));
+    let mut writer = f.accept("pending");
+    let guard = f.acquire(&scope).unwrap();
+    assert!(matches!(
+        guard.export(1, |at| if at == ExportBoundary::BeforeAck {
+            Err(CommandError::Format)
+        } else {
+            Ok(())
+        }),
+        Err(CommandError::Format)
+    ));
+    let reserved = pending(&writer).unwrap().unwrap();
+    assert_eq!(reserved.events[0].event_id, "pending");
+    let archive = guard
+        .archive
+        .read_batch_references(&reserved)
+        .unwrap()
+        .unwrap();
+    let sidecar = f.paths.control.join(SIDECAR);
+    let facts = fs::read(&sidecar).unwrap();
+    drop(guard);
+
+    let target = f.root.path().join("target.sqlite");
+    assert!(!target.exists());
+    lose_reply(&f, &scope, "pre-intent");
+    assert!(matches!(
+        writer.reserve_history(1),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert!(f.acquire(&scope).is_err());
+
+    // The separately trusted restarter already has the enrollment inputs
+    // and exact target locator. Reopening that enrollment recovers custody
+    // of the lock, not active authority; no file is consulted to pick a target.
+    let restart = reopen_source(f.paths.clone(), &scope, &f.deployment).unwrap();
+    io_kind(
+        DestinationLock::acquire(&f.paths.destination, false),
+        io::ErrorKind::WouldBlock,
+    );
+    assert!(matches!(
+        HistoryArchive::open(&f.paths.archive).unwrap().publish(&reserved),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+    ));
+    let source = SqliteTaskStore::open_read_only(&f.paths.native).unwrap();
+    let check_passive = |path: &Path| {
+        let copy = SqliteTaskStore::open_read_only(path).unwrap();
+        assert!(!active(&copy));
+        assert_eq!(copy.deployment(), &f.deployment);
+        restore::validate_history(&copy.conn).unwrap();
+        assert_eq!(pending(&copy).unwrap().as_ref(), Some(&reserved));
+        // Verifies both completed generations, including the sealed roots,
+        // pages, manifest copies and original archived batches against SQL.
+        assert_eq!(
+            restart.check_restore_catalog(&source, &copy).unwrap(),
+            Some(head.clone())
+        );
+    };
+    let check_missing_intent = |path: &Path| {
+        assert!(matches!(
+            Handoff::reopen(&restart, path),
+            Err(CommandError::Format)
+        ));
+    };
+    check_passive(&target);
+    check_missing_intent(&target);
+    assert!(matches!(
+        Handoff::begin(&restart, &target),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let guess = f.root.path().join("guessed.sqlite");
+    check_missing_intent(&guess);
+    assert!(matches!(
+        Handoff::begin(&restart, &guess),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert!(!guess.exists());
+
+    // Present the same bytes at the preselected pathname on another inode.
+    // Keep the original inode alive and test guesses for both locators.
+    let dir = open_directory(f.root.path()).unwrap();
+    let inode = Identity::from(entry(&dir, "target.sqlite").unwrap());
+    let parked = f.root.path().join("other.sqlite");
+    fs::rename(&target, &parked).unwrap();
+    fs::copy(&parked, &target).unwrap();
+    assert_eq!(fs::read(&parked).unwrap(), fs::read(&target).unwrap());
+    assert!(Identity::from(entry(&dir, "target.sqlite").unwrap()) != inode);
+    for candidate in [&target, &parked] {
+        check_missing_intent(candidate);
+        check_passive(candidate);
+    }
+    fs::rename(parked, &target).unwrap();
+    assert!(Identity::from(entry(&dir, "target.sqlite").unwrap()) == inode);
+    check_passive(&target);
+    drop(restart);
+    for candidate in [&target, &f.paths.native] {
+        assert!(with_target(&f, candidate, &scope, &f.deployment).is_err());
+    }
+    assert!(matches!(
+        ScopeGuard::rebind(f.paths.clone(), &scope, &f.deployment, &target),
+        Err(CommandError::Format)
+    ));
+
+    // Owner disposition: leave both native files inactive and keep all the
+    // evidence, not even an ACK or a retry with a newly guessed pathname.
+    assert!(!active(&source));
+    assert_eq!(pending(&source).unwrap().as_ref(), Some(&reserved));
+    let mut observed = Vec::new();
+    reader.read_to_end(&mut observed).unwrap();
+    assert_eq!(blob_digest(&observed), old.sha256);
+    assert_eq!(
+        observed,
+        fs::read(f.paths.destination.join(old.path)).unwrap()
+    );
+    assert_eq!(blob_digest(&fs::read(head_path).unwrap()), head.sha256);
+    for pin in [archive.manifest, archive.parquet] {
+        let bytes = fs::read(f.paths.archive.join(pin.path)).unwrap();
+        assert_eq!(bytes.len() as u64, pin.size);
+        assert_eq!(blob_digest(&bytes), pin.sha256);
+    }
+    assert_eq!(fs::read(sidecar).unwrap(), facts);
 }
 
 #[test]
