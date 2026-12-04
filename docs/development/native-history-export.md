@@ -477,8 +477,10 @@ Preserve the sidecar rather than copying it with, or rolling it back to,
 a SQL snapshot.
 
 **Exact activation and rebind (explicit offline unit-test fixture only).**
-Only the fixture constructor enrolls a fresh sidecar at `user_version=3`
-with `restore_intent` and `restore_completion`. Normal enrollment, acquire,
+Only explicit fixture constructors enroll fresh sidecars with
+`restore_intent` and `restore_completion`: version 3 for the original
+handoff, or version 4 with preparation and staged seal records as well.
+Normal enrollment, acquire,
 and retention reporting still use sidecar 2, even in a unit-test binary.
 Neither sidecar reader adopts the other's format. These version markers are
 unrelated to native SQLite format 70 or the separately built 72/73 feature
@@ -543,13 +545,15 @@ predecessor/candidate. Keep writer and reader selection consistent and fail
 closed on missing or contradictory evidence. Preserve the source,
 enrollment, archived objects and all generations.
 
-To enable this in production, the native lifecycle and managed-history
-owners must agree on who excludes raw restore/activate and worker startup
-throughout the handoff and selects the replacement on every reopen. They
-must review the pre-intent authority input below and approve the production
-sidecar contract. Format 2 cannot express this authority; a normal scope
-cannot reopen the fixture and neither ordinary native activation nor the
-fixture authorizes any installed route.
+Production still needs an authenticated lifecycle owner and a fence shared
+by native lifecycle, worker startup and managed history. The fence must
+exclude raw restore/activate and premature target attachment, retire or
+isolate old process/worker access, and make managed readers and writers
+select the same exact replacement on every reopen. Source deactivation and
+the local scope lock alone do not stop old user code, revoke external access,
+or fence other copies. The owners must approve a production sidecar and
+provisioning contract. Format 2 cannot express this authority; neither the
+fixture nor ordinary native activation authorizes any installed route.
 
 ### Process loss before the restore intent
 
@@ -580,44 +584,44 @@ owner inputs; it does not implement operator authentication or record a
 durable abandonment decision. Raw lifecycle methods are not a managed
 recovery fallback, and must remain outside this custody boundary.
 
-**Proposed persist-before-deactivate input (requires format review).**
-For a positive recovery, a separately authenticated lifecycle owner must
-select one exact operation under the existing scope lock, before deactivating
-anything. The missing input is a durable preparation record bound to the
-original enrollment digest, exact target parent and locator, planned fresh
-incarnation, expected catalog head and pending reservation pins. Validate
-that the target and its marker/journal paths are absent; commit and sync the
-record before deactivation. This record is not an activation intent. An
-empty pathname at preparation time does not prove the provenance of a file
-found there later.
+**Recoverable persist-before-deactivate (private format 4 only).**
+The fixture injects independently trusted enrollment and target inputs.
+Under the existing scope lock it checks that the exact target, marker and
+SQLite journal paths are vacant. It commits and syncs one immutable
+`restore_preparation` binding the original enrollment digest, target parent
+identity and locator, planned fresh incarnation, completed head and pending
+reservation pins. A prepared scope cannot export or publish even if
+deactivation has not happened. Preparation is not an activation grant.
 
-For example, the producer selects `T` and `I2` for scope `S` at `I1` with
-head `G2` and pending batch `B3`. It persists the preparation, deactivates
-`I1`, rechecks the inactive source and the retained pins, and uses the
-native inactive-copy logic to prepare a validated file in private staging.
-Before linking anything at `T`, sync the staged file and its directory and
-persist a seal binding this operation to the exact staging locator,
-device/inode and closed-file digest. Bind the staged scope marker's identity
-too. Sync the seal, then publish the sealed file and marker without
-replacement, and sync the target parent. Preserve the staged links through
-the intent commit. These ordering changes are proposals, not behavior of
-the current `restore_inactive` API.
+The owner deactivates the original native file, rechecks its identity,
+history and retained pins, and uses unchanged native inactive-copy logic in
+a new private directory under the native parent. Before linking anything
+at the target, it validates the copy and syncs the closed database (bounded
+to 16 MiB for this fixture), marker, staging directory and parent. It then
+commits and syncs `restore_staged_seal`: the preparation digest, exact
+staging locator and directory identity, database device/inode and closed
+digest, and marker device/inode. Publication uses no-replace hard links and
+syncs the target parent. Staging links are preserved; this fixture never
+reclaims them.
 
-If the producer dies after linking `T` but before intent commit, the
-authenticated consumer reopens that exact preparation under the original
-lock. It verifies the inactive source, retained pins and sealed file and
-marker identities; it may finish missing links from the verified staging
-entries, but refuses a conflicting occupant even with identical bytes.
-With preparation but no seal, it may make a new private staged copy of the
-verified inactive source only while the final paths are still absent; it
-never adopts an unsealed file from a scan. A missing or conflicting required
-pin leaves the handoff inactive. With the exact published target verified,
-append the existing `restore_intent` for `T`, `I2`, `G2` and `B3`, and
-use the existing `Handoff::reopen` / settlement path. The rebound owner
-can then ACK the same `B3` at `I2` and publish a successor to `G2` without
-changing either pinned generation. The intent, not preparation or staging,
-is the first activation grant. This design needs no new dispatch queue or
-second native activation route.
+A real subprocess exits after publishing both links and before recording
+intent. Recovery with the original trusted inputs and lock checks the
+inactive source and retained pins, the sealed bytes and both identities.
+An absent final link can be recreated from verified staging; a substituted
+database or marker is refused even if byte-identical. With a preparation
+but no seal, recovery makes a fresh stage only if all final paths are still
+vacant; it never scans for or adopts an unsealed file. An unexpected path,
+pin or occupant cannot become activation authority.
+
+Only the exact verified links can be joined to the existing `restore_intent`,
+the first activation grant. After intent the usual native activation and
+settlement path uses the bound identities and rechecks native state and
+retained pins; the pre-activation file digest is not an invariant of an
+activated database. The rebound fixture ACKs the original reservation and
+publishes a successor without changing the earlier pinned generations.
+Sidecars 2/3 and native formats are unchanged. This is a single same-host
+fixture under trusted directory custody, not production authentication,
+concurrent raw-file mutation protection, or host/power-loss qualification.
 
 ### Ordered producer/consumer example
 
@@ -680,8 +684,10 @@ catalog and pending-batch preservation, refusal before deactivation for an
 unresolved switch or unregistered head, exact activation from durable intent,
 real subprocess loss before intent with exact missing-intent refusal, crash
 after native commit, and settlement without adopting a foreign
-incarnation, inode or head or activating twice. The opt-in format-3 journey
-also checks exact export ACK, successor publication, passive retention
+incarnation, inode or head or activating twice. Format 4 also exercises
+positive pre-intent recovery after real subprocess exit, including missing
+link completion and same-byte substitution refusal. Both activation journeys
+check exact export ACK, successor publication, passive retention
 verification and the still-open old root descriptor. These tests do not
 prove a production rebind, physical power loss, HTTP deployment,
 reclamation or the full R32-M5-03/M5-04 exits.

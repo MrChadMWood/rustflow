@@ -25,12 +25,21 @@ const MAX_BINDING_BYTES: usize = 32 * 1024;
 
 // The sidecar format is chosen by the trusted constructor, never by sniffing
 // a file or by building a unit-test binary.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 enum SidecarFormat {
     Managed = VERSION,
     #[cfg(test)]
     RestoreFixture = 3,
+    #[cfg(test)]
+    PreparedRestoreFixture = 4,
+}
+
+#[cfg(test)]
+impl SidecarFormat {
+    fn has_restore(self) -> bool {
+        matches!(self, Self::RestoreFixture | Self::PreparedRestoreFixture)
+    }
 }
 
 mod catalog;
@@ -80,9 +89,13 @@ fn dir_stat(dir: &File) -> Result<Stat> {
 }
 
 fn regular(stat: Stat) -> Result<Stat> {
+    regular_links(stat, 1)
+}
+
+fn regular_links(stat: Stat, links: u8) -> Result<Stat> {
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || stat.st_uid != rustix::process::geteuid().as_raw()
-        || stat.st_nlink != 1
+        || u8::try_from(stat.st_nlink).ok() != Some(links)
         || stat.st_mode & 0o022 != 0
     {
         return Err(CommandError::Format);
@@ -435,13 +448,20 @@ fn write_marker(dir: &File, name: &str, scope: &str) -> Result<()> {
 }
 
 fn read_marker(dir: &File, name: &str, scope: &str) -> Result<Identity> {
-    let marker = Identity::from(entry(dir, name)?);
+    read_marker_links(dir, name, scope, 1)
+}
+
+fn read_marker_links(dir: &File, name: &str, scope: &str, links: u8) -> Result<Identity> {
+    let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io_error)?;
+    let marker = Identity::from(regular_links(stat, links)?);
     let file: File = fs::openat(dir, name, FILE_FLAGS | OFlags::RDONLY, Mode::empty())
         .map_err(io_error)?
         .into();
     let mut bytes = Vec::new();
     (&file).take(33).read_to_end(&mut bytes)?;
-    if bytes != scope.as_bytes() || marker != regular(fs::fstat(&file).map_err(io_error)?)?.into() {
+    if bytes != scope.as_bytes()
+        || marker != regular_links(fs::fstat(&file).map_err(io_error)?, links)?.into()
+    {
         return Err(CommandError::Format);
     }
     Ok(marker)
@@ -510,8 +530,11 @@ fn enroll_format(
     )?;
     tx.execute_batch(catalog::SCHEMA)?;
     #[cfg(test)]
-    if matches!(format, SidecarFormat::RestoreFixture) {
+    if format.has_restore() {
         tx.execute_batch(restore_handoff::SCHEMA)?;
+        if format == SidecarFormat::PreparedRestoreFixture {
+            tx.execute_batch(restore_handoff::preparation::SCHEMA)?;
+        }
     }
     tx.execute("INSERT INTO enrollment VALUES (1, ?1)", [&binding])?;
     tx.commit()?;
@@ -598,10 +621,15 @@ impl ScopeGuard {
     fn verify_authority(&self) -> Result<()> {
         self.verify()?;
         #[cfg(test)]
-        if matches!(self.opened.format, SidecarFormat::RestoreFixture) {
+        if self.opened.format.has_restore() {
             match &self.rebound {
                 Some(intent) => intent.verify_completed(self)?,
-                None => restore_handoff::require_no_intent(self)?,
+                None => {
+                    restore_handoff::require_no_intent(self)?;
+                    if self.opened.format == SidecarFormat::PreparedRestoreFixture {
+                        restore_handoff::preparation::require_unprepared(self)?;
+                    }
+                }
             }
         }
         Ok(())
