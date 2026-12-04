@@ -77,6 +77,127 @@ pub enum Ineligible {
     MissingCapability(String),
 }
 
+/// One configured candidate for the proposed domain, including candidates that
+/// are offline. Availability is supplied for these exact facts by the caller.
+#[derive(Clone, Copy, Debug)]
+pub struct CoverageProfile<'a> {
+    pub facts: &'a WorkerFacts,
+    pub online: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DomainCoverageError {
+    Policy(PolicyError),
+    DomainSelector(GroupError),
+    EmptyDomain,
+    MissingPin(String),
+    OutsideDomain(DefinitionRevision),
+    ProfileSelector { profile: String, error: GroupError },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DomainCoverageStatus {
+    /// No supplied profile is hard-compatible with every pinned member.
+    Impossible,
+    /// There is common hard eligibility, but every such profile is offline.
+    QualifiedOffline,
+    /// At least one common hard-compatible profile is reported online.
+    QualifiedOnline,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct TaskCoverage {
+    pub pin: TaskRequirements,
+    /// One entry per configured profile. Empty reasons mean hard compatibility.
+    pub reasons: BTreeMap<String, Vec<Ineligible>>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct DomainCoverage {
+    pub status: DomainCoverageStatus,
+    pub tasks: Vec<TaskCoverage>,
+    /// Profiles compatible with every task pin, and their reported online flags.
+    pub common_profiles: BTreeMap<String, bool>,
+}
+
+/// Explain strict route validation and common hard eligibility for one domain.
+///
+/// Supply the groups and routes of one pinned policy view, all exact task pins
+/// for the selected domain (possibly multiple revisions of a task), and the
+/// complete configured candidate cohort for the proposed assignment. A list
+/// of only the live workers cannot distinguish impossible from offline here.
+/// Policy errors (including missing strict routes and contradictory inherited
+/// routes) are not capacity outcomes. This reads no store and grants no dispatch.
+pub fn explain_domain_coverage(
+    groups: TaskGroups,
+    routes: Routes,
+    domain: &TaskSelection,
+    pins: &[TaskRequirements],
+    profiles: &BTreeMap<String, CoverageProfile<'_>>,
+) -> Result<DomainCoverage, DomainCoverageError> {
+    use DomainCoverageError::*;
+    let policy = HardPolicy::compile(groups, routes).map_err(Policy)?;
+    let members = policy.groups.expand(domain).map_err(DomainSelector)?;
+    if members.is_empty() {
+        return Err(EmptyDomain);
+    }
+    let mut unpinned = members.iter().collect::<BTreeSet<_>>();
+    for pin in pins {
+        if !members.contains(&pin.definition.task) {
+            return Err(OutsideDomain(pin.definition.clone()));
+        }
+        unpinned.remove(&pin.definition.task);
+    }
+    if let Some(task) = unpinned.into_iter().next() {
+        return Err(MissingPin(task.clone()));
+    }
+
+    let workers = profiles
+        .iter()
+        .map(|(profile, candidate)| {
+            policy
+                .for_worker(candidate.facts)
+                .map(|worker| (profile, worker))
+                .map_err(|error| ProfileSelector {
+                    profile: profile.clone(),
+                    error,
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut common_profiles: BTreeMap<_, _> = profiles
+        .iter()
+        .map(|(name, candidate)| (name.clone(), candidate.online))
+        .collect();
+    let tasks = pins
+        .iter()
+        .map(|pin| TaskCoverage {
+            pin: pin.clone(),
+            reasons: workers
+                .iter()
+                .map(|(profile, worker)| {
+                    let reasons = worker.reasons(pin);
+                    if !reasons.is_empty() {
+                        common_profiles.remove(*profile);
+                    }
+                    ((*profile).clone(), reasons)
+                })
+                .collect(),
+        })
+        .collect();
+    let status = if common_profiles.is_empty() {
+        DomainCoverageStatus::Impossible
+    } else if common_profiles.values().any(|&online| online) {
+        DomainCoverageStatus::QualifiedOnline
+    } else {
+        DomainCoverageStatus::QualifiedOffline
+    };
+    Ok(DomainCoverage {
+        status,
+        tasks,
+        common_profiles,
+    })
+}
+
 /// Validated group membership and effective routes for one accepted policy view.
 #[derive(Debug)]
 pub struct HardPolicy {

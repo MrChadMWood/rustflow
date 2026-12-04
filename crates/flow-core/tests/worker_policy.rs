@@ -395,3 +395,228 @@ fn membership_edit_changes_eligibility_without_editing_worker_or_pinned_definiti
         [Ineligible::UnsupportedRevision]
     );
 }
+
+fn pipeline_domain() -> TaskSelection {
+    TaskSelection {
+        groups: BTreeSet::from([
+            select("pipeline", GroupScope::Recursive),
+            select("loading", GroupScope::Direct),
+        ]),
+        ..TaskSelection::default()
+    }
+}
+
+fn strict_routes() -> Routes {
+    Routes {
+        by_group: BTreeMap::from([
+            (
+                select("pipeline", GroupScope::Recursive),
+                Route {
+                    queues: Some(names(["etl"])),
+                    ..Route::default()
+                },
+            ),
+            (select("ops", GroupScope::Direct), Route::default()),
+        ]),
+        require_explicit: true,
+        ..Routes::default()
+    }
+}
+
+#[test]
+fn domain_coverage_needs_one_common_profile_not_a_union_of_live_workers() {
+    let domain = pipeline_domain();
+    let mut load = task("pipeline.load");
+    load.capabilities = names(["store:write"]);
+    let pins = [task("pipeline.extract"), load, task("pipeline.audit")];
+    let full = WorkerFacts {
+        supported: pins.iter().map(|pin| pin.definition.clone()).collect(),
+        queues: names(["etl"]),
+        capabilities: names(["store:write"]),
+        allow: Some(domain.clone()),
+        ..WorkerFacts::default()
+    };
+    let reader = WorkerFacts {
+        slot: "reader".into(),
+        // An older revision does not cover the exact pinned load.
+        supported: BTreeSet::from([
+            pins[0].definition.clone(),
+            revision("pipeline.load", "r0"),
+            pins[2].definition.clone(),
+        ]),
+        capabilities: BTreeSet::new(),
+        ..full.clone()
+    };
+    let writer = WorkerFacts {
+        slot: "writer".into(),
+        exclude: TaskSelection {
+            groups: BTreeSet::from([select("audit", GroupScope::Direct)]),
+            ..TaskSelection::default()
+        },
+        ..full.clone()
+    };
+    let full = WorkerFacts {
+        slot: "full".into(),
+        ..full
+    };
+    let mut profiles = BTreeMap::from([
+        (
+            "reader".into(),
+            CoverageProfile {
+                facts: &reader,
+                online: true,
+            },
+        ),
+        (
+            "writer".into(),
+            CoverageProfile {
+                facts: &writer,
+                online: true,
+            },
+        ),
+    ]);
+    let explain = |profiles: &BTreeMap<String, CoverageProfile<'_>>| {
+        explain_domain_coverage(graph(), strict_routes(), &domain, &pins, profiles)
+    };
+    let impossible = explain(&profiles).unwrap();
+    assert_eq!(impossible.status, DomainCoverageStatus::Impossible);
+    assert!(impossible.common_profiles.is_empty());
+    assert_eq!(impossible.tasks.len(), 3);
+    assert!(
+        impossible
+            .tasks
+            .iter()
+            .all(|task| task.reasons.values().any(Vec::is_empty)),
+        "every task is covered individually"
+    );
+    assert_eq!(impossible.tasks[1].pin, pins[1]);
+    assert_eq!(
+        impossible.tasks[1].reasons["reader"],
+        [
+            Ineligible::UnsupportedRevision,
+            Ineligible::MissingCapability("store:write".into()),
+        ]
+    );
+    assert_eq!(
+        impossible.tasks[2].reasons["writer"],
+        [Ineligible::ExplicitlyExcluded]
+    );
+
+    profiles.insert(
+        "full".into(),
+        CoverageProfile {
+            facts: &full,
+            online: false,
+        },
+    );
+    let offline = explain(&profiles).unwrap();
+    assert_eq!(offline.status, DomainCoverageStatus::QualifiedOffline);
+    assert_eq!(
+        offline.common_profiles,
+        BTreeMap::from([("full".into(), false)])
+    );
+    profiles.get_mut("full").unwrap().online = true;
+    let online = explain(&profiles).unwrap();
+    assert_eq!(online.status, DomainCoverageStatus::QualifiedOnline);
+    assert_eq!(
+        online.common_profiles,
+        BTreeMap::from([("full".into(), true)])
+    );
+    assert_eq!(
+        online.tasks, offline.tasks,
+        "availability cannot change hard eligibility"
+    );
+
+    let mut routes = strict_routes();
+    routes.by_task.insert(
+        "pipeline.load".into(),
+        Route {
+            slots: Some(names(["writer"])),
+            ..Route::default()
+        },
+    );
+    let hard_pin = explain_domain_coverage(graph(), routes, &domain, &pins, &profiles).unwrap();
+    assert_eq!(hard_pin.status, DomainCoverageStatus::Impossible);
+    assert_eq!(
+        hard_pin.tasks[1].reasons["full"],
+        [Ineligible::SlotMismatch],
+        "a fully equipped online profile still cannot bypass the hard route"
+    );
+
+    let mut extra_revision = pins[1].clone();
+    extra_revision.definition.revision = "r2".into();
+    let mut all_pins = pins.to_vec();
+    all_pins.push(extra_revision);
+    let multi =
+        explain_domain_coverage(graph(), strict_routes(), &domain, &all_pins, &profiles).unwrap();
+    assert_eq!(multi.status, DomainCoverageStatus::Impossible);
+    assert_eq!(multi.tasks[3].pin, all_pins[3]);
+    assert_eq!(
+        multi.tasks[3].reasons["full"],
+        [Ineligible::UnsupportedRevision],
+        "a second pin for the same task must also be covered"
+    );
+}
+
+#[test]
+fn domain_coverage_explains_missing_strict_coverage_and_contradictory_routes() {
+    let domain = pipeline_domain();
+    let pins = [
+        task("pipeline.extract"),
+        task("pipeline.load"),
+        task("pipeline.audit"),
+    ];
+    let mut routes = strict_routes();
+    let ops = select("ops", GroupScope::Direct);
+    routes.by_group.remove(&ops);
+    assert_eq!(
+        explain_domain_coverage(graph(), routes.clone(), &domain, &pins, &BTreeMap::new()),
+        Err(DomainCoverageError::Policy(PolicyError::MissingRoute {
+            task: "ops.recover".into()
+        }))
+    );
+    routes.by_group.insert(ops, Route::default());
+    let loading = select("loading", GroupScope::Direct);
+    let pipeline = select("pipeline", GroupScope::Recursive);
+    routes.by_group.insert(loading.clone(), Route::default());
+    assert_eq!(
+        explain_domain_coverage(graph(), routes.clone(), &domain, &pins, &BTreeMap::new()),
+        Err(DomainCoverageError::Policy(PolicyError::AmbiguousRoute {
+            task: "pipeline.load".into(),
+            first: loading,
+            second: pipeline,
+        }))
+    );
+    routes
+        .by_task
+        .insert("pipeline.load".into(), Route::default());
+    let report =
+        explain_domain_coverage(graph(), routes, &domain, &pins, &BTreeMap::new()).unwrap();
+    assert_eq!(
+        report.status,
+        DomainCoverageStatus::Impossible,
+        "valid policy, no configured capacity"
+    );
+}
+
+#[test]
+fn domain_coverage_rejects_missing_or_out_of_domain_pins_and_empty_selection() {
+    let domain = pipeline_domain();
+    let pins = [task("pipeline.extract"), task("pipeline.load")];
+    let explain = |domain: &TaskSelection, pins: &[TaskRequirements]| {
+        explain_domain_coverage(graph(), strict_routes(), domain, pins, &BTreeMap::new())
+    };
+    assert_eq!(
+        explain(&domain, &pins),
+        Err(DomainCoverageError::MissingPin("pipeline.audit".into()))
+    );
+    let outside = task("ops.recover");
+    assert_eq!(
+        explain(&domain, std::slice::from_ref(&outside)),
+        Err(DomainCoverageError::OutsideDomain(outside.definition))
+    );
+    assert_eq!(
+        explain(&TaskSelection::default(), &[]),
+        Err(DomainCoverageError::EmptyDomain)
+    );
+}
