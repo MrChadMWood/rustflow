@@ -422,31 +422,39 @@ manifest is present, verify its references without publishing or ACKing it.
 Preserve the sidecar rather than copying it with, or rolling it back to,
 a SQL snapshot.
 
-**Missing activation join.** `activate_restored` generates the new incarnation
-inside its native transaction and returns it only after commit. The active
-deployment and `deployment_history` show that native activation happened, not
-which sidecar intent authorized it. Even an unchanged target inode with exact
-retained history is not an authoritative fresh pin. The offline fixture discards
-the raw activation return and verifies that the original binding refuses both
-the checked file and a separately activated exact copy, including substitution
-at the enrolled pathname. Raw activation in that fixture is a fault injection,
-not a managed operation or a lost-reply recovery path.
+**Exact activation join (offline fixture only).** Ordinary
+`activate_restored` still chooses a fresh incarnation inside the native
+transaction and returns it after commit; it accepts no caller pin. For the
+fixture, the owner instead allocates a fresh pin before activation and writes
+and syncs a private intent under the destination lock. It binds the durable
+enrollment (including the exact source locator, inode and deployment), exact
+target locator and device/inode, and intended deployment. The native executor
+accepts only a handoff constructed by that fixture and borrowed from the held
+lock, not a caller-supplied native handle or pin. It uses the same `IMMEDIATE`
+activation transaction and mutation helper as ordinary restore: check the old
+inactive deployment, schema, history and unsupported routes, reject an already
+recorded incarnation, hold uncertain prior work, then commit the exact fresh
+pin and generation floor together. Old handles remain fenced.
 
-The smallest missing join is a private native activation that consumes an
-independently allocated fresh incarnation from an already durable scoped intent.
-The intent must bind that exact pin to the old file/incarnation and validated
-target locator/inode. Under the same guard, the native transaction must check
-the old inactive identity and fresh pin and retain the pin atomically with
-the existing activation effects. On reopen, with the original still inactive,
-only the exact target and either (a) its old inactive identity, allowing the
-same authorized transition, or (b) its precommitted fresh active identity,
-allowing sidecar completion without another activation, may proceed. Other
-combinations refuse. An inactive copy left before durable intent has no
-activation authority; discovering or copying a file does not supply it.
-The target stays private from worker admission until completion. The scoped
-lifecycle remains disabled outside the fixture: there is no sidecar schema
-change, no production deactivation path that leaves the scope stranded, and
-no implicit adoption of a native active file.
+On restart, the owner reopens the exact intent under the same lock and requires
+the original source to remain inactive. The exact inactive target can consume
+that intent; the exact target already active at the precommitted deployment,
+with retained native history and references, can settle without activating
+again. The fixture exits a separate process after real native commit but
+before owner confirmation. A byte-identical active file at the intended
+pathname still cannot settle if its inode differs; neither can the original
+inode activated under any other pin. An inactive copy left before intent has
+no activation authority. The fixture relies on the trusted owner to exclude
+concurrent raw lifecycle operations and keep the target private from workers.
+
+The fixture's intent and completion files are not a sidecar schema or an
+enrolled rebind. Format 2 still binds the original pathname, inode and
+deployment. The next production decision is how to retain the scoped intent
+and completion in the sidecar, and select the authoritative replacement on
+reopen without editing or losing the original registration and catalog
+history. Until that decision and its real recovery route are implemented,
+managed restore stays disabled: neither ordinary native activation nor
+fixture settlement grants managed export, publication or worker admission.
 
 ### Ordered producer/consumer example
 
@@ -491,9 +499,10 @@ manifest copy and Parquet pin after a successor, and rejects a different
 run's batch. Legacy composition also checks unregistered success and
 refusal. The `restore_handoff` fixtures additionally check inactive SQL copy,
 catalog and pending-batch preservation, refusal before deactivation for an
-unresolved switch or unregistered head, and refusal to bind a file after loss
-of the raw activation return. They do not prove completed inactive handoff
-to a fresh scoped authority, physical power loss, HTTP deployment,
+unresolved switch or unregistered head, exact activation from durable intent,
+crash after native commit, and settlement without adopting a foreign inode
+or activating twice. They do not prove a production rebind to a fresh
+scoped authority, physical power loss, HTTP deployment,
 reclamation or the full R32-M5-03/M5-04 exits.
 
 ```sh

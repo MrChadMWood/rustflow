@@ -26,6 +26,9 @@ const MAX_BINDING_BYTES: usize = 32 * 1024;
 mod catalog;
 pub use catalog::{CatalogCandidate, CatalogPublicationError, CatalogRequest};
 
+#[cfg(test)]
+pub(super) mod restore_handoff;
+
 fn io_error(value: impl Into<io::Error>) -> CommandError {
     CommandError::Io(value.into())
 }
@@ -114,6 +117,7 @@ fn create_file(dir: &File, name: &str) -> std::result::Result<File, Errno> {
 }
 
 #[derive(PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 struct Identity {
     dev: u64,
     ino: u64,
@@ -257,6 +261,15 @@ struct OpenScope {
     native_marker: String,
 }
 
+fn native_marker(path: &Path) -> Result<String> {
+    let name = path.file_name().ok_or(CommandError::Format)?;
+    let digest = blob_digest(name.as_bytes());
+    Ok(format!(
+        ".rustflow-history-{}.managed",
+        &digest["sha256:".len()..]
+    ))
+}
+
 impl OpenScope {
     fn open(paths: Locators, create_lock: bool) -> Result<Self> {
         paths.validate()?;
@@ -265,14 +278,7 @@ impl OpenScope {
         let control = open_directory(&paths.control)?;
         let native_parent = open_directory(paths.native.parent().ok_or(CommandError::Format)?)?;
         dir_stat(&native_parent)?;
-        let digest = blob_digest(
-            paths
-                .native
-                .file_name()
-                .ok_or(CommandError::Format)?
-                .as_bytes(),
-        );
-        let native_marker = format!(".rustflow-history-{}.managed", &digest["sha256:".len()..]);
+        let native_marker = native_marker(&paths.native)?;
         let opened = Self {
             paths,
             guard,
@@ -373,6 +379,26 @@ impl OpenScope {
             return Err(CommandError::Format);
         }
         Ok(conn)
+    }
+
+    fn check_enrollment(&self, binding: &[u8]) -> Result<()> {
+        // Recover a hot sidecar journal before comparing the enrollment.
+        let conn = self.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if (app, version) != (APPLICATION_ID, VERSION) {
+            return Err(CommandError::Format);
+        }
+        let matched: bool = conn.query_row(
+            "SELECT binding = ?1 FROM enrollment WHERE singleton = 1",
+            [binding],
+            |row| row.get(0),
+        )?;
+        conn.close().map_err(|(_, err)| err)?;
+        if !matched {
+            return Err(CommandError::Format);
+        }
+        Ok(())
     }
 }
 
@@ -489,21 +515,8 @@ impl ScopeGuard {
         }
         let opened = OpenScope::open(paths, false)?;
         let binding = opened.binding(scope, deployment)?;
-        // The scoped owner may need SQLite to recover a hot sidecar journal
-        // before it can verify the enrollment or reopen a pending intent.
-        let conn = opened.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-        let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if (app, version) != (APPLICATION_ID, VERSION) {
-            return Err(CommandError::Format);
-        }
-        let matched: bool = conn.query_row(
-            "SELECT binding = ?1 FROM enrollment WHERE singleton = 1",
-            [&binding],
-            |row| row.get(0),
-        )?;
-        conn.close().map_err(|(_, err)| err)?;
-        if !matched || opened.binding(scope, deployment)? != binding {
+        opened.check_enrollment(&binding)?;
+        if opened.binding(scope, deployment)? != binding {
             return Err(CommandError::Format);
         }
         opened.native(deployment, true)?;
