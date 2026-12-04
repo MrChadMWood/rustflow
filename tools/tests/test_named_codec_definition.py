@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -46,6 +47,98 @@ class NamedCodecDefinition(unittest.TestCase):
             return None
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
+
+    @unittest.skipUnless(os.environ.get("RF_NAMED_DECODER_INSTALLED"),
+                         "set RF_NAMED_DECODER_INSTALLED to an offline installed SDK")
+    def test_decoder_approval_is_for_one_exact_live_attempt(self):
+        binary = Path(os.environ["RF_NAMED_CODEC_TARGET"]).resolve(strict=True) / "debug"
+        builder = binary / "examples/trusted_builder"
+        python = Path(os.environ["RF_NAMED_PLAN_PYTHON"]).resolve(strict=True)
+        installed = Path(os.environ["RF_NAMED_DECODER_INSTALLED"]).resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="named-decoder-") as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            self.call([binary / "flow", "init", "--workspace", workspace, "--profile", PROFILE,
+                       "--candidate-profile", "--intent", "command:r128:" + "a" * 32, "--json"])
+            policy = self.call([binary / "examples/execution_policy", "describe-capture",
+                                workspace, PROFILE, "unused", "unused"])["record_id"]
+            request = root / "request.json"
+            request.write_text(json.dumps({
+                "source_path": str(FIXTURE / "implementation.py"), "interpreter": str(python),
+                "cwd": str(root), "capture_policy_id": policy,
+            }), encoding="utf-8")
+            constructed = self.call([builder, "build-reviewed-named-codec", workspace, PROFILE,
+                                     request, "--trust-project", FIXTURE / "definition.json"])
+            receipt = constructed["receipt"]
+            self.assertIs(constructed["plan"]["decode_authorized"], False)
+            selector = root / "selector.json"
+            selector.write_text(json.dumps({
+                "construction_id": receipt["intent_id"], "request_digest": receipt["request_digest"],
+                "cut": int(receipt["committed_sequence"]), "definition_id": receipt["definition"]["record_id"],
+                "producer": "producer", "slot": "right", "consumer": "consumer", "parameter": "payload",
+            }), encoding="utf-8")
+            self.call([builder, "named-plan", workspace, PROFILE, selector],
+                      error="UNSUPPORTED_OUTPUT_CONTRACT")
+
+            def run_case(case, *, error=None, case_python=python, sdk=installed, tag=None):
+                scratch = root / (tag or case)
+                result = self.call([builder, "reviewed-named-decoder-fixture", workspace, PROFILE,
+                                    selector, scratch, case_python, sdk, case], error=error)
+                return result, scratch
+
+            result, scratch = run_case("exact")
+            self.assertEqual(result["value"], 42)
+            fence = result["consumer_fence"]
+            accepted = result["producer_receipt"]["completion"]
+            self.assertEqual(fence["epoch"], 1)
+            self.assertEqual(fence["invocation"]["task"], "consumer")
+            self.assertEqual(accepted["fence"]["invocation"]["task"], "producer")
+            self.assertEqual(fence["invocation"]["revision"], accepted["fence"]["invocation"]["revision"])
+            with database(f"file:{scratch}/native.db?mode=ro", uri=True) as sql:
+                self.assertEqual(sql.execute("SELECT commit_id FROM accepted").fetchall(),
+                                 [(accepted["commit"],)])
+                link, state = sql.execute(
+                    "SELECT named_input,state FROM attempt WHERE id=?",
+                    (fence["attempt"],)
+                ).fetchone()
+                self.assertEqual(state, "dispatch")
+                self.assertEqual(json.loads(link)["consumer"], fence)
+                self.assertEqual(json.loads(link)["producer"], result["producer_receipt"])
+
+            for case, reason in (
+                ("wrong-role", "APPROVAL_REFUSED"), ("other-attempt", "APPROVAL_REFUSED"),
+                ("wrong-descriptor", "APPROVAL_REFUSED"), ("wrong-receipt", "APPROVAL_REFUSED"),
+                ("wrong-decoder", "APPROVAL_REFUSED"), ("wrong-environment", "APPROVAL_REFUSED"),
+                ("expired", "APPROVAL_REFUSED"), ("inactive", "ATTEMPT_NOT_LIVE"),
+                ("corrupt-bytes", "BYTES_MISMATCH"), ("different-reference", "BYTES_MISMATCH"),
+            ):
+                with self.subTest(case=case):
+                    _, scratch = run_case(case, error="NAMED_DECODER_" + reason)
+                    with database(f"file:{scratch}/native.db?mode=ro", uri=True) as sql:
+                        self.assertEqual(sql.execute("SELECT task FROM accepted").fetchall(),
+                                         [("producer",)])
+
+            changed_sdk = root / "changed-sdk"
+            (changed_sdk / "flow_sdk").mkdir(parents=True)
+            codec = (installed / "flow_sdk/_local_object.py").read_bytes()
+            (changed_sdk / "flow_sdk/_local_object.py").write_bytes(codec + b"\n# changed\n")
+            _, scratch = run_case("exact", sdk=changed_sdk, tag="changed-codec",
+                                  error="NAMED_INSTALLED_CODEC_MISMATCH")
+            self.assertFalse((scratch / "native.db").exists())
+
+            changed = root / "changed-runtime"
+            shutil.copytree(python.parent.parent, changed)
+            changed_python = changed / "bin/python3.13"
+            with changed_python.open("ab") as executable:
+                executable.write(b"\0")
+            _, scratch = run_case("exact", case_python=changed_python, tag="changed-image",
+                                  error="UNREVIEWED_INTERPRETER")
+            self.assertFalse((scratch / "native.db").exists())
+            shutil.copyfile(python, changed_python)
+            (changed / "lib/python3.13/not-reviewed.py").write_text("# added", encoding="utf-8")
+            _, scratch = run_case("exact", case_python=changed_python, tag="changed-stdlib",
+                                  error="INTERPRETER_LOCATION_MISMATCH")
+            self.assertFalse((scratch / "native.db").exists())
 
     def test_reviewed_mixed_definition_reopens_with_exact_selected_codec(self):
         binary = Path(os.environ["RF_NAMED_CODEC_TARGET"]).resolve(strict=True) / "debug"

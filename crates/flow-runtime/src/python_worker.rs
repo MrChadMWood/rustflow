@@ -378,6 +378,13 @@ pub(crate) fn validate_request(request: &Value, limits: Limits) -> Result<(), Er
 pub(crate) fn interpreter_image(request: &Value) -> Result<(File, Location), Error> {
     let location = Location::from_request(request)?;
     let expected = &request["bootstrap"]["interpreter_digest"];
+    reviewed_interpreter_image(location, expected)
+}
+
+pub(crate) fn reviewed_interpreter_image(
+    location: Location,
+    expected: &Value,
+) -> Result<(File, Location), Error> {
     if *expected != python_location::interpreter_digest()? {
         return Err(Error("UNREVIEWED_INTERPRETER"));
     }

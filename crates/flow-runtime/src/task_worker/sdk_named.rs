@@ -3,6 +3,8 @@
 
 mod resolve;
 pub use resolve::{ResolveProbe, SdkNamedRelease, SdkNamedRole, SdkNamedRun};
+#[doc(hidden)]
+pub mod reviewed_decoder;
 
 use crate::{python_builder, python_location::Location, sdk_bundle::SdkPackage};
 use flow_model::{Error, identity, profile::OperationalProfile};
@@ -14,6 +16,21 @@ use flow_store::{
 };
 use serde_json::{Value, json};
 use std::path::Path;
+
+fn read_installed_codec(installed: &Path) -> Result<String, Error> {
+    use std::io::Read;
+    let expected = crate::python_worker::NAMED_CODEC_SOURCE;
+    let mismatch = Error("NAMED_INSTALLED_CODEC_MISMATCH");
+    let mut codec = String::new();
+    crate::python_location::open_regular(&installed.join("flow_sdk/_local_object.py"), mismatch)?
+        .take(expected.len() as u64 + 1)
+        .read_to_string(&mut codec)
+        .map_err(|_| mismatch)?;
+    if codec != expected {
+        return Err(mismatch);
+    }
+    Ok(codec)
+}
 
 /// Checked loader data shared with the isolated loader fixture.
 pub struct NamedSdkLoader {
@@ -28,6 +45,14 @@ impl NamedSdkLoader {
         profile: &OperationalProfile,
         interpreter: &Path,
     ) -> Result<Self, Error> {
+        Self::prepare_observed(proof, profile, interpreter).map(|(loader, _)| loader)
+    }
+
+    fn prepare_observed(
+        proof: &ConstructedNamedPlan,
+        profile: &OperationalProfile,
+        interpreter: &Path,
+    ) -> Result<(Self, Value), Error> {
         let source = std::str::from_utf8(proof.source().bytes())
             .map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
         let observed = python_builder::environment_for_source(interpreter, profile, source)?;
@@ -53,16 +78,19 @@ impl NamedSdkLoader {
             return Err(Error("NAMED_PLAN_SOURCE_MISMATCH"));
         }
         let construction = proof.construction();
-        Ok(Self {
-            task: json!({
-                "source_record": source_record,
-                "source_utf8": source,
-                "implementation_identity": construction["implementation_identity"],
-                "implementation_descriptor": construction["implementation_descriptor"],
-            }),
-            package,
-            installed_executor: None,
-        })
+        Ok((
+            Self {
+                task: json!({
+                    "source_record": source_record,
+                    "source_utf8": source,
+                    "implementation_identity": construction["implementation_identity"],
+                    "implementation_descriptor": construction["implementation_descriptor"],
+                }),
+                package,
+                installed_executor: None,
+            },
+            observed,
+        ))
     }
 
     pub fn task(&self) -> &Value {
@@ -101,19 +129,8 @@ impl PreparedSdkNamedProducer {
         interpreter: &Path,
         installed: &Path,
     ) -> Result<Self, Error> {
-        use std::io::Read;
         let mut loader = NamedSdkLoader::prepare(proof, profile, interpreter)?;
-        let expected = crate::python_worker::NAMED_CODEC_SOURCE;
-        let mut codec = String::new();
-        std::fs::File::open(installed.join("flow_sdk/_local_object.py"))
-            .and_then(|file| {
-                file.take(expected.len() as u64 + 1)
-                    .read_to_string(&mut codec)
-            })
-            .map_err(|_| Error("NAMED_INSTALLED_CODEC_MISMATCH"))?;
-        if codec != expected {
-            return Err(Error("NAMED_INSTALLED_CODEC_MISMATCH"));
-        }
+        let codec = read_installed_codec(installed)?;
         loader.installed_executor = Some(format!("{codec}\n{}", crate::python_worker::TASK_SOURCE));
         Self::from_loader(proof, profile, loader)
     }

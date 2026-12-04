@@ -1,7 +1,7 @@
 //! A retained SDK construction selection, independent of execution eligibility.
 
 use super::*;
-use flow_core::ordinary_named::{NamedPlan, lower_definition};
+use flow_core::ordinary_named::{NamedPlan, lower_definition, lower_reviewed_mixed_definition};
 use flow_model::source::CapturedSource;
 
 /// Exact checked construction data. The SDK bundle is the one pinned by the
@@ -33,6 +33,15 @@ impl ConstructedNamedPlan {
         lower_definition(&self.retained["definition"], profile)
     }
 
+    #[doc(hidden)]
+    pub fn reviewed_mixed_plan(
+        &self,
+        reviewed_id: &str,
+        profile: &OperationalProfile,
+    ) -> Result<NamedPlan<'_>, Error> {
+        lower_reviewed_mixed_definition(&self.retained["definition"], reviewed_id, profile)
+    }
+
     pub fn source(&self) -> &CapturedSource {
         &self.capture
     }
@@ -58,6 +67,46 @@ impl Snapshot<'_> {
         selected: &TaskPort,
         input: &TaskPort,
     ) -> Result<ConstructedNamedPlan, Error> {
+        self.read_named_plan(
+            construction,
+            request_digest,
+            cut,
+            selected,
+            input,
+            |record, profile| lower_definition(record, profile),
+        )
+    }
+
+    /// Private fixture readback; review comes from the owner, not the selector.
+    #[doc(hidden)]
+    pub fn read_reviewed_mixed_named_plan(
+        &self,
+        construction: &str,
+        request_digest: &str,
+        cut: i64,
+        selected: &TaskPort,
+        input: &TaskPort,
+        reviewed_id: &str,
+    ) -> Result<ConstructedNamedPlan, Error> {
+        self.read_named_plan(
+            construction,
+            request_digest,
+            cut,
+            selected,
+            input,
+            |record, profile| lower_reviewed_mixed_definition(record, reviewed_id, profile),
+        )
+    }
+
+    fn read_named_plan(
+        &self,
+        construction: &str,
+        request_digest: &str,
+        cut: i64,
+        selected: &TaskPort,
+        input: &TaskPort,
+        lower: impl for<'a> FnOnce(&'a Value, &OperationalProfile) -> Result<NamedPlan<'a>, Error>,
+    ) -> Result<ConstructedNamedPlan, Error> {
         let operation = self.read_operation()?;
         let result = (|| {
             let tx = self.connection.unchecked_transaction().map_err(db_error)?;
@@ -76,7 +125,7 @@ impl Snapshot<'_> {
             if retained["request_digest"] != request_digest {
                 return Err(Error("PORT_NAMED_CONSTRUCTION_MISMATCH"));
             }
-            let plan = lower_definition(&retained["definition"], profile)?;
+            let plan = lower(&retained["definition"], profile)?;
             if selected.owner().definition_id() != plan.definition_id
                 || input.owner().definition_id() != plan.definition_id
             {

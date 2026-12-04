@@ -35,7 +35,10 @@ pub(super) fn read_plan<'p>(
     Ok((snapshot, proof, (selected, input)))
 }
 
-fn ports(profile: &OperationalProfile, selector: &Value) -> Result<(TaskPort, TaskPort), Error> {
+pub(super) fn ports(
+    profile: &OperationalProfile,
+    selector: &Value,
+) -> Result<(TaskPort, TaskPort), Error> {
     exact_fields(
         selector.as_object().ok_or(Error("ARGUMENTS"))?,
         &[

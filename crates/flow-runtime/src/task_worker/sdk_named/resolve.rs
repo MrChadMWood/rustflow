@@ -313,6 +313,9 @@ impl PreparedSdkNamedProducer {
     ) -> Result<SdkConsumerResult<'a>, Error> {
         let (stages, writer) = attempt.lend(native, &self.origin).map_err(|_| REFUSED)?;
         let (receipt, codec, reference) = stages.argument();
+        if codec.id != flow_model::ordinary_object::CodecId::Json {
+            return Err(REFUSED);
+        }
         let bytes = run
             .cas
             .read_verified(reference, codec.max_bytes, run.deadline)?;

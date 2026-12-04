@@ -20,6 +20,8 @@ use std::{
 mod named;
 #[path = "trusted_builder/named_codec.rs"]
 mod named_codec;
+#[path = "trusted_builder/named_decoder.rs"]
+mod named_decoder;
 #[path = "trusted_builder/named_yaml.rs"]
 mod named_yaml;
 
@@ -69,6 +71,31 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
     Ok(())
 }
 fn run(args: &[String]) -> Result<Value, Error> {
+    if let [
+        _,
+        mode,
+        workspace,
+        profile,
+        selector,
+        scratch,
+        interpreter,
+        installed,
+        control,
+    ] = args
+        && mode == "reviewed-named-decoder-fixture"
+    {
+        let profile = profile::parse(&read(profile, 65536)?, true)?;
+        let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
+        return named_decoder::journey(
+            Path::new(workspace),
+            &profile,
+            &selector,
+            Path::new(scratch),
+            Path::new(interpreter),
+            Path::new(installed),
+            control,
+        );
+    }
     if let [
         _,
         mode,

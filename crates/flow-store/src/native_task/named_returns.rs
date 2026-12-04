@@ -23,6 +23,24 @@ pub(super) fn local_shape(contract: &NamedReturnContract) -> bool {
             <= MAX_OBJECT_BYTES
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn reviewed_sdk_shape(contract: &NamedReturnContract) -> bool {
+    use flow_model::ordinary_object::{CodecId, ObjectCodec};
+    let slots = contract.slots();
+    slots.len() == 2
+        && [("left", CodecId::Json, 8), ("right", CodecId::Pickle, 32)]
+            .into_iter()
+            .all(|(slot, id, max_bytes)| {
+                slots.get(slot)
+                    == Some(&ObjectCodec {
+                        id,
+                        version: 1,
+                        max_bytes,
+                        module: None,
+                    })
+            })
+}
+
 pub(super) fn read_raw(conn: &Connection, id: &InvocationId) -> Result<Option<Vec<u8>>> {
     let row: Option<(bool, Option<Vec<u8>>)> = conn.query_row(
         "SELECT named_only, named_returns FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
@@ -61,10 +79,16 @@ pub(super) fn read_contract(
         }
     }
     let stored = read_invocation(conn, id)?.ok_or(CommandError::Format)?;
-    evidence::retained_contract(&bytes, &stored.invocation)
-        .filter(|contract| id.run != LOCAL_RUN || local_shape(contract))
-        .ok_or(CommandError::Format)
-        .map(Some)
+    let contract =
+        evidence::retained_contract(&bytes, &stored.invocation).ok_or(CommandError::Format)?;
+    if id.run == LOCAL_RUN && !local_shape(&contract) {
+        #[cfg(target_os = "linux")]
+        if reviewed_sdk_shape(&contract) && super::executable_origin::has_sdk_named_pin(conn, id)? {
+            return Ok(Some(contract));
+        }
+        return Err(CommandError::Format);
+    }
+    Ok(Some(contract))
 }
 
 impl SqliteTaskStore {

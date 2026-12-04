@@ -739,6 +739,19 @@ pub(super) fn present(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM invocation WHERE origin_required OR executable_origin IS NOT NULL)", [], |r| r.get(0))?)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn has_sdk_named_pin(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    let pin: Option<Vec<u8>> = conn.query_row(
+        "SELECT CASE WHEN origin_required AND length(executable_origin) BETWEEN 1 AND ?4
+           THEN executable_origin END FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task, MAX_PIN_BYTES as i64],
+        |row| row.get(0),
+    )?;
+    let prefix = format!("[\"{}\",", sdk_named::FORMAT);
+    Ok(pin
+        .is_some_and(|pin| pin.starts_with(prefix.as_bytes()) && blob_digest(&pin) == id.revision))
+}
+
 impl SqliteTaskStore {
     /// Submit a single native plan and its pin atomically. An
     /// existing unpinned invocation cannot be upgraded, even with equal fields.

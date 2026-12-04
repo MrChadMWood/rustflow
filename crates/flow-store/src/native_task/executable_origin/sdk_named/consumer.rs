@@ -34,6 +34,18 @@ impl<'a> SdkConsumerAttempt<'a> {
         )
     }
 
+    /// Read back the exact original claim and selected input, with no writer
+    /// extent or permission granted. Callers must recheck at release.
+    #[doc(hidden)]
+    pub fn verify_against(
+        &self,
+        native: &SqliteTaskStore,
+        prepared: &SdkNamedOrigin,
+    ) -> Result<SdkNamedProducerEvidence<'_>> {
+        require(self.origin.canonical == prepared.canonical)?;
+        self.verify(native)
+    }
+
     fn verify(&self, native: &SqliteTaskStore) -> Result<SdkNamedProducerEvidence<'_>> {
         let tx = native.conn.unchecked_transaction()?;
         require_active(&tx, &native.deployment)?;
@@ -58,8 +70,7 @@ impl<'a> SdkConsumerAttempt<'a> {
         prepared: &SdkNamedOrigin,
     ) -> Result<(SdkConsumerStages<'a>, File)> {
         use rustix::fs::{self, MemfdFlags};
-        require(self.origin.canonical == prepared.canonical)?;
-        self.verify(native)?;
+        self.verify_against(native, prepared)?;
         let failure = || CommandError::Artifact(Error("NAMED_STAGE_CREATE"));
         let output = File::from(
             fs::memfd_create(

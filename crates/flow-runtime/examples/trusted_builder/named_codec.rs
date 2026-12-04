@@ -6,14 +6,12 @@ use flow_model::{
     workflow::partitions::ports::{TaskOwner, TaskPort},
 };
 use flow_runtime::python_builder;
+use flow_runtime::task_worker::sdk_named::reviewed_decoder::DEFINITION_ID;
 use serde_json::{Value, json as object};
 use std::path::Path;
 
 const SOURCE: &[u8] =
     include_bytes!("../../../../tests/fixtures/named-codec-definition/implementation.py");
-const DEFINITION_ID: &str =
-    "definition:sha256:b5e63bc2ab16c9acba4d428a7ecea79f31b68e103b3a13d1bc5642ffdbbcc9d5";
-
 pub(super) struct Review {
     pub(super) definition: Value,
     pub(super) source: Vec<u8>,

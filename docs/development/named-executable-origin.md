@@ -778,13 +778,8 @@ The ordinary `lower_definition`, SDK `Output`, and
 the reviewed YAML authoring path is unchanged. Before adopting a general
 Definition descriptor, coordinate the shared validator and schema with
 workflow/task candidate admission, normalization/file staging, completion
-proposal validation, and SDK Python/YAML declaration consumers. Before an
-installed mixed-codec run, the retained launch must bind reviewed executable
-decoder and compatible-environment evidence to the exact attempt, and
-`named_returns::local_shape` and the SDK named child must preserve the pinned
-slot descriptors through encoding, fenced acceptance, selected input
-verification and decoding. No public launch, worker wire, native SQL format,
-or PostgreSQL changes are part of this proof.
+proposal validation, and SDK Python/YAML declaration consumers. The existing
+JSON launch does not read the mixed Definition.
 
 Focused Linux x86_64 private build and test (set `RF_NAMED_PLAN_PYTHON` to the
 reviewed CPython 3.13 interpreter):
@@ -797,6 +792,52 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --offline --locked -j1
 RF_NAMED_CODEC_TARGET="$CARGO_TARGET_DIR" \
   python3 -B -m unittest discover -s tools/tests -p test_named_codec_definition.py -v
 ```
+
+### Private decoder release on the original SDK named claim
+
+The `trusted_builder` example can reopen that exact reviewed construction
+through a separate checked reader and project it into the existing SQLite SDK
+named origin and producer/consumer claims. The mixed contract is readable in
+this local lane only with its SDK origin pin and exact fixture slot map. The
+plain named-plan constructors and installed worker exchange remain JSON-only.
+
+This example is a decode fixture, not execution of the captured Definition's
+bodies: those stop if called. The isolated fixture producer uses the exact
+installed `_local_object.py` encoder for `False` and `(20,)`, stages both slots
+on the original typed producer claim, and accepts the complete native bundle.
+The original consumer claim pins the selected producer receipt and
+`right → payload`. A separate fixture-owner decision names the complete
+consumer fence and producer receipt, the decoder digest, exact descriptor,
+compatible retained environment and expiry. The Definition, an observed ABI
+or matching content alone is not approval. The decoder observes the existing
+SDK bundle and environment and reopens the reviewed interpreter image and
+measured relocated runtime tree before release. The runtime tree must be
+privately provisioned and stable; this is not package attestation or sandboxing.
+
+The consuming join verifies the live attempt, reads only the selected CAS
+reference, checks it against the independently reviewed fixture bytes and rechecks
+native authority before giving the isolated child a sealed extent. The child
+checks its ABI, extent, byte digest and release deadline before the existing SDK
+decoder and the fixture's tuple check. It returns `42` even with the sibling
+bytes absent. Wrong attempt, role, receipt, descriptor, decoder, environment,
+expired or inactive authority, corrupt bytes and an integrity-valid substituted
+reference are refused before decode. There is no consumer acceptance or retry
+handle; a successful decode does not complete the attempt. As with other
+native releases, cancellation after the live check is not proof that a child
+already released by that check did not start.
+
+Run the construction commands above with `RF_NAMED_DECODER_INSTALLED` pointing
+to the `site-packages` of an offline installed, verified CPython 3.13 preview
+wheel containing the exact reviewed `_local_object.py`, and
+`RF_NAMED_PLAN_PYTHON` pointing to a fresh private copy of the reviewed relocatable
+interpreter tree. Both focused tests must pass with no skips. The installed
+wheel supplies codec bytes, not the example or the native binaries under test.
+
+Production still needs owner provisioning into the retained named launch,
+and an SDK child that preserves the independent slot descriptors through
+encoding and fenced acceptance, then applies the approved decoder/environment
+to the verified selected bytes before consumer entry. No public launch, worker
+wire, native SQL format, or PostgreSQL changes are included.
 
 ### Existing local named execution tests
 

@@ -120,9 +120,31 @@ impl LocalNamedInput {
         contract: &NamedReturnContract,
         name: &str,
     ) -> Result<Self> {
+        require(super::named_returns::local_shape(contract))?;
+        Self::from_slot(parameter, producer, contract, name)
+    }
+
+    pub(in crate::native_task) fn new_sdk(
+        parameter: &str,
+        producer: &InvocationId,
+        contract: &NamedReturnContract,
+        name: &str,
+    ) -> Result<Self> {
+        require(
+            super::named_returns::local_shape(contract)
+                || (name == "right" && super::named_returns::reviewed_sdk_shape(contract)),
+        )?;
+        Self::from_slot(parameter, producer, contract, name)
+    }
+
+    fn from_slot(
+        parameter: &str,
+        producer: &InvocationId,
+        contract: &NamedReturnContract,
+        name: &str,
+    ) -> Result<Self> {
         require(
             valid_key(parameter)
-                && super::named_returns::local_shape(contract)
                 && contract.slots().contains_key(name)
                 && producer.run == local_preview::RUN
                 && producer.task == contract.task().task_path()
@@ -544,6 +566,7 @@ impl SqliteTaskStore {
         input: &LocalNamedInput,
     ) -> Result<()> {
         require(consumer.output_contract == local_preview::output_contract())?;
+        require(super::named_returns::local_shape(contract))?;
         self.submit_local_named_dependency_bound(producer, contract, consumer, input, None)
     }
 
@@ -556,6 +579,7 @@ impl SqliteTaskStore {
         submission: super::executable_origin::NamedOriginSubmission<'_>,
     ) -> Result<()> {
         let (_, _, producer, contract, consumer, input, _) = submission;
+        require(super::named_returns::local_shape(contract))?;
         let canonical = super::executable_origin::named_pin(submission)?;
         self.submit_local_named_dependency_bound(
             producer,
@@ -619,7 +643,6 @@ impl SqliteTaskStore {
             self.deployment.namespace == local_preview::NAMESPACE
                 && producer.id == input.producer
                 && input.matches_edge(consumer)
-                && super::named_returns::local_shape(contract)
                 && contract.task() == input.port.owner()
                 && contract.slots().contains_key(input.slot()),
         )?;

@@ -18,7 +18,7 @@ use serde_json::json;
 pub use status::SdkNamedStatus;
 use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, time::Instant};
 
-const FORMAT: &str = "rustflow/native-sdk-named-origin/v1";
+pub(super) const FORMAT: &str = "rustflow/native-sdk-named-origin/v1";
 const MANAGED_RETURN_DOMAIN: &[u8] = b"rustflow/native-sdk-named-managed-return/v1\0";
 
 /// Exact pair derived from the workspace reader's authenticated construction.
@@ -35,6 +35,27 @@ pub struct SdkNamedOrigin {
 impl SdkNamedOrigin {
     pub fn new(proof: &ConstructedNamedPlan, profile: &OperationalProfile) -> Result<Self> {
         let plan = proof.plan(profile).map_err(|_| Rejection::Invalid)?;
+        Self::from_plan(proof, profile, plan)
+    }
+
+    /// Metadata for the private reviewed fixture, not an execution grant.
+    #[doc(hidden)]
+    pub fn reviewed_mixed(
+        proof: &ConstructedNamedPlan,
+        profile: &OperationalProfile,
+        reviewed_id: &str,
+    ) -> Result<Self> {
+        let plan = proof
+            .reviewed_mixed_plan(reviewed_id, profile)
+            .map_err(|_| Rejection::Invalid)?;
+        Self::from_plan(proof, profile, plan)
+    }
+
+    fn from_plan(
+        proof: &ConstructedNamedPlan,
+        profile: &OperationalProfile,
+        plan: flow_core::ordinary_named::NamedPlan<'_>,
+    ) -> Result<Self> {
         let construction = proof.construction();
         let environment = &proof.environment()["payload"];
         let source = proof.source().record();
@@ -96,7 +117,7 @@ impl SdkNamedOrigin {
             .map_err(|_| Rejection::Invalid)?;
         let producer = local_invocation(producer_path, &revision, contract.digest());
         let input =
-            LocalNamedInput::new(field("parameter")?, &producer.id, &contract, field("slot")?)?;
+            LocalNamedInput::new_sdk(field("parameter")?, &producer.id, &contract, field("slot")?)?;
         let mut result = MANAGED_RETURN_DOMAIN.to_vec();
         result.extend(
             identity::canonical(&evidence["consumer"]["codec"], limits)
