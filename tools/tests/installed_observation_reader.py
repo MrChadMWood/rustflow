@@ -74,7 +74,7 @@ def provisioned_turn(frame):
         return json.loads(run.stdout)
 
 
-def provider(ready, deadline):
+def provider(ready, deadline, prepare_client=None):
     from tools.provider_upload_ipc import DeploymentRoles
     from tools.s3_provider import StorageBinding
     from tools.s3_provider_supervisor import SupervisionStatus, serve_s3_once_supervised
@@ -95,6 +95,8 @@ def provider(ready, deadline):
             print("EXACT_GET", flush=True)
 
         s3.meta.events.register("before-send.s3.GetObject", observe)
+        if prepare_client is not None:
+            prepare_client(s3, config)
         return s3
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
@@ -111,17 +113,17 @@ def provider(ready, deadline):
     ) is SupervisionStatus.EXITED
 
 
-def mapped():
+def mapped(provider_module="tools.tests.installed_observation_reader"):
     role.check_namespace()
     try:
-        mapped_journey()
+        mapped_journey(provider_module)
     finally:
         for directory in ("db", "p"):
             if Path(directory).exists():
                 shutil.rmtree(directory)
 
 
-def mapped_journey():
+def mapped_journey(provider_module):
     for directory, uid, mode in (("db", role.CALLER, 0o700), ("p", role.PROVIDER, 0o750)):
         os.mkdir(directory, mode)
         os.chown(directory, uid, role.FIXTURE_GID)
@@ -147,8 +149,9 @@ def mapped_journey():
     try:
         with subprocess.Popen(
             [sys.executable, "-I", "-S", "-B", "-c",
-             "import sys; sys.path[:0] = ['.', 'deps']; from tools.tests.installed_observation_reader import provider; provider(int(sys.argv[1]), float(sys.argv[2]))",
-             str(write_fd), str(deadline)],
+             "import importlib, sys; sys.path[:0] = ['.', 'deps']; "
+             "importlib.import_module(sys.argv[1]).provider(int(sys.argv[2]), float(sys.argv[3]))",
+             provider_module, str(write_fd), str(deadline)],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, pass_fds=(write_fd,),
             **run_as(role.PROVIDER),
         ) as proc:
@@ -168,11 +171,15 @@ def mapped_journey():
         if write_fd is not None:
             os.close(write_fd)
     assert fresh["source_access"] == "EXACT_VERSION" and fresh["native_authority"] is False
-    Path("p/s").unlink()
+    for path in ("p/s", "p/config", "p/ca.pem", "payload"):
+        Path(path).unlink()
     replay = provisioned_turn(frame)
     assert replay == dict(fresh, source_access="NOT_REQUIRED")
-    retained = setup("inspect")
-    turn = retained["turn"]
+    profile = Path("db/profile.json")
+    profile.write_text(initialized["profile"], encoding="utf-8")
+    profile.chmod(0o400)
+    os.chown(profile, role.CALLER, role.FIXTURE_GID)
+    turn = public_inspection("intent", "--intent", selection["turn_intent"])
     assert turn["receipt"] == fresh["receipt"]
     data = turn["record"]["payload"]["data"]
     assert data["status"] == "APPLIED"
@@ -188,15 +195,81 @@ def mapped_journey():
         assert row["payload_digest"] == "sha256:" + sha256(record).hexdigest()
         offset, length = int(row["event_offset"]), int(row["event_length"])
         assert capture[offset:offset + length] == record
-    view = retained["view"]
+    view = public_inspection("indexed-inspect", "--catalog", selection["catalog_intent"])
     assert view["native_authority"] is False
-    assert len(view["projection"]) == 3
-    assert any(c.get("state") == "COMPLETE" for c in view["diagnostics"]["contexts"])
-    print("PASS installed sealed observation " + json.dumps({
+    families = {alternative["payload"]["family"]
+                for row in view["projection"] for alternative in row["alternatives"]
+                if "family" in alternative["payload"]}
+    assert families == {"RunEvent", "JobEvent", "DatasetEvent"}
+    [run_state] = view["diagnostics"]["contexts"]
+    assert run_state["context"] == [
+        "openlineage-run-state", ["test", "build"], "00000000-0000-0000-0000-000000000001",
+    ]
+    assert run_state["state"] == "COMPLETE"
+    cut = public_inspection("indexed-lineage-snapshot", "--catalog", selection["catalog_intent"],
+                            "--source-intent", selection["source_intent"])
+    assert cut["scope"] == "OBSERVATION_WORKSPACE_ONLY" and cut["native_authority"] is False
+    assert cut["as_of_cut"] == view["as_of_cut"]
+    assert cut["workspace_id"] == initialized["workspace_id"]
+    assert cut["catalog_intent"] == selection["catalog_intent"]
+    assert cut["source_intent"] == selection["source_intent"]
+    receipt_keys = ("intent_id", "record_id", "committed_sequence")
+    receipt = {name: fresh["receipt"][name] for name in receipt_keys}
+    assert cut["latest_source_turn"] == {"status": "APPLIED", "receipt": receipt}
+    assert cut["applied_progress"]["receipt"] == receipt
+    assert cut["applied_progress"]["applied_input_cut"] == data["input_cut"]
+    assert cut["applied_progress"]["progress"]["closed"] is True
+    assert cut["edge_claims"] == []  # the fixture asserts no dependencies
+    public_inspection("indexed-lineage-snapshot", "--catalog", selection["catalog_intent"],
+                      "--source-intent", selection["turn_intent"],
+                      expected_error="OBSERVATION_SCOPE_MISMATCH")
+    public_inspection("intent", "--intent", selection["turn_intent"],
+                      "--version", artifact["version_id"], expected_error="INVALID_ARGUMENTS")
+    assert public_inspection("intent", "--intent", selection["turn_intent"]) == turn
+    print("PASS sealed observation public inspection " + json.dumps({
         "workspace":initialized["workspace_id"], "key":config["key"],
         "version":artifact["version_id"], "newer_version":supplied["newer_version"],
-        "receipt":fresh["receipt"], "exact_gets":1, "offline_replay":True,
+        "receipt":receipt, "exact_gets":1, "offline_replay":True, "observation_cut":cut["as_of_cut"],
     }), flush=True)
+
+
+def public_inspection(action, *selector, expected_error=None):
+    # Separate public CLI processes see only retained observation metadata.
+    # Workspace access is provisioned as for the dedicated observation role.
+    run = subprocess.run(
+        ["./flow", "observation", action, "--json", "--candidate-profile",
+         "--workspace", "db/store", "--profile", "db/profile.json", *selector],
+        capture_output=True, text=True, timeout=5, **run_as(role.CALLER),
+    )
+    response = json.loads(run.stdout)
+    for domain in ("publication", "execution"):
+        assert response["outcomes"][domain] == "NOT_APPLICABLE"
+    if expected_error is not None:
+        assert run.returncode != 0 and response["error"]["code"] == expected_error, response
+        return None
+    assert run.returncode == 0, response
+    return response["data"]
+
+
+def stage_inputs(scratch, deps, raw, *, offline_modules=()):
+    scratch.chmod(0o755)
+    for item, env in (("reader", "RF_M501_INSTALLED_READER"), ("setup", "RF_M501_SETUP"),
+                      ("flow", "RF_M501_FLOW")):
+        path = Path(os.environ[env]).resolve(strict=True)
+        with path.open("rb") as artifact:
+            assert file_digest(artifact, "sha256").hexdigest() == os.environ[env + "_SHA256"]
+        shutil.copyfile(path, scratch / item)
+        (scratch / item).chmod(0o555)
+    (scratch / "payload").write_bytes(raw)
+    # Only staged fixture inputs are used by the mapped roles.
+    shutil.copytree(deps, scratch / "deps")
+    for item in ("provider_upload_ipc.py", "s3_provider.py", "s3_provider_ipc.py",
+                 "s3_provider_supervisor.py", "tests/versioned_https_fixture.py",
+                 "tests/provider_upload_ipc_subprocess.py", "tests/installed_observation_reader.py",
+                 *offline_modules):
+        target = scratch / "tools" / item
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(ROOT / "tools" / item, target)
 
 
 def main():
@@ -220,23 +293,7 @@ def main():
     assert len(raw) == 633 and sha256(raw).hexdigest() == DIGEST
     with TemporaryDirectory(prefix="m501-live-", dir="/tmp/opencode") as name:
         scratch = Path(name)
-        scratch.chmod(0o755)
-        for item, env in (("reader", "RF_M501_INSTALLED_READER"), ("setup", "RF_M501_SETUP")):
-            path = Path(os.environ[env]).resolve(strict=True)
-            with path.open("rb") as artifact:
-                assert file_digest(artifact, "sha256").hexdigest() == os.environ[env + "_SHA256"]
-            shutil.copyfile(path, scratch / item)
-            (scratch / item).chmod(0o555)
-        (scratch / "payload").write_bytes(raw)
-        # Copy only the existing provider fixture inputs needed in the UID
-        # namespace; no role reads checkout or coordinator-private credentials.
-        shutil.copytree(deps, scratch / "deps")
-        for item in ("provider_upload_ipc.py", "s3_provider.py", "s3_provider_ipc.py",
-                     "s3_provider_supervisor.py", "tests/versioned_https_fixture.py",
-                     "tests/provider_upload_ipc_subprocess.py", "tests/installed_observation_reader.py"):
-            target = scratch / "tools" / item
-            target.parent.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(ROOT / "tools" / item, target)
+        stage_inputs(scratch, deps, raw)
         with subprocess.Popen(
             ["unshare", "--user", "--map-root-user", "--map-auto", sys.executable, "-I", "-S", "-B", "-c",
              "import sys; sys.path[:0] = ['.', 'deps']; from tools.tests.installed_observation_reader import mapped; mapped()"],
@@ -254,7 +311,8 @@ def main():
                 print("Observation fixture inputs: " + json.dumps({
                     "source":expected, "image":MINIO, "image_id":image, "botocore":botocore_version,
                     "reader_sha256":os.environ["RF_M501_INSTALLED_READER_SHA256"],
-                    "setup_sha256":os.environ["RF_M501_SETUP_SHA256"], "payload_sha256":DIGEST,
+                    "setup_sha256":os.environ["RF_M501_SETUP_SHA256"],
+                    "flow_sha256":os.environ["RF_M501_FLOW_SHA256"], "payload_sha256":DIGEST,
                 }), flush=True)
                 with server(journey, scratch, workspace, observation_payload=raw) as (directory, endpoint):
                     ca = directory / "certs/CAs/root.crt"
