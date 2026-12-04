@@ -253,31 +253,37 @@ impl SqliteTaskStore {
     /// Publish an immutable catalog fact as a trusted catalog writer. This is
     /// not authority to run a task or mutate an existing catalog cut.
     pub fn publish_catalog_task_cut(&mut self, cut: &CatalogTaskCut) -> Result<String> {
-        require(!super::super::late_report::is_pin(&cut.output_contract))?;
-        let digest = cut.digest().ok_or(Rejection::Invalid)?;
+        let digest = publication_digest(cut)?;
+        self.write(|tx, _| publish_cut(tx, cut, digest))
+    }
+
+    /// Trusted catalog writer: catch up the projection for one ordinary
+    /// request linked to an exact accepted evaluation. The current trigger
+    /// cursor is not a substitute for that historical evaluation. This
+    /// publishes only metadata; it does not create, plan, or acknowledge a run.
+    pub fn project_accepted_trigger_catalog_cut(
+        &mut self,
+        trigger: &str,
+        evaluation_id: &str,
+        request_key: &str,
+        cut: &CatalogTaskCut,
+    ) -> Result<String> {
+        require(valid_key(trigger) && valid_key(evaluation_id) && valid_key(request_key))?;
+        let digest = publication_digest(cut)?;
         self.write(|tx, _| {
-            #[cfg(target_os = "linux")]
-            if super::super::preview_materialization::closed(tx)? {
+            let evaluation =
+                read_evaluation(tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
+            let request = evaluation
+                .requests
+                .iter()
+                .find(|request| request.key == request_key)
+                .ok_or(Rejection::Stale)?;
+            require_generic_delivery(tx, trigger, request)?;
+            let pin = request.catalog_cut()?.ok_or(Rejection::Invalid)?;
+            if pin != digest {
                 return Err(Rejection::Conflict.into());
             }
-            if super::super::predecessors::closed_preview_graph(tx)? {
-                return Err(Rejection::Conflict.into());
-            }
-            tx.execute(
-                "INSERT INTO catalog_task_cut VALUES (?1, ?2, ?3, ?4, ?5)
-                ON CONFLICT (digest) DO NOTHING",
-                params![
-                    digest,
-                    cut.task,
-                    cut.definition,
-                    cut.inputs,
-                    cut.output_contract
-                ],
-            )?;
-            if read_cut(tx, &digest)?.as_ref() != Some(cut) {
-                return Err(Rejection::Conflict.into());
-            }
-            Ok(digest)
+            publish_cut(tx, cut, digest)
         })
     }
 
@@ -660,6 +666,36 @@ fn insert_task(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<(
     Ok(())
 }
 
+fn publication_digest(cut: &CatalogTaskCut) -> Result<String> {
+    require(!super::super::late_report::is_pin(&cut.output_contract))?;
+    cut.digest().ok_or(Rejection::Invalid.into())
+}
+
+fn publish_cut(tx: &Connection, cut: &CatalogTaskCut, digest: String) -> Result<String> {
+    #[cfg(target_os = "linux")]
+    if super::super::preview_materialization::closed(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
+    if super::super::predecessors::closed_preview_graph(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
+    tx.execute(
+        "INSERT INTO catalog_task_cut VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT (digest) DO NOTHING",
+        params![
+            digest,
+            cut.task,
+            cut.definition,
+            cut.inputs,
+            cut.output_contract
+        ],
+    )?;
+    if read_cut(tx, &digest)?.as_ref() != Some(cut) {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(digest)
+}
+
 fn read_cut(tx: &Connection, digest: &str) -> Result<Option<CatalogTaskCut>> {
     let cut = tx.query_row("SELECT task, definition, inputs, output_contract FROM catalog_task_cut WHERE digest = ?1", [digest], |row| {
         Ok(CatalogTaskCut { task: row.get(0)?, definition: row.get(1)?, inputs: row.get(2)?, output_contract: row.get(3)? })
@@ -725,7 +761,7 @@ mod tests {
     use flow_model::{identity::blob_digest, native_task::TaskCommands};
 
     #[test]
-    fn pending_request_waits_for_exact_cut_then_plans_and_admits_once() {
+    fn accepted_request_waits_for_exact_catalog_projection_across_reopen() {
         let scratch = Scratch::new("trigger-cut");
         let path = scratch.path().join("tasks.db");
         let mut writer = SqliteTaskStore::initialize(&path, "deployment").unwrap();
@@ -736,37 +772,89 @@ mod tests {
             output_contract: blob_digest(b"output"),
         };
         let request = TriggerRequest::for_catalog_task("orders-request", &cut).unwrap();
-        writer
-            .accept_trigger_evaluation(&TriggerEvaluation {
-                trigger: "sensor".into(),
-                id: "e1".into(),
-                expected_revision: 0,
-                next_cursor: b"cursor".to_vec(),
-                requests: vec![request.clone()],
-            })
-            .unwrap();
+        let accepted = TriggerEvaluation {
+            trigger: "sensor".into(),
+            id: "e1".into(),
+            expected_revision: 0,
+            next_cursor: b"cursor".to_vec(),
+            requests: vec![request.clone()],
+        };
+        assert!(matches!(
+            writer.project_accepted_trigger_catalog_cut("sensor", "e1", &request.key, &cut),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
+        writer.accept_trigger_evaluation(&accepted).unwrap();
         let mut dispatcher = SqliteTaskStore::open(&path).unwrap();
         let run = dispatcher
             .create_or_get_trigger_run("sensor", &request)
             .unwrap();
+        assert_eq!(dispatcher.plan_catalog_trigger_task(&run).unwrap(), None);
+        drop(dispatcher);
+        drop(writer);
+
+        let mut writer = SqliteTaskStore::open(&path).unwrap();
+        let newer = TriggerEvaluation {
+            id: "e2".into(),
+            expected_revision: 1,
+            next_cursor: b"newer".to_vec(),
+            requests: vec![],
+            ..accepted.clone()
+        };
+        let head = writer.accept_trigger_evaluation(&newer).unwrap();
         let mut different = cut.clone();
         different.definition = blob_digest(b"definition-v2");
+        assert!(matches!(
+            writer.project_accepted_trigger_catalog_cut("sensor", "e1", &request.key, &different),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            read_cut(&writer.conn, &different.digest().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        // A newer same-task catalog fact can exist independently, but cannot
+        // discharge the original request. Nor can the newer evaluator head
+        // authorize catch-up of a request it did not contain.
         writer.publish_catalog_task_cut(&different).unwrap();
+        assert!(matches!(
+            writer.project_accepted_trigger_catalog_cut("sensor", "e2", &request.key, &cut),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
 
+        let mut dispatcher = SqliteTaskStore::open(&path).unwrap();
+        assert_eq!(
+            dispatcher
+                .lookup_trigger_evaluation("sensor", "e1")
+                .unwrap(),
+            Some(accepted)
+        );
+        let pending = dispatcher.pending_trigger_requests(8).unwrap();
+        let [intent] = pending.as_slice() else {
+            panic!("expected exactly one waiting intent, got {pending:?}");
+        };
+        assert_eq!((&intent.trigger[..], &intent.request), ("sensor", &request));
+        let recovered = dispatcher
+            .lookup_trigger_run(&intent.trigger, &intent.request.key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered, run);
         assert_eq!(dispatcher.plan_catalog_trigger_task(&run).unwrap(), None);
         assert!(matches!(
             dispatcher.acknowledge_trigger_request(&run),
             Err(CommandError::Rejected(Rejection::Stale))
         ));
         assert_eq!(dispatcher.ready(None, 1).unwrap().scanned, 0);
-        assert_eq!(
-            dispatcher.pending_trigger_requests(1).unwrap()[0].request,
-            request
+        assert_eq!(dispatcher.pending_trigger_requests(8).unwrap(), pending);
+        let worker = dispatcher.register_worker("worker").unwrap();
+        assert!(
+            dispatcher
+                .claim(&different.invocation(&run.id).unwrap().id, &worker, 60_000)
+                .unwrap()
+                .is_none()
         );
         let mut ordinary = cut.invocation("unrelated").unwrap();
         ordinary.id.task = "plain".into();
         writer.submit(&ordinary).unwrap();
-        let worker = dispatcher.register_worker("worker").unwrap();
         assert!(
             dispatcher
                 .claim(&ordinary.id, &worker, 60_000)
@@ -779,18 +867,32 @@ mod tests {
             dispatcher.submit(&exact),
             Err(CommandError::Rejected(Rejection::Invalid))
         ));
-        assert_eq!(
-            writer.publish_catalog_task_cut(&cut).unwrap(),
-            exact.id.revision
-        );
         let mut forged = run.clone();
         forged.request = TriggerRequest::for_catalog_task(&request.key, &different).unwrap();
         assert!(matches!(
             dispatcher.plan_catalog_trigger_task(&forged),
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
+        for _ in 0..2 {
+            assert_eq!(
+                writer
+                    .project_accepted_trigger_catalog_cut("sensor", "e1", &request.key, &cut)
+                    .unwrap(),
+                exact.id.revision
+            );
+        }
+        assert_eq!(dispatcher.trigger_cursor("sensor").unwrap(), head);
+        assert_eq!(dispatcher.ready(None, 1).unwrap().scanned, 0);
+        assert_eq!(dispatcher.pending_trigger_requests(8).unwrap(), pending);
+        assert!(matches!(
+            dispatcher.acknowledge_trigger_request(&recovered),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
         assert_eq!(
-            dispatcher.plan_catalog_trigger_task(&run).unwrap().as_ref(),
+            dispatcher
+                .plan_catalog_trigger_task(&recovered)
+                .unwrap()
+                .as_ref(),
             Some(&exact)
         );
         assert_eq!(
