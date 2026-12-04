@@ -258,6 +258,37 @@ observations with real workspace validation. It introduces no native
 `SqliteTaskStore`/PostgreSQL acceptance lookup, persisted weekly rule,
 or dispatch/launch authority.
 
+### Sparse date × region port mapping (R32-S11 planner example)
+
+The workspace fixture `sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut`
+extends the authenticated calendar planner pattern to two independent input
+ports, `x` and `y`, of the same downstream task. It composes two finite
+relations: select registered hourly tuples in each pinned civil-day window
+and match the raw region, then apply a registered static rename from raw
+day/region tuples to business day/region tuples. The fixture compares the
+composed edges to the existing `partition_mapping` revision named by the
+authenticated Definition. The spring-forward boundary is `342000` UTC;
+that instant belongs to the second day, not the first.
+
+At the original cut, `x` anchors `(first day, east)` and `(second day, west)`.
+Its exact ordered upstream requirements are `(259200, a-east)` (accepted),
+`(270000, a-east)` (missing), and `(345600, b-west)` (missing). The other
+registered regions/dates do not create an implicit Cartesian selection.
+`y` anchors `(first day, north)`: its rename is defined, but no registered
+upstream tuple matches, so it has **no dependencies**, not missing evidence.
+The test decodes the downstream plan's canonical `SubmissionPins` to check
+the cut, anchors, slice order, and evidence states. A later membership revision
+adds `c-north` with a matching hour; a fresh reader sees it, but replay at the
+original cut stays byte-identical. Even a fresh evidence cut does not silently
+replace the Definition's pinned mapping endpoints.
+
+Run `cargo test --offline --locked -j1 -p flow-store --lib planner_` for this
+example and the weekly precedent. This is read-only planner evidence with
+controller-synthetic worker observations, not installed dispatch or persisted
+plan evidence. The fixture supplies the extra anchors and derivation rule;
+production use still needs an authoritative retained rule and per-port anchors,
+plus a trusted planner-to-consumer handoff. No dense coverage is inferred.
+
 ### Stable partition write scope
 
 `partition::stable_write::bind_partition_write` derives a stable write scope

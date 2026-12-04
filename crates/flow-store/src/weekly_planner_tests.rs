@@ -45,11 +45,11 @@ fn weekly_planner_joins_exact_workspace_materialization_at_the_original_cut() {
         },
         TASK_CANDIDATE_PROFILE,
         None,
-        true,
+        Some(PartitionPlannerFixture::Weekly),
     );
 }
 
-pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp) -> Weekly {
+pub(super) fn fixture_tzif() -> String {
     // Sunday local midnight is 259200 UTC; the following Sunday starts at
     // 860400 UTC after the spring-forward. Only the first week has a member.
     let mut raw = b"TZif\0".to_vec();
@@ -66,7 +66,11 @@ pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp) -> Weekly {
         raw.extend_from_slice(&[0, name]);
     }
     raw.extend_from_slice(b"X\0Y\0");
-    let hex = identity::hex(&raw);
+    identity::hex(&raw)
+}
+
+pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp) -> Weekly {
+    let hex = fixture_tzif();
     let daily = asset_record(
         store,
         owner,
@@ -135,39 +139,14 @@ impl Weekly {
         definition: &Value,
         environment: &Value,
     ) {
+        let binding = register_producer(
+            store,
+            definition,
+            environment,
+            &self.daily,
+            object!({"day":{"tag":"int","decimal":"428400"}}),
+        );
         let owner = &store.stamp();
-        let scope =
-            object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
-        let key = asset_record(
-            store,
-            owner,
-            310,
-            "asset_key",
-            object!({"namespace":"fixture","path":["daily"]}),
-        );
-        let asset = asset_record(
-            store,
-            owner,
-            311,
-            "asset_definition",
-            object!({"asset_key_id":key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":self.daily,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}),
-        );
-        let producer = asset_record(
-            store,
-            owner,
-            312,
-            "producer_binding",
-            object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":key,"asset_definition_id":asset,"output":{"task_path":"up","output_name":"other"}}],
-            "subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["down","unused","up"],
-            "execution_footprint":[{"task_path":"down","output_name":"result"},{"task_path":"unused","output_name":"other"},{"task_path":"unused","output_name":"result"},{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}),
-        );
-        let binding = asset_record(
-            store,
-            owner,
-            313,
-            "asset_binding",
-            object!({"asset_key_id":key,"asset_definition_id":asset,"scope":scope,"partition":{"space_revision_id":self.daily,"values":{"day":{"tag":"int","decimal":"428400"}}},"target":{"kind":"PRODUCED","producer_binding_id":producer,"output":{"task_path":"up","output_name":"other"}}}),
-        );
         let command = completed["command"]["command_id"].as_str().unwrap();
         let p = store.profile;
         let before_acceptance = Snapshot::open(path, p).unwrap();
@@ -246,6 +225,100 @@ impl Weekly {
     }
 }
 
+pub(super) fn register_producer(
+    store: &mut Store<'_>,
+    definition: &Value,
+    environment: &Value,
+    space: &str,
+    values: Value,
+) -> String {
+    let owner = &store.stamp();
+    let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
+    let key = asset_record(
+        store,
+        owner,
+        310,
+        "asset_key",
+        object!({"namespace":"fixture","path":["source"]}),
+    );
+    let asset = asset_record(
+        store,
+        owner,
+        311,
+        "asset_definition",
+        object!({"asset_key_id":key,"revision":"1","kind":"MANAGED","description":"","owners":[],"tags":{},"partition_space_id":space,"inputs":[],"producer_names":["fixture"],"check_contract_ids":[],"automation_policy_id":null,"publication_scope":["fixture"]}),
+    );
+    let producer = asset_record(
+        store,
+        owner,
+        312,
+        "producer_binding",
+        object!({"producer_name":"fixture","definition_id":definition["record_id"],"environment_id":environment["record_id"],"scope":scope,"outputs":[{"asset_key_id":key,"asset_definition_id":asset,"output":{"task_path":"up","output_name":"other"}}],
+        "subset_capability":"TASK_ANCESTOR_CLOSED","execution_task_paths":["down","unused","up"],
+        "execution_footprint":[{"task_path":"down","output_name":"result"},{"task_path":"unused","output_name":"other"},{"task_path":"unused","output_name":"result"},{"task_path":"up","output_name":"other"},{"task_path":"up","output_name":"result"}],"effect_scope_ids":[],"unscoped_effects":true}),
+    );
+    asset_record(
+        store,
+        owner,
+        313,
+        "asset_binding",
+        object!({"asset_key_id":key,"asset_definition_id":asset,"scope":scope,"partition":{"space_revision_id":space,"values":values},"target":{"kind":"PRODUCED","producer_binding_id":producer,"output":{"task_path":"up","output_name":"other"}}}),
+    )
+}
+
+pub(super) fn read_workflow(
+    reader: &Snapshot<'_>,
+    owner: &OwnerStamp,
+    workflow: &str,
+) -> Result<(WorkflowInitialView, read_operation::ReadValue), Error> {
+    let c = &reader.connection;
+    let p = reader.profile;
+    let initial = workflows::initial(c, p, workflow)?.ok_or(Error("PLANNER_WORKFLOW_MISSING"))?;
+    let born: i64 = initial["committed_sequence"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    if born > reader.cut {
+        return Err(Error("CONTEXT_NOT_AT_CUT"));
+    }
+    let id = initial["construction"]["definition"]["record_id"]
+        .as_str()
+        .unwrap();
+    let definition = context_records::read(
+        c,
+        p,
+        owner,
+        reader.cut,
+        id,
+        context_records::Kind::Definition,
+    )?;
+    Ok((initial, definition))
+}
+
+/// The Definition identifies the DATA edge. Registered producer provenance
+/// separately establishes the managed asset associated with that exact port.
+pub(super) fn read_asset_key(
+    reader: &Snapshot<'_>,
+    binding: &str,
+    upstream: &TaskPort,
+) -> Result<String, Error> {
+    let binding = reader.asset_record(binding)?;
+    let binding = &binding["record"]["payload"];
+    let target = &binding["target"];
+    if target["kind"] != "PRODUCED"
+        || target["output"]["task_path"] != upstream.owner().task_path()
+        || target["output"]["output_name"] != upstream.name()
+    {
+        return Err(Error("PLANNER_ASSET_BINDING_MISMATCH"));
+    }
+    let producer = reader.asset_record(target["producer_binding_id"].as_str().unwrap())?;
+    if producer["record"]["payload"]["definition_id"] != upstream.owner().definition_id() {
+        return Err(Error("PLANNER_ASSET_BINDING_MISMATCH"));
+    }
+    Ok(binding["asset_key_id"].as_str().unwrap().to_owned())
+}
+
 #[derive(Debug, PartialEq, Eq, Clone)]
 enum Observed {
     Accepted(MaterializationPin),
@@ -274,27 +347,8 @@ fn plan_week(
             namespace: header["workspace_id"].as_str().unwrap(),
             sequence: reader.cut.try_into().unwrap(),
         };
-        let initial =
-            workflows::initial(c, p, workflow)?.ok_or(Error("WEEKLY_WORKFLOW_MISSING"))?;
-        let born: i64 = initial["committed_sequence"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        if born > reader.cut {
-            return Err(Error("CONTEXT_NOT_AT_CUT"));
-        }
-        let definition_id = initial["construction"]["definition"]["record_id"]
-            .as_str()
-            .unwrap();
-        let definition = context_records::read(
-            c,
-            p,
-            &owner,
-            reader.cut,
-            definition_id,
-            context_records::Kind::Definition,
-        )?;
+        let (initial, definition) = read_workflow(reader, &owner, workflow)?;
+        let definition_id = definition["record_id"].as_str().unwrap();
         let tasks = definition["payload"]["tasks"].as_array().unwrap();
         let consumer = tasks.iter().find(|t| t["path"] == "down").unwrap();
         let edge = &consumer["bindings"]["x"];
@@ -303,9 +357,6 @@ fn plan_week(
         {
             return Err(Error("WEEKLY_RELATION_MISMATCH"));
         }
-        // For this fixture an authenticated Definition and its named DATA
-        // binding identify the port. The managed asset binding below supplies
-        // the asset association, not the DATA edge or matching Result bytes.
         let upstream = TaskPort::asset_output(
             &TaskOwner::new(definition_id, "up", p.limits)?,
             "other",
@@ -313,18 +364,7 @@ fn plan_week(
         )?;
         let owner_task = TaskOwner::new(definition_id, "down", p.limits)?;
         let input = TaskPort::input(&owner_task, "x", p.limits)?;
-        let binding = reader.asset_record(asset_binding)?;
-        let binding = &binding["record"]["payload"];
-        let target = &binding["target"];
-        let producer = reader.asset_record(target["producer_binding_id"].as_str().unwrap())?;
-        if target["kind"] != "PRODUCED"
-            || target["output"]["task_path"] != upstream.owner().task_path()
-            || target["output"]["output_name"] != upstream.name()
-            || producer["record"]["payload"]["definition_id"] != definition_id
-        {
-            return Err(Error("WEEKLY_ASSET_BINDING_MISMATCH"));
-        }
-        let asset_key = binding["asset_key_id"].as_str().unwrap();
+        let asset_key = read_asset_key(reader, asset_binding, &upstream)?;
         let assignments = &initial["command"]["arguments"]["task_partitions"];
         let source = &assignments["up"];
         let anchor = alternate_anchor.unwrap_or(&assignments["down"]);
@@ -392,7 +432,7 @@ fn plan_week(
                 anchors: &anchors,
             },
             MappingDomains {
-                source_asset_key_id: asset_key,
+                source_asset_key_id: &asset_key,
                 source: Domain {
                     space: &days,
                     time: day_bound.time_axis(),
@@ -455,7 +495,7 @@ fn plan_week(
     operation.finish(&reader.connection, result)
 }
 
-fn read_acceptance(
+pub(super) fn read_acceptance(
     reader: &Snapshot<'_>,
     id: &str,
     binding: &str,
