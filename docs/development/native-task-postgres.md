@@ -779,11 +779,30 @@ invocation: accepted outcomes and edges are immutable. The durable evidence is
 the edge set joined against those retained acceptances.
 
 The backend fixtures use separate sessions to observe a child before rollback
-and after commit, and sweep through 2,048 blocked candidates. They verify that a
-predecessor commit behind the cursor is seen on a fresh sweep and that PostgreSQL
-uses the queued index for the bounded continuation. This slice does not implement
-trigger-rule variants, mapped data selection, admission of dynamic graphs, or
-cross-run input selection.
+and after commit. For **R32-P13**, `bounded_ready_sweep_revisits_newly_unblocked_work`
+sweeps an indexed 2,048-candidate frontier of native submissions without
+subscribing to wake hints. The scanner finds an expired lease through the
+durable expiry scan and recovers the invocation to a hold. Many full pages
+then contain only blocked children; a mixed page ends on a filtered key
+despite returning independent work. The scanner claims and accepts that work,
+and another session holding the same discovery cannot claim it again. An
+ordinary predecessor acceptance makes an earlier child eligible behind the
+cursor. The scanner finishes the old sweep, disconnects, and a fresh worker
+incarnation starts again at `None`. Its fenced claim gets the predecessor's
+exact accepted commit and digest. Readback checks the retained ordinary
+bundles, receipts and one outbox event per acceptance; the unresolved hold
+and late completion refusal survive the scan.
+
+`ordinary_retry_exact_restart_fences_and_restore` also passes a delayed
+[ordinary preview retry](../formats/postgres-ordinary-retry.md) as a filtered
+candidate before it is due. After database-time eligibility, continuing from
+that token still skips the retry, but a fresh sweep on a reconnected session
+finds it without a hint. Two claimants get one epoch-2 admission and one
+ordinary acceptance. This is native command coverage, not an installed
+worker's polling/reconnect or timed retry path. These fixtures do not
+measure scheduling latency or cross-workload fairness, and do not cover
+delivery of actual wake notifications, trigger-rule variants, mapped data
+selection, admission of dynamic graphs, or cross-run input selection.
 
 This same-host suite does not ship a worker CLI, a production
 profile loader or cross-host/TLS deployment verification. It is not a full
