@@ -23,9 +23,9 @@ def digest(raw):
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def event(family, **fields):
+def event(family, *, event_time="2026-11-01T00:00:00Z", **fields):
     return json.dumps(dict(schemaURL=f"{SCHEMA}#/$defs/{family}", producer="urn:test:emitter",
-                           eventTime="2026-11-01T00:00:00Z", **fields), separators=(",", ":")).encode()
+                            eventTime=event_time, **fields), separators=(",", ":")).encode()
 
 
 def named(name, **fields):
@@ -102,6 +102,12 @@ class StandardObservationJourney(unittest.TestCase):
     def lineage_snapshot(self):
         return self.call("indexed-lineage-snapshot", catalog=intent(3), source_intent=intent(2))
 
+    def segment(self, head):
+        raw = (self.source / (head["manifest_digest"][7:] + ".manifest.json")).read_bytes()
+        self.assertEqual(digest(raw), head["manifest_digest"])
+        segment, = json.loads(raw)["segments"]
+        return segment
+
     def assert_same_inspection(self, before):
         after = self.inspect()
         # The indexed-step writer can append administrative facts on open.
@@ -130,7 +136,8 @@ class StandardObservationJourney(unittest.TestCase):
         dataset = event("DatasetEvent", dataset=named("x"))
         first = b"\r\n".join([complete, job, dataset, complete]) + b"\r\n"
         head = publish_openlineage_segment(self.source, reg, first, locator="a.jsonl", maximum_bytes=16384)
-        data = self.step(4)["turn"]["record"]["payload"]["data"]
+        first_turn = self.step(4)["turn"]
+        data = first_turn["record"]["payload"]["data"]
         self.assertEqual(data["status"], "APPLIED")
         occurrences = data["occurrences"]
         self.assertEqual(len(occurrences), 4)
@@ -139,18 +146,56 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(occurrences[0]["payload_digest"], occurrences[3]["payload_digest"])
         self.assertNotEqual(occurrences[0]["physical"], occurrences[3]["physical"])
         self.assertEqual(data["capture_bytes"].encode("latin1"), first)
-        late = event("RunEvent", eventType="START", run=RUN, job=named("build"))
-        late = late.replace(b"2026-11-01", b"2025-11-01")
-        other = event("RunEvent", eventType="OTHER", run=RUN, job=named("build"))
-        publish_openlineage_segment(self.source, reg, late+b"\n"+other+b"\n", locator="rotated.jsonl", previous_head=head, maximum_bytes=16384)
-        self.assertEqual(self.step(5)["turn"]["record"]["payload"]["data"]["status"], "APPLIED")
+        # Each step exits before the next producer publication. Both events in
+        # the new segment are older-dated than the already accepted COMPLETE.
+        older_time = "2025-11-01T00:00:00Z"
+        start = event("RunEvent", event_time=older_time, eventType="START", run=RUN, job=named("build"))
+        late_lineage = dict(job_facet, entries=[dict(named("late-output"), type="DATASET",
+                                                    inputs=[dict(named("late-input"), type="DATASET")])])
+        other = event("RunEvent", event_time=older_time, eventType="OTHER", run=RUN,
+                      job=named("build", facets={"lineage": late_lineage}))
+        second = start + b"\n" + other + b"\n"
+        rotated = publish_openlineage_segment(self.source, reg, second, locator="rotated.jsonl",
+                                              previous_head=head, maximum_bytes=16384)
+        version = self.segment(rotated)["immutable_version"]
+        second_turn = self.step(5)["turn"]
+        accepted = second_turn["record"]["payload"]["data"]
+        self.assertEqual(accepted["status"], "APPLIED")
+        self.assertEqual(accepted["previous_source_turn"], intent(4))
+        self.assertEqual(accepted["progress"]["publication_sequence"], rotated["publication_sequence"])
+        self.assertEqual(accepted["progress"]["manifest_digest"], rotated["manifest_digest"])
+        self.assertEqual(accepted["capture_bytes"].encode("latin1"), second)
+        physical = [reg["source"]["source_id"], version, str(len(start) + 1)]
+        self.assertEqual(len(accepted["occurrences"]), 2)
+        self.assertEqual(accepted["occurrences"][1], dict(
+            physical=physical, logical=None, logical_conflict=False, producer_order=None,
+            locator="rotated.jsonl", source_digest=digest(second), payload_digest=digest(other),
+            event_offset=physical[2], event_length=str(len(other)),
+        ))
+
+        # A fresh intent on the same head must not capture those rows again.
+        unchanged = self.step(6)["turn"]["record"]["payload"]["data"]
+        self.assertEqual(unchanged["status"], "UNCHANGED")
+        self.assertEqual(unchanged["occurrences"], [])
+        self.assertEqual(unchanged["progress"], accepted["progress"])
         self.source.rename(self.root / "offline")
-        self.assertEqual(self.step(4)["source_access"], "NOT_REQUIRED")
+        # These passive reads run in fresh CLI processes, before any replay.
         view = self.inspect()
         payloads = [a["payload"] for p in view["projection"] for a in p["alternatives"]]
         self.assertEqual({p["family"] for p in payloads if "family" in p}, {"RunEvent", "DatasetEvent", "JobEvent"})
         self.assertTrue(any("1e999" in p.get("raw", "") for p in payloads))
-        self.assertTrue(any(p["state"] == "COMPLETE" for p in view["diagnostics"]["contexts"] if "state" in p))
+        run, = [p for p in view["diagnostics"]["contexts"] if p["context"][0] == "openlineage-run-state"]
+        self.assertEqual(run["state"], "COMPLETE")
+        self.assertFalse(run["missing_start"])
+        self.assertFalse(run["ambiguous_start"])
+        late, = [a for p in view["projection"] if p["context"] == run["context"]
+                 for a in p["alternatives"] if a["payload"]["event_type"] == "OTHER"]
+        self.assertEqual(late["physical_witnesses"], [physical])
+        self.assertEqual(late["payload_digest"], digest(other))
+        self.assertEqual(late["payload"]["event_time"], older_time)
+        self.assertEqual(late["payload"]["producer"], "urn:test:emitter")
+        self.assertEqual(late["qualifier"], ["registered-publisher", "publisher", "generation",
+                                             "rf-generation-u64-order/1"])
         lineage = next(p["lineage"] for p in payloads if p.get("family") == "JobEvent")
         self.assertEqual([(e["inputs"][0]["name"], e["name"]) for e in lineage["explicit"]], [("a", "x"), ("b", "y")])
         self.assertIs(lineage["legacy_columns"][0]["effective"], False)
@@ -159,10 +204,34 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(snapshot["scope"], "OBSERVATION_WORKSPACE_ONLY")
         self.assertFalse(snapshot["native_authority"])
         self.assertEqual(snapshot["source_intent"], intent(2))
-        edges = snapshot["edge_claims"][0]["edges"]
+        self.assertEqual(snapshot["source_id"], reg["source"]["source_id"])
+        registration_record = self.call("intent", intent=intent(2))["record"]
+        self.assertEqual(snapshot["source_registration_record_id"], registration_record["record_id"])
+        self.assertEqual(snapshot["latest_source_turn"]["status"], "UNCHANGED")
+        self.assertEqual(snapshot["applied_progress"]["receipt"]["intent_id"], intent(5))
+        self.assertEqual(snapshot["applied_progress"]["receipt"]["record_id"], second_turn["record"]["record_id"])
+        self.assertEqual(snapshot["applied_progress"]["applied_input_cut"], accepted["input_cut"])
+        job_claim, = [c for c in snapshot["edge_claims"] if c["event_family"] == "JobEvent"]
+        edges = job_claim["edges"]
         self.assertEqual([(e["from"]["name"], e["to"]["name"]) for e in edges], [("a", "x"), ("b", "y")])
+        late_claim, = [c for c in snapshot["edge_claims"] if c["event_family"] == "RunEvent"]
+        self.assertEqual(late_claim["observed_event_time"], older_time)
+        self.assertEqual(late_claim["occurrences"], [digest(_canonical(physical).encode())])
+        edge, = late_claim["edges"]
+        self.assertEqual((edge["from"]["name"], edge["to"]["name"]), ("late-input", "late-output"))
         self.assertNotIn("never-fetch", json.dumps(snapshot))
         self.assertNotIn("wrong", json.dumps(snapshot))
+
+        for n, original in [(4, first_turn), (5, second_turn)]:
+            historical = self.call("intent", intent=intent(n))
+            self.assertEqual(historical["record"], original["record"])
+            replay = self.step(n)
+            self.assertEqual(replay["source_access"], "NOT_REQUIRED")
+            self.assertEqual(replay["turn"], original)
+        self.assert_same_inspection(view)
+        after = self.lineage_snapshot()
+        self.assertGreaterEqual(int(after.pop("as_of_cut")), int(snapshot["as_of_cut"]))
+        self.assertEqual(after, {key: value for key, value in snapshot.items() if key != "as_of_cut"})
 
     def test_framed_conflicting_events_share_one_producer_key_not_one_occurrence(self):
         reg = self.register("envelope")
@@ -284,21 +353,40 @@ class StandardObservationJourney(unittest.TestCase):
             facet = dict(_producer="urn:test:ext", _schemaURL="urn:test:facet", field=value, **extra)
             return named("output", facets={"custom": facet})
 
-        old = event("RunEvent", eventType="START", run=RUN, job=named("build"),
+        old = event("RunEvent", eventType="COMPLETE", run=RUN, job=named("build"),
                     outputs=[observed("old", removed="old only"), named("other")])
-        new = event("RunEvent", eventType="OTHER", run=RUN, job=named("build"),
+        older_time = "2025-11-01T00:00:00Z"
+        new = event("RunEvent", event_time=older_time, eventType="OTHER", run=RUN, job=named("build"),
                     outputs=[named("other"), observed("new")])
         head = publish_indexed_segment(self.source, reg, [(old, "first", 10)], locator="first", maximum_bytes=16384)
-        self.assertEqual(self.step(4)["turn"]["record"]["payload"]["data"]["status"], "APPLIED")
-        publish_indexed_segment(self.source, reg, [(new, "second", 11)], locator="second", previous_head=head, maximum_bytes=16384)
-        self.assertEqual(self.step(5)["turn"]["record"]["payload"]["data"]["status"], "APPLIED")
-        context = next(p for p in self.inspect()["projection"] if p["context"][-1] == "custom")
-        self.assertEqual(len(context["alternatives"]), 1)
-        self.assertEqual(context["alternatives"][0]["payload"]["position"], "1")
-        self.assertEqual(json.loads(context["alternatives"][0]["payload"]["raw"])["field"], "new")
-        self.assertNotIn("removed", json.loads(context["alternatives"][0]["payload"]["raw"]))
-        historical = self.call("intent", intent=intent(4))["record"]["payload"]["data"]
-        self.assertIn(b"old only", historical["capture_bytes"].encode("latin1"))
+        first = self.step(4)["turn"]
+        self.assertEqual(first["record"]["payload"]["data"]["status"], "APPLIED")
+        head = publish_indexed_segment(self.source, reg, [(new, "second", 11)], locator="second",
+                                       previous_head=head, maximum_bytes=16384)
+        physical = [reg["source"]["source_id"], self.segment(head)["immutable_version"], "0"]
+        second = self.step(5)["turn"]
+        self.assertEqual(second["record"]["payload"]["data"]["status"], "APPLIED")
+        self.source.rename(self.root / "offline")
+
+        view = self.inspect()
+        context, = [p for p in view["projection"] if p["context"][-1] == "custom"]
+        replacement, = context["alternatives"]
+        self.assertEqual(replacement["order"], "11")
+        self.assertEqual(replacement["physical_witnesses"], [physical])
+        self.assertEqual(replacement["payload"]["position"], "1")  # output array index, not frame ordinal
+        self.assertEqual(json.loads(replacement["payload"]["raw"]), observed("new")["facets"]["custom"])
+        run, = [p for p in view["diagnostics"]["contexts"] if p["context"][0] == "openlineage-run-state"]
+        self.assertEqual(run["state"], "COMPLETE")
+        for n, original, raw in [(4, first, old), (5, second, new)]:
+            historical = self.call("intent", intent=intent(n))["record"]["payload"]["data"]
+            occurrence, = historical["occurrences"]
+            offset = int(occurrence["event_offset"])
+            capture = historical["capture_bytes"].encode("latin1")
+            self.assertEqual(capture[offset:offset + int(occurrence["event_length"])], raw)
+            replay = self.step(n)
+            self.assertEqual(replay["source_access"], "NOT_REQUIRED")
+            self.assertEqual(replay["turn"], original)
+        self.assert_same_inspection(view)
 
     def test_run_output_rename_and_ordered_tombstone_replay(self):
         reg = self.register("envelope")
