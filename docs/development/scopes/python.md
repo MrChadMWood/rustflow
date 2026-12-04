@@ -15,6 +15,46 @@ and factories lower to the common lifecycle. Ordinary packages supply integratio
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
+### Exact-key expansion discovery (S18 development boundary)
+
+`flow_sdk.encode_keyed_rows` serializes a finite iterable of
+`(stable_key, {input_name: literal_value})` pairs for an existing `DAG.keyed_map`
+managed-file producer. Use logical keys, not enumeration indexes, and pass
+the same `input_names` as the declaration. For example, inside the producer:
+
+```python
+from flow_sdk import encode_keyed_rows
+
+data = encode_keyed_rows(
+    discovered, input_names=["label"], max_rows=128, max_bytes=4096
+)
+output = context.output_file()
+with output.open() as stream:
+    stream.write(data)
+return output
+```
+
+Match `max_bytes` to the producer's file-output budget. The encoder uses the
+native NFC text-key policy (case-sensitive), sorts by canonical key, and
+rejects duplicate keys, even with equal values. It returns no partial stream
+on error. An empty batch produces a zero-byte file. Native profile and value
+limits still apply. This is an explicit choice of canonical key order, not
+a change to the existing discovery transport's source-order semantics. See
+the [Definition-declared keyed expansion reference](../../formats/workflow-declared-keyed-expansions-candidate.md)
+for the template and producer declaration.
+
+The native template binds each row's exact literals to the retained Definition
+and derives the child task path from the template contract and canonical key,
+not the row's position. The retained seal also pins actual producer bytes;
+later discovery is not allowed to replace inputs behind that seal. The paired
+SDK/native fixture checks identical bytes from opposite discovery orders, a
+complete sealed key/binding set, reopened inspection and allocation replay,
+and refusal of a same-key changed payload. The encoder does not publish a
+seal, authorize workers, or equate new workflow occurrences with the old one.
+Live S18 remains open: qualify the supported dynamic route, including actual
+producer/child execution, interruption and exact continuation on the original
+seal without duplicate attempts or reassigned bindings.
+
 ### Ordinary object handoff: first implementation cut
 
 Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`
