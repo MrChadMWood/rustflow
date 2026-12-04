@@ -724,6 +724,11 @@ def build_definition(context):
     def test_conflicting_generated_predecessor_declarations_refuse_in_both_orders(self):
         self.check_generated_predecessor_merge("conflict")
 
+    def test_unobserved_generated_predecessor_declaration_has_no_partial_diagnostic(
+        self,
+    ):
+        self.check_generated_predecessor_merge("conflict-unobserved")
+
     def check_generated_predecessor_merge(self, mode):
         axis, space, days, pairs, relations = self.registered_predecessor_pins()
         state = self.predecessor_state_blueprint()
@@ -748,8 +753,13 @@ def build_definition(context):
             )
             declarations[side] = (instance, pin, label, fields)
             module = self.root / f"{side}.py"
+            hook = (
+                "contribute"
+                if mode == "conflict-unobserved" and side == "right"
+                else "_contribute_partition_predecessor"
+            )
             text = f"""from flow_sdk import PredecessorGroup, task
-from flow_sdk.authoring import _contribute_partition_predecessor
+from flow_sdk.authoring import _contribute_partition_predecessor as {hook}
 
 @task
 def declaration_owner():
@@ -757,7 +767,7 @@ def declaration_owner():
 
 def build(config, inputs, construction_inputs):
     group = PredecessorGroup(**{fields!r})
-    label = 'é'; _contribute_partition_predecessor(
+    label = 'é'; {hook}(
         {label!r}, group
     )
     return {{'result': declaration_owner()}}
@@ -769,11 +779,11 @@ def build(config, inputs, construction_inputs):
                 for node in ast.walk(ast.parse(raw))
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == "_contribute_partition_predecessor"
+                and node.func.id == hook
             )
             self.assertEqual(
                 ast.get_source_segment(text, declaration),
-                f"_contribute_partition_predecessor(\n        {label!r}, group\n    )",
+                f"{hook}(\n        {label!r}, group\n    )",
             )
             ranges.append(
                 (
@@ -794,7 +804,7 @@ def build(config, inputs, construction_inputs):
 
         def prepare_merge(sides):
             instances = dict(declarations[side][:2] for side in sides)
-            if mode == "conflict":
+            if mode.startswith("conflict"):
                 # Keep the producer/consumer binding fixed in both orders.
                 instances = {"state": 0}
             self.prepare_predecessor_assignments(space, axis, pairs, instances)
@@ -818,11 +828,15 @@ def build_definition(context):
             prepare(entry, modules, [], self.source, blueprint_registry=self.registry)
             return entry
 
-        if mode == "conflict":
-            for index, sides in enumerate((("left", "right"), ("right", "left"))):
+        if mode.startswith("conflict"):
+            same_spans = None
+            orders = [("left", "right")]
+            if mode == "conflict":
+                orders.append(("right", "left"))
+            for index, sides in enumerate(orders):
                 entry = prepare_merge(sides)
                 # Exercise the same entry and module bytes directly to inspect
-                # the Python exception before the native transport drops ranges.
+                # the CPython ranges independently of the native report.
                 captured, digests = {}, {}
                 for name, path in modules:
                     raw = path.read_bytes()
@@ -839,31 +853,75 @@ def build_definition(context):
                     builder["build_definition"]({})
                 self.assertEqual(caught.exception.label, "balance")
                 self.assertEqual(caught.exception.ranges, tuple(ranges))
-                refused = self.call("run", intent="command:r128:" + str(index + 3) * 32)
+                intent = "command:r128:" + str(index + 3) * 32
+                refused = self.call("run", intent=intent)
                 self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertEqual(len(refused.stdout.splitlines()), 1)
                 envelope = json.loads(refused.stdout)
                 self.assertIsNone(envelope["data"])
+                error = envelope["error"]
+                self.assertEqual(error["code"], "INVALID_AUTHORING_DEFINITION")
+                if mode == "conflict-unobserved":
+                    self.assertEqual(error["source_spans"], [])
+                    self.assertNotIn("details", error)
+                    self.assert_no_generated_predecessor_work()
+                    continue
+                self.assertEqual(error["details"]["predecessor_label"], "balance")
+                spans = error["source_spans"]
+                self.assertEqual(len(spans), 2)
+                for span, geometry, role in zip(
+                    spans,
+                    ranges,
+                    ("FIRST_DEFINITION", "CONFLICTING_DEFINITION"),
+                    strict=True,
+                ):
+                    name, line, col, end_line, end_col = geometry
+                    raw = dict(modules)[name].read_bytes()
+                    lines = raw.splitlines(keepends=True)
+                    start = sum(map(len, lines[: line - 1])) + col
+                    end = sum(map(len, lines[: end_line - 1])) + end_col
+                    self.assertEqual(span["source_path"], f"{name}.py")
+                    self.assertEqual(span["source_sha256"], digests[name])
+                    self.assertEqual(span["role"], role)
+                    self.assertEqual(span["coverage"], "CAPTURED_FIELD_OR_CALL_RANGE")
+                    self.assertEqual(
+                        (span["start_byte"], span["end_byte"]), (start, end)
+                    )
+                    self.assertEqual(span["line"], line)
+                    self.assertEqual(
+                        span["column"], len(lines[line - 1][:col].decode()) + 1
+                    )
+                    self.assertEqual(
+                        raw[start:end],
+                        b"_contribute_partition_predecessor(\r\n        'balance', group\r\n    )",
+                    )
+                if same_spans is None:
+                    same_spans = spans
+                    human = self.argv("compile", intent="command:r128:" + "5" * 32)
+                    human.remove("--json")
+                    refused_human = subprocess.run(
+                        human, capture_output=True, text=True, timeout=20
+                    )
+                    self.assertEqual(refused_human.returncode, 2, refused_human.stderr)
+                    self.assertEqual(refused_human.stdout, "")
+                    human_diagnostic = json.loads(refused_human.stderr)
+                    self.assertEqual(human_diagnostic["code"], error["code"])
+                    self.assertEqual(human_diagnostic["source_spans"], spans)
+                self.assertEqual(spans, same_spans)
+
+                # Inspection must revalidate both origins without reopening any
+                # authored source file, including the prepared root.
+                self.source.unlink()
+                saved = [path.read_bytes() for _, path in modules]
+                for _, path in modules:
+                    path.unlink()
+                replay = self.call("inspect", intent=intent)
                 self.assertEqual(
-                    envelope["error"]["code"], "INVALID_AUTHORING_DEFINITION"
+                    json.loads(replay.stdout)["error"], error, replay.stderr
                 )
-                self.assertFalse(envelope["error"].get("source_spans"))
-                self.assertFalse(self.marker.exists())
-                with database(self.workspace / "metadata.sqlite") as db:
-                    for statement in (
-                        "records WHERE domain='definition'",
-                        "constructions WHERE state='COMMITTED'",
-                        "workflows",
-                        "runtime_workers",
-                        "runtime_admissions",
-                        "task_completions",
-                    ):
-                        self.assertEqual(
-                            db.execute(f"SELECT count(*) FROM {statement}").fetchone()[
-                                0
-                            ],
-                            0,
-                            statement,
-                        )
+                for (_, path), raw in zip(modules, saved, strict=True):
+                    path.write_bytes(raw)
+                self.assert_no_generated_predecessor_work()
             return
 
         sides = (mode,) if mode in declarations else ("left", "right")
@@ -911,6 +969,23 @@ def build_definition(context):
             self.assertCountEqual(
                 self.marker.read_text().splitlines(), ["seed", "advance"]
             )
+
+    def assert_no_generated_predecessor_work(self):
+        self.assertFalse(self.marker.exists())
+        with database(self.workspace / "metadata.sqlite") as db:
+            for statement in (
+                "records WHERE domain='definition'",
+                "constructions WHERE state='COMMITTED'",
+                "workflows",
+                "runtime_workers",
+                "runtime_admissions",
+                "task_completions",
+            ):
+                self.assertEqual(
+                    db.execute(f"SELECT count(*) FROM {statement}").fetchone()[0],
+                    0,
+                    statement,
+                )
 
     def check_generated_producer_collision(self, *, asset_conflict):
         paths = {

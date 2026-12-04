@@ -988,7 +988,7 @@ class _GeneratedPredecessorConflict(AuthoringError):
 
 def _contribute_partition_predecessor(label, group):
     """Submit one complete group from a top-level Python Blueprint builder."""
-    from .blueprint import _charge, _expanding
+    from .blueprint import _charge, _expanding, _locations
 
     graph = _active.get()
     if graph is None or len(_expanding.get()) != 1:
@@ -1012,6 +1012,9 @@ def _contribute_partition_predecessor(label, group):
         frame.f_globals["__name__"], line, column, end_line, end_column
     )
     _charge(1 + len(group.state_tasks))
+    observer = _locations.get()
+    if observer is not None:
+        observer.observe_predecessor(frame.f_code.co_filename, site, label)
     # Blueprint's existing expansion transaction copies/installs this list.
     contributions.append((label, site, group))
 

@@ -22,37 +22,13 @@ class CallLocations:
         self.source_left = int(grant["source_bytes"]) - len(raw)
         original_call, original_definition = sdk.Task.__call__, sdk.DAG.definition
         call_limit = sdk._construction_limits.get().nodes
+        self.declaration_limit = call_limit
+        self.declarations = {}
+        self.require, self.limit = sdk._require, sdk._LIMIT
 
         def call(task, *args, **kwargs):
             frame = sys._getframe(1)
-            filename = frame.f_code.co_filename
-            geometry = self.geometries.get(filename)
-            if filename not in self.geometries and filename in self.sources:
-                source_id, raw = self.sources[filename]
-                geometry = self.by_id.get(source_id)
-                # A single decreasing allowance for lazy module geometry. Source
-                # bytes bound parser allocation before making another AST; the
-                # traversal also admits every node/child before collection growth.
-                if (
-                    source_id not in self.by_id
-                    and len(raw) <= self.source_left
-                    and 4 * len(raw) <= self.position_left
-                ):
-                    tree = ast.parse(raw, filename=filename, mode="exec")
-                    pending: list[ast.AST] = [tree]
-                    while pending:
-                        self.position_left -= 1
-                        sdk._require(self.position_left >= 0, sdk._LIMIT)
-                        node = pending.pop()
-                        for child in ast.iter_child_nodes(node):
-                            sdk._require(len(pending) < self.position_left, sdk._LIMIT)
-                            pending.append(child)
-                    geometry = _Geometry(source_id, tree, raw)
-                    self.source_left -= len(raw)
-                    self.by_id[source_id] = geometry
-                # Unadmitted optional geometry remains coarse. It does not renew
-                # the allowance or prevent an otherwise supported declaration.
-                self.geometries[filename] = geometry
+            geometry = self.geometry(frame.f_code.co_filename)
             position = next(
                 islice(frame.f_code.co_positions(), frame.f_lasti // 2, None), None
             )
@@ -83,6 +59,24 @@ class CallLocations:
         def definition(graph, context):
             try:
                 result = original_definition(graph, context)
+            except sdk._GeneratedPredecessorConflict as error:
+                declarations = []
+                for site in error.ranges:
+                    observed = self.declarations.get(id(site))
+                    if observed is None or observed[0] is not site:
+                        break
+                    declarations.append(observed[1])
+                else:
+                    if declarations[0] != declarations[1]:
+                        self.rejection = (
+                            error,
+                            {
+                                "kind": "GENERATED_PREDECESSOR_CONFLICT_V1",
+                                "label": error.label,
+                                "declarations": declarations,
+                            },
+                        )
+                raise
             except sdk._DuplicateAssetProducer as error:
                 primary = self.first(graph, error.path)
                 first = self.first(graph, error.first_path)
@@ -134,6 +128,63 @@ class CallLocations:
 
         Registry.instantiate = instantiate
 
+    def geometry(self, filename):
+        if filename not in self.geometries and filename in self.sources:
+            source_id, raw = self.sources[filename]
+            geometry = self.by_id.get(source_id)
+            # A single decreasing allowance for lazy module geometry, shared
+            # by task calls and predecessor declarations.
+            if (
+                source_id not in self.by_id
+                and len(raw) <= self.source_left
+                and 4 * len(raw) <= self.position_left
+            ):
+                tree = ast.parse(raw, filename=filename, mode="exec")
+                pending: list[ast.AST] = [tree]
+                while pending:
+                    self.position_left -= 1
+                    self.require(self.position_left >= 0, self.limit)
+                    node = pending.pop()
+                    for child in ast.iter_child_nodes(node):
+                        self.require(len(pending) < self.position_left, self.limit)
+                        pending.append(child)
+                geometry = _Geometry(source_id, tree, raw)
+                self.source_left -= len(raw)
+                self.by_id[source_id] = geometry
+            self.geometries[filename] = geometry
+        return self.geometries.get(filename)
+
+    def observe_predecessor(self, filename, site, label):
+        if (
+            filename not in self.sources
+            or len(self.declarations) >= self.declaration_limit
+        ):
+            return
+        geometry = self.geometry(filename)
+        if geometry is None:
+            return
+        # call_sources keys are `/proc/self/fd/<sealed-fd>/<member>`. Compare
+        # the whole member, not a suffix shared by two captured modules.
+        member = filename.split("/", 5)[-1]
+        stem = site.module.replace(".", "/")
+        if member not in (stem + ".py", stem + "/__init__.py"):
+            return
+        position = (site.line, site.end_line, site.column, site.end_column)
+        if geometry.predecessors.get(position) != label:
+            return
+        try:
+            span = geometry.span(position)
+        except UnicodeDecodeError:
+            return
+        if span is None:
+            return
+        # Keep the actual contribution object alive, not just equal Python
+        # coordinates that could have come from a different contribution.
+        self.declarations[id(site)] = (
+            site,
+            {"module": site.module, "span": span},
+        )
+
     def first(self, graph, path):
         while graph is not None:
             first = self.calls.get(graph, {}).get(path)
@@ -184,11 +235,36 @@ class _Geometry:
                 and (index + 1 == len(raw) or raw[index + 1] != 10)
             ):
                 self.starts.append(index + 1)
-        self.positions = {
-            (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-        }
+        self.positions = set()
+        self.predecessors = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                self.positions.add(self.position(node))
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                call = node.value
+                if (
+                    isinstance(call.func, ast.Name)
+                    and call.func.id == "_contribute_partition_predecessor"
+                    and len(call.args) == 2
+                    and not call.keywords
+                    and isinstance(call.args[0], ast.Constant)
+                    and type(call.args[0].value) is str
+                    and 0 < len(call.args[0].value) <= 1024
+                    and call.args[0].value.isascii()
+                ):
+                    literal = call.args[0]
+                    start = self.starts[literal.lineno - 1] + literal.col_offset
+                    end = self.starts[literal.end_lineno - 1] + literal.end_col_offset
+                    token = raw[start:end]
+                    if token in (
+                        b"'" + literal.value.encode("ascii") + b"'",
+                        b'"' + literal.value.encode("ascii") + b'"',
+                    ):
+                        self.predecessors[self.position(call)] = literal.value
+
+    @staticmethod
+    def position(node):
+        return node.lineno, node.end_lineno, node.col_offset, node.end_col_offset
 
     def span(self, position):
         # CPython instruction columns are UTF-8 bytes. Only real captured AST

@@ -218,13 +218,27 @@ contribution range.
 
 The prepared-Python fixture executes the exact registered producer/consumer
 edge with either contributor alone and with both equal contributors. Two
-disjoint groups survive native Definition compilation. Conflicting registered
-pins in either contribution order report both original module ranges at the
-Python authoring boundary and leave no committed Definition, workflow or
-admission through the native route. The native CLI still reports the existing
-coarse `INVALID_AUTHORING_DEFINITION` rejection; publishing authenticated byte
-ranges needs capture-observer support and a native authoring-diagnostic kind.
-No Definition format change is required. The separate
+disjoint groups survive native Definition compilation. For conflicting
+registered pins, `flow compile` and `flow run` refuse with one
+`INVALID_AUTHORING_DEFINITION` diagnostic containing `predecessor_label`
+and both original declaration-call locations in module/source order. Each
+location names the captured module path, source ID, SHA-256, half-open byte
+range and one-based line and Unicode-scalar column. No Definition, workflow
+or runtime admission is committed. Passive inspection revalidates the same
+report from the retained capture, without reopening project files.
+
+The capture observer uses executed CPython call positions and captured AST
+calls. Native validation requires two matching prepared Python members and
+checks the precise byte and line geometry and the direct declaration with
+the stated literal label in each original. This location check applies to
+direct declaration statements, not aliases, computed labels, or forms whose
+token boundaries cannot be established independently (such as a preceding
+formatted string). With incomplete evidence there are no guessed locations.
+Native validation authenticates source and range attribution, not a second
+evaluation of the contributor's Python logic.
+`GENERATED_PREDECESSOR_CONFLICT_V1` uses the existing optional prepared
+Blueprint diagnostic in the major-1 authoring rejection; no Definition,
+rejection frame, or store format version changes. The separate
 `PREDECESSOR_INPUT_CONTRACT_MISMATCH` fixture remains a native cross-reference
 control, not a merge test. This helper is private: no YAML contributions,
 nested Blueprint composition, installed qualification or public activation is
