@@ -204,10 +204,10 @@ fenced acceptance. Reopen the referenced authenticated source record and
 pinned policy, not a stored verdict, a current policy by name, or the source
 head. That requires retention of both referenced operands and an explicit
 evaluation second for replay. Absent or inapplicable evidence yields `UNKNOWN`;
-integrity and resource errors are not freshness. The encoding, trusted
-admission of the reference, and retention integration need native acceptance
-review. No native receipt, schema, writer, catalog route or installed support
-changes here.
+integrity and resource errors are not freshness. The detached encoding below
+is an integration input; trusted admission and retention still need native
+integration. No native receipt, schema, writer, catalog route or installed
+support changes here.
 
 Run the private seam from the repository root using the reviewed prepared
 CPython interpreter (with `jsonschema` available), a private Cargo target and
@@ -228,8 +228,8 @@ prepared-Python producer and exact coverage reader. Unlike the earlier binding
 fixture, its native output is ordinary bytes and its invocation has an ordinary
 revision. Neither carries evidence authority. The test prepares the attachment
 against the live claim and candidate bundle, then performs real fenced
-acceptance, exact replay and history publish/ACK. The attachment and policy are
-**detached test inputs**; no native persistence of either is demonstrated.
+acceptance, exact replay and history publish/ACK. The attachment, policy and
+new commitment are **detached test inputs**; the real native receipt is unchanged.
 
 - `rustflow.native-source-evidence.v1` carries the full original `Completion`
   (deployment, invocation, worker, attempt, epoch, commit, terminal status and
@@ -251,15 +251,40 @@ acceptance, exact replay and history publish/ACK. The attachment and policy are
   but is not replay of the original attachment.
 
 Both operands use the existing canonical JSON encoder, a 4096-byte per-operand
-cap, closed typed shapes and exact decode/re-encode comparison. Digests use
-SHA-256 of the canonical bytes, including the format tag. The test prints both
-exact operands and the archive pins with `--nocapture`. Set
-`FRESHNESS_KEEP_CLOSURE=1` to preserve its private example directory. It checks
+cap, closed typed shapes and exact decode/re-encode comparison.
+
+**Accepted-closure commitment.** Hash the existing canonical JSON encoding of
+the following three fields with SHA-256 (using the usual `sha256:` digest
+spelling):
+
+| Field | Value |
+| --- | --- |
+| `format` | `rustflow.native-freshness-accepted-closure.v1` |
+| `completion` | Full original checked `Completion`, with the ordinary outcome digest unchanged |
+| `source_reference_digest` | SHA-256 digest of the exact canonical `rustflow.native-source-evidence.v1` bytes, or explicit JSON `null` for no attachment |
+
+The commitment is defined in both cases; a missing field is not `null`. The
+reference binds the exact policy digest. Neither the policy, reference, nor
+ordinary `Completion` contains the accepted-closure commitment, so there is no
+digest cycle. The result is a byte-identity check, not authorization or a verdict.
+The producer derives it after checking the attachment against the live claim
+and bundle and verifies that the actual receipt has that exact Completion. The
+detached consumer reopens the exact point, checks the canonical reference,
+policy and authenticated source, and reproduces the commitment against the
+expected value carried across acceptance by the trusted harness. Even a
+different policy and reference that check successfully against the same
+ordinary outcome cannot replace the attached pair. Adding or omitting the
+attachment, or changing only the original fence while keeping the outcome
+digest and reference digest, also fails the identity comparison.
+
+The test prints the commitment, both exact operands and the archive pins with
+`--nocapture`. Set `FRESHNESS_KEEP_CLOSURE=1` to preserve its private example
+directory. It checks
 changed and missing operands, a same-byte native successor, a same-Result source
 successor, and a missing retained root while the original workspace remains
-available. The reader gets both expected digests from the trusted harness; it
-does not treat a self-reported digest as authority.
-There is no current-head, current-policy, quality-verdict or CAS fallback.
+available. The harness supplies the expected operand digests as well; a digest
+returned by an operand is not authority. There is no current-head,
+current-policy, quality-verdict or CAS fallback.
 
 **Retained root and handoff.** The test reopens the original native accepted
 closure plus the SQL-acknowledged one-event history batch, verifies its exact
@@ -275,42 +300,45 @@ for the example, not an authorized backup/restore or a deletion decision.
 Inactive restore does not evaluate the workspace grant. Native history pins
 prove the archive objects, not the attachment or either operand.
 
-**Recommended native insertion, pending format review.** Use the existing
-acceptance transaction, not a second registry. Stage a checked, bounded
-attachment under the native acceptance owner's authority (not a worker
-assertion) and acquire durable custody for the source root and independently
-provisioned policy *before* attempting acceptance; a passive read check is not a
-retention hold. This cannot be obtained atomically by opening the other workspace inside
-the native SQLite transaction. On first completion, inside `complete_with`
-after exact bundle/slot and live-fence validation, compare the prepared
-attachment to that original fence, commit and projected output. Insert the
-canonical bytes (or a retained exact reference and commitment) in the accepted
-closure at `INSERT INTO accepted`, with the outbox trigger, attempt/invocation
-transition and reservation release in the same transaction. In the
-prior-receipt branch compare exact attachment bytes or absence in addition
-to the existing completion and bundle/capture/named comparisons. Identical
-replay is metadata-only; changed, added or omitted attachment conflicts.
-Readback integrity or operand failure is not a verdict.
+**Native integration point (not implemented).** The acceptance owner would
+stage a checked, bounded reference for `complete_local_materializations`, not
+accept a digest asserted by the worker. In `SqliteTaskStore::complete_with`
+(`native_task/bundle.rs`), after exact bundle/slot and live-fence validation
+and before `INSERT INTO accepted`, compare the staged reference against that
+original fence, commit and projected output. Record the reference (or an exact
+retained locator) and commitment with the accepted row, attempt/invocation
+transition and reservation release in the same transaction. Return the
+commitment with the trusted receipt. In the existing prior-receipt branch
+after `lookup`, compare the exact attachment or absence and the commitment in
+addition to the existing Completion and bundle/capture/named comparisons.
+Exact replay is metadata-only; a difference conflicts. For lost-reply
+reconciliation, extend the original-commit `lookup` (which already joins the
+original attempt to reconstruct the fence) to read the committed attachment
+identity and check it against the staged commitment. A bare ordinary receipt
+is not proof of an accepted attachment or of explicit absence. Passive
+freshness readback starts from that same exact accepted point and authenticates
+the operands; integrity or operand failure is not a verdict.
 
-There is **no existing field** that carries the attachment with those
-semantics. Reusing the bundle/Result, generic revision, check, capture or named
-input link changes or misstates identity. Review a versioned accepted-closure
-commitment in addition to the ordinary outcome digest: the canonical reference
-includes that digest and the original fence, so hashing the reference
-separately does not create a cycle. The receipt/replay contract must distinguish
-the commitment (or its absence); an outbox/archive that claims the complete
-closure must bind it too. Today's history event and archive format bind the
-ordinary outcome only. If kept unchanged, document them as index proofs that
-require the original accepted closure, never a substitute for it.
+No existing field carries these semantics. Do not repurpose the bundle/Result,
+revision, check, capture or named input link. The current outbox and archive
+prove only the ordinary history event, not this complete closure; use them as
+index proofs requiring the original accepted closure. Any future claim of
+complete closure coverage must bind the commitment too.
 
-On rollback release only an unreferenced staged hold; on lost reply first
-reconcile the exact receipt and attachment, and keep the hold while acceptance
-is uncertain. On commit, make the accepted closure the durable retention root
-for both operands. History publish or ACK alone cannot release that custody:
-retirement requires a separately verified replacement that preserves the
-commitment and both reopenable operands. Keep deletion disabled if the inventory
-cannot establish that handoff. This example tests the read/identity boundary,
-not a cross-store custody protocol or an archive-format revision.
+**Still required: cross-store custody.** Before native acceptance, the
+owners authorized to retain and delete source-workspace records and policy
+objects must issue durable holds covering the exact reopenable source cut and
+the immutable policy. Merely opening the workspace from inside the native SQL
+transaction cannot acquire those holds. The acceptance owner needs durable
+custody evidence tied to the staged fence, commit and attachment, with a
+recovery owner able to reconcile it by original commit after a lost response.
+Retain the hold while acceptance is uncertain (a not-found read while the write
+can still resolve is not proof of rollback). Release only after known rollback
+and proof the hold is unreferenced, or transfer custody to the accepted closure
+on confirmed commit. History publish or ACK alone cannot release it; retirement
+requires a verified replacement preserving the commitment and both reopenable
+operands. Keep deletion disabled absent that authority and handoff. This fixture
+tests identity and readback, not cross-store retention or archive changes.
 
 With the source journey above already run:
 

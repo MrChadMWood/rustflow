@@ -18,6 +18,7 @@ use std::io::Read;
 const LIMIT: usize = 4096;
 const REFERENCE: &str = "rustflow.native-source-evidence.v1";
 const POLICY: &str = "rustflow.native-pinned-prefix-unix-seconds.v1";
+const ACCEPTED_CLOSURE: &str = "rustflow.native-freshness-accepted-closure.v1";
 const INVALID: Error = Error("INVALID_FRESHNESS_OPERAND");
 const NOT_BOUND: Error = Error("FRESHNESS_OPERAND_NOT_BOUND");
 const MISSING: Error = Error("MISSING_FRESHNESS_OPERAND");
@@ -82,6 +83,36 @@ struct Policy {
     required_before: u64,
     expires_at: u64,
     evaluated_at: u64,
+}
+
+#[derive(Serialize)]
+struct AcceptedClosure<'a> {
+    format: &'static str,
+    completion: &'a Completion,
+    source_reference_digest: Option<&'a str>,
+}
+
+impl<'a> AcceptedClosure<'a> {
+    // Identity only. Admission must already have checked the Completion and
+    // authenticated the exact canonical reference and its policy, if present.
+    fn new(completion: &'a Completion, source_reference_digest: Option<&'a str>) -> Self {
+        Self {
+            format: ACCEPTED_CLOSURE,
+            completion,
+            source_reference_digest,
+        }
+    }
+
+    fn commitment(&self) -> Result<String> {
+        Ok(blob_digest(&encode(self)?))
+    }
+
+    fn require_replay(&self, committed: &str) -> Result<()> {
+        if self.commitment()? != committed {
+            return Err(NOT_BOUND);
+        }
+        Ok(())
+    }
 }
 
 fn text(value: &Value, key: &str) -> Result<String> {
@@ -354,7 +385,13 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     );
     let reference_bytes = encode(&reference).unwrap();
     let reference_digest = blob_digest(&reference_bytes);
+    // Detached stand-in for a commitment recorded with the original receipt.
+    // Neither Completion nor the reference contains this new digest.
+    let committed = AcceptedClosure::new(&cmd, Some(&reference_digest))
+        .commitment()
+        .unwrap();
     let receipt = complete(&mut writer, &cmd);
+    assert_eq!(receipt.completion, cmd);
     assert_eq!(complete(&mut writer, &cmd), receipt);
     let batch = writer.reserve_history(1).unwrap().unwrap();
     assert!(archive.read_batch_references(&batch).unwrap().is_none());
@@ -414,16 +451,30 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     let bytes = read_operand(&reference_path, &reference_digest).unwrap();
     let reference: Reference = decode(&bytes).unwrap();
     assert_eq!(encode(&reference).unwrap(), bytes);
-    let replay = |workspace: &Path| {
-        reference.assess(
-            &policy_digest,
-            &read_operand(&policy_path, &policy_digest)?,
+    let replay = |workspace: &Path, reference_pin: &str, policy_pin: &str| {
+        let bytes = read_operand(&reference_path, reference_pin)?;
+        let reference: Reference = decode(&bytes)?;
+        let assessment = reference.assess(
+            policy_pin,
+            &read_operand(&policy_path, policy_pin)?,
             &point.accepted.completion,
             &point.materialization,
             workspace,
-        )
+        )?;
+        let reopened_digest = blob_digest(&bytes);
+        AcceptedClosure::new(&point.accepted.completion, Some(&reopened_digest))
+            .require_replay(&committed)?;
+        Ok(assessment)
     };
-    assert_eq!(replay(&retained), Ok(expected));
+    let reopen = |workspace: &Path| replay(workspace, &reference_digest, &policy_digest);
+    assert_eq!(reopen(&retained), Ok(expected));
+    let absent = AcceptedClosure::new(&point.accepted.completion, None);
+    assert_eq!(absent.require_replay(&committed), Err(NOT_BOUND));
+    assert_eq!(
+        AcceptedClosure::new(&point.accepted.completion, Some(&reference_digest))
+            .require_replay(&absent.commitment().unwrap()),
+        Err(NOT_BOUND)
+    );
 
     // The existing source root walker proves the selected Result and exact
     // producer even after a different publication has become current.
@@ -480,6 +531,11 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     let mut wrong_fence = cmd.clone();
     wrong_fence.fence.worker_incarnation.push_str("-other");
     assert_eq!(assess(&reference, &wrong_fence, &output), Err(NOT_BOUND));
+    assert_eq!(wrong_fence.outcome, point.accepted.completion.outcome);
+    assert_eq!(
+        AcceptedClosure::new(&wrong_fence, Some(&reference_digest)).require_replay(&committed),
+        Err(NOT_BOUND)
+    );
     let mut wrong: Reference = decode(&bytes).unwrap();
     wrong.subject.result_id = format!("result:{}", blob_digest(b"other"));
     assert_eq!(assess(&wrong, &cmd, &output), Err(NOT_BOUND));
@@ -489,10 +545,10 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     let successor = reader.materializations(&newer.commit).unwrap().remove(0);
     assert_eq!(successor.artifact, output.artifact);
     assert_eq!(assess(&reference, &newer, &successor), Err(NOT_BOUND));
-    assert!(replay(&fixtures.join("short/workspace")).is_err());
+    assert!(reopen(&fixtures.join("short/workspace")).is_err());
     let unmounted = root.join("unmounted-source");
     fs::rename(&retained, &unmounted).unwrap();
-    assert!(replay(&retained).is_err()); // the original workspace is still available
+    assert!(reopen(&retained).is_err()); // the original workspace is still available
     fs::rename(&unmounted, &retained).unwrap();
 
     let mut changed = policy;
@@ -500,10 +556,12 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     let changed_bytes = encode(&changed).unwrap();
     let changed_digest = blob_digest(&changed_bytes);
     fs::write(&policy_path, &changed_bytes).unwrap();
-    assert_eq!(replay(&source_path), Err(NOT_BOUND));
+    assert_eq!(reopen(&source_path), Err(NOT_BOUND));
     let mut wrong: Reference = decode(&bytes).unwrap();
     wrong.policy_digest = changed_digest.clone();
-    fs::write(&reference_path, encode(&wrong).unwrap()).unwrap();
+    let changed_reference_bytes = encode(&wrong).unwrap();
+    let changed_reference_digest = blob_digest(&changed_reference_bytes);
+    fs::write(&reference_path, &changed_reference_bytes).unwrap();
     assert_eq!(
         read_operand(&reference_path, &reference_digest),
         Err(NOT_BOUND)
@@ -515,11 +573,24 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     // A deliberately different trusted pin changes the computation, not the
     // accepted Result. It is not a replay of the original closure.
     assert_eq!(
-        wrong.assess(&changed_digest, &changed_bytes, &cmd, &output, &source_path),
+        wrong.assess(
+            &changed_digest,
+            &changed_bytes,
+            &point.accepted.completion,
+            &point.materialization,
+            &retained,
+        ),
         Ok(object!({"status":"EXPIRED","reaches_horizon":true}))
     );
+    // Both substituted pins resolve and authenticate for the exact same
+    // ordinary Completion, but they cannot replace the accepted attachment.
+    assert_eq!(
+        replay(&retained, &changed_reference_digest, &changed_digest),
+        Err(NOT_BOUND)
+    );
+    fs::write(&reference_path, &bytes).unwrap();
     fs::remove_file(&policy_path).unwrap();
-    assert_eq!(replay(&source_path), Err(MISSING));
+    assert_eq!(reopen(&source_path), Err(MISSING));
     let mut with_verdict: Value = serde_json::from_slice(&bytes).unwrap();
     with_verdict["verdict"] = "FRESH".into();
     assert_eq!(
@@ -542,7 +613,7 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     fs::rename(&unmounted, &parquet).unwrap();
     fs::write(&reference_path, &bytes).unwrap();
     fs::write(&policy_path, &policy_bytes).unwrap();
-    assert_eq!(replay(&retained).unwrap()["status"], "FRESH");
+    assert_eq!(reopen(&retained).unwrap()["status"], "FRESH");
     assert_eq!(
         archive
             .read_batch_references(&reopened_batch)
@@ -551,7 +622,7 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
         Some(&archive_pins)
     );
     println!(
-        "batch={} reference={reference_digest} {}\npolicy={policy_digest} {}\narchive={archive_pins:?}",
+        "batch={} accepted_closure={committed}\nreference={reference_digest} {}\npolicy={policy_digest} {}\narchive={archive_pins:?}",
         batch.batch_id,
         String::from_utf8_lossy(&bytes),
         String::from_utf8_lossy(&policy_bytes)
