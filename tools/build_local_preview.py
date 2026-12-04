@@ -29,6 +29,7 @@ TARGET = "x86_64-unknown-linux-gnu"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = ("local.py", "_local_cli.py", "_local_worker.py", "_local_repair.py", "_local_object.py")
 NATIVE = "flow_sdk/_bin/flow-local"
+PREVIEW_INIT = b'"""RustFlow local preview; see flow_sdk.local for the public API."""\n'
 NOTICE_NAME = re.compile(r"(?:LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)(?:[-_.].*)?", re.I)
 REPO_NOTICES = (
     "LICENSE",
@@ -93,9 +94,16 @@ def cargo_environment(private: Path) -> dict[str, str]:
     return env
 
 
-def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | None) -> tuple[bytes, set[Path]]:
+def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | None, *,
+                stage_feature: str | None = None, stage: bool = False) -> tuple[bytes, set[Path]]:
     args = ["cargo", "build", "--locked", "-p", "flow-cli", "--bin", "flow-local",
-            "--target", TARGET, "--release", "--message-format=json-render-diagnostics"]
+            "--target", TARGET, "--message-format=json-render-diagnostics"]
+    if not stage:
+        args.append("--release")
+    if stage_feature:
+        if not stage:
+            raise ValueError("private feature is for development staging only")
+        args.extend(["--features", stage_feature])
     if offline:
         args.append("--offline")
     if jobs is not None:
@@ -106,7 +114,7 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
     bins = [Path(msg["executable"]) for msg in artifacts if msg.get("executable")
             and msg["target"]["name"] == "flow-local" and msg["target"]["kind"] == ["bin"]
             and Path(msg["manifest_path"]) == source / "crates/flow-cli/Cargo.toml"]
-    expected = Path(env["CARGO_TARGET_DIR"]) / TARGET / "release/flow-local"
+    expected = Path(env["CARGO_TARGET_DIR"]) / TARGET / ("debug" if stage else "release") / "flow-local"
     if bins != [expected]:
         raise ValueError("Cargo output is not the dedicated flow-local binary")
     return checked_binary(expected), {Path(msg["manifest_path"]) for msg in artifacts}
@@ -177,12 +185,17 @@ def write_wheel(path: Path, files: dict[str, bytes], info: str) -> None:
         write(f"{info}/RECORD", record.getvalue().encode())
 
 
-def package(path: Path, source: Path, info: str, version: str, tag: str, requires_python: str,
-            binary: bytes, licenses: dict[str, bytes], provenance: dict) -> None:
+def preview_payload(source: Path, binary: bytes) -> dict[str, bytes]:
     files = {f"flow_sdk/{name}": (source / "python/flow_sdk" / name).read_bytes()
              for name in PYTHON_MODULES}
-    files["flow_sdk/__init__.py"] = b'"""RustFlow local preview; see flow_sdk.local for the public API."""\n'
+    files["flow_sdk/__init__.py"] = PREVIEW_INIT
     files[NATIVE] = binary
+    return files
+
+
+def package(path: Path, source: Path, info: str, version: str, tag: str, requires_python: str,
+            binary: bytes, licenses: dict[str, bytes], provenance: dict) -> None:
+    files = preview_payload(source, binary)
     files[f"{info}/WHEEL"] = ("Wheel-Version: 1.0\nGenerator: rustflow-local-preview\n"
                               f"Root-Is-Purelib: false\nTag: {tag}\n").encode()
     files[f"{info}/entry_points.txt"] = b"[console_scripts]\nflow = flow_sdk._local_cli:main\n"

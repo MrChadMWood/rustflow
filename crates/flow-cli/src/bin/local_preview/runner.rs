@@ -41,6 +41,9 @@ mod child;
 #[cfg(test)]
 #[path = "db_host_registration.rs"]
 mod db_host_registration;
+#[cfg(feature = "sqlite-deferral-package-candidate")]
+#[path = "deferral_package.rs"]
+mod deferral_package;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "lease.rs"]
@@ -77,6 +80,8 @@ use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 #[derive(Debug)]
 enum Error {
     Usage,
+    #[cfg(feature = "sqlite-deferral-package-candidate")]
+    DeferralPackage,
     RetainedInspection(flow_model::Error),
     RetainedLaunch(flow_model::Error),
     Contract,
@@ -127,6 +132,8 @@ impl Error {
                 return error.to_string().into();
             }
             Self::Contract => "invalid version-1 ordinary DAG request",
+            #[cfg(feature = "sqlite-deferral-package-candidate")]
+            Self::DeferralPackage => "private deferral package or interpreter binding refused",
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
             Self::ResumeMismatch => "resume plan does not match the retained ordinary DAG",
@@ -856,10 +863,16 @@ pub fn main() -> ExitCode {
 
 fn command() -> Result<u8> {
     let mut args = std::env::args_os().skip(1).peekable();
+    #[cfg(feature = "sqlite-deferral-package-candidate")]
+    if args.peek().and_then(|arg| arg.to_str()) != Some("__sqlite_deferral_candidate") {
+        return Err(Error::Usage);
+    }
     match args.peek().and_then(|arg| arg.to_str()) {
         #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
         Some("__sqlite_deferral_candidate") => {
             args.next();
+            #[cfg(feature = "sqlite-deferral-package-candidate")]
+            let args = deferral_package::bind(args)?;
             return deferral_command(Args::parse(args)?);
         }
         Some("operator-inbox-delivery") => {

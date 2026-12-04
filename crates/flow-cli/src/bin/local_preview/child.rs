@@ -60,6 +60,8 @@ pub(super) use deployment_exchange_fixture::TaskLaunchBinding;
 #[derive(Clone, Copy)]
 pub(super) enum Launch<'a> {
     Direct(&'a Path),
+    #[cfg(feature = "sqlite-deferral-package-candidate")]
+    DeferralPackage(&'a Path),
     #[allow(dead_code, reason = "internal launch choice; no public selector")]
     Trusted {
         provisioned: &'a TrustedLaunch<'a>,
@@ -477,6 +479,16 @@ fn exchange_inner(
                 .env_clear()
                 .stderr(Stdio::null());
             (command, Ownership::Direct)
+        }
+        #[cfg(feature = "sqlite-deferral-package-candidate")]
+        Launch::DeferralPackage(python) => {
+            if socket_mode || fixture_arg.is_some() {
+                return Err(Error::Child);
+            }
+            (
+                super::deferral_package::worker(python, module)?,
+                Ownership::Direct,
+            )
         }
         Launch::Trusted {
             provisioned,
