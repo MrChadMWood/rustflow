@@ -26,10 +26,10 @@ scheduled retry and a RetrySafe worker checkpoint are not substitutes.
 ### Private SQLite mapped admission (format 73)
 
 Linux `flow-store/sqlite-mapped-admission-candidate` selects format 73 for
-isolated native verification. It is mutually exclusive with format 72
-(`sqlite-deferral-candidate`); selecting both fails compilation. Default format
-70 and its schema are unchanged. Attachment checks both the version and exact
-schema; there is no migration.
+isolated native verification. Formats 72 (`sqlite-deferral-candidate`), 73
+and 74 are mutually exclusive at compile time. Default format 70 and its schema
+are unchanged. Attachment checks both the version and exact schema; there is no
+migration.
 
 Inside the existing immediate, active-deployment-fenced write transaction,
 the crate-private writer matches an indexed stable operation key and compares
@@ -58,9 +58,17 @@ writers with one winner, disjoint admission, final-insert rollback and reopen,
 and ordinary submission/discovery/claim refusal. The only caller is the
 private test. No PostgreSQL, runner, public or installed path selects it.
 
-The [private mapped claim successor proposal](../mapped-claim-contract.md)
-joins the real binding to native fencing in an unversioned in-memory fixture.
-It does not change format 73 or authorize mapped dispatch.
+### Private SQLite mapped claim and hold (format 74)
+
+Linux `flow-store/sqlite-mapped-claim-candidate` selects the
+[private persistent claim and hold fixture](../mapped-claim-contract.md).
+On a fresh file, a test-only proof rechecked against the exact saved binding
+can obtain one epoch-one native attempt and write reservation together. Reopen
+validates the complete join; readback is provenance only. Lease expiry retains
+the ordinary unresolved hold and its unreleased reservation. Mapped restore,
+activation, runtime dispatch, completion and generic hold release remain
+refused. Format 73 remains admission-only; neither format has a production
+authority mint or a runner/CLI/SDK selector.
 
 ### SQLite shared resource admission (R32-S24)
 

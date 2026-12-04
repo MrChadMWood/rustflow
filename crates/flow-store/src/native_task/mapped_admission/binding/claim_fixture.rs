@@ -1,10 +1,14 @@
-//! In-memory successor model only. Never attach this schema as a native store.
+//! Trusted test harness only. No non-test proof mint or worker launch.
 use super::{
     tests::{key, origin, scoped_writer},
     *,
 };
 
 const OPERATION: &str = "first-tick";
+
+#[cfg(feature = "sqlite-mapped-claim-candidate")]
+#[path = "persistent_fixture.rs"]
+mod persistent_fixture;
 
 fn native_path() -> std::path::PathBuf {
     std::env::var_os("RF_MAPPED_ORIGIN_CLAIM_DATABASE")
@@ -13,6 +17,7 @@ fn native_path() -> std::path::PathBuf {
 }
 
 #[test]
+#[cfg(feature = "sqlite-mapped-admission-candidate")]
 #[ignore = "persists a disposable format-73 admission before the independent loader recheck"]
 fn mapped_claim_persist_format_73() {
     let exact = origin();
@@ -59,6 +64,8 @@ impl<'a> FixtureVerifier<'a> {
         };
         let tx = store.conn.unchecked_transaction()?;
         require_active(&tx, deployment)?;
+        #[cfg(feature = "sqlite-mapped-claim-candidate")]
+        placement::registered_slot(&tx, deployment, worker)?;
         binding.check_first_claim(&tx, deployment, &binding.invocation.id, worker)?;
         tx.commit()?;
         Ok(binding)
@@ -66,9 +73,7 @@ impl<'a> FixtureVerifier<'a> {
 }
 
 impl VerifiedMappedBinding<'_> {
-    /// Rejoin the external verification to the exact durable row at the
-    /// native attempt insert, after common active/eligibility/overlap checks.
-    pub(in crate::native_task) fn check_first_claim(
+    fn check_exact_binding(
         &self,
         conn: &Connection,
         deployment: &Deployment,
@@ -87,19 +92,9 @@ impl VerifiedMappedBinding<'_> {
         let exact: Option<Vec<u8>> = conn
             .query_row(
                 "SELECT m.checked_input
-                 FROM mapped_admission m JOIN invocation i USING (run, revision, task)
+                 FROM mapped_admission m
                  WHERE m.operation = ?1 AND (m.namespace,m.incarnation) = (?2,?3)
-                    AND (m.run,m.revision,m.task) = (?4,?5,?6)
-                    AND i.epoch = 0 AND i.state = 'ready'
-                    AND i.origin_required = 1 AND i.executable_origin IS NULL
-                    AND i.scope_count = 1 AND i.required_outputs IS NULL
-                    AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
-                    AND i.protected_binding IS NULL AND i.protected_consumption IS NULL
-                    AND NOT i.gated_dispatch AND i.gated_recipe IS NULL AND NOT i.once_only
-                    AND i.combined_plan IS NULL AND NOT i.named_only AND i.named_returns IS NULL
-                    AND NOT EXISTS (
-                        SELECT 1 FROM attempt a WHERE (a.run,a.revision,a.task) = (?4,?5,?6)
-                    )",
+                    AND (m.run,m.revision,m.task) = (?4,?5,?6)",
                 params![
                     self.operation.as_str(),
                     deployment.namespace,
@@ -116,19 +111,65 @@ impl VerifiedMappedBinding<'_> {
         {
             return Err(Rejection::Conflict.into());
         }
-        let stored = read_invocation(conn, id)?.ok_or(CommandError::Format)?;
-        if stored.invocation != self.invocation
-            || stored.predecessors != "[]"
-            || stored.retry.is_some()
-            || stored.placement.is_some()
-            || stored.deadline_at_ms.is_some()
-            || stored.all_done
+        Ok(())
+    }
+
+    /// Rejoin the external verification to the exact durable row at the
+    /// native attempt insert, after common active/eligibility/overlap checks.
+    pub(in crate::native_task) fn check_first_claim(
+        &self,
+        conn: &Connection,
+        deployment: &Deployment,
+        id: &InvocationId,
+        worker: &str,
+    ) -> Result<()> {
+        self.check_exact_binding(conn, deployment, id, worker)?;
+        #[cfg(feature = "sqlite-mapped-claim-candidate")]
+        if persistent::validate_join(
+            conn,
+            deployment,
+            &self.invocation,
+            &self.verifier.configured_writes,
+        )?
+        .is_some()
         {
             return Err(Rejection::Conflict.into());
+        }
+        #[cfg(not(feature = "sqlite-mapped-claim-candidate"))]
+        {
+            let ready: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM invocation i WHERE (i.run,i.revision,i.task) = (?1,?2,?3)
+                    AND i.epoch = 0 AND i.state = 'ready'
+                    AND i.origin_required = 1 AND i.executable_origin IS NULL
+                    AND i.scope_count = 1 AND i.required_outputs IS NULL
+                    AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
+                    AND i.protected_binding IS NULL AND i.protected_consumption IS NULL
+                    AND NOT i.gated_dispatch AND i.gated_recipe IS NULL AND NOT i.once_only
+                    AND i.combined_plan IS NULL AND NOT i.named_only AND i.named_returns IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM attempt a WHERE (a.run,a.revision,a.task) = (?1,?2,?3)
+                    ))",
+                params![id.run, id.revision, id.task],
+                |r| r.get(0),
+            )?;
+            if !ready {
+                return Err(Rejection::Conflict.into());
+            }
+            let stored = read_invocation(conn, id)?.ok_or(CommandError::Format)?;
+            if stored.invocation != self.invocation
+                || stored.predecessors != "[]"
+                || stored.retry.is_some()
+                || stored.placement.is_some()
+                || stored.deadline_at_ms.is_some()
+                || stored.all_done
+            {
+                return Err(Rejection::Conflict.into());
+            }
         }
         Ok(())
     }
 
+    #[cfg(feature = "sqlite-mapped-admission-candidate")]
     fn claim(&self, store: &mut SqliteTaskStore) -> Result<Option<Admission>> {
         store.claim_inner(
             &self.invocation.id,
@@ -141,6 +182,7 @@ impl VerifiedMappedBinding<'_> {
     }
 }
 
+#[cfg(feature = "sqlite-mapped-admission-candidate")]
 fn laboratory(path: &Path) -> SqliteTaskStore {
     // Model the precise lifecycle delta in a disposable, unversioned database.
     // Import the committed rows unchanged; never re-submit from an input document.
@@ -245,6 +287,7 @@ fn empty_attempt(store: &SqliteTaskStore, id: &InvocationId) {
 }
 
 #[test]
+#[cfg(feature = "sqlite-mapped-admission-candidate")]
 #[ignore = "requires admission and independent checked loader handoffs"]
 fn mapped_admission_to_native_fenced_claim_fixture() {
     let exact = origin();
