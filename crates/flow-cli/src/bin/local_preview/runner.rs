@@ -1104,9 +1104,18 @@ fn command() -> Result<u8> {
             environment,
         } => {
             let plan = Plan::read(io::stdin().lock())?;
-            if (plan.has_objects()
-                && (!matches!(backend, Backend::Sqlite(_)) || artifact_root.is_none()))
-                || (stop_after_attempt && (!plan.has_objects() || workers != 1))
+            let pg_local_json = matches!(backend, Backend::Postgres) && plan.has_objects();
+            if (plan.has_objects() && artifact_root.is_none())
+                || (stop_after_attempt && (!plan.has_objects() || workers != 1 || pg_local_json))
+                || (pg_local_json
+                    && (!matches!(mode, Mode::Run)
+                        || plan.tasks.iter().any(|task| {
+                            task.retry.is_some()
+                                || task
+                                    .output_codec
+                                    .as_ref()
+                                    .is_some_and(|codec| codec.id != CodecId::Json)
+                        })))
             {
                 return Err(Error::Contract);
             }
@@ -1127,7 +1136,11 @@ fn command() -> Result<u8> {
                 return Err(Error::RepairMismatch);
             }
             child::verify_declarations(&python, &plan)?;
-            let mut graph = Graph::new(&plan)?;
+            let mut graph = if pg_local_json {
+                Graph::new_postgres_local_json(&plan)?
+            } else {
+                Graph::new(&plan)?
+            };
             graph.stop_after_attempt = stop_after_attempt;
             let prepared = plan
                 .placement
@@ -1788,9 +1801,25 @@ impl<'a> Graph<'a> {
     }
 
     fn build(plan: &'a Plan, revision: String) -> Result<Self> {
+        Self::build_with(plan, revision, ObjectPlan::digest)
+    }
+
+    fn new_postgres_local_json(plan: &'a Plan) -> Result<Self> {
+        Self::build_with(
+            plan,
+            plan.digest()?,
+            PostgresTasks::local_json_output_contract,
+        )
+    }
+
+    fn build_with(
+        plan: &'a Plan,
+        revision: String,
+        object_contract: impl FnOnce(&ObjectPlan) -> String,
+    ) -> Result<Self> {
         let objects = plan.object_plan();
         let contract = if let Some(objects) = &objects {
-            objects.digest()
+            object_contract(objects)
         } else if plan.artifacts {
             artifact_output_contract()
         } else {

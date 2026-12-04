@@ -2,6 +2,7 @@
 
 use super::*;
 use flow_model::{
+    identity::blob_digest,
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, validate_preview_plan},
     result_bundle::ResultBundle,
@@ -32,6 +33,13 @@ enum Storage {
 }
 
 impl PostgresTasks {
+    /// Output contract for a PostgreSQL local-CAS graph. The provider tag
+    /// participates in this pin, not in the portable codec descriptor.
+    pub fn local_json_output_contract(objects: &ObjectPlan) -> String {
+        let bytes = encode(objects, Storage::LocalCas).expect("ordinary object plan JSON");
+        plan_digest(objects, Storage::LocalCas, &bytes)
+    }
+
     /// Install a fresh ordinary strict JSON v1 graph in a dedicated local
     /// preview. Managed outputs require the trusted runner's local CAS; other
     /// tasks use inline scalars. This grants no shared provider or resume
@@ -197,7 +205,10 @@ fn validate_request(
 ) -> Result<(String, Vec<u8>), Error> {
     validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
-    let digest = objects.digest();
+    validate(storage == Storage::SharedS3 || (deadlines.is_empty() && local_codecs(objects)))?;
+    let bytes = encode(objects, storage).map_err(|_| Rejection::Invalid)?;
+    validate(bytes.len() <= MAX_PLAN_BYTES)?;
+    let digest = plan_digest(objects, storage, &bytes);
     validate(tasks.iter().all(|task| {
         task.invocation.id.run == RUN
             && task.invocation.output_contract == digest
@@ -215,10 +226,14 @@ fn validate_request(
                 *cutoff > 0 && tasks.iter().any(|task| task.invocation.id.task == *key)
             }),
     )?;
-    validate(storage == Storage::SharedS3 || (deadlines.is_empty() && local_codecs(objects)))?;
-    let bytes = encode(objects, storage).map_err(|_| Rejection::Invalid)?;
-    validate(bytes.len() <= MAX_PLAN_BYTES)?;
     Ok((digest, bytes))
+}
+
+fn plan_digest(objects: &ObjectPlan, storage: Storage, canonical: &[u8]) -> String {
+    match storage {
+        Storage::SharedS3 => objects.digest(),
+        Storage::LocalCas => blob_digest(canonical),
+    }
 }
 
 fn local_codecs(objects: &ObjectPlan) -> bool {
@@ -281,9 +296,9 @@ pub(super) fn read(
     let objects: ObjectPlan = serde_json::from_slice(descriptor).map_err(|_| Error::Invariant)?;
     if !valid_digest(&revision)
         || !objects.is_valid()
-        || objects.digest() != digest
         || (storage == Storage::LocalCas && !local_codecs(&objects))
         || encode(&objects, storage).map_err(|_| Error::Invariant)? != bytes
+        || plan_digest(&objects, storage, &bytes) != digest
     {
         return Err(Error::Invariant);
     }
@@ -458,7 +473,6 @@ pub(super) fn validate_replay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_model::identity::blob_digest;
 
     #[test]
     fn shared_deadline_pins_allow_mixed_and_past_cutoffs_but_not_retry() {

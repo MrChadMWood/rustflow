@@ -132,9 +132,11 @@ server settings, and per-repetition retained rows and counts.
 R32-M2-02 adds a PostgreSQL/local-CAS input to the existing ordinary runner,
 not another benchmark engine. `PostgresTasks::submit_local_json_plan` accepts a
 fresh unconfigured graph using only built-in JSON v1 descriptors and inline
-scalars. It retains the existing descriptor digest and records a distinct
-local-CAS binding in the existing PostgreSQL plan row. It neither changes the
-shared S3 encoding nor authorizes that route. Managed bytes are bounded by
+scalars. The existing immutable plan row stores the canonical descriptor
+prefixed with `rustflow/pg-local-json/v1` and a NUL byte. Its SHA-256 digest
+is pinned in the row and each invocation's output contract. Readback checks
+both identities; the unprefixed S3 encoding and its descriptor digest
+remain unchanged. This route does not authorize shared S3. Managed bytes are bounded by
 the retained codec limit, not the raw control-frame bytes limit. Verified CAS
 bytes and the native fence are both required for fresh acceptance; exact
 receipt replay and passive inspection do not require the bytes.
@@ -148,11 +150,13 @@ To exercise the consumer boundary with a source-built engine and stock Python:
 scratch=$(mktemp -d /tmp/opencode/rf-pg-json.XXXXXX)
 export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS=1
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-cargo test --locked --offline -j 1 -p flow-cli --bin flow-local --no-run \
+cargo build --locked --offline -p flow-cli --bin flow-local
+cargo test --locked --offline -p flow-cli --bin flow-local --no-run \
   >"$scratch/build.log" 2>&1
 # Use the exact test executable printed by Cargo, not target/debug/flow-local.
 test_binary=$(sed -n 's/.*Executable unittests .* (\(.*\))/\1/p' "$scratch/build.log")
-python3.14 -B tools/ordinary_postgres_json_fixture.py "$test_binary" --temp-parent "$scratch"
+python3.14 -B tools/ordinary_postgres_json_fixture.py "$test_binary" \
+  --source-native "$CARGO_TARGET_DIR/debug/flow-local" --temp-parent "$scratch"
 ```
 
 The fixture runs the same generic ordinary worker loop in a two-worker
@@ -162,16 +166,18 @@ field. It checks pinned predecessor and accepted receipt metadata, removes CAS
 from its configured location for read-only inspection after workers stop,
 and demonstrates exact replay without the producer blob. Changed bytes of the
 same length refuse before consumer execution; cancellation after staging
-refuses the stale fence. Neither case fabricates a successful receipt.
+refuses the stale fence. Neither case fabricates a successful receipt. The
+fixture removes the local tag and adds it to an untagged S3 plan, checking
+that retained inspection and replay refuse both with the original digest
+and with the substituted provider's digest. Fresh failure acceptance also
+refuses a stripped tag. The fixture faults a disposable row as admin; the
+normal immutability trigger remains in place.
 
-The historical installed refusal above is unchanged. The remaining integration
-is a coordinated fresh-run-only opt-in in both `python/flow_sdk/local.py`
-(`_run_request` / `_execution_request`) and native `Args::Execute`
-(`runner.rs`), before connecting or initializing CAS. Admit only
-`run --postgres --artifact-root` with an unconfigured Python DAG, exact JSON
-v1, no retries or attempt cut, and the existing wire exclusions. The PostgreSQL
-store adapter already submits this variant; the existing fresh database check
-runs for artifact plans and inspection needs no selector change. Keep
-resume/rerun, restore, placement, pickle/custom, and shared provider launch
-refused. Qualify the composed selector with a matching
-installed wheel before treating it as a new parity or performance result.
+The source-built CLI and SDK run the same public fresh selector
+(`run --postgres --artifact-root`) over the existing engine and compare exact
+accepted bytes, independently computed provider pins, and read-only reports
+with the engine stopped. SDK and direct native refusal controls check the
+unsupported execution routes before connecting or initializing CAS. Object
+restore is also refused. This is not matching installed wheel evidence and
+does not replace the historical installed refusal or qualify parity or
+performance.

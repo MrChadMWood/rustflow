@@ -16,6 +16,7 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::local_preview::{NAMESPACE, TaskSnapshot, TaskState},
 };
+use flow_store_postgres::{Error as PgError, PostgresTasks};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Instant};
 
 #[test]
@@ -48,8 +49,10 @@ def consumer(value):
     .to_string();
     let plan = Plan::read(plan.as_bytes()).unwrap();
     child::verify_declarations(&python, &plan).unwrap();
-    let graph = Graph::new(&plan).unwrap();
+    let graph = Graph::new_postgres_local_json(&plan).unwrap();
     let objects = graph.objects.as_ref().unwrap();
+
+    check_shared_provider(&base, &Graph::new(&plan).unwrap(), objects);
 
     let endpoint = base.for_target_database("json_run").unwrap();
     let run_path = root.join("json_run");
@@ -92,7 +95,8 @@ def consumer(value):
             .map(|entry| entry.invocation.clone())
             .collect();
         for invocation in &mut excluded_invocations {
-            invocation.output_contract = excluded.digest();
+            invocation.output_contract =
+                flow_store_postgres::PostgresTasks::local_json_output_contract(&excluded);
         }
         let excluded_tasks: Vec<_> = graph
             .submissions()
@@ -218,6 +222,33 @@ def consumer(value):
             receipt.completion.outcome
         );
         if case == "json_corrupt" {
+            let mut admin = endpoint.connect(false).unwrap();
+            let (digest, tagged) = retained_plan(&mut admin);
+            let descriptor = serde_json::to_vec(objects).unwrap();
+            assert_eq!(tagged, tagged_plan(&descriptor));
+            assert_eq!(digest, blob_digest(&tagged));
+            assert_ne!(digest, shared_digest(&descriptor));
+            assert!(
+                graph
+                    .entries
+                    .iter()
+                    .all(|e| e.invocation.output_contract == digest)
+            );
+            let failed = Completion {
+                fence: consumer_claim.fence.clone(),
+                commit: format!("local:{}", consumer_claim.fence.attempt),
+                outcome: ObjectFailure::InputRead.digest(),
+                status: OutcomeStatus::Failed,
+            };
+            // Even a failure without provider-bearing result metadata must
+            // not be accepted if the retained local tag is stripped.
+            change_plan(&mut admin, &digest, &descriptor);
+            assert!(matches!(
+                consumer_store.complete(&failed),
+                Err(PgError::Invariant)
+            ));
+            assert!(consumer_store.lookup(&failed.commit).unwrap().is_none());
+            change_plan(&mut admin, &digest, &tagged);
             // Same length, valid JSON, wrong digest: no fallback to Python decoding.
             fs::set_permissions(&blob, fs::Permissions::from_mode(0o600)).unwrap();
             fs::write(&blob, b" true").unwrap();
@@ -312,6 +343,35 @@ def consumer(value):
             )
             .unwrap();
         assert_eq!(replay.completion, receipt.completion);
+        if case == "json_corrupt" {
+            assert_eq!(reopened.complete(&accepted.completion).unwrap(), accepted);
+            let mut admin = endpoint.connect(false).unwrap();
+            let (digest, tagged) = retained_plan(&mut admin);
+            let descriptor = serde_json::to_vec(objects).unwrap();
+            for substituted_digest in [digest.clone(), shared_digest(&descriptor)] {
+                change_plan(&mut admin, &substituted_digest, &descriptor);
+                assert!(matches!(
+                    PostgresTasks::inspect_local_preview(&mut read_only),
+                    Err(PgError::Invariant)
+                ));
+                assert!(matches!(
+                    reopened.complete(&accepted.completion),
+                    Err(PgError::Invariant)
+                ));
+                assert!(matches!(
+                    reopened.complete_local_bundle(
+                        &receipt.completion,
+                        &bundle,
+                        &absent_cas,
+                        256,
+                        Instant::now()
+                    ),
+                    Err(PgError::Invariant)
+                ));
+            }
+            change_plan(&mut admin, &digest, &tagged);
+            assert_eq!(reopened.complete(&accepted.completion).unwrap(), accepted);
+        }
         let conflicting = ResultBundle::new(
             NAMESPACE,
             ProposedOutcome::Succeeded {
@@ -361,6 +421,109 @@ def consumer(value):
             case,
         );
     }
+}
+
+fn tagged_plan(descriptor: &[u8]) -> Vec<u8> {
+    [b"rustflow/pg-local-json/v1\0".as_slice(), descriptor].concat()
+}
+
+fn shared_digest(descriptor: &[u8]) -> String {
+    blob_digest(
+        &[
+            b"rustflow/local-preview/object-plan/v1\0".as_slice(),
+            descriptor,
+        ]
+        .concat(),
+    )
+}
+
+fn retained_plan(client: &mut postgres::Client) -> (String, Vec<u8>) {
+    let row = client
+        .query_one(
+            "SELECT digest, plan FROM flow_native_v1.preview_object_plan WHERE singleton",
+            &[],
+        )
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+fn change_plan(admin: &mut postgres::Client, digest: &str, bytes: &[u8]) {
+    // Fault injection into the private fixture only. Normal writers cannot
+    // modify the retained row; do not add an application repair path.
+    let mut tx = admin.transaction().unwrap();
+    tx.batch_execute("SET LOCAL session_replication_role = replica")
+        .unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE flow_native_v1.preview_object_plan SET digest=$1, plan=$2 WHERE singleton",
+            &[&digest, &bytes],
+        )
+        .unwrap(),
+        1,
+    );
+    tx.commit().unwrap();
+}
+
+fn check_shared_provider(base: &SocketEndpoint, graph: &Graph<'_>, objects: &ObjectPlan) {
+    let endpoint = base.for_target_database("json_shared").unwrap();
+    let mut store = endpoint.initialize().unwrap();
+    // The same codec descriptors but the S3 output pin must not submit
+    // under the local-CAS authority even in an empty store.
+    assert!(matches!(
+        store.submit_local_json_plan(&graph.submissions(), objects),
+        Err(PgError::Rejected(
+            flow_model::native_task::Rejection::Invalid
+        ))
+    ));
+    store
+        .submit_shared_object_plan(&graph.submissions(), objects)
+        .unwrap();
+    store
+        .verify_shared_object_plan(&graph.submissions(), objects)
+        .unwrap();
+    let mut admin = endpoint.connect(false).unwrap();
+    let (digest, bytes) = retained_plan(&mut admin);
+    assert_eq!(bytes, serde_json::to_vec(objects).unwrap());
+    assert_eq!(digest, shared_digest(&bytes));
+    let tagged = tagged_plan(&bytes);
+    assert!(
+        admin
+            .execute(
+                "UPDATE flow_native_v1.preview_object_plan SET plan=$1 WHERE singleton",
+                &[&tagged]
+            )
+            .is_err()
+    );
+    let worker = store.register_worker("pg-json-shared").unwrap();
+    let claim = store
+        .claim(&graph.entries[0].invocation.id, &worker, child::LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let failure = Completion {
+        fence: claim.fence,
+        commit: "fixture-shared-failure".into(),
+        outcome: ObjectFailure::Encode.digest(),
+        status: OutcomeStatus::Failed,
+    };
+    let receipt = store.complete(&failure).unwrap();
+    let mut reader = endpoint.connect(true).unwrap();
+    assert_eq!(
+        PostgresTasks::inspect_local_preview(&mut reader)
+            .unwrap()
+            .object_plan
+            .as_ref(),
+        Some(objects)
+    );
+    for substituted_digest in [digest.clone(), blob_digest(&tagged)] {
+        change_plan(&mut admin, &substituted_digest, &tagged);
+        assert!(matches!(
+            PostgresTasks::inspect_local_preview(&mut reader),
+            Err(PgError::Invariant)
+        ));
+        assert!(matches!(store.complete(&failure), Err(PgError::Invariant)));
+    }
+    change_plan(&mut admin, &digest, &bytes);
+    assert_eq!(store.complete(&failure).unwrap(), receipt);
 }
 
 fn assert_bytes(reference: &ArtifactRef, path: &std::path::Path, expected: &[u8]) {
