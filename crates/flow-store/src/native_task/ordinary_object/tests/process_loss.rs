@@ -204,7 +204,10 @@ fn native_managed_completion_survives_process_loss_at_wal_commit() {
             .unwrap(),
         OUTPUT
     );
-    assert_eq!(after.pending_outcomes(2).unwrap(), [key.clone()]);
+    assert_eq!(
+        after.pending_outcomes(2).unwrap(),
+        std::slice::from_ref(key)
+    );
     assert!(after.ready(None, 1).unwrap().ready.is_empty());
     single_attempt(&after, &accepted.completion.fence, "accepted");
     if let Some(view) = inspect(root) {
@@ -230,7 +233,10 @@ fn native_managed_completion_survives_process_loss_at_wal_commit() {
             .unwrap(),
         accepted
     );
-    assert_eq!(after.pending_outcomes(2).unwrap(), [key.clone()]);
+    assert_eq!(
+        after.pending_outcomes(2).unwrap(),
+        std::slice::from_ref(key)
+    );
     single_attempt(&after, &accepted.completion.fence, "accepted");
     assert_eq!(fs::read(root.join("body.effect")).unwrap(), EFFECT);
 }
