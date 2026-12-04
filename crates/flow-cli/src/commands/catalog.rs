@@ -22,6 +22,7 @@ const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
 mod checked;
 #[cfg(test)]
 mod composition;
+mod invocation_detail;
 #[cfg(target_os = "linux")]
 mod managed;
 mod observed;
@@ -77,6 +78,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         && verb == "check-sqlite"
     {
         return checked::execute(keys);
+    }
+    if let [verb, keys @ ..] = args
+        && verb == "invocation-sqlite"
+    {
+        return invocation_detail::execute(keys);
     }
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));

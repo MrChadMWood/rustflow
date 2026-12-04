@@ -58,6 +58,54 @@ the same evidence on PostgreSQL. It checks the exact active deployment and
 reads the subject and evaluation in one read-only snapshot. It returns typed
 native evidence; the CLI command above is SQLite-only.
 
+### Read recovery evidence for one exact native invocation
+
+With the engine stopped, use a trusted native SQLite database whose deployment
+is still active. Supply all three native control-plane keys:
+
+```sh
+flow catalog invocation-sqlite run.sqlite RUN REVISION TASK --json
+```
+
+This is an exact point read, not discovery by run, asset, declaration or
+prefix. `found: false` means no invocation matched all three keys. A read
+failure (including an inactive deployment or inconsistent point evidence)
+is an error, not a miss. The dedicated local preview materialization route
+is not supported by this read. `captured_at` is the capture time in Unix
+seconds for a found invocation (otherwise `null`), not a snapshot token.
+
+For a found invocation, interpret the two fields **independently**:
+
+- `accepted` is either `null` or the exact accepted commit, outcome status
+  and digest, namespace, original attempt incarnation, attempt ID and epoch.
+  A failed outcome can be accepted while its recovery hold is still open.
+- `recovery_hold` is either `null` (no unresolved hold visible at this read)
+  or `kind: "scoped"` or `kind: "unscoped"`, with the exact attempt ID,
+  epoch and native reason. A scoped hold adds its reservation generation,
+  namespace and bounded `declared_write_scopes`. An unscoped hold reports
+  uncertainty without a scoped write reservation. Epochs and reservation
+  generations are decimal strings.
+
+A later read after a trusted release can show `recovery_hold: null` with the
+same accepted evidence. The point read does not report release history.
+No visible hold is not proof that an operation stopped, settled, or can be
+retried. Declared write scopes describe exclusion, not materialization,
+actual external effects or asset coverage. The command reads no artifact
+bytes, changes no native records, and grants no execution or recovery
+authority. SQLite may use its usual WAL coordination sidecars. This command
+does not change or populate the static catalog, and has no PostgreSQL CLI
+route.
+
+The focused fixture opens a disposable native database with the writer
+closed for each read phase, checks the scoped fence alongside acceptance,
+an unscoped cancellation hold, exact misses, and unchanged acceptance after
+an independently recorded release. It uses no artifact store.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-cli --bin flow -- \
+  commands::catalog::invocation_detail::fixture::sqlite_engine_stopped_hold_and_acceptance --exact
+```
+
 ### Opt in to acknowledged native history
 
 Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after
