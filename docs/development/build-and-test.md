@@ -78,6 +78,15 @@ elapsed-time tests where the behavior under test is clock advancement or a
 handoff across a real delay. Do not substitute virtual time for process-kill or
 commit/rollback boundaries, where the actual durable cut is the evidence.
 
+In the native backup-retention fixture, the inode/availability checks use a
+private, finite reader lifetime so SQLite page-copy time does not obscure
+those checks. The separate copied-cut deadline test crosses the unchanged
+storage profile's reader deadline during page copy and requires refusal with
+no published backup or source change. The mapped provenance fixture uses one
+reader per independent corruption trial, keeping refusal, rollback and exact
+accepted replay on that reader; its warmed-cache expiry check still crosses
+the original reader deadline without reopening.
+
 ## Fixture-dependent native controls
 
 `test-native --list` describes existing exact fixtures. Historical candidate
