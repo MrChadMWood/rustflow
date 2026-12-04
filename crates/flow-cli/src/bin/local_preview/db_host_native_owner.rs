@@ -59,6 +59,7 @@ struct Owner {
     service_instance: String,
     bounds: Bounds,
     approved: Registration,
+    readiness_socket: PathBuf,
     decoder_sha256: String,
     cutoff_ns: u64,
 }
@@ -95,6 +96,7 @@ struct Downstream<'a> {
     purpose: &'a str,
     service_instance: &'a str,
     target: &'a Registration,
+    socket: &'a Path,
     decoder_sha256: &'a str,
     cutoff_ns: u64,
 }
@@ -234,6 +236,7 @@ impl Owner {
             || downstream.purpose != WORKER_READINESS
             || downstream.service_instance != self.service_instance
             || downstream.target != r
+            || downstream.socket != self.readiness_socket
             || downstream.decoder_sha256 != self.decoder_sha256
             || downstream.cutoff_ns != self.cutoff_ns
             || ![
@@ -252,6 +255,7 @@ impl Owner {
                 .into_iter()
                 .all(|s| s.len() <= 63 && valid_key(s))
             || !valid_socket(&r.socket)
+            || !valid_socket(downstream.socket)
             || r.task_cutoff_ms <= 0
             || !(1..=1024).contains(&b.slots)
             || r.slot >= b.slots
@@ -331,6 +335,7 @@ impl Owner {
         // ACK alone no longer reaches the sink, and there is no alternate dial.
         let ready = worker_ready_once(
             StartupAllowance::provisioned_once(),
+            downstream.socket,
             downstream.target,
             &ack,
             &task.invocation.output_contract,
@@ -368,6 +373,7 @@ impl Owner {
 
 fn worker_ready_once(
     mut start: StartupAllowance,
+    socket: &Path,
     target: &Registration,
     registration: &RegistrationSelection,
     output_contract: &str,
@@ -379,7 +385,7 @@ fn worker_ready_once(
         .dbname(&target.database)
         .ssl_mode(tokio_postgres::config::SslMode::Disable);
     let ack = fixture_transaction(
-        PeerStartup::guarded(&target.socket, &config, &mut start).into(),
+        PeerStartup::guarded(socket, &config, &mut start).into(),
         FixtureMode::Discover,
         until,
         "SET LOCAL search_path TO pg_catalog",

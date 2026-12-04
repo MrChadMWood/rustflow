@@ -1,9 +1,11 @@
 use super::*;
-use crate::runner::{PostgresTasks, RUN, TaskCommands};
+use crate::runner::{PostgresTasks, RUN, TaskCommands, postgres_test_support::relay};
 use std::{
     fs as std_fs,
-    os::unix::fs::DirBuilderExt,
+    io::ErrorKind,
+    os::unix::{fs::DirBuilderExt, net::UnixListener},
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -70,6 +72,7 @@ fn owner(
             stage_bytes_per_slot: 4096,
             fds_per_slot: 32,
         },
+        readiness_socket: socket.clone(),
         approved: Registration {
             server_run: "fixture-run".into(),
             deployment,
@@ -109,9 +112,33 @@ fn readiness(owner: &Owner) -> Downstream<'_> {
         purpose: WORKER_READINESS,
         service_instance: &owner.service_instance,
         target: &owner.approved,
+        socket: &owner.readiness_socket,
         decoder_sha256: &owner.decoder_sha256,
         cutoff_ns: owner.cutoff_ns,
     }
+}
+
+fn withhold_readiness_ack<T>(
+    listener: &UnixListener,
+    upstream: &Path,
+    launch: impl FnOnce() -> T,
+) -> T {
+    let listener = listener.try_clone().unwrap();
+    thread::scope(|scope| {
+        let (held, wait_held) = mpsc::sync_channel(1);
+        let (closed, wait_closed) = mpsc::sync_channel(1);
+        let (release, wait_release) = mpsc::sync_channel(1);
+        let relay = scope.spawn(|| {
+            relay::hold_commit(listener, upstream, 1, held, closed, wait_release);
+        });
+        let result = launch();
+        let observe = Duration::from_secs(1);
+        wait_held.recv_timeout(observe).unwrap();
+        assert!(wait_closed.recv_timeout(observe).unwrap());
+        release.send(()).unwrap();
+        relay.join().unwrap();
+        result
+    })
 }
 
 fn closed(peers: &[OwnedFd; 3]) {
@@ -279,6 +306,7 @@ fn live_native_launch_custody() {
         "rf_registration_lost",
         "rf_wrong_generation",
         "rf_lost",
+        "rf_wire_lost",
         "rf_late",
         "rf_closed",
     ] {
@@ -308,6 +336,7 @@ fn live_native_launch_custody() {
         ("rf_registration_lost", Some(Stop::Unconfirmed)),
         ("rf_wrong_generation", Some(Stop::Unconfirmed)),
         ("rf_lost", Some(Stop::Unconfirmed)),
+        ("rf_wire_lost", Some(Stop::Unconfirmed)),
         ("rf_late", Some(Stop::Expired)),
         ("rf_closed", Some(Stop::Refused)),
     ] {
@@ -341,7 +370,22 @@ fn live_native_launch_custody() {
         if database == "postgres" {
             check_cutover(&base, &owner);
         }
-        owner.cutoff_ns = now_ns() + 5_000_000_000;
+        let listener = (database == "rf_wire_lost").then(|| {
+            // Registration still dials PostgreSQL directly. Only the separate,
+            // independently pinned readiness endpoint withholds the result.
+            let dir = base.join("relay");
+            mkdir(&dir);
+            owner.readiness_socket = dir.join(".s.PGSQL.5432");
+            let listener = UnixListener::bind(&owner.readiness_socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        owner.cutoff_ns = now_ns()
+            + if listener.is_some() {
+                3_000_000_000
+            } else {
+                5_000_000_000
+            };
         setup(&owner, true);
         let debit = debit_path(&owner);
         let selection = debit.with_file_name("slot-0-selection");
@@ -355,6 +399,10 @@ fn live_native_launch_custody() {
                 },
                 Downstream {
                     target: &substituted,
+                    ..readiness(&owner)
+                },
+                Downstream {
+                    socket: &owner.root.join(".s.PGSQL.5432"),
                     ..readiness(&owner)
                 },
                 Downstream {
@@ -375,106 +423,120 @@ fn live_native_launch_custody() {
         }
         let (ends, peers) = pairs().unwrap();
         let mut acks = Vec::new();
-        let result = owner.launch(
-            &owner.approved,
-            readiness(&owner),
-            PLAN,
-            ends,
-            |phase, ack| {
-                assert_eq!(ack.invocation, owner.approved.invocation);
-                assert_eq!(owner.gate().unwrap_err(), Stop::Busy);
-                let slot: Value = serde_json::from_slice(&std_fs::read(&debit).unwrap()).unwrap();
+        let observe = |phase, ack: &RegistrationSelection| {
+            assert_eq!(ack.invocation, owner.approved.invocation);
+            assert_eq!(owner.gate().unwrap_err(), Stop::Busy);
+            let slot: Value = serde_json::from_slice(&std_fs::read(&debit).unwrap()).unwrap();
+            assert_eq!(
+                std_fs::read(&debit).unwrap(),
+                owner
+                    .debit(&owner.approved, slot["commit"].as_str().unwrap())
+                    .unwrap()
+            );
+            assert!(!selection.exists());
+            if phase == AckPhase::Downstream {
                 assert_eq!(
-                    std_fs::read(&debit).unwrap(),
-                    owner
-                        .debit(&owner.approved, slot["commit"].as_str().unwrap())
+                    acks.as_slice(),
+                    &[(AckPhase::Registration, ack.worker.clone())]
+                );
+            }
+            acks.push((phase, ack.worker.clone())); // observation, not authority
+            match (database, phase) {
+                ("rf_registration_lost", AckPhase::Registration)
+                | ("rf_lost", AckPhase::Downstream) => Err(Stop::Unconfirmed),
+                ("rf_late", AckPhase::Downstream) => {
+                    thread::sleep(Duration::from_nanos(
+                        owner.cutoff_ns.saturating_sub(now_ns()),
+                    ));
+                    Ok(())
+                }
+                ("rf_closed", AckPhase::Downstream) => {
+                    // Inject an out-of-band close record; compliant maintenance
+                    // cannot acquire the gate here. The live re-read must refuse.
+                    write_once(
+                        &open_directory(&owner.root),
+                        "closed-0",
+                        &encode(&owner.run())?,
+                    )
+                }
+                _ => Ok(()),
+            }
+        };
+        let sink = |handoff: Handoff<'_>| {
+            assert_eq!(failure, None);
+            assert_eq!(owner.gate().unwrap_err(), Stop::Busy);
+            assert_eq!(handoff.exact_plan, PLAN);
+            assert_eq!(
+                handoff.selection["invocation"],
+                json!(owner.approved.invocation)
+            );
+            assert_eq!(
+                handoff.selection["deployment"],
+                json!(owner.approved.deployment)
+            );
+            assert_eq!(
+                handoff.selection["plan_sha256"],
+                blob_digest(handoff.exact_plan)
+            );
+            assert_eq!(handoff.selection["decoder_sha256"], owner.decoder_sha256);
+            assert_eq!(handoff.selection["cutoff_ns"], owner.cutoff_ns);
+            assert_eq!(
+                handoff.selection["startup_budget"],
+                json!({"renewal": 1, "claim": 1, "discovery": 0, "replay": 0, "acceptance": 1})
+            );
+            assert_eq!(handoff.selection["stage_bytes"], 4096);
+            assert_eq!(handoff.selection["fds"], 32);
+            assert_eq!(
+                std_fs::read(&selection).unwrap(),
+                encode(&handoff.selection).unwrap()
+            );
+            for (i, (end, peer)) in handoff.ends.0.into_iter().zip(&peers).enumerate() {
+                assert_eq!(
+                    net::sockopt::socket_type(&end).unwrap(),
+                    [
+                        SocketType::SEQPACKET,
+                        SocketType::SEQPACKET,
+                        SocketType::DGRAM
+                    ][i]
+                );
+                assert_eq!(
+                    net::send(&end, b"live", net::SendFlags::DONTWAIT).unwrap(),
+                    4
+                );
+                let mut received = [0; 4];
+                assert_eq!(
+                    net::recv(peer, &mut received[..], net::RecvFlags::DONTWAIT)
                         .unwrap()
+                        .1,
+                    4
                 );
-                assert!(!selection.exists());
-                if phase == AckPhase::Downstream {
-                    assert_eq!(
-                        acks.as_slice(),
-                        &[(AckPhase::Registration, ack.worker.clone())]
-                    );
-                }
-                acks.push((phase, ack.worker.clone())); // observation, not authority
-                match (database, phase) {
-                    ("rf_registration_lost", AckPhase::Registration)
-                    | ("rf_lost", AckPhase::Downstream) => Err(Stop::Unconfirmed),
-                    ("rf_late", AckPhase::Downstream) => {
-                        thread::sleep(Duration::from_nanos(
-                            owner.cutoff_ns.saturating_sub(now_ns()),
-                        ));
-                        Ok(())
-                    }
-                    ("rf_closed", AckPhase::Downstream) => {
-                        // Inject an out-of-band close record; compliant maintenance
-                        // cannot acquire the gate here. The live re-read must refuse.
-                        write_once(
-                            &open_directory(&owner.root),
-                            "closed-0",
-                            &encode(&owner.run())?,
-                        )
-                    }
-                    _ => Ok(()),
-                }
-            },
-            |handoff| {
-                assert_eq!(failure, None);
-                assert_eq!(owner.gate().unwrap_err(), Stop::Busy);
-                assert_eq!(handoff.exact_plan, PLAN);
-                assert_eq!(
-                    handoff.selection["invocation"],
-                    json!(owner.approved.invocation)
-                );
-                assert_eq!(
-                    handoff.selection["deployment"],
-                    json!(owner.approved.deployment)
-                );
-                assert_eq!(
-                    handoff.selection["plan_sha256"],
-                    blob_digest(handoff.exact_plan)
-                );
-                assert_eq!(handoff.selection["decoder_sha256"], owner.decoder_sha256);
-                assert_eq!(handoff.selection["cutoff_ns"], owner.cutoff_ns);
-                assert_eq!(
-                    handoff.selection["startup_budget"],
-                    json!({"renewal": 1, "claim": 1, "discovery": 0, "replay": 0, "acceptance": 1})
-                );
-                assert_eq!(handoff.selection["stage_bytes"], 4096);
-                assert_eq!(handoff.selection["fds"], 32);
-                assert_eq!(
-                    std_fs::read(&selection).unwrap(),
-                    encode(&handoff.selection).unwrap()
-                );
-                for (i, (end, peer)) in handoff.ends.0.into_iter().zip(&peers).enumerate() {
-                    assert_eq!(
-                        net::sockopt::socket_type(&end).unwrap(),
-                        [
-                            SocketType::SEQPACKET,
-                            SocketType::SEQPACKET,
-                            SocketType::DGRAM
-                        ][i]
-                    );
-                    assert_eq!(
-                        net::send(&end, b"live", net::SendFlags::DONTWAIT).unwrap(),
-                        4
-                    );
-                    let mut received = [0; 4];
-                    assert_eq!(
-                        net::recv(peer, &mut received[..], net::RecvFlags::DONTWAIT)
-                            .unwrap()
-                            .1,
-                        4
-                    );
-                    assert_eq!(&received, b"live");
-                }
-                handoff.selection["worker"].as_str().unwrap().to_owned()
-            },
-        );
+                assert_eq!(&received, b"live");
+            }
+            handoff.selection["worker"].as_str().unwrap().to_owned()
+        };
+        let launch = || {
+            owner.launch(
+                &owner.approved,
+                readiness(&owner),
+                PLAN,
+                ends,
+                observe,
+                sink,
+            )
+        };
+        let result = if let Some(listener) = &listener {
+            let result = withhold_readiness_ack(listener, &socket, launch);
+            // The conversion to Instant samples conservatively before the
+            // monotonic clock read; tolerate that small rounding difference.
+            assert!(now_ns() + 10_000_000 >= owner.cutoff_ns);
+            result
+        } else {
+            launch()
+        };
         let worker = &acks[0].1;
         let downstream_dial = database != "rf_registration_lost";
-        let downstream_ack = downstream_dial && database != "rf_wrong_generation";
+        let downstream_commit = downstream_dial && database != "rf_wrong_generation";
+        let downstream_ack = downstream_commit && database != "rf_wire_lost";
         assert_eq!(acks.len(), if downstream_ack { 2 } else { 1 });
         match failure {
             Some(stop) => assert_eq!(result, Err(stop)),
@@ -526,6 +588,9 @@ fn live_native_launch_custody() {
             })
         );
         closed(&peers);
+        if let Some(listener) = &listener {
+            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        }
         assert_eq!(std_fs::read(&debit).unwrap(), written);
         let names = std_fs::read_dir(debit.parent().unwrap())
             .unwrap()
@@ -557,7 +622,7 @@ fn live_native_launch_custody() {
             assert!(trace.contains(&format!(
                 "{downstream} LOG:  statement: START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )));
-            if downstream_ack {
+            if downstream_commit {
                 commits.push(format!("{downstream} LOG:  statement: COMMIT"));
             }
         }
