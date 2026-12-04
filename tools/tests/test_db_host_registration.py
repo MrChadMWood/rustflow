@@ -17,6 +17,7 @@ from pathlib import Path
 from time import monotonic_ns, sleep, time_ns
 from unittest.mock import Mock, patch
 
+from tools.db_host_owner import DbHostRegistrationOwner, DbHostTarget
 from tools.deployment_assignment import (
     AssignmentError, AssignmentPlan, AssignmentStore, DbHostRegistration, RegistrationAck,
 )
@@ -84,12 +85,16 @@ class DbHostRegistrationJoin(unittest.TestCase):
                 (socket.SOCK_SEQPACKET, socket.SOCK_SEQPACKET, socket.SOCK_DGRAM)
                 for end in socket.socketpair(socket.AF_UNIX, kind)][::2]
 
-    def launch_registered(self, assignment, connect, start):
+    def launch_registered(self, assignment, connect, start, *, owner=None):
         with ExitStack() as owned:
             ports = self.launch_ports(owned)
             try:
-                return assignment.start_registered_preselected(
-                    registration=self.registration, plan_bytes=self.plan_bytes, connect_once=connect,
+                launch = assignment.start_registered_preselected
+                args, connector = (), {"connect_once": connect}
+                if owner is not None:
+                    launch, args, connector = owner.start_preselected, (assignment,), {}
+                return launch(
+                    *args, registration=self.registration, plan_bytes=self.plan_bytes, **connector,
                     grant=self.launch_grant(assignment), endpoints=ports, start=start, decoder_sha256=self.decoder,
                 )
             finally:
@@ -103,6 +108,44 @@ class DbHostRegistrationJoin(unittest.TestCase):
                 predecessors=0, grant={**self.launch_grant(assignment), "worker": worker},
                 endpoints=self.launch_ports(owned), start=start, decoder_sha256=self.decoder,
             )
+
+    def test_owner_binding_rejects_nonexact_native_response(self):
+        pins = self.registration
+        target = DbHostTarget(
+            self.run.generation, self.plan.namespace, self.plan.incarnation,
+            1234, 3245, "flowdb", pins.socket_path, "rf_register",
+        )
+        for case, response in {
+            "extra": json.dumps(dict(invocation=pins.invocation, worker="w", slot=0)).encode(),
+            "duplicate": b'{"worker":"other","worker":"w","invocation":'
+                         + json.dumps(pins.invocation).encode() + b"}",
+            "wrong-invocation": json.dumps(dict(invocation={**pins.invocation, "task": "other"},
+                                               worker="w")).encode(),
+            "invalid-worker": json.dumps(dict(invocation=pins.invocation, worker=["w"])).encode(),
+            "oversize": b" " * 1025,
+            "absent": None,
+        }.items():
+            with self.subTest(case=case):
+                admission = self.epoch(self.path.with_name(case), self.plan)
+                assignment = self.debit(admission)
+                native, spawn = Mock(return_value=response), Mock()
+                owner = DbHostRegistrationOwner(target, native)
+                with self.assertRaisesRegex(AssignmentError, "unconfirmed"):
+                    self.launch_registered(assignment, None, spawn, owner=owner)
+                scope, exact_plan, cutoff = native.call_args.args
+                self.assertEqual((exact_plan, cutoff), (self.plan_bytes, self.cutoff))
+                self.assertEqual(json.loads(scope), {
+                    "plan_sha256": pins.plan_sha256, "socket_path": target.socket_path,
+                    "system_identifier": 1234, "database_oid": 3245, "database": "flowdb",
+                    "role": "rf_register", "deployment": {"namespace": target.namespace,
+                                                         "incarnation": target.incarnation},
+                    "invocation": pins.invocation, "predecessors": 0, "task_cutoff_ms": pins.task_cutoff_ms,
+                })
+                with self.assertRaisesRegex(AssignmentError, "not available"):
+                    self.launch_registered(assignment, None, spawn, owner=owner)
+                self.assertEqual(native.call_count, 1)
+                spawn.assert_not_called()
+                self.refuse_redebit(admission)
 
     def test_one_physical_canary_dial_feeds_exact_preselected_consumer(self):
         assignment = self.debit()
@@ -126,22 +169,26 @@ class DbHostRegistrationJoin(unittest.TestCase):
             listener.bind(pins.socket_path)
             listener.listen(2)
 
-            def bounded_dry_run(pinned, plan_bytes, cutoff_ns):
-                self.assertEqual((pinned, plan_bytes, cutoff_ns), (pins, self.plan_bytes, self.cutoff))
+            def bounded_dry_run(scope, plan_bytes, cutoff_ns):
+                self.assertEqual((plan_bytes, cutoff_ns), (self.plan_bytes, self.cutoff))
                 self.assertFalse(selection.exists())
                 # The current-epoch gate remains held across the bounded adapter.
                 with self.assertRaisesRegex(AssignmentError, "transition in progress"):
                     self.admission.current_assignments()
                 with socket.socket(socket.AF_UNIX) as client:
                     client.settimeout((cutoff_ns - monotonic_ns()) / 1e9)
-                    client.connect(pinned.socket_path)
+                    client.connect(json.loads(scope)["socket_path"])
                 # This is injected native ACK evidence, not a PostgreSQL reply.
-                return ack
+                return json.dumps({"invocation": pins.invocation, "worker": ack.worker}).encode("ascii")
 
             connect = Mock(side_effect=bounded_dry_run)
-            self.assertEqual(self.launch_registered(assignment, connect, spawn), "started")
+            owner = DbHostRegistrationOwner(DbHostTarget(
+                self.run.generation, self.plan.namespace, self.plan.incarnation,
+                1234, 3245, "flowdb", pins.socket_path, "rf_register",
+            ), connect)
+            self.assertEqual(self.launch_registered(assignment, None, spawn, owner=owner), "started")
             with self.assertRaisesRegex(AssignmentError, "not available"):
-                self.launch_registered(assignment, connect, spawn)
+                self.launch_registered(assignment, None, spawn, owner=owner)
             connect.assert_called_once()
             spawn.assert_called_once()
             listener.setblocking(False)
@@ -384,24 +431,17 @@ class DbHostRegistrationJoin(unittest.TestCase):
         self.assertEqual(len(replies), 1, result.stdout + result.stderr)
         return json.loads(replies[0])
 
-    def native_connect(self, pinned, plan_bytes, cutoff_ns):
+    def fixture_import(self, scope, plan_bytes, cutoff_ns):
+        # Test transport only: never a production connector. The positive
+        # test feeds the active native result into the real owner-side codec.
         with self.assertRaisesRegex(AssignmentError, "transition in progress"):
             self.admission.current_assignments()
-        pins = asdict(pinned)
-        request = {key: pins[key] for key in (
-            "plan_sha256", "socket_path", "system_identifier", "database_oid", "database",
-            "role", "predecessors", "task_cutoff_ms",
-        )}
         self.native_reply = self.native_test("import_live_fixture_start", {
-            **request, "plan": plan_bytes.decode(), "cutoff_ns": cutoff_ns,
-            "deployment": {"namespace": pinned.namespace, "incarnation": pinned.incarnation},
-            "invocation": pinned.invocation,
+            "scope": scope.decode("ascii"), "plan": plan_bytes.decode(), "cutoff_ns": cutoff_ns,
         }, timeout=max(0, (cutoff_ns - monotonic_ns()) / 1e9) + 3)
         if "status" in self.native_reply:
             return None
-        self.assertEqual(set(self.native_reply), {"invocation", "worker"})
-        self.assertEqual(self.native_reply["invocation"], pinned.invocation)
-        return RegistrationAck(pinned, self.native_reply["worker"])
+        return json.dumps(self.native_reply).encode("ascii")
 
     def check_debit(self, assignment):
         record = self.path / "assignments-0" / "slot-0"
@@ -415,10 +455,14 @@ class DbHostRegistrationJoin(unittest.TestCase):
     def test_native_start_without_ready_retains_debit(self):
         pins = self.registration
         self.path = self.path.with_name("unknown-native")
-        self.native_setup(Path(pins.socket_path),
-                          {"namespace": "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912",
-                           "incarnation": pins.incarnation},
+        deployment = {"namespace": "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912",
+                      "incarnation": pins.incarnation}
+        self.native_setup(Path(pins.socket_path), deployment,
                           pins.system_identifier, pins.database_oid, pins.role, seconds=2)
+        owner = DbHostRegistrationOwner(DbHostTarget(
+            self.run.generation, deployment["namespace"], deployment["incarnation"],
+            pins.system_identifier, pins.database_oid, "postgres", pins.socket_path, pins.role,
+        ), self.fixture_import)
         with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(1) as pool:
             listener.bind(pins.socket_path)
             listener.listen(2)
@@ -443,7 +487,7 @@ class DbHostRegistrationJoin(unittest.TestCase):
             waiting = pool.submit(hold_startup)
             refused = Mock()
             with self.assertRaisesRegex(AssignmentError, "expired"):
-                self.launch_registered(assignment, self.native_connect, refused)
+                self.launch_registered(assignment, None, refused, owner=owner)
             self.assertEqual(self.native_reply, {"status": "unacknowledged"})
             waiting.result()
             with self.assertRaisesRegex(AssignmentError, "expired"):
@@ -502,9 +546,9 @@ class DbHostRegistrationJoin(unittest.TestCase):
             """)
         cid = cidfile.read_text().strip()
 
-        def sql(statement, check=True):
+        def sql(statement, check=True, database="postgres"):
             return run("exec", "-u", str(uid), cid, "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
-                       "-h", "/wire", "-U", "postgres", "-d", "postgres", "-c", statement,
+                       "-h", "/wire", "-U", "postgres", "-d", database, "-c", statement,
                        check=check)
 
         def logs():
@@ -540,22 +584,48 @@ class DbHostRegistrationJoin(unittest.TestCase):
         """).stdout.strip()
         system, oid = map(int, identity.split("|"))
 
-        for case, role, database_oid, status in (
-            ("wrong-peer", "rf_unmapped", oid, "unacknowledged"),
-            ("wrong-identity", "rf_register", oid + 1, "refused"),
-            ("registered", "rf_register", oid, None),
+        # Two fresh disposable databases on the same authenticated cluster
+        # and socket. Do not erase the uncertain commit to run the positive.
+        sql("CREATE DATABASE rf_unknown TEMPLATE postgres")
+        unknown_oid = int(sql("SELECT oid FROM pg_database WHERE datname = 'rf_unknown'").stdout)
+
+        for case, role, database, database_oid, status in (
+            ("pre-dial", "rf_register", "postgres", oid, None),
+            ("wrong-peer", "rf_unmapped", "postgres", oid, "unacknowledged"),
+            ("wrong-identity", "rf_register", "postgres", oid + 1, "refused"),
+            ("unknown", "rf_register", "rf_unknown", unknown_oid, None),
+            ("registered", "rf_register", "postgres", oid, None),
         ):
             with self.subTest(case=case):
                 self.path = self.path.with_name(case)
                 self.native_setup(endpoint, deployment, system, database_oid, role, seconds=6)
+                self.registration = replace(self.registration, database=database)
                 assignment = self.debit()
                 debit = self.check_debit(assignment)
                 before = len(logs())
                 refused = Mock()
-                if status:
-                    with self.assertRaisesRegex(AssignmentError, "acknowledgement unconfirmed"):
-                        self.launch_registered(assignment, self.native_connect, refused)
-                    self.assertEqual(self.native_reply, {"status": status})
+                target = DbHostTarget(
+                    self.run.generation, deployment["namespace"], deployment["incarnation"],
+                    system, database_oid if case != "pre-dial" else oid + 1, database, str(endpoint), role,
+                )
+
+                def native(scope, plan, cutoff):
+                    reply = self.fixture_import(scope, plan, cutoff)
+                    if case == "unknown":
+                        # Drop the real successful native result at the owner
+                        # boundary, not a simulated PostgreSQL wire fault.
+                        self.assertIsNotNone(reply)
+                        return None
+                    return reply
+
+                invoke = Mock(side_effect=native)
+                owner = DbHostRegistrationOwner(target, invoke)
+                if case != "registered":
+                    error = "provisioned owner target" if case == "pre-dial" else "acknowledgement unconfirmed"
+                    with self.assertRaisesRegex(AssignmentError, error):
+                        self.launch_registered(assignment, None, refused, owner=owner)
+                    if status:
+                        self.assertEqual(self.native_reply, {"status": status})
                 else:
                     def selected(stdin):
                         frame = json.loads(stdin.recv(128 * 1024))
@@ -566,17 +636,26 @@ class DbHostRegistrationJoin(unittest.TestCase):
                         return "started"
 
                     spawn = Mock(side_effect=selected)
-                    self.assertEqual(self.launch_registered(assignment, self.native_connect, spawn), "started")
+                    self.assertEqual(self.launch_registered(assignment, None, spawn, owner=owner), "started")
                     spawn.assert_called_once()
                 with self.assertRaisesRegex(AssignmentError, "not available"):
-                    self.launch_registered(assignment, refused, refused)
+                    self.launch_registered(assignment, None, refused, owner=owner)
+                if case == "unknown":
+                    # Even the exact committed worker is unusable without a
+                    # live ACK accepted by this assignment.
+                    with self.assertRaisesRegex(AssignmentError, "exact DB-host registration ACK"):
+                        self.consume(assignment, self.native_reply["worker"], refused)
+                self.assertEqual(invoke.call_count, int(case != "pre-dial"))
                 refused.assert_not_called()
                 self.refuse_redebit()
                 self.check_debit(assignment)
-                self.assertEqual(debit.with_name("slot-0-selection").exists(), not status)
+                self.assertEqual(debit.with_name("slot-0-selection").exists(), case == "registered")
 
                 trace = logs()[before:]
                 starts = [line for line in trace if "connection received:" in line]
+                if case == "pre-dial":
+                    self.assertEqual(trace, [])
+                    continue
                 self.assertEqual(len(starts), 1, trace)
                 pid = starts[0].split()[0]
                 if case == "wrong-peer":
@@ -612,7 +691,7 @@ class DbHostRegistrationJoin(unittest.TestCase):
                                (SELECT count(*) FROM flow_native_v1.attempt)
                         FROM flow_native_v1.invocation i CROSS JOIN flow_native_v1.worker w
                         CROSS JOIN flow_native_v1.preview_object_plan p;
-                    """).stdout.splitlines()
+                    """, database=database).stdout.splitlines()
                     self.assertEqual(len(observed), 1)
                     run_id, rev, task, cutoff, state, logical, worker, plan_rev, plan, attempts = (
                         observed[0].split("|"))

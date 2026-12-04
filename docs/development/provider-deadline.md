@@ -735,23 +735,75 @@ native decision installs the graph, selected task cutoff and worker in
 **one** transaction on the guarded `Exchange`, with an ACK only after the
 final commit response and `ReadyForQuery`. The existing synchronous commands
 and this adapter share the same `TransactionSql` submission and worker
-registration decisions; the adapter does not open a second client. There
-is no installed or production Python-to-native importer in this slice.
-The missing deployment input is a DB-host-owner-only synchronous binding from the
-live debit callback to that exact native importer, returning only the matching
-live result before the original cutoff. The deployment must pin the executable
-code/ownership of that binding and the DB socket path, and provision the
-owner's Unix principal with the scoped PostgreSQL peer role for the already
-identified service run, database and deployment. The installed worker and
-publication owner do not provide this binding. The ignored Rust test importer
-reads fixture JSON from stdin; neither that JSON, nor a slot record, role name
-or stdout line pulled from another invocation, authorizes a production import.
-Do not run the test harness as the deployment connector. Worker TLS/provider
-bindings and the separate setup connections remain independently provisioned.
+registration decisions; the adapter does not open a second client.
 
-Return `RegistrationAck(pins, acknowledged_worker)` from the connector.
-Only that live assignment can feed the ACK's invocation, digest and worker
-to the preselected launch; a generic caller cannot bypass the join. No
+**Owner binding decision.** Keep the DB-host Python launcher as the sole debit
+owner. The private `tools/db_host_owner.py` binding checks the live assignment's
+target against independently provisioned service-run, deployment, cluster,
+database, socket and role pins before calling native code. It translates only
+the exact live reply into `RegistrationAck(pins, acknowledged_worker)`. The
+owner gets the importer at trusted setup, not from the per-launch request.
+The existing worker and publication owner do not supply this importer.
+
+The smallest production successor is a separately audited, private in-process
+ABI and loader. The isolated `8866c220` proof supplies a candidate calling
+convention, not an authorized library. Keep `unsafe_code = "forbid"` on the
+existing workspace code. Review any export and buffer marshaling in a separately
+authorized boundary, and build it against the current parser and native owner;
+do not promote the proof checkout or production-enable `unix-control-test`.
+Expose only this guarded registration entry under a narrow owner-only build
+configuration. The reviewed launcher must load the same approved image it
+verifies, with its full dependency/load configuration and protected paths
+under deployment control. Only the dedicated owner address space can invoke
+it; it must not run task code or accept untrusted import requests. The
+deployment must also control the socket path and map the owner's Unix
+principal to the scoped PostgreSQL peer role.
+
+The application-side signature is
+`import_once(scope: bytes, exact_plan: bytes, cutoff_ns: int) -> bytes | None`.
+Scope is up to 4 KiB, plan up to 128 KiB, and the original local monotonic cutoff
+is unchanged. Scope and plan are data, not a transferable startup grant. The
+safe native `import` in `local_preview/db_host_registration.rs` consumes those
+exact buffers, checks the digest, lowers them with the existing graph/parser,
+and delegates to `register_db_host_once`. Fit the scoped reply
+`{"invocation":{"run":...,"revision":...,"task":...},"worker":...}` in 1 KiB;
+return no result on any unconfirmed operation. The return is tied to this
+synchronous invocation, not an observation, persisted ACK, or handle.
+
+If the ABI cannot be approved, the safe alternative is to move the epoch gate,
+durable `O_EXCL` + fsync debit, and live launch custody into the same native
+owner as this session; Python could submit intent but could no longer issue
+the live grant. That changes the owner of the launcher lifecycle. A child that
+simply receives serialized pins from Python cannot use the existing live
+assignment and cannot inherit its authority on parent loss. The ignored test
+executable and its JSON/stdout are strictly fixture transport, not either
+production design. Worker TLS/provider bindings and the separate setup
+connections remain independently provisioned.
+
+With the ABI provisioned, the existing producer and consumer join as follows
+(all inputs here are held by trusted setup/launcher code):
+
+```python
+from tools.db_host_owner import DbHostRegistrationOwner
+
+# Setup supplies independently pinned DbHostTarget and the reviewed callable
+# described above. No such production callable ships in this cut.
+owner = DbHostRegistrationOwner(provisioned_db_target, reviewed_import_once)
+assignment = admission.current_assignments().debit(
+    producer_slot, cutoff_ns=local_cutoff_ns, registration=producer_pins,
+)
+worker_process = owner.start_preselected(
+    assignment, registration=producer_pins, plan_bytes=measured_plan_bytes,
+    grant=private_grant_without_worker, endpoints=worker_ends,
+    start=spawn_preselected_worker, decoder_sha256=approved_decoder,
+)
+```
+
+For `produce`, supply at least seven SQL starts and the existing
+zero-predecessor worker budget. Construct the private grant as in the example
+below, but omit `worker`. `start` receives only the queued private stdin
+socket with the ACK-selected worker, exact invocation and original debit;
+it does not dial for registration. No
 connector or no exact ACK means no caller release. Once attempted, the
 registration start cannot be retried, even after a failure or late or
 mismatched ACK. The live grant and ACK cannot be reconstructed from disk after
@@ -781,7 +833,8 @@ TMPDIR=/tmp/opencode RF_DB_HOST_REGISTRATION_TEST=/absolute/path/to/test/executa
   python3 -B -m unittest -v tools.tests.test_db_host_registration
 ```
 
-The startup fault test passed with a private Unix listener: it received a native
+The startup fault fixture uses the same scope, exact plan and cutoff as the
+proposed in-process binding. With a private Unix listener it received a native
 StartupMessage and sent AuthenticationOk but withheld ReadyForQuery. Its
 oracles observed EOF without SQL, no second dial, no worker selection, and
 the original durable debit still present and non-replaceable after cutoff.
@@ -797,8 +850,15 @@ debited registration. On PostgreSQL 16.4 the fixture observed one real
 peer-authenticated connection, with the invocation, object plan and worker
 inserts and the commit on its backend PID. An independent observer matched
 the retained rows and exact task cutoff to the worker frame and saw no
-task attempt. An unmapped peer login and an authenticated wrong database
-OID both refused without writes or a worker frame; neither returned a slot.
+task attempt. An independent owner-target mismatch refused before import
+with zero dials. An unmapped peer login and an authenticated wrong database
+OID both refused without writes or a worker frame. On a second disposable
+database on the same socket, the fixture discarded the real successful
+native result at the owner boundary. The exact committed invocation, cutoff,
+plan and worker remained observable, but no worker frame or selection was
+released, even when given the exact committed worker afterward. These
+refusals neither retry nor return the debited slot. The discarded result is
+not a PostgreSQL wire-failure simulation.
 The fixture's peer mapping and grants are not production role provisioning.
 Neither case qualifies deployment fencing, task execution, installed
 dispatch, backend cleanup, or capacity recovery.

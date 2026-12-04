@@ -12,12 +12,20 @@ use rustix::time::{ClockId, clock_gettime};
 use serde::Deserialize;
 
 const MAX_LAUNCH: usize = 128 * 1024;
-const FIXTURE_REQUEST_BYTES: u64 = (6 * MAX_LAUNCH + 4096) as u64;
+const MAX_SCOPE: usize = 4096;
+const FIXTURE_REQUEST_BYTES: u64 = (6 * (MAX_LAUNCH + MAX_SCOPE) + 128) as u64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FixtureRequest {
+    scope: String,
     plan: String,
+    cutoff_ns: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportPins {
     plan_sha256: String,
     socket_path: PathBuf,
     system_identifier: u64,
@@ -28,57 +36,67 @@ struct FixtureRequest {
     invocation: InvocationId,
     predecessors: usize,
     task_cutoff_ms: i64,
-    cutoff_ns: u64,
 }
 
-impl FixtureRequest {
-    fn start(self) -> std::result::Result<RegistrationSelection, &'static str> {
-        // Sample Instant first to round conservatively; do not give parsing or
-        // startup a fresh timeout. Both clocks are local to the DB host.
-        let instant = Instant::now();
-        let mono = clock_gettime(ClockId::Monotonic);
-        let now_ns = u64::try_from(mono.tv_sec)
-            .ok()
-            .and_then(|secs| secs.checked_mul(1_000_000_000))
-            .and_then(|ns| ns.checked_add(u64::try_from(mono.tv_nsec).ok()?))
-            .ok_or("refused")?;
-        let until = self
-            .cutoff_ns
-            .checked_sub(now_ns)
-            .filter(|&ns| ns > 0)
-            .and_then(|ns| instant.checked_add(Duration::from_nanos(ns)))
-            .ok_or("refused")?;
-        if self.plan.len() > MAX_LAUNCH || blob_digest(self.plan.as_bytes()) != self.plan_sha256 {
-            return Err("refused");
-        }
-        let plan = Plan::read(self.plan.as_bytes()).map_err(|_| "refused")?;
-        let graph = Graph::new(&plan).map_err(|_| "refused")?;
-        let objects = graph.objects.as_ref().ok_or("refused")?;
-        // The Python handoff has checked the exact live durable debit under
-        // its epoch guard. The test driver is trusted to invoke this once
-        // synchronously; this JSON is not an authorization format.
-        register_db_host_once(
-            StartupAllowance::provisioned_once(),
-            RegistrationPins {
-                socket: &self.socket_path,
-                system_identifier: self.system_identifier,
-                database_oid: self.database_oid,
-                database: &self.database,
-                role: &self.role,
-                deployment: &self.deployment,
-                invocation: &self.invocation,
-                predecessors: self.predecessors,
-                task_cutoff_ms: self.task_cutoff_ms,
-            },
-            &graph.submissions(),
-            objects,
-            until,
-        )
-        .map_err(|error| match error {
-            PostgresError::Rejected(_) | PostgresError::UnsupportedFormat => "refused",
-            _ => "unacknowledged",
-        })
+/// Safe application-side entry of the proposed synchronous ABI. The caller
+/// owns the live debit/epoch guard; none of these data can authorize an import.
+fn import(
+    scope: &[u8],
+    exact_plan: &[u8],
+    cutoff_ns: u64,
+) -> std::result::Result<RegistrationSelection, &'static str> {
+    // Sample Instant first to round conservatively; do not give parsing or
+    // startup a fresh timeout. Both clocks are local to the DB host.
+    let instant = Instant::now();
+    let mono = clock_gettime(ClockId::Monotonic);
+    let now_ns = u64::try_from(mono.tv_sec)
+        .ok()
+        .and_then(|secs| secs.checked_mul(1_000_000_000))
+        .and_then(|ns| ns.checked_add(u64::try_from(mono.tv_nsec).ok()?))
+        .ok_or("refused")?;
+    let until = cutoff_ns
+        .checked_sub(now_ns)
+        .filter(|&ns| ns > 0)
+        .and_then(|ns| instant.checked_add(Duration::from_nanos(ns)))
+        .ok_or("refused")?;
+    if scope.is_empty()
+        || scope.len() > MAX_SCOPE
+        || exact_plan.is_empty()
+        || exact_plan.len() > MAX_LAUNCH
+    {
+        return Err("refused");
     }
+    let pins: ImportPins = serde_json::from_slice(scope).map_err(|_| "refused")?;
+    if blob_digest(exact_plan) != pins.plan_sha256 {
+        return Err("refused");
+    }
+    let plan = Plan::read(exact_plan).map_err(|_| "refused")?;
+    let graph = Graph::new(&plan).map_err(|_| "refused")?;
+    let objects = graph.objects.as_ref().ok_or("refused")?;
+    // The Python handoff has checked the exact live durable debit under
+    // its epoch guard. The test driver is trusted to invoke this once
+    // synchronously; this JSON is not an authorization format.
+    register_db_host_once(
+        StartupAllowance::provisioned_once(),
+        RegistrationPins {
+            socket: &pins.socket_path,
+            system_identifier: pins.system_identifier,
+            database_oid: pins.database_oid,
+            database: &pins.database,
+            role: &pins.role,
+            deployment: &pins.deployment,
+            invocation: &pins.invocation,
+            predecessors: pins.predecessors,
+            task_cutoff_ms: pins.task_cutoff_ms,
+        },
+        &graph.submissions(),
+        objects,
+        until,
+    )
+    .map_err(|error| match error {
+        PostgresError::Rejected(_) | PostgresError::UnsupportedFormat => "refused",
+        _ => "unacknowledged",
+    })
 }
 
 #[test]
@@ -91,7 +109,11 @@ fn import_live_fixture_start() {
         .unwrap();
     assert!(bytes.len() as u64 <= FIXTURE_REQUEST_BYTES);
     let request: FixtureRequest = serde_json::from_slice(&bytes).unwrap();
-    let reply = match request.start() {
+    let reply = match import(
+        request.scope.as_bytes(),
+        request.plan.as_bytes(),
+        request.cutoff_ns,
+    ) {
         Ok(ack) => serde_json::json!({"invocation": ack.invocation, "worker": ack.worker}),
         Err(status) => serde_json::json!({"status": status}),
     };
