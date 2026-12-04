@@ -243,17 +243,20 @@ TMPDIR=/tmp/opencode RUSTFLOW_TEST_FIXED_PYTHON=/absolute/path/to/reviewed/bin/p
 
 ### One concrete retained query
 
-Extend the SQLite retained-pair test: in its `deployment`, submit
+The SQLite retained-pair test uses synthetic executable metadata: in its
+`deployment`, it submits
 `(one-run, run-v1, mapped-instance)` for `pipeline.load` with definition
 `sha256:0f7283ea438cc5a5df8e69813ca5b2f2ef94dd10739ad8b7cbd2b054175d7264`
 (the fixture's `blob_digest(b"pipeline.load executable v1")`) and capability
-`executor:python`.
-Use the second `register_worker("loader")` result as `W2`, not the slot name.
-At `v2` the accepted `W2` supports the exact definition and capability and is
-in the routed `loaders` pool. In the proposed fixture the planner retains the
-following requirement and the launcher observes the same values from a
-separately provisioned worker-local relocated runtime before retaining them for
-`W2`:
+`executor:python`. This is not an authenticated executable definition and
+does not have a runtime requirement. The second `register_worker("loader")`
+result is `W2`, not the slot name. At `v2` the accepted `W2` supports the
+exact definition and capability and is in the routed `loaders` pool.
+
+For the composed pin candidate, substitute the exact invocation and binding
+from `ReviewedScalar` below and use its task and supported definition in the
+policy. The planner requires the following pair; the launcher must independently
+measure its worker-local relocated runtime before retaining evidence for `W2`:
 
 ```text
 class = INTERNAL_CPYTHON_313_LINUX_X86_64_GNU_RELOCATION_V1
@@ -285,6 +288,61 @@ and refuse unknown evidence there. It must still use the existing attempt
 fence and verify the actual image and import tree at the launch gate; a
 retained observation is not proof that the next process will execute with
 that runtime.
+
+### Planner-side input and handoff for the bounded scalar
+
+There is no authenticated executable behind the synthetic `pipeline.load`
+digest. The configured ordinary runner's graph comes from a project request;
+`child::verify_declarations` checks that source and task declarations agree,
+not that a trusted planner has approved their runtime. The workspace and SDK
+origin proofs described above do not authenticate the ordinary placed graph.
+An approval for a real task needs the owner-authenticated *executable plan
+including the source/callable and exact required placement*, associated
+with the approved release runtime. An opaque digest, placement capability,
+or a project supplying identical bytes cannot create that approval.
+
+[`ReviewedScalar::plan`](../../crates/flow-cli/src/bin/local_preview/placement/runtime_requirement.rs)
+supplies that input for **one private inspection fixture**. The planner
+owner selects the source and its exact `load` task (returns integer `1`, no
+inputs, application dependencies, or overrides), its `executor:python`
+placement binding, and its release manifest in compiled source. The baseline
+RustFlow decorator is not an application dependency or part of the measured
+Python tree. The fixture uses `Plan::read`, `Graph::new` and
+`Config::task_placement`, not another executable digest or placement algorithm.
+Its invocation is `(local-preview-v1,
+sha256:9fcef1b98e606466d4dba109b0ea893b0d19984b9f51006f33caebfb7fa5a900,
+load)`; `Invocation.definition` has the same digest for this builder.
+There are no worker profiles in the approval. The private projection occurs
+at executable entry and `TaskPlacement` lowering, before `Config::prepare`
+evaluates candidate profiles. It does not read a worker, path, or observation.
+The installed runner does not call this seam even if a project provides the
+same source.
+
+The fixture caller takes `ReviewedScalar::handoff()` and passes its invocation,
+placement, and typed requirement as a unit to the trusted submission owner.
+If joining against an already prepared row, `handoff_for` compares the full
+`Invocation` and `TaskPlacement`, returning the owner's view on exact equality
+or refusing without an unpinned fallback. It does not authorize execution of
+separately supplied source. The offline example sends only the first two
+fields through today's `SqliteTaskStore::submit_placed` on a fresh private
+database: exact replay succeeds, changed placement conflicts, and reopening
+shows one ready invocation. The positive example does not start a worker.
+The refusal example changes source, identity, definition, input/output pins,
+loss policy, or placement, and rejects attempts to introduce a pin into the
+project wire plan.
+
+The native writer for the proposed format must consume all three fields from
+the same handoff, convert the class and digests to the reviewed candidate
+representation, and thread that value through `prepare_bound_submission`.
+It must not submit an unpinned row first or provide a way to attach the pin
+later. Keep exact equality checking of the optional pin in the same active
+transaction as insertion and duplicate detection. No such writer, worker
+activation or pinned persistence is enabled here.
+
+```sh
+TMPDIR=/tmp/opencode cargo test --offline --locked -p flow-cli --bin flow-local \
+  runner::placement::runtime_requirement::tests
+```
 
 ### SQLite format candidate — not enabled
 
@@ -343,19 +401,16 @@ to the ordinary runner: current claims do not enforce retained runtime pins.
    registration of the *same slot* without its own measurement is valid
    registration but has runtime `Unknown`.
 
-Before adopting this delta, wire the private launcher handoff above to the
-coordinated native consumer and provide an independently approved planner
-requirement for the authenticated placed scalar definition. Do not substitute
-a general method accepting raw runtime strings from a request. The first
-composed check should use a private byte-only copy of the reviewed image/tree
-for the exact pair above. No Python process or claim is needed. In addition to
-the query controls, verify exact replay in both
-directions (including omitted versus present requirement), a new unmeasured
-incarnation in the same slot, and unchanged ready state, epoch zero and zero
-attempts after the read-only query. The launcher example supplies neither a
-native registration nor the independent planner input. No SQLite runtime
-`Match`, schema change, or installed runner qualification is claimed by this
-candidate.
+Before adopting this delta, wire the private launcher and planner handoffs above
+to their respective native transactions. Do not substitute a general method
+accepting raw runtime strings from a request. The first composed check should
+use a private byte-only copy of the reviewed image and tree for that exact
+invocation and the launcher-provided incarnation. No Python process or claim is
+needed. Verify exact replay in both directions (including omitted versus
+present requirement), a new unmeasured incarnation in the same slot, and
+unchanged ready state, epoch zero and zero attempts after the read-only query.
+The examples do not yet persist either pin or demonstrate a SQLite runtime
+`Match`, and no format change or installed runner qualification is claimed.
 
 Focused behavioral tests:
 
