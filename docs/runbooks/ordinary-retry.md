@@ -76,6 +76,12 @@ report on success, raises `LocalRunIncomplete` with `.report` when work is still
 waiting or ends in reported failure, and raises `LocalCommandError` on native
 refusal.
 
+For an [ordinary scalar YAML DAG](ordinary-yaml.md#opt-in-to-ordinary-retry),
+put the same literal policy under its producer instead of decorating the
+function. Pass `--yaml` on run and resume (or `yaml=` in the SDK); the original
+manifest bytes must match as well as the Python bytes. The policy is not
+supported on YAML selected rerun or linked resume.
+
 ### Use a bounded retry budget on ordinary SQLite
 
 For an unconfigured SQLite scalar or managed-object run, opt into more retries with
@@ -135,6 +141,8 @@ to the same test for each backend:
 ```sh
 python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl --postgres
 ```
 
 Each invocation installs the wheel offline in a fresh venv and runs the public
