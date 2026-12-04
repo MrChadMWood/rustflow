@@ -6,7 +6,7 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, Recovery, Rejection, TaskCommands,
+        OutcomeStatus, ReadyPage, Recovery, Rejection, TaskCommands,
     },
     ordinary_retry::RetryPolicy,
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -1264,6 +1264,24 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         call(second.recover_expired(&target.id)),
         Recovery::NotExpired
     );
+    let blocked = call(reader.ready(None, 1));
+    assert_eq!(
+        blocked,
+        ReadyPage {
+            ready: vec![],
+            scanned: 1,
+            next: Some(child.id.clone()),
+        }
+    );
+    let waiting = call(reader.ready(blocked.next.as_ref(), 1));
+    assert_eq!(
+        waiting,
+        ReadyPage {
+            ready: vec![],
+            scanned: 1,
+            next: Some(target.id.clone()),
+        }
+    );
     let scheduled = admin.query_one(
         "SELECT retry_recorded_ms, retry_eligible_ms FROM flow_native_v1.attempt WHERE task = 'target'",
         &[],
@@ -1280,13 +1298,33 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         )
         .unwrap()
         .get(0);
+    drop(reader);
+    // No actor emits a hint when the recorded database time comes due.
     thread::sleep(Duration::from_millis(
         (eligible_at_ms - now).max(0) as u64 + 10,
     ));
+    let reader = call(PostgresTasks::open_local_preview(connect(url)));
     assert!(
         matches!(state(&call(reader.local_preview_snapshot()), "target"), TaskState::RetryWaiting { eligible_at_ms: at } if at == eligible_at_ms)
     );
-    assert_eq!(call(reader.ready(None, 64)).ready, vec![target.id.clone()]);
+    assert_eq!(
+        call(reader.ready(waiting.next.as_ref(), 1)),
+        ReadyPage {
+            ready: vec![],
+            scanned: 0,
+            next: None
+        }
+    );
+    let fresh = call(reader.ready(None, 2));
+    assert_eq!(
+        fresh,
+        ReadyPage {
+            ready: vec![target.id.clone()],
+            scanned: 2,
+            next: Some(target.id.clone()),
+        }
+    );
+    let discovered = &fresh.ready[0];
 
     let race = Barrier::new(2);
     let [a, b] = thread::scope(|scope| {
@@ -1294,10 +1332,10 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         let worker = call(peer.register_worker("fixture-competitor"));
         let a = scope.spawn(|| {
             race.wait();
-            call(second.claim(&target.id, &two, 60_000))
+            call(second.claim(discovered, &two, 60_000))
         });
         race.wait();
-        let b = call(peer.claim(&target.id, &worker, 60_000));
+        let b = call(peer.claim(discovered, &worker, 60_000));
         [a.join().unwrap(), b]
     });
     let retry = match (a, b) {

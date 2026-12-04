@@ -1,9 +1,12 @@
-use std::time::Duration;
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{
-    Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-    PredecessorEvidence, ReadyPage, Rejection, TaskCommands,
+    Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
+    PredecessorEvidence, ReadyPage, Recovery, Rejection, TaskCommands,
 };
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use flow_store_postgres::{Error, PostgresTasks};
@@ -328,63 +331,121 @@ fn ordinary_scalar_bundles_feed_exact_predecessor_results() {
 #[ignore = "disposable PostgreSQL database required; run tools/test-native-postgres.sh"]
 fn bounded_ready_sweep_revisits_newly_unblocked_work() {
     const WINDOW: u32 = 64;
-    const BLOCKED: u32 = 2048;
+    const FRONTIER: u32 = 2048;
 
-    let url = std::env::var("RUSTFLOW_TEST_POSTGRES").unwrap();
-    let client = || Client::connect(&url, NoTls).unwrap();
+    let mut config: Config = std::env::var("RUSTFLOW_TEST_POSTGRES")
+        .expect("fresh disposable PostgreSQL database required")
+        .parse()
+        .unwrap();
+    config
+        .connect_timeout(Duration::from_secs(5))
+        .options("-c statement_timeout=15000");
+    let client = || config.connect(NoTls).unwrap();
     let deployment = Deployment {
-        namespace: "ready-sweep".into(),
+        namespace: "workspace:r128:fedcba9876543210fedcba9876543210".into(),
         incarnation: "first".into(),
     };
     let mut admin = client();
     PostgresTasks::initialize(&mut admin, &deployment).unwrap();
     let mut producer = PostgresTasks::attach(client(), deployment.clone()).unwrap();
-    let mut consumer = PostgresTasks::attach(client(), deployment).unwrap();
+    let mut consumer = PostgresTasks::attach(client(), deployment.clone()).unwrap();
     let writer = producer.register_worker("producer").unwrap();
     let reader = consumer.register_worker("consumer").unwrap();
 
     let parent = invocation("parent-early", "first");
-    let waiting_parent = invocation("parent-pending", "first");
+    let held_parent = invocation("parent-held", "first");
     let child = invocation("blocked-0001", "first");
+    let independent = invocation("blocked-2047-independent", "first");
+    let mixed_end = invocation("blocked-2048", "first");
     let tail = invocation("tail", "first");
     producer.submit(&parent).unwrap();
-    producer.submit(&waiting_parent).unwrap();
+    producer.submit(&held_parent).unwrap();
     producer
         .submit_after(&child, None, std::slice::from_ref(&parent.id.task))
         .unwrap();
     producer.submit(&tail).unwrap();
-    let parent_admission = producer
-        .claim(&parent.id, &writer, 60_000)
+    let lost = producer
+        .claim(&held_parent.id, &writer, 1)
         .unwrap()
         .unwrap();
-    producer
-        .claim(&waiting_parent.id, &writer, 60_000)
+    let bundle = |returned| {
+        ResultBundle::new(
+            &deployment.namespace,
+            ProposedOutcome::Succeeded {
+                returned: Some(returned),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
         .unwrap()
-        .unwrap();
-    let completion = Completion {
-        fence: parent_admission.fence,
-        commit: "parent-early-commit".into(),
-        status: OutcomeStatus::Succeeded,
-        outcome: blob_digest(b"unblocks the first child"),
     };
+    let request = |admission: Admission, result: &ResultBundle| Completion {
+        commit: format!("commit-{}", admission.fence.invocation.task),
+        fence: admission.fence,
+        status: result.status(),
+        outcome: result.outcome_digest(),
+    };
+    let lost_bundle = bundle(ReturnValue::Null);
+    let lost_request = request(lost, &lost_bundle);
+    // Find the expired lease on the database clock without an expiry hint.
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let expired = consumer.expired(1).unwrap();
+        if !expired.is_empty() {
+            assert_eq!(expired, std::slice::from_ref(&held_parent.id));
+            assert_eq!(
+                consumer.recover_expired(&expired[0]).unwrap(),
+                Recovery::Held
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "lease did not expire on the database clock"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 
-    // Bulk-seed the remaining queued children against the still-active parent.
-    assert_eq!(
-        admin.execute(
-            "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, predecessors)
-             SELECT $1, $2, 'blocked-' || lpad(n::text, 4, '0'), $3, $4, $5, false, ARRAY[$6]::text[]
-             FROM generate_series(2, $7) AS t(n)",
-            &[&child.id.run, &child.id.revision, &child.definition, &child.inputs, &child.output_contract,
-                &waiting_parent.id.task, &i32::try_from(BLOCKED).unwrap()],
-        ).unwrap(),
-        u64::from(BLOCKED - 1)
-    );
+    // Preserve the large indexed continuation check. One independent task
+    // sorts just before the final blocked key in the last full window.
+    for n in 2..FRONTIER - 1 {
+        producer
+            .submit_after(
+                &invocation(&format!("blocked-{n:04}"), "first"),
+                None,
+                std::slice::from_ref(&held_parent.id.task),
+            )
+            .unwrap();
+    }
+    producer.submit(&independent).unwrap();
+    producer
+        .submit_after(&mixed_end, None, std::slice::from_ref(&held_parent.id.task))
+        .unwrap();
     admin
         .batch_execute("ANALYZE flow_native_v1.invocation")
         .unwrap();
 
+    let accept = |store: &mut PostgresTasks,
+                  worker: &str,
+                  id: &InvocationId,
+                  predecessors: &[PredecessorEvidence]| {
+        let admitted = store.claim(id, worker, 60_000).unwrap().unwrap();
+        assert_eq!(&admitted.fence.invocation, id);
+        assert_eq!(admitted.fence.worker_incarnation, worker);
+        assert_eq!(admitted.fence.epoch, 1);
+        assert_eq!(admitted.predecessors, predecessors);
+        let result = bundle(ReturnValue::Null);
+        let completion = request(admitted, &result);
+        let receipt = store.complete_bundle(&completion, &result).unwrap();
+        assert_eq!(receipt.completion, completion);
+        (receipt, result)
+    };
+    let parent_admission = producer
+        .claim(&parent.id, &writer, 60_000)
+        .unwrap()
+        .unwrap();
     let mut after = None;
-    for end in (WINDOW..=BLOCKED).step_by(WINDOW as usize) {
+    for end in (WINDOW..FRONTIER).step_by(WINDOW as usize) {
         let page = consumer.ready(after.as_ref(), WINDOW).unwrap();
         let last = invocation(&format!("blocked-{end:04}"), "first").id;
         assert_eq!(
@@ -402,22 +463,54 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
                     .unwrap()
                     .is_none()
             );
-            // This commit unblocks the first candidate behind the sweep cursor.
-            producer.complete(&completion).unwrap();
             assert_indexed_candidate_window(&mut admin, page.next.as_ref().unwrap(), WINDOW);
         }
         after = page.next;
     }
+    let mixed = consumer.ready(after.as_ref(), WINDOW).unwrap();
     assert_eq!(
-        consumer.ready(after.as_ref(), WINDOW).unwrap(),
+        mixed,
+        ReadyPage {
+            ready: vec![independent.id],
+            scanned: WINDOW,
+            next: Some(mixed_end.id.clone()),
+        }
+    );
+    let duplicate = producer.ready(after.as_ref(), WINDOW).unwrap();
+    assert_eq!(duplicate, mixed);
+    let independent_result = accept(&mut consumer, &reader, &mixed.ready[0], &[]);
+    // The producer retained the same candidate before acceptance. Its stale
+    // discovery must not authorize another dispatch or acceptance event.
+    assert!(
+        producer
+            .claim(&duplicate.ready[0], &writer, 60_000)
+            .unwrap()
+            .is_none()
+    );
+
+    // An ordinary acceptance unblocks an earlier key. No actor listens for a
+    // hint; the old sweep finishes from the last scanned (filtered) key.
+    let parent_bundle = bundle(ReturnValue::Bool(false));
+    let completion = request(parent_admission, &parent_bundle);
+    let parent_receipt = producer
+        .complete_bundle(&completion, &parent_bundle)
+        .unwrap();
+    let last = consumer.ready(mixed.next.as_ref(), WINDOW).unwrap();
+    assert_eq!(
+        last,
         ReadyPage {
             ready: vec![tail.id],
             scanned: 1,
             next: None,
         }
     );
+    let tail_result = accept(&mut consumer, &reader, &last.ready[0], &[]);
 
-    let fresh = consumer.ready(None, WINDOW).unwrap();
+    drop(consumer);
+    let mut reopened = PostgresTasks::attach(client(), deployment.clone()).unwrap();
+    let replacement = reopened.register_worker("consumer").unwrap();
+    assert_ne!(reader, replacement);
+    let fresh = reopened.ready(None, WINDOW).unwrap();
     assert_eq!(
         fresh,
         ReadyPage {
@@ -426,15 +519,57 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
             next: Some(invocation("blocked-0064", "first").id),
         }
     );
-    let admitted = consumer.claim(&child.id, &reader, 60_000).unwrap().unwrap();
-    assert_eq!(admitted.fence.epoch, 1);
-    assert_eq!(
-        admitted.predecessors,
-        [PredecessorEvidence {
+    let child_result = accept(
+        &mut reopened,
+        &replacement,
+        &fresh.ready[0],
+        &[PredecessorEvidence {
             task: parent.id.task,
             commit: completion.commit,
             outcome: completion.outcome,
-        }]
+        }],
+    );
+    assert_eq!(
+        reopened.recover_expired(&held_parent.id).unwrap(),
+        Recovery::Held
+    );
+    for never_ready in [&held_parent.id, &mixed_end.id] {
+        assert!(
+            reopened
+                .claim(never_ready, &replacement, 60_000)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(matches!(
+        producer.complete_bundle(&lost_request, &lost_bundle),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(reopened.lookup(&lost_request.commit).unwrap(), None);
+    let accepted = [
+        child_result,
+        independent_result,
+        (parent_receipt, parent_bundle),
+        tail_result,
+    ];
+    assert_eq!(
+        reopened.pending_outcomes(16).unwrap(),
+        accepted
+            .each_ref()
+            .map(|(receipt, _)| receipt.completion.commit.as_str()),
+    );
+    for (receipt, result) in accepted {
+        let commit = &receipt.completion.commit;
+        assert_eq!(reopened.lookup_bundle(commit).unwrap(), Some(result));
+        assert_eq!(reopened.lookup(commit).unwrap(), Some(receipt));
+    }
+    // Four unique acceptances plus the original held attempt, no redispatch.
+    assert_eq!(
+        admin
+            .query_one("SELECT count(*) FROM flow_native_v1.attempt", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        5,
     );
 }
 
