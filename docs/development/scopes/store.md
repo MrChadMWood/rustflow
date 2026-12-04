@@ -18,6 +18,39 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### SQLite shared resource admission (R32-S24)
+
+For a native ordinary task requiring both placement and exclusion, a trusted
+submitter uses `SqliteTaskStore::submit_scoped_placed` to pin its `TaskPlacement`
+and its complete `WriteSet` in one transaction. Worker capability determines
+eligibility; the resource key is a separate, namespace-local exclusion among
+participating invocations, even across runs. No special maintenance invocation
+or dispatch permission is needed. The ordinary `claim` checks both and creates
+the reservation with the attempt. A compatible claimant finding an overlapping
+reservation gets no claim. A scoped invocation must hold on loss; a normal
+successful `complete_bundle` releases its reservation atomically with the
+receipt and outcome event. Failure or lease expiry alone does not release it.
+
+`ordinary_compaction_and_ingestion_share_resource_admission` uses two native
+store connections and separate workers. The trusted in-process bodies compact
+and load the same disposable SQLite warehouse outside the native transaction.
+The load cannot claim before the compaction's successful acceptance. The
+compaction retains an ordinary `None` result with no asset materialization.
+Changing the queued resource declaration conflicts; exact completion replay
+returns the original receipt, while a changed valid outcome under the same
+commit conflicts without changing persisted state.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  CARGO_TARGET_DIR=target/s24-private \
+  cargo test --offline --locked -j1 -p flow-store --lib ordinary_compaction_and_ingestion_share_resource_admission
+```
+
+This is native SQLite evidence, not installed SDK/CLI or PostgreSQL evidence.
+The exclusion does not control unregistered writers or fence external writes,
+and acceptance is not atomic with the warehouse. The fixture does not
+compact RustFlow history or claim source checkpoint or asset coverage.
+
 ### Combined PostgreSQL deployment format (internal)
 
 Provision a fresh, independently allocated database, deployment incarnation,

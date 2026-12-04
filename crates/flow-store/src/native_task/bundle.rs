@@ -56,10 +56,11 @@ pub(super) fn decode_retained_bundle(
 }
 
 impl SqliteTaskStore {
-    /// Accept an ordinary successful null/false result for a prebound invocation.
-    /// The store namespace must be the bundle's stable workspace ID. The caller
-    /// must not use this path for work requiring semantic publication or resource
-    /// admission. Digest-only completion is a distinct request, not a replay.
+    /// Accept an ordinary successful inline result without outputs or checks.
+    /// The store namespace must be the bundle's stable workspace ID. Required
+    /// resource admission must already have happened at claim; any prebound
+    /// exclusion releases with acceptance. This path does not publish semantic
+    /// outputs. Digest-only completion is a distinct request, not a replay.
     pub fn complete_bundle(
         &mut self,
         completion: &Completion,
