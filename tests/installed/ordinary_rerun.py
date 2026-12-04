@@ -142,6 +142,81 @@ SENTINEL = "Installed selected-rerun fixture: import probe 86d71120."
 sys.addaudithook(observe)
 """
 
+YAML_PYTHON = b'''\
+"""Installed selected-rerun fixture: import probe 86d71120."""
+
+import os
+from pathlib import Path
+
+
+def record(name):
+    with Path(f"{name}.effect").open("a", encoding="utf-8") as effect:
+        effect.write(name + "\\n")
+
+
+def A():
+    record("A")
+    return 99 if Path("ready").exists() else False
+
+
+def B(a):
+    record("B")
+    assert a is False
+    if not Path("ready").exists():
+        raise ValueError("deliberate fixture failure")
+    return 41
+
+
+def C(b):
+    record("C")
+    assert type(b) is int and b == 41
+    if Path("lose-c").exists():
+        os._exit(23)
+    return b + 1'''.replace(b"\n", b"\r\n")
+
+YAML_DAG = b"""\
+schema_version: 1
+dag_id: linked
+producers:
+  A:
+    callable: tasks.A
+  B:
+    callable: tasks.B
+    inputs:
+      a: {task: A, output: result}
+  C:
+    callable: tasks.C
+    inputs:
+      b: {task: B, output: result}
+""".replace(b"\n", b"\r\n")
+
+YAML_SDK = """\
+import json
+import sys
+from flow_sdk import local
+
+action, source, yaml, backend, database, *destination = sys.argv[1:]
+postgres = backend == "postgres"
+try:
+    if action == "rerun":
+        options = {"postgres": postgres} if postgres else {"from_db": database}
+        if not destination:
+            options["dry_run"] = True
+        else:
+            options["target_database" if postgres else "db"] = destination[0]
+        report = local.rerun(source, yaml=yaml, tasks=["C"], include_upstream=True, **options)
+    else:
+        options = {"postgres": postgres} if postgres else {"db": database}
+        report = local.resume_linked(source, yaml=yaml, **options)
+except local.LocalRunIncomplete as error:
+    print(json.dumps(error.report))
+    sys.exit(1)
+except local.LocalCommandError as error:
+    print(error, file=sys.stderr)
+    sys.exit(2)
+print(json.dumps(report))
+"""
+
 
 def install(root, wheel, env):
     venv = root / "venv"
@@ -239,6 +314,184 @@ def check_plan(dry, identity, revision, selected, reused):
         f"unexpected selection or exact receipt set: {lineage}",
     )
     return lineage
+
+
+def check_yaml_linked(root, flow, python, env, *, postgres=None, read_facts=facts):
+    """Share the exact scalar and receipt assertions across both native stores."""
+    cwd = root / "yaml-linked"
+    cwd.mkdir()
+    source, manifest = cwd / "tasks.py", cwd / "dag.yaml"
+    source.write_bytes(YAML_PYTHON)
+    manifest.write_bytes(YAML_DAG)
+    imports = cwd / "source-imports"
+    authoring = [source, "--yaml", manifest]
+    names = ("yaml_parent", "yaml_target", "yaml_interrupted")
+    parent, target, interrupted = names if postgres else (
+        cwd / f"{name}.sqlite" for name in names
+    )
+
+    def storage(db):
+        return ["--postgres"] if postgres else ["--db", db]
+
+    def destination(db):
+        return ["--target-database", db] if postgres else ["--db", db]
+
+    def snapshot(db):
+        if postgres:
+            return postgres.snapshot(db)
+        if not db.exists():
+            return tuple(cwd.glob(f"{db.name}*"))
+        return db_snapshot(db, ignore_empty_wal=True)
+
+    def invoke(label, argv, *, at=parent, code=0):
+        if postgres:
+            return postgres.command(label, argv, cwd=cwd, env=postgres.flow_env(at), code=code)
+        return command(label, argv, cwd, env, code=code)
+
+    def sdk(action, db, *target_arg):
+        return [
+            python, "-I", "-c", YAML_SDK, action, source, manifest,
+            "postgres" if postgres else "sqlite", db, *target_arg,
+        ]
+
+    if postgres:
+        for db in names:
+            postgres.sql("postgres", f"CREATE DATABASE {db}")
+    empty = {db: snapshot(db) for db in (target, interrupted)}
+    original = invoke("YAML original", [flow, "run", *authoring, *storage(parent)], code=1)
+    check_report(
+        original,
+        {"A": ("succeeded", False), "B": ("failed", NO_VALUE), "C": ("blocked", NO_VALUE)},
+    )
+    effects = {"A": 1, "B": 1}
+    check_effects(cwd, effects)
+    imported = imports.read_bytes()
+    retained = snapshot(parent)
+    identity, run, revision, receipts = read_facts(parent)
+    require(receipts.keys() == {"A"}, "unexpected YAML parent successes")
+    (cwd / "ready").touch()
+
+    select = [
+        flow, "rerun", *authoring, *(storage(parent) if postgres else ["--from-db", parent]),
+        "--task", "B", "--include-downstream",
+    ]
+    execute = [*select, *destination(target)]
+    dry_args = [*select, "--dry-run"]
+    for file, exact, edit in (
+        (source, YAML_PYTHON, b"\r\n# Python bytes changed"),
+        (manifest, YAML_DAG, b"# YAML bytes changed\r\n"),
+    ):
+        file.write_bytes(exact + edit)
+        try:
+            for argv in (dry_args, execute, sdk("rerun", parent, target)):
+                require(not invoke(f"rerun drift: {file.name}", argv, code=2),
+                        "changed authoring returned a rerun report")
+            require(snapshot(target) == empty[target], "drift changed the fresh target")
+            require(snapshot(parent) == retained, "drift changed the original")
+        finally:
+            file.write_bytes(exact)
+
+    artifacts = cwd / "artifacts"
+    artifacts.mkdir(mode=0o700)
+    for flags in (
+        ["--asset", "sales:daily"],
+        ["--repair-source", source, "--repair-task", "B"],
+        ["--artifact-root", artifacts],
+        ["--placement", source],
+        ["--deferral"],
+    ):
+        require(not invoke(f"YAML rerun excludes {flags[0]}", [*execute, *flags], code=2),
+                "unsupported YAML combination returned a rerun report")
+
+    dry = json.loads(invoke("YAML CLI dry-run", dry_args))
+    lineage = check_plan(dry, identity, revision, ["B", "C"], {"B": {"A": receipts["A"]}})
+    require(
+        json.loads(invoke("YAML SDK upstream dry-run", sdk("rerun", parent))) == dry,
+        "YAML CLI downstream and SDK upstream disagree",
+    )
+    require(not list(artifacts.iterdir()), "refusal initialized an artifact root")
+    require(imports.read_bytes() == imported, "YAML refusal or dry-run imported Python")
+    require(snapshot(target) == empty[target] and snapshot(interrupted) == empty[interrupted],
+            "YAML refusal or dry-run left target state")
+    check_effects(cwd, effects)
+
+    def report(stdout, expected):
+        result = json.loads(stdout)
+        require(result.pop("rerun") == lineage, "YAML linked lineage drift")
+        check_report(json.dumps(result), expected)
+
+    def linked_facts(db, successes):
+        target_id, target_run, target_revision, success = read_facts(db)
+        require(
+            target_run == run and target_revision == lineage["revision"]
+            and target_id["namespace"] == identity["namespace"]
+            and target_id["incarnation"] != identity["incarnation"]
+            and success.keys() == set(successes),
+            "wrong linked target identity or accepted receipts",
+        )
+        return target_id, target_run, target_revision, success
+
+    complete = {"B": ("succeeded", 41), "C": ("succeeded", 42)}
+    report(invoke("YAML SDK execute", sdk("rerun", parent, target)), complete)
+    completed_facts = linked_facts(target, {"B", "C"})
+    check_effects(cwd, {"A": 1, "B": 2, "C": 1})
+
+    # C cannot enter until B's acceptance is durable. Lose C after its
+    # observable effect; restarting must preserve B, not repeat uncertain C.
+    lose_c = cwd / "lose-c"
+    lose_c.touch()
+    invoke("lose final YAML worker", [*select, *destination(interrupted)], code=2)
+    lose_c.unlink()
+    held = {**complete, "C": ("held", NO_VALUE)}
+    report(invoke("inspect interrupted YAML", [flow, "inspect", *storage(interrupted)],
+                  at=interrupted), held)
+    stopped_facts = linked_facts(interrupted, {"B"})
+    effects = {"A": 1, "B": 3, "C": 2}
+    check_effects(cwd, effects)
+    require(snapshot(parent) == retained, "linked executions changed YAML parent history")
+    if postgres:
+        postgres.sql("postgres", f"DROP DATABASE {parent}")
+    else:
+        parent.rename(cwd / "offline.sqlite")
+        require(not parent.exists(), "SQLite parent remains available")
+
+    def resume(db):
+        return [flow, "resume-linked", *authoring, *storage(db)]
+
+    before = snapshot(interrupted)
+    imported = imports.read_bytes()
+    for file, exact in ((source, YAML_PYTHON), (manifest, YAML_DAG)):
+        file.write_bytes(exact + b"\r\n# linked byte drift\r\n")
+        try:
+            for argv in (resume(interrupted), sdk("resume", interrupted)):
+                require(not invoke(f"linked drift: {file.name}", argv, at=interrupted, code=2),
+                        "changed authoring returned a linked report")
+            require(snapshot(interrupted) == before, "linked drift mutated the target")
+        finally:
+            file.write_bytes(exact)
+    for flags in (
+        ["--repair-source", source], ["--artifact-root", artifacts],
+        ["--placement", source], ["--deferral"],
+    ):
+        require(not invoke(f"YAML linked excludes {flags[0]}", [*resume(interrupted), *flags],
+                           at=interrupted, code=2),
+                "unsupported YAML combination returned a linked report")
+    require(snapshot(interrupted) == before, "unsupported YAML combination changed target")
+    require(imports.read_bytes() == imported, "linked refusal imported Python")
+    check_effects(cwd, effects)
+
+    report(invoke("YAML CLI reopen after worker loss", resume(interrupted),
+                  at=interrupted, code=1), held)
+    report(invoke("YAML SDK reopen after worker loss", sdk("resume", interrupted),
+                  at=interrupted, code=1), held)
+    report(invoke("YAML CLI reopen completed target", resume(target), at=target), complete)
+    report(invoke("YAML SDK reopen completed target", sdk("resume", target), at=target), complete)
+    require(linked_facts(interrupted, {"B"}) == stopped_facts, "interrupted receipt changed")
+    require(linked_facts(target, {"B", "C"}) == completed_facts, "completed receipts changed")
+    require(imports.read_bytes() == imported, "linked reopen imported Python without eligible work")
+    require(source.read_bytes() == YAML_PYTHON and manifest.read_bytes() == YAML_DAG,
+            "authoring bytes were rewritten")
+    check_effects(cwd, effects)
 
 
 def check_selection(
@@ -811,6 +1064,7 @@ def main():
             check_successful_downstream(root, flow, env)
             check_closure(root, flow, python, env)
             check_held(root, flow, python, env)
+            check_yaml_linked(root, flow, python, env)
     except (
         AssertionError,
         KeyError,

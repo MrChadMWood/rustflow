@@ -63,9 +63,24 @@ The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
 
+To create a separate [selected revision](ordinary-rerun.md) rather than
+continue the original, use the same two files:
+
+```sh
+flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --dry-run
+flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --db selected.sqlite
+flow resume-linked tasks.py --yaml dag.yaml --db selected.sqlite
+```
+
+The dry run reports the exact retained `read_flag` receipt; only `summarize`
+is selected here. Linked continuation reads the target, not the parent, and
+does not reset failures, cancellations or holds. Use `yaml="dag.yaml"` with
+`flow_sdk.local.rerun` and `flow_sdk.local.resume_linked` as well. The same
+scalar path works on [local PostgreSQL](postgres-preview.md#rerun-named-tasks-in-a-separate-database).
+
 Each producer names a matching top-level function without decorators. The
 supported output is `result`, with an ordinary `None`, Boolean, or signed
-64-bit integer value. This route does not support YAML rerun, linked resume
-or repair, materialization, artifacts, assets, retries, deadlines, deferral,
+64-bit integer value. This route does not support repair, materialization,
+artifacts, assets (including selection seeds), retries, deadlines, deferral,
 placement, groups, mapped inputs, or prepared projects. Existing
 Python-authored routes are unchanged.

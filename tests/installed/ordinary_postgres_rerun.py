@@ -7,10 +7,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, require
-from ordinary_rerun import check_effects, check_plan, install
+from ordinary_rerun import check_effects, check_plan, check_yaml_linked, install
 from postgres_preview import Journey
 
 SDK = """\
@@ -278,6 +279,10 @@ def main():
                 check_selection(journey, "cli", False, via_sdk=False)
                 check_selection(journey, "sdk", None, via_sdk=True)
                 check_uncertainty(journey)
+                check_yaml_linked(
+                    root, journey.flow, journey.flow.with_name("python"), journey.env,
+                    postgres=journey, read_facts=partial(facts, journey),
+                )
     except (
         AssertionError,
         KeyError,

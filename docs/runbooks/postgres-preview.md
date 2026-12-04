@@ -91,6 +91,11 @@ is not needed. Exact sources and retained pins are checked before workers
 register. Accepted results and holds are not reset. Keep one authoritative
 target; restarting a runner does not establish that a previous task stopped.
 
+For an [ordinary scalar YAML DAG](ordinary-yaml.md), add `--yaml dag.yaml`
+(`yaml="dag.yaml"` in the SDK) to both forms of `rerun` and to `resume-linked`.
+Keep both original files byte-for-byte; YAML does not support repair, asset
+seeds or artifacts. The same source and target DSN rules apply.
+
 ## Use bounded local byte artifacts
 
 On the same host, opt in with `--artifact-root /absolute/private/cas` on
