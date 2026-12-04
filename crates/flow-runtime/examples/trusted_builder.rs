@@ -82,6 +82,7 @@ fn run(args: &[String]) -> Result<Value, Error> {
         scratch,
         interpreter,
         installed,
+        reviewed_sdk,
         control,
     ] = args
         && mode == "reviewed-named-decoder-fixture"
@@ -95,6 +96,7 @@ fn run(args: &[String]) -> Result<Value, Error> {
             Path::new(scratch),
             Path::new(interpreter),
             Path::new(installed),
+            Path::new(reviewed_sdk),
             control,
         );
     }

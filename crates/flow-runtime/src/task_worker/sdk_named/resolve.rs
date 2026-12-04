@@ -32,6 +32,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
+#[doc(hidden)]
+#[path = "reviewed_decoder.rs"]
+pub mod reviewed_decoder;
+
 const CAPABILITY: &str = "task.native-resolve.v1";
 const REFUSED: Error = Error("NAMED_NATIVE_PREIMPORT_REFUSED");
 const UNKNOWN: Error = Error("NAMED_RESOLVE_UNKNOWN");
@@ -75,6 +80,11 @@ enum Release<'a> {
         before_release: Box<dyn FnOnce() -> Result<(), Error> + 'a>,
     },
     Approved(ApprovalCheck<'a>),
+    #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
+    Reviewed {
+        deadline: Instant,
+        approval: ApprovalCheck<'a>,
+    },
 }
 
 impl Release<'_> {
@@ -353,15 +363,40 @@ impl PreparedSdkNamedProducer {
     }
 }
 
-struct ProducerExchange<'a> {
-    loader: super::NamedSdkLoader,
+trait ExchangeLoader {
+    fn task(&self) -> &Value;
+    fn sdk_description(&self) -> &Value;
+    fn sealed_sdk(&self) -> Result<File, Error>;
+    fn executor(&self) -> Option<&str>;
+}
+
+impl ExchangeLoader for super::NamedSdkLoader {
+    fn task(&self) -> &Value {
+        self.task()
+    }
+
+    fn sdk_description(&self) -> &Value {
+        self.package().description()
+    }
+
+    fn sealed_sdk(&self) -> Result<File, Error> {
+        self.package().sealed_file()
+    }
+
+    fn executor(&self) -> Option<&str> {
+        self.installed_executor.as_deref()
+    }
+}
+
+struct ProducerExchange<'a, L> {
+    loader: L,
     selector: Value,
     authority: ProducerAuthority<'a>,
     writers: Vec<File>,
     input: Option<(Value, File)>,
 }
 
-impl<'a> ProducerExchange<'a> {
+impl<'a, L: ExchangeLoader> ProducerExchange<'a, L> {
     fn run(
         self,
         native: &SqliteTaskStore,
@@ -373,6 +408,8 @@ impl<'a> ProducerExchange<'a> {
         let probe = match &release {
             Release::Fixture { probe, .. } => *probe,
             Release::Approved(_) => ResolveProbe::Exact,
+            #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
+            Release::Reviewed { .. } => ResolveProbe::Exact,
         };
         let evidence = self.authority.verify(native)?;
         let invoke = !matches!(self.authority, ProducerAuthority::Resolve(_));
@@ -400,7 +437,7 @@ impl<'a> ProducerExchange<'a> {
         let pin = flow_model::json::parse(evidence.origin_pin(), profile.limits)?;
         let loader = &pin[1]["loader"];
         if request["bootstrap"]["interpreter_digest"] != loader["interpreter_digest"]
-            || location.hello()?["paths"] != self.loader.package().description()["python_paths"]
+            || location.hello()?["paths"] != self.loader.sdk_description()["python_paths"]
         {
             return Err(REFUSED);
         }
@@ -421,19 +458,18 @@ impl<'a> ProducerExchange<'a> {
         let project = source_handle::seal(source)?;
         let executor_source = if invoke {
             self.loader
-                .installed_executor
-                .as_deref()
+                .executor()
                 .unwrap_or(python_worker::NAMED_TASK_SOURCE)
         } else {
             python_worker::TASK_SOURCE
         };
         let executor = source_handle::seal(executor_source)?;
-        let sdk = self.loader.package().sealed_file()?;
+        let sdk = self.loader.sealed_sdk()?;
         task.as_object_mut().ok_or(REFUSED)?.remove("source_utf8");
         task["source_handle"] = source_handle::description(source)?;
         task["executor"] = json!({"source_handle": source_handle::description(executor_source)?,
             "source_digest": identity::blob_digest(executor_source.as_bytes())});
-        task["authoring"] = self.loader.package().description().clone();
+        task["authoring"] = self.loader.sdk_description().clone();
         if probe == ResolveProbe::Sdk {
             task["authoring"]["sha256"] =
                 "sha256:0000000000000000000000000000000000000000000000000000000000000000".into();
@@ -484,6 +520,18 @@ impl<'a> ProducerExchange<'a> {
         let argv0 = location.executable.to_str().ok_or(REFUSED)?;
         let deadline =
             (Instant::now() + budget.timeout).min(lease_deadline(evidence.lease_until_ms())?);
+        #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
+        let deadline = match &release {
+            Release::Reviewed {
+                deadline: cutoff, ..
+            } => deadline.min(*cutoff),
+            _ => deadline,
+        };
+        #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
+        let reviewed = matches!(&release, Release::Reviewed { .. });
+        #[cfg(not(all(target_os = "linux", feature = "named-decoder-fixture")))]
+        let reviewed = false;
+        left(deadline)?;
         let mut child = OwnedChild(
             location
                 .command(&image, argv0)
@@ -544,6 +592,8 @@ impl<'a> ProducerExchange<'a> {
                 None
             }
             Release::Approved(approval) => Some(approval),
+            #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
+            Release::Reviewed { approval, .. } => Some(approval),
         };
         let live = self.authority.verify(native)?;
         if live.fence() != fence || live.origin_pin() != evidence.origin_pin() {
@@ -631,15 +681,21 @@ impl<'a> ProducerExchange<'a> {
                     ..budget
                 },
             )?;
-            reply_sizes(&reply.receive(1).map_err(|_| UNKNOWN)?.envelope)?
+            reply
+                .receive(1)
+                .map_err(|_| UNKNOWN)
+                .and_then(|reply| reply_sizes(&reply.envelope))
         } else {
-            BTreeMap::new()
+            Ok(BTreeMap::new())
         };
+        // The reviewed fixture distinguishes an explicit child refusal from
+        // an ambiguous exchange for its pre-body substitution probes only.
+        let sizes = if reviewed { sizes } else { Ok(sizes?) };
         loop {
             left(release_deadline).map_err(|_| UNKNOWN)?;
             if let Some(exit) = child.0.try_wait().map_err(|_| UNKNOWN)? {
                 return match exit.code() {
-                    Some(0) => Ok((self.authority, sizes)),
+                    Some(0) => sizes.map(|sizes| (self.authority, sizes)),
                     Some(125) => Err(REFUSED),
                     _ => Err(UNKNOWN),
                 };
