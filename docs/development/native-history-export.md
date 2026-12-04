@@ -409,29 +409,44 @@ definitively missing directory entry matches `absent`.
    state, not evidence that no bytes were written. Catalog capture accepts
    only ACKed pins, not a pre-ACK recovery read.
 
-**Future inactive restore and activation.** Under the guard, reconcile unfinished
-switches against the same destination and archive before deactivation, or
-refuse the handoff. Verify the resulting head against the registered head.
-Deactivate the bound file, then use `restore_inactive` on that file only,
-to a fresh target. In addition to native validation,
-verify the catalog intents' original SQL batch identities and ACK pins
-against the copy. Add a bounded read of the single outstanding reservation
-that works inactive (using `outbox::load_batch`, not `reserve_history`).
+**Inactive restore preflight (offline fixture only).** Under the guard, refuse
+unresolved switches before deactivation and verify the served head against the
+registered head. Deactivate the bound file, then use `restore_inactive` on that
+file only, to a fresh target. In addition to native validation, verify the
+catalog intents' original SQL batch identities and ACK pins against the copy.
+The fixture checks up to 16 completed intents, refusing overflow, and reads at
+most one outstanding reservation on each inactive file using
+`outbox::load_batch`, not `reserve_history`.
 Compare its exact source, batch ID and members on both files; if its
 manifest is present, verify its references without publishing or ACKing it.
 Preserve the sidecar rather than copying it with, or rolling it back to,
 a SQL snapshot.
-Commit a handoff intent naming the old file/incarnation and exact validated
-inactive target *before* native activation. Hold the guard through native
-activation and a sidecar completion binding the new tuple. Keep the target
-private from worker admission and refuse new scoped publication while the
-handoff is incomplete. After a crash, the exact target is either inactive
-with the old incarnation (retry activation) or active with a valid fresh
-incarnation from this handoff (finish the sidecar binding without activating
-again). This inference needs exclusive lifecycle ownership and unchanged
-file identities. Refuse any other combination. An inactive copy left before
-handoff intent has no activation authority. The old file stays inactive;
-original batch and root identities survive.
+
+**Missing activation join.** `activate_restored` generates the new incarnation
+inside its native transaction and returns it only after commit. The active
+deployment and `deployment_history` show that native activation happened, not
+which sidecar intent authorized it. Even an unchanged target inode with exact
+retained history is not an authoritative fresh pin. The offline fixture discards
+the raw activation return and verifies that the original binding refuses both
+the checked file and a separately activated exact copy, including substitution
+at the enrolled pathname. Raw activation in that fixture is a fault injection,
+not a managed operation or a lost-reply recovery path.
+
+The smallest missing join is a private native activation that consumes an
+independently allocated fresh incarnation from an already durable scoped intent.
+The intent must bind that exact pin to the old file/incarnation and validated
+target locator/inode. Under the same guard, the native transaction must check
+the old inactive identity and fresh pin and retain the pin atomically with
+the existing activation effects. On reopen, with the original still inactive,
+only the exact target and either (a) its old inactive identity, allowing the
+same authorized transition, or (b) its precommitted fresh active identity,
+allowing sidecar completion without another activation, may proceed. Other
+combinations refuse. An inactive copy left before durable intent has no
+activation authority; discovering or copying a file does not supply it.
+The target stays private from worker admission until completion. The scoped
+lifecycle remains disabled outside the fixture: there is no sidecar schema
+change, no production deactivation path that leaves the scope stranded, and
+no implicit adoption of a native active file.
 
 ### Ordered producer/consumer example
 
@@ -474,8 +489,12 @@ independent guard and the raw native lifecycle write at the rename
 boundary. The composition fixture verifies the original run pages,
 manifest copy and Parquet pin after a successor, and rejects a different
 run's batch. Legacy composition also checks unregistered success and
-refusal. These tests do not simulate physical power loss or prove inactive
-handoff, HTTP deployment, reclamation or the full R32-M5-03/M5-04 exits.
+refusal. The `restore_handoff` fixtures additionally check inactive SQL copy,
+catalog and pending-batch preservation, refusal before deactivation for an
+unresolved switch or unregistered head, and refusal to bind a file after loss
+of the raw activation return. They do not prove completed inactive handoff
+to a fresh scoped authority, physical power loss, HTTP deployment,
+reclamation or the full R32-M5-03/M5-04 exits.
 
 ```sh
 cargo test --offline --locked -j2 -p flow-store --lib native_history::tests::

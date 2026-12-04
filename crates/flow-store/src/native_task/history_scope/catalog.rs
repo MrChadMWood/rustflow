@@ -400,6 +400,47 @@ fn last_head(conn: &Connection) -> Result<Option<ObjectPin>> {
         .transpose()
 }
 
+// Until activation can consume an exact precommitted pin, this remains a
+// fixture-only preflight: do not expose a lifecycle that strands a deployment.
+#[cfg(test)]
+impl ScopeGuard {
+    pub(super) fn check_restore_catalog(
+        &self,
+        native: &SqliteTaskStore,
+        copy: &SqliteTaskStore,
+    ) -> Result<()> {
+        self.verify()?;
+        let conn = self.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let dst = &self.opened.guard.dir;
+        require(!pending(&conn)? && head_matches(dst, last_head(&conn)?.as_ref())?)?;
+        let mut statement =
+            conn.prepare("SELECT generation FROM catalog_completion ORDER BY sequence LIMIT 17")?;
+        let mut rows = statement.query([])?;
+        let mut remaining = 16;
+        while let Some(row) = rows.next()? {
+            require(remaining > 0)?;
+            remaining -= 1;
+            let id: String = row.get(0)?;
+            let (request, capture, candidate, complete) =
+                retained_intent(&conn, &id)?.ok_or(CommandError::Format)?;
+            require(complete && request.generation == id)?;
+            request.validate()?;
+            verify_candidate(dst, &id, &capture, &candidate)?;
+            let batches = request
+                .batches
+                .iter()
+                .map(|batch| {
+                    let original = native.history_batch(batch)?.ok_or(CommandError::Format)?;
+                    require(copy.history_batch(batch)?.as_ref() == Some(&original))?;
+                    Ok(original)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            require(self.catalog_archives(&id, &batches)?.0 == capture.archives)?;
+        }
+        self.verify()
+    }
+}
+
 fn open_subdir(parent: &File, name: &str) -> Result<File> {
     let dir = fs::openat(parent, name, DIR_FLAGS, Mode::empty())
         .map_err(io_error)?

@@ -3,6 +3,8 @@ use crate::native_task::CatalogAcceptedRun;
 use catalog::Boundary;
 use serde_json::json;
 
+mod restore_handoff;
+
 fn selection(f: &Fixture, scope: &str, task: &str) -> String {
     f.accept(task);
     let pin = f.acquire(scope).unwrap().export_next(1).unwrap().unwrap();
