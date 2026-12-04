@@ -2,9 +2,9 @@
 
 import json
 
-from ._local_deferral import CHECKPOINT_LIMIT, _Defer, _declarations
+from ._local_deferral import CHECKPOINT_LIMIT, _declarations
 from ._local_worker import _HEX_DIGITS, _execute, main
-from .local import _decode, _scalar, _task_entries, _version_one
+from .local import _Defer, _decode, _scalar, _task_entries, _version_one
 
 
 def _decode_candidate(raw):
