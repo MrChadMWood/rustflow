@@ -80,7 +80,12 @@ fn seed(
             expected_revision: revision - 1,
             next_cursor: blob_digest(b"cursor"),
             schema: schema.clone(),
-            window: blob_digest(if revision == 4 { b"Tuesday" } else { b"other" }),
+            window: blob_digest(match revision {
+                1 => b"Wednesday",
+                3 => b"Thursday",
+                4 => b"Tuesday",
+                _ => b"other",
+            }),
         };
         let run = format!("capture-{revision}");
         if revision == 2 {
@@ -501,6 +506,294 @@ fn ordered_claim_waits_then_reserves_after_exact_scoped_confirmation() {
     store.deactivate().unwrap();
     assert!(SqliteTaskStore::restore_inactive(&path, &scratch.path().join("copy")).is_err());
     assert!(store.activate_restored().is_err());
+}
+
+#[test]
+fn required_capture_day_waits_after_failed_acceptance_until_exact_reconciliation() {
+    use crate::destination_inbox::{Inbox, InboxTerminal};
+    use flow_model::{
+        native_consumption::{
+            ConsumptionReconciliationHistory, ProtectedConsumptionHistory,
+            ProtectedConsumptionIntent, ProtectedConsumptionReconciliation, ReconcileConsumption,
+            protected_admission,
+        },
+        native_hold::HoldReason,
+    };
+
+    let scratch = Scratch::new("ordered-failed-day");
+    let path = scratch.path().join("coord");
+    let mut first_worker = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let authority = first_worker.deployment().clone();
+    let first_worker_id = first_worker.register_worker("wednesday").unwrap();
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let schema = seed(&mut first_worker, &first_worker_id, &artifacts, 3);
+    let head = first_worker.checkpoint("orders").unwrap();
+    let policy = blob_digest(b"strict-wait-for-repair");
+    let scope = ConsumptionScope::new(WS, "ordered", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let initial = InitialBoundary {
+        revision: 1,
+        commit: "capture-1",
+    };
+    let edge = CaptureOrderSuffix {
+        prior: initial,
+        first: InitialBoundary {
+            revision: 3,
+            commit: "capture-3",
+        },
+    };
+    let input = |commit| [first_worker.materializations(commit).unwrap().remove(0).id];
+    let wed_input = input(initial.commit);
+    let thu_input = input(edge.first.commit);
+    let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
+    let request = |inputs, after| CaptureSelectionRequest {
+        consumer: "ordered",
+        target: "warehouse",
+        target_incarnation: "v1",
+        generation: NonZeroU64::MIN,
+        source: "orders",
+        cut: 3,
+        policy: &policy,
+        after,
+        limit: 1,
+        readers: &readers,
+        exact_inputs: Some(inputs),
+    };
+    let wed = request(&wed_input, 0);
+    let thu = request(&thu_input, 2);
+    first_worker
+        .bind_ordered_capture_scope(&authority, &scope, "orders", &policy, initial)
+        .unwrap();
+    let key = |s| StableKey::new(s).unwrap();
+    let mut declare = |day, request: &CaptureSelectionRequest, boundary| {
+        // Separate destination partitions: Wednesday's reservation must not
+        // independently exclude Thursday's writes.
+        let writes = WriteSet::new(key(WS), &[WriteScope::Resource(key(day))]).unwrap();
+        let id = invocation(day, blob_digest(b"unused")).id;
+        first_worker
+            .submit_ordered_gated_consumption(
+                id.clone(),
+                blob_digest(b"delivery-definition"),
+                &scope,
+                &ExactCaptureRequest::from_request(request).unwrap(),
+                boundary,
+                &writes,
+            )
+            .unwrap();
+        let selection = first_worker.plan_capture_inputs(request).unwrap();
+        let operation = scope
+            .application_digest(&request.exact_inputs.unwrap()[0])
+            .unwrap();
+        let admission = protected_admission(&selection, &operation, writes.clone()).unwrap();
+        let inbox = Inbox::initialize(&scratch.path().join(day), &scope.digest(), &writes).unwrap();
+        (id, admission, inbox, selection, operation, writes)
+    };
+    let (wed_id, wed_admission, mut wed_inbox, wed_selection, wed_operation, wed_writes) =
+        declare("wednesday", &wed, OrderedCaptureBoundary::Initial);
+    let (thu_id, thu_admission, mut thu_inbox, thu_selection, thu_operation, thu_writes) =
+        declare("thursday", &thu, OrderedCaptureBoundary::After(edge));
+    let wed_intent =
+        ProtectedConsumptionIntent::for_selection(&wed_selection, &wed_operation).unwrap();
+    let thu_intent =
+        ProtectedConsumptionIntent::for_selection(&thu_selection, &thu_operation).unwrap();
+    let wed_fence = first_worker
+        .reserve_ordered_gated_consumption(
+            &wed_id,
+            &first_worker_id,
+            60_000,
+            &wed_admission,
+            &wed_intent,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(first_worker.authorize_gated_dispatch(&wed_fence).unwrap());
+    let original = wed_inbox.apply(&wed_intent, &wed_writes).unwrap();
+    let wrong_evidence = DestinationEvidence {
+        receipt_digest: &blob_digest(b"not-the-durable-receipt"),
+        ..destination_evidence(&original)
+    };
+    let wrong_confirmation =
+        ConsumptionConfirmation::for_selection(&wed_selection, &wrong_evidence).unwrap();
+    let failed = Completion {
+        fence: wed_fence.clone(),
+        commit: "wednesday-unverified".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: wrong_confirmation.outcome_digest(),
+    };
+    assert!(matches!(
+        first_worker.complete_consumption(&failed, &wed, &wrong_evidence, |candidate| {
+            (wed_inbox.lookup(&wed_intent).unwrap().as_ref() == Some(candidate))
+                .then_some(())
+                .ok_or(flow_model::Error("UNCONFIRMED"))
+        }),
+        Err(CommandError::Selection(flow_model::Error(
+            "DESTINATION_CONFIRMATION_FAILED"
+        )))
+    ));
+    assert_eq!(first_worker.lookup(&failed.commit).unwrap(), None);
+    assert_eq!(
+        first_worker.cancel(&wed_id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    drop(first_worker);
+
+    let mut later_worker = SqliteTaskStore::open(&path).unwrap();
+    let later_worker_id = later_worker.register_worker("thursday").unwrap();
+    let held = later_worker
+        .inspect_held_consumption(&wed_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.hold.summary.attempt, wed_fence.attempt);
+    assert_eq!(
+        held.hold.summary.reason,
+        HoldReason::CancelledAfterAdmission
+    );
+    assert_eq!(held.intent, wed_intent);
+    assert_eq!(
+        wed_inbox.lookup(&wed_intent).unwrap(),
+        Some(original.clone())
+    );
+    let assert_waiting = |store: &mut SqliteTaskStore| {
+        assert!(
+            store
+                .reserve_ordered_gated_consumption(
+                    &thu_id,
+                    &later_worker_id,
+                    60_000,
+                    &thu_admission,
+                    &thu_intent,
+                )
+                .unwrap()
+                .is_none()
+        );
+        let attempt_count: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM attempt WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![thu_id.run, thu_id.revision, thu_id.task],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempt_count, 0);
+        for input in [&wed_input[0], &thu_input[0]] {
+            assert_eq!(store.consumed_input(&scope, input).unwrap(), None);
+        }
+        assert_eq!(
+            store.inspect_held_consumption(&wed_id).unwrap(),
+            Some(held.clone())
+        );
+    };
+    assert_waiting(&mut later_worker);
+    let decision = ReconcileConsumption {
+        authority,
+        held: held.clone(),
+        actor: key("operator"),
+        reason: key("verified-delivery"),
+        commit: key("wednesday-reconciled"),
+        confirmation: original.clone(),
+    };
+    let verify_final = |request: &ReconcileConsumption| {
+        request.held.hold.writes == wed_writes
+            && wed_inbox.terminal(&request.held.intent).unwrap()
+                == Some(InboxTerminal::Delivered(request.confirmation.clone()))
+    };
+    let wrong_decision = ReconcileConsumption {
+        confirmation: wrong_confirmation,
+        ..decision.clone()
+    };
+    assert!(wrong_decision.is_valid()); // same pins, wrong terminal receipt
+    assert!(matches!(
+        later_worker.reconcile_consumption(&wrong_decision, verify_final),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(later_worker.lookup(decision.commit.as_str()).unwrap(), None);
+    assert_waiting(&mut later_worker);
+    assert_eq!(thu_inbox.effect_count().unwrap(), 0);
+
+    let accepted = later_worker
+        .reconcile_consumption(&decision, verify_final)
+        .unwrap();
+    assert_eq!(accepted.receipt.completion.fence, wed_fence);
+    assert_eq!(
+        later_worker.inspect_held_consumption(&wed_id).unwrap(),
+        None
+    );
+    let history = later_worker
+        .lookup_consumption_reconciliation(&wed_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.original, held);
+    assert_eq!(history.confirmation, original);
+    assert_eq!(history.result, accepted);
+    assert_eq!(wed_inbox.effect_count().unwrap(), 1);
+
+    let thu_fence = later_worker
+        .reserve_ordered_gated_consumption(
+            &thu_id,
+            &later_worker_id,
+            60_000,
+            &thu_admission,
+            &thu_intent,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(thu_fence.epoch, 1);
+    assert_ne!(thu_fence.worker_incarnation, wed_fence.worker_incarnation);
+    assert!(later_worker.authorize_gated_dispatch(&thu_fence).unwrap());
+    let delivered = thu_inbox.apply(&thu_intent, &thu_writes).unwrap();
+    let completion = Completion {
+        fence: thu_fence,
+        commit: "thursday-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: delivered.outcome_digest(),
+    };
+    let receipt = later_worker
+        .complete_consumption(
+            &completion,
+            &thu,
+            &destination_evidence(&delivered),
+            |candidate| {
+                (thu_inbox.lookup(&thu_intent).unwrap().as_ref() == Some(candidate))
+                    .then_some(())
+                    .ok_or(flow_model::Error("UNCONFIRMED"))
+            },
+        )
+        .unwrap();
+    assert_eq!(thu_inbox.effect_count().unwrap(), 1);
+    drop(later_worker);
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert_eq!(reader.lookup(&failed.commit).unwrap(), None);
+    assert_eq!(
+        reader.lookup(decision.commit.as_str()).unwrap(),
+        Some(accepted.receipt)
+    );
+    assert_eq!(reader.lookup(&completion.commit).unwrap(), Some(receipt));
+    assert_eq!(
+        reader
+            .consumed_input(&scope, &wed_input[0])
+            .unwrap()
+            .as_deref(),
+        Some(decision.commit.as_str())
+    );
+    assert_eq!(
+        reader
+            .consumed_input(&scope, &thu_input[0])
+            .unwrap()
+            .as_deref(),
+        Some(completion.commit.as_str())
+    );
+    assert_eq!(reader.checkpoint("orders").unwrap(), head);
+}
+
+fn destination_evidence(confirmation: &ConsumptionConfirmation) -> DestinationEvidence<'_> {
+    DestinationEvidence {
+        scope: confirmation.scope(),
+        operation: confirmation.operation(),
+        receipt_digest: confirmation.receipt_digest(),
+        selection_digest: confirmation.selection_digest(),
+        applied: confirmation.applied(),
+        changed_rows: confirmation.changed_rows(),
+    }
 }
 
 #[test]
