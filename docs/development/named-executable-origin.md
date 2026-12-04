@@ -781,18 +781,11 @@ workflow/task candidate admission, normalization/file staging, completion
 proposal validation, and SDK Python/YAML declaration consumers. The existing
 JSON launch does not read the mixed Definition.
 
-Focused Linux x86_64 private build and test (set `RF_NAMED_PLAN_PYTHON` to the
-reviewed CPython 3.13 interpreter):
-
-```sh
-export CARGO_TARGET_DIR=/tmp/opencode/r32-window2-named-codec-definition-target
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --offline --locked -j1 \
-  -p flow-cli -p flow-runtime -p flow-store --bin flow \
-  --example trusted_builder --example execution_policy
-RF_NAMED_CODEC_TARGET="$CARGO_TARGET_DIR" \
-  PYTHONPATH=tools/tests python3 -B -m unittest -v \
-  test_named_codec_definition.NamedCodecDefinition.test_reviewed_mixed_definition_reopens_with_exact_selected_codec
-```
+The construction test below provisions with a `trusted_builder` built from the
+original review cut `68a43a46073da65a6687d6e9f2ccb5444dc78474`. Later authoring
+SDK changes changed the shipped bundle and environment identity. A current
+builder cannot freshly reproduce the original approval with the current SDK,
+and must not silently reapprove it or rewrite the reviewed Definition.
 
 ### Private decoder release on the original SDK named claim
 
@@ -808,39 +801,59 @@ opt-in; do not ship fixture-enabled or workspace `--all-features` artifacts.
 The plain named-plan constructors and installed named worker exchange remain
 JSON-only, even when building the example with the opt-in.
 
-This example is a decode fixture, not execution of the captured Definition's
-bodies: those stop if called. The isolated fixture producer uses the exact
-installed `_local_object.py` encoder for `False` and `(20,)`, stages both slots
-on the original typed producer claim, and accepts the complete native bundle.
-The original consumer claim pins the selected producer receipt and
-`right → payload`. A separate fixture-owner decision names the complete
-consumer fence and producer receipt, the decoder digest, exact descriptor,
-compatible retained environment and expiry. The Definition, an observed ABI
-or matching content alone is not approval. The decoder observes the existing
-SDK bundle and environment and reopens the reviewed interpreter image and
-measured relocated runtime tree before release. The runtime tree must be
-privately provisioned and stable; this is not package attestation or sandboxing.
+The exact captured Definition and its raising construction witnesses are
+unchanged. The private executor resolves and checks the original decorated
+selectors, then invokes fixed fixture bodies instead of calling those
+witnesses. On the original typed producer claim, the stock named worker
+adapter validates each descriptor/extent pair and invokes the fixture
+producer. The exact installed `_local_object.py` encoder writes `False` and
+`(20,)` directly into the original writers under their separate slot
+descriptors. The fixture checks the encoded prefixes in place (including the
+existing 16-byte pickle digest). The child proposes lengths only; the native
+installer and acceptance writer seal, install and accept the complete bundle.
 
-The consuming join verifies the live attempt, reads only the selected CAS
-reference, checks it against the independently reviewed fixture bytes and rechecks
-native authority before giving the isolated child a sealed extent. The child
-checks its ABI, extent, byte digest and release deadline before the existing SDK
-decoder and the fixture's tuple check. It returns `42` even with the sibling
-bytes absent. Wrong attempt, role, receipt, descriptor, decoder, environment,
-expired or inactive authority, corrupt bytes and an integrity-valid substituted
-reference are refused before decode. There is no consumer acceptance or retry
-handle; a successful decode does not complete the attempt. As with other
-native releases, cancellation after the live check is not proof that a child
-already released by that check did not start.
+The original consumer claim pins the producer receipt and `right → payload`.
+A separate fixture-owner decision names the complete consumer fence and
+receipt, decoder digest, exact descriptor, compatible retained environment and
+expiry. Neither the Definition nor a matching ABI or content alone is approval.
+The join verifies the live attempt, reads only the selected CAS reference,
+compares it with the independently reviewed fixture bytes, and opens a
+read-only sealed extent. The existing descriptor socket and sequence-1 named
+consumer permission carry the exact descriptor and independent approval to
+the isolated SDK child. The native fence is rechecked at release; the child
+checks receipt, selected slot and codec, approval, extent identity and seals,
+exact bytes, and the earlier of owner expiry and lease. The existing loader
+checks the SDK, interpreter image and ABI; the parent reopens the measured
+relocated runtime tree. The tree must be privately provisioned and stable;
+this is not package attestation or sandboxing.
+
+Only the fixed reviewed input can enter the installed SDK decoder. The
+consumer fixture body receives `(20,)` as `payload`, stages managed JSON `42`,
+and the native writer accepts it with the original named-input link and
+outbox event. The sibling CAS blob is removed before the exchange. Wrong
+attempt, role, receipt, decoder, descriptor, incompatible environment,
+expiry, inactive authority, corrupt bytes and an integrity-valid substituted
+reference refuse before body entry. Separate child-side substitutions of
+sibling, codec, receipt, environment, expiry and even a same-byte replacement
+extent refuse after a valid parent join. A private body-entry marker and
+native receipt/outbox counts distinguish refusal from successful entry.
+No failure authorizes a retry. As with other native releases, cancellation
+after the live check does not recall a permission already sent.
 
 Verify the default libraries and CLIs **before** building the opt-in example.
 Use one private target, set `RF_NAMED_PLAN_PYTHON` to a fresh private copy of
 the reviewed relocatable CPython 3.13 interpreter, and set
+`RF_NAMED_DECODER_REVIEW_BUILDER` to the independent, default
+`trusted_builder` executable from the original review cut above. It only
+provisions the exact committed workspace construction. The test reconstructs
+the original SDK package offline from that same Git commit; the current fixture
+separately pins the package digest and size and compares them to the retained
+environment evidence before transferring the sealed bundle. Set
 `RF_NAMED_DECODER_INSTALLED` to `site-packages` from a verified offline preview
 wheel with `_local_object.py` SHA-256
 `67db4ac8df5a27a06a7fd3d38b905ffaa621c2efb2cb2137fbc733e37748ca0b`.
 The installed wheel supplies only codec bytes, not the example or CLI under
-test.
+test. Neither test requires the historical builder to execute either body.
 
 ```sh
 export TMPDIR=/tmp/opencode
@@ -882,11 +895,13 @@ the default library build. In a `fn main() { let _ = PATH; }` probe,
 `ConstructedNamedPlan::reviewed_mixed_plan`, and
 `SdkConsumerAttempt::verify_against` must fail as missing items.
 
-Production still needs owner provisioning into the retained named launch,
-and an SDK child that preserves the independent slot descriptors through
-encoding and fenced acceptance, then applies the approved decoder/environment
-to the verified selected bytes before consumer entry. No public launch, worker
-wire, native SQL format, or PostgreSQL changes are included.
+Production still needs an independently provisioned owner decision binding
+the retained named launch, exact selected receipt and descriptor, trusted
+decoder/image/environment, and the release cutoff and revocation policy.
+The fixture's fixed bytes and private executor are not a grant to unpickle
+untrusted data or to run arbitrary mixed-codec Definitions. It does not
+activate the installed operator for mixed codecs. The default JSON worker,
+packaging, public launch, native SQL format, and PostgreSQL are unchanged.
 
 ### Existing local named execution tests
 

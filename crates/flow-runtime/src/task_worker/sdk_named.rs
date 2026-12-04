@@ -2,10 +2,9 @@
 //! The private fixture may consume the join to resolve the producer.
 
 mod resolve;
-pub use resolve::{ResolveProbe, SdkNamedRelease, SdkNamedRole, SdkNamedRun};
 #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
-#[doc(hidden)]
-pub mod reviewed_decoder;
+pub use resolve::reviewed_decoder;
+pub use resolve::{ResolveProbe, SdkNamedRelease, SdkNamedRole, SdkNamedRun};
 
 use crate::{python_builder, python_location::Location, sdk_bundle::SdkPackage};
 use flow_model::{Error, identity, profile::OperationalProfile};
@@ -46,14 +45,6 @@ impl NamedSdkLoader {
         profile: &OperationalProfile,
         interpreter: &Path,
     ) -> Result<Self, Error> {
-        Self::prepare_observed(proof, profile, interpreter).map(|(loader, _)| loader)
-    }
-
-    fn prepare_observed(
-        proof: &ConstructedNamedPlan,
-        profile: &OperationalProfile,
-        interpreter: &Path,
-    ) -> Result<(Self, Value), Error> {
         let source = std::str::from_utf8(proof.source().bytes())
             .map_err(|_| Error("INVALID_SOURCE_ENCODING"))?;
         let observed = python_builder::environment_for_source(interpreter, profile, source)?;
@@ -74,24 +65,11 @@ impl NamedSdkLoader {
         {
             return Err(Error("NAMED_PLAN_SDK_MISMATCH"));
         }
-        let source_record = proof.source().record();
-        if source_record["payload"]["original_digest"] != identity::blob_digest(source.as_bytes()) {
-            return Err(Error("NAMED_PLAN_SOURCE_MISMATCH"));
-        }
-        let construction = proof.construction();
-        Ok((
-            Self {
-                task: json!({
-                    "source_record": source_record,
-                    "source_utf8": source,
-                    "implementation_identity": construction["implementation_identity"],
-                    "implementation_descriptor": construction["implementation_descriptor"],
-                }),
-                package,
-                installed_executor: None,
-            },
-            observed,
-        ))
+        Ok(Self {
+            task: checked_task(proof, source)?,
+            package,
+            installed_executor: None,
+        })
     }
 
     pub fn task(&self) -> &Value {
@@ -101,6 +79,20 @@ impl NamedSdkLoader {
     pub fn package(&self) -> &SdkPackage {
         &self.package
     }
+}
+
+fn checked_task(proof: &ConstructedNamedPlan, source: &str) -> Result<Value, Error> {
+    let source_record = proof.source().record();
+    if source_record["payload"]["original_digest"] != identity::blob_digest(source.as_bytes()) {
+        return Err(Error("NAMED_PLAN_SOURCE_MISMATCH"));
+    }
+    let construction = proof.construction();
+    Ok(json!({
+        "source_record": source_record,
+        "source_utf8": source,
+        "implementation_identity": construction["implementation_identity"],
+        "implementation_descriptor": construction["implementation_descriptor"],
+    }))
 }
 
 pub struct PreparedSdkNamedProducer {

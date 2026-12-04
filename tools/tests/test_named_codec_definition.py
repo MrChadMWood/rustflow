@@ -18,6 +18,7 @@ from store_fixtures import database
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
 FIXTURE = ROOT / "tests/fixtures/named-codec-definition"
+REVIEW_CUT = "68a43a46073da65a6687d6e9f2ccb5444dc78474"
 
 
 def content_id(domain, payload):
@@ -34,9 +35,35 @@ def rehash(definition):
     return definition
 
 
+def provision_reviewed_sdk(path):
+    # Reproduce the original RFSKD001 package as offline fixture input.
+    # The runtime independently pins the whole package before reading it as code.
+    names = ("__init__", "_bundle", "_locations", "_manifest", "_native", "_prepared",
+             "authoring", "blueprint", "client", "observations", "prepare")
+    modules = [f"flow_sdk/{name}.py" for name in names]
+    contents = [
+        subprocess.check_output(["git", "show", f"{REVIEW_CUT}:python/{module}"], cwd=ROOT)
+        for module in modules
+    ]
+    manifest = {
+        "schema_version": 1, "protocol_major": 1,
+        "modules": [
+            {"path": module, "sha256": "sha256:" + sha256(raw).hexdigest(), "size_bytes": str(len(raw))}
+            for module, raw in zip(modules, contents, strict=True)
+        ],
+        "entrypoints": {"installed": "flow_sdk", "builder": "flow_sdk.authoring", "worker": "flow_sdk.authoring"},
+    }
+    manifest["bundle_id"] = content_id("fingerprint", manifest)
+    header = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    path.write_bytes(b"RFSKD001" + struct.pack(">I", len(header)) + header + b"".join(contents))
+    return path
+
+
 @unittest.skipUnless(
-    os.environ.get("RF_NAMED_CODEC_TARGET") and os.environ.get("RF_NAMED_PLAN_PYTHON"),
-    "set RF_NAMED_CODEC_TARGET to the private build and RF_NAMED_PLAN_PYTHON to reviewed CPython",
+    all(os.environ.get(key) for key in (
+        "RF_NAMED_CODEC_TARGET", "RF_NAMED_PLAN_PYTHON", "RF_NAMED_DECODER_REVIEW_BUILDER"
+    )),
+    "set the private build, reviewed CPython and original review-cut builder",
 )
 class NamedCodecDefinition(unittest.TestCase):
     def call(self, command, *, error=None):
@@ -50,9 +77,10 @@ class NamedCodecDefinition(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("RF_NAMED_DECODER_INSTALLED"),
                          "set RF_NAMED_DECODER_INSTALLED to an offline installed SDK")
-    def test_decoder_approval_is_for_one_exact_live_attempt(self):
+    def test_sdk_child_uses_exact_approved_descriptor_on_original_attempt(self):
         binary = Path(os.environ["RF_NAMED_CODEC_TARGET"]).resolve(strict=True) / "debug"
         builder = binary / "examples/trusted_builder"
+        review_builder = Path(os.environ["RF_NAMED_DECODER_REVIEW_BUILDER"]).resolve(strict=True)
         ordinary_builder = Path(os.environ["RF_NAMED_DECODER_DEFAULT_BUILDER"]).resolve(strict=True)
         python = Path(os.environ["RF_NAMED_PLAN_PYTHON"]).resolve(strict=True)
         installed = Path(os.environ["RF_NAMED_DECODER_INSTALLED"]).resolve(strict=True)
@@ -68,7 +96,7 @@ class NamedCodecDefinition(unittest.TestCase):
                 "source_path": str(FIXTURE / "implementation.py"), "interpreter": str(python),
                 "cwd": str(root), "capture_policy_id": policy,
             }), encoding="utf-8")
-            constructed = self.call([builder, "build-reviewed-named-codec", workspace, PROFILE,
+            constructed = self.call([review_builder, "build-reviewed-named-codec", workspace, PROFILE,
                                      request, "--trust-project", FIXTURE / "definition.json"])
             receipt = constructed["receipt"]
             self.assertIs(constructed["plan"]["decode_authorized"], False)
@@ -84,7 +112,8 @@ class NamedCodecDefinition(unittest.TestCase):
 
             mode = "reviewed-named-decoder-fixture"
             refused = root / "default-refusal"
-            arguments = [mode, workspace, PROFILE, selector, refused, python, installed, "exact"]
+            reviewed_sdk = provision_reviewed_sdk(root / "reviewed-sdk.bin")
+            arguments = [mode, workspace, PROFILE, selector, refused, python, installed, reviewed_sdk, "exact"]
             self.call([ordinary_builder, *arguments], error="TRUST_REQUIRED")
             for name, status, message in (
                 ("flow", 3, "UNSUPPORTED_COMMAND\n"),
@@ -96,30 +125,53 @@ class NamedCodecDefinition(unittest.TestCase):
                 self.assertTrue(run.stderr.startswith(message), run.stderr)
             self.assertFalse(refused.exists())
 
-            def run_case(case, *, error=None, case_python=python, sdk=installed, tag=None):
+            def run_case(case, *, error=None, case_python=python, sdk=installed,
+                         authoring=reviewed_sdk, tag=None):
                 scratch = root / (tag or case)
                 result = self.call([builder, mode, workspace, PROFILE,
-                                    selector, scratch, case_python, sdk, case], error=error)
+                                    selector, scratch, case_python, sdk, authoring, case], error=error)
                 return result, scratch
 
             result, scratch = run_case("exact")
             self.assertEqual(result["value"], 42)
+            self.assertTrue((scratch / "reviewed-consumer-entered").is_file())
             fence = result["consumer_fence"]
             accepted = result["producer_receipt"]["completion"]
+            consumed = result["consumer_receipt"]["completion"]
             self.assertEqual(fence["epoch"], 1)
             self.assertEqual(fence["invocation"]["task"], "consumer")
+            self.assertEqual(consumed["fence"], fence)
             self.assertEqual(accepted["fence"]["invocation"]["task"], "producer")
             self.assertEqual(fence["invocation"]["revision"], accepted["fence"]["invocation"]["revision"])
             with database(f"file:{scratch}/native.db?mode=ro", uri=True) as sql:
-                self.assertEqual(sql.execute("SELECT commit_id FROM accepted").fetchall(),
-                                 [(accepted["commit"],)])
+                self.assertEqual(dict(sql.execute("SELECT task, commit_id FROM accepted")),
+                                 {"producer": accepted["commit"], "consumer": consumed["commit"]})
+                self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone(), (2,))
                 link, state = sql.execute(
                     "SELECT named_input,state FROM attempt WHERE id=?",
                     (fence["attempt"],)
                 ).fetchone()
-                self.assertEqual(state, "dispatch")
-                self.assertEqual(json.loads(link)["consumer"], fence)
-                self.assertEqual(json.loads(link)["producer"], result["producer_receipt"])
+                self.assertEqual(state, "accepted")
+                link = json.loads(link)
+                self.assertEqual(link["consumer"], fence)
+                self.assertEqual(link["producer"], result["producer_receipt"])
+                self.assertEqual(link["parameter"], "payload")
+                self.assertEqual(link["port"]["name"], "right")
+                self.assertEqual(link["reference"]["byte_count"], "16")
+                self.assertEqual(link["reference"]["blob_digest"],
+                                 "sha256:33c4d5a9db38595364c3ff7f9974f856218c0ed6a01dec9a61c32cf70fe40c82")
+                (terminal,) = sql.execute("SELECT named_input FROM accepted WHERE task='consumer'").fetchone()
+                terminal = json.loads(terminal)
+                self.assertEqual(terminal["consumer"], consumed)
+                self.assertEqual(terminal["reference"], link["reference"])
+                self.assertEqual(terminal["producer"], link["producer"])
+            payloads = [file.read_bytes() for file in (scratch / link["reference"]["workspace_id"]).glob("blob-*")]
+            self.assertCountEqual(
+                ["sha256:" + sha256(payload).hexdigest() for payload in payloads],
+                [link["reference"]["blob_digest"], "sha256:" + sha256(b"42").hexdigest()],
+            )
+            self.assertEqual(result["result_reference"]["blob_digest"],
+                             "sha256:" + sha256(b"42").hexdigest())
 
             for case, reason in (
                 ("wrong-role", "APPROVAL_REFUSED"), ("other-attempt", "APPROVAL_REFUSED"),
@@ -127,12 +179,17 @@ class NamedCodecDefinition(unittest.TestCase):
                 ("wrong-decoder", "APPROVAL_REFUSED"), ("wrong-environment", "APPROVAL_REFUSED"),
                 ("expired", "APPROVAL_REFUSED"), ("inactive", "ATTEMPT_NOT_LIVE"),
                 ("corrupt-bytes", "BYTES_MISMATCH"), ("different-reference", "BYTES_MISMATCH"),
+                ("child-sibling", "CHILD"), ("child-codec", "CHILD"), ("child-receipt", "CHILD"),
+                ("child-environment", "CHILD"), ("child-expired", "CHILD"), ("child-extent", "CHILD"),
             ):
                 with self.subTest(case=case):
-                    _, scratch = run_case(case, error="NAMED_DECODER_" + reason)
+                    error = "NAMED_NATIVE_PREIMPORT_REFUSED" if reason == "CHILD" else "NAMED_DECODER_" + reason
+                    _, scratch = run_case(case, error=error)
+                    self.assertFalse((scratch / "reviewed-consumer-entered").exists())
                     with database(f"file:{scratch}/native.db?mode=ro", uri=True) as sql:
                         self.assertEqual(sql.execute("SELECT task FROM accepted").fetchall(),
                                          [("producer",)])
+                        self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone(), (1,))
 
             changed_sdk = root / "changed-sdk"
             (changed_sdk / "flow_sdk").mkdir(parents=True)
@@ -141,6 +198,13 @@ class NamedCodecDefinition(unittest.TestCase):
             _, scratch = run_case("exact", sdk=changed_sdk, tag="changed-codec",
                                   error="NAMED_INSTALLED_CODEC_MISMATCH")
             self.assertFalse((scratch / "native.db").exists())
+
+            changed_authoring = root / "changed-sdk.bin"
+            contents = reviewed_sdk.read_bytes()
+            changed_authoring.write_bytes(contents[:-1] + bytes([contents[-1] ^ 1]))
+            _, scratch = run_case("exact", authoring=changed_authoring, tag="changed-authoring",
+                                  error="NAMED_DECODER_REVIEWED_SDK_MISMATCH")
+            self.assertFalse(scratch.exists())
 
             changed = root / "changed-runtime"
             shutil.copytree(python.parent.parent, changed)
@@ -159,6 +223,7 @@ class NamedCodecDefinition(unittest.TestCase):
     def test_reviewed_mixed_definition_reopens_with_exact_selected_codec(self):
         binary = Path(os.environ["RF_NAMED_CODEC_TARGET"]).resolve(strict=True) / "debug"
         builder = binary / "examples/trusted_builder"
+        review_builder = Path(os.environ["RF_NAMED_DECODER_REVIEW_BUILDER"]).resolve(strict=True)
         python = Path(os.environ["RF_NAMED_PLAN_PYTHON"]).resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix="named-codec-") as tmp:
             path = Path(tmp)
@@ -180,7 +245,7 @@ class NamedCodecDefinition(unittest.TestCase):
             }
             request.write_text(json.dumps(arguments), encoding="utf-8")
             offered.write_text(json.dumps(definition), encoding="utf-8")
-            command = [builder, "build-reviewed-named-codec", workspace, PROFILE, request,
+            command = [review_builder, "build-reviewed-named-codec", workspace, PROFILE, request,
                        "--trust-project", offered]
             self.call(command[:5], error="TRUST_REQUIRED")
 

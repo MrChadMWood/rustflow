@@ -6,10 +6,11 @@ use flow_model::{
     native_task::{Receipt, TaskCommands},
     ordinary_object::{CodecId, ObjectCodec},
     profile::OperationalProfile,
+    result_bundle::{ProposedOutcome, ReturnValue},
 };
 use flow_runtime::task_worker::sdk_named::{
     SdkNamedRole, SdkNamedRun,
-    reviewed_decoder::{FixtureApproval, ReviewedFixtureDecoder},
+    reviewed_decoder::{ChildProbe, FixtureApproval, ReviewedFixtureDecoder},
 };
 use flow_store::{
     Snapshot,
@@ -18,7 +19,6 @@ use flow_store::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::Write,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
@@ -33,6 +33,10 @@ const APPROVED_CODEC: &str =
 const APPROVED_ENVIRONMENT: &str =
     "environment:sha256:e38cc7ad6a645e7a29066de31ba77bec78a447fd11d97cb9ed54360622eb90a5";
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit provisioned fixture paths"
+)]
 pub(super) fn journey(
     workspace: &Path,
     profile: &OperationalProfile,
@@ -40,6 +44,7 @@ pub(super) fn journey(
     scratch: &Path,
     interpreter: &Path,
     installed: &Path,
+    reviewed_sdk: &Path,
     control: &str,
 ) -> Result<Value, Error> {
     if !matches!(
@@ -55,6 +60,12 @@ pub(super) fn journey(
             | "different-reference"
             | "wrong-decoder"
             | "wrong-environment"
+            | "child-sibling"
+            | "child-codec"
+            | "child-receipt"
+            | "child-environment"
+            | "child-expired"
+            | "child-extent"
     ) {
         return Err(Error("ARGUMENTS"));
     }
@@ -74,7 +85,8 @@ pub(super) fn journey(
     )?;
     let origin =
         SdkNamedOrigin::reviewed_mixed(&proof, profile, DEFINITION_ID).map_err(|_| NATIVE)?;
-    let decoder = ReviewedFixtureDecoder::prepare(&proof, profile, interpreter, installed)?;
+    let decoder =
+        ReviewedFixtureDecoder::prepare(&proof, profile, interpreter, installed, reviewed_sdk)?;
     // The fault probes below must never write into anyone else's existing CAS.
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -89,22 +101,22 @@ pub(super) fn journey(
         cas: &cas,
         deadline,
     };
-    let mut outputs = decoder.produce(run())?;
-    if control == "different-reference" {
-        // Substitute the genuine sibling bytes *before* acceptance. Native
-        // integrity then passes for the substituted reference; approval must not.
-        outputs.insert("right".into(), outputs["left"].clone());
-    }
     let db = scratch.join("native.db");
-    let (mut native, producer, attempt) = claim(&db, &origin, &outputs, &cas, deadline)?;
+    let (mut native, producer, attempt) = claim(
+        &db,
+        &origin,
+        &decoder,
+        run(),
+        control == "different-reference",
+    )?;
     let live = attempt
         .verify_against(&native, decoder.origin())
         .map_err(|_| NATIVE)?;
     let fence = live.fence().clone();
     let mut approved_fence = fence.clone();
     if control == "other-attempt" {
-        let (other, _, other_attempt) =
-            claim(&scratch.join("other.db"), &origin, &outputs, &cas, deadline)?;
+        let other_db = scratch.join("other.db");
+        let (other, _, other_attempt) = claim(&other_db, &origin, &decoder, run(), false)?;
         approved_fence = other_attempt
             .verify_against(&other, decoder.origin())
             .map_err(|_| NATIVE)?
@@ -173,7 +185,7 @@ pub(super) fn journey(
     }
     if control == "corrupt-bytes" {
         let path = blob(attempt.argument().2)?;
-        let mut bytes = outputs["right"].clone();
+        let mut bytes = std::fs::read(&path).map_err(|_| NATIVE)?;
         bytes[0] ^= 1;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(|_| NATIVE)?;
@@ -182,16 +194,44 @@ pub(super) fn journey(
     if control == "inactive" {
         native.deactivate().map_err(|_| NATIVE)?;
     }
-    let value = decoder.decode(&native, attempt, approval, run())?;
-    Ok(json!({"value":value,"consumer_fence":fence,"producer_receipt":producer}))
+    let probe = match control {
+        "child-sibling" => ChildProbe::Sibling,
+        "child-codec" => ChildProbe::Codec,
+        "child-receipt" => ChildProbe::Receipt,
+        "child-environment" => ChildProbe::Environment,
+        "child-expired" => ChildProbe::Expired,
+        "child-extent" => ChildProbe::Extent,
+        _ => ChildProbe::Exact,
+    };
+    let result = decoder.consume(&native, attempt, approval, run(), probe)?;
+    let consumed = native
+        .complete_sdk_named_consumer(&result, &cas, deadline)
+        .map_err(|_| NATIVE)?;
+    let (_, bundle) = native
+        .lookup_sdk_named_consumer(native.deployment(), &origin, &consumed.completion.commit)
+        .map_err(|_| NATIVE)?
+        .ok_or(NATIVE)?;
+    let ProposedOutcome::Succeeded {
+        returned: Some(ReturnValue::Artifact(reference)),
+        ..
+    } = bundle.proposal()
+    else {
+        return Err(NATIVE);
+    };
+    let value: i64 =
+        serde_json::from_slice(&cas.read_verified(reference, 16, deadline)?).map_err(|_| NATIVE)?;
+    Ok(
+        json!({"value": value, "consumer_fence": fence, "producer_receipt": producer,
+              "consumer_receipt": consumed, "result_reference": reference.to_value()}),
+    )
 }
 
 fn claim<'a>(
     db: &Path,
     origin: &'a SdkNamedOrigin,
-    outputs: &BTreeMap<String, Vec<u8>>,
-    cas: &LocalArtifacts,
-    deadline: Instant,
+    fixture: &ReviewedFixtureDecoder,
+    run: SdkNamedRun<'_>,
+    substitute_reference: bool,
 ) -> Result<(SqliteTaskStore, Receipt, SdkConsumerAttempt<'a>), Error> {
     let mut native =
         SqliteTaskStore::initialize(db, local_preview::NAMESPACE).map_err(|_| NATIVE)?;
@@ -206,18 +246,29 @@ fn claim<'a>(
         .claim_sdk_named_producer(&deployment, origin, &worker, 15_000)
         .map_err(|_| NATIVE)?
         .ok_or(NATIVE)?;
-    let bound = native
-        .bind_sdk_named_producer(producer, origin)
-        .map_err(|_| NATIVE)?;
-    let (stages, writers) = bound.lend(&native).map_err(|_| NATIVE)?;
-    let mut sizes = BTreeMap::new();
-    for ((slot, bytes), file) in outputs.iter().zip(writers) {
-        File::from(file).write_all(bytes).map_err(|_| NATIVE)?;
-        sizes.insert(slot.clone(), bytes.len() as u64);
-    }
-    let installed = stages
-        .install(&native, &sizes, cas, deadline)
-        .map_err(|_| NATIVE)?;
+    let (cas, deadline) = (run.cas, run.deadline);
+    let installed = if substitute_reference {
+        // Fault injection at the trusted producer, not another child route:
+        // store the sibling bytes under both slots so CAS integrity is valid
+        // but selected-reference approval must still refuse.
+        let bound = native
+            .bind_sdk_named_producer(producer, origin)
+            .map_err(|_| NATIVE)?;
+        let (stages, writers) = bound.lend(&native).map_err(|_| NATIVE)?;
+        for writer in writers {
+            File::from(writer).write_all(b"false").map_err(|_| NATIVE)?;
+        }
+        stages
+            .install(
+                &native,
+                &[("left".into(), 5), ("right".into(), 5)].into(),
+                cas,
+                deadline,
+            )
+            .map_err(|_| NATIVE)?
+    } else {
+        fixture.produce(&native, producer, run)?
+    };
     let receipt = native
         .complete_sdk_named_producer(&installed, cas, deadline)
         .map_err(|_| NATIVE)?;
