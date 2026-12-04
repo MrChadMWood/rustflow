@@ -1,5 +1,7 @@
-//! Trusted, SQLite-only join for delivery of one exact pending capture input.
+//! Trusted handoffs for delivery of one exact pending capture input.
 //! No scheduling, eligibility discovery, or automatic replacement.
+
+pub mod ordered_s3;
 
 use crate::{
     destination_inbox::{InboxRecovery, InboxWriter},
@@ -205,7 +207,7 @@ impl<'a> InboxDelivery<'a> {
                 store,
                 &mut destination,
                 dispatch,
-                available,
+                |_, selection| available(selection),
                 |store, d, declaration, intent| {
                     store.reserve_ordered_gated_consumption(
                         d.id,
