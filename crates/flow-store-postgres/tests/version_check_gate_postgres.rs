@@ -195,7 +195,10 @@ fn r32_s08_requires_an_exact_accepted_version_pass() {
     };
     let ordinary = |task| invocation(task, blob_digest(b"ordinary output"));
     let run_checked = |peer: &mut PostgresTasks, inv: &Invocation, eval: &Completion| {
-        assert_eq!(peer.ready(None, 32).unwrap().ready, [inv.id.clone()]);
+        assert_eq!(
+            peer.ready(None, 32).unwrap().ready,
+            std::slice::from_ref(&inv.id)
+        );
         let admission = peer.claim(&inv.id, &consumer, 60_000).unwrap().unwrap();
         assert_ne!(admission.invocation.inputs, inv.inputs);
         assert_eq!(
