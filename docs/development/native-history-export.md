@@ -561,7 +561,7 @@ preselected target independently of any discovery. `reopen_source` can
 reacquire the original scope's lock for restore only. With no intent row,
 `Handoff::reopen` (and thus `ScopeGuard::rebind`) returns
 `CommandError::Format`, even for the exact original copy. Calling `begin`
-again refuses the occupied target; a fresh guessed target also refuses
+again refuses the occupied target with `Rejected(Invalid)`; a fresh guessed target refuses
 with `Rejected(Inactive)` against the enrolled source and is not created.
 A byte-identical SQLite file at the preselected pathname on another inode
 also refuses. Both have valid history and the same inactive deployment;

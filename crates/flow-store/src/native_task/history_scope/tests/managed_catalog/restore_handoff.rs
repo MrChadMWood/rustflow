@@ -395,7 +395,7 @@ fn pre_intent_process_loss_leaves_only_passive_custody() {
     check_missing_intent(&target);
     assert!(matches!(
         Handoff::begin(&restart, &target),
-        Err(CommandError::Format)
+        Err(CommandError::Rejected(Rejection::Invalid))
     ));
     let guess = f.root.path().join("guessed.sqlite");
     check_missing_intent(&guess);
