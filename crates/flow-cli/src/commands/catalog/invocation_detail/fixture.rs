@@ -1,8 +1,9 @@
 use flow_model::{
     identity,
-    native_hold::StoppedAndAssessed,
+    native_hold::{HoldDetails, StoppedAndAssessed},
     native_task::{
-        Cancellation, Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+        Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, TaskCommands,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
@@ -13,30 +14,21 @@ use std::{
     fs::{self, DirBuilder, File},
     io::Read,
     os::unix::fs::DirBuilderExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
-#[test]
-fn sqlite_engine_stopped_hold_and_acceptance() {
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let mut nonce = [0; 16];
-    File::open("/dev/urandom")
-        .unwrap()
-        .read_exact(&mut nonce)
-        .unwrap();
-    let root =
-        std::env::temp_dir().join(format!("flow-catalog-invocation-{}", identity::hex(&nonce)));
-    DirBuilder::new().mode(0o700).create(&root).unwrap();
-    let scratch = Scratch(root);
-    let db = scratch.0.join("native.sqlite");
-    let wal = scratch.0.join("native.sqlite-wal");
+struct Fixture {
+    deployment: Deployment,
+    scoped: InvocationId,
+    waiting: InvocationId,
+    unscoped_fence: Fence,
+    completion: Completion,
+    hold: HoldDetails,
+}
+
+fn initialize(db: &Path) -> Fixture {
     // No engine, CAS, project code, archive, or external destination is set up.
-    let mut writer = SqliteTaskStore::initialize(&db, "catalog-fixture").unwrap();
+    let mut writer = SqliteTaskStore::initialize(db, "catalog-fixture").unwrap();
     let deployment = writer.deployment().clone();
     let worker = writer.register_worker("fixture-worker").unwrap();
     let invocation = |run: &str, task: &str| Invocation {
@@ -51,7 +43,8 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
         loss_policy: LossPolicy::Hold,
     };
     let scoped = invocation("run", "task");
-    let waiting = invocation("different-run", "task");
+    let mut waiting = invocation("run", "task");
+    waiting.id.revision = "rev-next".into();
     let unscoped = invocation("run", "unscoped");
     let key = |value| StableKey::new(value).unwrap();
     let writes = WriteSet::new(
@@ -96,7 +89,96 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
         writer.cancel(&unscoped.id).unwrap(),
         Cancellation::HeldForRecovery
     );
-    drop(writer);
+    Fixture {
+        deployment,
+        scoped: scoped.id,
+        waiting: waiting.id,
+        unscoped_fence,
+        completion,
+        hold,
+    }
+}
+
+fn release(db: &Path, id: &InvocationId) {
+    let mut writer = SqliteTaskStore::open(db).unwrap();
+    let key = |value| StableKey::new(value).unwrap();
+    writer
+        .release_stopped_and_assessed(
+            &StoppedAndAssessed {
+                deployment: writer.deployment().clone(),
+                hold: writer.inspect_hold(id).unwrap().unwrap(),
+                actor: key("fixture-operator"),
+                reason: key("assessed"),
+                evidence: identity::blob_digest(b"fixture assessment"),
+            },
+            |_| true,
+        )
+        .unwrap();
+}
+
+#[test]
+#[ignore = "explicit disposable SQLite source for static invocation browser verification"]
+fn sqlite_invocation_browser_fixture() {
+    let db = PathBuf::from(std::env::var_os("CATALOG_TEST_DB").unwrap());
+    match std::env::var("CATALOG_TEST_INVOCATION_PHASE")
+        .unwrap()
+        .as_str()
+    {
+        "seed" => {
+            let fixture = initialize(&db);
+            println!(
+                "CATALOG_FIXTURE_PINS {}",
+                json!({
+                    "namespace": fixture.deployment.namespace,
+                    "incarnation": fixture.deployment.incarnation,
+                    "attempt": fixture.completion.fence.attempt,
+                    "epoch": fixture.completion.fence.epoch.to_string(),
+                    "hold_generation": fixture.hold.summary.generation.to_string(),
+                    "unscoped_attempt": fixture.unscoped_fence.attempt,
+                    "unscoped_epoch": fixture.unscoped_fence.epoch.to_string(),
+                }),
+            );
+        }
+        "release" => release(
+            &db,
+            &InvocationId {
+                run: "run".into(),
+                revision: "rev".into(),
+                task: "task".into(),
+            },
+        ),
+        _ => panic!("unknown fixture phase"),
+    }
+}
+
+#[test]
+fn sqlite_engine_stopped_hold_and_acceptance() {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let mut nonce = [0; 16];
+    File::open("/dev/urandom")
+        .unwrap()
+        .read_exact(&mut nonce)
+        .unwrap();
+    let root =
+        std::env::temp_dir().join(format!("flow-catalog-invocation-{}", identity::hex(&nonce)));
+    DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let scratch = Scratch(root);
+    let db = scratch.0.join("native.sqlite");
+    let wal = scratch.0.join("native.sqlite-wal");
+    let Fixture {
+        deployment,
+        scoped,
+        waiting,
+        unscoped_fence,
+        completion,
+        hold,
+    } = initialize(&db);
+    let unscoped = &unscoped_fence.invocation;
 
     // Use the CLI route and global JSON flag, not the renderer directly.
     let argv = |id: &InvocationId| -> Vec<OsString> {
@@ -143,13 +225,13 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
         "attempt": completion.fence.attempt,
         "epoch": completion.fence.epoch.to_string(),
     });
-    let detail = query(&scoped.id).unwrap();
+    let detail = query(&scoped).unwrap();
     let captured = detail["captured_at"].as_u64().unwrap();
     assert!(captured > 0);
     assert_eq!(
         detail,
         json!({
-            "invocation": scoped.id,
+            "invocation": scoped,
             "found": true,
             "captured_at": captured,
             "accepted": accepted,
@@ -167,11 +249,11 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
             },
         })
     );
-    let detail = query(&unscoped.id).unwrap();
+    let detail = query(unscoped).unwrap();
     assert_eq!(
         detail,
         json!({
-            "invocation": unscoped.id, "found": true, "captured_at": detail["captured_at"],
+            "invocation": unscoped, "found": true, "captured_at": detail["captured_at"],
             "accepted": null,
             "recovery_hold": {
                 "kind": "unscoped", "attempt": unscoped_fence.attempt,
@@ -180,26 +262,26 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
             },
         })
     );
-    let detail = query(&waiting.id).unwrap();
+    let detail = query(&waiting).unwrap();
     assert_eq!(
         detail,
         json!({
-            "invocation": waiting.id, "found": true, "captured_at": detail["captured_at"],
+            "invocation": waiting, "found": true, "captured_at": detail["captured_at"],
             "accepted": null, "recovery_hold": null,
         })
     );
     for missing in [
         InvocationId {
             run: "wrong-run".into(),
-            ..scoped.id.clone()
+            ..scoped.clone()
         },
         InvocationId {
             revision: "wrong-revision".into(),
-            ..scoped.id.clone()
+            ..scoped.clone()
         },
         InvocationId {
             task: "wrong-task".into(),
-            ..scoped.id.clone()
+            ..scoped.clone()
         },
     ] {
         assert_eq!(
@@ -210,10 +292,10 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
         );
     }
     for invalid in [
-        &argv(&scoped.id)[..5], // omitted task
+        &argv(&scoped)[..5], // omitted task
         &argv(&InvocationId {
             task: "*".into(),
-            ..scoped.id.clone()
+            ..scoped.clone()
         })[..6],
     ] {
         assert_eq!(
@@ -224,26 +306,13 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
     assert_eq!(db_bytes(), before);
 
     // Only the fixture's existing trusted writer may make the release.
-    let mut writer = SqliteTaskStore::open(&db).unwrap();
-    writer
-        .release_stopped_and_assessed(
-            &StoppedAndAssessed {
-                deployment,
-                hold,
-                actor: key("fixture-operator"),
-                reason: key("assessed"),
-                evidence: identity::blob_digest(b"fixture assessment"),
-            },
-            |_| true,
-        )
-        .unwrap();
-    drop(writer);
+    release(&db, &scoped);
     let before = db_bytes();
-    let released = query(&scoped.id).unwrap();
+    let released = query(&scoped).unwrap();
     assert_eq!(
         released,
         json!({
-            "invocation": scoped.id, "found": true, "captured_at": released["captured_at"],
+            "invocation": scoped, "found": true, "captured_at": released["captured_at"],
             "accepted": accepted, "recovery_hold": null,
         })
     );
@@ -252,8 +321,8 @@ fn sqlite_engine_stopped_hold_and_acceptance() {
     let mut writer = SqliteTaskStore::open(&db).unwrap();
     writer.deactivate().unwrap();
     drop(writer);
-    assert_eq!(query(&scoped.id).unwrap_err().0, "CATALOG_SOURCE_FAILED");
+    assert_eq!(query(&scoped).unwrap_err().0, "CATALOG_SOURCE_FAILED");
     fs::remove_file(&db).unwrap();
-    assert_eq!(query(&scoped.id).unwrap_err().0, "CATALOG_SOURCE_FAILED");
+    assert_eq!(query(&scoped).unwrap_err().0, "CATALOG_SOURCE_FAILED");
     assert!(!db.exists());
 }

@@ -95,9 +95,8 @@ bytes, changes no native records, and grants no execution or recovery
 authority. SQLite may use its usual WAL coordination sidecars. This command
 does not change or populate the static catalog, and has no PostgreSQL CLI
 route. Do not attach this command's output to an existing snapshot: its
-separate point read is not evidence from that snapshot's native cut. In
-current static exports, **Native invocation evidence** is marked **Unknown**;
-an attempt in the older summary is not a receipt or a hold.
+separate point read is not evidence from that snapshot's native cut. An
+attempt in the run summary is not a receipt or a hold.
 
 The focused fixture opens a disposable native database with the writer
 closed for each read phase, checks the scoped fence alongside acceptance,
@@ -108,6 +107,31 @@ an independently recorded release. It uses no artifact store.
 cargo test --offline --locked -j 1 -p flow-cli --bin flow -- \
   commands::catalog::invocation_detail::fixture::sqlite_engine_stopped_hold_and_acceptance --exact
 ```
+
+### Opt in to exact invocation evidence in the SQLite export
+
+```sh
+flow catalog export-sqlite run.sqlite snapshot RUN --invocations REVISION/TASK [REVISION/TASK ...] --json
+```
+
+Select 1–64 distinct revision/task pairs for the named run. Each pair specifies
+an exact triple with `RUN`; there are no wildcards or automatic discovery.
+Place `--invocations` before any `--archive` or `--observation` arguments.
+The existing requirement for at least one accepted receipt in the run still
+applies, but individual points can be accepted, held, neither, or exact
+misses. The special `local-materialization-v1` preview run is not eligible
+for invocation points. Omitting the flag leaves invocation evidence unknown.
+
+The export reads these points with the same typed validator as the point
+command, in the SQLite transaction that captures the accepted run and any
+selected archive pins. It binds the resulting triples, misses, receipts
+and holds to the native selection digest and seals them inline in the run
+page. Contradictory evidence or a detail page exceeding the existing byte
+cap refuses the export, without replacing the root. A successor can show
+the same receipt with no hold visible after release. An open view still
+shows its original cut while its immutable generation files remain available.
+This option does not add a release command, release history, or retention
+authority.
 
 ### Opt in to acknowledged native history
 
@@ -321,8 +345,9 @@ and identity-bearing (including its namespace); not a display label or URL.
     For `sequence`, the cut is a canonical unsigned decimal 64-bit counter in
     that incarnation (synthetic in the fixture). `selected-native-sha256` is
     64 lowercase hex digits: the SHA-256 of the domain-tagged bounded selection
-    (deployment, projected run, exact accepted receipt identities, and named
-    materialization identities) taken under one native SQLite transaction. It
+    (deployment, projected run including any exact invocation points and
+    their capture time, exact accepted receipt identities, named materialization
+    identities, and any selected archive pins) taken under one native SQLite transaction. It
     identifies these read results, not a global sequence, snapshot signature,
     resumable as-of token, or coverage claim about unselected state. Neither
     kind is a wall clock or an object modification sequence.
@@ -373,7 +398,7 @@ and identity-bearing (including its namespace); not a display label or URL.
     `{id, status}` attempts (ID and text) or `null`. Empty lists mean no
     entries *in the declared scope*. This fixture has no deep detail paging.
     A run detail may also contain the versioned `invocation_evidence`
-    member described below. Current exporters omit it.
+    member described below.
   - `lineage`: up to 64 upstream evidence entries or `null`. An entry is
     `{kind, source, evidence_id, at, confidence, mapping, target}`.
     Kind is `declared`, `supplied`, `execution`, `observed` or `attested`;
@@ -395,14 +420,14 @@ navigation path. No lake scan, arbitrary page URL fetch, background prefetch,
 or auto-refresh. A broken referenced page is an error, not a request for
 current data. The v1 caps bound this fixture, not a claim of general M5 scale.
 
-### Fixture-first native invocation evidence
+### Native invocation evidence
 
 The optional run-detail member is
 `invocation_evidence: {format: "rustflow.catalog-invocation-evidence/1", points: [...]}`.
 It is inline in the sealed run detail, not a new root, link or collection.
 An omitted member is unknown; an explicit empty list means no exact
-invocations selected. This projection is currently produced **only** by the
-synthetic fixture.
+invocations selected. The synthetic fixture and the opt-in SQLite exporter
+produce this projection. The managed and PostgreSQL paths do not.
 
 - Up to 64 unique exact triples, each with the typed `invocation-sqlite`
   point shape `{invocation: {run, revision, task}, found, captured_at,
@@ -464,16 +489,6 @@ evidence required by old-run lookup; a missing required pin is a failure, not
 permission to report complete or substitute a newer manifest. Projection caps
 require a documented narrower selection or refusal, not silent truncation.
 
-For the invocation member, the next exporter step is to agree a bounded
-exact-triple selection and reuse the typed native point read **inside** the
-accepted-run export transaction at its capture time. Include the selected
-triples (including misses), receipts and holds in the domain-tagged native
-selection digest. Fail on inconsistent rows or a page beyond its byte cap;
-do not substitute a second connection, point CLI call, attempt status, or a
-latest lookup. Before activating this member for real exports, verify on
-native data that a hold release across root turnover leaves an old open view
-on the original hold and a fresh view on the successor with the same receipt.
-
 The exporter resolves each projected detail to an exact page reference, validates
 the whole referenced graph and indexes, and makes all referenced pages and
 manifest bytes durably readable before atomically updating `catalog-v1.json`.
@@ -524,6 +539,16 @@ M5 task.
 - `cargo test --offline --locked -p flow-store --lib catalog_read_keeps_the_transaction_cut`
   commits a second real accepted receipt on another connection after the read
   pins its transaction; only the refreshed read can see that receipt.
+- Build `flow` with `cargo build --offline --locked -j 1 -p flow-cli --bin flow`
+  and the helper with `cargo test --offline --locked -j 1 -p flow-cli --bin flow --no-run`
+  into the same private target. With prepared Playwright, run
+  `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_invocation_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_TEST_EXE`.
+  The helper seeds real native receipts and holds and records an audited
+  release between two real CLI exports. Both exports run with the engine
+  stopped. The test checks exact content and selection digest, malformed
+  selectors, contradictory native evidence without root turnover, and
+  GET-only Chromium reads of both generations after disconnecting the
+  SQLite source.
 - After building `flow` and `flow-local` from the same cut, run
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_LOCAL`
   with prepared Playwright and a non-tmpfs `TMPDIR`. Uses a private source-built
