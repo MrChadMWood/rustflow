@@ -73,6 +73,35 @@ fn run(args: &[String]) -> Result<Value, Error> {
         selector,
         database,
         interpreter,
+        cas,
+        controls @ ..,
+    ] = args
+        && mode == "named-native-journey"
+    {
+        let profile = profile::parse(&read(profile, 65536)?, true)?;
+        let selector = json::parse(&read(selector, 65536)?, profile.limits)?;
+        let (_, proof, _) = named::read_plan(Path::new(workspace), &profile, &selector)?;
+        return named::native::journey(
+            &proof,
+            &profile,
+            Path::new(database),
+            Path::new(interpreter),
+            Path::new(cas),
+            match controls {
+                [] => None,
+                [control] => Some(control.as_str()),
+                _ => return Err(Error("ARGUMENTS")),
+            },
+        );
+    }
+    if let [
+        _,
+        mode,
+        workspace,
+        profile,
+        selector,
+        database,
+        interpreter,
         control,
     ] = args
         && mode == "named-native-resolve"

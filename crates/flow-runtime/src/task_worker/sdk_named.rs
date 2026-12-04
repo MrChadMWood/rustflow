@@ -19,6 +19,7 @@ use std::path::Path;
 pub struct NamedSdkLoader {
     task: Value,
     package: SdkPackage,
+    installed_executor: Option<String>,
 }
 
 impl NamedSdkLoader {
@@ -60,6 +61,7 @@ impl NamedSdkLoader {
                 "implementation_descriptor": construction["implementation_descriptor"],
             }),
             package,
+            installed_executor: None,
         })
     }
 
@@ -76,6 +78,7 @@ pub struct PreparedSdkNamedProducer {
     origin: SdkNamedOrigin,
     loader: NamedSdkLoader,
     selector: Value,
+    consumer_selector: Value,
 }
 
 impl PreparedSdkNamedProducer {
@@ -84,12 +87,49 @@ impl PreparedSdkNamedProducer {
         profile: &OperationalProfile,
         interpreter: &Path,
     ) -> Result<Self, Error> {
+        Self::from_loader(
+            proof,
+            profile,
+            NamedSdkLoader::prepare(proof, profile, interpreter)?,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn prepare_installed(
+        proof: &ConstructedNamedPlan,
+        profile: &OperationalProfile,
+        interpreter: &Path,
+        installed: &Path,
+    ) -> Result<Self, Error> {
+        use std::io::Read;
+        let mut loader = NamedSdkLoader::prepare(proof, profile, interpreter)?;
+        let expected = crate::python_worker::NAMED_CODEC_SOURCE;
+        let mut codec = String::new();
+        std::fs::File::open(installed.join("flow_sdk/_local_object.py"))
+            .and_then(|file| {
+                file.take(expected.len() as u64 + 1)
+                    .read_to_string(&mut codec)
+            })
+            .map_err(|_| Error("NAMED_INSTALLED_CODEC_MISMATCH"))?;
+        if codec != expected {
+            return Err(Error("NAMED_INSTALLED_CODEC_MISMATCH"));
+        }
+        loader.installed_executor = Some(format!("{codec}\n{}", crate::python_worker::TASK_SOURCE));
+        Self::from_loader(proof, profile, loader)
+    }
+
+    fn from_loader(
+        proof: &ConstructedNamedPlan,
+        profile: &OperationalProfile,
+        loader: NamedSdkLoader,
+    ) -> Result<Self, Error> {
         let plan = proof.plan(profile)?;
         Ok(Self {
             origin: SdkNamedOrigin::new(proof, profile)
                 .map_err(|_| Error("NAMED_NATIVE_PROJECTION"))?,
-            loader: NamedSdkLoader::prepare(proof, profile, interpreter)?,
+            loader,
             selector: json!({"module": plan.module, "qualname": plan.producer.qualname}),
+            consumer_selector: json!({"module": plan.module, "qualname": plan.consumer.qualname}),
         })
     }
 

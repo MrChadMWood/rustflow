@@ -15,7 +15,9 @@ pub use executable_origin::ExecutableOriginPin;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use executable_origin::{
-    BoundSdkNamedProducer, SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence,
+    BoundSdkNamedProducer, SdkConsumerAttempt, SdkConsumerResult, SdkConsumerStages,
+    SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence, SdkProducerResult,
+    SdkProducerStages,
 };
 #[cfg(target_os = "linux")]
 pub use executable_origin::{ExecutableWorkerPin, LocalExecutableAttempt};

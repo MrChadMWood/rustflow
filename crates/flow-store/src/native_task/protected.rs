@@ -47,7 +47,7 @@ pub(super) enum ClaimRoute<'a> {
     LocalNamedOrigin(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
     NamedOriginConsumer {
-        origin: &'a super::executable_origin::CheckedNamedOrigin<'a>,
+        origin: super::executable_origin::NamedConsumerOrigin<'a>,
         producer: &'a Receipt,
         resolved: &'a mut Option<super::local_named_input::ResolvedInput>,
     },
@@ -77,7 +77,7 @@ enum AttemptOrigin<'a> {
     #[cfg(target_os = "linux")]
     Named(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
-    NamedConsumer(&'a super::executable_origin::CheckedNamedOrigin<'a>),
+    NamedConsumer(super::executable_origin::NamedConsumerOrigin<'a>),
 }
 
 impl SqliteTaskStore {
@@ -174,7 +174,7 @@ impl SqliteTaskStore {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalNamedOrigin(pin) => Some(AttemptOrigin::Named(*pin)),
                 #[cfg(target_os = "linux")]
-                ClaimRoute::NamedOriginConsumer { origin, .. } => Some(AttemptOrigin::NamedConsumer(origin)),
+                ClaimRoute::NamedOriginConsumer { origin, .. } => Some(AttemptOrigin::NamedConsumer(*origin)),
                 _ => None,
             };
             if state != "ready" {
@@ -454,7 +454,7 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             if let ClaimRoute::NamedOriginConsumer { origin, producer, resolved } = &mut route {
                 **resolved = Some(super::local_named_input::retain_origin_admission_link(
-                    tx, origin, producer, &fence, &predecessors,
+                    tx, origin.input(), producer, &fence, &predecessors,
                 )?);
             }
             if scoped {
@@ -539,7 +539,7 @@ fn begin_attempt_until(
                 || gate.is_some()
                 || placement_revision.is_some()
                 || &pin.consumer().id != id
-                || !pin.matches_consumer(conn, false)?
+                || !pin.matches(conn, (0, "ready"))?
             {
                 return Err(Rejection::Conflict.into());
             }

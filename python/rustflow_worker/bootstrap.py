@@ -33,6 +33,14 @@ TIMEOUT = 3.0
 CAPABILITY = "bootstrap.shutdown.v1"
 TASK_CAPABILITY = "task.literal.v1"
 NATIVE_RESOLVE_CAPABILITY = "task.native-resolve.v1"
+NATIVE_PRODUCER_CAPABILITY = "task.native-named-producer.v1"
+NATIVE_CONSUMER_CAPABILITY = "task.native-named-consumer.v1"
+
+
+def native_action(task):
+    if "native_input" in task:
+        return "invoke_named_consumer"
+    return "invoke_named_producer" if "native_outputs" in task else "resolve_producer_only"
 BINDING_FIELDS = {
     "channel_id",
     "incarnation",
@@ -194,8 +202,10 @@ def execute_task(channel, binding, task):
     native = "native_resolve" in task
     if native:
         exact(permission, {"native_resolve"})
-        exact(permission["native_resolve"], {"fence", "lease_until_ms", "origin_pin", "action"})
-        require(permission["native_resolve"]["action"] == "resolve_producer_only")
+        exact(permission["native_resolve"], {"fence", "lease_until_ms", "origin_pin", "action"}
+              | ({"input"} if "native_input" in task else set())
+              | ({"outputs"} if "native_outputs" in task else set()))
+        require(permission["native_resolve"]["action"] == native_action(task))
     else:
         exact(
             permission,
@@ -227,7 +237,7 @@ def execute_task(channel, binding, task):
         scope,
     )
     if native:
-        scope["_resolve_native_producer"](binding, task, permission["native_resolve"])
+        scope["_resolve_native_producer"](channel, binding, task, permission["native_resolve"])
         channel.socket.close()
         return
     return scope["execute_task"](channel, binding, task, permission)
@@ -245,7 +255,11 @@ def main():
     )
     capability = TASK_CAPABILITY if task_mode else CAPABILITY
     if task_mode and "native_resolve" in initial["task"]:
-        capability = NATIVE_RESOLVE_CAPABILITY
+        capability = {
+            "invoke_named_consumer": NATIVE_CONSUMER_CAPABILITY,
+            "invoke_named_producer": NATIVE_PRODUCER_CAPABILITY,
+            "resolve_producer_only": NATIVE_RESOLVE_CAPABILITY,
+        }[native_action(initial["task"])]
     expected = initial["binding"]
     binding(expected)
     if task_mode and "authoring" in initial["task"]:
@@ -273,6 +287,19 @@ def main():
         code["source_utf8"] = receive_source_handle(
             channel.socket, code.pop("source_handle")
         )
+    if capability in (NATIVE_PRODUCER_CAPABILITY, NATIVE_CONSUMER_CAPABILITY):
+        outputs = initial["task"]["native_outputs"]
+        require(type(outputs) is dict and len(outputs) == (2 if capability == NATIVE_PRODUCER_CAPABILITY else 1))
+        require(channel.remaining >= 2)
+        channel.remaining -= 2
+        initial["task"]["output_fds"] = [
+            _receive_descriptor(channel.socket, time.monotonic() + TIMEOUT)
+            for _ in outputs
+        ]
+        if capability == NATIVE_CONSUMER_CAPABILITY:
+            initial["task"]["input_fd"] = _receive_descriptor(
+                channel.socket, time.monotonic() + TIMEOUT
+            )
     profile_id(initial["profile_id"])
     challenge = initial["challenge"]
     require(type(challenge) is str and len(challenge) == 32)

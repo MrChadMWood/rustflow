@@ -259,6 +259,41 @@ an ordinary permission payload, and expiry before release refuse before
 module evaluation. A lost-response case observes evaluation separately and
 checks that a fresh caller cannot reclaim or reimport the producer.
 
+### Private SDK producer-to-consumer journey
+
+`named-native-journey` runs the authenticated right-slot pair through the
+native SQLite claim and acceptance writers. Explicit producer and consumer
+actions use the same sequence-1 permission boundary as resolve-only. The
+producer receives two original attempt-owned fixed extents. Its declared
+slots, codec, descriptor identity, and lease are checked before the body;
+its reply contains lengths only. A successful local child exit and matching
+sequential write positions allow the parent to seal and install both
+prefixes. The fenced transaction accepts the named bundle and its outbox
+event together.
+
+The consumer's first claim compares the exact producer receipt and retains
+the original `right → payload` provenance link. The parent verifies the
+selected CAS bytes and passes a sealed read-only descriptor to the worker;
+the worker matches the keyword, slot, codec and digest before evaluation.
+It writes one managed JSON `result` into its own fixed extent. Acceptance
+uses the existing artifact bundle and named-input link fields, retaining
+result, input provenance and outbox event in the same transaction. No SQL
+schema changes. Aborted acceptance leaves the original claim unresolved,
+and a new caller cannot repeat its exchange. The private fixture assumes
+trusted project code that does not launch descendants; its owned child
+exit is not a general process-tree quiescence or sandbox guarantee.
+
+The focused CPython journey yields `left=false`, `right=20`, then managed
+`42`, verifies both exact replays and a read-only reopen with CAS unavailable,
+and injects an acceptance abort at each role. To use a byte-matching wheel
+install, set `RF_NAMED_INSTALLED_SDK` to its `site-packages` directory and
+run `test_sdk_named_journey_accepts_exact_selected_managed_result` from
+`tools/tests/test_named_plan_construction.py`. The preview wheel ships the
+local object codec, so the Rust harness verifies and uses the installed
+`_local_object.py` bytes in the sealed executor. The decorator SDK and
+bootstrap still come from the source-built harness. The installed public
+orchestrator does not run this journey.
+
 ## Test boundary
 
 Run `cargo test --offline -p flow-store --test origin_named_contract`. With

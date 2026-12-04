@@ -32,6 +32,15 @@ pub(crate) const TASK_SOURCE: &str = concat!(
     "\n",
     include_str!("../../../python/rustflow_worker/task.py")
 );
+pub(crate) const NAMED_TASK_SOURCE: &str = concat!(
+    include_str!("../../../python/flow_sdk/_local_object.py"),
+    "\n",
+    include_str!("../../../python/rustflow_worker/values.py"),
+    "\n",
+    include_str!("../../../python/rustflow_worker/task.py")
+);
+pub(crate) const NAMED_CODEC_SOURCE: &str =
+    include_str!("../../../python/flow_sdk/_local_object.py");
 pub(crate) const PROVIDER_TASK_SOURCE: &str = concat!(
     include_str!("../../../python/rustflow_worker/values.py"),
     "\n",
