@@ -145,6 +145,9 @@ pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
     MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest, TriggerRun,
 };
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use trigger::{SensorEvaluationOrigin, sensor_output_contract};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(any(
