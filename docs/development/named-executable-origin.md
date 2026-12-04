@@ -704,6 +704,59 @@ restore and arbitrary process-tree custody are outside this candidate.
 
 ## Test boundary
 
+### Private mixed-codec acceptance and selected handoff
+
+The non-preview native SQLite embedding accepts one reviewed complete
+two-slot `NamedReturnContract`: `left` is strict JSON v1 (8-byte ceiling),
+`right` is built-in pickle v1, protocol 5 (32-byte ceiling). The fixture
+producer returns `False` and `(20,)`, respectively, through the ordinary
+`_local_object` descriptor validator and bounded encoder. The native parent
+pins both descriptors independently of the worker, verifies both artifact
+references and accepts them together on the original fence. A missing
+required slot, absent right bytes, or a different right codec leaves no
+receipt or outbox event. Native verification checks byte identity and
+completeness; it does not interpret pickle or attest the decoder.
+
+A read-only reopen recovers that original receipt and complete bundle.
+`NamedReturnContract::resolve_port` selects `producer.right → consumer.payload`;
+the fixture reads and verifies only right's reference, even after making
+left's CAS bytes unavailable. An isolated CPython fixture uses the ordinary
+sealed extent checks and decoder to call the typed consumer, which expects a
+tuple and returns `42`. The worker refuses a sibling name, another codec,
+same-length changed bytes (including when the test rehashes them), and an
+interpreter without the reviewed ABI before invoking the body. Only the
+fixture owner's embedded source and exact producer-generated, independently
+pinned pickle bytes are trusted; an offered descriptor, successful digest
+comparison or matching ABI alone cannot authorize arbitrary pickle or code.
+The supplied interpreters and their standard libraries are trusted test
+inputs. The fixture does not claim sandboxing or package attestation.
+
+The first missing producer for an actual retained named launch is a
+**committed workspace Definition output port carrying an authoritative ordinary
+object codec selection**. SDK `Output` and
+`task_output::validate_runtime_contract` admit only managed JSON/file v1;
+the reviewed named YAML front end and `ordinary_named::lower_definition`
+narrow this further to JSON v1.
+Rehashing a checked Definition after changing `right` to pickle still returns
+`UNSUPPORTED_OUTPUT_CONTRACT`. The reviewed launch would also need
+independent executable-decoder and compatible-environment evidence tied to
+the exact attempt: `named_returns::local_shape` and the SDK named child are
+JSON-only. The fixture supplies a private pin to the non-preview embedding
+instead of bypassing those gates. It does not run the SDK named claim or
+permission exchange, accept a native consumer receipt, or change either the
+retained selector or the generic installed worker.
+
+Run on Linux x86_64 with private local storage and pre-provisioned CPython:
+
+```sh
+export RF_NAMED_MIXED_PYTHON=/absolute/path/to/python3.14
+export RF_NAMED_MIXED_WRONG_PYTHON=/absolute/path/to/python3.13
+cargo test --offline --locked -j2 -p flow-store --test native_named_acceptance \
+  -p flow-core --test ordinary_named -- --include-ignored
+```
+
+### Existing local named execution tests
+
 Run `cargo test --offline -p flow-store --test origin_named_contract`. With
 the existing private native commands, the fixture writes two attempt-owned
 JSON values (`false` and `null`), resolves `right` as `consumer.payload`,

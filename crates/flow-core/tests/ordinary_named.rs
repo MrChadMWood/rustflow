@@ -319,6 +319,18 @@ fn sdk_definitions_lower_to_exact_ordinary_named_inputs() {
         let record = definition_record(candidate, &profile);
         assert_eq!(lower_definition(&record, &profile), Err(Error(code)));
     };
+    // A fresh content ID over the same reviewed edge cannot make a mixed
+    // descriptor authoritative. The workspace output-port validator is the
+    // first shared boundary missing this ordinary object contract.
+    let mut candidate = payload.clone();
+    let right_output = candidate["tasks"][1]["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|output| output["name"] == "right")
+        .unwrap();
+    right_output["codec"] = json!("pickle");
+    refuse(candidate, "UNSUPPORTED_OUTPUT_CONTRACT");
     for name in ["missing", "result"] {
         let mut candidate = payload.clone();
         candidate["edges"][0]["output_name"] = json!(name);

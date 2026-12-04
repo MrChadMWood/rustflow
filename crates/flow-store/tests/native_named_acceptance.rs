@@ -81,6 +81,224 @@ fn proposal(contract: &NamedReturnContract, a: &ArtifactRef, b: &ArtifactRef) ->
     .unwrap()
 }
 
+#[test]
+#[ignore = "requires trusted local CPython 3.14 and an incompatible CPython for the negative control"]
+fn reviewed_mixed_named_codec_accepts_atomically_and_hands_off_only_right() {
+    use flow_model::workflow::partitions::ports::TaskPort;
+    use serde_json::{Value, json};
+    use std::{
+        collections::BTreeMap,
+        io::{ErrorKind, Write},
+        process::{Command, Stdio},
+    };
+
+    const CODEC: &str = include_str!("../../../python/flow_sdk/_local_object.py");
+    const FIXTURE: &str = include_str!("fixtures/named_mixed_worker.py");
+    let root = std::env::temp_dir().join(format!("m402-named-mixed-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let worker = |environment, mode, input: &Value| {
+        let python = std::env::var(environment).expect("provision fixture interpreter");
+        assert!(Path::new(&python).is_absolute());
+        let mut child = Command::new(python)
+            .args(["-I", "-S", "-B", "-c", FIXTURE, CODEC, mode])
+            .env_clear()
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Err(error) = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(input).unwrap())
+        {
+            // An incompatible interpreter is allowed to refuse before stdin.
+            assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+        }
+        child.wait_with_output().unwrap()
+    };
+    // Independent of worker output and Definition defaults: this exact
+    // embedding fixture supplies a reviewed local contract, not launch authority.
+    let codec = |id, max_bytes| ObjectCodec {
+        id,
+        version: 1,
+        max_bytes,
+        module: None,
+    };
+    let owner = contract("producer", 8).task().clone();
+    let left = codec(CodecId::Json, 8);
+    let right = codec(CodecId::Pickle, 32);
+    let pin = |right| {
+        NamedReturnContract::new(
+            owner.clone(),
+            vec![("left".into(), left.clone()), ("right".into(), right)],
+        )
+        .unwrap()
+    };
+    let pinned = pin(right.clone());
+    let wrong_contract = pin(codec(CodecId::Json, 32));
+    assert_ne!(wrong_contract.digest(), pinned.digest());
+    let mut store = SqliteTaskStore::initialize(&root.join("native.db"), WS).unwrap();
+    let cas = LocalArtifacts::initialize(&root, WS).unwrap();
+    let storage = NamedReturnStorage::default().with_local(&cas);
+    let inv = invocation("mixed-named-fixture", &pinned);
+    store.submit_named_returns(&inv, &pinned).unwrap();
+    let registration = store.register_worker("fixture").unwrap();
+    let fence = store
+        .claim(&inv.id, &registration, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let compatible = "RF_NAMED_MIXED_PYTHON";
+    let execution = worker(compatible, "produce", &Value::Null);
+    assert!(
+        execution.status.success(),
+        "{}",
+        String::from_utf8_lossy(&execution.stderr)
+    );
+    let mut bytes: BTreeMap<String, Vec<u8>> = serde_json::from_slice(&execution.stdout).unwrap();
+    let left_bytes = bytes.remove("left").unwrap();
+    let right_bytes = bytes.remove("right").unwrap();
+    assert!(bytes.is_empty());
+    assert_eq!(left_bytes, b"false");
+    assert_eq!(
+        blob_digest(&right_bytes),
+        "sha256:33c4d5a9db38595364c3ff7f9974f856218c0ed6a01dec9a61c32cf70fe40c82"
+    );
+    let left_ref = cas
+        .install(&left_bytes[..], left.max_bytes, deadline())
+        .unwrap();
+    let right_ref =
+        ArtifactRef::local(WS, &blob_digest(&right_bytes), right_bytes.len() as u64).unwrap();
+    let bundle = |contract: &NamedReturnContract| {
+        NamedReturnBundle::new_named(
+            WS,
+            contract,
+            vec![
+                ("left".into(), left_ref.clone()),
+                ("right".into(), right_ref.clone()),
+            ],
+        )
+        .unwrap()
+    };
+    let complete = |store: &mut SqliteTaskStore, bundle: &NamedReturnBundle| {
+        store.complete_named_bundle(
+            &Completion {
+                fence: fence.clone(),
+                commit: format!("fixture:{}", fence.attempt),
+                status: OutcomeStatus::Succeeded,
+                outcome: bundle.outcome_digest(),
+            },
+            bundle,
+            &storage,
+            left.max_bytes + right.max_bytes,
+            deadline(),
+        )
+    };
+    assert!(
+        NamedReturnBundle::new_named(WS, &pinned, vec![("left".into(), left_ref.clone())]).is_err()
+    );
+    let exact = bundle(&pinned);
+    assert!(complete(&mut store, &exact).is_err()); // Required right bytes are absent.
+    assert_eq!(
+        cas.install(&right_bytes[..], right.max_bytes, deadline())
+            .unwrap(),
+        right_ref
+    );
+    assert!(complete(&mut store, &bundle(&wrong_contract)).is_err()); // Both bytes now present.
+    assert!(
+        store
+            .lookup(&format!("fixture:{}", fence.attempt))
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+    let receipt = complete(&mut store, &exact).unwrap();
+    let commit = &receipt.completion.commit;
+    assert_eq!(store.pending_outcomes(10).unwrap(), [commit.as_str()]);
+
+    // Disposable fault: the accepted sibling's bytes need not be readable for
+    // the selected handoff. Its reference must still exist in accepted metadata.
+    std::fs::remove_file(root.join(WS).join(left_ref.local_blob_name().unwrap())).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&root.join("native.db")).unwrap();
+    let (accepted, retained) = reader.lookup_named_bundle(commit).unwrap().unwrap();
+    assert_eq!(accepted, receipt);
+    assert_eq!(accepted.completion.fence, fence);
+    assert_eq!(accepted.completion.outcome, exact.outcome_digest());
+    assert_eq!(retained, exact);
+    let port = TaskPort::named_output(
+        pinned.task(),
+        "right",
+        Limits {
+            bytes: 64,
+            depth: 1,
+            nodes: 1,
+            integer_digits: 1,
+        },
+    )
+    .unwrap();
+    let (selected, reference) = pinned.resolve_port(&retained, &port).unwrap();
+    assert_eq!((selected, reference), (&right, &right_ref));
+    let packet = json!({
+        "slot": port.name(), "parameter": "payload",
+        "handle": {"slot": 0, "codec": selected, "size": reference.byte_count()},
+        "digest": reference.blob_digest(),
+        "bytes": cas.read_verified(reference, selected.max_bytes, deadline()).unwrap(),
+    });
+
+    let refuse = |environment, input: &Value, reason| {
+        let result = worker(environment, "consume", input);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&result.stderr).trim(), reason);
+    };
+    refuse(
+        "RF_NAMED_MIXED_WRONG_PYTHON",
+        &packet,
+        "reviewed fixture environment unavailable",
+    );
+    let mut substituted = packet.clone();
+    substituted["slot"] = json!("left");
+    refuse(compatible, &substituted, "selected named port mismatch");
+    substituted = packet.clone();
+    substituted["handle"]["codec"] = json!(left);
+    refuse(compatible, &substituted, "selected codec mismatch");
+    let mut wrong_bytes = right_bytes;
+    wrong_bytes[0] ^= 1;
+    substituted = packet.clone();
+    substituted["bytes"] = json!(wrong_bytes);
+    refuse(compatible, &substituted, "selected bytes mismatch");
+    substituted["digest"] = json!(blob_digest(&wrong_bytes));
+    refuse(
+        compatible,
+        &substituted,
+        "not the reviewed fixture representation",
+    );
+
+    let consumer = worker(compatible, "consume", &packet);
+    assert!(
+        consumer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&consumer.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&consumer.stdout).unwrap(),
+        json!(42)
+    );
+}
+
 struct CancelOnGet<'a> {
     db: &'a Path,
     id: &'a InvocationId,
