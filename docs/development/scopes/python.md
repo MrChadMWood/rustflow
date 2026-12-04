@@ -60,6 +60,124 @@ support retry declarations. Shared or configured access, checkpoints, deadlines,
 named outputs, YAML choices, required scientific fixture qualification, and
 resource/asset composition remain release obligations, not implied support.
 
+#### Opt-in scientific object fixture
+
+For trusted, same-environment SQLite runs, install compatible packages in the
+worker environment. Return the library object directly from
+`@task(output_codec="pickle")`; the consumer's `@task(inputs={"value": "producer"})`
+binding receives the decoded object, not a filename or an artifact handle.
+Pickle can execute code when decoded. Trust the source, producers and stored
+bytes; a matching digest proves integrity, not trust. Use the same compatible
+Python and library environment on resume. This does not promise cross-version
+interchange or preserve an array's strides or memory layout.
+
+The fixture stops after one attempt, checks the retained pickle v1 contract and
+local CAS digest, then resumes in a new CLI process. It checks the original
+run/revision and producer receipt, one body execution per task, and report
+equality on reopen. The typed consumer asserts:
+
+- **NumPy:** an `ndarray` made from a non-contiguous slice, with exact shape,
+  `int64` dtype and values beyond binary64's exact integer range.
+- **pandas:** a `DataFrame` with ordered columns, a named integer index, nullable
+  integers, and nullable nanosecond timestamps with winter and summer
+  `America/New_York` offsets.
+- **Polars:** a `DataFrame` with ordered schema, nullable `Int64`, empty string
+  distinct from null, and nullable zoned datetimes with exact epoch nanoseconds
+  and winter/summer offsets.
+
+Use a fresh venv for each of these glibc Linux x86_64 lanes, with regular
+(GIL-enabled) CPython and an original wheelhouse. pandas uses the host's
+`America/New_York` zoneinfo and no optional extras. Lock filenames are
+`tests/installed/ordinary_scientific_${lock}_requirements.txt`:
+
+| CPython | `case` | `lock` | Primary stock wheels |
+| --- | --- | --- | --- |
+| 3.13.15 | `numpy` | `cp313_numpy` | NumPy 2.5.5 |
+| 3.14.7 | `numpy` | `cp314_numpy` | NumPy 2.5.2 |
+| 3.13.15 | `pandas` | `cp313_pandas` | pandas 3.1.1, NumPy 2.5.5 |
+| 3.14.7 | `pandas` | `cp314_pandas` | pandas 3.0.5, NumPy 2.5.2 |
+| 3.13.15 or 3.14.7 (separate runs) | `polars` | `polars` | Polars 2.2.0, `polars-runtime-32` 2.2.0 (`cp311-abi3`) |
+
+Use only the original PyPI wheels with the exact filenames and SHA-256 in the
+locks. Upstream attribution: [NumPy](https://pypi.org/project/numpy/),
+[pandas](https://pypi.org/project/pandas/),
+[python-dateutil](https://pypi.org/project/python-dateutil/),
+[six](https://pypi.org/project/six/),
+[Polars](https://pypi.org/project/polars/), and
+[`polars-runtime-32`](https://pypi.org/project/polars-runtime-32/).
+Both pandas locks include python-dateutil 2.9.0.post0 and six 1.17.0. Retain
+the upstream release/file metadata and the licenses and notices inside the
+unmodified wheels. These are fixture-only locks, not RustFlow dependencies.
+
+Run from a clean checkout of the exact RustFlow wheel source. For each row,
+substitute the reviewed interpreter, the matching ABI wheel from the retained
+artifact directory (with its exact source archive and `SHA256SUMS`), the stock
+dependency wheelhouse, and the row's `case` and `lock`. The pip installs are
+offline; use a private temp directory outside the checkout.
+
+```sh
+set -eu
+python=/absolute/path/to/reviewed/python
+wheel=/absolute/path/to/lane/matching-preview.whl
+wheelhouse=/absolute/path/to/stock-wheelhouse
+case=numpy
+lock=cp313_numpy
+revision=$(git rev-parse HEAD)
+test -z "$(git status --porcelain)"
+printf 'RustFlow source: %s\n' "$revision"
+"$python" -I -B -VV
+sha256sum "$(readlink -f "$python")"
+uname -sm
+getconf GNU_LIBC_VERSION
+if [ "$case" = pandas ]; then
+  sha256sum /usr/share/zoneinfo/America/New_York
+fi
+(cd "$(dirname "$wheel")" && sha256sum -c SHA256SUMS)
+"$python" -I -B - "$wheel" "$revision" <<'PY'
+import json
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+wheel = Path(sys.argv[1])
+manifest = {}
+for line in wheel.with_name("SHA256SUMS").read_text().splitlines():
+    digest, name = line.split("  ", 1)
+    manifest[name] = digest
+assert wheel.name in manifest, "selected wheel is not in the lane manifest"
+with ZipFile(wheel) as archive:
+    [entry] = [
+        name for name in archive.namelist()
+        if name.endswith(".dist-info/local-preview-source.json")
+    ]
+    source = json.loads(archive.read(entry))
+assert source["commit"] == sys.argv[2], "wheel is from another source cut"
+assert manifest[source["source_archive"]] == source["source_archive_sha256"]
+PY
+scratch=$(mktemp -d /tmp/opencode/rf-science.XXXXXX)
+export TMPDIR="$scratch"
+"$python" -I -B -m venv "$scratch/venv"
+venv_python="$scratch/venv/bin/python"
+pip_offline() {
+  PIP_CONFIG_FILE=/dev/null "$venv_python" -I -B -m pip --isolated \
+    --disable-pip-version-check "$@"
+}
+pip_offline install --no-index --no-cache-dir --only-binary=:all: --no-deps "$wheel"
+pip_offline install --no-index --no-cache-dir --only-binary=:all: \
+  --find-links "$wheelhouse" --require-hashes \
+  -r "tests/installed/ordinary_scientific_${lock}_requirements.txt"
+pip_offline check
+pip_offline freeze
+"$venv_python" -E -s -B tests/installed/ordinary_scientific_objects.py --case "$case"
+```
+
+Retain the exact source revision, wheel/manifest and dependency hashes, actual
+interpreter and package versions, platform/timezone inputs and journey log per
+row. The fixture fails on missing dependencies. It is outside the maintained
+qualification inventory and does not cover shared/configured workers,
+retry/checkpoint re-entry or broader R32-A acceptance. An older source cut's
+result is not evidence for a successor wheel.
+
 ### Named ordinary returns: SDK authoring boundary (R32-M4-02)
 
 The graph SDK can already construct a Definition with two required JSON
