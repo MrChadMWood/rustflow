@@ -21,6 +21,9 @@ use flow_store::{destination_inbox::Inbox, native_task::capture_order::CaptureOr
 use flow_store_postgres::OrderedCaptureBoundary;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+#[path = "ordered_s3_handoff.rs"]
+mod ordered_s3_handoff;
+
 fn invocation(run: &str, output_contract: String) -> Invocation {
     Invocation {
         id: InvocationId {
