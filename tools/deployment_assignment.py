@@ -60,6 +60,59 @@ class AssignmentPlan:
                 raise AssignmentError("invalid assignment allowance")
 
 
+@dataclass(frozen=True, slots=True)
+class DbHostRegistration:
+    """Operator pins for the one optional plan/registration start; no credentials."""
+
+    server_run: str
+    namespace: str
+    incarnation: str
+    slot: int
+    system_identifier: int
+    database_oid: int
+    database: str
+    socket_path: str
+    role: str
+    plan_sha256: str
+    run: str
+    revision: str
+    task: str
+    predecessors: int
+    task_cutoff_ms: int
+
+    def validate(self, plan, slot):
+        if ((self.server_run, self.namespace, self.incarnation) !=
+                (plan.server_run, plan.namespace, plan.incarnation)
+                or type(self.slot) is not int or self.slot != slot
+                or not all(_key(value) for value in
+                           (self.database, self.role, self.run, self.revision, self.task))
+                or type(self.system_identifier) is not int or not 0 < self.system_identifier < 2**64
+                or type(self.database_oid) is not int or not 0 < self.database_oid < 2**32
+                or not isinstance(self.socket_path, str)
+                or not re.fullmatch(r"/[\x21-\x7e]{1,106}", self.socket_path)
+                or not re.fullmatch(r"\.s\.PGSQL\.[1-9][0-9]{0,4}", Path(self.socket_path).name)
+                or int(Path(self.socket_path).suffix[1:]) > 65535
+                or str(Path(self.socket_path)) != self.socket_path
+                or ".." in Path(self.socket_path).parts
+                or not isinstance(self.plan_sha256, str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.plan_sha256)
+                or type(self.predecessors) is not int or self.predecessors not in (0, 1)
+                or type(self.task_cutoff_ms) is not int or not 0 < self.task_cutoff_ms < 2**63):
+            raise AssignmentError("invalid DB-host plan/registration pins")
+
+    @property
+    def invocation(self):
+        return {"run": self.run, "revision": self.revision, "task": self.task}
+
+
+@dataclass(frozen=True, slots=True)
+class RegistrationAck:
+    """Trusted bounded connector's exact acknowledged selection."""
+
+    registration: DbHostRegistration
+    worker: str
+
+
 class AssignmentStore:
     """No deletion, repair, refund or epoch rotation. Reopen never issues a grant."""
 
@@ -147,32 +200,53 @@ class AssignmentStore:
             self._plan.server_run, slot,
         ])).hexdigest()
 
-    def debit(self, slot, *, cutoff_ns):
+    def debit(self, slot, *, cutoff_ns, registration=None):
         """Consume the entire slot before any launch; refusal leaves no grant."""
         name = self._slot(slot)
         _live(cutoff_ns)
+        if registration is not None:
+            if type(registration) is not DbHostRegistration or self._epoch_guard is None:
+                raise AssignmentError("DB-host registration requires a current epoch assignment")
+            registration.validate(self._plan, slot)
         commit = self._commit(slot)
         try:
             with self._admission(), self._open() as directory:
                 self._check_plan(directory)
                 _live(cutoff_ns)
-                self._write(directory, name, _encode({"commit": commit, "cutoff_ns": cutoff_ns}))
+                self._write(directory, name, self._debit_record(commit, cutoff_ns, registration))
         except FileExistsError as error:
             raise AssignmentError("launch slot already spent or interrupted") from error
         _live(cutoff_ns)
-        return LaunchAssignment(self, slot, commit, cutoff_ns)
+        return LaunchAssignment._from_fresh_debit(self, slot, commit, cutoff_ns, registration)
 
-    def _check_debit(self, directory, slot):
+    @staticmethod
+    def _debit_record(commit, cutoff_ns, registration):
+        data = {"commit": commit, "cutoff_ns": cutoff_ns}
+        if registration is not None:
+            data["registration"] = asdict(registration)
+        return _encode(data)
+
+    def _check_debit(self, directory, slot, grant=None):
         raw = self._read(directory, self._slot(slot))
         try:
             data = json.loads(raw)
             cutoff = data["cutoff_ns"]
+            registration = DbHostRegistration(**data["registration"]) if "registration" in data else None
+            if registration is not None:
+                registration.validate(self._plan, slot)
         except (ValueError, TypeError, KeyError) as error:
             raise AssignmentError("invalid or interrupted debit") from error
-        if (type(cutoff) is not int or not 0 < cutoff < 2**64 or
-                raw != _encode({"commit": self._commit(slot), "cutoff_ns": cutoff})):
+        commit = self._commit(slot)
+        if (type(cutoff) is not int or not 0 < cutoff < 2**64
+                or raw != self._debit_record(commit, cutoff, registration)):
             raise AssignmentError("invalid or interrupted debit")
-        return cutoff
+        if grant is not None and raw != self._debit_record(grant.commit, grant.cutoff_ns, grant._registration):
+            raise AssignmentError("launch debit mismatch")
+
+    def _require_debit(self, grant):
+        with self._open() as directory:
+            self._check_plan(directory)
+            self._check_debit(directory, grant.slot, grant)
 
     def _bind(self, grant, namespace, incarnation, attempt, commit):
         if ((namespace, incarnation, commit) != (self._plan.namespace, self._plan.incarnation,
@@ -181,8 +255,7 @@ class AssignmentStore:
         data = _encode({"attempt": attempt, "commit": commit})
         with self._open() as directory:
             self._check_plan(directory)
-            if self._check_debit(directory, grant.slot) != grant.cutoff_ns:
-                raise AssignmentError("assignment cutoff mismatch")
+            self._check_debit(directory, grant.slot, grant)
             _live(grant.cutoff_ns)
             self._write(directory, self._slot(grant.slot) + "-binding", data)
         _live(grant.cutoff_ns)
@@ -218,12 +291,21 @@ class LaunchAssignment:
     _spent: set
     _binding: list
     _selection: list
+    _registration: DbHostRegistration | None
+    _registration_ack: list
 
-    def __init__(self, store, slot, commit, cutoff_ns):
+    def __init__(self):
+        raise TypeError("a launch assignment requires a fresh durable debit")
+
+    @classmethod
+    def _from_fresh_debit(cls, store, slot, commit, cutoff_ns, registration):
+        grant = object.__new__(cls)
         for name, value in (("_store", store), ("slot", slot), ("commit", commit),
                             ("cutoff_ns", cutoff_ns), ("_pid", os.getpid()), ("_spent", set()),
-                            ("_binding", []), ("_selection", [])):
-            object.__setattr__(self, name, value)
+                            ("_binding", []), ("_selection", []), ("_registration", registration),
+                            ("_registration_ack", [])):
+            object.__setattr__(grant, name, value)
+        return grant
 
     def __reduce__(self):
         raise TypeError("a launch assignment cannot be copied or serialized")
@@ -242,6 +324,8 @@ class LaunchAssignment:
     def start_caller(self, start):
         """Start the fixed trusted caller with deployment-owned endpoints."""
         with self._store._admission():
+            if self._registration is not None:
+                raise AssignmentError("DB-host registration requires a preselected caller")
             self._take("caller", caller_required=False)
             caller = start()
             self._spent.add("caller-started")
@@ -255,10 +339,41 @@ class LaunchAssignment:
             raise AssignmentError("unsupported preselected predecessor count")
         budget = {"renewal": 1, "claim": 1, "discovery": predecessors,
                   "replay": predecessors, "acceptance": 1}
-        if sum(budget.values()) > self.sql_starts - _ISSUER_STARTS:
+        if sum(budget.values()) + _ISSUER_STARTS + (self._registration is not None) > self.sql_starts:
             raise AssignmentError("preselected startup allowance unavailable")
         # The whole slot stays debited, including any unused worker capacity.
         return budget
+
+    def start_db_host_registration(self, *, registration, plan_bytes, connect_once):
+        """Delegate one bounded start to the trusted DB-host connector.
+
+        Its synchronous adapter imports one guarded peer start and returns an
+        exact ACK only after native plan/registration commits. It must validate
+        the authenticated database and deployment before writing, and never
+        reconnect. There is no wire grant or refund, even if it never dials.
+        """
+        with self._store._admission():
+            self._take("registration", caller_required=False)
+            pinned = self._registration
+            if pinned is None or type(registration) is not DbHostRegistration or "caller" in self._spent:
+                raise AssignmentError("DB-host registration does not match its launch debit")
+            registration.validate(self._store._plan, self.slot)
+            if registration != pinned:
+                raise AssignmentError("DB-host registration does not match its launch debit")
+            self.preselected_startup_budget(pinned.predecessors)
+            self._store._require_debit(self)
+            if (type(plan_bytes) is not bytes or not 0 < len(plan_bytes) <= _MAX_LAUNCH
+                    or "sha256:" + hashlib.sha256(plan_bytes).hexdigest() != pinned.plan_sha256):
+                raise AssignmentError("DB-host registration plan bytes mismatch")
+            _live(self.cutoff_ns)
+            ack = connect_once(pinned, plan_bytes, self.cutoff_ns)
+            _live(self.cutoff_ns)
+            if (type(ack) is not RegistrationAck or type(ack.registration) is not DbHostRegistration
+                    or ack.registration != pinned or not _key(ack.worker)):
+                raise AssignmentError("DB-host plan/registration acknowledgement unconfirmed")
+            ack.registration.validate(self._store._plan, self.slot)
+            self._registration_ack.append(ack)
+            return ack
 
     def start_preselected(self, *, plan_digest, invocation, worker, predecessors, grant, endpoints, start,
                           decoder_sha256=None):
@@ -283,6 +398,14 @@ class LaunchAssignment:
                     or not isinstance(plan_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", plan_digest)):
                 raise AssignmentError("invalid preselected invocation")
             selection = _encode({"plan_sha256": plan_digest, "invocation": invocation, "worker": worker})
+            if self._registration is not None and (
+                not self._registration_ack
+                or plan_digest != self._registration.plan_sha256
+                or invocation != self._registration.invocation
+                or worker != self._registration_ack[0].worker
+                or predecessors != self._registration.predecessors
+            ):
+                raise AssignmentError("preselected caller requires the exact DB-host registration ACK")
             policy = self._store._plan
             expected = {**json.loads(selection), "commit": self.commit, "cutoff_ns": self.cutoff_ns,
                         "deployment": {"namespace": policy.namespace, "incarnation": policy.incarnation},
@@ -313,8 +436,7 @@ class LaunchAssignment:
             _check_launch_ports(ports)
             with self._store._open() as directory:
                 self._store._check_plan(directory)
-                if self._store._check_debit(directory, self.slot) != self.cutoff_ns:
-                    raise AssignmentError("launch debit mismatch")
+                self._store._check_debit(directory, self.slot, self)
                 name = self._store._slot(self.slot) + "-selection"
                 self._store._write(directory, name, delivered)
                 if self._store._read(directory, name) != delivered:

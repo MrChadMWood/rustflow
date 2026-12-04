@@ -198,12 +198,21 @@ and registration use a Rust test executable.
 No PostgreSQL, worker, wheel or task execution is needed.
 
 Use a clean assigned checkout, a dedicated run directory, absolute CPython 3.14
-and provisioned Botocore **1.44.10** with dependencies. Requires Linux user
-namespaces (`unshare --user --map-root-user --map-auto`), local Docker on its
-Unix socket with **cached** `minio/minio:RELEASE.2024-08-17T01-24-54Z`, and
-OpenSSL. Docker uses `--pull=never` and publishes a fresh loopback HTTPS port;
-the fixture's private CA is used for every S3 call. No existing service,
-credential, installation or qualification resource is an input.
+and provisioned Botocore **1.44.10** with dependencies. Offline preflight
+requires a nonroot Linux launcher with mapped subordinate IDs and a private
+network namespace (`unshare --user --map-root-user --map-auto --net`).
+It needs no Docker, OpenSSL, external connection, credentials or builds if the
+three executables are already available.
+
+Build/stage once on the exact assigned composition in coordinator-authorized
+build capacity. If already staged, skip the build block and export the same
+inputs from the trusted build record. Set `RF_M501_SOURCE` independently to
+the assigned full Git revision. Keep `RF_M501_BUILD_SOURCE` (full build HEAD),
+build commands/toolchain, executable paths and their build-time digests
+together. Don't derive the comparison digests from unknown files at verification
+time or relabel retained binaries as built from a new cut. The preflight checks
+the build record against the checkout and staged bytes; it cannot infer the Git
+build revision from an executable or authenticate a forged build record.
 
 ```sh
 set -eu
@@ -212,7 +221,8 @@ unset PYTHONPATH PYTHONHOME PYTHONOPTIMIZE DOCKER_HOST DOCKER_CONTEXT
 : "${NATIVE_PROVIDER_FIXTURE_DEPS:?supply the provisioned Botocore package directory}"
 : "${PYTHON:?supply the absolute CPython 3.14 executable}"
 export RF_M501_SOURCE NATIVE_PROVIDER_FIXTURE_DEPS
-test "$(git rev-parse HEAD)" = "$RF_M501_SOURCE"
+export RF_M501_BUILD_SOURCE=$(git rev-parse HEAD)
+test "$RF_M501_BUILD_SOURCE" = "$RF_M501_SOURCE"
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
 r=$(mktemp -d /tmp/opencode/m501-installed-build.XXXXXX)
 mkdir "$r/tmp"
@@ -237,19 +247,58 @@ export RF_M501_SETUP
 export RF_M501_INSTALLED_READER_SHA256=$(sha256sum "$RF_M501_INSTALLED_READER" | cut -d' ' -f1)
 export RF_M501_SETUP_SHA256=$(sha256sum "$RF_M501_SETUP" | cut -d' ' -f1)
 export RF_M501_FLOW_SHA256=$(sha256sum "$RF_M501_FLOW" | cut -d' ' -f1)
-"$PYTHON" -I -B -c \
-  'import sys; sys.path.insert(0, "."); from tools.tests.installed_observation_reader import main; main()'
+test "$(git rev-parse HEAD)" = "$RF_M501_BUILD_SOURCE"
+test -z "$(git status --porcelain=v1 --untracked-files=all)"
 ```
 
-The live fixture first checks bucket versioning as administrator and verifies
-the 633-byte payload before upload. It checks that the two provider versions
+From the clean checkout root, check the exact staged inputs with:
+
+```sh
+fixture() {
+  "$PYTHON" -I -S -B -c \
+    'import sys; sys.path.insert(0, "."); from tools.tests.installed_observation_reader import main; main()' "$@"
+}
+fixture --preflight
+```
+
+`--preflight` checks the source pin, executable paths and SHA-256 of the
+actual staged copies, payload, staged Botocore and the two generated exact-key
+policies. It runs the three pinned binaries through the enrolled journey using
+signed Botocore requests with distinct dummy principal names and mocked HTTP
+replies. The native reader and public CLI use a fresh workspace and mapped
+roles. The preflight models a different latest version and requires the native
+reader to recover the identical receipt with `source_access:NOT_REQUIRED` after
+the provider process exits and the socket, config, CA and payload are removed.
+The public CLI reads the same retained metadata without a provider. This does
+not verify MinIO access controls, TLS, live version listings or build provenance.
+
+**First live step:** after coordinator authorization and release of the needed
+resource capacity, run `fixture --live` with the same pins. This repeats
+preflight on the very copies it will use, then inspects the approved cached
+Linux/amd64 MinIO image through `/var/run/docker.sock`. It requires the
+[retained image ID](combined-store-fixtures.md)
+`sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1`
+(`minio/minio:RELEASE.2024-08-17T01-24-54Z`), not just that tag. The first
+service allocation is a disposable container by that ID with `--pull=never`,
+a fresh loopback HTTPS port, tmpfs data and an OpenSSL-generated private CA.
+If the image, local Docker/loopback capacity or OpenSSL is missing, stop; don't
+pull an image or substitute a running service. The fixture creates independent
+one-use producer, reader and provisioning-admin credentials in its scratch;
+don't supply or reuse existing credentials or qualification resources.
+
+The fixture checks bucket versioning as administrator before upload. It checks
+that the two provider versions
 are distinct and only the second is latest, and requires one actual GET with
 the older `versionId` and expected-owner header. It verifies
 the exact bytes and digests of all three indexed occurrences and replays the
 same receipt after the provider exits and the socket, provider configuration
 and staging payload are removed. The public CLI opens the same metadata
 workspace in separate processes, with execution and publication outcomes both
-`NOT_APPLICABLE`. It does not probe denied writes or issue an unversioned GET.
+`NOT_APPLICABLE`. It does not probe denied writes or issue an unversioned GET;
+the exact version is enforced by the callback's sealed reference, not by a
+version restriction on the key-scoped `GetObjectVersion` policy. Retain the
+input report, live image check, receipt evidence and terminal
+`PASS disposable installed HTTPS observation verification` (after cleanup).
 
 ## Passive catalog handoff
 
@@ -414,13 +463,11 @@ The earlier installed evidence at `04670f9a` covers the private reader journey;
 the changed upload-to-seal fixture needs composed installed verification on
 its own exact cut.
 
-Use the three staged executable paths and digests above, and the provisioned
-Botocore 1.44.10 directory, to run the composed fixture without a service. The
-offline case substitutes SDK HTTP responses: the owner gets a PUT
-acknowledgement for `retained~v/1+=`, the modeled latest version differs, and
-the distinct Linux role processes use the actual provider IPC in a fresh user
-and network namespace. The one-use provider peer doesn't need an HTTP daemon.
-The four enrollment cases also exercise acknowledgement and registration refusal.
+The disposable installed recipe above includes its own offline preflight.
+For separate development regressions, the retained HTTP substitute and the
+four enrollment cases also exercise acknowledgement and registration refusal.
+These direct tests can use retained executables for regression work, not as
+evidence for a newly composed cut.
 
 ```sh
 PYTHONPATH="$NATIVE_PROVIDER_FIXTURE_DEPS" "$PYTHON" -B -m unittest -v \

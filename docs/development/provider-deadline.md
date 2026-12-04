@@ -594,10 +594,12 @@ pass of the preflight's unit tests covers this exact composed run.
 This is the implementation handoff for R32-M2-01 (installed shared access,
 including R32-WP05) and R32-M3-03 (lost acknowledgement, R32-P03/P22). Source
 cut `34afd347` already includes the per-operation worker imports from
-`dbdd59ee`. The missing producer is a deployment-owned provisioner feeding
+`dbdd59ee`. The production producer is a deployment-owned provisioner feeding
 `LaunchAssignment.start_preselected` and the assigned DB-host publication
-owner. Use this existing private entry for the first bounded strict JSON v1
-route. Public shared dispatch remains refused.
+owner. The launch assignment now has an injected join for one DB-host start;
+it has no native provisioning adapter yet. Use the existing private worker
+entry for the first bounded strict JSON v1 route. Public shared dispatch
+remains refused.
 
 **Charge the actual SQL owners.** Keep the dedicated PostgreSQL 16 profile.
 The operator pins the instance/service generation, cluster system identifier,
@@ -686,8 +688,75 @@ exact replay confirms it or independent evidence establishes abort. No pin
 or receipt miss, socket close, role retirement or local reap refunds a start
 or authorizes repeat.
 
+**Joined DB-host plan/registration start (internal, injected only).** Use
+`admission.current_assignments().debit(slot, cutoff_ns=…, registration=pins)`
+on the DB host. `DbHostRegistration` binds the nonsecret operator pins to the
+actual slot: server run, deployment, cluster system identifier, database
+name/OID, full Unix socket path (including the port), peer role, exact launch
+plan digest, invocation, predecessor count and that task's persisted cutoff.
+The operator owns the socket path and all its ancestors. The local monotonic
+cutoff is separate from the native Unix-ms task cutoff.
+
+On the returned *live* assignment, call
+`start_db_host_registration(registration=pins, plan_bytes=exact_bytes,
+connect_once=bounded_registration)`. The assignment rechecks the current
+epoch and the exact durable debit before invoking the connector. Its one
+start is additional to three publisher starts and three worker starts for
+`produce` (seven total), or five worker starts for `consume` (nine total).
+This joins only the plan/registration site, not the two existing bootstrap
+clients; budget those independently. Slots whose registrations were already
+confirmed separately keep the original six/eight-start split. No stage/FD
+allowance or unused SQL capacity is refunded.
+
+The callback is a trusted **synchronous** DB-host adapter, not a general
+dispatch callback, queued command or serialized permit. It must import one
+`StartupAllowance::provisioned_once()` for
+`PeerStartup::guarded` → `Session::connect_peer` in
+`flow-store-postgres/src/owned_control.rs`. That is the existing bounded
+Unix peer connector: it spends immediately before opening the fixed socket,
+drives startup through `ReadyForQuery` and neither reconnects nor spawns a
+driver. Keep the original local cutoff through the entire call; no detached
+work may retain startup authority after it returns. Check authenticated
+cluster, database OID/name, role and active native deployment/format on
+that session before writes. Service generation and peer-path ownership
+remain pins from the deployment operator.
+
+The next real integration input is a private DB-host native adapter on that
+session for the decision now shown by
+`attempt_fenced_fixture::provision_installed_shared_worker_plan`: reuse the
+native `submit_shared_object_plan_with_deadlines` and `register_worker`
+decisions on the deadline-owned `Exchange`, returning the selected invocation
+and worker incarnation only after acknowledged commits. Those commands
+currently take the synchronous `PostgresTasks` path; handing that a second
+client, using `connect_via`, or copying the SQL into a new Python driver does
+not implement the join. `fixture_transaction` has guarded peer transport but
+does not supply these native commands. Provision the exact peer role and
+identity-query grants for that adapter before live validation. There is no
+production Python-to-native importer in this slice; `connect_once` in the
+offline example connects to a local Unix canary, not PostgreSQL.
+
+Return `RegistrationAck(pins, acknowledged_worker)` from the connector.
+Only that live assignment can feed the ACK's invocation, digest and worker
+to `start_preselected`; a generic caller cannot bypass the join. No ACK
+means no caller release. Once attempted, the registration start cannot be
+retried, even after a failure or late or mismatched ACK. The live grant and
+ACK cannot be reconstructed from disk after owner loss. If native writes
+might have happened, stop and use exact operator observation; a lost ACK is
+neither a rollback nor retry authority.
+
+```sh
+TMPDIR=/tmp/opencode python3 -B -m unittest -v tools.tests.test_db_host_registration
+```
+
+This checks one real local Unix canary connect and the exact private
+`start_preselected` frame using an injected registration ACK. It also
+checks a physical connect failure, insufficiency, old epoch/expired
+cutoff, lost debit, scope/record mismatch and lost/late/wrong ACK. It does
+not run native provisioning SQL, install a worker, or enable shared dispatch.
+
 **Positive provisioner-to-worker example.** Assume the operator has confirmed
-the exact retained `produce` → `consume` plan and both worker registrations.
+the exact retained `produce` → `consume` plan and both worker registrations
+separately, without importing the optional joined start into these worker slots.
 For the input-free `produce`, with six starts in its allocated slot, the
 host launcher takes the current serving store from
 `SqlEpochAdmission.current_assignments()` and calls
