@@ -2,21 +2,25 @@
 
 The installed Linux ordinary preview supports configured **scalar/control** DAGs
 on SQLite and [local PostgreSQL 16](postgres-preview.md). Give the trusted local
-runner a JSON file with named groups, hard routes to logical worker slots and
-capability requirements for individual tasks. For a DAG with `extract` and
-`load`:
+runner a JSON file with named groups, per-profile selectors, hard routes to
+logical worker slots and capability requirements for individual tasks. For a DAG
+with `extract` and `load`:
 
 ```json
 {
   "groups": {
-    "imports": {"children": ["destination"]},
+    "imports": {"tasks": ["extract"], "children": ["destination"]},
     "destination": {"tasks": ["load"]}
   },
-  "group_routes": {"imports": ["loader"]},
+  "group_routes": {"destination": ["loader"]},
   "requires": {"load": ["warehouse"]},
   "profiles": {
-    "reader": {},
-    "loader": {"capabilities": ["warehouse"]}
+    "reader": {"allow": {"groups": [{"name": "imports", "scope": "direct"}]}},
+    "loader": {
+      "capabilities": ["warehouse"],
+      "allow": {"groups": [{"name": "imports", "scope": "recursive"}]},
+      "exclude": {"tasks": ["extract"]}
+    }
   }
 }
 ```
@@ -36,11 +40,19 @@ The configuration chooses the local workers; do not combine it with `--workers`.
 - A route applies recursively to its group and names alternative slots. Tasks
   without a route may use any compatible slot. Conflicting inherited routes,
   unknown references and cycles are rejected. Groups route tasks, not assets.
+- Each profile's `allow` and `exclude` is an object with optional `tasks` (task
+  names) and `groups` (objects with a group `name` and an explicit `scope`).
+  `"direct"` selects only that group's own tasks; `"recursive"` also includes
+  all descendants. The allowed set is the union of explicit tasks and selected
+  groups, with duplicates collapsed. Exclusions use the same syntax and take
+  precedence over every allow entry. Omit `allow` to allow all supported tasks;
+  `"allow": {}` allows none. Omit `exclude` to exclude nothing.
 - The runner derives exact executable support from the validated DAG and
   launches workers from that source; the configuration cannot supply a support
-  digest. Native admission requires both the matching route and **all** the
-  task's capability labels. Capabilities are trusted deployment declarations,
-  not credentials or enforced isolation. Do not put secrets in the file.
+  digest. Selection narrows eligibility: native admission still requires the
+  matching route and **all** the task's capability labels. Capabilities are
+  trusted deployment declarations, not credentials or enforced isolation. Do
+  not put secrets in the file.
 - A profile is online for this command unless it has `"online": false`. At most
   two profiles may be online; a configuration can list up to 32 total. Before
   opening a database for the command, the runner checks the complete DAG. If no
@@ -62,8 +74,10 @@ flow explain dag.py --placement placement.json --worker local_worker
 The command and `flow_sdk.local.explain()` return versioned JSON with the exact
 plan revision and matching task/profile pairs. A pair has `compatible`, the
 profile's declared `online` flag, and hard-policy `reasons`, such as
-`slot_mismatch` or `missing_capability`. An offline but compatible profile is
-not a routing conflict. The query also works when no profile could run a task.
+`outside_allow_list`, `explicitly_excluded`, `slot_mismatch` or
+`missing_capability`. Group members remain visible even when other constraints
+make them incompatible. An offline but compatible profile is not a routing
+conflict. The query also works when no profile could run a task.
 
 Use the same fresh placement configuration you would provide to `flow run`
 on SQLite or local PostgreSQL, without `expected_revision`. The query does
@@ -78,11 +92,13 @@ retry policies are outside this query's scope.
 Run installs revision 1 on a fresh store. To reopen or edit policy, include the
 last inspected `placement_revision` as `"expected_revision"` in the replacement
 configuration. Use the exact original source and per-task capability requirements.
-Groups, routes and profiles can change. A successful replacement installs a new
-revision and fresh worker incarnations atomically. Omitted old incarnations stop
-admitting new work; already admitted attempts keep their existing fences, and
-accepted outcomes and holds are not reset. If activation is not confirmed,
-inspect the store before choosing whether to try again.
+Groups, routes and profiles can change. Changing group membership does not
+require rewriting profiles that select those groups. A successful replacement
+installs a new revision and fresh worker incarnations atomically. New claims
+use the new membership; old incarnations stop admitting new work. Already
+admitted attempts keep their existing fences, and accepted outcomes and holds
+are not reset. If activation is not confirmed, inspect the store before
+choosing whether to try again.
 
 Configured placement does not compose with artifacts, linked rerun or restart,
 restore, cross-host workers or soft ranking in this preview. A configured run

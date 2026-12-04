@@ -4,7 +4,7 @@
 use super::{Error, Graph, Mode, Result, wire::Object};
 use flow_core::worker_policy::{
     DefinitionRevision, GroupScope, GroupSelector, HardPolicy, Ineligible, Route, TaskGroup,
-    TaskRequirements, WorkerEligibility, WorkerFacts,
+    TaskRequirements, TaskSelection, WorkerEligibility, WorkerFacts,
     prebound::{PolicySnapshot, TaskPlacement},
 };
 use serde::{
@@ -89,6 +89,54 @@ struct Profile {
     capabilities: BTreeSet<String>,
     #[serde(default = "online")]
     online: bool,
+    #[serde(default, deserialize_with = "allow_selection")]
+    allow: Option<TaskSelection>,
+    #[serde(default, deserialize_with = "selection")]
+    exclude: TaskSelection,
+}
+
+// Authoring uses explicit lower-case scope names. Project only the shape here;
+// the native policy validates references and expands the accepted selectors.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    #[serde(default)]
+    tasks: BTreeSet<String>,
+    #[serde(default)]
+    groups: Vec<Object<Selector>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selector {
+    name: String,
+    #[serde(with = "Scope")]
+    scope: GroupScope,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "GroupScope", rename_all = "snake_case")]
+enum Scope {
+    Direct,
+    Recursive,
+}
+
+fn selection<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<TaskSelection, D::Error> {
+    let Object(input) = Object::<Selection>::deserialize(d)?;
+    Ok(TaskSelection {
+        tasks: input.tasks,
+        groups: input
+            .groups
+            .into_iter()
+            .map(|Object(Selector { name, scope })| GroupSelector { name, scope })
+            .collect(),
+    })
+}
+
+fn allow_selection<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<TaskSelection>, D::Error> {
+    selection(d).map(Some)
 }
 
 fn online() -> bool {
@@ -241,6 +289,8 @@ impl Config {
                             slot: slot.clone(),
                             supported: definitions.clone(),
                             capabilities: profile.capabilities.clone(),
+                            allow: profile.allow.clone(),
+                            exclude: profile.exclude.clone(),
                             ..WorkerFacts::default()
                         },
                     )
@@ -420,6 +470,13 @@ mod tests {
             r#"{"profiles":{"local":{}},"groups":{"all":[["a"],[]]}}"#,
             r#"{"profiles":{"local":{}},"requires":{"a":[],"a":[]}}"#,
             r#"{"profiles":{"local":{}},"group_routes":{"all":[],"all":[]}}"#,
+            r#"{"profiles":{"local":{"allow":null}}}"#,
+            r#"{"profiles":{"local":{"exclude":[[],[]]}}}"#,
+            r#"{"profiles":{"local":{"allow":{"groups":[["all","direct"]]}}}}"#,
+            r#"{"profiles":{"local":{"allow":{"groups":[{"name":"all"}]}}}}"#,
+            r#"{"profiles":{"local":{"allow":{"groups":[{"name":"all","scope":"Direct"}]}}}}"#,
+            r#"{"profiles":{"local":{"allow":{"groups":[{"name":"all","name":"other","scope":"direct"}]}}}}"#,
+            r#"{"profiles":{"local":{"exclude":{"groups":[{"name":"all","scope":"recursive","extra":true}]}}}}"#,
         ] {
             let request = format!(
                 r#"{{"version":1,"source":"...","tasks":[{{"name":"a","inputs":{{}}}}],"placement":{placement}}}"#
@@ -534,6 +591,8 @@ mod tests {
             r#"{"requires":{"a":["invalid label"]},"profiles":{"local":{}}}"#,
             r#"{"profiles":{"invalid slot":{}}}"#,
             r#"{"profiles":{"local":{},"two":{},"three":{}}}"#,
+            r#"{"profiles":{"local":{"allow":{"tasks":["absent"]}}}}"#,
+            r#"{"profiles":{"local":{},"offline":{"online":false,"exclude":{"groups":[{"name":"absent","scope":"direct"}]}}}}"#,
         ] {
             assert!(
                 matches!(prepare(invalid, Mode::Run), Err(Error::PlacementConfig)),
@@ -565,6 +624,25 @@ mod tests {
             config.explain(&graph, Some("a"), None),
             Err(Error::PlacementConfig)
         ));
+    }
+
+    #[test]
+    fn explicit_empty_allow_does_not_default_to_all() {
+        let unrestricted = r#"{"profiles":{"local":{"exclude":{}}}}"#;
+        assert_eq!(
+            prepare(unrestricted, Mode::Run).unwrap().eligible["local"],
+            BTreeSet::from(["a".to_owned()]),
+        );
+        let empty_allow = r#"{"profiles":{"local":{"allow":{}}}}"#;
+        assert!(matches!(
+            prepare(empty_allow, Mode::Run),
+            Err(Error::PlacementImpossible(task)) if task == "a"
+        ));
+        assert_eq!(
+            serde_json::to_value(explain(empty_allow, Some("a"), None).unwrap()).unwrap(),
+            json!([{"task":"a","worker":"local","online":true,"compatible":false,
+                    "reasons":[{"code":"outside_allow_list"}]}]),
+        );
     }
 
     #[test]

@@ -1116,11 +1116,31 @@ def _check_placement(placement, command):
             and names(value.get("children", []), _PLACEMENT_GROUP_LIMIT)
         )
 
+    def selector(value):
+        return (
+            fields(value, {"name", "scope"})
+            and _native_key(value.get("name"))
+            and type(value.get("scope")) is str
+            and value["scope"] in ("direct", "recursive")
+        )
+
+    def selection(value):
+        if not fields(value, {"tasks", "groups"}):
+            return False
+        groups = value.get("groups", [])
+        return (
+            names(value.get("tasks", []), _TASK_LIMIT, _identifier)
+            and type(groups) is list
+            and len(groups) <= 2 * _PLACEMENT_GROUP_LIMIT
+            and all(map(selector, groups))
+        )
+
     def profile(value):
         return (
-            fields(value, {"capabilities", "online"})
+            fields(value, {"capabilities", "online", "allow", "exclude"})
             and names(value.get("capabilities", []), _PLACEMENT_FACT_LIMIT)
             and type(value.get("online", True)) is bool
+            and all(selection(value[key]) for key in ("allow", "exclude") if key in value)
         )
 
     if command not in ("run", "resume", "explain"):
