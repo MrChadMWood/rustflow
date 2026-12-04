@@ -1,6 +1,7 @@
 """Private installed named orchestration and passive status with wheel provenance."""
 
 import os
+from pathlib import Path
 import unittest
 
 import test_named_plan_construction as construction
@@ -14,9 +15,23 @@ class NamedInstalledOperator(unittest.TestCase):
     def test_wheel_installed_named_operator_carries_exact_slot_and_codec(self):
         fixture = construction.NamedPlanConstruction()
         fixture.setUpClass()
-        fixture.check_wheel_installed_named_operator()
+        fixture.check_named_operator()
 
     def test_wheel_installed_named_status_reads_original_partial_and_complete(self):
         fixture = construction.NamedPlanConstruction()
         fixture.setUpClass()
-        fixture.check_wheel_installed_named_operator(inspect_status=True)
+        fixture.check_named_operator(inspect_status=True)
+
+
+@unittest.skipUnless(
+    os.environ.get("RF_NAMED_STATUS_SOURCE_BIN_DIR") and os.environ.get("RF_NAMED_PLAN_PYTHON"),
+    "set RF_NAMED_STATUS_SOURCE_BIN_DIR and RF_NAMED_PLAN_PYTHON",
+)
+class NamedSourceStatus(unittest.TestCase):
+    def test_source_named_status_resolves_only_the_provisioned_reference(self):
+        binaries = Path(os.environ["RF_NAMED_STATUS_SOURCE_BIN_DIR"]).resolve(strict=True)
+        fixture = construction.NamedPlanConstruction()
+        fixture.flow = binaries / "flow"
+        fixture.builder = binaries / "examples/trusted_builder"
+        fixture.policy = binaries / "examples/execution_policy"
+        fixture.check_named_operator(inspect_status=True, source_native=binaries / "flow-local")
