@@ -69,6 +69,8 @@ mod recovery;
 mod store;
 #[path = "wire.rs"]
 mod wire;
+#[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+use child::authored_deferral;
 use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
 use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 
@@ -855,6 +857,11 @@ pub fn main() -> ExitCode {
 fn command() -> Result<u8> {
     let mut args = std::env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
+        #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+        Some("__sqlite_deferral_candidate") => {
+            args.next();
+            return deferral_command(Args::parse(args)?);
+        }
         Some("operator-inbox-delivery") => {
             args.next();
             return inbox_delivery::execute(args);
@@ -1210,6 +1217,46 @@ fn command() -> Result<u8> {
                 }
             }
         }
+    }
+}
+
+#[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+fn deferral_command(args: Args) -> Result<u8> {
+    match args {
+        Args::Inspect {
+            backend: Backend::Sqlite(db),
+        } => {
+            let reader = store::open_sqlite_read_only(&db)?;
+            report(reader.local_preview_deferral_snapshot(None)?, None, None)?;
+            Ok(0)
+        }
+        Args::Execute {
+            mode: mode @ (Mode::Run | Mode::Resume),
+            backend: Backend::Sqlite(db),
+            artifact_root: None,
+            python,
+            workers,
+            stop_after_attempt: false,
+            environment: None,
+        } => {
+            let plan = Plan::read_deferral_candidate(io::stdin().lock())?;
+            authored_deferral::verify(&python, &plan)?;
+            let graph = Graph::new(&plan)?;
+            run(
+                match mode {
+                    Mode::Run => initialize_sqlite(&db)?,
+                    Mode::Resume => store::open_sqlite_read_only(&db)?,
+                    Mode::LinkedResume => return Err(Error::Usage),
+                },
+                mode,
+                &python,
+                Launch::Unconfigured(workers, None),
+                &graph,
+                None,
+                |deployment| store::open_sqlite_worker(&db, deployment),
+            )
+        }
+        _ => Err(Error::Usage),
     }
 }
 
@@ -1636,6 +1683,22 @@ where
                     graph.objects.as_ref(),
                 )?,
                 Mode::Resume => {
+                    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+                    if let Some(id) = graph.deferral_root() {
+                        store
+                            .deferral_store()?
+                            .verify_local_preview_deferral_plan(&tasks, &deadlines, id)
+                            .map_err(|_| Error::ResumeMismatch)?;
+                        return run_workers(
+                            &store,
+                            python,
+                            Workers::Unconfigured(workers),
+                            graph,
+                            None,
+                            cas,
+                            open_worker,
+                        );
+                    }
                     let object_snapshot = store
                         .verify_local_preview_plan(
                             &tasks,
@@ -1715,8 +1778,13 @@ where
 {
     let deployment = store.deployment();
     let configured = matches!(workers, Workers::Configured(..));
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    let deferral = graph.deferral_root();
+    #[cfg(not(feature = "sqlite-deferral-ordinary-candidate"))]
+    let deferral = None::<&flow_model::native_task::InvocationId>;
     let renewable = S::ORDINARY_RENEWAL
         && !configured
+        && deferral.is_none()
         && (graph.objects.is_some() || (link.is_none() && !graph.artifacts));
     let workers = match &workers {
         Workers::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect::<Vec<_>>(),
@@ -1762,12 +1830,22 @@ where
         }
         error
     });
-    if (configured || graph.objects.is_some())
+    if (configured || graph.objects.is_some() || deferral.is_some())
         && let Some(cause) = worker_error
     {
         // The cohort stopped on an uncertain exchange or authority failure.
         // Exit without a success/incomplete report; inspect durable state.
         return Err(cause);
+    }
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    if let Some(id) = deferral {
+        return Ok(u8::from(!report(
+            store
+                .deferral_store()?
+                .local_preview_deferral_snapshot(Some(id))?,
+            None,
+            None,
+        )?));
     }
     let all_succeeded = report(
         store.snapshot()?,
@@ -1798,6 +1876,14 @@ struct Graph<'a> {
 }
 
 impl<'a> Graph<'a> {
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    fn deferral_root(&self) -> Option<&InvocationId> {
+        self.entries
+            .iter()
+            .find(|entry| entry.task.deferral.is_some())
+            .map(|entry| &entry.invocation.id)
+    }
+
     fn new(plan: &'a Plan) -> Result<Self> {
         Self::build(plan, plan.digest()?)
     }
@@ -2125,19 +2211,44 @@ where
     };
     let managed = graph.objects.is_some();
     let renewable = control.is_some();
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    let deferral = graph.deferral_root();
+    #[cfg(not(feature = "sqlite-deferral-ordinary-candidate"))]
+    let deferral = None::<&InvocationId>;
+    let stop_on_error = revision.is_some() || managed || renewable || deferral.is_some();
     let mut exchange_error = None;
     loop {
-        if ((revision.is_some() || managed || renewable) && stop.load(Ordering::Relaxed))
+        if (stop_on_error && stop.load(Ordering::Relaxed))
             || (revision.is_some() && store.local_preview_placement_revision()? != revision)
         {
             return Ok(exchange_error);
         }
+        #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+        let cut = deferral
+            .map(|id| -> Result<_> { Ok(store.deferral_store()?.local_preview_deferral_work(id)?) })
+            .transpose()?;
         for expired in store.expired(MAX_TASKS)? {
             store.recover_expired(&expired)?;
         }
+        #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+        let continuation = cut
+            .as_ref()
+            .filter(|cut| cut.continuation_due)
+            .and(deferral);
+        #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+        let candidate_has_work = cut.as_ref().map(|cut| cut.has_work);
+        #[cfg(not(feature = "sqlite-deferral-ordinary-candidate"))]
+        let continuation = None::<&InvocationId>;
+        #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+        let ready = match cut {
+            Some(cut) => cut.ordinary,
+            None => store.ready(None, MAX_TASKS)?.ready,
+        };
+        #[cfg(not(feature = "sqlite-deferral-ordinary-candidate"))]
+        let ready = store.ready(None, MAX_TASKS)?.ready;
         let mut ran = false;
-        for id in store.ready(None, MAX_TASKS)?.ready {
-            if (revision.is_some() || managed || renewable) && stop.load(Ordering::Relaxed) {
+        for id in ready.into_iter().chain(continuation.cloned()) {
+            if stop_on_error && stop.load(Ordering::Relaxed) {
                 return Ok(exchange_error);
             }
             let entry = graph
@@ -2154,10 +2265,26 @@ where
                 continue;
             }
             let started = Instant::now();
-            let claim = match store
-                .claim(&id, &worker, child::LEASE_MS)
-                .map_err(Error::from)
-            {
+            let ordinary = |store: &mut S| {
+                store
+                    .claim(&id, &worker, child::LEASE_MS)
+                    .map_err(Error::from)
+            };
+            #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+            let claimed = if deferral.is_some() {
+                let route = if continuation == Some(&id) {
+                    authored_deferral::Route::Continuation
+                } else {
+                    authored_deferral::Route::OrdinaryReady
+                };
+                authored_deferral::claim(store.deferral_store_mut()?, &worker, entry, route)
+                    .map(|result| result.map(|(claim, phase)| (claim, Some(phase))))
+            } else {
+                ordinary(&mut store).map(|result| result.map(|claim| (claim, None)))
+            };
+            #[cfg(not(feature = "sqlite-deferral-ordinary-candidate"))]
+            let claimed = ordinary(&mut store).map(|result| result.map(|claim| (claim, ())));
+            let (claim, _phase) = match claimed {
                 Ok(Some(claim)) => claim,
                 Ok(None) => continue,
                 Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
@@ -2170,6 +2297,10 @@ where
             };
             ran = true;
             let prepare = |timing: Preparation<'_>| {
+                #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+                if let Some(phase) = &_phase {
+                    return authored_deferral::execute(&store, python, entry, &claim, phase);
+                }
                 execute(
                     &store,
                     child::Launch::Direct(python),
@@ -2202,6 +2333,18 @@ where
                     .map(|result| (result, Publication::Legacy(started)))
             };
             let result = match prepared {
+                #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+                Ok((AttemptResult::Deferred { delay_ms, bytes }, _)) => store
+                    .deferral_store_mut()?
+                    .defer_ordinary_preview(&claim.fence, delay_ms, &bytes)
+                    .map(|_| ())
+                    .map_err(|_| Error::CompletionUnknown),
+                #[cfg(all(
+                    test,
+                    feature = "sqlite-deferral-worker-test",
+                    not(feature = "sqlite-deferral-ordinary-candidate")
+                ))]
+                Ok((AttemptResult::Deferred { .. }, _)) => Err(Error::Contract),
                 Ok((result, timing)) => {
                     let retry = if matches!(&result, AttemptResult::Retryable) {
                         timing.check().and_then(|()| {
@@ -2219,6 +2362,11 @@ where
                                 AttemptResult::Finished(value, limit) => (Some(value), None, limit),
                                 AttemptResult::Failed(stage) => (None, stage, None),
                                 AttemptResult::Retryable => (None, None, None),
+                                #[cfg(any(
+                                    feature = "sqlite-deferral-ordinary-candidate",
+                                    all(test, feature = "sqlite-deferral-worker-test")
+                                ))]
+                                AttemptResult::Deferred { .. } => return Err(Error::Contract),
                             };
                             finish(&mut store, &claim, value, stage, cas, limit, timing).map(|_| ())
                         }
@@ -2231,7 +2379,10 @@ where
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
-                if managed || (renewable && matches!(error, Error::CompletionUnknown)) {
+                if deferral.is_some()
+                    || managed
+                    || (renewable && matches!(error, Error::CompletionUnknown))
+                {
                     // Neither repeat the mutation nor cancel by invocation:
                     // the commit may have landed, and a different fence may
                     // already own recovery. Expiry holds unresolved attempts.
@@ -2263,7 +2414,14 @@ where
             break; // consult native readiness again after every attempt
         }
         if !ran {
-            if !store.has_work()? {
+            #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+            let has_work = match candidate_has_work {
+                Some(has_work) => has_work,
+                None => store.has_work()?,
+            };
+            #[cfg(not(feature = "sqlite-deferral-ordinary-candidate"))]
+            let has_work = store.has_work()?;
+            if !has_work {
                 return Ok(exchange_error);
             }
             thread::sleep(Duration::from_millis(20));
@@ -2300,6 +2458,14 @@ enum AttemptResult {
     Finished(ReturnValue, Option<u64>),
     Failed(Option<ObjectFailure>),
     Retryable,
+    #[cfg(any(
+        feature = "sqlite-deferral-ordinary-candidate",
+        all(test, feature = "sqlite-deferral-worker-test")
+    ))]
+    Deferred {
+        delay_ms: u32,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -2880,6 +3046,10 @@ enum Outcome {
     RetryWaiting {
         eligible_at_ms: i64,
     },
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    Deferred {
+        eligible_at_ms: i64,
+    },
     DeadlineExpired {
         deadline_at_ms: i64,
     },
@@ -2921,6 +3091,10 @@ fn report(
             }
             TaskState::InFlight => Outcome::Pending,
             TaskState::RetryWaiting { eligible_at_ms } => Outcome::RetryWaiting { eligible_at_ms },
+            #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+            TaskState::Deferred { eligible_at_ms } => Outcome::Deferred { eligible_at_ms },
+            #[cfg(not(feature = "sqlite-deferral-ordinary-candidate"))]
+            TaskState::Deferred { .. } => return Err(Error::Contract),
             TaskState::DeadlineExpired { deadline_at_ms } => {
                 Outcome::DeadlineExpired { deadline_at_ms }
             }

@@ -171,6 +171,128 @@ TMPDIR="$scratch" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
 python3 -B tools/project.py test-tools --module test_ordinary_deferral_worker.py
 ```
 
+## Authored ordinary lifecycle: private source candidate
+
+The private source planner lowers literal `@task(deferral="checkpoint_v1")`
+into the **ordinary** task plan and executable revision. Exactly one scalar
+root opts in. It takes `*, checkpoint` with no default. The first dispatch
+gets `None` and may return `defer(delay_ms=..., checkpoint=...)` from
+`flow_sdk._local_deferral`. A continuation receives the exact immutable
+checkpoint bytes. Only a positively classified ordinary retry **before**
+any deferral may receive `None` on a later epoch; it cannot defer. Every
+known retry **after** deferral must carry the original checkpoint. Other
+tasks in the graph retain ordinary scalar bodies, data/control inputs and
+success requirements. No assets, all_done, objects, placement, retained
+rerun or protected routes are included.
+
+Supply bytes for one canonical JSON object (native structural bounds above,
+with a smaller 2,048-byte transport cap). The delay is 1–60,000 ms; the
+reader never substitutes a relative delay or releases the task before
+SQLite's persisted wake. The original `deadline_at_ms`, if declared, still
+bounds all segments and retries. No checkpoint decoding or re-encoding
+occurs in transit. No task-chosen fence/epoch/deadline is accepted. The
+different private worker module uses the existing bounded, supervised child
+exchange without a fixture argument. It distinguishes first, classified
+retry, continuation and ordinary phases; missing checkpoint, repeated
+defer, bad framing and unclean exchange never manufacture a success,
+classified failure or cold start. The candidate uses short exchanges only.
+
+The earlier `authored_deferral` harness uses the SDK source planner, ordinary Rust
+`Plan` and `Graph`, native submit/claim/accept, and runner receipt checks.
+It runs fresh controller, SDK planner and worker processes against one
+format-72 DB. In the first controller, the same single slot defers `poll`
+and accepts an independent `False`, with no receipt for `poll` and no
+dependent claim. In a fresh process a changed source cannot claim the
+retained continuation. The exact process then classifies a retry from
+checkpoint; a further process receives the same bytes and accepts `42`
+at epoch three. Only then does the dependent accept `43` from the exact
+receipt. The harness observes the durable deferral record and separately
+the retry wake. It explicitly demonstrates that the current legacy
+snapshot, `has_work` and exact plan verification refuse this database.
+That harness still tests the transport callsites and the legacy refusal
+independently of the ordinary lifecycle.
+
+### Run, inspect and resume on one native database
+
+Build `flow-local` with the explicit `sqlite-deferral-ordinary-candidate`
+feature and use `flow-local __sqlite_deferral_candidate {run,inspect,resume}`.
+This uses the ordinary operands (`--db`, plus `--python` and `--workers`
+for run/resume); run/resume read the private SDK-authored version-1 plan on
+stdin. The private `flow_sdk._local_deferral.{run,inspect,resume}` functions
+take the absolute candidate binary path as `engine=`. They do not use
+installed dispatch or change any public SDK export. Use the reviewed
+source interpreter for both the SDK and the worker. No new schema or
+format version is needed; the default format-70 build does not recognize
+this selector.
+
+1. The inherent native format-72 read reuses the bounded ordinary graph
+   projection in one transaction. It rejects unmatched or additional
+   witnesses and validates the single exact writer, immutable bytes, closed
+   attempt prefix, retry ordinals, cutoff and receipt/attempt head. A valid
+   native-only checkpoint that exceeds the authored transport cap is refused
+   here, before any claim. Only that invocation can use the extra epoch.
+   Resume checks this projection and
+   compares all retained plan pins with the re-parsed source before worker
+   registration or claim. Legacy inspect, catalog, restore and rerun still
+   refuse deferral evidence.
+2. Each pass through the existing runner loop reads ordinary ready work and
+   at most one advisory continuation for the authored root. A wait in the
+   future consumes no slot and does not keep the runner alive. A live attempt
+   keeps the loop alive until it settles or can be recovered as held. A due
+   continuation must use the existing private native claim, which returns
+   the new fence and exact checkpoint together. No claim or unknown reply
+   falls back to the ordinary route. The worker phase comes from that claim
+   or from a positively classified ordinary retry before deferral. The
+   runner uses the ordinary acceptance and classified retry transitions;
+   only a clean cooperative end uses the defer transition. An uncertain
+   exchange or mutation stops this path without cancelling by invocation ID.
+3. The CLI and opt-in SDK report a waiting first segment as exactly
+   `{"status":"deferred","eligible_at_ms":...}`. Inspection reads neither
+   task source nor a worker and reveals no checkpoint bytes. A subsequent
+   classified failure reports `retry_waiting` with its own exact native
+   wake; expired cutoffs, holds, cancelled work and receipts keep their own
+   status. Due candidates are still waiting until a claim commits. Like
+   ordinary delayed retry, run/resume return incomplete for a future wake
+   (CLI exit 1; SDK `LocalRunIncomplete` with `.report`).
+
+The real CLI/SDK process journey checks an independent `False` receipt while
+the root waits, exact re-entry across process shutdown, classified retry with
+unchanged checkpoint and absolute cutoff, and a dependent released only by
+success. It races two reopened controllers, rejects changed plans and
+malformed, missing or additional retained evidence before registration,
+and kills a controller after the private claim to verify hold without
+replay. This remains a private short-exchange route, not public or installed
+qualification. Before public activation: review authoring/API naming and
+trusted interpreter/launcher binding, choose and register the supported
+packaging and format route, then qualify the exact installed artifacts on
+the maintained Python ABI lanes. The installed cases must independently
+verify stopped/reopened run/inspect/resume, loss fencing and default-path
+isolation. No wheel was built for this candidate.
+
+Run the source-only ordinary process journey using the private interpreter
+prepared above:
+
+```sh
+export TMPDIR="$scratch" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$scratch/target"
+cargo build --offline --locked -j1 -p flow-cli --bin flow-local \
+  --features sqlite-deferral-ordinary-candidate
+RF_DEFERRAL_CANDIDATE_ENGINE="$scratch/target/debug/flow-local" \
+  "$scratch/venv/bin/python" -IB tools/tests/ordinary_deferral_lifecycle.py -v
+```
+
+Run the adjacent authored transport regression with the same interpreter:
+
+```sh
+TMPDIR="$scratch" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$scratch/target" \
+  RF_DEFERRAL_FIXTURE_PYTHON="$scratch/venv/bin/python" \
+  cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
+  --features sqlite-deferral-worker-test -- authored_deferral \
+  --include-ignored --skip controller_process
+python3 -B tools/project.py test-tools --module test_authored_deferral.py
+```
+
 ## Native verification
 
 `ordinary_deferral_candidate` runs a small trusted segment outside SQL that

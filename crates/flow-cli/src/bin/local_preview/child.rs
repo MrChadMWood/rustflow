@@ -35,6 +35,12 @@ pub(super) const MAX_STAGE_INPUTS: usize = 64;
 const MAX_STAGE_FDS: usize = MAX_STAGE_INPUTS + 1;
 const STAGE_ARG: &str = "--attempt-descriptors";
 
+#[cfg(any(
+    feature = "sqlite-deferral-ordinary-candidate",
+    all(test, feature = "sqlite-deferral-worker-test")
+))]
+#[path = "authored_deferral.rs"]
+pub(super) mod authored_deferral;
 #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
 #[path = "ordinary_deferral_worker.rs"]
 mod ordinary_deferral_worker;
