@@ -25,7 +25,7 @@ use std::{
 };
 
 #[path = "source_binding.rs"]
-mod source_binding;
+pub(super) mod source_binding;
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 // Independent fixture pins. The producer reads an explicit source declaration;

@@ -5,7 +5,7 @@ use crate::workspace::Snapshot;
 use std::path::Path;
 
 #[path = "closure.rs"]
-mod closure;
+pub(in crate::workspace::freshness) mod closure;
 
 // Consumer configuration, not copied from the producer's marker or the
 // generated selection file. The rule uses whole Unix seconds on both sides.

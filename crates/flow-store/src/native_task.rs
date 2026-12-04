@@ -94,6 +94,8 @@ mod combined_reconciliation;
 #[cfg(target_os = "linux")]
 pub use combined_reconciliation::CombinedReconciliationRecord;
 mod dispatch_gate;
+#[cfg(all(test, target_os = "linux"))]
+mod freshness_fixture;
 mod non_start;
 mod once;
 mod once_provenance;
@@ -185,6 +187,35 @@ const FORMAT_VERSION: i32 = 74;
 const FORMAT_VERSION: i32 = 75;
 const SCHEMA: &str = include_str!("native_task.sql");
 
+#[derive(Clone, Copy)]
+enum NativeSchema {
+    Configured,
+    #[cfg(all(test, target_os = "linux"))]
+    FreshnessFixture,
+}
+
+impl NativeSchema {
+    fn version(self) -> Result<i32> {
+        match self {
+            Self::Configured => Ok(FORMAT_VERSION),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::FreshnessFixture if FORMAT_VERSION == 70 => Ok(76),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::FreshnessFixture => Err(CommandError::Format),
+        }
+    }
+
+    fn install(self, conn: &Connection) -> Result<()> {
+        self.version()?;
+        install_schema(conn)?;
+        #[cfg(all(test, target_os = "linux"))]
+        if matches!(self, Self::FreshnessFixture) {
+            conn.execute_batch(include_str!("native_task/freshness_fixture.sql"))?;
+        }
+        Ok(())
+    }
+}
+
 fn install_schema(conn: &Connection) -> Result<()> {
     #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
     conn.execute_batch(&ordinary_deferral::schema()?)?;
@@ -259,11 +290,18 @@ type Result<T> = std::result::Result<T, CommandError>;
 pub struct SqliteTaskStore {
     conn: Connection,
     deployment: Deployment,
+    #[cfg(all(test, target_os = "linux"))]
+    schema: NativeSchema,
 }
 
 impl SqliteTaskStore {
     /// Create a fresh authority. Existing files are never adopted or overwritten.
     pub fn initialize(path: &Path, namespace: &str) -> Result<Self> {
+        Self::initialize_schema(path, namespace, NativeSchema::Configured)
+    }
+
+    fn initialize_schema(path: &Path, namespace: &str, schema: NativeSchema) -> Result<Self> {
+        let version = schema.version()?;
         require(valid_key(namespace))?;
         let mut file = OpenOptions::new();
         file.write(true).create_new(true);
@@ -277,9 +315,9 @@ impl SqliteTaskStore {
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         check_wal(&mode)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        install_schema(&tx)?;
+        schema.install(&tx)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-        tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
+        tx.pragma_update(None, "user_version", version)?;
         tx.execute(
             "INSERT INTO deployment (singleton, namespace, incarnation, active)
              VALUES (1, ?1, lower(hex(randomblob(16))), 1)",
@@ -290,7 +328,7 @@ impl SqliteTaskStore {
             [],
         )?;
         tx.commit()?;
-        Self::load(conn)
+        Self::load(conn, schema)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -305,21 +343,25 @@ impl SqliteTaskStore {
     }
 
     fn load_existing(conn: Connection) -> Result<Self> {
+        Self::load_existing_schema(conn, NativeSchema::Configured)
+    }
+
+    fn load_existing_schema(conn: Connection, schema: NativeSchema) -> Result<Self> {
         let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
+        if (app, version) != (APPLICATION_ID, schema.version()?) {
             return Err(CommandError::Format);
         }
         check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
         let tx = conn.unchecked_transaction()?;
-        restore::validate_schema(&tx)?;
+        restore::validate_schema_for(&tx, schema)?;
         #[cfg(all(target_os = "linux", feature = "sqlite-mapped-claim-candidate"))]
         mapped_admission::validate_attachment(&tx)?;
         tx.commit()?;
-        Self::load(conn)
+        Self::load(conn, schema)
     }
 
-    fn load(conn: Connection) -> Result<Self> {
+    fn load(conn: Connection, _schema: NativeSchema) -> Result<Self> {
         let deployment = conn.query_row(
             "SELECT namespace, incarnation FROM deployment WHERE singleton = 1",
             [],
@@ -333,7 +375,12 @@ impl SqliteTaskStore {
         if !valid_key(&deployment.namespace) || !valid_key(&deployment.incarnation) {
             return Err(CommandError::Format);
         }
-        Ok(Self { conn, deployment })
+        Ok(Self {
+            conn,
+            deployment,
+            #[cfg(all(test, target_os = "linux"))]
+            schema: _schema,
+        })
     }
 
     fn write<T>(
