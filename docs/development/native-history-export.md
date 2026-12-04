@@ -360,6 +360,59 @@ nonpublication. A capture-only interruption consumes its generation ID but
 does not block a new generation; it grants no switch authority. No recovery
 in this slice removes registered roots or orphan files.
 
+#### Offline retention evidence after a managed switch
+
+`flow_store::native_task::history_scope::read_retention_report` takes the
+trusted enrollment locators, scope and active deployment of a stopped engine
+and the exact generation-local root pin from a previously observed head.
+It takes the existing destination lock nonblocking (no new lock file), checks
+format-2 enrollment and reads native SQL and the sidecar in read-only
+snapshots. SQLite can still use its normal WAL coordination sidecars. It does
+not recover a hot sidecar journal, reserve batches, publish, sync or ACK.
+Use it only on a trusted local filesystem and a quiescent scope.
+
+The report checks exactly the last two completed publication intents. The
+older root pin must match the reader's pin and the successor's predecessor
+pin; the successor must also match `catalog-v1.json`. Both sealed roots,
+retained page pins and generation-local manifest copies are verified.
+For each selected batch the report checks the exact retained SQL membership
+and ACK pin, the original manifest and Parquet bytes, and that the catalog
+copy pins those same manifest bytes at its separate generation-local path.
+The bounds are 16 pages and eight batches per root, at most 256 members per
+batch, and the existing file byte limits. There is no directory inventory,
+watermark, or unbounded traversal of prior publications. An error means the
+scope or switch proof is **indeterminate**, not that the old root is absent
+or that a candidate was never served.
+
+Separately, the report checks at most one unacknowledged SQL reservation:
+
+- `Absent`: the snapshot has no unacknowledged reservation. This says
+  nothing about unassigned events or files.
+- `Pinned`: the exact reservation and member IDs match a visible batch
+  manifest and its pinned Parquet bytes, even across the catalog switch.
+  This is not a durability check or ACK.
+- `Indeterminate`: the SQL proof or file verification failed, or a proven
+  reservation has no visible manifest yet. Keep the exact reservation when
+  available. Parquet or staged bytes may already exist without a manifest.
+
+The focused native test publishes an old reader root, loses an export's
+pre-ACK result, switches the served root to a different acknowledged batch,
+and checks both the old reader's references and the pending export's exact
+references. It also checks partial and invalid proofs:
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::history_scope::tests::
+```
+
+This is one private Linux SQLite evidence slice for R32-P19, not a
+compaction implementation or a complete reachability scan. It does not cover
+other reader generations, other catalog intents or captures, or other
+retention domains. There is no reader registration, lease, retirement or
+installed reporting route. No report state permits deletion: production
+retention remains append-only, and restore/rebind and shared backends are
+outside this check.
+
 ### Durable facts and handoff
 
 Retain append-only facts for enrollment/authority handoff, capture start and

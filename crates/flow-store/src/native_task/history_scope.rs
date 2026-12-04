@@ -24,6 +24,9 @@ const VERSION: i32 = 2;
 const MAX_BINDING_BYTES: usize = 32 * 1024;
 
 mod catalog;
+pub use catalog::retention::{
+    CatalogArchiveRoot, PendingExport, PublishedRoot, RetentionReport, read_retention_report,
+};
 pub use catalog::{CatalogCandidate, CatalogPublicationError, CatalogRequest};
 
 #[cfg(test)]
@@ -384,6 +387,12 @@ impl OpenScope {
     fn check_enrollment(&self, binding: &[u8]) -> Result<()> {
         // Recover a hot sidecar journal before comparing the enrollment.
         let conn = self.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Self::verify_enrollment(&conn, binding)?;
+        conn.close().map_err(|(_, err)| err)?;
+        Ok(())
+    }
+
+    fn verify_enrollment(conn: &Connection, binding: &[u8]) -> Result<()> {
         let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if (app, version) != (APPLICATION_ID, VERSION) {
@@ -394,7 +403,6 @@ impl OpenScope {
             [binding],
             |row| row.get(0),
         )?;
-        conn.close().map_err(|(_, err)| err)?;
         if !matched {
             return Err(CommandError::Format);
         }
@@ -504,15 +512,7 @@ impl ScopeGuard {
     /// Compare trusted configuration to durable enrollment and the active
     /// SQLite deployment under an exclusive, nonblocking destination lock.
     pub fn acquire(paths: Locators, scope: &str, deployment: &Deployment) -> Result<Self> {
-        if !valid_key(&deployment.namespace)
-            || !valid_key(&deployment.incarnation)
-            || scope.len() != 32
-            || !scope
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(CommandError::Format);
-        }
+        validate_scope(scope, deployment)?;
         let opened = OpenScope::open(paths, false)?;
         let binding = opened.binding(scope, deployment)?;
         opened.check_enrollment(&binding)?;
@@ -579,6 +579,17 @@ impl ScopeGuard {
         store.acknowledge_history(&durable)?;
         Ok(durable.batch().manifest.clone())
     }
+}
+
+fn validate_scope(scope: &str, deployment: &Deployment) -> Result<()> {
+    super::require(
+        valid_key(&deployment.namespace)
+            && valid_key(&deployment.incarnation)
+            && scope.len() == 32
+            && scope
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
