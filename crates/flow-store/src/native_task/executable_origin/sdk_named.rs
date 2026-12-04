@@ -12,8 +12,10 @@ use crate::{
 use flow_model::{identity, profile::OperationalProfile};
 use flow_model::{ordinary_object::MAX_OBJECT_BYTES, result_bundle::NamedReturnBundle};
 mod consumer;
+mod status;
 pub use consumer::{SdkConsumerAttempt, SdkConsumerResult, SdkConsumerStages};
 use serde_json::json;
+pub use status::SdkNamedStatus;
 use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, time::Instant};
 
 const FORMAT: &str = "rustflow/native-sdk-named-origin/v1";
@@ -68,30 +70,39 @@ impl SdkNamedOrigin {
         let canonical = identity::canonical(&json!([FORMAT, evidence]), profile.limits)
             .map_err(|_| Rejection::Invalid)?;
         require(canonical.len() <= MAX_PIN_BYTES)?;
+        Self::from_evidence(canonical, &evidence, profile.limits)
+    }
+
+    // Shared lowering for checked construction and passive pin projection.
+    // Only the construction path can return an origin to an execution caller.
+    fn from_evidence(
+        canonical: Vec<u8>,
+        evidence: &serde_json::Value,
+        limits: Limits,
+    ) -> Result<Self> {
+        let edge = &evidence["edge"];
+        let field = |key: &str| edge[key].as_str().ok_or(Rejection::Invalid);
+        let producer_path = field("producer")?;
+        let consumer_path = field("consumer")?;
+        let slots: BTreeMap<String, ObjectCodec> =
+            serde_json::from_value(evidence["producer"]["slots"].clone())
+                .map_err(|_| Rejection::Invalid)?;
+        let consumer_codec = serde_json::from_value(evidence["consumer"]["codec"].clone())
+            .map_err(|_| Rejection::Invalid)?;
         let revision = blob_digest(&canonical);
-        let owner = TaskOwner::new(
-            &format!("definition:{revision}"),
-            plan.producer.path,
-            profile.limits,
-        )
-        .map_err(|_| Rejection::Invalid)?;
-        let contract = NamedReturnContract::new(
-            owner,
-            plan.slots
-                .into_iter()
-                .map(|(name, codec)| (name.into(), codec))
-                .collect(),
-        )
-        .map_err(|_| Rejection::Invalid)?;
-        let producer = local_invocation(plan.producer.path, &revision, contract.digest());
+        let owner = TaskOwner::new(&format!("definition:{revision}"), producer_path, limits)
+            .map_err(|_| Rejection::Invalid)?;
+        let contract = NamedReturnContract::new(owner, slots.into_iter().collect())
+            .map_err(|_| Rejection::Invalid)?;
+        let producer = local_invocation(producer_path, &revision, contract.digest());
         let input =
-            LocalNamedInput::new(plan.parameter, &producer.id, &contract, plan.selected_slot)?;
+            LocalNamedInput::new(field("parameter")?, &producer.id, &contract, field("slot")?)?;
         let mut result = MANAGED_RETURN_DOMAIN.to_vec();
         result.extend(
-            identity::canonical(&evidence["consumer"]["codec"], profile.limits)
+            identity::canonical(&evidence["consumer"]["codec"], limits)
                 .map_err(|_| Rejection::Invalid)?,
         );
-        let mut consumer = local_invocation(plan.consumer.path, &revision, blob_digest(&result));
+        let mut consumer = local_invocation(consumer_path, &revision, blob_digest(&result));
         consumer.inputs = input.digest();
         Ok(Self {
             canonical,
@@ -99,7 +110,7 @@ impl SdkNamedOrigin {
             contract,
             consumer,
             input,
-            consumer_codec: plan.consumer_result,
+            consumer_codec,
         })
     }
 
