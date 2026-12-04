@@ -72,10 +72,15 @@ class Fixture(PartitionCompleteness):
         assert material["payload"]["result_id"] == result["record_id"]
         return data, material
 
-    def query(self, event, at=110, index=0, scope=SCOPE):
-        return self.asset("freshness", write=dict(coverage=dict(expected_space_revision_id=self.space_id,
-                          asset_key_id=ASSET, scope=scope, acceptance_event_id=event),
-                          member_index=index, evaluated_at=at))["data"]
+    def request(self, event, at=110, index=0, scope=SCOPE):
+        return dict(
+            coverage=dict(expected_space_revision_id=self.space_id, asset_key_id=ASSET,
+                          scope=scope, acceptance_event_id=event),
+            member_index=index, evaluated_at=at,
+        )
+
+    def query(self, event, **query):
+        return self.asset("freshness", write=self.request(event, **query))["data"]
 
 
 ENTRY = """from hashlib import sha256
@@ -198,6 +203,7 @@ def main():
     verify(good, new, "UNKNOWN", "INVOCATION_NOT_GRANTED")
     verify(good, accepted, "FRESH")
 
+    variants = {}
     for name, tuning, expected, reason in [
         ("short", {"required_complete_before": 101}, "SHORT", None),
         ("wrong-source", {"source_snapshot_id": digest(snapshot + b"\n")}, "UNKNOWN", "SOURCE_OR_MARKER_COORDINATE_NOT_GRANTED"),
@@ -205,6 +211,7 @@ def main():
         fixture = stage(name, dict(grant, **tuning), space_id, bundle)
         _, candidate = fixture.produce_one()
         event = fixture.publish([candidate])
+        variants[name] = fixture.request(event)
         assessed = verify(fixture, event, expected, reason)
         if name == "short":
             assert assessed["freshness"]["observation_lag_seconds"] == 0
@@ -222,6 +229,16 @@ def main():
     _, material = missing.produce_one()
     event = missing.publish([material])
     verify(missing, event, "UNKNOWN", "NO_SOURCE_MARKER")
+
+    bridge_selectors = {
+        "accepted": good.request(accepted),
+        "empty": good.request(good.genesis),
+        "wrong_coordinate": good.request(accepted, index=1),
+        "equal_result_successor": good.request(new),
+        "ungranted": discovery.request(old),
+        "no_marker": missing.request(event),
+        "other_authorized_origin": variants["short"],
+    }
 
     # The grant is exact each time, including the native capture, not a path/flag.
     def run_variant(name, source, tuning, expected, port="result", loose=False):
@@ -284,6 +301,11 @@ def main():
     failure = good.asset("freshness", subject=raw, expected=8)
     assert failure["data"] is None and failure["error"]["code"] == "RESOURCE_LIMIT"
 
+    # Export selectors only, not a verdict or an evaluation clock. The
+    # consumer authenticates the selected records from the opened workspace.
+    for selector in bridge_selectors.values():
+        del selector["evaluated_at"]
+    (OUT / "native-source-selectors.json").write_text(json.dumps(bridge_selectors, sort_keys=True))
 
 
 if __name__ == "__main__":

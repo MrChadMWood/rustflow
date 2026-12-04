@@ -155,16 +155,68 @@ point still returns its original check and assessment at the same evaluation
 clock. The new point cannot borrow either. Reopen uses neither the writer nor
 the CAS; this does not attest to current artifact availability.
 
-**Missing retained input:** to enable this for native reads, retain an
-authenticated source-prefix observation (source snapshot ID, coordinate,
-inclusive observation second and exclusive complete-before second) bound to
-the exact accepted producer fence, subject commit, materialization and result.
-Authorize the observation against an independently retained policy revision
-covering the producer/output and source plus the horizon, expiry, clock and
-prefix semantics. Retain or explicitly pin that policy revision and the
-evaluation second with any reproducible assessment. The point reader must
-authenticate both operands rather than accepting loose task metadata or
-fetching a current policy by name. Missing or inapplicable evidence stays
-`UNKNOWN`; no verdict, readiness, repair or acceptance changes. This fixture
-does not decide how either operand is stored, add a format or public API, or
-demonstrate installed support.
+### Checked workspace-to-native source binding (private)
+
+No ordinary native capture record found on this path attests an explicit
+complete-before bound. Cursor revisions, capture commits and trigger progress
+cannot be turned into one. The checked seam instead uses the existing
+prepared-Python producer above: its accepted workspace Result has an explicit
+marker, independently authorized by the genesis grant. The Python journey
+exports exact read selectors only. The native fixture reopens the workspace and
+uses `Snapshot::partition_freshness` to authenticate the selected record,
+including the grant and original producer. It takes the authorized raw claim,
+not the workspace assessment status or its horizon.
+
+The fixture materializes a bounded projection of the authenticated claim and
+its exact workspace/incarnation, publication acceptance, member
+(binding/materialization/result), producer command and attempt. On native
+readback it authenticates the workspace record again and matches the
+projection's bytes by digest and length to the accepted artifact reference.
+It also checks the explicitly pinned native completion (including its
+original fence and commit) and materialization/result pair. The fixture-only
+invocation revision commits to the separately configured snapshot,
+coordinate/binding, Unix-second semantics and observation pin, horizon and
+expiry. The reader rederives the commitment, checks the exact deployment and
+producer, and evaluates at a separately supplied second. The native horizon
+and expiry differ from the workspace grant, so this does not forward the
+workspace verdict. After reopening both stores the same policy and evaluation
+second give the same answer without the producer project input or the native
+CAS payload. This does not attest to artifact availability.
+
+An empty accepted publication, an ungranted producer, a result without a
+marker, or a mismatched workspace coordinate supplies no testimony. A
+different authorized workspace record with the same claim is not the record
+bound to this native version. An equal-Result workspace successor cannot use
+the original source grant, and an equal-artifact native successor cannot use
+the original fence/commit/materialization/result pin. Substituting a different
+native policy also fails the revision commitment. The source's empty rows are
+valid in the positive case only because the producer stated the bound.
+
+**Native persistence decision:** the fixture uses a normal result artifact
+and an opaque invocation revision to test the join, not as a proposed public
+freshness format. Do not add a source registry or infer native authority from
+user result bytes or an opaque revision. Before native enablement, review
+an optional, bounded evidence reference in the existing *accepted outcome
+closure*. Bind the selected workspace source record (including its origin and
+exact result identity) and independently authorized immutable policy revision
+to the exact producer fence, commit and materialization/result in the same
+fenced acceptance. Reopen the referenced authenticated source record and
+pinned policy, not a stored verdict, a current policy by name, or the source
+head. That requires retention of both referenced operands and an explicit
+evaluation second for replay. Absent or inapplicable evidence yields `UNKNOWN`;
+integrity and resource errors are not freshness. The encoding, trusted
+admission of the reference, and retention integration need native acceptance
+review. No native receipt, schema, writer, catalog route or installed support
+changes here.
+
+Run the private seam from the repository root using the reviewed prepared
+CPython interpreter (with `jsonschema` available), a private Cargo target and
+an empty `FRESHNESS_RUN` directory:
+
+```sh
+cargo build --offline --locked -j1 -p flow-cli --bin flow
+# FRESHNESS_FLOW is the absolute path to the flow binary built above.
+"$REVIEWED_PYTHON" -B tools/tests/event_time_freshness_journey.py
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_point_reopens_authenticated_workspace_source_prefix -- --ignored
+```

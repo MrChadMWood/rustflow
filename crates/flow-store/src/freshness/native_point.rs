@@ -24,6 +24,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "source_binding.rs"]
+mod source_binding;
+
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 // Independent fixture pins. The producer reads an explicit source declaration;
 // neither its result bytes nor any native clock is used to infer the prefix.
