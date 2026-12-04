@@ -358,6 +358,279 @@ def check_cli(case):
     case.effects(VALUES)
 
 
+def selector_policy():
+    def group(name, scope):
+        return {"name": name, "scope": scope}
+
+    return {
+        "groups": {
+            "parent": {"tasks": ["a_held"], "children": ["nested"]},
+            "nested": {"tasks": ["b_routed"]},
+            "bonus": {"tasks": ["a_held", "c_capped", "d_peer", "e_joined"]},
+            "blocked": {"tasks": ["d_peer"], "children": ["only_descendants"]},
+            "only_descendants": {"tasks": ["c_capped"]},
+            "omit": {"children": ["omit_leaf"]},
+            "omit_leaf": {"tasks": ["e_joined"]},
+            "peer_group": {"tasks": ["c_capped", "d_peer"]},
+            "anchor_route": {"tasks": ["a_held"]},
+        },
+        "group_routes": {"anchor_route": ["primary"]},
+        "requires": {"c_capped": ["write"]},
+        "profiles": {
+            "primary": {
+                "capabilities": ["write"],
+                "allow": {
+                    "groups": [group("parent", "recursive"), group("bonus", "direct")]
+                },
+                "exclude": {
+                    "groups": [group("omit", "recursive"), group("blocked", "direct")]
+                },
+            },
+            "peer": {
+                "allow": {
+                    "groups": [
+                        group("peer_group", "direct"),
+                        group("parent", "direct"),
+                    ],
+                    "tasks": ["e_joined"],
+                },
+            },
+        },
+    }
+
+
+def explain_command(case, direction, name):
+    return [
+        case.journey.flow,
+        "explain",
+        case.source,
+        "--placement",
+        case.config,
+        f"--{direction}",
+        name,
+    ]
+
+
+def explain_selector_policy(case, *, replacement):
+    outside = {"code": "outside_allow_list"}
+    excluded = {"code": "explicitly_excluded"}
+    reasons = {
+        "peer": {
+            "a_held": [{"code": "slot_mismatch"}],
+            "b_routed": [] if replacement else [outside],
+            "c_capped": [{"code": "missing_capability", "capability": "write"}],
+            "d_peer": [outside] if replacement else [],
+        },
+        "primary": {
+            "b_routed": [outside] if replacement else [],
+            "d_peer": [] if replacement else [excluded],
+            "e_joined": [excluded],
+        },
+    }
+    expected = [
+        {
+            "task": task,
+            "worker": slot,
+            "online": True,
+            "compatible": not why,
+            "reasons": why,
+        }
+        for task in VALUES
+        for slot, per_slot in reasons.items()
+        for why in [per_slot.get(task, [])]
+    ]
+    revision = None
+    for direction, names in (("task", VALUES), ("worker", reasons)):
+        for name in names:
+            actual = json.loads(
+                case.run(
+                    f"selector explanation for {name}",
+                    explain_command(case, direction, name),
+                )
+            )
+            if revision is None:
+                revision = actual["plan_revision"]
+            require(
+                actual
+                == {
+                    "version": 1,
+                    "plan_revision": revision,
+                    "matches": [row for row in expected if row[direction] == name],
+                },
+                f"unexpected selector explanation: {actual}",
+            )
+    slots = {row["task"]: row["worker"] for row in expected if row["compatible"]}
+    require(
+        sum(row["compatible"] for row in expected) == len(slots) == len(VALUES),
+        "selector fixture must have exactly one admissible slot per task",
+    )
+    return revision, slots
+
+
+def check_selector_refusals(case, revision=None):
+    before = case.snapshot()
+    imports = case.imports.read_bytes() if case.imports.exists() else None
+    for label, profile in (
+        ("missing scope", {"allow": {"groups": [{"name": "parent"}]}}),
+        ("positional selector", {"exclude": {"groups": [["parent", "direct"]]}}),
+        (
+            "unknown scope",
+            {"allow": {"groups": [{"name": "parent", "scope": "nested"}]}},
+        ),
+        (
+            "unknown group",
+            {"exclude": {"groups": [{"name": "absent", "scope": "recursive"}]}},
+        ),
+        ("unknown task", {"allow": {"tasks": ["absent"]}}),
+        ("conflicting inherited routes", {}),
+    ):
+        config = selector_policy()
+        config["profiles"]["peer"].update(profile)
+        if not profile:
+            config["group_routes"]["parent"] = ["peer"]  # Conflicts at a_held.
+        case.set_policy(config)
+        case.run(label, explain_command(case, "worker", "peer"), codes=(2,))
+        require(case.snapshot() == before, f"{label}: explain changed durable storage")
+        if revision is not None:
+            config["expected_revision"] = revision
+            case.set_policy(config)
+        shape_error = label in ("missing scope", "positional selector", "unknown scope")
+        case.run(
+            label,
+            case.cli("run" if revision is None else "resume"),
+            codes=(2,),
+            error="invalid placement profiles"
+            if shape_error
+            else "invalid ordinary placement configuration",
+        )
+        require(case.snapshot() == before, f"{label} changed durable storage")
+        require(
+            (case.imports.read_bytes() if case.imports.exists() else None) == imports,
+            f"{label} imported task source",
+        )
+        case.effects(() if revision is None else VALUES)
+
+
+def check_selectors(case):
+    check_selector_refusals(case)
+    config = selector_policy()
+    case.set_policy(config)
+    plan, old_slots = explain_selector_policy(case, replacement=False)
+    require(not case.imports.exists(), "explain imported source")
+    initial_snapshot = case.snapshot()
+    revised = selector_policy()
+    # Change only membership, not profiles, selectors, routes or capabilities.
+    revised["groups"]["nested"]["tasks"].remove("b_routed")
+    revised["groups"]["peer_group"]["tasks"] = ["b_routed", "c_capped"]
+    revised["groups"]["blocked"]["tasks"].remove("d_peer")
+    case.set_policy(revised)
+    proposed_plan, new_slots = explain_selector_policy(case, replacement=True)
+    require(proposed_plan == plan, "membership changed the pinned DAG")
+    require(case.snapshot() == initial_snapshot, "explain changed the store")
+    require(
+        old_slots | {"b_routed": "peer", "d_peer": "primary"} == new_slots,
+        "wrong eligibility change",
+    )
+
+    table = f"{case.schema}acceptance" if case.pg else "accepted"
+    digest = "outcome" if case.pg else "digest"
+
+    def peer_receipt():
+        return case.rows(
+            f"SELECT commit_id, {digest} FROM {table} WHERE task = 'd_peer'"
+        )
+
+    case.set_policy(config)
+    with case.live(case.cli("run")) as original:
+        wait_for(case.cwd / "a_held.effect", original)
+        wait_for(case.cwd / "d_peer.effect", original)
+        deadline = monotonic() + 5
+        while not (receipt := peer_receipt()):
+            require(
+                monotonic() < deadline, "peer result not accepted before replacement"
+            )
+            sleep(0.02)
+        initial = {row[0]: row for row in case.attempts()}
+        require(
+            initial.keys() == {"a_held", "d_peer"}
+            and all(
+                row[3:6] == (old_slots[task], 1, 1) for task, row in initial.items()
+            ),
+            f"initial claims did not match explanation: {initial}",
+        )
+        case.effects(initial)
+        case.set_policy(revised | {"expected_revision": 1})
+        with case.live(case.cli("resume")) as replacement:
+            # b cannot run on the blocked old primary; its first admission must
+            # come from the new group membership while a's old fence is active.
+            wait_for(case.cwd / "b_routed.effect", replacement)
+            require(
+                next(row for row in case.attempts() if row[0] == "b_routed")[3:6]
+                == (new_slots["b_routed"], 1, 2),
+                "new claim did not use the accepted replacement membership",
+            )
+            case.release.touch()
+            completed = case.result("selector membership resume", replacement)
+            case.result("superseded selector run", original, (0, 1))
+
+    revisions = dict.fromkeys(VALUES, 2) | {"a_held": 1, "d_peer": 1}
+    final = successful(
+        case, completed, 2, new_slots | {"d_peer": old_slots["d_peer"]}, revisions
+    )
+    require(
+        final["a_held"][:-1] == initial["a_held"][:-1], "old admission was replaced"
+    )
+    require(final["d_peer"] == initial["d_peer"], "accepted peer attempt was replaced")
+    require(peer_receipt() == receipt, "accepted peer receipt changed")
+    require(
+        case.rows(f"SELECT DISTINCT definition FROM {case.schema}invocation")
+        == [(plan,)],
+        "admission and explain did not use the same DAG pin",
+    )
+    check_selector_snapshots(case, config, revised)
+    check_selector_refusals(case, revision=2)
+
+
+def check_selector_snapshots(case, config, revised):
+    # Check the active claim wire, not just the local runner's candidate filter.
+    snapshot = "encode(snapshot, 'hex')" if case.pg else "hex(snapshot)"
+    policies = case.rows(
+        f"SELECT revision, {snapshot} FROM {case.schema}placement_policy ORDER BY revision"
+    )
+    require(
+        [int(row[0]) for row in policies] == [1, 2], "wrong accepted policy history"
+    )
+    for (_, encoded), proposal in zip(policies, (config, revised), strict=True):
+        native = json.loads(bytes.fromhex(encoded))
+        require(
+            all(
+                native["groups"][group]
+                == {
+                    field: sorted(entry.get(field, []))
+                    for field in ("tasks", "children")
+                }
+                for group, entry in proposal["groups"].items()
+            ),
+            "native policy did not retain exact membership",
+        )
+        workers = {facts["slot"]: facts for facts in native["workers"].values()}
+        require(workers.keys() == proposal["profiles"].keys(), "wrong accepted slots")
+        for slot, profile in proposal["profiles"].items():
+            for field in ("allow", "exclude"):
+                selection = profile.get(field, {})
+                stored = workers[slot][field]
+                groups = {
+                    (item["name"], item["scope"].capitalize())
+                    for item in selection.get("groups", [])
+                }
+                require(
+                    stored["tasks"] == sorted(selection.get("tasks", []))
+                    and {(item["name"], item["scope"]) for item in stored["groups"]}
+                    == groups,
+                    f"native policy lost {slot}'s {field} selection",
+                )
+
+
 def check_sdk(case):
     case.release.touch()
     case.set_policy(policy())
@@ -385,6 +658,13 @@ def check_worker_loss(case):
         "loss consumed another claim",
     )
     case.effects(("a_held", "d_peer"))
+
+
+def check_cases(journey, postgres):
+    check_cli(Case(journey, "placement_cli", postgres))
+    check_sdk(Case(journey, "placement_sdk", postgres))
+    check_worker_loss(Case(journey, "placement_loss", postgres))
+    check_selectors(Case(journey, "placement_selectors", postgres))
 
 
 def main():
@@ -422,13 +702,9 @@ def main():
                 )
                 with journey.server(args.image) as version:
                     backend = f"PostgreSQL {version}"
-                    check_cli(Case(journey, "placement_cli", True))
-                    check_sdk(Case(journey, "placement_sdk", True))
-                    check_worker_loss(Case(journey, "placement_loss", True))
+                    check_cases(journey, True)
             else:
-                check_cli(Case(journey, "placement_cli", False))
-                check_sdk(Case(journey, "placement_sdk", False))
-                check_worker_loss(Case(journey, "placement_loss", False))
+                check_cases(journey, False)
     except (
         AssertionError,
         KeyError,
