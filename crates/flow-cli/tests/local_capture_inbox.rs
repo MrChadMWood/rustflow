@@ -5,9 +5,10 @@ use flow_model::{
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     native_task::{
-        Cancellation, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy,
+        Cancellation, Checkpoint, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy,
         OutcomeStatus, TaskCommands,
     },
+    native_trigger::TriggerEvaluation,
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
         Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
@@ -85,6 +86,19 @@ fn inbox_journey(engine: &Path) {
     fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
     let cas = LocalArtifacts::initialize(&cas_path, NAMESPACE).unwrap();
     let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+    // Separate native trigger state, deliberately using the same key as the source.
+    // This trusted fixture writes an evaluation, not an installed trigger invocation.
+    let trigger = store
+        .accept_trigger_evaluation(&TriggerEvaluation {
+            trigger: "orders".into(),
+            id: "evaluate-orders".into(),
+            expected_revision: 0,
+            next_cursor: b"observed orders".to_vec(),
+            requests: vec![],
+        })
+        .unwrap();
+    assert_eq!(trigger.revision, 1);
+    assert_eq!(store.checkpoint("orders").unwrap(), Checkpoint::default());
     let worker = store.register_worker("capture-test").unwrap();
     let slot = EmptyOutputSlot {
         coordinate: format!("asset_coordinate:{}", blob_digest(b"orders")),
@@ -108,15 +122,13 @@ fn inbox_journey(engine: &Path) {
         },
     )
     .unwrap();
-    let mut acknowledged = Vec::new();
-    for expected in 0..4 {
-        let batch = expected != 1;
+    let accept_capture = |store: &mut SqliteTaskStore, expected: i64, batch, schema: &str| {
         let capture = EmptyCapture {
             source: "orders".into(),
             expected_revision: expected,
             next_cursor: blob_digest(&expected.to_le_bytes()),
             window: blob_digest(b"window"),
-            schema: schema.clone(),
+            schema: schema.into(),
         };
         let invocation = Invocation {
             id: InvocationId {
@@ -168,17 +180,72 @@ fn inbox_journey(engine: &Path) {
         let head = store.checkpoint("orders").unwrap();
         assert_eq!(head.revision, expected + 1);
         assert_eq!(head.cursor.as_deref(), Some(capture.next_cursor.as_str()));
-        acknowledged.push((receipt, capture));
-    }
+        (receipt, capture)
+    };
+    let (first_receipt, _) = accept_capture(&mut store, 0, true, &schema);
+    let (gap_receipt, _) = accept_capture(&mut store, 1, false, &schema);
+    let (producer_receipt, producer_capture) = accept_capture(&mut store, 2, true, &schema);
+    accept_capture(&mut store, 3, true, &schema);
+    let cut = store.checkpoint("orders").unwrap().revision;
+    assert_eq!(cut, 4);
+    let policy = blob_digest(b"policy");
+    let readers = [(schema, blob_digest(b"reader"))].into();
+    let request = |consumer, after, exact_inputs| CaptureSelectionRequest {
+        consumer,
+        target: "warehouse",
+        target_incarnation: "warehouse-v1",
+        generation: NonZeroU64::MIN,
+        policy: &policy,
+        source: "orders",
+        cut,
+        after,
+        limit: 1,
+        readers: &readers,
+        exact_inputs,
+    };
+    let pending_at = |store: &SqliteTaskStore, cut, after, consumer| {
+        store
+            .plan_pending_capture_inputs(&CaptureSelectionRequest {
+                cut,
+                limit: 4,
+                ..request(consumer, after, None)
+            })
+            .unwrap()
+    };
+    let pending_before = pending_at(&store, cut, 0, "ordered");
+    let empty_schema = blob_digest(b"new schema observed only during empty capture");
+    let (empty_receipt, empty_capture) = accept_capture(&mut store, cut, false, &empty_schema);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&db).unwrap();
     let head = store.checkpoint("orders").unwrap();
-    let (producer_receipt, producer_capture) = &acknowledged[2];
-    // Replay capture-2 at head 4, not a fresh attempt at expected revision 2.
+    assert_eq!(head.revision, cut + 1);
     assert_eq!(
-        &store
+        head.cursor.as_deref(),
+        Some(empty_capture.next_cursor.as_str())
+    );
+    assert_eq!(store.trigger_cursor("orders").unwrap(), trigger);
+    assert!(store.pending_trigger_requests(4).unwrap().is_empty());
+    // Reopen and replay the actual empty acknowledgement, including its window
+    // and schema evidence. The newer schema deliberately has no landing reader.
+    assert_eq!(
+        store
+            .complete_empty_capture(&empty_receipt.completion, &empty_capture)
+            .unwrap(),
+        empty_receipt
+    );
+    for receipt in [&gap_receipt, &empty_receipt] {
+        let commit = &receipt.completion.commit;
+        assert_eq!(store.lookup(commit).unwrap().as_ref(), Some(receipt));
+        assert!(store.lookup_bundle(commit).unwrap().is_none());
+        assert!(store.materializations(commit).unwrap().is_empty());
+    }
+    // Replay capture-2 at head 5, not a fresh attempt at expected revision 2.
+    assert_eq!(
+        store
             .complete_local_capture_batch(
                 &producer_receipt.completion,
                 &bundle,
-                producer_capture,
+                &producer_capture,
                 &cas,
                 2,
                 deadline(),
@@ -187,16 +254,27 @@ fn inbox_journey(engine: &Path) {
         producer_receipt
     );
     assert_eq!(store.checkpoint("orders").unwrap(), head);
-    let batches = store.capture_batches("orders", 4, 0, 3).unwrap().batches;
-    assert_eq!(batches[1].commit, producer_receipt.completion.commit);
-    assert_eq!(&batches[1].capture, producer_capture);
+    let retained_pending = pending_at(&store, cut, 0, "ordered");
+    let current_pending = pending_at(&store, head.revision, 0, "ordered");
+    assert_eq!(retained_pending.digest(), pending_before.digest());
+    assert_eq!(current_pending.batches(), pending_before.batches());
     assert!(
-        store
-            .materializations(&acknowledged[1].0.completion.commit)
-            .unwrap()
+        pending_at(&store, head.revision, cut, "ordered")
+            .batches()
             .is_empty()
     );
-    let first = [batches[0].materializations[0].id.clone()];
+    let batches = store.capture_batches("orders", cut, 0, 3).unwrap().batches;
+    assert_eq!(batches[0].commit, first_receipt.completion.commit);
+    assert_eq!(batches[1].commit, producer_receipt.completion.commit);
+    assert_eq!(batches[1].capture, producer_capture);
+    let [pending_first, pending_next, pending_last] = retained_pending.batches() else {
+        panic!("expected only the three accepted nonempty batches");
+    };
+    assert_eq!(pending_first.batch, batches[0]);
+    assert_eq!(pending_next.batch, batches[1]);
+    assert_eq!(pending_last.batch, batches[2]);
+    // Derive the exact input to submit from the pending scan, not from the head.
+    let first = [pending_first.batch.materializations[0].id.clone()];
     let later = [batches[1].materializations[0].id.clone()];
     let last = [batches[2].materializations[0].id.clone()];
     assert_eq!(
@@ -204,21 +282,6 @@ fn inbox_journey(engine: &Path) {
         batches[1].materializations[0].artifact
     );
     assert_ne!(first, later); // accepted materialization identity, not a payload hash
-    let policy = blob_digest(b"policy");
-    let readers = [(schema, blob_digest(b"reader"))].into();
-    let request = |consumer, after, ids| CaptureSelectionRequest {
-        consumer,
-        target: "warehouse",
-        target_incarnation: "warehouse-v1",
-        generation: NonZeroU64::MIN,
-        policy: &policy,
-        source: "orders",
-        cut: 4,
-        after,
-        limit: 1,
-        readers: &readers,
-        exact_inputs: Some(ids),
-    };
     let scope_for = |consumer| {
         ConsumptionScope::new(
             NAMESPACE,
@@ -253,10 +316,11 @@ fn inbox_journey(engine: &Path) {
     )
     .unwrap();
     let config = root.0.join("delivery.json");
+    let deployment = store.deployment().clone();
     let descriptor = |consumer, resource, path: &Path, revision, after, ids| {
         json!({"version":1,"native_db":db,"inbox_db":path,"artifact_root":cas_path,
-        "namespace":NAMESPACE,"incarnation":store.deployment().incarnation,"revision":revision,"task":"deliver",
-        "selection":ExactCaptureRequest::from_request(&request(consumer, after, ids)).unwrap().canonical_json(),
+        "namespace":NAMESPACE,"incarnation":deployment.incarnation,"revision":revision,"task":"deliver",
+        "selection":ExactCaptureRequest::from_request(&request(consumer, after, Some(ids))).unwrap().canonical_json(),
         "destination_scope":scope_for(consumer).digest(),"resource":resource,"byte_limit":4096})
     };
     let mut origin = descriptor("ordered", "ordered", &ordered_path, "first-run", 0, &first);
@@ -324,16 +388,38 @@ fn inbox_journey(engine: &Path) {
     call(&other, "submit", 0);
     assert_eq!(call(&other, "run", 0)["status"], "accepted");
     assert_eq!(other_inbox.effect_count().unwrap(), 1);
+    assert_eq!(
+        pending_at(&store, cut, 0, "independent").batches(),
+        &retained_pending.batches()[1..]
+    );
+    assert_eq!(
+        pending_at(&store, cut, 0, "ordered").digest(),
+        retained_pending.digest()
+    );
     assert_eq!(call(&next, "run", 1)["status"], "not_admitted");
     assert_eq!(ordered_inbox.effect_count().unwrap(), 0);
+    let origin_selection = store
+        .plan_capture_inputs(&request("ordered", 0, Some(&first)))
+        .unwrap();
+    let origin_operation = ordered_scope.application_digest(&first[0]).unwrap();
+    let origin_intent =
+        ProtectedConsumptionIntent::for_selection(&origin_selection, &origin_operation).unwrap();
+    assert_eq!(ordered_inbox.lookup(&origin_intent).unwrap(), None);
+    assert_eq!(
+        store.consumed_input(&ordered_scope, &first[0]).unwrap(),
+        None
+    );
     call(&origin, "submit", 0);
-    assert_eq!(call(&origin, "run", 0)["status"], "accepted");
-    assert!(
+    let origin_receipt = call(&origin, "run", 0);
+    assert_eq!(origin_receipt["status"], "accepted");
+    assert_eq!(
         store
             .consumed_input(&ordered_scope, &first[0])
             .unwrap()
-            .is_some()
+            .as_deref(),
+        origin_receipt["commit"].as_str()
     );
+    assert_eq!(ordered_inbox.effect_count().unwrap(), 1);
     let receipt = call(&next, "run", 0);
     assert_eq!(receipt["status"], "accepted");
     assert_eq!(
@@ -350,8 +436,53 @@ fn inbox_journey(engine: &Path) {
     assert_eq!(retained.completion.fence.epoch, 1); // waiting spent no attempt or repeat key
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
     assert_eq!(store.checkpoint("orders").unwrap(), head);
+    drop(ordered_inbox);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&db).unwrap();
+    let ordered_inbox = Inbox::open_reader(
+        &ordered_path,
+        &ordered_scope.digest(),
+        &writes_for("ordered"),
+    )
+    .unwrap();
+    let destination = ordered_inbox.lookup(&origin_intent).unwrap().unwrap();
+    assert_eq!(destination.applied(), &first);
+    assert_eq!(destination.changed_rows(), 1);
+    let origin_commit = origin_receipt["commit"].as_str().unwrap();
+    let accepted_origin = store.lookup(origin_commit).unwrap().unwrap();
+    assert_eq!(
+        accepted_origin.completion.outcome,
+        destination.outcome_digest()
+    );
+    assert_eq!(
+        store
+            .consumed_input(&ordered_scope, &first[0])
+            .unwrap()
+            .as_deref(),
+        Some(origin_commit)
+    );
+    assert_eq!(
+        pending_at(&store, head.revision, 0, "ordered").batches(),
+        &retained_pending.batches()[2..]
+    );
     let ordered_bytes = durable_database_bytes(&ordered_path);
     let native_bytes = durable_database_bytes(&db);
+    // Fresh process with the original exact retained cut; no second application.
+    let mut moved_cut = origin.clone();
+    moved_cut["selection"] = json!(
+        ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            cut: head.revision,
+            ..request("ordered", 0, Some(&first))
+        })
+        .unwrap()
+        .canonical_json()
+    );
+    call(&moved_cut, "run", 2); // same input is not the same retained recipe
+    assert_eq!(call(&origin, "run", 0), origin_receipt);
+    assert_eq!(
+        ordered_inbox.lookup(&origin_intent).unwrap(),
+        Some(destination)
+    );
     let mut changed = next.clone();
     changed["order"]["prior"]["commit"] = json!("wrong");
     call(&changed, "resolve", 2);
@@ -394,7 +525,7 @@ fn inbox_journey(engine: &Path) {
         task: "deliver".into(),
     };
     let selection = store
-        .plan_capture_inputs(&request("ordered", 3, &last))
+        .plan_capture_inputs(&request("ordered", 3, Some(&last)))
         .unwrap();
     let operation = ordered_scope.application_digest(&last[0]).unwrap();
     let writes = writes_for("ordered");
@@ -448,5 +579,6 @@ fn inbox_journey(engine: &Path) {
     );
     assert_eq!(store.inspect_hold(&id).unwrap(), Some(original_hold));
     assert_eq!(store.checkpoint("orders").unwrap(), head);
+    assert_eq!(store.trigger_cursor("orders").unwrap(), trigger);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 3);
 }
