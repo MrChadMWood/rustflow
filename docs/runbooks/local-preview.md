@@ -356,6 +356,10 @@ artifact reference without loading the source or attesting current byte
 availability. For multiple outputs, inspecting by any declared key returns
 the same complete `materializations` map, with the requested key in `asset`.
 A failed or uncertain attempt does not materialize any of the assets.
+The preview publishes from a supported terminal return, not from Python
+`yield` or `yield from`. Generator task declarations are rejected at planning,
+before execution. If a task builds a valid batch but raises instead of
+returning it, no materialization or check evidence is accepted.
 Loss or expiry does not prove that task code stopped. If acknowledgement is
 missing, inspect the same database instead of automatically starting over.
 Separate databases do not share write exclusion.
@@ -675,3 +679,10 @@ leak, rerun refusal, and source-free inspection without repeat effects. A
 separate case checks that an unsupported declaration creates neither a database
 nor task effects. These checks cover the local preview, not the full R32-M2-02
 acceptance catalog.
+
+The installed SQLite materialization DAG fixture compares a successful batch
+with an exception after building the same batch. It checks the failed native
+receipt has no bundle, no asset bytes are published, and no success-dependent
+task is attempted. A separate case confirms the generator declaration is
+refused before execution. This does not exercise R32-P07's buffered semantic
+yield path.

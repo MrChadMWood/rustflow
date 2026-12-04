@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -121,6 +122,8 @@ def check_receipts(db, expected, lost, pg):
         require(pending == 1, f"{task}: receipt does not have a pending outbox row")
         if task == "producer" and ok:
             producer = (commit, bundle)
+        elif not ok:
+            require(bundle == {}, f"{task}: failed receipt retained a semantic bundle")
         else:
             require(not bundle.get("outputs"), f"{task}: unexpected published assets")
 
@@ -277,6 +280,8 @@ def journey(root, flow, python, env, pg=None):
             check_downstream(report, downstream)
         receipt = check_receipts(db, terminal, lost, pg)
         effects = dict.fromkeys(terminal, 1)
+        if mode in {"exact", "producer-raises", "branch-raises", "branch-bytes"}:
+            effects["candidate_ready"] = 1
         for marker in filter(None, (lost, fault)):
             effects[marker] = 1
         check_effects(cwd, effects)
@@ -356,6 +361,33 @@ def journey(root, flow, python, env, pg=None):
             "inspection imported source",
         )
         check_effects(cwd, effects)
+
+    if not pg:
+        # This would yield the same valid batch as the successful control
+        # before raising, but generator tasks are rejected during planning.
+        marker = '    if current == "producer-raises":'
+        require(text.count(marker) == 1, "generator probe did not locate producer")
+        generator = text.replace(marker, "    yield candidate\n" + marker)
+        cwd, source, db, cas = case("generator", generator, "producer-raises")
+        result = subprocess.run(
+            materialize(source, db, cas, via_sdk=True),
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            timeout=120,
+        )
+        require(
+            result.returncode == 2
+            and not result.stdout
+            and re.fullmatch(
+                rb"line \d+: generator tasks are unsupported\n", result.stderr
+            ),
+            "generator was not refused by the installed SDK planner",
+        )
+        require(
+            set(cwd.iterdir()) == {source, cas, cwd / "mode"} and not list(cas.iterdir()),
+            "generator refusal created state or executed task source",
+        )
 
     independently_runnable = (
         '\n\n@task\ndef other():\n    mark("other")\n    return 1\n'

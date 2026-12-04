@@ -89,9 +89,6 @@ def producer():
         assert len(rows) == len(expected)
         assert {name: sorted(parents) for name, parents in rows} == expected
 
-    if current == "producer-raises":
-        mark("raised")
-        raise RuntimeError("G1_SENTINEL_EXCEPTION_81C2E9")
     if current == "producer-loss":
         mark("lost")
         os.kill(os.getpid(), signal.SIGKILL)
@@ -101,7 +98,17 @@ def producer():
     if current == "invalid-batch":
         mark("invalid")
         return {"ns:a": payload}
-    return {"ns:d": b"d" * 512, "ns:b": b"b" * 512, "ns:c": b"c" * 512, "ns:a": payload}
+    candidate = {
+        "ns:d": b"d" * 512,
+        "ns:b": b"b" * 512,
+        "ns:c": b"c" * 512,
+        "ns:a": payload,
+    }
+    mark("candidate_ready")
+    if current == "producer-raises":
+        mark("raised")
+        raise RuntimeError("G1_SENTINEL_EXCEPTION_81C2E9")
+    return candidate
 
 
 @task(after=["producer"])
