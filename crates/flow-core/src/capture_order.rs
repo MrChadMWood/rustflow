@@ -6,8 +6,8 @@ use flow_model::{
     Error,
     asset::content_ref,
     control::{ControlDecision, ControlRule, ParentState, evaluate},
-    native_consumption::ConsumptionScope,
-    native_selection::{CaptureSelection, ExactCaptureRequest},
+    native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
+    native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
     native_task::{
         AcceptedCaptureBatch, CaptureBatchPage, MAX_CAPTURE_BATCH_PAGE, valid_digest, valid_key,
     },
@@ -124,6 +124,26 @@ pub struct AcceptanceUnit<'a> {
     pub apply_in_order: Vec<&'a AcceptedCaptureBatch>,
     pub requirement: Requirement<'a>,
     pub decision: Decision,
+    exact_request: ExactCaptureRequest,
+    selection: CaptureSelection,
+}
+
+impl AcceptanceUnit<'_> {
+    /// Replay pins for this unit alone, not the original load proposal.
+    pub fn exact_request(&self) -> &ExactCaptureRequest {
+        &self.exact_request
+    }
+
+    pub fn selection_digest(&self) -> &str {
+        self.selection.digest()
+    }
+
+    /// Bind the caller's stable destination operation for this unit. Strict
+    /// units need separate operation identities, not the original load key.
+    /// This may describe a waiting unit and grants no execution authority.
+    pub fn bind_operation(&self, operation: &str) -> Result<ProtectedConsumptionIntent, Error> {
+        ProtectedConsumptionIntent::for_selection(&self.selection, operation)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -264,22 +284,26 @@ pub fn plan<'a>(
         return Err(Error("CAPTURE_ORDER_GROUP_NOT_CONTIGUOUS"));
     }
 
-    // Reuse the native exact selection binding, including policy, reader,
-    // materializations and cut. Page fields do not determine the predecessor.
-    let selection = CaptureSelection::from_page(
-        authorized.namespace,
-        &request,
-        CaptureBatchPage {
-            cut_revision: authorized.cut,
-            batches: selected
-                .iter()
-                .map(|index| history.batches[*index].clone())
-                .collect(),
-            next_after: None,
-        },
-    )?;
+    // Use the same native binding for both the proposal and individual units,
+    // including policy, reader, materializations and cut.
+    let select = |exact: &ExactCaptureRequest, indices: &[usize]| {
+        CaptureSelection::from_page(
+            authorized.namespace,
+            &exact.as_request(),
+            CaptureBatchPage {
+                cut_revision: authorized.cut,
+                batches: indices
+                    .iter()
+                    .map(|i| history.batches[*i].clone())
+                    .collect(),
+                next_after: None,
+            },
+        )
+    };
+    let selection = select(proposal, &selected)?;
+    let proposed_selection = selection.digest().into();
 
-    let unit = |indices: &[usize]| {
+    let unit = |indices: &[usize], exact_request, selection| -> Result<_, Error> {
         let first = indices[0];
         let predecessor = first
             .checked_sub(1)
@@ -300,13 +324,28 @@ pub fn plan<'a>(
             apply_in_order: indices.iter().map(|i| &history.batches[*i]).collect(),
             requirement,
             decision,
+            exact_request,
+            selection,
         })
     };
     let units = match authorized.acceptance {
-        AcceptancePolicy::StrictPerBatch => {
-            selected.chunks(1).map(unit).collect::<Result<_, _>>()?
-        }
-        AcceptancePolicy::AtomicGroupInSourceOrder => vec![unit(&selected)?],
+        AcceptancePolicy::StrictPerBatch if selected.len() > 1 => selected
+            .chunks(1)
+            .map(|indices| {
+                let inputs: Vec<_> = history.batches[indices[0]]
+                    .materializations
+                    .iter()
+                    .map(|item| item.id.clone())
+                    .collect();
+                let exact = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+                    exact_inputs: Some(&inputs),
+                    ..request
+                })?;
+                let selection = select(&exact, indices)?;
+                unit(indices, exact, selection)
+            })
+            .collect::<Result<_, _>>()?,
+        _ => vec![unit(&selected, proposal.clone(), selection)?],
     };
     Ok(OrderPlan {
         scope: authorized.scope,
@@ -314,7 +353,7 @@ pub fn plan<'a>(
         cut: authorized.cut,
         policy: authorized.policy,
         acceptance: authorized.acceptance,
-        proposed_selection: selection.digest().into(),
+        proposed_selection,
         units,
     })
 }

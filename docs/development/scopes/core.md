@@ -399,10 +399,17 @@ and re-label a page as complete.
 
 Strict mode emits one acceptance unit per batch. Proposing two adjacent
 batches together does not make the first one's application accepted for the
-second. The independently authorized atomic grouped policy instead requires
-a contiguous segment in accepted batch order, checks only its external
-predecessor, and returns its declared internal order without separate member
-successes. Neither mode grants repetition or overrides held writes.
+second. Each unit exposes its own retained `ExactCaptureRequest` and native
+selection digest, distinct from the proposal's digest when split. The caller binds a
+different stable destination operation for each strict unit via
+`bind_operation`, reusing `ProtectedConsumptionIntent`. A waiting unit can
+have exact pins without having a permit. The independently authorized atomic
+grouped policy instead requires a contiguous segment in accepted batch order,
+checks only its external predecessor, and returns its declared internal order
+without separate member successes. A grouped plan or confirmation envelope
+cannot stand in for an exact strict unit's selection/operation confirmation.
+The planner consumes already verified application evidence; it does not
+authenticate receipts, grant repetition, or override held writes.
 
 This slice uses all exact materializations of the predecessor's batch and
 independently verified destination confirmations within the same consumption
@@ -415,7 +422,12 @@ record. A later evidence read can observe repair at the same source cut.
 Run `cargo test --locked -p flow-core --test capture_order --test
 partition_predecessor --test predecessor_instantiation`. This covers a
 planning subset of W23/P34 only. The retained same-run predecessor gates do
-not supply these cross-run facts. SQLite exposes
+not supply these cross-run facts. The P34 fixture reconstructs the split
+selections from retained request bytes, reads back the native intents, and
+shows the later unit waiting until the strict predecessor's exact no-op
+confirmation is supplied at the same cut. The separately pinned grouped
+policy is a read-only contrast, not evidence of grouped execution. SQLite
+exposes
 [bounded origin and suffix reads](store.md#ordered-capture-history-reads)
 and a strict singleton reservation path. PostgreSQL uses the same planner and
 bounded evidence rules for its passive reads and strict singleton claim.

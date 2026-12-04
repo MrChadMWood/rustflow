@@ -6,7 +6,9 @@ use flow_model::{
     Error,
     artifact_ref::ArtifactRef,
     identity::blob_digest,
-    native_consumption::{ConsumptionConfirmation, ConsumptionScope, DestinationEvidence},
+    native_consumption::{
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, ProtectedConsumptionIntent,
+    },
     native_selection::{
         CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest, PendingCaptureSelection,
     },
@@ -328,6 +330,151 @@ fn strict_units_preserve_edges_while_declared_groups_only_check_external_prior()
         ),
         Err(Error("CAPTURE_ORDER_REQUIRES_WHOLE_BATCHES_IN_ORDER"))
     );
+}
+
+#[test]
+fn consumer_reads_back_split_unit_pins_and_waits_for_exact_predecessor() {
+    let f = Fixture::new();
+    let history = f.history(4);
+    let proposal = f.proposal(4, 0, &[0, 1]);
+    let strict = f.order(4, AcceptancePolicy::StrictPerBatch);
+    let empty = BTreeMap::new();
+    let evidence = f.evidence(4, &empty);
+    let plan = capture_order::plan(&strict, Some(&history), &proposal, &evidence).unwrap();
+    let [first, second] = plan.units.as_slice() else {
+        panic!("expected two separate strict units")
+    };
+    assert_eq!(first.decision, Decision::PredecessorSatisfied);
+    assert_eq!(second.decision, Decision::Wait);
+    assert_eq!(prior(&second.requirement), &f.batches[0]);
+
+    // The passive consumer reconstructs native selection from retained request
+    // bytes and the original source cut, rather than treating the proposal pin
+    // or the planner's decision as receipt evidence.
+    let readback = |unit: &capture_order::AcceptanceUnit<'_>, index, operation| {
+        let exact =
+            ExactCaptureRequest::parse_retained(&unit.exact_request().canonical_json()).unwrap();
+        assert_eq!(exact, f.proposal(4, 0, &[index]));
+        let selection = CaptureSelection::from_page(
+            WS,
+            &exact.as_request(),
+            CaptureBatchPage {
+                cut_revision: 4,
+                batches: history.batches.to_vec(),
+                next_after: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(selection.batches().len(), 1);
+        assert_eq!(selection.batches()[0].batch, f.batches[index]);
+        let bound = unit.bind_operation(operation).unwrap();
+        let retained =
+            ProtectedConsumptionIntent::parse_retained(&bound.canonical_json(), WS).unwrap();
+        assert_eq!(
+            retained,
+            ProtectedConsumptionIntent::for_selection(&selection, operation).unwrap()
+        );
+        assert_eq!(retained.selection_digest(), unit.selection_digest());
+        assert_ne!(retained.selection_digest(), plan.proposed_selection);
+        retained
+    };
+    let first_intent = readback(first, 0, "load-monday");
+    let second_intent = readback(second, 1, "load-wednesday");
+    assert_ne!(
+        first_intent.selection_digest(),
+        second_intent.selection_digest()
+    );
+    assert_ne!(first_intent.operation(), second_intent.operation());
+    assert_ne!(
+        first_intent.contract_digest(),
+        second_intent.contract_digest()
+    );
+
+    let grouped_policy = blob_digest(b"atomic load in source order");
+    let group = AuthorizedOrder {
+        policy: &grouped_policy,
+        ..f.order(4, AcceptancePolicy::AtomicGroupInSourceOrder)
+    };
+    let group_proposal = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+        policy: &grouped_policy,
+        ..proposal.as_request()
+    })
+    .unwrap();
+    assert_eq!(
+        capture_order::plan(&strict, Some(&history), &group_proposal, &evidence),
+        Err(Error("CAPTURE_ORDER_BINDING_MISMATCH"))
+    );
+    let grouped = capture_order::plan(&group, Some(&history), &group_proposal, &evidence).unwrap();
+    let [unit] = grouped.units.as_slice() else {
+        panic!("expected one explicitly grouped unit")
+    };
+    assert_eq!(unit.apply_in_order, [&f.batches[0], &f.batches[1]]);
+    assert_eq!(
+        unit.requirement,
+        Requirement::DeclaredSourceOrigin(group.initial.unwrap())
+    );
+    assert_eq!(unit.decision, Decision::PredecessorSatisfied);
+    assert_eq!(unit.exact_request(), &group_proposal);
+    assert_eq!(unit.selection_digest(), grouped.proposed_selection);
+    assert_ne!(grouped.proposed_selection, plan.proposed_selection);
+
+    // Even a matching-shaped envelope for the grouped plan cannot resolve
+    // either strict unit. No grouped operation is dispatched in this fixture.
+    let group_intent = unit.bind_operation("load-group").unwrap();
+    let group_envelope = ConsumptionConfirmation::for_intent(
+        &group_intent,
+        &blob_digest(b"hypothetical grouped receipt"),
+        0,
+    )
+    .unwrap();
+    assert!(group_intent.matches_confirmation(&group_envelope));
+    assert!(!first_intent.matches_confirmation(&group_envelope));
+    assert!(!second_intent.matches_confirmation(&group_envelope));
+
+    // Fixture's independently confirmed strict no-op supplies the first
+    // batch's exact evidence on a new read at the same cut.
+    let confirmed = ConsumptionConfirmation::for_intent(
+        &first_intent,
+        &blob_digest(b"verified monday no-op"),
+        0,
+    )
+    .unwrap();
+    assert!(first_intent.matches_confirmation(&confirmed));
+    assert!(!second_intent.matches_confirmation(&confirmed));
+    for (candidate, expected) in [
+        (group_envelope, Decision::Wait),
+        (confirmed, Decision::PredecessorSatisfied),
+    ] {
+        let confirmation =
+            ConsumptionConfirmation::parse_retained(&candidate.canonical_json(), WS).unwrap();
+        let applications = std::iter::once(&confirmation)
+            .filter(|receipt| first_intent.matches_confirmation(receipt))
+            .flat_map(|receipt| {
+                receipt.applied().iter().map(|id| {
+                    (
+                        id.as_str(),
+                        Evidence::Confirmed {
+                            receipt: receipt.receipt_digest(),
+                        },
+                    )
+                })
+            })
+            .collect();
+        let refreshed = capture_order::plan(
+            &strict,
+            Some(&history),
+            &proposal,
+            &f.evidence(4, &applications),
+        )
+        .unwrap();
+        assert_eq!(refreshed.units[1].decision, expected);
+        assert_eq!(
+            refreshed.units[1]
+                .bind_operation(second_intent.operation())
+                .unwrap(),
+            second_intent
+        );
+    }
 }
 
 #[test]
