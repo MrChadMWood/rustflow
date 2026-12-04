@@ -153,7 +153,9 @@ resume preserves the rule and accepted receipts.
 
 The join itself cannot declare inputs, retries, or assets. The preview refuses
 other trigger rules and does not combine `all_done` with PostgreSQL, artifact
-mode, configured placement, materialization, or linked rerun.
+mode, configured placement, materialization, linked rerun or resume, or
+deadlines anywhere in the plan. The same rule is available in
+[ordinary scalar YAML](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
 
 ### Configure task placement
 

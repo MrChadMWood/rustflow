@@ -191,6 +191,71 @@ fn rejects_malformed_deadlines_at_the_literal() {
 }
 
 #[test]
+fn projects_control_only_all_done_on_the_scalar_profile() {
+    let source = format!(
+        "{HEADER}{SEED}  wait: {{callable: tasks.wait, retry: {{delay_ms: 1}}}}\n  join: {{callable: tasks.join, after: [wait, seed], trigger_rule: 'all_done'}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name": "join", "inputs": {}, "after": ["seed", "wait"], "trigger_rule": "all_done"},
+            {"name": "seed", "inputs": {}},
+            {"name": "wait", "inputs": {}, "retry": {"delay_ms": 1}},
+        ])
+    );
+    let named = format!(
+        "{HEADER}  seed: {{callable: tasks.seed, outputs: {{result: {{codec: json}}}}, trigger_rule: all_done}}\n"
+    );
+    assert_eq!(
+        validate_named_yaml(&named).unwrap_err().code,
+        "UNSUPPORTED_YAML_IMPLEMENTATION"
+    );
+}
+
+#[test]
+fn refuses_invalid_all_done_at_the_declaration() {
+    for clauses in [
+        "",
+        ", after: []",
+        ", after: [seed], inputs: {}",
+        ", after: [seed], inputs: {value: {task: seed, output: result}}",
+        ", after: [seed], retry: {delay_ms: 1}",
+    ] {
+        assert_rejected(
+            &format!(
+                "{HEADER}{SEED}  join: {{callable: tasks.join, trigger_rule: all_done{clauses}}}\n"
+            ),
+            "YAML_INVALID_ALL_DONE",
+            "/producers/join/trigger_rule",
+            "all_done",
+        );
+    }
+    for (name, seed, join_deadline) in [
+        ("join", SEED, ", deadline_at_ms: 42"),
+        (
+            "seed",
+            "  seed: {callable: tasks.seed, deadline_at_ms: 42}\n",
+            "",
+        ),
+        (
+            "a",
+            "  a: {callable: tasks.a, deadline_at_ms: 42}\n  seed: {callable: tasks.seed}\n",
+            "",
+        ),
+    ] {
+        assert_rejected(
+            &format!(
+                "{HEADER}{seed}  join: {{callable: tasks.join, after: [seed], trigger_rule: all_done{join_deadline}}}\n"
+            ),
+            "YAML_ALL_DONE_WITH_DEADLINE",
+            &format!("/producers/{name}/deadline_at_ms"),
+            "42",
+        );
+    }
+}
+
+#[test]
 fn refuses_richer_clauses_before_normalization_can_erase_them() {
     for field in [
         "aliases",
@@ -251,7 +316,7 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
             "inputs/value/output",
             "other",
         ),
-        ("trigger_rule: all_done", "trigger_rule", "all_done"),
+        ("trigger_rule: one_done", "trigger_rule", "one_done"),
     ] {
         assert_rejected(
             &format!("{HEADER}{SEED}  next: {{callable: tasks.next, {clause}}}\n"),

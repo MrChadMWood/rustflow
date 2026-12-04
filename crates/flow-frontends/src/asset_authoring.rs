@@ -260,6 +260,8 @@ pub(crate) fn render(
         }
     }
     let mut lowered = Vec::new();
+    let mut scalar_all_done = false;
+    let mut scalar_deadline = None;
     let mut logical_keys = BTreeSet::new();
     let mut external = Vec::new();
     let mut aliases = Vec::new();
@@ -453,7 +455,7 @@ pub(crate) fn render(
             .get("trigger_rule")
             .map(|entry| {
                 let rule = text(&entry.node)?;
-                if ordinary && rule != "all_success" {
+                if ordinary && !(rule == "all_success" || !named && rule == "all_done") {
                     return Err(fail(&entry.node, "UNSUPPORTED_YAML_IMPLEMENTATION"));
                 }
                 if !matches!(
@@ -485,6 +487,18 @@ pub(crate) fn render(
             .map(|entry| texts(&entry.node))
             .transpose()?
             .unwrap_or_default();
+        if ordinary && !named && trigger_rule == Some("all_done") {
+            if after.is_empty()
+                || properties.contains_key("inputs")
+                || properties.contains_key("retry")
+            {
+                return Err(fail(
+                    &properties["trigger_rule"].node,
+                    "YAML_INVALID_ALL_DONE",
+                ));
+            }
+            scalar_all_done = true;
+        }
         let mut dependencies = BTreeSet::new();
         for (index, dependency) in after.iter().enumerate() {
             charge(budget, 1)?;
@@ -698,6 +712,7 @@ pub(crate) fn render(
         if let Some(deadline) = properties.get("deadline_at_ms") {
             producer["deadline_at_ms"] =
                 crate::ordinary_yaml::deadline_at_ms(&deadline.node)?.into();
+            scalar_deadline.get_or_insert(&deadline.node);
         }
         if let Some(branch) = properties.get("branch") {
             let Kind::Scalar(Scalar::Bool(value)) = &branch.node.kind else {
@@ -761,6 +776,9 @@ pub(crate) fn render(
     // The ordinary allowlists above checked the original clauses, including
     // empty declarations that the richer manifest may omit when normalized.
     if let Some(Projection::Scalar(source)) = projection {
+        if scalar_all_done && let Some(deadline) = scalar_deadline {
+            return Err(fail(deadline, "YAML_ALL_DONE_WITH_DEADLINE"));
+        }
         return crate::ordinary_yaml::project(
             node,
             dag,

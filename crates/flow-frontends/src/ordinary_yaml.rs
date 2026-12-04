@@ -1,4 +1,4 @@
-//! Passive projection of the flat, required-success subset of AssetWorkflow.
+//! Passive projection of the flat scalar subset of AssetWorkflow.
 use crate::{
     Failure, Limits, asset_authoring,
     document::{self, Error, Kind, Node},
@@ -25,7 +25,8 @@ pub(crate) enum Projection<'a> {
 /// it does not read any files, import callables or grant execution authority.
 ///
 /// A producer `name` must declare `callable: tasks.name`. Inputs use
-/// `{task: upstream, output: result}` and `after` waits for successful tasks.
+/// `{task: upstream, output: result}`. Control dependencies wait for success
+/// by default; a control-only task may opt into `all_done`.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
     validate(source, Projection::Scalar(source))
@@ -200,6 +201,10 @@ pub(crate) fn project(
         }
         if let Some(deadline) = producer.get("deadline_at_ms") {
             task["deadline_at_ms"] = deadline.clone();
+        }
+        // Omit the established default, including explicit YAML all_success.
+        if producer["trigger_rule"] == "all_done" {
+            task["trigger_rule"] = json!("all_done");
         }
         let after = producer["after"].as_array().ok_or_else(invalid)?;
         if !after.is_empty() {
