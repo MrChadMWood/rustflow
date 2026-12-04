@@ -329,7 +329,7 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
     @unittest.skipUnless(_PACKAGED, "package-only control")
     def test_package_authoring_does_not_activate_default_dispatch(self):
         self.source.write_text("from flow_sdk.local import task\n@task\ndef plain():\n    return False\n")
-        with self.assertRaisesRegex(ValueError, "explicit opt-in"):
+        with self.assertRaisesRegex(ValueError, "explicit checkpoint_v1 opt-in"):
             _SDK.run(self.source, self.db, **_ENGINE_KW)
         self.assertFalse(self.db.exists())
         ordinary = local.run(self.source, self.db)
