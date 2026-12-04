@@ -137,6 +137,33 @@ prebound commands still do not implement
 cross-run protected admission; denial is verified against native dispatch and
 epoch state only.
 
+### PostgreSQL same-slot replacement (WP14, native)
+
+`register_worker("loader")` allocates a fresh incarnation on every call; the
+logical name is not a replay token. The replacement registers independently
+and cannot claim just because the incumbent's profile matched the same slot.
+The controller must explicitly replace the incumbent's exact incarnation with
+the replacement's in a complete policy snapshot, using the current head as
+the compare-and-set input. Approving both together is invalid. A stale head
+cannot roll the policy back or change a claim or receipt.
+
+The live regression reconnects and reuses the exact retained incumbent
+identity, then makes the controller win a PostgreSQL lock race against a claim
+from that identity. It checks both registrations against the exact queued
+invocation, and the first claim by the replacement retains the new policy
+revision. Substituting the new incarnation into the incumbent's old fence
+cannot renew or complete its live attempt or replay its accepted completion.
+The exact incumbent fence can still finish its live attempt, and exact
+accepted replay returns the retained receipt. This is client-session restart
+evidence, not a server restart, a worker-process execution test, production
+provisioning, or installed dispatch.
+
+```sh
+RUSTFLOW_TEST_POSTGRES_WORKER_REPLACEMENT='<fresh disposable PostgreSQL connection config>' \
+  cargo test --offline --locked -p flow-store-postgres --test placement_postgres \
+  same_slot_replacement_preserves_exact_native_authority -- --ignored --exact
+```
+
 ## Retained pair inspection and runtime pin authority (WP06)
 
 The native SQLite `SqliteTaskStore::explain_retained_placement(id,

@@ -141,6 +141,215 @@ fn recorded_revision(observer: &mut Client, attempt: &str) -> Option<i64> {
         .get(0)
 }
 
+// Compare retained values, not just row counts: a rejected operation must not
+// advance an epoch, change a lease, move the head, or rewrite a receipt in place.
+fn replacement_state(observer: &mut Client) -> String {
+    observer
+        .query_one(
+            "SELECT jsonb_build_array(
+                (SELECT jsonb_agg(w ORDER BY incarnation) FROM flow_native_v1.worker w),
+                (SELECT to_jsonb(h) FROM flow_native_v1.placement_head h WHERE singleton),
+                (SELECT jsonb_agg(p ORDER BY revision) FROM flow_native_v1.placement_policy p),
+                (SELECT jsonb_agg(i ORDER BY run, revision, task) FROM flow_native_v1.invocation i),
+                (SELECT jsonb_agg(a ORDER BY id) FROM flow_native_v1.attempt a),
+                (SELECT jsonb_agg(r ORDER BY commit_id) FROM flow_native_v1.acceptance r)
+            )::text",
+            &[],
+        )
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL 16+ database"]
+fn same_slot_replacement_preserves_exact_native_authority() {
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_WORKER_REPLACEMENT")
+        .expect("fresh disposable fixture config");
+    let deployment = Deployment {
+        namespace: "placement-replacement".into(),
+        incarnation: "one".into(),
+    };
+    let mut observer = client(url);
+    PostgresTasks::initialize(&mut observer, &deployment).unwrap();
+    let attach = |conn| PostgresTasks::attach(conn, deployment.clone()).unwrap();
+    let mut controller_conn = client(url);
+    let controller_pid = pid(&mut controller_conn);
+    let mut controller = attach(controller_conn);
+    let mut original = attach(client(url));
+    let mut replacement = attach(client(url));
+    let old = original.register_worker("loader").unwrap();
+    let new = replacement.register_worker("loader").unwrap();
+    assert_ne!(old, new);
+    let accepted = invocation("accepted", 'b');
+    let admitted = invocation("admitted", 'd');
+    let queued = invocation("queued", 'e');
+    let binding = TaskPlacement {
+        task: TASK.into(),
+        capabilities: labels(["executor:python"]),
+    };
+    for task in [&accepted, &admitted, &queued] {
+        controller.submit_placed(task, &binding).unwrap();
+    }
+    let mut incumbent = policy(&old, queued.definition.clone());
+    incumbent.group_routes[0].1.slots = Some(labels(["loader"]));
+    let v1 = controller.activate_placement(None, &incumbent).unwrap();
+    let mut duplicate = incumbent.clone();
+    duplicate
+        .workers
+        .insert(new.clone(), incumbent.workers[&old].clone());
+    let before = replacement_state(&mut observer);
+    assert!(matches!(
+        controller.activate_placement(Some(v1), &duplicate),
+        Err(Error::Rejected(Rejection::Invalid))
+    ));
+    assert!(matches!(
+        replacement.claim(&queued.id, &new, 60_000),
+        Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+    ));
+    assert_eq!(replacement_state(&mut observer), before);
+
+    let result = |fence, commit: &str| Completion {
+        fence,
+        commit: commit.into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: digest('f'),
+    };
+    let first = original.claim(&accepted.id, &old, 60_000).unwrap().unwrap();
+    let accepted_request = result(first.fence, "accepted-before-replacement");
+    let accepted_receipt = original.complete(&accepted_request).unwrap();
+    let live = original.claim(&admitted.id, &old, 60_000).unwrap().unwrap();
+    assert_eq!(
+        recorded_revision(&mut observer, &live.fence.attempt),
+        Some(v1)
+    );
+    drop(original);
+
+    // Reconnect with the exact retained registration, not a slot lookup or
+    // another register call. The new registration alone has no prior authority.
+    let mut resumed_conn = client(url);
+    let resumed_pid = pid(&mut resumed_conn);
+    let mut resumed = attach(resumed_conn);
+    let prior = resumed
+        .explain_retained_placement(&queued.id, &old)
+        .unwrap()
+        .unwrap();
+    assert_eq!(prior.worker_incarnation, old);
+    assert_eq!(prior.worker_slot, "loader");
+    assert_eq!(prior.placement_revision, Some(v1));
+    assert_eq!(prior.policy, RetainedPlacementStatus::Compatible);
+    assert_eq!(
+        resumed.complete(&accepted_request).unwrap(),
+        accepted_receipt
+    );
+
+    // The editor holds the exclusive head lock while waiting for the new
+    // registration. The old session's claim must observe the winning edit.
+    let mut locker = client(url);
+    let locker_pid = pid(&mut locker);
+    let mut hold = locker.transaction().unwrap();
+    hold.query_one(
+        "SELECT 1 FROM flow_native_v1.worker WHERE incarnation = $1 FOR UPDATE",
+        &[&new],
+    )
+    .unwrap();
+    let mut next = incumbent.clone();
+    next.workers = BTreeMap::from([(new.clone(), incumbent.workers[&old].clone())]);
+    let (v2, denied) = thread::scope(|scope| {
+        let edit = scope.spawn(|| controller.activate_placement(Some(v1), &next));
+        wait_blocked(&mut observer, controller_pid, locker_pid);
+        let claim = scope.spawn(|| resumed.claim(&queued.id, &old, 60_000));
+        wait_blocked(&mut observer, resumed_pid, controller_pid);
+        hold.commit().unwrap();
+        (edit.join().unwrap().unwrap(), claim.join().unwrap())
+    });
+    assert_eq!(v2, v1 + 1);
+    assert!(matches!(
+        denied,
+        Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+    ));
+    assert_ready_without_attempt(&mut observer, &queued);
+    for (worker, expected) in [
+        (
+            &old,
+            RetainedPlacementStatus::Denied(PlacementDenial::WorkerNotAccepted),
+        ),
+        (&new, RetainedPlacementStatus::Compatible),
+    ] {
+        let report = resumed
+            .explain_retained_placement(&queued.id, worker)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.invocation, queued.id);
+        assert_eq!(report.definition, queued.definition);
+        assert_eq!(report.worker_slot, "loader");
+        assert_eq!(&report.worker_incarnation, worker);
+        assert_eq!(report.placement_revision, Some(v2));
+        assert_eq!(report.policy, expected);
+    }
+
+    let current = replacement
+        .claim(&queued.id, &new, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.invocation, queued);
+    assert_eq!(current.fence.worker_incarnation, new);
+    assert_eq!(current.fence.epoch, 1);
+    assert_eq!(
+        recorded_revision(&mut observer, &current.fence.attempt),
+        Some(v2)
+    );
+
+    let before = replacement_state(&mut observer);
+    assert!(matches!(
+        controller.activate_placement(Some(v1), &incumbent),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let mut substituted = accepted_request.clone();
+    substituted.fence.worker_incarnation.clone_from(&new);
+    assert!(matches!(
+        replacement.complete(&substituted),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let mut wrong_fence = live.fence.clone();
+    wrong_fence.worker_incarnation.clone_from(&new);
+    assert!(matches!(
+        replacement.renew(&wrong_fence, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        replacement.complete(&result(wrong_fence, "not-the-old-attempt")),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(
+        resumed.complete(&accepted_request).unwrap(),
+        accepted_receipt
+    );
+    assert_eq!(replacement_state(&mut observer), before);
+
+    resumed.renew(&live.fence, 60_000).unwrap();
+    let live_request = result(live.fence, "finished-under-old-fence");
+    assert_eq!(
+        resumed.complete(&live_request).unwrap().completion,
+        live_request
+    );
+    let current_request = result(current.fence, "finished-under-new-fence");
+    let current_receipt = replacement.complete(&current_request).unwrap();
+    drop(replacement);
+    let mut reopened = attach(client(url));
+    assert_eq!(
+        reopened.lookup(&accepted_request.commit).unwrap(),
+        Some(accepted_receipt)
+    );
+    assert_eq!(
+        reopened.lookup(&current_request.commit).unwrap(),
+        Some(current_receipt.clone())
+    );
+    assert_eq!(
+        reopened.complete(&current_request).unwrap(),
+        current_receipt
+    );
+}
+
 #[test]
 #[ignore = "requires a fresh local PostgreSQL fixture; see native-task-postgres.md"]
 fn accepted_placement_and_policy_edit_races() {
