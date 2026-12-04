@@ -19,8 +19,10 @@
 <legend>Find entities</legend>
 <label for="kind">Collection</label>
 <select id="kind"><option value="asset">Assets</option><option value="run">Runs</option><option id="observed-option" value="observed" hidden disabled>Observed endpoints</option></select>
-<label for="lookup">Exact ID (leave empty to browse)</label>
-<input id="lookup" maxlength="160" spellcheck="false">
+<label for="match">Match by</label>
+<select id="match"><option value="exact">Exact ID or browse</option><option id="prefix-option" value="prefix">ID prefix</option></select>
+<label id="lookup-label" for="lookup">Exact ID (leave empty to browse)</label>
+<input id="lookup" maxlength="160" spellcheck="false" autocapitalize="none">
 <button>Find</button>
 </fieldset>
 </form>

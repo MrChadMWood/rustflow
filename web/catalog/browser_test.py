@@ -15,6 +15,8 @@ from pathlib import Path
 from fixture import publish_root, stage, stage_frontend, write_member
 from playwright.sync_api import expect, sync_playwright
 
+UNAVAILABLE = "Catalog data unavailable or invalid. No other generation or live source was used."
+
 
 @contextmanager
 def server(directory):
@@ -35,6 +37,197 @@ def open_run(page):
     page.get_by_role("button", name="Find").click()
     expect(page.locator("#status")).to_have_text("Exact match in this snapshot")
     page.get_by_role("button", name="Daily pipeline — run:alpha").click()
+
+
+def prefix_fixture(directory, generation):
+    root = stage(directory, generation, "72")
+
+    def member(kind, type_, data):
+        return write_member(directory, generation, "pages", dict(
+            format=root["format"], generation=generation, type=type_, kind=kind, data=data,
+        ))
+
+    def shard(kind, ids):
+        rows = []
+        for id_ in ids:
+            detail = dict(id=id_, label="Shared label", status=None, source_url=None, lineage=None)
+            detail["attempts" if kind == "run" else "partitions"] = None
+            rows.append(dict(id=id_, label=detail["label"], detail=member(kind, "detail", detail)))
+        return dict(first=ids[0], last=ids[-1], ref=member(kind, "index", rows))
+
+    root["indexes"]["asset"] = [shard("asset", ids) for ids in [
+        ["anchor"], ["group-0", "group/A", "group/a"], ["group/b", "group/b:2"],
+        ["group/c", "group0"], ["middle-a", "middle-z"], ["z:asset"],
+    ]]
+    root["indexes"]["run"] = [shard("run", ids) for ids in [
+        ["job-0"], ["job.A", "job.a"], ["job.b", "job/z"], ["job0", "run:secret"],
+    ]]
+    return root
+
+
+def check_prefix_discovery(browser, directory, url):
+    root = prefix_fixture(directory, "prefix-g1")
+    assets = [p["ref"]["path"] for p in root["indexes"]["asset"]]
+    runs = [p["ref"]["path"] for p in root["indexes"]["run"]]
+    for path in (assets[-1], runs[0], runs[-1]):
+        (directory / path).unlink()
+    publish_root(directory, root)
+
+    def open_view():
+        view = browser.new_page()
+        requests = []
+        view.on("request", lambda r: requests.append((r.method, r.url)))
+        view.goto(url)
+        expect(view.locator("#status")).to_have_text("Page 1 of 6")
+        return view, requests
+
+    def assert_reads(requests, *paths):
+        assert [target for _, target in requests if "/pages/" in target] == [url + p for p in paths]
+        assert requests.count(("GET", url + "catalog-v1.json")) == 1
+        allowed = {url + p for p in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths)}
+        assert all(method == "GET" and target in allowed for method, target in requests)
+
+    def search(view, term, message):
+        entry = view.locator("#lookup")
+        entry.fill(term)
+        entry.press("Enter")
+        expect(view.locator("#status")).to_have_text(message)
+
+    def results(view, *ids):
+        buttons = view.locator("#results button")
+        if ids:
+            expect(buttons).to_have_text([f"Shared label — {id_}" for id_ in ids])
+        else:
+            expect(buttons).to_have_count(0)
+        expect(view.get_by_role("heading", name="Discovery")).to_be_focused()
+
+    page, requests = open_view()
+    assert_reads(requests, assets[0])
+    page.get_by_label("Match by").select_option("prefix")
+    expect(page.get_by_label("ID prefix (case-sensitive)")).to_be_visible()
+    for invalid in ("   ", "group/*"):
+        search(page, invalid, "Enter a nonempty catalog ID prefix.")
+        expect(page.locator("#lookup")).to_be_focused()
+        assert_reads(requests, assets[0])
+    absent = "No match in this snapshot scope"
+    for missing in ("Group/", "group0x"):
+        # No case folding, and a prefix longer than a bound can be in a gap.
+        search(page, missing, absent)
+        results(page)
+        assert_reads(requests, assets[0])
+
+    # A broad prefix selects three candidate pages, not the whole collection.
+    # Submitting must fetch just the first one (no prefetch).
+    search(page, "g", "Prefix page 1 of 3 — matches on this page: 3")
+    results(page, "group-0", "group/A", "group/a")
+    assert_reads(requests, assets[0], assets[1])
+
+    # Turn over the root before fetching any of the remaining prefix pages.
+    successor = prefix_fixture(directory, "prefix-g2")
+    publish_root(directory, successor)
+    search(page, "group/", "Prefix page 1 of 3 — matches on this page: 2")
+    results(page, "group/A", "group/a")
+    previous = page.get_by_role("button", name="Previous page")
+    next_ = page.get_by_role("button", name="Next page")
+    expect(previous).to_be_disabled()
+    page.locator("#lookup").fill("unsubmitted")
+    next_.click()
+    expect(page.locator("#status")).to_have_text("Prefix page 2 of 3 — matches on this page: 2")
+    results(page, "group/b", "group/b:2")
+    assert_reads(requests, assets[0], assets[1], assets[1], assets[2])
+    next_.click()
+    expect(page.locator("#status")).to_have_text("Prefix page 3 of 3 — matches on this page: 1")
+    results(page, "group/c")
+    expect(next_).to_be_disabled()
+    assert_reads(requests, assets[0], assets[1], assets[1], assets[2], assets[3])
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="Shared label — group/c")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#status")).to_have_text("Showing asset group/c in generation prefix-g1.")
+    expect(page.get_by_role("heading", name="Entity detail")).to_be_focused()
+    asset_detail = json.loads((directory / assets[3]).read_bytes())["data"][0]["detail"]["path"]
+    previous.click()
+    expect(page.locator("#status")).to_have_text("Prefix page 2 of 3 — matches on this page: 2")
+    results(page, "group/b", "group/b:2")
+    assert_reads(requests, assets[0], assets[1], assets[1], assets[2], assets[3], asset_detail, assets[2])
+
+    # Bounds can contain a prefix with no corresponding row.
+    search(page, "middle-p", "Prefix page 1 of 1 — matches on this page: 0")
+    results(page)
+    expect(previous).to_be_disabled()
+    expect(next_).to_be_disabled()
+    assert_reads(requests, assets[0], assets[1], assets[1], assets[2], assets[3], asset_detail, assets[2], assets[4])
+
+    before = len(requests)
+    page.get_by_label("Collection").select_option("run")
+    search(page, "job.", "Prefix page 1 of 2 — matches on this page: 2")
+    results(page, "job.A", "job.a")
+    assert requests[before:] == [("GET", url + runs[1])]
+    next_.click()
+    expect(page.locator("#status")).to_have_text("Prefix page 2 of 2 — matches on this page: 1")
+    results(page, "job.b")
+    expect(next_).to_be_disabled()
+    page.get_by_label("Match by").select_option("exact")
+    search(page, "job.", absent)
+    results(page)
+    search(page, "job.b", "Exact match in this snapshot")
+    results(page, "job.b")
+    expect(previous).to_be_disabled()
+    expect(next_).to_be_disabled()
+    page.get_by_role("button", name="Shared label — job.b").click()
+    expect(page.locator("#status")).to_have_text("Showing run job.b in generation prefix-g1.")
+    run_detail = json.loads((directory / runs[2]).read_bytes())["data"][0]["detail"]["path"]
+    assert_reads(requests, assets[0], assets[1], assets[1], assets[2], assets[3], asset_detail,
+                 assets[2], assets[4], runs[1], runs[2], runs[2], run_detail)
+    page.close()
+
+    # Reloaded readers use only the successor's ranges and member paths.
+    page, requests = open_view()
+    page.get_by_label("Collection").select_option("run")
+    page.get_by_label("Match by").select_option("prefix")
+    search(page, "job.b", "Prefix page 1 of 1 — matches on this page: 1")
+    results(page, "job.b")
+    page.get_by_role("button", name="Shared label — job.b").click()
+    expect(page.locator("#status")).to_have_text("Showing run job.b in generation prefix-g2.")
+    asset = successor["indexes"]["asset"][0]["ref"]["path"]
+    candidate = successor["indexes"]["run"][2]["ref"]["path"]
+    detail = json.loads((directory / candidate).read_bytes())["data"][0]["detail"]["path"]
+    assert_reads(requests, asset, candidate, detail)
+    page.close()
+
+    def check_bad_member(fault):
+        changed = prefix_fixture(directory, f"prefix-bad-{fault}")
+        target = changed["indexes"]["run"][2]
+        index = json.loads((directory / target["ref"]["path"]).read_bytes())
+        if fault == "bounds":
+            # Still has a matching row, but an unshown row violates the pin.
+            index["data"][-1]["id"] = "job/y"
+        elif fault == "generation":
+            index["generation"] = root["generation"]
+        elif fault == "detail-id":
+            payload = json.loads((directory / index["data"][0]["detail"]["path"]).read_bytes())
+            payload["data"]["id"] = "job.a"
+            index["data"][0]["detail"] = write_member(directory, changed["generation"], "pages", payload)
+        target["ref"] = write_member(directory, changed["generation"], "pages", index)
+        publish_root(directory, changed)
+        failed, reads = open_view()
+        failed.get_by_label("Collection").select_option("run")
+        failed.get_by_label("Match by").select_option("prefix")
+        paths = [changed["indexes"]["asset"][0]["ref"]["path"], target["ref"]["path"]]
+        if fault == "detail-id":
+            search(failed, "job.b", "Prefix page 1 of 1 — matches on this page: 1")
+            failed.get_by_role("button", name="Shared label — job.b").click()
+            paths.append(index["data"][0]["detail"]["path"])
+        else:
+            search(failed, "job.b", UNAVAILABLE)
+            expect(failed.locator("#results button")).to_have_text(["Shared label — anchor"])
+        expect(failed.locator("#status")).to_have_text(UNAVAILABLE)
+        expect(failed.locator("#detail")).to_be_empty()
+        assert_reads(reads, *paths)
+        failed.close()
+
+    for fault in ("bounds", "generation", "detail-id"):
+        check_bad_member(fault)
 
 
 def check_run_evidence(page, requests):
@@ -225,7 +418,7 @@ def main():
                 index_path = directory / ref["path"]
                 original = index_path.read_bytes()
                 index_path.write_bytes(original.replace(b"mart:daily", b"mart:other"))
-                unavailable = "Catalog data unavailable or invalid. No other generation or live source was used."
+                unavailable = UNAVAILABLE
 
                 def fresh_view():
                     fresh = browser.new_page()
@@ -262,9 +455,11 @@ def main():
                     )), target
                 page.close()
                 check_run_projection_guards(browser, directory, url, unavailable)
+                check_prefix_discovery(browser, directory, url)
         finally:
             browser.close()
-    print("Static catalog: pinned invocation receipts and holds, exact discovery, lineage, integrity refusal and GET-only verified")
+    print("Static catalog: pinned invocation receipts and holds, bounded ID-prefix and exact discovery, "
+          "lineage, integrity refusal and GET-only verified")
 
 
 if __name__ == "__main__":

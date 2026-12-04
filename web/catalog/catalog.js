@@ -131,8 +131,26 @@ async function start() {
     if (!root.archives.length) add(el("manifests"), "li", "No manifest references pinned.");
 
     let trail = [];
-    let current = {kind: "asset", index: 0};
+    let current;
     const rangeFor = (kind, id) => root.indexes[kind].findIndex(r => r.first <= id && id <= r.last);
+    function discoveryQuery(kind, mode, query = "") {
+        const ranges = root.indexes[kind];
+        let pages;
+        if (mode === "exact") {
+            const index = rangeFor(kind, query);
+            pages = index < 0 ? [] : [index];
+        } else {
+            pages = [];
+            for (const [index, {first, last}] of ranges.entries()) {
+                // Truncation preserves ASCII ordering. Include ranges that
+                // could contain a match, even when neither bound starts with it.
+                if (mode === "browse" || first.slice(0, query.length) <= query && query <= last.slice(0, query.length)) {
+                    pages.push(index);
+                }
+            }
+        }
+        return {kind, mode, query, pages};
+    }
     const show = async (kind, id, ref, path) => {
         const v = await catalog.detail(kind, id, ref);
         trail = [...path, {kind, id, ref}];
@@ -180,11 +198,11 @@ async function start() {
         status(`Showing ${kind} ${id} in generation ${root.generation}.`);
         el("detail-title").focus();
     };
-    async function discover(kind, index, id = "", focus = true) {
-        const ranges = root.indexes[kind];
-        const rows = index >= 0 && ranges.length ? await catalog.discovery(kind, index) : [];
-        const matches = id ? rows.filter(r => r.id === id) : rows;
-        current = {kind, index};
+    async function discover(selection, position = 0, focus = true) {
+        const {kind, mode, query, pages} = selection;
+        const rows = pages.length ? await catalog.discovery(kind, pages[position]) : [];
+        const matches = rows.filter(r => mode === "browse" || (mode === "exact" ? r.id === query : r.id.startsWith(query)));
+        current = {selection, position};
         trail = [];
         el("detail").replaceChildren();
         el("back").disabled = true;
@@ -192,27 +210,47 @@ async function start() {
         results.replaceChildren();
         for (const r of matches) button(add(results, "li", ""), `${r.label} — ${r.id}`,
             () => action(() => show(kind, r.id, r.detail, [])));
-        el("previous").disabled = !!id || index <= 0;
-        el("next").disabled = !!id || index + 1 >= ranges.length;
-        status(matches.length ? id ? "Exact match in this snapshot" : `Page ${index + 1} of ${ranges.length}`
-            : "No match in this snapshot scope");
+        el("previous").disabled = position <= 0;
+        el("next").disabled = position + 1 >= pages.length;
+        if (mode === "prefix" && pages.length) {
+            status(`Prefix page ${position + 1} of ${pages.length} — matches on this page: ${matches.length}`);
+        } else {
+            status(matches.length ? mode === "exact" ? "Exact match in this snapshot" : `Page ${position + 1} of ${pages.length}`
+                : "No match in this snapshot scope");
+        }
         if (focus) el("results-title").focus();
     }
+    function syncMatchMode() {
+        const allowPrefix = el("kind").value !== "observed";
+        el("prefix-option").disabled = !allowPrefix;
+        if (!allowPrefix) el("match").value = "exact";
+        el("lookup-label").textContent = el("match").value === "prefix"
+            ? "ID prefix (case-sensitive)" : "Exact ID (leave empty to browse)";
+    }
+    el("kind").addEventListener("change", syncMatchMode);
+    el("match").addEventListener("change", syncMatchMode);
+    syncMatchMode();
     el("discovery").addEventListener("submit", event => {
         event.preventDefault();
-        const kind = el("kind").value;
-        const id = el("lookup").value.trim();
-        if (id && !entityId(id)) { status("Enter an exact catalog ID."); return; }
-        const index = id ? rangeFor(kind, id) : 0;
-        void action(() => discover(kind, index, id));
+        void action(() => {
+            const kind = el("kind").value;
+            const query = el("lookup").value.trim();
+            const prefix = kind !== "observed" && el("match").value === "prefix";
+            if ((prefix || query) && !entityId(query)) {
+                status(prefix ? "Enter a nonempty catalog ID prefix." : "Enter an exact catalog ID.");
+                el("lookup").focus();
+                return;
+            }
+            return discover(discoveryQuery(kind, prefix ? "prefix" : query ? "exact" : "browse", query));
+        });
     });
-    el("previous").addEventListener("click", () => action(() => discover(current.kind, current.index - 1)));
-    el("next").addEventListener("click", () => action(() => discover(current.kind, current.index + 1)));
+    el("previous").addEventListener("click", () => action(() => discover(current.selection, current.position - 1)));
+    el("next").addEventListener("click", () => action(() => discover(current.selection, current.position + 1)));
     el("back").addEventListener("click", () => action(() => {
         const entry = trail.at(-2);
         return show(entry.kind, entry.id, entry.ref, trail.slice(0, -2));
     }));
     el("discovery").querySelector("fieldset").disabled = false;
-    await action(() => discover("asset", 0, "", false));
+    await action(() => discover(discoveryQuery("asset", "browse"), 0, false));
 }
 void start();

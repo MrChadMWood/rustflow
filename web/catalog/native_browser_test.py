@@ -232,9 +232,10 @@ def main():
                     expect(page.locator("#manifests")).to_contain_text(reference["sha256"])
                     expect(summary).to_contain_text("same native read cut")
                 expect(summary).to_contain_text("Static export")
-                page.get_by_label("Exact ID").fill("sales:Daily")
+                page.get_by_label("Match by").select_option("prefix")
+                page.get_by_label("ID prefix").fill("sales:Da")
                 page.get_by_role("button", name="Find").click()
-                expect(state).to_have_text("Exact match in this snapshot")
+                expect(state).to_have_text("Prefix page 1 of 1 — matches on this page: 1")
                 page.get_by_role("button", name="sales:Daily — sales:Daily").click()
                 expect(detail).to_contain_text("Accepted native materialization")
                 expect(state).to_contain_text(f'asset sales:Daily in generation {newer["generation"]}')
@@ -246,9 +247,9 @@ def main():
                     expect(label.locator("xpath=following-sibling::dd[1]")).to_have_text(value)
                 expect(detail.get_by_role("button")).to_have_count(0)
                 page.get_by_label("Collection").select_option("run")
-                page.get_by_label("Exact ID").fill("local-materialization-v1")
+                page.get_by_label("ID prefix").fill("local-materialization-")
                 page.get_by_role("button", name="Find").click()
-                expect(state).to_have_text("Exact match in this snapshot")
+                expect(state).to_have_text("Prefix page 1 of 1 — matches on this page: 1")
                 page.get_by_role("button", name="local-materialization-v1 — local-materialization-v1").click()
                 expect(detail).to_contain_text("accepted success (task producer)")
                 expect(state).to_contain_text(f'run local-materialization-v1 in generation {newer["generation"]}')
@@ -257,6 +258,7 @@ def main():
                 expect(detail.locator("h3 + p").last).to_have_text("Unknown")
 
                 page.get_by_label("Collection").select_option("observed")
+                expect(page.get_by_label("Match by")).to_have_value("exact")
                 page.get_by_label("Exact ID").fill("")
                 page.get_by_role("button", name="Find").click()
                 expect(state).to_have_text("Page 1 of 1")
@@ -325,7 +327,7 @@ def main():
             finally:
                 browser.close()
     print("Static catalog: native acceptance, two OpenLineage paths and pinned reader across native root turnover;"
-          " GET-only with all sources offline"
+          " GET-only ID prefix and exact discovery with all sources offline"
           + ("; exact archive member bytes verified for both generations" if helpers else ""))
 
 

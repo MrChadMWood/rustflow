@@ -1,5 +1,22 @@
 # Static catalog v1 (R32-M5-04 / M5-02)
 
+## Find assets and runs
+
+Choose **Assets** or **Runs**. The default **Exact ID or browse** mode looks
+up one stable ID if entered, or lists the collection a page at a time if
+left blank. Choose **ID prefix** to look for IDs starting with a nonempty,
+case-sensitive prefix (for example `sales:` or `run:al`). This matches IDs,
+not display labels, and does not support wildcards. Observed endpoints
+retain exact lookup and browse only.
+
+**Find** reads at most one index shard. **Previous page** and **Next page**
+visit the shards that could contain that prefix in ID order, one per action.
+The page count is the number of candidate shards, not a total match count;
+a shard can span a prefix without containing a matching ID. No candidate
+means no shard GET. Submit again to replace the search; neither pagination
+nor opening a result reloads the pinned root. Results describe only the
+published selection, with no live fallback.
+
 ## Export accepted native SQLite metadata
 
 On Linux, use a trusted native SQLite database and a dedicated, existing local
@@ -468,7 +485,10 @@ and identity-bearing (including its namespace); not a display label or URL.
   - `indexes`: `{asset: [range], run: [range], observed: [range]}` with at most 32 ranges per
     kind. A range is `{first: ID, last: ID, ref}`; bounds are inclusive,
     distinct between ranges, and sorted in ASCII ID order. An exact lookup
-    can select zero or one index page. A miss is only a miss in this scope.
+    can select zero or one index page. For prefixes the browser compares the
+    prefix against the bounds truncated to its length, using the same order.
+    It verifies each selected shard against its original pin and full bounds
+    before filtering rows by prefix. A miss is only a miss in this scope.
 - A reference is `{path, sha256, size}`. SHA-256 is 64 lowercase hex digits,
   `size` is a positive exact JSON integer, and `path` must be the literal
   `generations/<generation>/<pages|manifests>/<sha256>.json` below the root.
@@ -625,7 +645,11 @@ M5 task.
   exact receipt and hold detail, unknown legacy pages, typed point misses and
   contradictory sealed point refusals. An already open page retains the held
   view after root turnover; reload shows the same receipt without the hold.
-  Also verifies bounded GETs, original discovery/lineage/partition/check
+  A multi-shard fixture leaves unrelated members unavailable and asserts the
+  exact GET sequence for asset/run prefix pagination, broad and absent
+  prefixes, empty input, exact lookup, and root turnover. Correctly re-sealed
+  members with wrong bounds, generation or detail ID still refuse.
+  Also verifies original discovery/lineage/partition/check
   routes, separate declared and supplied claims, conflicting observations,
   inert text/URLs, corruption, missing pages, cross-generation binding and
   path rejection.
@@ -653,9 +677,9 @@ M5 task.
   fixture prepares two native exports and atomically replaces only the served
   root while Chromium holds the first generation and all RustFlow commands
   have exited. The open page still reads the earlier asset version and run
-  attempt from its generation; a fresh page sees the successor's run and
-  narrower asset selection. Each page fetches the current root once and
-  requests pages only from its own generation.
+  attempt from its generation by ID prefix; a fresh page finds the successor's
+  run by exact ID and sees the narrower asset selection. Each page fetches the
+  current root once and requests pages only from its own generation.
 - For the selected archive join, run
   `cargo test --offline --locked -p flow-store --lib catalog_archive_ack_visibility_stays_at_native_read_cut`.
   Build the dedicated browser fixture helper with
