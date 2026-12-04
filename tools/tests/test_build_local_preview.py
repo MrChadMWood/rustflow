@@ -228,15 +228,23 @@ class LocalPreviewPackage(unittest.TestCase):
 
     def test_explicit_cli_selection_and_offline_requirement(self):
         out = self.root / "output"
-        for extra, selected in (([], False), (["--deferral72"], True)):
+        for extra, deferral, semantic in (([], False, False),
+                                          (["--deferral72"], True, False),
+                                          (["--semantic-yield"], False, True)):
             with mock.patch.object(sys, "argv", ["builder", "--out-dir", str(out), "--offline", *extra]), \
                     mock.patch.object(preview, "build", return_value=out / "fixture.whl") as build, \
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(preview.main(), 0)
                 self.assertEqual(build.call_args.kwargs,
-                                 {"offline": True, "jobs": None, "deferral72": selected})
+                                 {"offline": True, "jobs": None, "deferral72": deferral,
+                                  "semantic_yield": semantic})
         with self.assertRaisesRegex(ValueError, "--deferral72 requires --offline"):
             preview.build(self.root, out, offline=False, jobs=1, deferral72=True)
+        for offline, jobs in ((False, 1), (True, None), (True, 2)):
+            with self.assertRaisesRegex(ValueError, "--semantic-yield requires --offline --jobs 1"):
+                preview.build(self.root, out, offline=offline, jobs=jobs, semantic_yield=True)
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            preview.build(self.root, out, offline=True, jobs=1, deferral72=True, semantic_yield=True)
         self.assertFalse(out.exists())
 
     def test_deferral_wheel_plan_and_default_isolation_from_fixture_bytes(self):
