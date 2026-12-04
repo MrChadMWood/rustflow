@@ -251,7 +251,7 @@ destination consumption. Ordinary materialization does not advance a checkpoint.
 
 ### Private provisional-yield handoff (R32-P07)
 
-The source-only Linux/SQLite candidate replaces the wrapper used in `cbcbde51`
+The private Linux/SQLite candidate replaces the wrapper used in `cbcbde51`
 with a synchronous generator task authored as
 `@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")`. The flow-cli
 `sqlite-semantic-yield-candidate` build feature and the private first argument
@@ -294,14 +294,56 @@ follower then starts with producer acceptance already visible. Additional
 controls exercise malformed records, declaration/slot substitution, default and
 PostgreSQL refusal, and generators without the decorator opt-in.
 
-No installed or public activation follows from this evidence. Review the
-public authoring and deployment enablement contract and qualify the exact
-installed journey before exposing it. Broader semantic records (including
-exact-version checks), other materialization modes and PostgreSQL are outside
-this candidate and require separate decisions and evidence. Yields are not
-checkpoint commits, and a failed batch is not rollback of user effects.
+The local wheel builder explicitly selects the private companion with
+`--semantic-yield --offline --jobs 1`. The `.semantic.yield` wheel keeps the
+stock `flow-local` and public `flow` command unchanged, and adds a separate
+candidate engine and `python -IB -m flow_sdk._local_semantic_yield SOURCE
+--db FRESH_DB --artifact-root ABSOLUTE_CAS`. Use a trusted, clean venv and a
+private existing CAS directory on a supported local filesystem. The private
+launcher uses the installed sidecar and the same venv's interpreter, not a
+caller-selected binary, Python, worker module or backend. Native supervision
+loads the package-local worker in isolated mode with a cleared environment.
+The installation, interpreter, site packages and task source must be trusted;
+this is not a sandbox, independent interpreter pin or substitution-resistant
+launcher. The wheel provenance identifies the feature and payload digests.
 
-Run from the repository root with an offline dependency cache and a fresh
+Stock builds (including the unchanged PEP 517 selector) lack the private
+launcher and sidecar. The public planner still refuses generators even with
+the private wheel installed. This selector cannot be combined with
+`--deferral72` and does not change deferral pinning. No public activation,
+yielded checks, PostgreSQL, selected outputs, checkpoints or new recovery
+routes are claimed. Yields are not checkpoint commits, and a failed batch is
+not rollback of user effects.
+
+For exact installed evidence, build both selections from the same clean
+commit, offline with the reviewed CPython and the locked Cargo cache. Use
+a separate private output directory and venv per wheel; do not use an
+editable install or a checkout `.pth`:
+
+```sh
+repo="$(pwd -P)"
+commit="$(git rev-parse HEAD)"
+py="$HOME/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13"
+printf '%s  %s\n' 8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f "$py" | sha256sum -c -
+scratch="$(mktemp -d /tmp/opencode/r32-p07-wheel.XXXXXX)"
+export TMPDIR="$scratch"
+cp tools/tests/installed_semantic_yield.py crates/flow-cli/tests/fixtures/semantic_yield.py "$scratch/"
+for mode in private stock; do
+  opts=()
+  if [ "$mode" = private ]; then opts+=(--semantic-yield); fi
+  wheel="$("$py" -IB "$repo/tools/build_local_preview.py" "${opts[@]}" \
+    --offline --jobs 1 --out-dir "$scratch/$mode")"
+  sha256sum "$wheel" "$scratch/$mode/rustflow-source-$commit.tar.gz"
+  "$py" -IB -m venv "$scratch/$mode/venv"
+  vpy="$scratch/$mode/venv/bin/python"
+  (cd "$scratch" &&
+    PIP_CONFIG_FILE=/dev/null "$vpy" -IB -m pip --isolated --disable-pip-version-check \
+      install --no-index --no-deps --no-cache-dir --no-compile "$wheel" &&
+    "$vpy" -IB installed_semantic_yield.py "$mode" "$commit")
+done
+```
+
+For deeper source-level controls, run from the repository root with an offline dependency cache and a fresh
 private directory on a CAS-supported filesystem (not tmpfs):
 
 ```sh

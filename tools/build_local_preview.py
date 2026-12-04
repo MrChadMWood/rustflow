@@ -33,6 +33,10 @@ DEFERRAL_NATIVE = "flow_sdk/_bin/flow-local-deferral"
 DEFERRAL_FEATURE = "sqlite-deferral-package-candidate"
 DEFERRAL_MODULES = ("_local_deferral.py", "_local_deferral_worker.py", "_local_deferral_package.py")
 DEFERRAL_KIND = "private-deferral72-wheel"
+SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"
+SEMANTIC_YIELD_FEATURE = "sqlite-semantic-yield-candidate"
+SEMANTIC_YIELD_MODULE = "_local_semantic_yield.py"
+SEMANTIC_YIELD_KIND = "private-semantic-yield-wheel"
 PREVIEW_INIT = b'"""RustFlow local preview; see flow_sdk.local for the public API."""\n'
 NOTICE_NAME = re.compile(r"(?:LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)(?:[-_.].*)?", re.I)
 REPO_NOTICES = (
@@ -108,7 +112,8 @@ def cargo_environment(private: Path) -> dict[str, str]:
 
 def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | None, *,
                 stage: bool = False,
-                deferral_pin: tuple[str, str] | None = None) -> tuple[bytes, set[Path]]:
+                deferral_pin: tuple[str, str] | None = None,
+                semantic_yield: bool = False) -> tuple[bytes, set[Path]]:
     args = ["cargo", "build", "--locked", "-p", "flow-cli", "--bin", "flow-local",
             "--target", TARGET, "--message-format=json-render-diagnostics"]
     if not stage:
@@ -119,6 +124,10 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
         minor, sha256 = deferral_pin
         args.extend(["--features", DEFERRAL_FEATURE])
         env = dict(env, RF_DEFERRAL_BUILD_PYTHON_MINOR=minor, RF_DEFERRAL_BUILD_PYTHON_SHA256=sha256)
+    if semantic_yield:
+        if not offline or jobs != 1 or stage or deferral_pin is not None:
+            raise ValueError("semantic yield sidecar requires its own offline single-job release build")
+        args.extend(["--features", SEMANTIC_YIELD_FEATURE])
     if offline:
         args.append("--offline")
     if jobs is not None:
@@ -237,9 +246,15 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
     write_wheel(path, files, info, executables)
 
 
-def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72: bool = False) -> Path:
+def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72: bool = False,
+          semantic_yield: bool = False) -> Path:
     if deferral72 and not offline:
         raise ValueError("--deferral72 requires --offline")
+    if semantic_yield:
+        if deferral72:
+            raise ValueError("--semantic-yield and --deferral72 are mutually exclusive")
+        if not offline or jobs != 1:
+            raise ValueError("--semantic-yield requires --offline --jobs 1")
     tag, requires_python, libc = platform_policy()
     if out.is_relative_to(repo):
         raise ValueError("--out-dir must be outside the source checkout")
@@ -247,7 +262,9 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
     if git(repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("source checkout must be clean (including untracked files)")
     tree = git(repo, "rev-parse", f"{commit}^{{tree}}")
-    version = f"0.1.0.dev0+g{commit}" + (".deferral72" if deferral72 else "")
+    version = f"0.1.0.dev0+g{commit}" + (
+        ".deferral72" if deferral72 else ".semantic.yield" if semantic_yield else ""
+    )
     info = f"{DIST}-{version}.dist-info"
     wheel_name = f"{DIST}-{version}-{tag}.whl"
     archive_name = f"rustflow-source-{commit}.tar.gz"
@@ -274,6 +291,8 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
         if missing := [name for name in modules if not (source / "python/flow_sdk" / name).is_file()]:
             raise ValueError(f"commit {commit} lacks preview Python modules: {', '.join(missing)}")
         env = cargo_environment(work)
+        if semantic_yield:
+            env["CARGO_PROFILE_RELEASE_DEBUG"] = "0"
         rustc = subprocess.check_output(["rustc", "-vV"], cwd=source, env=env, text=True).strip()
         if f"host: {TARGET}" not in rustc.splitlines():
             raise ValueError(f"build requires a native {TARGET} Rust toolchain")
@@ -287,6 +306,16 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
             manifests |= sidecar_manifests
             payload = deferral_payload(source, binary, sidecar)
             executables += (DEFERRAL_NATIVE,)
+        if semantic_yield:
+            sidecar, sidecar_manifests = cargo_build(source, env, offline, jobs, semantic_yield=True)
+            if binary == sidecar:
+                raise ValueError("the semantic yield sidecar must differ from the default binary")
+            manifests |= sidecar_manifests
+            payload[SEMANTIC_YIELD_NATIVE] = sidecar
+            payload[f"flow_sdk/{SEMANTIC_YIELD_MODULE}"] = (
+                source / "packaging/local-preview" / SEMANTIC_YIELD_MODULE
+            ).read_bytes()
+            executables += (SEMANTIC_YIELD_NATIVE,)
         licenses, inventory = native_notices(source, Path(env["CARGO_HOME"]), manifests)
         with archive.open("rb") as stream:
             archive_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -301,6 +330,12 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
             provenance.update(
                 kind=DEFERRAL_KIND, interpreter_sha256=pin[1],
                 features={NATIVE: [], DEFERRAL_NATIVE: [DEFERRAL_FEATURE]},
+                payload_sha256={name: digest(body) for name, body in payload.items()},
+            )
+        if semantic_yield:
+            provenance.update(
+                kind=SEMANTIC_YIELD_KIND,
+                features={NATIVE: [], SEMANTIC_YIELD_NATIVE: [SEMANTIC_YIELD_FEATURE]},
                 payload_sha256={name: digest(body) for name, body in payload.items()},
             )
         wheel = stage / wheel_name
@@ -320,14 +355,18 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, required=True, help="output directory outside the checkout")
     parser.add_argument("--offline", action="store_true", help="require locally cached locked Cargo inputs")
     parser.add_argument("--jobs", type=int, help="limit Cargo job count")
-    parser.add_argument("--deferral72", action="store_true",
-                        help="select the private format-72 companion candidate (requires --offline)")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--deferral72", action="store_true",
+                           help="select the private format-72 companion candidate (requires --offline)")
+    selection.add_argument("--semantic-yield", action="store_true",
+                           help="select the private semantic yield companion (requires --offline --jobs 1)")
     args = parser.parse_args()
     if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be positive")
     try:
         wheel = build(Path(__file__).resolve().parents[1], args.out_dir.resolve(),
-                      offline=args.offline, jobs=args.jobs, deferral72=args.deferral72)
+                      offline=args.offline, jobs=args.jobs, deferral72=args.deferral72,
+                      semantic_yield=args.semantic_yield)
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"local preview build failed: {error}", file=sys.stderr)
         return 1
