@@ -11,6 +11,8 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
+from ordinary_postgres_rerun import facts as postgres_facts
+from ordinary_rerun import facts as sqlite_facts
 from postgres_preview import DSN, Journey
 
 TASKS = '''\
@@ -173,6 +175,11 @@ class Case:
             return None
         return db_snapshot(self.db, ignore_empty_wal=True)
 
+    def facts(self):
+        if self.pg:
+            return postgres_facts(self.journey, self.pg)
+        return sqlite_facts(self.db)
+
 
 def check_plan(journey):
     case = Case(journey, "plan")
@@ -292,6 +299,74 @@ def check_preflight(journey, postgres):
         require("--yaml" not in help_text, f"{action} advertises YAML")
 
 
+def check_resume_refusal(case, retained):
+    # YAML pins aren't accepted by resume, even with the original pair and
+    # a real, already submitted run.
+    refused = case.cli(
+        "refuse YAML resume", "resume", case.source, "--yaml", case.manifest,
+        *case.storage, code=2, error="invalid command arguments; see --help",
+    )
+    require(not refused, "unsupported YAML resume returned a report")
+    require(case.snapshot() == retained, "unsupported YAML resume changed the store")
+
+    # An equivalent decorator graph is not an exact source substitute. Reach
+    # the retained-plan check, not a parser error or a missing-store refusal.
+    substitute = case.cwd / "substitute.py"
+    substitute.write_text(PYTHON, encoding="utf-8")
+    require(
+        json.loads(case.cli("plan Python substitute", "plan", substitute)) == PLAN,
+        "substitute must have the same static plan as the YAML graph",
+    )
+    refused = case.cli(
+        "refuse Python substitute", "resume", substitute, *case.storage,
+        code=2, error="resume plan does not match the retained ordinary DAG",
+    )
+    require(not refused, "Python substitute returned a resume report")
+    require(case.snapshot() == retained, "Python substitute changed the store")
+    substitute.unlink()
+
+
+def check_source_free_recovery(case, original, expected):
+    def recovery(verb, *args):
+        return json.loads(
+            case.cli(f"YAML recovery {verb}", f"recovery-{verb}", *case.storage, *args)
+        )
+
+    # All processes from the original run have exited. Operate on the same
+    # private store without either authoring file and without dispatching work.
+    active = recovery("status")
+    identity, run, revision, receipts = case.facts()
+    require(active == {"version": 1, **identity, "active": True}, "wrong deployment")
+    require(receipts.keys() == {"empty", "flag", "number"}, "wrong success receipts")
+    old = active["incarnation"]
+    pin = ("--expect-incarnation", old)
+    inactive = {**active, "active": False}
+    require(recovery("deactivate", *pin) == inactive, "YAML run is not inactive")
+    before = case.snapshot()
+    require(recovery("validate", *pin) == inactive, "inactive YAML run failed validation")
+    require(case.snapshot() == before, "recovery validation changed the store")
+    activated = recovery("activate", *pin)
+    new = activated["incarnation"]
+    require(
+        new != old
+        and activated == {**active, "incarnation": new}
+        and recovery("status") == activated,
+        "activation did not persist a fresh incarnation in the same namespace",
+    )
+    require(
+        case.facts() == ({**identity, "incarnation": new}, run, revision, receipts),
+        "recovery changed run, revision or successful predecessor receipts",
+    )
+    after = case.snapshot()
+    recovered = case.cli("inspect recovered YAML run", "inspect", *case.storage)
+    check_report(recovered, expected)
+    require(
+        json.loads(recovered) == original,
+        "recovery changed the retained task results or failure frontier",
+    )
+    require(case.snapshot() == after, "inspection changed the recovered store")
+
+
 def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     case = Case(journey, name, postgres=postgres)
     case.source.write_text(TASKS if yaml else PYTHON, encoding="utf-8")
@@ -321,6 +396,9 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     wanted = {task: f"{task}\n" for task in expected if task != "join" or not fail}
     require(effects() == wanted, f"{name}: wrong task effects")
     retained = case.snapshot()
+    if yaml and fail:
+        check_resume_refusal(case, retained)
+        require(effects() == wanted, f"{name}: refused resume executed a body")
     case.source.unlink()
     if yaml:
         case.manifest.unlink()
@@ -335,6 +413,10 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     require(json.loads(reopened) == json.loads(output), f"{name}: report changed")
     require(case.snapshot() == retained, f"{name}: inspect changed store")
     require(effects() == wanted, f"{name}: inspect executed a body")
+    if yaml and fail:
+        check_source_free_recovery(case, json.loads(output), expected)
+        require(effects() == wanted, f"{name}: recovery executed a body")
+        print("  Stored YAML: resume refused; source-free recovery preserved accepted receipts")
 
 
 def main():
