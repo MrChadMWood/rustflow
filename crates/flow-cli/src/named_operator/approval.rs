@@ -180,7 +180,7 @@ impl Execution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, os::unix::fs::DirBuilderExt};
 
     #[test]
     fn named_release_checks_role_worker_and_current_approval() {
@@ -194,11 +194,10 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
-        use std::os::unix::fs::DirBuilderExt;
         let scratch = Scratch(root);
         let db = scratch.0.join("native.db");
         let approval_path = scratch.0.join("native.db.named-approval.json");
-        let put = |bytes: &[u8]| {
+        let put = |path: &Path, bytes: &[u8]| {
             let replacement = scratch.0.join("approval.replace");
             let mut file = OpenOptions::new()
                 .write(true)
@@ -207,7 +206,7 @@ mod tests {
                 .open(&replacement)
                 .unwrap();
             file.write_all(bytes).unwrap();
-            fs::rename(replacement, &approval_path).unwrap();
+            fs::rename(replacement, path).unwrap();
         };
         let producer = InvocationId {
             run: "run".into(),
@@ -234,13 +233,29 @@ mod tests {
             expires_at_ms: i64::MAX,
             revoked: false,
         };
-        put(&serde_json::to_vec(&approval).unwrap());
+        let original = serde_json::to_vec(&approval).unwrap();
+        let marker = scratch.0.join("native.db.named-execution.json");
+        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        approval.expires_at_ms = 1;
+        put(&approval_path, &serde_json::to_vec(&approval).unwrap());
+        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        approval.expires_at_ms = i64::MAX;
+        let mut substituted = serde_json::to_value(&approval).unwrap();
+        substituted["binding"]["native_digest"] = "substituted".into();
+        put(&approval_path, &serde_json::to_vec(&substituted).unwrap());
+        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        let duplicate_field = [b"{\"version\":1,", &original[1..]].concat();
+        put(&approval_path, &duplicate_field);
+        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        assert!(!marker.exists());
+        put(&approval_path, &original);
         let duplicate = PendingApproval::load(&db, uid, &approval.binding).unwrap();
         let mut execution = PendingApproval::load(&db, uid, &approval.binding)
             .unwrap()
             .redeem()
             .unwrap();
         assert!(duplicate.redeem().is_err());
+        assert_eq!(fs::read(&marker).unwrap(), original);
         let mut producer = Fence {
             invocation: approval.binding.producer.clone(),
             deployment: approval.binding.deployment.clone(),
@@ -269,10 +284,42 @@ mod tests {
         let consumer = Fence {
             invocation: approval.binding.consumer.clone(),
             attempt: "original-consumer".into(),
-            ..producer
+            ..producer.clone()
         };
+        assert_eq!(
+            execution.consume_verified(
+                Role::Consumer,
+                &Fence {
+                    epoch: 2,
+                    ..consumer.clone()
+                }
+            ),
+            Err(REFUSED)
+        );
+        assert_eq!(
+            execution.consume_verified(Role::Consumer, &consumer),
+            Ok(i64::MAX)
+        );
+        assert_eq!(
+            execution.consume_verified(Role::Consumer, &consumer),
+            Err(REFUSED)
+        );
+
+        // Revocation after selecting the consumer, before its release.
+        // Use a different private DB pathname; never reset the first marker.
+        let db = scratch.0.join("revoked.db");
+        let approval_path = scratch.0.join("revoked.db.named-approval.json");
+        put(&approval_path, &original);
+        let mut execution = PendingApproval::load(&db, uid, &approval.binding)
+            .unwrap()
+            .redeem()
+            .unwrap();
+        execution
+            .consume_verified(Role::Producer, &producer)
+            .unwrap();
+        execution.check_current(Role::Consumer).unwrap();
         approval.revoked = true;
-        put(&serde_json::to_vec(&approval).unwrap());
+        put(&approval_path, &serde_json::to_vec(&approval).unwrap());
         assert_eq!(
             execution.consume_verified(Role::Consumer, &consumer),
             Err(REFUSED)
