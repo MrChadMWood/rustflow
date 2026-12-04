@@ -19,6 +19,7 @@ from local_preview import (
     db_snapshot,
     require,
 )
+from ordinary_resume import lose_runner
 
 TRANSITIVE = b"""
 
@@ -145,8 +146,8 @@ sys.addaudithook(observe)
 YAML_PYTHON = b'''\
 """Installed selected-rerun fixture: import probe 86d71120."""
 
-import os
 from pathlib import Path
+from time import monotonic, sleep
 
 
 def record(name):
@@ -171,7 +172,13 @@ def C(b):
     record("C")
     assert type(b) is int and b == 41
     if Path("lose-c").exists():
-        os._exit(23)
+        Path("yaml_runner_gate.effect").write_bytes(b"once\\n")
+        deadline = monotonic() + 20
+        while not Path("release").exists():
+            if monotonic() >= deadline:
+                raise RuntimeError("linked runner-loss barrier timed out")
+            sleep(0.01)
+        Path("late_return.effect").write_bytes(b"once\\n")
     return b + 1
 
 
@@ -450,11 +457,23 @@ def check_yaml_linked(root, flow, python, env, *, postgres=None, read_facts=fact
     check_effects(cwd, {"A": 1, "B": 2, "C": 1, "D": 1})
 
     # One worker starts C before D, after their shared B input is durable.
-    # Losing C leaves D queued, while restarting must not repeat B or C.
+    # Hold C at a live barrier and lose the coordinator while D is still queued.
+    def hold():
+        report = json.loads(invoke("fence linked C", [flow, "cancel", "C", *storage(interrupted)],
+                                   at=interrupted))
+        require(report == {"version": 1, "task": "C", "disposition": "held"},
+                "expected a confirmed linked hold")
+
     lose_c = cwd / "lose-c"
     lose_c.touch()
-    invoke("lose final YAML worker", [*select, *destination(interrupted)], code=2)
+    lose_runner(
+        [*select, *destination(interrupted), "--workers", "1"],
+        cwd, postgres.flow_env(parent) if postgres else env, flow, hold,
+        held_task="yaml_runner_gate",
+    )
     lose_c.unlink()
+    (cwd / "yaml_runner_gate.effect").unlink()
+    (cwd / "late_return.effect").unlink()
     held = {**complete, "C": ("held", NO_VALUE), "D": ("pending", NO_VALUE)}
     report(invoke("inspect interrupted YAML", [flow, "inspect", *storage(interrupted)],
                   at=interrupted), held)
