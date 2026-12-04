@@ -5,6 +5,8 @@ use flow_store::native_task::{
     CatalogAcceptedRun, CatalogAcceptedTask, local_preview::valid_preview_asset_key,
 };
 
+mod checked;
+
 const MAX: i64 = 64;
 
 impl PostgresTasks {

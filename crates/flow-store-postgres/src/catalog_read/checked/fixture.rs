@@ -9,6 +9,7 @@
 //!   -- --ignored --exact
 //! ```
 use super::*;
+use flow_inspect::catalog::version_check_detail;
 use flow_model::{
     artifact_ref::ArtifactRef,
     check::Verdict,
@@ -201,7 +202,19 @@ fn catalog_postgres_exact_version_check_parity() {
         .unwrap()
         .unwrap()
     };
-    let pending = read(&mut reader, &old, &request.commit);
+    let project = |(subject, evaluation): &VersionCheckEvidence, commit: &str| {
+        version_check_detail(
+            subject,
+            commit,
+            evaluation
+                .as_ref()
+                .map(|(receipt, checks)| (receipt, checks.as_slice())),
+        )
+        .unwrap()
+    };
+    let pending_evidence = read(&mut reader, &old, &request.commit);
+    assert_eq!(pending_evidence, (old.clone(), None));
+    let pending = project(&pending_evidence, &request.commit);
     assert!(pending["evaluation_attempt"].is_null());
     assert!(pending["checks"].is_null());
 
@@ -226,7 +239,7 @@ fn catalog_postgres_exact_version_check_parity() {
         read_at(&mut tx, &deployment, &old.commit, &old.id, &request.commit)
             .unwrap()
             .unwrap(),
-        pending
+        pending_evidence
     );
     tx.commit().unwrap();
 
@@ -245,7 +258,20 @@ fn catalog_postgres_exact_version_check_parity() {
     drop(writer);
     drop(setup);
 
-    let old_read = read(&mut reader, &old, &request.commit);
+    let old_evidence = read(&mut reader, &old, &request.commit);
+    assert_eq!(
+        old_evidence,
+        (
+            old.clone(),
+            Some((
+                Receipt {
+                    completion: request.clone()
+                },
+                vec![check.clone()]
+            ))
+        )
+    );
+    let old_read = project(&old_evidence, &request.commit);
     assert_eq!(
         old_read,
         json!({
@@ -262,17 +288,30 @@ fn catalog_postgres_exact_version_check_parity() {
             "checks": [{"contract": check.contract, "verdict": "PASS"}],
         })
     );
-    let new_read = read(&mut reader, &new, &request.commit);
+    let new_evidence = read(&mut reader, &new, &request.commit);
+    assert_eq!(
+        new_evidence,
+        (
+            new.clone(),
+            Some((
+                Receipt {
+                    completion: request.clone()
+                },
+                vec![]
+            ))
+        )
+    );
+    let new_read = project(&new_evidence, &request.commit);
     assert_eq!(new_read["subject"], json!(new.check_subject()));
     assert_eq!(
         new_read["evaluation_attempt"],
         old_read["evaluation_attempt"]
     );
     assert_eq!(new_read["checks"], json!([]));
-    let different = read(&mut reader, &old, &new.commit);
+    let different = project(&read(&mut reader, &old, &new.commit), &new.commit);
     assert!(!different["evaluation_attempt"].is_null());
     assert_eq!(different["checks"], json!([]));
-    let failed_read = read(&mut reader, &old, &failed.commit);
+    let failed_read = project(&read(&mut reader, &old, &failed.commit), &failed.commit);
     assert_eq!(
         failed_read["evaluation_attempt"]["id"],
         failed.fence.attempt
@@ -282,7 +321,7 @@ fn catalog_postgres_exact_version_check_parity() {
         json!(OutcomeStatus::Failed)
     );
     assert_eq!(failed_read["checks"], json!([]));
-    let absent = read(&mut reader, &old, "absent");
+    let absent = project(&read(&mut reader, &old, "absent"), "absent");
     assert!(absent["evaluation_attempt"].is_null());
     assert!(absent["checks"].is_null());
     for subject_commit in [&new.commit, "absent"] {

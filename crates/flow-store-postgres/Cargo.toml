@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+flow-inspect = { path = "../flow-inspect" }
 flow-runtime = { path = "../flow-runtime" }
 
 [target.'cfg(unix)'.dependencies]
