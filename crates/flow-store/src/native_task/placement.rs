@@ -7,7 +7,13 @@ pub(super) enum CompletionPin<'a> {
     NamedConsumer,
     NamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
     LateReport,
-    #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            feature = "sqlite-mapped-admission-candidate",
+            feature = "sqlite-mapped-claim-candidate"
+        )
+    ))]
     #[allow(dead_code, reason = "only the private fixture submits mapped work")]
     MappedAdmission,
     #[cfg(target_os = "linux")]
@@ -184,9 +190,21 @@ impl SqliteTaskStore {
                     .run
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
         )?;
-        #[cfg(not(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate")))]
+        #[cfg(not(all(
+            target_os = "linux",
+            any(
+                feature = "sqlite-mapped-admission-candidate",
+                feature = "sqlite-mapped-claim-candidate"
+            )
+        )))]
         let origin_required = false;
-        #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                feature = "sqlite-mapped-admission-candidate",
+                feature = "sqlite-mapped-claim-candidate"
+            )
+        ))]
         let origin_required = {
             let mapped = matches!(pin, Some(CompletionPin::MappedAdmission));
             require(
@@ -294,7 +312,13 @@ impl SqliteTaskStore {
                 gated_recipe,
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
-            #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+            #[cfg(all(
+                target_os = "linux",
+                any(
+                    feature = "sqlite-mapped-admission-candidate",
+                    feature = "sqlite-mapped-claim-candidate"
+                )
+            ))]
             Some(CompletionPin::MappedAdmission) => (None, None, None, None, false, None),
             #[cfg(target_os = "linux")]
             Some(

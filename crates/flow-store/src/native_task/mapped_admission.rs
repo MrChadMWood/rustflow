@@ -4,8 +4,22 @@ use super::*;
 
 pub(super) const RUN_PREFIX: &str = "mapped-run-v1:";
 
+#[cfg(feature = "sqlite-mapped-claim-candidate")]
+const CLAIM_ROW: &str = "origin_required = 1 AND executable_origin IS NULL
+    AND scope_count = 1 AND retry_safe = 0 AND predecessors = '[]'
+    AND placement IS NULL AND deadline_at_ms IS NULL
+    AND retry_delay_ms IS NULL AND retry_max IS NULL AND retry_exponential IS NULL
+    AND required_outputs IS NULL AND preview_materialization_assets IS NULL
+    AND capture_contract IS NULL AND consumption_contract IS NULL
+    AND protected_binding IS NULL AND protected_consumption IS NULL
+    AND NOT gated_dispatch AND gated_recipe IS NULL AND NOT once_only
+    AND combined_plan IS NULL AND NOT named_only AND named_returns IS NULL
+    AND ((epoch = 0 AND state = 'ready') OR (epoch = 1 AND state IN ('claimed','held')))";
+
 #[cfg(test)]
 pub(super) use binding::claim_fixture::VerifiedMappedBinding;
+#[cfg(feature = "sqlite-mapped-claim-candidate")]
+pub(super) use binding::validate_attachment;
 
 pub(super) fn schema() -> Result<String> {
     // Keep format 70's schema unchanged. Use the existing origin guard bit
@@ -17,14 +31,20 @@ pub(super) fn schema() -> Result<String> {
         return Err(CommandError::Format);
     }
     let original = &OLD["CHECK (".len()..OLD.len() - 1];
+    #[cfg(not(feature = "sqlite-mapped-claim-candidate"))]
+    let mapped = "origin_required = 1 AND executable_origin IS NULL
+        AND epoch = 0 AND state = 'ready' AND scope_count > 0";
+    #[cfg(feature = "sqlite-mapped-claim-candidate")]
+    let mapped = CLAIM_ROW;
     let check = format!(
         "CHECK (CASE WHEN run GLOB '{RUN_PREFIX}*' THEN
-        origin_required = 1 AND executable_origin IS NULL
-        AND epoch = 0 AND state = 'ready' AND scope_count > 0
+        {mapped}
         ELSE {original} END)"
     );
     let mut schema = SCHEMA.replacen(OLD, &check, 1);
     schema.push_str(include_str!("mapped_admission.sql"));
+    #[cfg(feature = "sqlite-mapped-claim-candidate")]
+    schema.push_str(include_str!("mapped_claim.sql"));
     Ok(schema)
 }
 
@@ -44,6 +64,11 @@ mod binding {
     };
     use serde::Deserialize;
     use serde_json::Value;
+
+    #[cfg(feature = "sqlite-mapped-claim-candidate")]
+    mod persistent;
+    #[cfg(feature = "sqlite-mapped-claim-candidate")]
+    pub(in crate::native_task) use persistent::validate_attachment;
 
     pub(super) const LIMITS: Limits = Limits {
         bytes: 16_384,
@@ -173,12 +198,17 @@ mod binding {
                     {
                         return Err(Rejection::Conflict.into());
                     }
+                    #[cfg(feature = "sqlite-mapped-claim-candidate")]
+                    persistent::validate_join(tx, deployment, &invocation, &checked.writes)?;
+                    #[cfg(not(feature = "sqlite-mapped-claim-candidate"))]
+                    {
                     let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
                     if stored.invocation != invocation || stored.epoch != 0 || stored.state != "ready"
                         || !executable_origin::guarded(tx, id)?
                         || !write_scope::matches_declaration(tx, id, Some(&checked.writes))?
                     {
                         return Err(CommandError::Format);
+                    }
                     }
                     return Ok(bound_id);
                 }
