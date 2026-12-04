@@ -1,7 +1,7 @@
-# Private SQLite mapped claim and hold
+# Private SQLite mapped claim, hold and fixed result
 
-This is a claim/hold contract for the bounded S11/S15 fixture, not an execution
-route or acceptance of either full case. [Format 73](scopes/store.md#private-sqlite-mapped-admission-format-73)
+This is a private contract for the bounded S11/S15 fixture, not a public
+execution route or acceptance of either full case. [Format 73](scopes/store.md#private-sqlite-mapped-admission-format-73)
 remains epoch-zero-only. Even a valid fixture proof cannot claim its row on that
 format. The isolated Linux format-74 successor is selected only by the
 `flow-store/sqlite-mapped-claim-candidate` feature. Formats 72, 73 and 74 are
@@ -102,6 +102,48 @@ attempt to a hold, with overlap still excluded. Reopened provenance and
 admission replay remain passive. The fixture is not a transport/authentication
 contract for an independently launched worker or arbitrary mapped code.
 
+## Private fixed managed result (format 75)
+
+Linux `flow-store/sqlite-mapped-result-candidate` reuses the format-74 claim
+implementation but installs a distinct format-75 catalog on a **fresh** file.
+Selecting the claim feature alone still selects 74. Neither can attach the
+other's file; there is no migration. The default remains 70 and format 73
+remains admission-only.
+
+The same fixed child and inherited endpoint have a test-only result mode.
+The launcher sends the exact BLOB and the bounded canonical selected text bytes
+from the reviewed fixture. The BLOB carries the selected **value digest**, not
+the bytes. Both peers verify the selected bytes against that pin, and the child
+computes one deterministic integer (the first 48 bits of their SHA-256). The
+parent checks the bounded reply, EOF and clean exit against that exact value.
+This is a native managed inline return, not a materialization, authored body,
+checkpoint, destination delivery, or external effect. Missing or truncated
+reply never produces a prepared result or a second send.
+
+Only the original typed live claim and its confirmed child reply can make the
+one-use completion proof. Native `complete_with` checks the exact command and
+bundle, deployment, invocation, BLOB, declaration, selected worker, first
+attempt, reservation generation, current placement and live native fence in
+its existing writer transaction. It accepts only that successful bundle.
+The commit key binds the full fence, generation and exact BLOB digest. The
+transaction inserts the native receipt/bundle and the ordinary outbox event,
+then releases the same reservation and transitions the attempt and invocation
+to accepted. The order is specific to this route so the format's release
+trigger can require the attached acceptance row. Failure rolls back every
+change. Nothing permits release from a hold, generic completion with the
+original fence, or another attempt.
+
+The private operation-key read is passive. It matches the checked loader and
+scope, rejoins the terminal attempt/reservation and checks the exact native
+receipt and current canonical bundle. There is no second receipt or writable
+replay. Attachment validates the same durable join, including the outbox row,
+result bytes derived from the selected value pin, and the original commit
+identity. A lost commit ACK can therefore return only the original native
+receipt; no terminal row means no terminal evidence and grants no action.
+The original lease and recovery hold remain authoritative in that case.
+No production proof mint, installed selector, mapped restore/activation or
+public route is introduced.
+
 ## Reproduce
 
 Use a fresh private scratch directory and set `RF_MAPPED_ORIGIN_PYTHON` and
@@ -135,9 +177,13 @@ cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-admissi
 export RF_MAPPED_ORIGIN_CLAIM_DATABASE="$scratch/format74.sqlite"
 cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-claim-candidate \
   --lib mapped_admission -- --include-ignored --skip mapped_claim_persist_format_74 --test-threads=1
+export RF_MAPPED_RESULT_DATABASE="$scratch/format75.sqlite"
+cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-result-candidate \
+  --lib mapped_result -- --ignored --test-threads=1
 cargo test --offline --locked -j1 -p flow-store --test mapped_claim_format_boundary -- --ignored
-for older in sqlite-deferral-candidate sqlite-mapped-admission-candidate; do
-  cargo test --offline --locked -j1 -p flow-store --features "$older" \
+for candidate in sqlite-deferral-candidate sqlite-mapped-admission-candidate \
+    sqlite-mapped-claim-candidate sqlite-mapped-result-candidate; do
+  cargo test --offline --locked -j1 -p flow-store --features "$candidate" \
     --test mapped_claim_format_boundary -- --ignored
 done
 ```
@@ -159,3 +205,9 @@ substituted loader and worker, an expired but not yet recovered fence,
 competing claims, and a truncated reply after the child consumed the whole
 valid BLOB. Reopening after that lost observation gives history, not a new
 launch right. None of these tests activates an installed or public route.
+Format 75 additionally checks selected-value substitution, wrong worker,
+deployment, attempt, epoch, generation, bundle and ordinary route, stale
+and held fences, rollback after receipt insertion and reservation update,
+receipt recovery with all writers closed, immutable terminal rows and
+attachment refusal of a self-consistent substituted bundle under the exact
+catalog. Format 70 and the older candidates refuse the actual terminal file.

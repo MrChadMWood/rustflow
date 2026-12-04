@@ -16,6 +16,19 @@ const CLAIM_ROW: &str = "origin_required = 1 AND executable_origin IS NULL
     AND combined_plan IS NULL AND NOT named_only AND named_returns IS NULL
     AND ((epoch = 0 AND state = 'ready') OR (epoch = 1 AND state IN ('claimed','held')))";
 
+#[cfg(feature = "sqlite-mapped-claim-candidate")]
+fn claim_row() -> std::borrow::Cow<'static, str> {
+    if cfg!(feature = "sqlite-mapped-result-candidate") {
+        CLAIM_ROW
+            .replace("'claimed','held'", "'claimed','held','accepted'")
+            .into()
+    } else {
+        CLAIM_ROW.into()
+    }
+}
+
+#[cfg(all(test, feature = "sqlite-mapped-result-candidate"))]
+pub(super) use binding::claim_fixture::PreparedMappedResult;
 #[cfg(test)]
 pub(super) use binding::claim_fixture::VerifiedMappedBinding;
 #[cfg(feature = "sqlite-mapped-claim-candidate")]
@@ -35,7 +48,7 @@ pub(super) fn schema() -> Result<String> {
     let mapped = "origin_required = 1 AND executable_origin IS NULL
         AND epoch = 0 AND state = 'ready' AND scope_count > 0";
     #[cfg(feature = "sqlite-mapped-claim-candidate")]
-    let mapped = CLAIM_ROW;
+    let mapped = claim_row();
     let check = format!(
         "CHECK (CASE WHEN run GLOB '{RUN_PREFIX}*' THEN
         {mapped}
@@ -45,6 +58,26 @@ pub(super) fn schema() -> Result<String> {
     schema.push_str(include_str!("mapped_admission.sql"));
     #[cfg(feature = "sqlite-mapped-claim-candidate")]
     schema.push_str(include_str!("mapped_claim.sql"));
+    #[cfg(feature = "sqlite-mapped-result-candidate")]
+    {
+        for (before, after) in [
+            ("AND NEW.state = 'held' AND a.state = 'held'))",
+             "AND ((NEW.state = 'held' AND a.state = 'held') OR
+                   (NEW.state = 'accepted' AND a.state = 'accepted'))))"),
+            ("(NEW.state = 'held' AND NEW.deadline IS OLD.deadline))",
+             "(NEW.state = 'held' AND NEW.deadline IS OLD.deadline) OR
+              (NEW.state = 'accepted' AND NEW.deadline IS OLD.deadline AND EXISTS (
+                  SELECT 1 FROM accepted b JOIN write_reservation r USING (run,revision,task,epoch)
+                  WHERE (b.run,b.revision,b.task,b.epoch) = (OLD.run,OLD.revision,OLD.task,OLD.epoch)
+                  AND b.succeeded = 1 AND r.released = 1)))"),
+        ] {
+            if schema.matches(before).count() != 1 {
+                return Err(CommandError::Format);
+            }
+            schema = schema.replacen(before, after, 1);
+        }
+        schema.push_str(include_str!("mapped_result.sql"));
+    }
     Ok(schema)
 }
 
@@ -69,6 +102,8 @@ mod binding {
     mod persistent;
     #[cfg(feature = "sqlite-mapped-claim-candidate")]
     pub(in crate::native_task) use persistent::validate_attachment;
+    #[cfg(feature = "sqlite-mapped-result-candidate")]
+    mod result;
 
     pub(super) const LIMITS: Limits = Limits {
         bytes: 16_384,

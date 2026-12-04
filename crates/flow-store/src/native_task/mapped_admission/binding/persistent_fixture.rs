@@ -6,6 +6,8 @@ use std::sync::Barrier;
 
 #[path = "launch_fixture.rs"]
 mod launch_fixture;
+#[cfg(feature = "sqlite-mapped-result-candidate")]
+pub(in crate::native_task) use launch_fixture::PreparedMappedResult;
 
 struct LiveMappedClaim(Admission);
 
@@ -253,6 +255,7 @@ fn mapped_format_74_claim_rollback_ack_loss_and_hold() {
         worker: worker.clone(),
         generation: 1,
         held: false,
+        accepted: false,
     };
     // Simulated ACK loss after COMMIT. Neither a claim result nor any open
     // connection crosses the reopen boundary; passive metadata is not a fence.

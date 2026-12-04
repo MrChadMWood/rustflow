@@ -22,8 +22,13 @@ fn restore_sidecar_requires_explicit_opt_in_in_both_directions() {
     let native_version = 72;
     #[cfg(feature = "sqlite-mapped-admission-candidate")]
     let native_version = 73;
-    #[cfg(feature = "sqlite-mapped-claim-candidate")]
+    #[cfg(all(
+        feature = "sqlite-mapped-claim-candidate",
+        not(feature = "sqlite-mapped-result-candidate")
+    ))]
     let native_version = 74;
+    #[cfg(feature = "sqlite-mapped-result-candidate")]
+    let native_version = 75;
     #[cfg(not(any(
         feature = "sqlite-deferral-candidate",
         feature = "sqlite-mapped-admission-candidate",
