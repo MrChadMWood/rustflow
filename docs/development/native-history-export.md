@@ -531,19 +531,31 @@ nor the append-only facts confer reader leases or reclamation authority.
 Old captures remain readable, but are not new capture or switch authority for
 the rebound publisher.
 
-**Next consumer contract (not an activation grant).** Supply the original
-trusted `Locators`, scope ID and old `Deployment`, and the exact preselected
-target locator. Open the original enrollment under its destination lock
-and load the canonical intent and digest-linked completion from the same
-control inode; never choose a target or fresh incarnation from a native
-activation reply, a scan of active files, or the served catalog. Before
-completion admit only the exact inactive target for activation, or the exact
-active target at the precommitted pin for settlement with the unchanged
-expected head and reservation. After completion select only the bound active
-target; check future catalog operations against their own registered
-predecessor/candidate. Keep writer and reader selection consistent and fail
-closed on missing or contradictory evidence. Preserve the source,
-enrollment, archived objects and all generations.
+**Shared current selection (sidecar 4 fixture, not an activation grant).**
+The managed catalog writer and passive reader use one reopen check. Both
+take the independently trusted original `Locators`, scope ID and old
+`Deployment`, plus the exact preselected target locator. Under the original
+destination lock they open the enrollment and exact records read-only,
+checking the enrolled control inode, the canonical preparation and staged
+seal, their join to the canonical intent, and its digest-linked completion.
+Neither opens a current native target before that completion, even when the
+exact target is already active after a lost native reply. Only the separate
+restore owner can activate or settle; selection never calls restore, commits
+records, guesses an incarnation, or scans for another target. An already
+pinned catalog reader keeps its immutable root and members throughout.
+
+After completion both select only the bound active target and check its
+retained deployment keys and reservation by identity. The catalog check uses
+the exact restore anchor and the latest registered completion and predecessor,
+not a directory or generation scan. A later completed catalog can replace
+the serving head without moving the anchor. A missing, inconsistent or
+unregistered head refuses; if a later rename lost its catalog completion,
+only the writer naming the exact registered request can reopen for replay.
+The passive reader does not promote that candidate and can reopen once the
+publisher finishes. A completed restore with no catalog can report no head;
+that is distinct from refusing selection. Existing catalog writes still
+verify their own registered predecessor and candidate. Neither selector
+cleans up the source, archived objects, staging links or old generations.
 
 Production still needs an authenticated lifecycle owner and a fence shared
 by native lifecycle, worker startup and managed history. The fence must
@@ -686,11 +698,15 @@ real subprocess loss before intent with exact missing-intent refusal, crash
 after native commit, and settlement without adopting a foreign
 incarnation, inode or head or activating twice. Format 4 also exercises
 positive pre-intent recovery after real subprocess exit, including missing
-link completion and same-byte substitution refusal. Both activation journeys
-check exact export ACK, successor publication, passive retention
-verification and the still-open old root descriptor. These tests do not
-prove a production rebind, physical power loss, HTTP deployment,
-reclamation or the full R32-M5-03/M5-04 exits.
+link completion and same-byte substitution refusal. Its shared selector
+refuses both fresh consumers after the native commit but before settlement.
+After the completion commit and another lost reply, it serves the exact
+registered catalog to a fresh passive reader and reopens the managed writer
+for export ACK and successor publication. Wrong locator, byte-identical inode
+substitutes, wrong serving head and missing or contradictory records refuse.
+Both activation journeys check passive retention and the still-open old root
+descriptor. These tests do not prove a production rebind, physical power loss,
+HTTP deployment, reclamation or the full R32-M5-03/M5-04 exits.
 
 ```sh
 cargo test --offline --locked -j2 -p flow-store --lib native_history::tests::
