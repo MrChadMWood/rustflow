@@ -34,6 +34,12 @@ const REAP_GRACE: Duration = Duration::from_millis(100);
 pub(super) const MAX_STAGE_INPUTS: usize = 64;
 const MAX_STAGE_FDS: usize = MAX_STAGE_INPUTS + 1;
 const STAGE_ARG: &str = "--attempt-descriptors";
+#[cfg(test)]
+const TYPED_CONFIG_MODULE: &str = "flow_sdk._local_config_worker";
+#[cfg(test)]
+pub(super) const CONFIG_BATCH: &str = "RUSTFLOW_CONFIG_BATCH_SIZE";
+#[cfg(test)]
+pub(super) const CONFIG_TOKEN: &str = "RUSTFLOW_SECRET_CONFIG_TOKEN";
 
 #[cfg(any(
     feature = "sqlite-deferral-ordinary-candidate",
@@ -60,6 +66,8 @@ pub(super) use deployment_exchange_fixture::TaskLaunchBinding;
 #[derive(Clone, Copy)]
 pub(super) enum Launch<'a> {
     Direct(&'a Path),
+    #[cfg(test)]
+    TypedConfig(&'a ConfigLauncher<'a>),
     #[cfg(feature = "sqlite-deferral-package-candidate")]
     DeferralPackage(&'a Path),
     #[allow(dead_code, reason = "internal launch choice; no public selector")]
@@ -71,12 +79,71 @@ pub(super) enum Launch<'a> {
     DeploymentFixture(&'a DeploymentExchange),
 }
 
+/// Independently provisioned by the private fixture owner. No generic env
+/// overrides or caller-supplied module. The venv and SDK must be owner-trusted.
+#[cfg(test)]
+pub(super) struct ConfigLauncher<'a> {
+    python: &'a Path,
+    batch: &'a std::ffi::OsStr,
+    token: &'a std::ffi::OsStr,
+}
+
+#[cfg(test)]
+impl<'a> ConfigLauncher<'a> {
+    pub(super) fn new(
+        python: &'a Path,
+        batch: &'a std::ffi::OsStr,
+        token: &'a std::ffi::OsStr,
+    ) -> Result<Self> {
+        if !python.is_absolute()
+            || !python.is_file()
+            || [batch, token].into_iter().any(|value| {
+                let bytes = value.as_encoded_bytes();
+                bytes.len() > 4096 || bytes.contains(&0)
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(Self {
+            python,
+            batch,
+            token,
+        })
+    }
+
+    pub(super) fn run(
+        &self,
+        frame: &[u8],
+        started: Instant,
+        lease_until_ms: i64,
+    ) -> Result<AttemptReply> {
+        let deadline = Deadline::for_claim(started, lease_until_ms);
+        parse_reply(&exchange(
+            Launch::TypedConfig(self),
+            TYPED_CONFIG_MODULE,
+            frame,
+            Vec::new(),
+            || deadline.live(),
+            Some(PIPE_LIMIT),
+        )?)
+    }
+}
+
 struct Deadline {
     local: Instant,
     unix_ms: i64,
 }
 
 impl Deadline {
+    fn for_claim(started: Instant, lease_until_ms: i64) -> Self {
+        Self {
+            local: started + Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS)),
+            unix_ms: lease_until_ms
+                .saturating_sub(i64::from(LEASE_MARGIN_MS))
+                .max(0),
+        }
+    }
+
     fn live(&self) -> bool {
         Instant::now() < self.local
             && SystemTime::now()
@@ -181,12 +248,7 @@ pub(super) fn run_launched(
     claim_started: Instant,
     lease_until_ms: i64,
 ) -> Result<AttemptReply> {
-    let deadline = Deadline {
-        local: claim_started + Duration::from_millis(u64::from(LEASE_MS - LEASE_MARGIN_MS)),
-        unix_ms: lease_until_ms
-            .saturating_sub(i64::from(LEASE_MARGIN_MS))
-            .max(0),
-    };
+    let deadline = Deadline::for_claim(claim_started, lease_until_ms);
     run_with(launch, request, stages, || deadline.live(), None)
 }
 
@@ -215,6 +277,10 @@ pub(super) fn run_provider(
     live: impl Fn() -> bool,
 ) -> Result<AttemptReply> {
     if matches!(launch, Launch::Direct(_)) {
+        return Err(Error::Child);
+    }
+    #[cfg(test)]
+    if matches!(launch, Launch::TypedConfig(_)) {
         return Err(Error::Child);
     }
     run_with(launch, request, stages, live, Some(PIPE_LIMIT))
@@ -477,6 +543,20 @@ fn exchange_inner(
                 .args(socket_mode.then_some(STAGE_ARG))
                 .args(fixture_arg)
                 .env_clear()
+                .stderr(Stdio::null());
+            (command, Ownership::Direct)
+        }
+        #[cfg(test)]
+        Launch::TypedConfig(approved) => {
+            if module != TYPED_CONFIG_MODULE || socket_mode || fixture_arg.is_some() {
+                return Err(Error::Child);
+            }
+            let mut command = Command::new(approved.python);
+            command
+                .args(["-I", "-B", "-m", TYPED_CONFIG_MODULE])
+                .env_clear()
+                .env(CONFIG_BATCH, approved.batch)
+                .env(CONFIG_TOKEN, approved.token)
                 .stderr(Stdio::null());
             (command, Ownership::Direct)
         }

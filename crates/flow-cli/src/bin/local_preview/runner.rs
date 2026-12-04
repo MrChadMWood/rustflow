@@ -70,6 +70,9 @@ mod provider_attempt;
 mod recovery;
 #[path = "store.rs"]
 mod store;
+#[cfg(test)]
+#[path = "typed_config.rs"]
+mod typed_config;
 #[path = "wire.rs"]
 mod wire;
 #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
