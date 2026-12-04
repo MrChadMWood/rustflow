@@ -658,6 +658,8 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
     assert!(sources[0].exists());
 
     forged_materialization_controls(store, record);
+    let reader = Snapshot::open(&path, store.profile).unwrap();
+    assets::exact_upstream::assert_collection_frontier(&reader, &owner, &completed, proof);
     eprintln!(
         "collector_downstream_controls=COMPLETE members={} source_restored=true",
         members.len(),
