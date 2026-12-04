@@ -157,8 +157,7 @@ producer's `related_task_path`, with the corresponding `ERROR` and
 instantiation ranges. Passive inspection can recover the same report from
 retained captures; missing call geometry does not produce guessed ranges.
 Giving the producers distinct asset keys permits the composition without
-changing their task paths. This diagnostic does not cover partition or mapping
-conflicts.
+changing their task paths.
 
 Changed implementation bytes under unchanged coordinates refuse with
 `BLUEPRINT_LOCK_MISMATCH`. Required validation failure refuses with
@@ -166,6 +165,41 @@ Changed implementation bytes under unchanged coordinates refuse with
 with `STALE_BLUEPRINT_VALIDATION_AUTHORIZATION`. Prepare changed bytes and obtain
 new explicit construction authorization and successful validation before use.
 Old historical PASS remains historical evidence, not renewed execution authority.
+
+### Generated mapping references and declaration limits
+
+A Python blueprint can use `OutputRef.mapped(relation_id)` on a generated
+consumer input. That call selects one content-addressed `partition_mapping`
+revision for one DATA binding; it does not declare, merge, or replace a mapping.
+Different inputs can select different revisions. Registering two relations over
+the same endpoint spaces is not a conflict either: their exact IDs distinguish
+them. Neither a duplicate task path nor a duplicate asset key tests a mapping
+conflict.
+
+`partition_predecessors` is a single map on the enclosing DAG (or the root of
+prepared YAML), not a set of declarations contributed by each blueprint.
+Blueprint expansion publishes task calls and exports into that DAG; it does
+not merge partition groups or policies. The private prepared-Python
+producer/consumer fixture submits a generated DATA binding and a typed
+predecessor group to the existing native Definition validator. Both matching
+relation IDs independently pass through ordinary DAG lowering and execute their
+pinned predecessor edge. Substituting either registered ID for the other on
+one side of the private builder proposal refuses with
+`PREDECESSOR_INPUT_CONTRACT_MISMATCH` before Definition publication or task
+admission. The refusal fixture submits the typed group at that boundary because
+ordinary Python lowering checks agreement first. This is a cross-reference
+check, not a merge diagnostic. It has no pair of mapping-declaration source
+ranges.
+
+To cover the mapping part of R32-S19 publicly, generated contributions need an
+explicit shared, normalized binding key and separate, source-attributed
+declarations of the exact relation and partition revision(s) being bound.
+The existing Definition lowering must see both declarations before collapsing
+them to one binding: matching identities or disjoint keys can compose, while
+different pins at one key must refuse in either input order. The diagnostic
+needs both original captured declaration ranges, not inferred task-call or
+registry-record locations. No installed generated-declaration merge or
+two-location mapping diagnostic is demonstrated here.
 
 ### Native external-effect composition
 

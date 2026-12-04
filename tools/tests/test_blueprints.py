@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -138,6 +139,8 @@ class NativeBlueprints(unittest.TestCase):
         args = source_argv(self, operation, intent, trust, interpreter)
         if operation != "inspect":
             args.append("--prepared-project")
+        if operation == "run":
+            args.extend(getattr(self, "partition_args", ()))
         return args
 
     call = call_source
@@ -452,6 +455,244 @@ class NativeBlueprints(unittest.TestCase):
 
     def test_distinct_generated_task_paths_cannot_produce_same_asset(self):
         self.check_generated_producer_collision(asset_conflict=True)
+
+    def test_generated_predecessor_binding_matches_first_registered_pin(self):
+        self.check_generated_predecessor_match(0)
+
+    def test_generated_predecessor_binding_matches_second_registered_pin(self):
+        self.check_generated_predecessor_match(1)
+
+    def check_generated_predecessor_match(self, index):
+        # Each pin must independently produce a complete workflow on a fresh
+        # workspace; do not mix this check with accumulated history/read cost.
+        relations, prepare_binding = self.generated_predecessor_fixture()
+        relation = relations[index]
+        prepare_binding(index, index)
+        result = self.call("run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        workflow = json.loads(result.stdout)["data"]["workflow"]
+        self.assertEqual(workflow["execution"], "SUCCEEDED")
+        tasks = workflow["tasks"]
+        self.assertEqual(set(tasks), {"state/seed", "state/advance"})
+        output = tasks["state/advance"]["outputs"]["result"]["result"]
+        self.assertEqual(
+            output["payload"]["value"],
+            {"tag": "int", "decimal": str(index * 172800 + 8)},
+        )
+        self.assertEqual(self.marker.read_text().splitlines(), ["seed", "advance"])
+        with database(self.workspace / "metadata.sqlite") as db:
+            ((body,),) = db.execute(
+                "SELECT canonical_body FROM records WHERE domain='definition'"
+            ).fetchall()
+        definition = json.loads(body)
+        group = definition["partition_predecessors"]["balance"]
+        self.assertEqual(group["mapping_relation_id"], relation)
+        advance = next(t for t in definition["tasks"] if t["path"] == "state/advance")
+        self.assertEqual(
+            advance["bindings"]["previous"],
+            dict(
+                kind="output",
+                task_path="state/seed",
+                output_name="result",
+                mapping_relation_id=relation,
+            ),
+        )
+        self.assertEqual(
+            [i["path"] for i in definition["blueprint_provenance"]["instances"]],
+            ["state"],
+        )
+
+    def test_generated_predecessor_binding_refuses_other_registered_group_pin(self):
+        self.check_generated_predecessor_mismatch(0, 1)
+
+    def test_generated_predecessor_group_refuses_other_registered_binding_pin(self):
+        self.check_generated_predecessor_mismatch(1, 0)
+
+    def check_generated_predecessor_mismatch(self, group_index, binding_index):
+        _, prepare_binding = self.generated_predecessor_fixture()
+        prepare_binding(group_index, binding_index)
+        refused = self.call("run")
+        self.assertNotEqual(refused.returncode, 0)
+        result = json.loads(refused.stdout)
+        self.assertIsNone(result["data"])
+        error = result["error"]
+        self.assertEqual(error["code"], "PREDECESSOR_INPUT_CONTRACT_MISMATCH")
+        # Neither the root group nor the mapping selector is currently attributed
+        # by the Definition rejection; a task-call span would not prove either.
+        self.assertFalse(error.get("source_spans"))
+        with database(self.workspace / "metadata.sqlite") as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT count(*) FROM records WHERE domain='definition'"
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT count(*) FROM constructions WHERE state='COMMITTED'"
+                ).fetchone()[0],
+                0,
+            )
+            for table in (
+                "workflows",
+                "runtime_workers",
+                "runtime_admissions",
+                "task_completions",
+            ):
+                rows = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                self.assertEqual(rows, 0, table)
+        self.assertFalse(self.marker.exists())
+
+    def generated_predecessor_fixture(self):
+        """One generated DATA binding, one explicit group, two immutable pins."""
+
+        options = [
+            "--workspace",
+            str(self.workspace),
+            "--profile",
+            str(self.profile),
+            "--candidate-profile",
+            "--json",
+        ]
+
+        def asset(action, operand, *flags):
+            result = subprocess.run(
+                [str(self.flow), "asset", action, str(operand), *options, *flags],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)["data"]
+
+        def register(kind, payload, number):
+            record_id = content_id(kind, payload)
+            record = dict(
+                schema_version=1, record_type=kind, record_id=record_id, payload=payload
+            )
+            document = self.root / "partition-record.json"
+            document.write_text(json.dumps(record))
+            asset("register", document, "--intent", "command:r128:" + f"{number:032x}")
+            self.assertEqual(asset("inspect", record_id)["record"], record)
+            return record_id
+
+        days = [0, 86400, 172800, 259200]
+        # Native finite-space order is canonical typed-value order, not time order.
+        decimals = sorted(map(str, days))
+        members = [dict(day=dict(tag="int", decimal=d)) for d in decimals]
+        space = register("partition_space", dict(axes=["day"], members=members), 100)
+        # A version-1 TZif with no transitions and one UTC local-time type.
+        utc = struct.pack(">4s16x6IiBB4s", b"TZif", 0, 0, 0, 0, 1, 4, 0, 0, 0, b"UTC\0")
+        time_pin = dict(
+            space_revision_id=space,
+            axis="day",
+            tzif_hex=utc.hex(),
+            start_utc="0",
+            end_utc="345600",
+        )
+        axis = register("partition_time_axis", time_pin, 101)
+        pairs = [
+            [decimals.index(str(days[offset + i])) for i in range(2)]
+            for offset in (0, 2)
+        ]
+        relations = []
+        for index, pair in enumerate(pairs):
+            relation = dict(
+                source_space_revision_id=space,
+                target_space_revision_id=space,
+                pairs=[pair],
+            )
+            relations.append(register("partition_mapping", relation, 102 + index))
+        self.assertNotEqual(relations[0], relations[1])
+        self.tasks.write_text(f"""from pathlib import Path
+from flow_sdk import context_ref, task
+@task
+def seed(at):
+    with Path({str(self.marker)!r}).open('a') as out:
+        out.write('seed\\n')
+    return at['values']['day'] + 7
+@task
+def advance(previous, at):
+    assert previous == at['values']['day'] - 86400 + 7
+    with Path({str(self.marker)!r}).open('a') as out:
+        out.write('advance\\n')
+    return previous + 1
+def build(config, inputs, construction_inputs):
+    at = context_ref('partition_key')
+    first = seed(at)
+    return {{'result': advance(first.mapped(config['relation']), at)}}
+""")
+        digest = "sha256:" + hashlib.sha256(self.tasks.read_bytes()).hexdigest()
+        manifest = manifests(digest)[1]
+        manifest.update(
+            name="state",
+            validators=[],
+            documentation="Generate a seed and one mapped predecessor DATA binding.",
+            config_schema={
+                "type": "object",
+                "properties": {"relation": {"type": "string"}},
+                "required": ["relation"],
+                "additionalProperties": False,
+            },
+        )
+        self.registry.write_text(json.dumps([manifest]))
+
+        def prepare_binding(group_index, binding_index):
+            group = dict(
+                axis_binding_id=axis,
+                mapping_relation_id=relations[group_index],
+                grain="DAY",
+                start_local_seconds=str(days[group_index * 2]),
+                end_local_seconds=str(days[group_index * 2] + 172800),
+                state_tasks=("state/advance", "state/seed"),
+                state_output_name="result",
+                predecessor_input_name="previous",
+            )
+            entry = self.root / "entry.py"
+            matched = group_index == binding_index
+            group_argument = (
+                ", partition_predecessors={'balance': group}" if matched else ""
+            )
+            # For refusal only, submit the typed group at the existing private
+            # builder/validator seam. The Python convenience check would stop a
+            # mismatched group before it could exercise the native Definition.
+            attach = (
+                ""
+                if matched
+                else "    payload['partition_predecessors'] = {'balance': group.as_dict()}\n"
+            )
+            entry.write_text(f"""from flow_sdk import DAG, PredecessorGroup
+from flow_sdk.blueprint import Registry
+def build_definition(context):
+    group = PredecessorGroup(**{group!r})
+    with DAG('predecessor_pins'{group_argument}) as workflow:
+        Registry.captured().instantiate('local.state@v1', instance_id='state',
+            config={{'relation': {relations[binding_index]!r}}}, inputs={{}}, construction_inputs={{}})
+    payload = workflow.definition(context)
+{attach}    return payload
+""")
+            self.source.unlink(missing_ok=True)
+            prepare(
+                entry,
+                [("tasks", self.tasks)],
+                [],
+                self.source,
+                blueprint_registry=self.registry,
+            )
+            assignments = {}
+            for path, member in zip(
+                ("state/seed", "state/advance"), pairs[group_index]
+            ):
+                assignments[path] = dict(
+                    space_revision_id=space,
+                    member_index=member,
+                    time_axis_binding_id=axis,
+                )
+            document = self.root / "assignments.json"
+            document.write_text(json.dumps(assignments))
+            self.partition_args = ["--task-partitions", str(document)]
+
+        return relations, prepare_binding
 
     def check_generated_producer_collision(self, *, asset_conflict):
         paths = {
