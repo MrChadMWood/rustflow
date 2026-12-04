@@ -163,6 +163,23 @@ scopes and repeat keys. Unknown predecessors return `None` without consuming
 an attempt, key or scope. A newer confirmation can satisfy the same retained
 plan across runs. Reservation still requires a separate fresh dispatch grant.
 
+The focused P27 SQLite journey covers strict wait-for-repair for two
+consecutive day-labelled nonempty captures. Wednesday's destination write
+commits, but native acceptance rejects a mismatched receipt. Cancellation
+preserves the original attempt as a recovery hold. With a different run,
+worker, and nonoverlapping write scope, Thursday still cannot reserve and has
+no attempt or confirmed input. Neither a destination receipt by itself nor a
+rejected operator reconciliation advances native progress. Only audited
+reconciliation against the exact original terminal inbox record enables
+Thursday's first admission. A read-only reopen finds both native receipts
+and their exact consumed-input links. This is a native capture-order check,
+not a dense-calendar gate, repair of a terminal `AcceptedFailure`, or
+installed operator qualification. Run:
+
+```sh
+cargo test --offline --locked --jobs 1 -p flow-store --lib native_task::capture_order::tests
+```
+
 Unqualified protected consumption and combined claims cannot reserve in an
 ordered scope. Legacy confirmation-only claims are refused in an ordered
 file because those declarations are unscoped. Ordinary tasks and independently
