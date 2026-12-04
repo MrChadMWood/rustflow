@@ -192,8 +192,9 @@ setup. It reuses the stock HTTPS MinIO fixture and supervised provider callback.
 Only this fixture mode provisions a PUT-only producer and a
 `GetObjectVersion`-only reader for the same exact managed key. The ordinary
 shared-worker fixture keeps its existing policy. The reader and provider run as
-distinct mapped nonroot UIDs. The observation caller runs from a fresh
-installation; only setup and inspection use a Rust test executable.
+distinct mapped nonroot UIDs. The observation caller and the passive
+`flow observation` commands run from a fresh installation; only initialization
+and registration use a Rust test executable.
 No PostgreSQL, worker, wheel or task execution is needed.
 
 Use a clean assigned checkout, a dedicated run directory, absolute CPython 3.14
@@ -218,10 +219,12 @@ mkdir "$r/tmp"
 export TMPDIR="$r/tmp" CARGO_TARGET_DIR="$r/target" CARGO_INCREMENTAL=0
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 cargo install --offline --locked --debug -j2 --path crates/flow-cli \
-  --features operator-observation-reader --bin flow-observation-reader --root "$r/install"
+  --features operator-observation-reader --bin flow-observation-reader --bin flow \
+  --root "$r/install"
 cargo test --offline --locked -j2 -p flow-runtime --test installed_observation_setup \
   --no-run --message-format=json >"$r/setup.jsonl"
 export RF_M501_INSTALLED_READER="$r/install/bin/flow-observation-reader"
+export RF_M501_FLOW="$r/install/bin/flow"
 RF_M501_SETUP=$("$PYTHON" -Ic '
 import json, sys
 paths = [x["executable"] for line in open(sys.argv[1]) if
@@ -233,6 +236,7 @@ print(path)
 export RF_M501_SETUP
 export RF_M501_INSTALLED_READER_SHA256=$(sha256sum "$RF_M501_INSTALLED_READER" | cut -d' ' -f1)
 export RF_M501_SETUP_SHA256=$(sha256sum "$RF_M501_SETUP" | cut -d' ' -f1)
+export RF_M501_FLOW_SHA256=$(sha256sum "$RF_M501_FLOW" | cut -d' ' -f1)
 "$PYTHON" -I -B -c \
   'import sys; sys.path.insert(0, "."); from tools.tests.installed_observation_reader import main; main()'
 ```
@@ -242,8 +246,10 @@ the 633-byte payload before upload. It checks that the two provider versions
 are distinct and only the second is latest, and requires one actual GET with
 the older `versionId` and expected-owner header. It verifies
 the exact bytes and digests of all three indexed occurrences and replays the
-same receipt after the provider exits and its socket is removed. It does not
-probe denied writes or issue an unversioned GET.
+same receipt after the provider exits and the socket, provider configuration
+and staging payload are removed. The public CLI opens the same metadata
+workspace in separate processes, with execution and publication outcomes both
+`NOT_APPLICABLE`. It does not probe denied writes or issue an unversioned GET.
 
 ## Passive catalog handoff
 
@@ -360,19 +366,28 @@ seal. `ArtifactRef::s3` and `sealed_s3::register` cannot establish its origin.
 #### Metadata-only replay and refusal
 
 Once the provider is offline, a permitted operator can recover the exact
-receipt and compare its applied progress with the existing read commands:
+receipt and compare its applied progress using the public `flow` binary. The
+deployment supplies the observation workspace and its profile, and the
+catalog/source/turn intent IDs returned by its provisioner. No storage
+authority is passed to these read commands:
 
 ```sh
 flow observation intent --json --candidate-profile --profile "$PROFILE" \
   --workspace "$WORKSPACE" --intent "$TURN_INTENT"
+flow observation indexed-inspect --json --candidate-profile \
+  --profile "$PROFILE" --workspace "$WORKSPACE" --catalog "$CATALOG_INTENT"
 flow observation indexed-lineage-snapshot --json --candidate-profile \
   --profile "$PROFILE" --workspace "$WORKSPACE" --catalog "$CATALOG_INTENT" \
   --source-intent "$SOURCE_INTENT"
 ```
 
-`indexed-inspect` shows a reported `COMPLETE` with `native_authority:false`.
-The lineage snapshot ties applied progress to the same receipt at one
-observation cut. This fixture declares no edge claims; for the static exporter,
+For the 633-byte fixture, `intent` returns the sealed version and all three raw
+occurrences; `indexed-inspect` shows `test/build` with a reported `COMPLETE`
+and `native_authority:false`. The source-scoped lineage snapshot ties both its
+latest turn and closed applied progress to that same `APPLIED` receipt, even
+though the reader endpoint is gone. Selecting the turn as a source fails scope
+validation; attaching a provider version override to the intent lookup fails
+argument validation. This fixture declares no edge claims; for the static exporter,
 use the same [source-scoped handoff](../../crates/flow-cli/src/commands/catalog/observed.rs).
 Its separate observation cut must survive export independently of native
 catalog state. Raw receipt access is for authorized operators; the static
@@ -399,20 +414,26 @@ The earlier installed evidence at `04670f9a` covers the private reader journey;
 the changed upload-to-seal fixture needs composed installed verification on
 its own exact cut.
 
-Build and export `RF_M501_SETUP` using the setup-only Cargo and executable
-discovery commands above. With the provisioned Botocore 1.44.10 directory and
-no services, run the offline enrollment fixture and private reader regression:
+Use the three staged executable paths and digests above, and the provisioned
+Botocore 1.44.10 directory, to run the composed fixture without a service. The
+offline case substitutes SDK HTTP responses: the owner gets a PUT
+acknowledgement for `retained~v/1+=`, the modeled latest version differs, and
+the distinct Linux role processes use the actual provider IPC in a fresh user
+and network namespace. The one-use provider peer doesn't need an HTTP daemon.
+The four enrollment cases also exercise acknowledgement and registration refusal.
 
 ```sh
-PYTHONPATH="$NATIVE_PROVIDER_FIXTURE_DEPS" python3 -B -m unittest -v \
-  tools.tests.observation_enrollment_offline
+PYTHONPATH="$NATIVE_PROVIDER_FIXTURE_DEPS" "$PYTHON" -B -m unittest -v \
+  tools.tests.observation_retained_provider_offline tools.tests.observation_enrollment_offline
 cargo test --offline --locked -j2 -p flow-runtime --lib \
   --features operator-observation-reader provider_read::tests
 ```
 
-The enrollment fixture substitutes an HTTP response before transport, exercises
-the actual SDK version parsing and registers the resulting seal in SQLite. The
-reader regression from `c1c89e27` exercises private frame validation,
-exact-version IPC and receipt replay with an in-process provider peer. These
-checks do not exercise live role credentials or the full R32-G / R32-S20
-matrix. The separate installed recipe remains the live provider check.
+The private reader regression exercises frame validation, exact-version IPC and
+receipt replay with an in-process provider peer. Before claiming installed
+support for this composition, run the disposable installed recipe on the exact
+integrated source with the authorized, separately provisioned HTTPS roles and
+a newer version at the sealed key. The proof must run the same public CLI
+inspection and replay after removing the provider; the mocked HTTP case and
+prior private-reader results do not qualify that provider service or the full
+R32-G / R32-S20 matrix.
