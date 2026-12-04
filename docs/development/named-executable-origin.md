@@ -339,6 +339,64 @@ source-built; this is not evidence of installed public construction or dispatch.
 The separate frozen `34afd347` cut predates the installed operator; its
 qualification does not transfer to the `61cfb7c2` composition or this decision.
 
+### Owner-private receipt status
+
+Call the wheel's native binary directly on Linux (not the `flow` shim):
+
+```sh
+"$site_packages/flow_sdk/_bin/flow-local" __named_sqlite_status \
+  "$absolute_native_db" "$namespace" "$original_incarnation" \
+  "$original_run" "$original_revision" "$producer_task" "$consumer_task"
+```
+
+The trusted owner supplies the original database path, deployment
+namespace/incarnation, and both original invocation IDs from its retained
+execution binding. This pair shares one run and one native revision; pass those
+once, followed by the producer and consumer task keys in that order. Retain
+the binding at provisioning before any claim, independently of the launch
+reply. If the binding was not retained, there is no recovery by scanning the
+database, rereading a selection or rebuilding the origin. Do not relay
+untrusted operands to this owner-only entry. The absolute database path must
+pass the existing private path checks (trusted ancestors, owner-only
+directory and regular owner-private database, no symlinks).
+
+The reply contains `deployment`, `producer_invocation`, `consumer_invocation`,
+the retained `edge` (`slot` and `parameter`), and confirmed `producer` and
+`consumer` receipts. `outputs` maps slots to accepted artifact references;
+`result` contains the accepted consumer codec and reference. Unconfirmed
+receipts and their outputs/result are `null`. A mismatched deployment, pair
+or conflicting record fails rather than looking up a substitute.
+
+Status opens only the existing SQLite store in read-only mode. It checks the
+active original deployment and exact receipts in one store snapshot. It does
+not open the workspace, source, CAS, interpreter or launch configuration.
+SQLite may use WAL sidecars for coordination; no task or acceptance state is
+changed. Confirmation is not a check that artifact bytes are still available.
+A missing receipt is unresolved, not proof of non-start or permission to
+claim, replay, or retry. This is neither public status nor a dispatch control.
+
+For the installed status check, build a Linux preview wheel from the exact
+clean source cut (`python3 -B tools/build_local_preview.py --offline --jobs 2
+--out-dir /absolute/output/directory`) and run:
+
+```sh
+TMPDIR=/tmp/opencode CARGO_BUILD_JOBS=2 \
+  RF_NAMED_OPERATOR_WHEEL=/absolute/path/to/exact.whl \
+  RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python3.13 \
+  PYTHONPATH=python:tools/tests python3 -B -m unittest \
+  test_named_installed_operator.NamedInstalledOperator.test_wheel_installed_named_status_reads_original_partial_and_complete
+```
+
+Use HEAD's wheel for this check, not the earlier execution-only wheel. The
+fixture installs offline into a fresh venv, retains both original bindings
+at provisioning, and makes the workspace and both CAS roots unavailable
+before invoking status. The complete acceptance comes from the installed
+operator; the existing source-built rollback fixture leaves only the
+producer accepted in a separate deployment. Both status reads use the
+installed `flow-local`. The test checks exact receipts and references,
+rejection of changed bindings and non-private paths, shim refusal, and
+unchanged database bytes and worker trace.
+
 ## Public dispatch decision
 
 **Expose selection of a reviewed retained execution, not the private
@@ -486,8 +544,9 @@ missing peer pin or conflicting receipt refuses, not repairs.
 input; the YAML path projects `result` to a task-only binding. Wire the run
 selector to the trusted retained construction and deployment approval, the
 existing native submit/claim/acceptance writers, a production-owned typed
-launch handoff with cutoff, and a passive status reader for partial or lost
-replies. Do not wrap the private fixture command. Exercise the public installed
+launch handoff with cutoff, and a public retained-reference adapter for passive
+status after partial or lost replies. Do not wrap the private fixture command.
+Exercise the public installed
 path on an exact composed wheel: positive `right → payload → 42`, unauthorized
 and substituted selections with no launch, ambiguous producer/consumer
 acceptance and partial reopen with no second body execution. Current installed

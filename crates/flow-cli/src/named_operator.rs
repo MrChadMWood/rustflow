@@ -5,7 +5,7 @@ use crate::private_operator_config::{
 };
 use flow_model::{
     Error,
-    native_task::{Deployment, TaskCommands},
+    native_task::{Deployment, InvocationId, TaskCommands},
     profile,
     result_bundle::{ProposedOutcome, ReturnValue},
     workflow::partitions::ports::{TaskOwner, TaskPort},
@@ -31,6 +31,87 @@ use std::{
 
 const CONFIG: Error = Error("INVALID_NAMED_OPERATOR_CONFIG");
 const NATIVE: Error = Error("NAMED_OPERATOR_NATIVE_REFUSED");
+
+/// Observe an owner's already-retained binding. Do not take the launch
+/// config here: even its construction selector requires opening source.
+pub(crate) fn status(args: &[OsString]) -> Result<Value, Error> {
+    const ARGUMENTS: Error = Error("INVALID_ARGUMENTS");
+    let [
+        db,
+        namespace,
+        incarnation,
+        run,
+        revision,
+        producer_task,
+        consumer_task,
+    ] = args
+    else {
+        return Err(ARGUMENTS);
+    };
+    let text = |arg: &OsString| arg.to_str().map(str::to_owned).ok_or(ARGUMENTS);
+    let expected = Deployment {
+        namespace: text(namespace)?,
+        incarnation: text(incarnation)?,
+    };
+    if expected.namespace != local_preview::NAMESPACE {
+        return Err(NATIVE);
+    }
+    // Both retained IDs have the same run and revision for this bounded route.
+    let producer = InvocationId {
+        run: text(run)?,
+        revision: text(revision)?,
+        task: text(producer_task)?,
+    };
+    let consumer = InvocationId {
+        task: text(consumer_task)?,
+        ..producer.clone()
+    };
+    let db = Path::new(db);
+    let uid = rustix::process::geteuid().as_raw();
+    validate_private_database(db, uid).map_err(|_| CONFIG)?;
+    private_directory(db.parent().ok_or(CONFIG)?, uid)?;
+    let native = SqliteTaskStore::open_read_only(db).map_err(|_| NATIVE)?;
+    let status = native
+        .read_sdk_named_status(&expected, &producer, &consumer)
+        .map_err(|_| NATIVE)?;
+    let outputs = status.producer.as_ref().map(|(_, bundle)| {
+        bundle
+            .proposal()
+            .slots()
+            .iter()
+            .map(|(slot, reference)| (slot.clone(), reference.to_value()))
+            .collect::<serde_json::Map<_, _>>()
+    });
+    let result = status
+        .consumer
+        .as_ref()
+        .map(|(_, bundle)| -> Result<Value, Error> {
+            let reference = managed_reference(bundle.proposal())?;
+            Ok(json!({"codec": status.consumer_codec, "reference": reference}))
+        })
+        .transpose()?;
+    Ok(json!({
+        "deployment": expected,
+        "producer_invocation": producer,
+        "consumer_invocation": consumer,
+        "producer": status.producer.map(|(receipt, _)| receipt),
+        "consumer": status.consumer.map(|(receipt, _)| receipt),
+        "edge": {"slot": status.input.slot(), "parameter": status.input.parameter()},
+        "outputs": outputs,
+        "result": result,
+    }))
+}
+
+fn managed_reference(proposal: &ProposedOutcome) -> Result<Value, Error> {
+    let ProposedOutcome::Succeeded {
+        returned: Some(ReturnValue::Artifact(result)),
+        ..
+    } = proposal
+    else {
+        return Err(NATIVE);
+    };
+    Ok(result.to_value())
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,13 +244,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         .lookup_sdk_named_consumer(&expected, &origin, &consumer_receipt.completion.commit)
         .map_err(|_| NATIVE)?
         .ok_or(NATIVE)?;
-    let ProposedOutcome::Succeeded {
-        returned: Some(ReturnValue::Artifact(result)),
-        ..
-    } = result.proposal()
-    else {
-        return Err(NATIVE);
-    };
+    let result = managed_reference(result.proposal())?;
     let outputs = named
         .proposal()
         .slots()
@@ -184,6 +259,6 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     Ok(json!({
         "producer": producer_receipt, "consumer": consumer_receipt,
         "outputs": outputs, "edge": {"slot": plan.selected_slot, "parameter": plan.parameter},
-        "result": {"codec": plan.consumer_result, "reference": result.to_value()},
+        "result": {"codec": plan.consumer_result, "reference": result},
     }))
 }

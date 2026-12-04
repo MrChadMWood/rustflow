@@ -46,8 +46,8 @@ class NamedPlanConstruction(unittest.TestCase):
                     path.mkdir()
                     probes[slot] = self.check_construction(path, slot)
             if probes.keys() == {"left", "right"}:
-                left, _, left_capture = probes["left"]
-                right, retained, capture = probes["right"]
+                left, _, left_capture, _ = probes["left"]
+                right, retained, capture, _ = probes["right"]
                 # Both are genuine committed constructions, but the left
                 # authority cannot replay or replace the retained right pair.
                 self.assert_refused([*left[:-1], right[-1]], "NAMED_NATIVE_REPLAY")
@@ -60,13 +60,13 @@ class NamedPlanConstruction(unittest.TestCase):
 
     def test_retained_sdk_right_slot_takes_only_first_producer_attempt(self):
         with tempfile.TemporaryDirectory(prefix="named-producer-attempt-") as tmp:
-            native, _, capture = self.check_construction(Path(tmp), "right", verify_loader=False)
+            native, _, capture, _ = self.check_construction(Path(tmp), "right", verify_loader=False)
             self.check_producer_attempt(native, capture[1])
 
     def test_sdk_named_journey_accepts_exact_selected_managed_result(self):
         with tempfile.TemporaryDirectory(prefix="named-producer-journey-") as tmp:
             path = Path(tmp)
-            native, _, _ = self.check_construction(path, "right", verify_loader=False)
+            native, _, _, _ = self.check_construction(path, "right", verify_loader=False)
             cas = path / "cas"
             cas.mkdir(mode=0o700)
             result = self.call([
@@ -101,7 +101,7 @@ class NamedPlanConstruction(unittest.TestCase):
                                          (1, "claimed"))
                     self.assert_refused(command, "NAMED_NATIVE_PREIMPORT_NO_ATTEMPT")
 
-    def check_wheel_installed_named_operator(self):
+    def check_wheel_installed_named_operator(self, *, inspect_status=False):
         with tempfile.TemporaryDirectory(prefix="named-installed-operator-") as tmp:
             path = Path(tmp)
             python = os.environ["RF_NAMED_PLAN_PYTHON"]
@@ -145,7 +145,7 @@ class NamedPlanConstruction(unittest.TestCase):
                 "sys.flags.isolated, sys.flags.no_site, sorted(os.environ)]) + '\\n')\n"
             )
             source = "import json, os, sys\n" + SOURCE.replace("    return ", event + "    return ")
-            setup, retained, _ = self.check_construction(
+            setup, retained, _, projection = self.check_construction(
                 path, "right", verify_loader=False, source_text=source,
             )
             db = setup[-1]
@@ -156,12 +156,11 @@ class NamedPlanConstruction(unittest.TestCase):
             profile = path / "profile.json"
             shutil.copyfile(PROFILE, profile)
             profile.chmod(0o600)
-            with database(db) as sql:
-                (incarnation,) = sql.execute("SELECT incarnation FROM deployment").fetchone()
+            original = self.original_named_binding(db, projection)
             config = json.loads((path / "selection.json").read_text()) | {
                 "version": 1, "workspace": str(workspace), "profile": str(profile),
                 "native_db": str(db), "artifact_root": str(cas),
-                "interpreter": python, "incarnation": incarnation,
+                "interpreter": python, "incarnation": original[0]["incarnation"],
             }
             config_path = path / "operator.json"
             command = [native, "__named_sqlite_operator", config_path]
@@ -221,9 +220,122 @@ class NamedPlanConstruction(unittest.TestCase):
             self.refuse_installed_operator(command, "NAMED_OPERATOR_NATIVE_REFUSED")
             self.assertEqual(marker.read_text(), trace)
 
-    def refuse_installed_operator(self, command, error):
+            if inspect_status:
+                self.check_installed_named_status(native, venv / "bin/flow", setup, original, result)
+
+    def original_named_binding(self, db, projection):
+        # Test provisioner records this once, before any claim. Only the
+        # private test provisioner reads the deployment singleton here.
+        with database(f"file:{db}?mode=ro", uri=True) as sql:
+            namespace, incarnation = sql.execute(
+                "SELECT namespace, incarnation FROM deployment"
+            ).fetchone()
+        return (
+            {"namespace": namespace, "incarnation": incarnation},
+            projection["producer_invocation"]["id"], projection["consumer_invocation"]["id"],
+        )
+
+    def check_installed_named_status(self, native, shim, setup, original, accepted):
+        db = setup[-1]
+        path = db.parent
+        workspace, complete_cas = path / "workspace", path / "installed-cas"
+        partial_db, partial_cas = path / "partial.db", path / "partial-cas"
+        partial_cas.mkdir(mode=0o700)
+        partial_origin = self.call([*setup[:-1], partial_db])
+        partial_binding = self.original_named_binding(partial_db, partial_origin)
+        # Existing source fixture deterministically aborts the consumer's
+        # acceptance transaction; no status or execution bypass in the wheel.
+        self.assert_refused([
+            setup[0], "named-native-journey", *setup[2:-1], partial_db,
+            os.environ["RF_NAMED_PLAN_PYTHON"], partial_cas, "abort-consumer",
+        ], "NAMED_CONSUMER_ACCEPTANCE")
+        with database(f"file:{partial_db}?mode=ro", uri=True) as sql:
+            producer = partial_binding[1]
+            (partial_commit,) = sql.execute(
+                "SELECT commit_id FROM accepted WHERE (run,revision,task) = (?,?,?)",
+                (producer["run"], producer["revision"], producer["task"]),
+            ).fetchone()
+            self.assertEqual(sql.execute("SELECT count(*) FROM accepted").fetchone(), (1,))
+            self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone(), (1,))
+
+        for unavailable in (workspace, complete_cas, partial_cas):
+            unavailable.rename(unavailable.with_suffix(".offline"))
+        marker = path / "workers.jsonl"
+        trace = marker.read_bytes()
+        digests = {file: sha256(file.read_bytes()).digest() for file in (db, partial_db)}
+
+        def command(file, binding):
+            deployment, producer, consumer = binding
+            for field in ("run", "revision"):
+                self.assertEqual(producer[field], consumer[field])
+            return [
+                native, "__named_sqlite_status", file, deployment["namespace"],
+                deployment["incarnation"], producer["run"], producer["revision"],
+                producer["task"], consumer["task"],
+            ]
+
+        outputs = {name: item["reference"] for name, item in accepted["outputs"].items()}
+        for file, binding in ((partial_db, partial_binding), (db, original)):
+            with self.subTest(database=file.name):
+                deployment, producer, consumer = binding
+                observed = self.call(command(file, binding), cwd=path)
+                self.assertEqual(observed["deployment"], deployment)
+                self.assertEqual(observed["producer_invocation"], producer)
+                self.assertEqual(observed["consumer_invocation"], consumer)
+                self.assertEqual(observed["edge"], {"slot": "right", "parameter": "payload"})
+                self.assertEqual(observed["outputs"], outputs)
+                if file == partial_db:
+                    completion = observed["producer"]["completion"]
+                    self.assertEqual(completion["commit"], partial_commit)
+                    self.assertEqual(completion["fence"]["invocation"], producer)
+                    self.assertEqual(completion["fence"]["deployment"], deployment)
+                    self.assertIsNone(observed["consumer"])
+                    self.assertIsNone(observed["result"])
+                else:
+                    for field in ("producer", "consumer", "result"):
+                        self.assertEqual(observed[field], accepted[field])
+                    self.assertEqual(self.call(command(file, binding), cwd=path), observed)
+
+        args = command(db, original)
+        for index, wrong in (
+            (3, "other-namespace"), (4, partial_binding[0]["incarnation"]),
+            (5, "wrong-run"), (6, "sha256:" + "0" * 64), (8, "other-consumer"),
+        ):
+            with self.subTest(operand=index):
+                changed = list(args)
+                changed[index] = wrong
+                self.refuse_installed_operator(changed, "NAMED_OPERATOR_NATIVE_REFUSED", cwd=path)
+        self.refuse_installed_operator(
+            [*args[:-2], args[-1], args[-2]], "NAMED_OPERATOR_NATIVE_REFUSED", cwd=path,
+        )
+        for malformed in (args[:-1], [*args, "extra"]):
+            self.refuse_installed_operator(malformed, "INVALID_ARGUMENTS", cwd=path)
+        absent, link = path / "absent.db", path / "symlink.db"
+        link.symlink_to(db)
+        for invalid in (absent, link, db.name):
+            self.refuse_installed_operator(
+                command(invalid, original), "INVALID_NAMED_OPERATOR_CONFIG", cwd=path,
+            )
+        mode = db.stat().st_mode & 0o777
+        db.chmod(0o644)
+        try:
+            self.refuse_installed_operator(args, "INVALID_NAMED_OPERATOR_CONFIG", cwd=path)
+        finally:
+            db.chmod(mode)
+        public = subprocess.run(
+            [shim, *args[1:]], cwd=path, capture_output=True, timeout=10,
+            env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertNotEqual(public.returncode, 0, public.stdout)
+        for file, digest in digests.items():
+            self.assertEqual(sha256(file.read_bytes()).digest(), digest)
+        self.assertEqual(marker.read_bytes(), trace)
+        for unavailable in (workspace, complete_cas, partial_cas, absent):
+            self.assertFalse(unavailable.exists(), unavailable)
+
+    def refuse_installed_operator(self, command, error, *, cwd=None):
         result = subprocess.run(
-            command, cwd=command[-1].parent, capture_output=True, text=True, timeout=20,
+            command, cwd=cwd or command[-1].parent, capture_output=True, text=True, timeout=20,
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout, "")
@@ -242,7 +354,7 @@ class NamedPlanConstruction(unittest.TestCase):
                 "        marker.write('module\\n')\n"
                 + SOURCE.replace("    return ", f"    Path({str(body)!r}).touch()\n    return ")
             )
-            native, _, _ = self.check_construction(
+            native, _, _, _ = self.check_construction(
                 path, "right", verify_loader=False, source_text=observed_source
             )
             for mode in (
@@ -312,7 +424,7 @@ class NamedPlanConstruction(unittest.TestCase):
 
     def test_sdk_preimport_binds_native_attempt_without_releasing_it(self):
         with tempfile.TemporaryDirectory(prefix="named-preimport-") as tmp:
-            native, retained, _ = self.check_construction(Path(tmp), "right", verify_loader=False)
+            native, retained, _, _ = self.check_construction(Path(tmp), "right", verify_loader=False)
             for fault in (None, "lease", "peer", "lease-after-bind", "lost-owner"):
                 with self.subTest(fault=fault):
                     db = native[-1].with_name(f"preimport-{fault}.db")
@@ -545,7 +657,7 @@ class NamedPlanConstruction(unittest.TestCase):
             selection_file.write_text(json.dumps(selector | change), encoding="utf-8")
             self.assert_refused(read, error)
         selection_file.write_text(json.dumps(selector), encoding="utf-8")
-        return native, initial, (read, capture, code)
+        return native, initial, (read, capture, code), result
 
     def native_without_capture(self, command, capture):
         with subprocess.Popen(
