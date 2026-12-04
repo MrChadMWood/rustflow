@@ -1,15 +1,17 @@
 # Two-host ordinary-object fixture readiness (R32-M2-01)
 
-This is an **offline driver handoff** for the cross-host portion of R32-A and
-R32-WP05. The worker and provisioning interfaces below were reviewed at
-`2f52889a`. Checked source `34fc8ea7` passed the separate single-host native
-reserve fixture; the two-host journey has not run.
+This is an **offline operator handoff** for the cross-host portion of R32-A and
+R32-WP05. It extends the checked `e585bd7c` handoff with inputs for the private
+DB-host owner verified at `9c305aee`. The checked `06922758` ordinary named
+Definition change and the single-host native reserve fixture are not evidence
+of independent-host recovery. The two-host journey has not run.
 
 Run from the fixture checkout:
 
 ```sh
 python3 -I -B tools/cross_host_fixture.py              # missing assigned inputs
 python3 -I -B tools/cross_host_fixture.py --example    # annotated by kind as synthetic JSON
+python3 -I -B tools/cross_host_fixture.py --example-plan  # exact synthetic native plan bytes
 python3 -I -B tools/cross_host_fixture.py --example --handoff  # positive host A/B input and action contract
 python3 -I -B tools/cross_host_fixture.py --demo       # exact, wrong-version and unknown vectors
 python3 -B -m unittest tools.tests.test_cross_host_fixture
@@ -27,8 +29,13 @@ Only that explicitly named local JSON file is read. No paths declared in the
 file are opened and no host, endpoint, digest or credential is discovered.
 The digest fields identify separately reviewed artifacts or evidence; they
 are not remote evidence, signatures or trust established by this preflight.
-The labels are references, **never** passwords, DSNs, AWS credentials or SSH
-keys. Even a valid operator-input file reports `live_ready: false`.
+`plan` hashes the exact bytes; `revision` is the invocation revision from
+native plan lowering, not that raw hash. Pin both from the same selected plan.
+`namespace`, `incarnation`, `server_run`, database and registration role in
+this profile are nonsecret identity pins using the fixture's restricted label
+syntax. Other binding/route labels refer to independently reviewed operator
+inputs, **never** passwords, DSNs, S3 credentials or SSH keys. Even a valid
+operator-input file reports `live_ready: false`.
 
 ## Inputs and scope
 
@@ -37,40 +44,87 @@ keys. Even a valid operator-input file reports `live_ready: false`.
 | Allocated producer host and a different replacement host | Distinct allocation and installation review, disjoint absolute venv paths, distinct per-host measured decoder origin, same reviewed SDK wheel/codec and planned source. This fixture uses CPython 3.14 on Linux x86-64; it does not redefine the Python 3.13+ target. Bind each measured path-local origin to its own launch, not to the producer receipt or the other host's origin digest. Actual isolation, no shared producer mounts, and credential nonaccess still need host-side evidence. |
 | One disposable PostgreSQL 16 cluster/server run and one HTTPS versioned bucket | Single database/deployment and bucket binding across both legs; versioning enabled, pinned trust inputs, and documented route reviews for native PostgreSQL, provider HTTPS and the assigned publication transport from each host; recovery needs PostgreSQL only. Cluster identity, server identity, endpoint availability, versioning and ACLs must be verified on the allocated services later. |
 | Per-host launch, claim/renewal/acceptance, provider and mediated publication references; B's input discovery/replay and separate recovery-launcher/discovery/replay | B's `input-discovery` and `input-replay` feed the consumer grant's `discovery` and `replay`; B's `discovery` and `replay` are reserved for the independent metadata caller. The mapping requires distinct references for all these bindings. The operator must verify that they resolve to disjoint scoped credentials and that no admin/issuer secret is supplied to either worker or recovery. |
-| Dedicated server-run budget and separate assignment references | Three producer-worker starts, three producer-publication starts, five consumer-worker starts including discovery/replay, three consumer-publication starts, and two independent recovery starts. Include explicit setup/admin/health allowance separately. These are finite source counts, not simultaneous slot counts or proof of reserved capacity; no implicit retries/reconnects. Use separately allocated attempts for fault vectors. |
+| Private registration owner on the DB host | DB-host allocation, PostgreSQL system identifier, database OID/name, full Unix peer socket path and peer role, independently pinned `DbHostTarget`, importer review digest, native invocation and one registration startup reservation. Resolve the pins from service-owner inventory, not the launch request. The peer socket/owner, reviewed synchronous importer and live debit must be local to the joined launch; its ACK is not a remote launch token. |
+| Dedicated server-run budget and separate assignment references | One reserved producer-registration start in addition to three producer-worker starts, three producer-publication starts, five consumer-worker starts including discovery/replay, three consumer-publication starts, and two independent recovery starts. Separately budget bootstrap, bounded operator checks, B's maintenance probe, exact retirement if outstanding, and every old-route denial probe. The synthetic overhead number is illustrative, not a complete live probe allocation. Starts are not simultaneous slot counts or proof of reserved capacity; no retries, refunds or implicit reconnects. |
+| Maintenance process boundary and capability review | The reference must resolve to a service owner able to fence pre-authentication TCP and Unix peer startup, account for already admitted channels/processes and completely stop/reap the assigned PostgreSQL service generation. A reviewer must also approve isolated same-cluster restart, stale-specific denial with fresh service reachable, and post-restart independent B recovery. No role available to A/B workers or recovery may hold this control. |
 
 ## Positive handoff: `exact`
 
 `--handoff` projects the validated mapping; it does not resolve any reference.
 The example uses `example-host-0` under `/opt/fixture-a` and `example-host-1`
-under `/srv/fixture-b`. The action order and provisioner inputs are:
+under `/srv/fixture-b`. It shapes the owner join with the DB service on A's
+allocation and distinct DB-host-owner and worker principals. This placement
+can at most test loss/isolation of **A's worker**, not loss of the DB service
+or of all of host A. For a whole-host loss run choose a separate DB-host
+allocation and keep both worker allocations independent of it. The action order
+and provisioner inputs are:
 
 | Action | Host-local inputs and reserved SQL starts |
 | --- | --- |
-| A runs installed `produce` | Operator-local slot **0**; debit **6**: claim, renewal and acceptance once each plus three publication-owner starts. No predecessor, discovery or replay start. The worker grant still has `discovery` and `replay` fields; use non-credentials as in the installed reserve fixture and never supply B's passwords. |
+| A runs installed `produce` | Operator-local slot **0**; debit **7** for a local joined launch: one private registration start, claim/renewal/acceptance once each, and three publication-owner starts. When the DB host is separate, the A slot is **6**, needs a separately confirmed selection, and cannot use the reserved owner start or its live ACK to release A remotely. No predecessor, discovery or replay start. Supply structurally valid noncredentials for the worker's unused `discovery` and `replay` grant fields, never B's passwords. |
 | B independently replays A's receipt | Separate recovery operator-local store, slot **2**; debit **2**: discovery and replay once each. Use A's original native deployment and commit as the lookup, not the recovery slot's generated key. Use B's recovery PostgreSQL route and only its two metadata roles. |
 | B runs installed `consume` | Operator-local slot **1**; debit **8**: claim, renewal, acceptance, input discovery and input replay once each plus three publication-owner starts. The exact plan has `inputs: {"value":"produce"}`; use B's own decoder origin, serving credentials and publication scope. |
 
-These are fixed slots for one disposable case. `AssignmentPlan` takes actual
-`namespace`, `incarnation` and `server_run` after trusted resolution of the
-projected `scope_refs`. With the same scope, the local `AssignmentStore` derives
+These are fixed slots for one disposable case. `AssignmentPlan` takes the
+reviewed identity pins in `scope_refs`, checked against the actual deployment
+before release. With the same scope, the local `AssignmentStore` derives
 the same commit for the same slot even across separate directories or hosts.
 Keep one coordinator-owned allocation of the three indexes and count only the
 assigned index per store; a store's `slots` is the index range and does not
-prevent its trusted local owner from debiting another index. The offline test
-uses the actual `AssignmentStore` and `preselected_startup_budget` to check
-distinct generated keys and the 6/2/8 split. Local cutoff values are generated
-on the actual launch host, never copied between clocks. Fresh fault cases need
-separate allocations; no slot or unused start is refunded.
+prevent its trusted local owner from debiting another index. Generate each
+monotonic cutoff on its actual launch host, separate from the native persisted
+Unix-ms task cutoff. Fresh fault cases and later service generations require
+fresh allocations; no slot or unused start is refunded.
+
+#### Typed owner operands
+
+Trusted fixture code calls
+`tools.cross_host_fixture.producer_operands(metadata, expected_source=selected_source,
+target=provisioned_target, plan_bytes=measured_plan_bytes, task_cutoff_ms=approved_task_cutoff_ms)`.
+The `DbHostTarget` comes from independent service setup. The function refuses
+changed run, deployment, system ID, database OID/name, socket, role or exact
+plan bytes and returns an `AssignmentPlan` and `DbHostRegistration`, **not** a
+debit or an importer. Feed those directly to `SqlEpochAdmission` and its
+`current_assignments().debit(pins.slot, cutoff_ns=local_cutoff_ns, registration=pins)`
+on the joined owner's host. Call `DbHostRegistrationOwner.start_preselected`
+with that live assignment, the same pins and bytes, A's measured decoder,
+unbound private worker grant, local endpoints and fixed worker start callback.
+Follow the [provider owner binding](provider-deadline.md#production-join-for-one-preselected-shared-launch)
+for the importer and grant custody. A missing or mismatched ACK holds the debit;
+it cannot be reloaded, forwarded or used to open B.
+
+The test checks the synthetic plan's declarations through the SDK, consumes
+the typed operands through the real epoch/debit and private owner adapter with
+an injected ACK, and checks the emitted private launch selection and A binding.
+It passes that durable binding and B's separate two-start debit to the
+existing maintenance fixture's replay wrapper with an inert native callback,
+and refuses using the recovery slot's own commit as the lookup. It submits
+B's independently shaped selection through the real preselected launcher and
+rejects A's decoder in B's frame. There is no native
+import, PostgreSQL connection, process launch, provider I/O or actual receipt
+replay in this example. The version/unknown vectors specify assertions, not
+observations.
 
 ### Installed interfaces and live gaps
 
 | Owner | Existing interface and inputs | Still required for a live driver |
 | --- | --- | --- |
-| DB-host operator | `replacement_provision` initializes inventory and emits deployment/cluster identity. `provision_installed_shared_worker_plan` reads `RF_OPERATOR_PLAN` and returns `WORKER_ASSIGNMENT` records containing the native invocation and worker incarnation for `produce` and `consume`. Both use the disposable DB's local peer socket. | Stage the exact reviewed plan and bootstrap once on the DB host. The plan digest is over the same bytes for A and B; don't render different plan source for each host. Check credential isolation on each host separately. Deliver just each approved selection and the measured service identity to its operator. The projected references are neither native IDs nor real artifacts; pin the installed worker, owner, fixture helpers and SDK wheel at the chosen source. |
+| DB-host operator | `replacement_provision` initializes inventory and emits deployment/cluster identity. The joined `DbHostRegistrationOwner` is fresh-plan-only: it installs the exact plan and selects one worker. The separate test fixture `provision_installed_shared_worker_plan` uses `RF_OPERATOR_PLAN` and emits `WORKER_ASSIGNMENT` records for both workers during bootstrap; this is not a retained-plan registration entry. | Allocate the disposable persistent service, operator-controlled peer mapping and private audited in-process importer (not shipped). Choose either the local joined producer or independently confirmed preselection. After a joined producer, B still needs a bounded operator registration against the **retained** plan; the fresh importer and fixture bootstrap cannot be rerun there. For a separate DB host use reviewed preselection provisioning for both workers; don't serialize the live join. Deliver each operator only its measured service identity and its own approved selection. Pin the installed worker, owner, fixture helpers and SDK wheel to the chosen source. |
 | Host A / B launch operators | In [`installed_shared_worker.py`](../../tools/tests/installed_shared_worker.py), `LaunchAssignment.start_preselected` takes the independent plan digest, invocation, worker, predecessor count, local decoder hash and grant. The installed `flow-shared-worker --assigned-stdio OPERATOR_UID OPERATOR_GID` requires that operator's private Unix seqpacket on stdin plus task/provider seqpackets and a publication datagram, in that order. `AttemptProviderOwner.provision_assigned_for_caller` uses the same local debit, ticket and cutoff; the task launcher sends the checked `T2` handoff using its own verified venv and SDK wheel. The grant takes a numeric PostgreSQL socket address, TLS server name, database, CA DER and scoped logins; the provider uses a separately configured HTTPS client, trust roots and scoped versioned-bucket credentials. | Resolve each route to the same disposable deployment and bucket; independently provision local UIDs, endpoints, attempt directories and approved artifacts. Existing TLS and HTTPS fixture setups use loopback relays and shared credentials; the route review has to replace that plumbing and prove isolation. No grant, Unix descriptor, attempt directory, provider secret or producer installation travels to B. |
 | Publication broker and DB-host issuer | Each local broker first binds the worker's acknowledged native fence through `bind_acknowledged`, then uses the one-shot publisher allocation. [`PublicationPort`](../../tools/publication_ssh.py) accepts a provisioned `SshEndpoint` (numeric address/port, fixed user, key and pinned host-key file). `flow-publication-owner --assigned` runs the fixed forced command with the exact persisted fence/scope and a DB-host-local PostgreSQL peer socket; only a fresh success returns the required worker ACK. | Supply a reviewed way for each launch operator to get that exact post-claim scope bound by the DB-host operator before enabling its distinct forced key. `start_broker` in `publication_ssh_postgres.py` assumes a shared `/run/rfpg`, localhost sshd and local access to the owner scope/authorized-key files. Do not make those files shared with workers or add a general remote command path. Caller monotonic cutoffs stay with the local broker; the issuer has its own local budget. |
 | B recovery operator | Native `inventory::reopen` via `FixtureEndpoint::Tls`, then `Acceptance::attach_tls` and `PreparedOrdinary::replay`, each with its own one-use allowance and bounded deadline. Compare the replayed receipt to the original deployment, invocation, commit and exact prepared artifact identity; version and digest are assertion inputs, never a locator in place of the native scope. | `replacement_receipt_caller` hard-codes loopback, `db.fixture.invalid`, `fenced_0`, fixture login names and mapped-UID/filesystem assertions. It offers no independently provisioned B recovery entry. Supply a reviewed bounded caller or a B-local binding that satisfies those assumptions without importing host A's socket/files or sharing B consumer credentials. Recovery gets no provider, publication, launch or peer SQL authority. |
+| PostgreSQL service owner | `SqlEpochAdmission.maintain` and `PostgresMaintenanceControl` consume scoped service observations, not credentials or process control. | Supply the real fence/stop/restart/confirm adapter and its authority over only this disposable service; the [maintenance handoff](postgres-maintenance-access.md) specifies exact role OIDs, routes, owner boundaries, original publisher binding and independent B probe. No production observer is supplied by these fixture inputs. |
+
+For live provisioning, resolve each PostgreSQL route to a numeric address and
+port, pinned TLS server name and DER CA, plus its exact database and login
+name/OID/SCRAM binding. Resolve A's and B's object routes to the pinned HTTPS
+MinIO endpoint/CA, region and versioned bucket, expected owner where required
+by the provider, and scoped provider principals: output PUT and verification
+GET only in their assigned scope; B also needs exact-version GET for the
+accepted predecessor. Keep admin, version creation for the decoy, and issuer
+authority away from the workers. Independently verify that the resolved roles
+are disjoint, have no role assumption path, and cannot use alternate routes.
+Opaque distinct refs alone do not demonstrate any of that.
 
 1. The installed ordinary producer on host A returns `{"count":41}`. Retain
    the original scoped commit, exact version, byte length, digest and native
@@ -87,6 +141,19 @@ separate allocations; no slot or unused start is refunded.
    bucket before this launch, as the installed fixture does, to make a latest
    lookup observable. This needs an operator-only setup allowance; B never
    receives those privileges.
+
+Capture the selected source and artifact hashes, observed host allocations,
+runtime origins, role names/OIDs and endpoint/trust identifiers (no secrets),
+alongside the sanitized command/trace, server run and durable slot/attempt/
+commit records. Include A teardown and B's lack of producer files/credentials,
+the retained receipt/bundle and exact version/length/digest, B's metadata-only
+two-start trace, the exact-version provider GET despite a decoy latest, and
+distinct accepted consumer/outbox counts. For maintenance, separately record
+the attributable old ingress and channel dispositions, complete old-run stop,
+same-database fresh generation, old-specific denial and B's authenticated
+recovery. Unavailable allocation, installer/isolation evidence, provisioner,
+observer or route/role review is a stop condition, not a permission to fill a
+gap with same-host or synthetic data.
 
 ### Separate refusal cases
 

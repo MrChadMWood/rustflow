@@ -1,6 +1,7 @@
 """Offline input contract for one disposable cross-host ordinary-object fixture."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -17,12 +18,13 @@ LINKS = (
     "replacement:postgres", "replacement:objects", "replacement:publication",
     "replacement:recovery-postgres",
 )
-STARTS = {"producer-worker": 3, "producer-publication": 3, "replacement-worker": 5,
+STARTS = {"producer-registration": 1, "producer-worker": 3, "producer-publication": 3, "replacement-worker": 5,
           "replacement-publication": 3, "replacement-recovery": 2}
 BLOCKERS = (
     "No independently allocated second Linux host, host-isolation review, or host-local installation inputs supplied.",
     "No single disposable PostgreSQL cluster/run and versioned HTTPS object allocation with reviewed paths from both hosts supplied.",
     "No owner-reviewed per-host publication transport, disjoint serving/recovery bindings, or reserved start allocations supplied.",
+    "No private synchronous DB-host importer, retained-plan replacement registration, or service-owner fencing capability supplied.",
     "The retained executable recovery fixture hard-codes loopback and the existing launcher assumes local mapped namespaces; "
     "a coordinator-reviewed two-host driver/transport binding is still required.",
 )
@@ -62,14 +64,14 @@ def path(value, where):
 
 
 def preflight(value, *, expected_source=None):
-    data = fields(value, ("kind", "source", "plan", "sdk", "codec", "services", "hosts", "links", "start_assignments",
-                          "isolation_review"), "fixture")
+    data = fields(value, ("kind", "source", "plan", "revision", "sdk", "codec", "services", "hosts", "links", "start_assignments",
+                          "isolation_review", "db_host_owner", "maintenance"), "fixture")
     require(data["kind"] in ("synthetic-example", "operator-input"), "fixture: unknown input kind")
     require(isinstance(data["source"], str) and re.fullmatch(r"[0-9a-f]{40}", data["source"]),
             "fixture: expected full source commit")
     if data["kind"] == "operator-input" or expected_source is not None:
         require(data["source"] == expected_source, "fixture: source differs from the independently selected cut")
-    for key in ("plan", "sdk", "isolation_review"):
+    for key in ("plan", "revision", "sdk", "isolation_review"):
         digest(data[key], key)
     codec = fields(data["codec"], ("id", "version", "max_bytes"), "codec")
     require(codec["id"] == "json" and type(codec["version"]) is int and codec["version"] == 1
@@ -113,13 +115,33 @@ def preflight(value, *, expected_source=None):
     require(len(set(installations)) == 2, "require independent host installation reviews")
     require(len(set(bindings)) == len(bindings), "serving and recovery bindings must be distinct")
 
+    owner = fields(data["db_host_owner"], ("host", "system_identifier", "database_oid", "socket_path",
+                                          "role", "import_review"), "DB-host owner")
+    label(owner["host"], "DB-host allocation")
+    require(owner["host"] != data["hosts"]["replacement"]["id"],
+            "replacement host cannot own the DB-host registration or access its peer socket")
+    for key, limit in (("system_identifier", 2**64), ("database_oid", 2**32)):
+        require(type(owner[key]) is int and 0 < owner[key] < limit, f"DB-host owner: invalid {key}")
+    peer_socket = path(owner["socket_path"], "DB-host peer socket")
+    require(len(str(peer_socket)) <= 107 and re.fullmatch(r"\.s\.PGSQL\.[1-9][0-9]{0,4}", peer_socket.name)
+            and int(peer_socket.suffix[1:]) <= 65535, "DB-host owner: expected full PostgreSQL peer socket path")
+    role = label(owner["role"], "DB-host registration role")
+    require(len(role) <= 63 and len(pg["database"]) <= 63 and role not in bindings,
+            "DB-host registration requires its own peer principal and native database name")
+    digest(owner["import_review"], "private importer review")
+
+    maintenance = fields(data["maintenance"], ("control", "capability_review"), "maintenance")
+    control = label(maintenance["control"], "maintenance process boundary")
+    digest(maintenance["capability_review"], "maintenance capability review")
+    require(control not in (*bindings, role), "maintenance custody must be separate from serving and recovery")
+
     for review in fields(data["links"], LINKS, "link reviews").values():
         digest(review, "link review")
     totals, slots = 0, set()
     for operation, assignment in fields(data["start_assignments"], STARTS, "start assignments").items():
         fields(assignment, ("id", "starts"), operation)
         slot = label(assignment["id"], operation)
-        require(slot not in slots and slot not in bindings, "start assignments must be disjoint")
+        require(slot not in slots and slot not in (*bindings, role, control), "start assignments must be disjoint")
         slots.add(slot)
         require(type(assignment["starts"]) is int and assignment["starts"] == STARTS[operation],
                 f"{operation}: wrong physical startup allowance")
@@ -140,15 +162,20 @@ def handoff(data, *, expected_source=None):
     verified = preflight(data, expected_source=expected_source)
     pg, objects = (data["services"][service] for service in ("postgres", "objects"))
     assignments = data["start_assignments"]
-    # The owner must resolve these reviewed references to the same actual
-    # deployment on both hosts. They are not native identity or TLS fields.
+    # These three nonsecret identity pins must match the operator's separately
+    # measured service and native deployment. Route/binding refs are not grants.
     scope_refs = {field: pg[field] for field in ("namespace", "incarnation", "server_run")}
 
     def serve(host, task, slot, predecessors):
         worker = assignments[f"{host}-worker"]
         publication = assignments[f"{host}-publication"]
+        registration = (
+            assignments["producer-registration"] if task == "produce"
+            and data["db_host_owner"]["host"] == data["hosts"]["producer"]["id"] else None
+        )
         return {
             "task": task,
+            "invocation": {"run": "local-preview-v1", "revision": data["revision"], "task": task},
             "predecessors": predecessors,
             "worker_assignment_ref": worker["id"],
             "publication_assignment_ref": publication["id"],
@@ -156,7 +183,9 @@ def handoff(data, *, expected_source=None):
             "assignment_plan": {
                 "scope_refs": scope_refs,
                 "slots": slot + 1,
-                "sql_starts_per_slot": worker["starts"] + publication["starts"],
+                "sql_starts_per_slot": worker["starts"] + publication["starts"] + (
+                    registration["starts"] if registration else 0
+                ),
                 "stage_bytes_per_slot": 256 * 1024**2,
                 "fds_per_slot": 256,
             },
@@ -165,6 +194,8 @@ def handoff(data, *, expected_source=None):
                 "replay": predecessors, "acceptance": 1,
             },
             "publication_starts": publication["starts"],
+            **({"registration": {"reservation_ref": registration["id"], "starts": registration["starts"],
+                                 "db_host_owner": data["db_host_owner"]}} if registration else {}),
         }
 
     def host_inputs(host, roles, links):
@@ -186,13 +217,19 @@ def handoff(data, *, expected_source=None):
         "source": verified["source"],
         "case": "exact",
         "live_ready": False,
-        "shared": {"plan": data["plan"], "sdk": data["sdk"], "codec": data["codec"],
+        "shared": {"plan": data["plan"], "revision": data["revision"], "sdk": data["sdk"], "codec": data["codec"],
                    "isolation_review": data["isolation_review"], "postgres_refs": pg, "object_refs": objects},
         "order": ["producer", "recovery", "consumer"],
+        "db_host_owner": data["db_host_owner"],
+        "registration_reservation": assignments["producer-registration"],
+        "maintenance": {**data["maintenance"], "service_run": pg["server_run"],
+                        "setup_admin_health_starts": pg["overhead_starts"]},
         "producer": {
             **host_inputs("producer", serving, serving_links),
             "installation": installation("producer"),
             **serve("producer", "produce", 0, 0),
+            "selection": ("local private DB-host ACK" if data["db_host_owner"]["host"] == data["hosts"]["producer"]["id"]
+                          else "separately confirmed selection; DB-host owner startup held, not transferable"),
             "retain": "original deployment, invocation and commit; accepted receipt and exact object identity",
             "before_recovery": "reap producer and remove its private attempt directory",
         },
@@ -217,9 +254,66 @@ def handoff(data, *, expected_source=None):
             "installation": installation("replacement"),
             **serve("replacement", "consume", 1, 1),
             "input": {"value": "produce"},
+            "selection": "independently confirmed worker selection against the retained plan; never reinstall it",
             "lookup": "native claim predecessor; join exact receipt before GET by retained version",
         },
     }
+
+
+def producer_operands(data, *, expected_source, target, plan_bytes, task_cutoff_ms):
+    """Bind resolved, in-memory inputs to the existing typed owner API; no debit.
+
+    `target` is independently provisioned, not copied from the manifest. The
+    caller owns the private importer, launch endpoints and local epoch. This
+    function neither validates native graph semantics nor enables a launch.
+    The reviewed revision is the native parser's result, not the byte digest.
+    """
+    from tools.db_host_owner import DbHostTarget
+    from tools.deployment_assignment import AssignmentPlan, DbHostRegistration
+
+    entry = handoff(data, expected_source=expected_source)["producer"]
+    require("registration" in entry, "joined producer requires a local DB-host launcher; no remote live debit or worker ends")
+    operand = entry["registration"]["db_host_owner"]
+    pg = data["services"]["postgres"]
+    expected = DbHostTarget(pg["server_run"], pg["namespace"], pg["incarnation"], operand["system_identifier"],
+                            operand["database_oid"], pg["database"], operand["socket_path"], operand["role"])
+    require(type(target) is DbHostTarget and target == expected,
+            "DB-host target differs from the reviewed service run, deployment, database, socket or role")
+    require(type(plan_bytes) is bytes and 0 < len(plan_bytes) <= 128 * 1024
+            and sha256_id(plan_bytes) == data["plan"], "DB-host plan bytes differ from the reviewed plan")
+    params = entry["assignment_plan"].copy()
+    assignment = AssignmentPlan(**params.pop("scope_refs"), **params)
+    registration = DbHostRegistration(
+        server_run=target.server_run, namespace=target.namespace, incarnation=target.incarnation,
+        slot=entry["slot"], system_identifier=target.system_identifier, database_oid=target.database_oid,
+        database=target.database, socket_path=target.socket_path, role=target.role, plan_sha256=data["plan"],
+        **entry["invocation"], predecessors=entry["predecessors"], task_cutoff_ms=task_cutoff_ms,
+    )
+    assignment.validate()
+    registration.validate(assignment, entry["slot"])
+    return assignment, registration
+
+
+def sha256_id(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def example_plan():
+    """One synthetic native plan, with the same exact bytes on both legs."""
+    codec = {"id": "json", "version": 1, "max_bytes": 96000}
+    return json.dumps({
+        "version": 1,
+        "source": 'from flow_sdk.local import task\n\n'
+                  '@task(output_codec={"id":"json","version":1,"max_bytes":96000})\n'
+                  "def produce():\n    return {'count': 41}\n\n"
+                  '@task(inputs={"value":"produce"},output_codec={"id":"json","version":1,"max_bytes":96000})\n'
+                  "def consume(value):\n    assert value == {'count': 41}\n    return {'count': 42}\n",
+        "tasks": [
+            {"name": "produce", "inputs": {}, "output_codec": codec},
+            {"name": "consume", "inputs": {"value": "produce"}, "output_codec": codec},
+        ],
+        "artifacts": True,
+    }, separators=(",", ":")).encode("ascii")
 
 
 def expected(case, pin):
@@ -250,15 +344,21 @@ def example():
         return "sha256:" + f"{n:064x}"
     return {
         "kind": "synthetic-example", "source": "2f52889a8625bbf2c642dc2890f3d5d524181a01",
-        "plan": h(1), "sdk": h(2), "isolation_review": h(3),
+        "plan": sha256_id(example_plan()),
+        "revision": sha256_id(b"rustflow/local-preview/plan/v1\0" + example_plan()),
+        "sdk": h(2), "isolation_review": h(3),
         "codec": {"id": "json", "version": 1, "max_bytes": 96000},
         "services": {
             "postgres": {"allocation": "pg-example", "cluster": "cluster-example", "database": "fixture-db",
                          "server_run": "run-example", "namespace": "fixture", "incarnation": "incarnation-example",
-                         "trust": h(4), "major": 16, "start_budget": 24, "overhead_starts": 8},
+                         "trust": h(4), "major": 16, "start_budget": 25, "overhead_starts": 8},
             "objects": {"allocation": "objects-example", "bucket": "fixture-bucket", "trust": h(5),
                         "versioning": "enabled"},
         },
+        "db_host_owner": {"host": "example-host-0", "system_identifier": 1234, "database_oid": 3245,
+                          "socket_path": "/synthetic/pg/.s.PGSQL.5432", "role": "registration-owner",
+                          "import_review": h(6)},
+        "maintenance": {"control": "example-service-owner", "capability_review": h(7)},
         "hosts": {
             name: {"id": f"example-host-{i}", "root": root, "python": root + "/venv/bin/python",
                    "platform": "linux-x86_64", "python_version": "3.14.7", "sdk": h(2),
@@ -279,15 +379,21 @@ def main():
     parser.add_argument("--source", help="independently selected full source commit (required for operator input)")
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--example", action="store_true", help="print an explicitly synthetic manifest")
+    options.add_argument("--example-plan", action="store_true", help="emit the exact bytes of the synthetic plan")
     options.add_argument("--demo", action="store_true", help="print the offline handoff and refusal vectors")
     parser.add_argument("--handoff", action="store_true", help="project an input or --example into offline host actions")
     args = parser.parse_args()
-    if args.input and (args.example or args.demo):
+    if args.input and (args.example or args.example_plan or args.demo):
         parser.error("choose an input file or a synthetic option")
     if args.source and not args.input:
         parser.error("--source requires an input file")
     if args.handoff and not (args.input or args.example):
         parser.error("--handoff requires an input file or --example")
+    if args.example_plan:
+        # No appended newline: the manifest pins the exact native bytes.
+        import sys
+        sys.stdout.buffer.write(example_plan())
+        return
     if args.example:
         result = handoff(example()) if args.handoff else example()
     elif args.demo:

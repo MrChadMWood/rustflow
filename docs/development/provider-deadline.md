@@ -810,6 +810,13 @@ mismatched ACK. The live grant and ACK cannot be reconstructed from disk after
 owner loss. If native writes might have happened, stop and use exact operator
 observation; a lost ACK is neither a rollback nor retry authority.
 
+The [two-host fixture handoff](two-host-ordinary-fixture.md#typed-owner-operands)
+supplies an offline example of the typed producer inputs to this join. This
+is a fresh-plan install and local launch under one owner, not a remote
+registration token or a way to reselect a worker on a retained plan. In a
+deployment with a separate DB host, the remote worker needs a separately
+confirmed selection and its own local debit.
+
 ```sh
 TMPDIR=/tmp/opencode python3 -B -m unittest -v tools.tests.test_db_host_registration
 ```
