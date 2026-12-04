@@ -35,13 +35,13 @@ pub(super) fn activate(
     owner: &OwnerStamp,
     n: usize,
     genesis: &str,
-    coordinate: AssetCoordinate,
+    member: PublicationMember,
 ) -> String {
     let policy = PublicationPolicy {
         kind: publication_policy::KIND.to_owned(),
         revision: "1".to_owned(),
         mode: PublicationMode::NativeJsonResults,
-        members: vec![PublicationMember::native_source_runs(coordinate)],
+        members: vec![member],
         requirements: vec![],
         release_groups: vec![],
     };
@@ -361,7 +361,13 @@ pub(super) fn exercise(
         got["record"]["record_id"].as_str().unwrap().to_owned()
     };
     let first_materialization = materialize(store, 64, &binding);
-    let activated = activate(store, &owner, 65, &genesis, coordinate);
+    let activated = activate(
+        store,
+        &owner,
+        65,
+        &genesis,
+        PublicationMember::native_source_runs(coordinate),
+    );
     let first = publish(store, &owner, 66, &activated, &first_materialization);
     let snapshot = Snapshot::open(path, p).unwrap();
     let before = state(&snapshot.connection).unwrap();

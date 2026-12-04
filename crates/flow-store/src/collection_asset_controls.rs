@@ -1,6 +1,7 @@
 //! Collector asset controls over genuine native admission, grants and completion.
 //! Process observations are synthetic. No Python execution or approval claim.
 use super::*;
+use flow_model::publication_policy::{AllowedProducer, ProducerEligibility, PublicationMember};
 use std::collections::BTreeSet;
 
 thread_local! {
@@ -305,7 +306,18 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
         .as_str()
         .unwrap()
         .to_owned();
-    let policy = exact_upstream_tests::activate(store, &owner, 515, &genesis, coordinate);
+    // This fixture exercises construction and workflow controls, not an
+    // authorized source run. Bind the explicit native producer in the policy.
+    let member = PublicationMember {
+        coordinate,
+        producer_rule: ProducerEligibility::Exact {
+            allowed_producers: vec![AllowedProducer {
+                asset_definition_id: asset,
+                producer_binding_id: producer,
+            }],
+        },
+    };
+    let policy = exact_upstream_tests::activate(store, &owner, 515, &genesis, member);
     let accepted = exact_upstream_tests::publish(store, &owner, 516, &policy, id);
     expansion_families::encoding_controls::check(store, initial, "down");
     let reuse_image = image(&store.connection);
