@@ -64,6 +64,14 @@ impl SqliteTaskStore {
     /// Deliberately activate an inactive file with a fresh incarnation. An old
     /// handle remains fenced; reopen the file to use the new authority.
     pub fn activate_restored(&mut self) -> Result<Deployment> {
+        self.activate_inactive(fresh_incarnation, || Ok(()))
+    }
+
+    fn activate_inactive(
+        &mut self,
+        incarnation: impl FnOnce(&Connection) -> Result<String>,
+        verify_target: impl Fn() -> Result<()>,
+    ) -> Result<Deployment> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -85,10 +93,23 @@ impl SqliteTaskStore {
         }
         validate_schema(&tx)?;
         validate_history(&tx)?;
-        let deployment = activate(&tx, &self.deployment.namespace)?;
+        verify_target()?;
+        let deployment =
+            activate_with_incarnation(&tx, &self.deployment.namespace, incarnation(&tx)?)?;
+        verify_target()?;
         tx.commit()?;
         Ok(deployment)
     }
+}
+
+// Deliberately not a method taking an arbitrary store or a raw deployment.
+// Only the owner-private fixture can construct a handoff under the scope lock.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn activate_scoped(
+    handoff: &super::history_scope::restore_handoff::Handoff<'_>,
+) -> Result<Deployment> {
+    let mut target = handoff.open_inactive_target()?;
+    target.activate_inactive(|_| Ok(handoff.incarnation().into()), || handoff.verify())
 }
 
 pub(super) fn copy_snapshot<T>(
@@ -155,9 +176,22 @@ pub(super) fn copy_snapshot<T>(
 }
 
 pub(super) fn activate(tx: &Connection, namespace: &str) -> Result<Deployment> {
+    activate_with_incarnation(tx, namespace, fresh_incarnation(tx)?)
+}
+
+pub(super) fn fresh_incarnation(conn: &Connection) -> Result<String> {
+    Ok(conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?)
+}
+
+fn activate_with_incarnation(
+    tx: &Connection,
+    namespace: &str,
+    incarnation: String,
+) -> Result<Deployment> {
     if super::ordered_consumption::present(tx)? || super::executable_origin::present(tx)? {
         return Err(Rejection::Conflict.into());
     }
+    require_unrecorded(tx, &incarnation)?;
     // A snapshot cannot prove a prior worker stopped or an effect did not
     // happen. Preserve the epochs, attempt identity and historical results.
     tx.execute(
@@ -169,11 +203,9 @@ pub(super) fn activate(tx: &Connection, namespace: &str) -> Result<Deployment> {
             OR (state = 'ready' AND epoch > 0 AND retry_delay_ms IS NULL)",
         [],
     )?;
-    let incarnation: String = tx.query_row(
-        "UPDATE deployment SET incarnation = lower(hex(randomblob(16))), active = 1
-            WHERE singleton = 1 RETURNING incarnation",
-        [],
-        |r| r.get(0),
+    tx.execute(
+        "UPDATE deployment SET incarnation = ?1, active = 1 WHERE singleton = 1",
+        [&incarnation],
     )?;
     tx.execute(
             "INSERT INTO deployment_history (incarnation,generation_floor) SELECT ?1,highwater FROM write_generation WHERE singleton = 1",
@@ -183,6 +215,19 @@ pub(super) fn activate(tx: &Connection, namespace: &str) -> Result<Deployment> {
         namespace: namespace.to_owned(),
         incarnation,
     })
+}
+
+pub(super) fn require_unrecorded(conn: &Connection, incarnation: &str) -> Result<()> {
+    let recorded: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM deployment_history WHERE incarnation = ?1)
+         OR EXISTS(SELECT 1 FROM deployment WHERE incarnation = ?1)",
+        [incarnation],
+        |row| row.get(0),
+    )?;
+    if recorded {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 /// Integrity and foreign key checks describe the schema that is present; they

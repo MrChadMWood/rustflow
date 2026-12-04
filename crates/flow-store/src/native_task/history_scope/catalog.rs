@@ -400,8 +400,8 @@ fn last_head(conn: &Connection) -> Result<Option<ObjectPin>> {
         .transpose()
 }
 
-// Until activation can consume an exact precommitted pin, this remains a
-// fixture-only preflight: do not expose a lifecycle that strands a deployment.
+// Fixture-only restore preflight. The activation proof does not rebind the
+// production scope; do not expose a lifecycle that strands a deployment.
 #[cfg(test)]
 impl ScopeGuard {
     pub(super) fn check_restore_catalog(
