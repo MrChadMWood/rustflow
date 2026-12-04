@@ -8,6 +8,7 @@ import select
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -21,6 +22,18 @@ from test_named_output_authoring import SOURCE
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "profiles/candidates/builder-linux.json"
 RETAINED_NAME = "named-example-01"
+
+
+def durable_sqlite_files(db):
+    files = {db: db.read_bytes()}
+    for suffix in ("-journal", "-wal"):
+        file = Path(f"{db}{suffix}")
+        if file.exists():
+            data = file.read_bytes()
+            # SQLite readers can leave a zero-byte WAL and transient SHM locking state.
+            if data or suffix != "-wal":
+                files[file] = data
+    return files
 
 
 def private_json(file, value):
@@ -167,11 +180,32 @@ class NamedPlanConstruction(unittest.TestCase):
             if source_native is None:
                 native, shim = self.stage_named_operator_wheel(path, python)
             else:
-                native, shim = path / "staged/flow_sdk/_bin/flow-local", None
+                venv = path / "venv"
+                subprocess.run(
+                    [sys.executable, "-IB", "-m", "venv", "--without-pip", venv],
+                    check=True, timeout=20,
+                )
+                staged_python = venv / "bin/python"
+                site = Path(subprocess.check_output(
+                    [staged_python, "-IB", "-c",
+                     "import sysconfig; print(sysconfig.get_path('platlib'))"],
+                    text=True, timeout=10,
+                ).strip())
+                native, shim = site / "flow_sdk/_bin/flow-local", venv / "bin/flow"
                 native.parent.mkdir(parents=True)
                 shutil.copy2(source_native, native)
-                shutil.copyfile(ROOT / "python/flow_sdk/_local_object.py",
-                                native.parent.parent / "_local_object.py")
+                for module in ("local", "_local_cli", "_local_worker", "_local_repair",
+                               "_local_object"):
+                    shutil.copyfile(ROOT / f"python/flow_sdk/{module}.py",
+                                    native.parent.parent / f"{module}.py")
+                (native.parent.parent / "__init__.py").touch()
+                shim.write_text(
+                    f"#!{staged_python} -IB\n"
+                    "from flow_sdk._local_cli import main\n"
+                    "raise SystemExit(main())\n",
+                    encoding="utf-8",
+                )
+                shim.chmod(0o755)
             site = native.parents[2]
             # Setup ends before the installed executable is invoked. The task
             # bodies leave evidence of which executable actually started them.
@@ -429,20 +463,25 @@ class NamedPlanConstruction(unittest.TestCase):
         marker = path / "workers.jsonl"
         trace = marker.read_bytes()
         self.assertEqual(len(trace.splitlines()), 3)
+        self.assertFalse((path / "named.py").exists())
         databases = (db, partial_db, pending_db)
-        digests = {file: sha256(file.read_bytes()).digest() for file in databases}
+        durable = {file: durable_sqlite_files(file) for file in databases}
+        execution_files = [Path(f"{file}.named-execution.json") for file in (db, partial_db)]
+        redemptions = {file: file.read_bytes() for file in execution_files}
         status_root = native.parent / ".named-status"
         provisioned = status_root / "reference.json"
         args = [native, "__named_sqlite_status", RETAINED_NAME]
+        cli = [shim, "inspect", "--retained", RETAINED_NAME]
         bad_config = "INVALID_NAMED_OPERATOR_CONFIG"
         bad_reference = "NAMED_OPERATOR_REFERENCE_REFUSED"
         bad_native = "NAMED_OPERATOR_NATIVE_REFUSED"
 
-        def refused(error, command=args):
+        def refused(error, command=cli):
             self.refuse_installed_operator(command, error, cwd=path)
 
         provisioned.unlink()
         refused(bad_config)  # no fallback to the genuine redeemed marker
+        self.refuse_installed_operator(args, bad_config, cwd=path)
         for malformed in (args[:-1], [*args, "extra"]):
             refused("INVALID_ARGUMENTS", malformed)
 
@@ -456,7 +495,8 @@ class NamedPlanConstruction(unittest.TestCase):
                 # Each fixture provisions only one reference at a time.
                 private_json(provisioned, entry)
                 deployment, producer, consumer = binding
-                observed = self.call(args, cwd=path)
+                observed = self.call(cli, cwd=path)
+                self.assertEqual(self.call(args, cwd=path), observed)
                 self.assertEqual(observed["deployment"], deployment)
                 self.assertEqual(observed["producer_invocation"], producer)
                 self.assertEqual(observed["consumer_invocation"], consumer)
@@ -470,7 +510,7 @@ class NamedPlanConstruction(unittest.TestCase):
                     pending_marker = Path(f"{pending_db}.named-execution.json")
                     self.assertFalse(pending_marker.exists())
                     pending_marker.touch(mode=0o600)
-                    self.assertEqual(self.call(args, cwd=path), observed)
+                    self.assertEqual(self.call(cli, cwd=path), observed)
                     self.assertEqual(pending_marker.read_bytes(), b"")
                 elif file == partial_db:
                     self.assertEqual(observed["producer"], {"completion": {
@@ -486,10 +526,23 @@ class NamedPlanConstruction(unittest.TestCase):
                 else:
                     for field in ("producer", "consumer", "result"):
                         self.assertEqual(observed[field], accepted[field])
-                    self.assertEqual(self.call(args, cwd=path), observed)
+                    self.assertEqual(self.call(cli, cwd=path), observed)
 
         for wrong in ("unknown-name", "Named-example-01", str(db), "../" + RETAINED_NAME):
-            refused(bad_reference, [*args[:-1], wrong])
+            refused(bad_reference, [*cli[:-1], wrong])
+        self.check_retained_arguments(shim, native, db, path)
+        if os.environ.get("RF_NAMED_STATUS_CHECK_FOREIGN_UID") == "1":
+            # Rootless subordinate UID: the command can start and traverse
+            # the fixture, but its Linux identity is not the provisioner.
+            path.chmod(0o711)
+            try:
+                refused(bad_config, [
+                    "unshare", "--user", "--map-auto", "--map-current-user",
+                    "--setuid", "1", "--setgid", "1", "--",
+                    *cli,
+                ])
+            finally:
+                path.chmod(0o700)
         refused("INVALID_ARGUMENTS", [*args[:2], db, *original[0].values(),
                                       *original[1].values(), original[2]["task"]])
         retained = Path(f"{db}.named-retained.json")
@@ -542,15 +595,16 @@ class NamedPlanConstruction(unittest.TestCase):
         refused(bad_config)
         alias.unlink()
         private_json(provisioned, selector)
-        if shim is not None:
-            public = subprocess.run(
-                [shim, *args[1:]], cwd=path, capture_output=True, timeout=10,
-                env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
-            )
-            self.assertNotEqual(public.returncode, 0, public.stdout)
-        self.assertEqual(self.call(args, cwd=path)["consumer"], accepted["consumer"])
-        for file, digest in digests.items():
-            self.assertEqual(sha256(file.read_bytes()).digest(), digest)
+        public = subprocess.run(
+            [shim, *args[1:]], cwd=path, capture_output=True, timeout=10,
+            env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertNotEqual(public.returncode, 0, public.stdout)
+        self.assertEqual(self.call(cli, cwd=path)["consumer"], accepted["consumer"])
+        for file, snapshot in durable.items():
+            self.assertEqual(durable_sqlite_files(file), snapshot)
+        for file, original_bytes in redemptions.items():
+            self.assertEqual(file.read_bytes(), original_bytes)
         self.assertEqual(marker.read_bytes(), trace)
         with database(f"file:{pending_db}?mode=ro", uri=True) as sql:
             self.assertEqual(sql.execute("SELECT count(*) FROM attempt").fetchone(), (0,))
@@ -566,6 +620,51 @@ class NamedPlanConstruction(unittest.TestCase):
             )
         refused(bad_native)
         self.assertEqual(marker.read_bytes(), trace)
+        self.check_ordinary_inspect(shim, path)
+
+    def check_retained_arguments(self, shim, native, db, path):
+        selector = ("--retained", RETAINED_NAME)
+        for flags in (
+            ("--retained",),
+            (*selector, "--db", db),
+            ("--db", db, *selector),
+            ("--db", "--retained"),
+            (*selector, "--postgres"),
+            ("--postgres", *selector),
+            (*selector, *selector),
+            (*selector, "project.py"),
+            (*selector, "--yaml", "project.yaml"),
+            (*selector, "--artifact-root", path),
+            (*selector, "--workers", "1"),
+        ):
+            with self.subTest(arguments=flags):
+                for entry in (shim, native):
+                    result = subprocess.run(
+                        [entry, "inspect", *flags], cwd=path, capture_output=True,
+                        text=True, timeout=10,
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (2, ""))
+                    self.assertIn(
+                        "invalid command arguments" if entry == shim else "usage:",
+                        result.stderr,
+                    )
+        for verb in ("run", "resume", "rerun"):
+            result = subprocess.run(
+                [shim, verb, *selector], cwd=path, capture_output=True,
+                text=True, timeout=10,
+            )
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
+            self.assertIn("invalid command arguments", result.stderr)
+
+    def check_ordinary_inspect(self, shim, path):
+        source, db = path / "ordinary.py", path / "ordinary.db"
+        source.write_text("from flow_sdk.local import task\n@task\ndef one():\n    return False\n")
+        accepted = self.call([shim, "run", source, "--db", db], cwd=path)
+        self.assertIs(accepted["tasks"]["one"]["value"], False)
+        source.unlink()
+        snapshot = durable_sqlite_files(db)
+        self.assertEqual(self.call([shim, "inspect", "--db", db], cwd=path), accepted)
+        self.assertEqual(durable_sqlite_files(db), snapshot)
 
     def refuse_installed_operator(self, command, error, *, cwd=None):
         result = subprocess.run(

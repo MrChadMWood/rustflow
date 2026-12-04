@@ -75,6 +75,7 @@ use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 #[derive(Debug)]
 enum Error {
     Usage,
+    RetainedInspection(flow_model::Error),
     Contract,
     ResumeMismatch,
     LinkedResumeMismatch,
@@ -117,8 +118,9 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
             }
+            Self::RetainedInspection(error) => return error.to_string().into(),
             Self::Contract => "invalid version-1 ordinary DAG request",
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
@@ -226,6 +228,9 @@ enum Args {
     Inspect {
         backend: Backend,
     },
+    InspectRetained {
+        name: String,
+    },
     InspectEnvironment {
         db: PathBuf,
     },
@@ -248,7 +253,8 @@ enum Mode {
 }
 
 impl Args {
-    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let mut args = args.peekable();
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => (Some(Mode::Run), None),
             Some("resume") => (Some(Mode::Resume), None),
@@ -259,7 +265,20 @@ impl Args {
             }
             Some("rerun") => return Self::parse_rerun(args, false),
             Some("rerun-postgres") => return Self::parse_rerun(args, true),
-            Some("inspect") => (None, None),
+            Some("inspect") => {
+                if args.peek().is_some_and(|flag| flag == "--retained") {
+                    args.next();
+                    let name = args
+                        .next()
+                        .and_then(|name| name.into_string().ok())
+                        .ok_or(Error::Usage)?;
+                    if args.next().is_some() {
+                        return Err(Error::Usage);
+                    }
+                    return Ok(Self::InspectRetained { name });
+                }
+                (None, None)
+            }
             Some("inspect-environment") => {
                 if args.next().as_deref() != Some(std::ffi::OsStr::new("--db")) {
                     return Err(Error::Usage);
@@ -316,7 +335,9 @@ impl Args {
                 }
                 Some("--db") if backend.is_none() => {
                     let path = value()?;
-                    if path == "--postgres" {
+                    if path == "--postgres"
+                        || (mode.is_none() && task.is_none() && path == "--retained")
+                    {
                         return Err(Error::Usage);
                     }
                     backend = Some(Backend::Sqlite(PathBuf::from(path)));
@@ -878,6 +899,12 @@ fn command() -> Result<u8> {
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
             report(view.tasks, view.link.as_ref(), view.placement_revision)?;
+            Ok(0)
+        }
+        Args::InspectRetained { name } => {
+            let evidence = crate::named_operator::inspect_retained(&name)
+                .map_err(Error::RetainedInspection)?;
+            write_response(&evidence)?;
             Ok(0)
         }
         Args::PostgresRerun {

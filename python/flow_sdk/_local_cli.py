@@ -29,6 +29,7 @@ def _add_backend(parser, *, db_help, required=True):
         action="store_true",
         help="trusted local PostgreSQL Unix socket via RUSTFLOW_POSTGRES_DSN",
     )
+    return backend
 
 
 def _add_artifact_root(parser):
@@ -315,7 +316,11 @@ def main(argv=None):
     inspect = commands.add_parser(
         "inspect", help="read the stored report", allow_abbrev=False
     )
-    _add_backend(inspect, db_help="existing SQLite database")
+    inspect_selection = _add_backend(inspect, db_help="existing SQLite database")
+    inspect_selection.add_argument(
+        "--retained", metavar="NAME", action="append",
+        help="read one owner-provisioned retained named execution (Linux SQLite)",
+    )
     cancel = commands.add_parser(
         "cancel", help="request cancellation of one stored task", allow_abbrev=False
     )
@@ -569,7 +574,12 @@ def main(argv=None):
                 max_attempts=options.max_attempts,
             )
         elif options.command == "inspect":
-            request = local._inspect_request(options.db, postgres=options.postgres)
+            if options.retained is None:
+                request = local._inspect_request(options.db, postgres=options.postgres)
+            elif len(options.retained) == 1:
+                request = ["inspect", "--retained", options.retained[0]], None
+            else:
+                inspect.error("specify exactly one retained name")
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
             if options.operation == "inspect":

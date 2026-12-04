@@ -36,14 +36,19 @@ use approval::PendingApproval;
 const CONFIG: Error = Error("INVALID_NAMED_OPERATOR_CONFIG");
 const NATIVE: Error = Error("NAMED_OPERATOR_NATIVE_REFUSED");
 
-/// Observe one owner's provisioned reference, not a caller-supplied binding.
+// Private fixture entry point. Public inspect parses its own arguments.
 pub(crate) fn status(args: &[OsString]) -> Result<Value, Error> {
     const ARGUMENTS: Error = Error("INVALID_ARGUMENTS");
     let [name] = args else {
         return Err(ARGUMENTS);
     };
+    inspect_retained(name.to_str().ok_or(ARGUMENTS)?)
+}
+
+/// Observe one owner's provisioned reference, not a caller-supplied binding.
+pub(crate) fn inspect_retained(name: &str) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
-    let (db, binding) = reference::resolve(name.to_str().ok_or(ARGUMENTS)?, uid)?;
+    let (db, binding) = reference::resolve(name, uid)?;
     let reference::Binding {
         deployment: expected,
         producer,

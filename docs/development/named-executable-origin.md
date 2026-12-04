@@ -387,8 +387,23 @@ qualification does not transfer to the `61cfb7c2` composition or this decision.
 
 ### Owner-private retained-reference status
 
-Call the wheel's native binary directly on Linux (not the `flow` shim) with
-the **one logical name** configured for this installation:
+The public CLI candidate accepts the **one logical name** provisioned for
+this Linux installation:
+
+```sh
+flow inspect --retained named-example-01
+```
+
+`--retained` is an alternative to `--db` or `--postgres`, not an extra
+filter. Supply it once with no database, project, artifact, or worker
+arguments. This leaves ordinary `flow inspect --db PATH` and
+`flow inspect --postgres` unchanged. An unprovisioned installation refuses
+retained inspection. The native command checks the effective Linux UID
+against owner-private installation metadata; knowing the name does not
+authorize another caller.
+
+The private fixture entry point still calls the same native reader directly.
+The `flow` shim does not expose or invoke that entry point:
 
 ```sh
 "$site_packages/flow_sdk/_bin/flow-local" __named_sqlite_status \
@@ -442,10 +457,11 @@ active original deployment and exact receipts in one store snapshot. It does
 not open the workspace, source, CAS, interpreter, provider, launch
 configuration, current approval or redemption marker. It never launches or
 claims an attempt.
-SQLite may use WAL sidecars for coordination; no task or acceptance state is
-changed. Confirmation is not a check that artifact bytes are still available.
-A missing receipt is unresolved, not proof of non-start or permission to
-claim, replay, or retry. This is neither public status nor a dispatch control.
+SQLite may use WAL sidecars for coordination; no durable database or
+acceptance state is changed. Confirmation is not a check that artifact bytes
+are still available. A missing receipt is unresolved, not proof of non-start
+or permission to claim, replay, or retry. This selector is inspection only
+and grants no dispatch authority.
 
 For the installed status check, build a Linux preview wheel from the exact
 clean source cut (`python3 -B tools/build_local_preview.py --offline --jobs 2
@@ -467,10 +483,12 @@ before invoking status. Both launches use the installed approved operator;
 revocation after the producer release in a separate deployment leaves only
 the producer accepted and prevents a consumer claim. The fixture checks
 pending, partial and complete status, exact receipts and references, refusal
-of unknown names, missing/conflicting metadata and substitute binding bytes,
-private path checks, shim refusal, and unchanged database bytes and worker
-trace. For a source-built check of the same status boundary without a wheel,
-use a private target and the reviewed CPython:
+of unknown names, missing/conflicting metadata, substitute binding bytes,
+private path checks, contradictory CLI arguments, and unchanged durable
+database bytes, redemption records and worker trace. It also checks ordinary
+SQLite inspect and verifies that the CLI still refuses the private entry
+point. For a source-built check without a wheel, use a private target and
+the reviewed CPython:
 
 ```sh
 CARGO_TARGET_DIR="$private_target" CARGO_PROFILE_DEV_DEBUG=0 \
@@ -482,8 +500,12 @@ RF_NAMED_STATUS_SOURCE_BIN_DIR="$private_target/debug" \
   test_named_installed_operator.NamedSourceStatus
 ```
 
-This stages the source-built native image and exact codec in the private
-installation layout. It does not qualify a wheel or its public shim.
+This stages the source-built native image and current CLI modules in the
+private installation layout and calls the same console entry point as the
+wheel. It does not qualify an installed wheel. On a Linux host with rootless
+subordinate UID/GID mappings and `unshare --map-auto`, also set
+`RF_NAMED_STATUS_CHECK_FOREIGN_UID=1` to exercise refusal under a different
+UID against the same provisioned installation.
 
 ## Public dispatch decision
 
@@ -629,15 +651,15 @@ Report confirmed receipts without opening source or CAS, and report an
 unresolved state when exact evidence is unavailable. A changed binding,
 missing peer pin or conflicting receipt refuses, not repairs.
 
-**Integration still required:** the installed `flow_sdk.local` parser and
-`wire::Plan` do not carry this retained selection, named slots or slot-qualified
+**Dispatch integration still required:** the installed execution parser and
+`wire::Plan` do not carry retained launch selection, named slots or slot-qualified
 input. The installed scalar YAML path projects `result` to a task-only
 binding; the separate [named YAML Definition](scopes/python.md#named-yaml-definition-construction)
 adapter preserves the exact slot but does not grant dispatch. Wire the run
 selector to the trusted retained construction and deployment approval, the
 existing native submit/claim/acceptance writers, a production-owned typed
-launch handoff with cutoff, and a public retained-reference adapter for passive
-status after partial or lost replies. Do not wrap the private fixture command.
+launch handoff with cutoff. The read-only `flow inspect --retained` candidate
+is separate; it neither redeems approval nor enables `run --retained`.
 Exercise the public installed
 path on an exact composed wheel: positive `right → payload → 42`, unauthorized
 and substituted selections with no launch, ambiguous producer/consumer
