@@ -17,6 +17,10 @@ use flow_store::native_history::{HistoryArchive, HistoryOutbox};
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
 
+#[cfg(unix)]
+#[path = "support/history_ack.rs"]
+mod history_ack;
+
 struct ArchiveScratch(PathBuf);
 
 impl ArchiveScratch {
@@ -39,10 +43,17 @@ impl Drop for ArchiveScratch {
 }
 
 fn session() -> Client {
-    let mut profile: Config = std::env::var("RUSTFLOW_TEST_POSTGRES")
+    fixture_session(fixture_profile("RUSTFLOW_TEST_POSTGRES"))
+}
+
+fn fixture_profile(var: &str) -> Config {
+    std::env::var(var)
         .expect("fresh disposable PostgreSQL database required")
         .parse()
-        .expect("PostgreSQL fixture profile");
+        .expect("PostgreSQL fixture profile")
+}
+
+fn fixture_session(mut profile: Config) -> Client {
     profile.connect_timeout(Duration::from_secs(5));
     profile.options("-c statement_timeout=15000 -c idle_in_transaction_session_timeout=20000");
     profile.connect(NoTls).expect("connect to fixture")
