@@ -3,7 +3,7 @@
 use super::*;
 use crate::native_task::{
     history_scope::restore_handoff::{
-        self as scoped, Handoff, Prepared, pending, prepare, reopen_source,
+        self as scoped, Handoff, Prepared, pending, preparation, prepare, reopen_source,
     },
     restore,
 };
@@ -30,7 +30,16 @@ fn restore_sidecar_requires_explicit_opt_in_in_both_directions() {
         feature = "sqlite-mapped-claim-candidate"
     )))]
     let native_version = 70;
-    for (f, version, restore_tables) in [(Fixture::new(), 2, 0), (fixture(), 3, 2)] {
+    for (f, version, restore_tables, staging_tables) in [
+        (Fixture::new(), 2, 0, 0),
+        (fixture(), 3, 2, 0),
+        (
+            Fixture::new_format(SidecarFormat::PreparedRestoreFixture),
+            4,
+            2,
+            2,
+        ),
+    ] {
         let scope = f.enroll().unwrap();
         let sidecar = Connection::open(f.paths.control.join(SIDECAR)).unwrap();
         assert_eq!(
@@ -47,6 +56,23 @@ fn restore_sidecar_requires_explicit_opt_in_in_both_directions() {
             ).unwrap(),
             restore_tables
         );
+        assert_eq!(
+            sidecar.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name IN ('restore_preparation', 'restore_staged_seal')",
+                [],
+                |r| r.get::<_, i32>(0),
+            ).unwrap(),
+            staging_tables
+        );
+        for format in [
+            SidecarFormat::RestoreFixture,
+            SidecarFormat::PreparedRestoreFixture,
+        ] {
+            assert_eq!(
+                ScopeGuard::acquire_format(f.paths.clone(), &scope, &f.deployment, format).is_ok(),
+                f.format == format
+            );
+        }
         let source = SqliteTaskStore::open_read_only(&f.paths.native).unwrap();
         assert_eq!(
             source
@@ -273,6 +299,11 @@ fn restore_loss_child() {
     let scope = std::env::var("RUSTFLOW_TEST_SCOPED_RESTORE_SCOPE").unwrap();
     let target = root.join("target.sqlite");
     let stage = std::env::var(CHILD_STAGE).unwrap();
+    if stage == "sealed-before-intent" {
+        let guard = preparation::reopen_source(paths, &scope, &source).unwrap();
+        let _ = preparation::resume(&guard, &target, || std::process::exit(CRASH)).unwrap();
+        panic!("must exit before recording intent");
+    }
     if stage == "pre-intent" {
         let guard =
             ScopeGuard::acquire_format(paths, &scope, &source, SidecarFormat::RestoreFixture)
@@ -451,6 +482,250 @@ fn pre_intent_process_loss_leaves_only_passive_custody() {
         assert_eq!(blob_digest(&bytes), pin.sha256);
     }
     assert_eq!(fs::read(sidecar).unwrap(), facts);
+}
+
+#[test]
+fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
+    let f = Fixture::new_format(SidecarFormat::PreparedRestoreFixture);
+    let scope = f.enroll().unwrap();
+    let publish = |generation, event, expected| {
+        let batch = selection(&f, &scope, event);
+        let req = request(generation, &batch, expected);
+        f.acquire(&scope)
+            .unwrap()
+            .publish_catalog(&req, |read, bytes| render(&req, read, bytes))
+            .unwrap()
+    };
+    let old = publish("first", "accepted", None);
+    let head_path = f.paths.destination.join("catalog-v1.json");
+    let mut reader = File::open(&head_path).unwrap();
+    let head = publish("next", "successor", Some(old.clone()));
+    let mut writer = f.accept("pending");
+    let target = f.root.path().join("target.sqlite");
+    let guess = f.root.path().join("guess.sqlite");
+    let marker = f.root.path().join(native_marker(&target).unwrap());
+    let guard = f.acquire(&scope).unwrap();
+    assert!(matches!(
+        guard.export(1, |at| if at == ExportBoundary::BeforeAck {
+            Err(CommandError::Format)
+        } else {
+            Ok(())
+        }),
+        Err(CommandError::Format)
+    ));
+    let batch = pending(&writer).unwrap().unwrap();
+    let objects = guard
+        .archive
+        .read_batch_references(&batch)
+        .unwrap()
+        .unwrap();
+    let bytes_at = |pin: &ObjectPin| {
+        let bytes = fs::read(f.paths.archive.join(&pin.path)).unwrap();
+        assert_eq!(
+            (blob_digest(&bytes), bytes.len() as u64),
+            (pin.sha256.clone(), pin.size)
+        );
+        bytes
+    };
+    let original_objects = (bytes_at(&objects.manifest), bytes_at(&objects.parquet));
+    let sidecar_path = f.paths.control.join(SIDECAR);
+    let sidecar = Connection::open(&sidecar_path).unwrap();
+    let facts = || {
+        sidecar
+            .query_row(
+                "SELECT (SELECT count(*) FROM restore_preparation),
+                    (SELECT count(*) FROM restore_staged_seal),
+                    (SELECT count(*) FROM restore_intent),
+                    (SELECT count(*) FROM restore_completion)",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    // Occupied target/journal paths cannot reserve the operation.
+    let journal = target.with_file_name("target.sqlite-wal");
+    fs::write(&journal, b"occupied").unwrap();
+    assert!(preparation::begin(&guard, &target).is_err());
+    assert_eq!(fs::read(&journal).unwrap(), b"occupied");
+    assert_eq!(facts(), (0, 0, 0, 0));
+    fs::remove_file(journal).unwrap();
+    preparation::begin(&guard, &target).unwrap();
+    assert!(!target.exists() && !marker.exists() && active(&writer));
+    assert_eq!(facts(), (1, 0, 0, 0));
+    let prepared: Vec<u8> = sidecar
+        .query_row("SELECT record FROM restore_preparation", [], |r| r.get(0))
+        .unwrap();
+    let selected: serde_json::Value = serde_json::from_slice(&prepared).unwrap();
+    assert!(
+        guard
+            .export(1, |_| panic!("prepared scope cannot export"))
+            .is_err()
+    );
+    drop(guard);
+    assert!(f.acquire(&scope).is_err());
+    assert!(preparation::reopen_source(f.paths.clone(), &"0".repeat(32), &f.deployment).is_err());
+    let reopen = || preparation::reopen_source(f.paths.clone(), &scope, &f.deployment).unwrap();
+    let guard = reopen();
+    assert!(matches!(
+        Handoff::reopen(&guard, &target),
+        Err(CommandError::Format)
+    ));
+    assert!(preparation::resume(&guard, &guess, || panic!("wrong target")).is_err());
+    fs::write(&target, b"not a staged copy").unwrap();
+    assert!(preparation::resume(&guard, &target, || panic!("unsealed occupant")).is_err());
+    assert!(active(&writer));
+    assert_eq!(fs::read(&target).unwrap(), b"not a staged copy");
+    assert_eq!(facts(), (1, 0, 0, 0));
+    fs::remove_file(&target).unwrap();
+    drop(guard);
+
+    lose_reply(&f, &scope, "sealed-before-intent");
+    assert_eq!(facts(), (1, 1, 0, 0));
+    assert!(matches!(
+        writer.reserve_history(1),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let guard = reopen();
+    let source = SqliteTaskStore::open_read_only(&f.paths.native).unwrap();
+    let check_inactive = |path: &Path| {
+        // Inspect the closed pre-intent bytes without attaching SQLite at
+        // the reserved target: even a read-only WAL client can leave journals.
+        let snapshot = Scratch::new("managed-restore-inspection");
+        let inspection = snapshot.path().join("inspection.sqlite");
+        fs::copy(path, &inspection).unwrap();
+        let copy = SqliteTaskStore::open_read_only(&inspection).unwrap();
+        assert!(!active(&copy));
+        assert_eq!(copy.deployment(), &f.deployment);
+        restore::validate_history(&copy.conn).unwrap();
+        assert_eq!(pending(&copy).unwrap().as_ref(), Some(&batch));
+        assert_eq!(
+            guard.check_restore_catalog(&source, &copy).unwrap(),
+            Some(head.clone())
+        );
+    };
+    check_inactive(&target);
+    assert!(matches!(
+        Handoff::reopen(&guard, &target),
+        Err(CommandError::Format)
+    ));
+    let recorded = fs::read(&sidecar_path).unwrap();
+    let parked = f.root.path().join("parked.sqlite");
+    fs::rename(&target, &parked).unwrap();
+    fs::copy(&parked, &target).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), fs::read(&parked).unwrap());
+    check_inactive(&target);
+    assert!(preparation::resume(&guard, &target, || panic!("substituted file")).is_err());
+    assert!(preparation::resume(&guard, &parked, || panic!("wrong locator")).is_err());
+    check_inactive(&target);
+    fs::rename(&parked, &target).unwrap();
+
+    let parked_marker = f.root.path().join("parked-marker");
+    fs::rename(&marker, &parked_marker).unwrap();
+    fs::copy(&parked_marker, &marker).unwrap();
+    assert_eq!(
+        fs::read(&marker).unwrap(),
+        fs::read(&parked_marker).unwrap()
+    );
+    assert!(preparation::resume(&guard, &target, || panic!("substituted marker")).is_err());
+    fs::rename(&parked_marker, &marker).unwrap();
+
+    let original = fs::read(&target).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&target)
+        .unwrap()
+        .write_all(b"changed")
+        .unwrap();
+    assert!(preparation::resume(&guard, &target, || panic!("sealed digest changed")).is_err());
+    fs::write(&target, &original).unwrap();
+    assert_eq!(fs::read(&sidecar_path).unwrap(), recorded);
+    assert_eq!(facts(), (1, 1, 0, 0));
+    check_inactive(&target);
+
+    // An absent link (unlike an occupant) may be finished from staging.
+    let dir = open_directory(f.root.path()).unwrap();
+    let inode = Identity::from(
+        rustix::fs::statat(&dir, "target.sqlite", AtFlags::SYMLINK_NOFOLLOW).unwrap(),
+    );
+    fs::remove_file(&target).unwrap();
+    let expected = preparation::resume(&guard, &target, || ())
+        .unwrap()
+        .incarnation()
+        .to_owned();
+    assert_eq!(selected["intended"]["incarnation"], expected);
+    assert_eq!(facts(), (1, 1, 1, 0));
+    assert!(
+        Identity::from(
+            rustix::fs::statat(&dir, "target.sqlite", AtFlags::SYMLINK_NOFOLLOW).unwrap()
+        ) == inode
+    );
+    check_inactive(&target);
+    drop(guard);
+    let mut rebound = preparation::rebind(f.paths.clone(), &scope, &f.deployment, &target).unwrap();
+    assert_eq!(facts(), (1, 1, 1, 1));
+    let live = SqliteTaskStore::open_read_only(&target).unwrap();
+    assert!(active(&live));
+    assert_eq!(live.deployment().incarnation, expected);
+    assert_eq!(pending(&live).unwrap().as_ref(), Some(&batch));
+    assert_eq!(
+        rebound.export_next(1).unwrap(),
+        Some(objects.manifest.clone())
+    );
+    let ack = live.history_batch(&batch.batch_id).unwrap().unwrap();
+    assert_eq!(
+        (ack.source, ack.events, ack.manifest),
+        (
+            batch.source.clone(),
+            batch.events.clone(),
+            Some(objects.manifest.clone())
+        )
+    );
+    assert!(!active(&source));
+    assert_eq!(pending(&source).unwrap().as_ref(), Some(&batch));
+    let req = request("rebound", &batch.batch_id, Some(head.clone()));
+    let next = rebound
+        .publish_catalog(&req, |read, bytes| {
+            assert_eq!(read.deployment, *live.deployment());
+            render(&req, read, bytes)
+        })
+        .unwrap();
+    assert_eq!(blob_digest(&fs::read(head_path).unwrap()), next.sha256);
+    let mut served = Vec::new();
+    reader.read_to_end(&mut served).unwrap();
+    assert_eq!(
+        served,
+        fs::read(f.paths.destination.join(&old.path)).unwrap()
+    );
+    assert_eq!(blob_digest(&served), old.sha256);
+    assert_eq!(
+        blob_digest(&fs::read(f.paths.destination.join(&head.path)).unwrap()),
+        head.sha256
+    );
+    assert_eq!(
+        (bytes_at(&objects.manifest), bytes_at(&objects.parquet)),
+        original_objects
+    );
+    let retained = rebound.retention_after_rebind(&head).unwrap();
+    assert_eq!(retained.previous.root, head);
+    assert_eq!(retained.head.root, next);
+    assert!(matches!(retained.pending_export, PendingExport::Absent));
+    drop(rebound);
+    assert!(preparation::rebind(f.paths.clone(), &scope, &f.deployment, &target).is_ok());
+    assert_eq!(facts(), (1, 1, 1, 1));
+    assert_eq!(
+        live.conn
+            .query_row("SELECT count(*) FROM deployment_history", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
 }
 
 #[test]

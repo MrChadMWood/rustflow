@@ -1,4 +1,4 @@
-//! Isolated format-3 candidate: one same-host archive-scope handoff.
+//! Isolated format-3/4 candidates: one same-host archive-scope handoff.
 
 use super::*;
 use crate::{
@@ -13,6 +13,8 @@ use crate::{
 use flow_model::{native_history::OutcomeBatch, native_task::TaskCommands};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
+
+pub(super) mod preparation;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE restore_intent (
@@ -90,8 +92,17 @@ pub(in crate::native_task) struct Handoff<'a> {
 
 /// Reopen for *restore only*. Never grant an active scope on this basis.
 pub(super) fn reopen_source(paths: Locators, scope: &str, old: &Deployment) -> Result<ScopeGuard> {
+    reopen_source_format(paths, scope, old, SidecarFormat::RestoreFixture)
+}
+
+fn reopen_source_format(
+    paths: Locators,
+    scope: &str,
+    old: &Deployment,
+    format: SidecarFormat,
+) -> Result<ScopeGuard> {
     validate_scope(scope, old)?;
-    let opened = OpenScope::open_format(paths, false, SidecarFormat::RestoreFixture)?;
+    let opened = OpenScope::open_format(paths, false, format)?;
     let binding = opened.binding(scope, old)?;
     opened.check_enrollment(&binding)?;
     let archive = HistoryArchive::from_bound_directory(opened.archive.try_clone()?);
@@ -105,7 +116,10 @@ pub(super) fn reopen_source(paths: Locators, scope: &str, old: &Deployment) -> R
     };
     guard.verify()?;
     let source = SqliteTaskStore::open_read_only(&guard.opened.paths.native)?;
-    require(source.deployment() == old && !active(&source)?)?;
+    require(
+        source.deployment() == old
+            && (format == SidecarFormat::PreparedRestoreFixture || !active(&source)?),
+    )?;
     // Recover the directory ACK for a committed sidecar append before
     // reading it as authority. Passive readers don't call this constructor.
     guard.opened.control.sync_all()?;
@@ -125,8 +139,7 @@ impl ScopeGuard {
     ) -> Result<Self> {
         let mut guard = reopen_source(paths, scope, old)?;
         let handoff = Handoff::reopen(&guard, target)?;
-        handoff.settle()?;
-        guard.rebound = Some(handoff.intent);
+        guard.rebound = Some(handoff.settled_intent()?);
         guard.open_active_native(true)?;
         Ok(guard)
     }
@@ -163,6 +176,10 @@ impl<'a> Handoff<'a> {
         };
         require_unrecorded(&source.conn, &intent.intended.incarnation)?;
         require_unrecorded(&copy.conn, &intent.intended.incarnation)?;
+        Self::append(guard, intent)
+    }
+
+    fn append(guard: &'a ScopeGuard, intent: Intent) -> Result<Self> {
         let bytes = encode(&intent)?;
         let handoff = Self {
             guard,
@@ -280,6 +297,11 @@ impl<'a> Handoff<'a> {
         )?;
         Ok(self.intent.intended.clone())
     }
+
+    fn settled_intent(self) -> Result<Intent> {
+        self.settle()?;
+        Ok(self.intent)
+    }
 }
 
 impl Intent {
@@ -297,14 +319,21 @@ impl Intent {
         require(
             self.source == blob_digest(&guard.binding)
                 && self.parent == parent
-                && self.inode == entry(dir, name)?.into()
-                && self.marker == read_marker(dir, &native_marker(&self.target)?, &guard.scope)?
                 && self.intended.namespace == guard.deployment.namespace
                 && incarnation.len() == 32
                 && incarnation
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-        )
+        )?;
+        if guard.opened.format == SidecarFormat::PreparedRestoreFixture {
+            preparation::verify_linked(guard, self)
+        } else {
+            require(
+                self.inode == entry(dir, name)?.into()
+                    && self.marker
+                        == read_marker(dir, &native_marker(&self.target)?, &guard.scope)?,
+            )
+        }
     }
 
     pub(super) fn verify_completed(&self, guard: &ScopeGuard) -> Result<()> {
@@ -355,7 +384,7 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
 type Records = (Option<Vec<u8>>, Option<String>);
 
 fn records(guard: &ScopeGuard) -> Result<Records> {
-    require(matches!(guard.opened.format, SidecarFormat::RestoreFixture))?;
+    require(guard.opened.format.has_restore())?;
     let conn = guard.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let conn = conn.unchecked_transaction()?;
     guard.opened.verify_enrollment(&conn, &guard.binding)?;
@@ -389,7 +418,7 @@ pub(super) fn require_no_intent(guard: &ScopeGuard) -> Result<()> {
 
 fn write_record(guard: &ScopeGuard, sql: &str, value: impl rusqlite::ToSql) -> Result<()> {
     guard.verify()?;
-    require(matches!(guard.opened.format, SidecarFormat::RestoreFixture))?;
+    require(guard.opened.format.has_restore())?;
     let mut conn = guard.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     guard.opened.verify_enrollment(&tx, &guard.binding)?;
@@ -463,6 +492,7 @@ pub(super) struct Prepared {
 }
 
 pub(super) fn prepare(guard: &ScopeGuard, target: &Path) -> Result<Prepared> {
+    require(guard.opened.format == SidecarFormat::RestoreFixture)?;
     require_no_intent(guard)?;
     let (parent, name) = target_entry(guard, target)?;
     let dir = &guard.opened.native_parent;
