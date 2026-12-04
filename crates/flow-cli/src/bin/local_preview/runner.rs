@@ -76,6 +76,7 @@ use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 enum Error {
     Usage,
     RetainedInspection(flow_model::Error),
+    RetainedLaunch(flow_model::Error),
     Contract,
     ResumeMismatch,
     LinkedResumeMismatch,
@@ -118,9 +119,11 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
             }
-            Self::RetainedInspection(error) => return error.to_string().into(),
+            Self::RetainedInspection(error) | Self::RetainedLaunch(error) => {
+                return error.to_string().into();
+            }
             Self::Contract => "invalid version-1 ordinary DAG request",
             #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::RetainedDecoder => "retained decoder compatibility not verified",
@@ -231,6 +234,9 @@ enum Args {
     InspectRetained {
         name: String,
     },
+    RunRetained {
+        name: String,
+    },
     InspectEnvironment {
         db: PathBuf,
     },
@@ -256,7 +262,20 @@ impl Args {
     fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut args = args.peekable();
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
-            Some("run") => (Some(Mode::Run), None),
+            Some("run") => {
+                if args.peek().is_some_and(|flag| flag == "--retained") {
+                    args.next();
+                    let name = args
+                        .next()
+                        .and_then(|name| name.into_string().ok())
+                        .ok_or(Error::Usage)?;
+                    if args.next().is_some() {
+                        return Err(Error::Usage);
+                    }
+                    return Ok(Self::RunRetained { name });
+                }
+                (Some(Mode::Run), None)
+            }
             Some("resume") => (Some(Mode::Resume), None),
             Some("resume-linked") => (Some(Mode::LinkedResume), None),
             Some("artifact-restore") => return Self::parse_artifact_restore(args, false),
@@ -336,7 +355,8 @@ impl Args {
                 Some("--db") if backend.is_none() => {
                     let path = value()?;
                     if path == "--postgres"
-                        || (mode.is_none() && task.is_none() && path == "--retained")
+                        || ((mode.is_none() && task.is_none() || matches!(mode, Some(Mode::Run)))
+                            && path == "--retained")
                     {
                         return Err(Error::Usage);
                     }
@@ -904,6 +924,12 @@ fn command() -> Result<u8> {
         Args::InspectRetained { name } => {
             let evidence = crate::named_operator::inspect_retained(&name)
                 .map_err(Error::RetainedInspection)?;
+            write_response(&evidence)?;
+            Ok(0)
+        }
+        Args::RunRetained { name } => {
+            let evidence =
+                crate::named_operator::run_retained(&name).map_err(Error::RetainedLaunch)?;
             write_response(&evidence)?;
             Ok(0)
         }

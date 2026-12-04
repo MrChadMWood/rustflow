@@ -205,10 +205,19 @@ def main(argv=None):
         ),
     ):
         command = commands.add_parser(verb, help=help_text, allow_abbrev=False)
-        command.add_argument("source", metavar="SOURCE", help=source_help)
+        command.add_argument(
+            "source", metavar="SOURCE", help=source_help,
+            **({"nargs": "?"} if verb == "run" else {}),
+        )
         if verb == "run":
             _add_yaml(command)
-        _add_backend(command, db_help=db_help)
+        backend = _add_backend(command, db_help=db_help)
+        if verb == "run":
+            run = command
+            backend.add_argument(
+                "--retained", metavar="NAME", action="append",
+                help="launch one owner-approved retained named execution (Linux SQLite)",
+            )
         _add_artifact_root(command)
         command.add_argument(
             "--max-attempts", type=int, choices=(1,),
@@ -399,6 +408,15 @@ def main(argv=None):
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("request_key", metavar="REQUEST_KEY")
     options = parser.parse_args(argv)
+    if options.command == "run":
+        if options.retained is None:
+            if options.source is None:
+                run.error("ordinary run requires SOURCE")
+        elif len(options.retained) != 1 or any(
+            getattr(options, option) is not None
+            for option in ("source", "yaml", "workers", "placement", "artifact_root", "max_attempts")
+        ):
+            run.error("retained run requires exactly one name without ordinary run options")
     if options.command == "plan" and options.yaml is None and options.json:
         plan.error("--json requires --yaml")
     if options.command == "materialize":
@@ -519,7 +537,9 @@ def main(argv=None):
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
-        if options.command in ("run", "resume"):
+        if options.command == "run" and options.retained is not None:
+            request = ["run", "--retained", options.retained[0]], None
+        elif options.command in ("run", "resume"):
             yaml = getattr(options, "yaml", None)
             placement = None
             if options.placement is not None:

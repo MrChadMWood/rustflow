@@ -173,7 +173,7 @@ class NamedPlanConstruction(unittest.TestCase):
         self.assertEqual(provenance["native_sha256"], sha256(native.read_bytes()).hexdigest())
         return native, venv / "bin/flow"
 
-    def check_named_operator(self, *, inspect_status=False, source_native=None):
+    def check_named_operator(self, *, inspect_status=False, public_launch=False, source_native=None):
         with tempfile.TemporaryDirectory(prefix="named-installed-operator-") as tmp:
             path = Path(tmp)
             python = os.environ["RF_NAMED_PLAN_PYTHON"]
@@ -211,11 +211,18 @@ class NamedPlanConstruction(unittest.TestCase):
             # bodies leave evidence of which executable actually started them.
             marker = path / "workers.jsonl"
             revoke = path / "revoke-at-producer"
+            lose_reply = path / "lose-reply"
             event = (
                 f"    with open({str(marker)!r}, 'a', encoding='utf-8') as trace:\n"
                 "        trace.write(json.dumps([os.readlink('/proc/self/exe'), "
                 "sys.flags.isolated, sys.flags.no_site, sorted(os.environ)]) + '\\n')\n"
             )
+            if public_launch:
+                event += (
+                    f"    if Path({str(lose_reply)!r}).exists() and "
+                    f"Path({str(lose_reply)!r}).read_text() == sys._getframe().f_code.co_name:\n"
+                    "        os._exit(17)\n"
+                )
             source = "import json, os, sys\nfrom pathlib import Path\n" + SOURCE.replace(
                 "    return ", event + "    return "
             ).replace(
@@ -236,8 +243,8 @@ class NamedPlanConstruction(unittest.TestCase):
             shutil.copyfile(PROFILE, profile)
             profile.chmod(0o600)
             original = self.original_named_binding(db, projection)
-            selector = retain_named_status_binding(db, original) if inspect_status else None
-            if inspect_status:
+            selector = retain_named_status_binding(db, original) if inspect_status or public_launch else None
+            if inspect_status or public_launch:
                 status_root = native.parent / ".named-status"
                 status_root.mkdir(mode=0o700)
                 private_json(status_root / "reference.json", selector)
@@ -252,6 +259,14 @@ class NamedPlanConstruction(unittest.TestCase):
             def provision(fields, mode=0o600):
                 config_path.write_text(json.dumps(fields), encoding="utf-8")
                 config_path.chmod(mode)
+
+            if public_launch:
+                provision(config)
+                self.check_public_named_launch(
+                    path, native, shim, setup, retained, original, selector, config,
+                    config_path, marker, lose_reply, revoke, python,
+                )
+                return
 
             provision(config, 0o644)
             self.refuse_installed_operator(command, "INVALID_NAMED_OPERATOR_CONFIG")
@@ -648,13 +663,218 @@ class NamedPlanConstruction(unittest.TestCase):
                         "invalid command arguments" if entry == shim else "usage:",
                         result.stderr,
                     )
-        for verb in ("run", "resume", "rerun"):
+        self.refuse_installed_operator(
+            [shim, "run", *selector], "NAMED_OPERATOR_LAUNCH_SELECTION_REFUSED", cwd=path,
+        )
+        for verb in ("resume", "rerun"):
             result = subprocess.run(
                 [shim, verb, *selector], cwd=path, capture_output=True,
                 text=True, timeout=10,
             )
             self.assertEqual((result.returncode, result.stdout), (2, ""))
             self.assertIn("invalid command arguments", result.stderr)
+
+    def check_public_named_launch(
+        self, path, native, shim, setup, plan, original, status, config, config_path,
+        trace, lose_reply, revoke, python,
+    ):
+        db = setup[-1]
+        run = [shim, "run", "--retained", RETAINED_NAME]
+        inspect = [shim, "inspect", "--retained", RETAINED_NAME]
+        status_path = native.parent / ".named-status/reference.json"
+        launch_root = native.parent / ".named-launch"
+        launch_path = launch_root / "reference.json"
+        selection_error = "NAMED_OPERATOR_LAUNCH_SELECTION_REFUSED"
+        approval_error = "NAMED_OPERATOR_APPROVAL_REFUSED"
+        native_error = "NAMED_OPERATOR_NATIVE_REFUSED"
+        marker = Path(f"{db}.named-execution.json")
+        approval_path = Path(f"{db}.named-approval.json")
+
+        def refuse(error, command=run):
+            self.refuse_installed_operator(command, error, cwd=path)
+
+        def provision_launch(status, config_path):
+            launch = status | {"owner_uid": os.geteuid(), "config": str(config_path)}
+            private_json(launch_path, launch)
+            return launch
+
+        def approval_for(db, original, config_path):
+            legacy = self.named_operator_approval(
+                native, Path(config["profile"]), db, original, config_path,
+            )
+            return legacy | {
+                "version": 2,
+                "launch_selector_digest": "sha256:" + sha256(launch_path.read_bytes()).hexdigest(),
+            }
+
+        before = durable_sqlite_files(db)
+        pending = self.call(inspect, cwd=path)
+        self.assertIsNone(pending["producer"])
+        self.assertIsNone(pending["consumer"])
+        refuse(selection_error)  # passive selection is not launch provisioning
+        launch_root.mkdir(mode=0o700)
+        launch = provision_launch(status, config_path)
+        refuse(approval_error)  # still no approval
+        approval = approval_for(db, original, config_path)
+        private_json(approval_path, self.named_operator_approval(
+            native, Path(config["profile"]), db, original, config_path,
+        ))
+        refuse(approval_error)  # even valid private-operator approval is not launch approval
+        for changed in (
+            approval | {"expires_at_ms": 1},
+            approval | {"revoked": True},
+            approval | {"binding": approval["binding"] | {"consumer": original[1]}},
+            approval | {"binding": approval["binding"] | {"producer": original[2]}},
+            approval | {"launch_selector_digest": status["binding_digest"]},
+        ):
+            private_json(approval_path, changed)
+            refuse(approval_error)
+        private_json(approval_path, approval)
+        refuse(approval_error, [native, "__named_sqlite_operator", config_path])
+        private_json(launch_path, launch | {"owner_uid": os.geteuid() + 1})
+        refuse(selection_error)
+        private_json(launch_path, launch)
+        if os.environ.get("RF_NAMED_STATUS_CHECK_FOREIGN_UID") == "1":
+            path.chmod(0o711)
+            try:
+                refuse(selection_error, [
+                    "unshare", "--user", "--map-auto", "--map-current-user",
+                    "--setuid", "1", "--setgid", "1", "--", *run,
+                ])
+            finally:
+                path.chmod(0o700)
+        for wrong in ("unknown", str(db), "../" + RETAINED_NAME):
+            refuse(selection_error, [*run[:-1], wrong])
+        for args in (
+            ("--retained",), (*run[2:], *run[2:]), (*run[2:], "--db", db),
+            ("--db", db, *run[2:]), (*run[2:], "--postgres"), (*run[2:], "project.py"),
+            (*run[2:], "--yaml", "project.yaml"), (*run[2:], "--placement", "placement.json"),
+            (*run[2:], "--artifact-root", path), (*run[2:], "--workers", "1"),
+            (*run[2:], "--max-attempts", "1"),
+        ):
+            for entry in (shim, native):
+                denied = subprocess.run(
+                    [entry, "run", *args], cwd=path, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual((denied.returncode, denied.stdout), (2, ""))
+                self.assertIn("invalid command arguments" if entry == shim else "usage:", denied.stderr)
+        retained_path = Path(f"{db}.named-retained.json")
+        exact_binding = retained_path.read_bytes()
+        substituted = json.loads(exact_binding)
+        substituted["binding"]["producer"], substituted["binding"]["consumer"] = original[2], original[1]
+        private_json(retained_path, substituted)
+        refuse(selection_error)
+        provision_launch(status | {
+            "binding_digest": "sha256:" + sha256(retained_path.read_bytes()).hexdigest(),
+        }, config_path)
+        private_json(approval_path, approval_for(db, original, config_path))
+        refuse(native_error)  # matching metadata hash still cannot substitute native roles
+        retained_path.write_bytes(exact_binding)
+        private_json(launch_path, launch)
+        private_json(approval_path, approval)
+        private_json(config_path, config | {"slot": "left"})
+        refuse("PORT_CONSUMER_EDGE_MISMATCH")
+        private_json(config_path, config)
+        self.assertFalse(trace.exists())
+        self.assertFalse(marker.exists())
+        self.assertEqual(durable_sqlite_files(db), before)
+
+        # Two independent callers, one original execution and one body per role.
+        with subprocess.Popen(run, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as a:
+            with subprocess.Popen(run, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as b:
+                outcomes = [(p.communicate(timeout=20), p.returncode) for p in (a, b)]
+        self.assertEqual(sorted(code == 0 for _, code in outcomes), [False, True])
+        [(out, err)] = [streams for streams, code in outcomes if code == 0]
+        self.assertEqual(err, b"")
+        accepted = json.loads(out)
+        self.assertEqual(accepted["edge"], {"slot": "right", "parameter": "payload"})
+        self.assertEqual(accepted["result"]["codec"], plan["consumer_result_codec"])
+        cas = Path(config["artifact_root"])
+        for ref, expected in (
+            (accepted["outputs"]["left"]["reference"], False),
+            (accepted["outputs"]["right"]["reference"], 20),
+            (accepted["result"]["reference"], 42),
+        ):
+            digest = ref["blob_digest"].removeprefix("sha256:")
+            raw = (cas / ref["workspace_id"] / f"blob-{digest}").read_bytes()
+            self.assertEqual((sha256(raw).hexdigest(), len(raw)), (digest, int(ref["byte_count"])))
+            self.assertEqual(type(json.loads(raw)), type(expected))
+            self.assertEqual(json.loads(raw), expected)
+        self.assertEqual(marker.read_bytes(), approval_path.read_bytes())
+        after = durable_sqlite_files(db)
+        refuse(native_error)
+        observed = self.call(inspect, cwd=path)
+        for role, invocation in zip(("producer", "consumer"), original[1:]):
+            self.assertEqual(observed[role], accepted[role])
+            fence = accepted[role]["completion"]["fence"]
+            self.assertEqual((fence["deployment"], fence["invocation"]), (original[0], invocation))
+            self.assertEqual((fence["epoch"], fence["worker_incarnation"]),
+                             (1, approval["worker_incarnation"]))
+        self.assertEqual(observed["result"], accepted["result"])
+        self.assertEqual(durable_sqlite_files(db), after)
+        with database(db) as sql:
+            self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone(), (2,))
+            (link,) = sql.execute("SELECT named_input FROM accepted WHERE task='consumer'").fetchone()
+            self.assertEqual(json.loads(link)["reference"], accepted["outputs"]["right"]["reference"])
+        workers = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual(len(workers), 2)
+        for executable, isolated, no_site, environment in workers:
+            self.assertEqual((executable, isolated, no_site), (str(Path(python).resolve()), 1, 1))
+            self.assertLessEqual(set(environment), {"LC_CTYPE"})
+
+        for fault, attempts, accepted_roles in (
+            ("spent", [], []),
+            ("producer", ["producer"], []),
+            ("consumer", ["producer", "consumer"], ["producer"]),
+            ("revoked", ["producer"], ["producer"]),
+        ):
+            with self.subTest(fault=fault):
+                fresh = path / f"{fault}.db"
+                projected = self.call([*setup[:-1], fresh])
+                binding = self.original_named_binding(fresh, projected)
+                status = retain_named_status_binding(fresh, binding)
+                private_json(status_path, status)
+                fresh_config = path / f"{fault}.json"
+                private_json(fresh_config, config | {
+                    "native_db": str(fresh), "incarnation": binding[0]["incarnation"],
+                })
+                provision_launch(status, fresh_config)
+                current = Path(f"{fresh}.named-approval.json")
+                private_json(current, approval_for(fresh, binding, fresh_config))
+                spent = Path(f"{fresh}.named-execution.json")
+                if fault == "spent":
+                    spent.touch(mode=0o600)
+                elif fault == "revoked":
+                    revoke.write_text(str(current))
+                else:
+                    lose_reply.write_text(fault)
+                previous = trace.read_bytes()
+                first = subprocess.run(run, cwd=path, capture_output=True, timeout=20)
+                self.assertNotEqual(first.returncode, 0, first.stdout + first.stderr)
+                self.assertEqual(first.stdout, b"")
+                self.assertTrue(spent.exists())
+                if fault == "revoked":
+                    self.assertFalse(current.exists())
+                    private_json(current, approval_for(fresh, binding, fresh_config))
+                    revoke.unlink()
+                elif fault != "spent":
+                    lose_reply.unlink()
+                self.assertEqual(len(trace.read_bytes()[len(previous):].splitlines()), len(attempts))
+                failure = durable_sqlite_files(fresh)
+                redemption = spent.read_bytes()
+                seen = trace.read_bytes()
+                status_read = self.call(inspect, cwd=path)
+                self.assertIsNone(status_read["consumer"])
+                self.assertEqual(status_read["producer"] is not None, bool(accepted_roles))
+                refuse(approval_error if fault == "spent" else native_error)
+                self.assertEqual(durable_sqlite_files(fresh), failure)
+                self.assertEqual(spent.read_bytes(), redemption)
+                self.assertEqual(trace.read_bytes(), seen)
+                with database(fresh) as sql:
+                    self.assertEqual(sql.execute("SELECT task FROM attempt WHERE epoch = 1 ORDER BY task DESC").fetchall(),
+                                     [(role,) for role in attempts])
+                    self.assertEqual(sql.execute("SELECT task FROM accepted").fetchall(),
+                                     [(role,) for role in accepted_roles])
 
     def check_ordinary_inspect(self, shim, path):
         source, db = path / "ordinary.py", path / "ordinary.db"

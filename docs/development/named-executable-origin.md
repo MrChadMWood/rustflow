@@ -2,8 +2,10 @@
 
 The private Linux/SQLite fixtures run a named producer through fenced
 acceptance, then run its consumer from the exact accepted slot. The installed
-SDK pair retains a managed consumer result. The [public dispatch decision
-below](#public-dispatch-decision) describes a future caller, not an enabled route.
+SDK pair retains a managed consumer result. The [retained run
+candidate below](#public-dispatch-decision) admits only a separately provisioned
+Linux/SQLite execution owned by the invoking UID; a normal installation has no
+such provision. Source-built validation does not qualify a wheel.
 See [result bundles](result-bundles.md) and
 [exact asset-port planning](scopes/core.md#exact-asset-port-planning-finite-native-slice).
 
@@ -494,7 +496,7 @@ the reviewed CPython:
 CARGO_TARGET_DIR="$private_target" CARGO_PROFILE_DEV_DEBUG=0 \
   cargo build --locked --offline --jobs 2 -p flow-cli -p flow-runtime -p flow-store \
   --bin flow-local --bin flow --example trusted_builder --example execution_policy
-RF_NAMED_STATUS_SOURCE_BIN_DIR="$private_target/debug" \
+TMPDIR=/tmp/opencode RF_NAMED_STATUS_SOURCE_BIN_DIR="$private_target/debug" \
   RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python3.13 \
   PYTHONPATH=python:tools/tests python3 -B -m unittest \
   test_named_installed_operator.NamedSourceStatus
@@ -505,7 +507,9 @@ private installation layout and calls the same console entry point as the
 wheel. It does not qualify an installed wheel. On a Linux host with rootless
 subordinate UID/GID mappings and `unshare --map-auto`, also set
 `RF_NAMED_STATUS_CHECK_FOREIGN_UID=1` to exercise refusal under a different
-UID against the same provisioned installation.
+UID against the same provisioned installation. Use a system `python3` whose
+standard library the mapped UID can read; the reviewed plan interpreter is
+a separate input and need not be accessible to that UID.
 
 ## Public dispatch decision
 
@@ -544,9 +548,39 @@ After construction and a separate deployment launch approval, a caller
 selects that exact execution:
 
 ```sh
-# Proposed syntax; this command does not exist in the checked wheel.
 flow run --retained named-example-01
 ```
+
+Do not combine `--retained` with a source, YAML, backend, artifact-root,
+placement, worker-count, or attempt option. The candidate does not build a
+pair, register a worker, or accept a plan from standard input.
+
+The deployment owner provisions a separate owner-only `.named-launch`
+directory beside the **running** `flow_sdk/_bin/flow-local`, with an
+owner-private `reference.json` (at most 16 KiB) containing:
+
+- `version: 1`, `name`, and `owner_uid` (numeric Linux UID). The real and
+  effective caller UID must both equal the owner UID. There is no delegated,
+  setuid, remote, or bearer-token caller.
+- `native_db` (absolute path to the existing private database) and
+  `binding_digest` (exact byte digest of its original `.named-retained.json`
+  sidecar, using the same format as status). Rebuild the authenticated
+  construction and independently compare both role IDs and the active
+  deployment against this original record and the native pending pair.
+- `config` (absolute path to the owner-private version-2 operator config
+  described above). Its database must match `native_db`.
+
+Provision a **version-2** `<native_db>.named-approval.json` with the existing
+approval fields plus `launch_selector_digest` (`sha256:` and lowercase hex
+of the exact launch `reference.json` bytes). The same approval binds exact
+config, profile, running image, worker, deployment, both role IDs and cutoff.
+Version 1 stays private-operator-only; the fixture entry cannot use version
+2. Launch resolution never reads `.named-status/reference.json`. The owner,
+installation and their private files are trusted; this is not isolation from
+arbitrary code running under the owner UID or an administrator. Do not copy
+or repoint a live deployment, edit a redemption marker, or reuse a spent
+database. Without this owner-provisioned selector and approval the route
+refuses; an installed binary and readable status alone are insufficient.
 
 The trusted runner resolves `named-example-01` in its configured deployment
 (never as a path), authorizes that caller to start it, and uses these joins:
@@ -585,8 +619,12 @@ The trusted runner resolves `named-example-01` in its configured deployment
    that release boundary, not just at request parsing; do not extend the
    cutoff with the attempt lease or vice versa. Unknown, changed, revoked or
    expired authority fails closed. The [installed private operator](#installed-private-sqlite-operator-with-explicit-launch-approval)
-   consumes a separate owner-only approval with a cutoff, but it has no
-   public reference resolution or caller authorization adapter.
+   consumes its own version-1 approval with a cutoff. The public command
+   reuses its typed execution machinery, not that private entry point. It
+   rechecks the launch selector and original retained metadata before each
+   claim and permission consumption. Revocation observed after a claim
+   check still prevents the release if observed at the permission gate;
+   this does not undo a claim or a previously consumed release.
 3. **Join authority at the worker boundary.** For this first slice approve
    only a provisioned local worker in unconfigured native placement mode;
    check the active registration and absence of configured placement at claim.
@@ -651,22 +689,18 @@ Report confirmed receipts without opening source or CAS, and report an
 unresolved state when exact evidence is unavailable. A changed binding,
 missing peer pin or conflicting receipt refuses, not repairs.
 
-**Dispatch integration still required:** the installed execution parser and
-`wire::Plan` do not carry retained launch selection, named slots or slot-qualified
-input. The installed scalar YAML path projects `result` to a task-only
-binding; the separate [named YAML Definition](scopes/python.md#named-yaml-definition-construction)
-adapter preserves the exact slot but does not grant dispatch. Wire the run
-selector to the trusted retained construction and deployment approval, the
-existing native submit/claim/acceptance writers, a production-owned typed
-launch handoff with cutoff. The read-only `flow inspect --retained` candidate
-is separate; it neither redeems approval nor enables `run --retained`.
-Exercise the public installed
-path on an exact composed wheel: positive `right → payload → 42`, unauthorized
-and substituted selections with no launch, ambiguous producer/consumer
-acceptance and partial reopen with no second body execution. Current installed
-evidence covers the private local worker path, not this approval and recovery
-composition, worker-policy activation, arbitrary process-tree custody, YAML
-parity, PostgreSQL named dispatch, historical reuse or restore.
+**Verification boundary:** run `test_named_installed_operator.NamedSourceStatus`
+with the private-target source-build command above. It includes the retained
+run case: positive `right → payload → 42`, unauthorized and substituted
+selections before claim, racing duplicate calls, a spent marker with no
+attempt, loss of the reply at either role, and revocation after producer
+release. Passive inspect confirms only exact receipts and does not change
+durable state or grant another execution. A matching wheel and installed
+public-path qualification remain separate. Named slots do not enter
+`wire::Plan`; the separate [named YAML Definition](scopes/python.md#named-yaml-definition-construction)
+adapter preserves slot identity but does not grant dispatch. Configured
+placement, PostgreSQL, YAML run selection, resume/retry, historical reuse,
+restore and arbitrary process-tree custody are outside this candidate.
 
 ## Test boundary
 

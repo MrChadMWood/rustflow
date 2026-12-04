@@ -28,10 +28,18 @@ class NamedInstalledOperator(unittest.TestCase):
     "set RF_NAMED_STATUS_SOURCE_BIN_DIR and RF_NAMED_PLAN_PYTHON",
 )
 class NamedSourceStatus(unittest.TestCase):
-    def test_source_named_status_resolves_only_the_provisioned_reference(self):
+    def fixture(self):
         binaries = Path(os.environ["RF_NAMED_STATUS_SOURCE_BIN_DIR"]).resolve(strict=True)
         fixture = construction.NamedPlanConstruction()
         fixture.flow = binaries / "flow"
         fixture.builder = binaries / "examples/trusted_builder"
         fixture.policy = binaries / "examples/execution_policy"
-        fixture.check_named_operator(inspect_status=True, source_native=binaries / "flow-local")
+        return fixture, binaries / "flow-local"
+
+    def test_source_named_status_resolves_only_the_provisioned_reference(self):
+        fixture, native = self.fixture()
+        fixture.check_named_operator(inspect_status=True, source_native=native)
+
+    def test_source_named_launch_redeems_only_the_exact_approved_execution(self):
+        fixture, native = self.fixture()
+        fixture.check_named_operator(public_launch=True, source_native=native)

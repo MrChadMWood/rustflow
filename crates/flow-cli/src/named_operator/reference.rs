@@ -38,13 +38,16 @@ pub(super) struct Binding {
     pub consumer: InvocationId,
 }
 
-pub(super) fn resolve(name: &str, uid: u32) -> Result<(PathBuf, Binding), Error> {
-    if name.len() > 64
-        || !name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        || !name
+pub(super) fn valid_name(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-    {
+}
+
+pub(super) fn resolve(name: &str, uid: u32) -> Result<(PathBuf, Binding), Error> {
+    if !valid_name(name) {
         return Err(REFUSED);
     }
     // Fixed for this installation, independent of argv[0], cwd, and the
@@ -61,10 +64,20 @@ pub(super) fn resolve(name: &str, uid: u32) -> Result<(PathBuf, Binding), Error>
     // This is neither the current approval nor the create-once redemption
     // marker. The owner seals the original binding at provisioning, before
     // any claim; there is no fallback to a launch record or a database scan.
-    let mut path = selector.native_db.as_os_str().to_owned();
+    let binding = read_binding(name, uid, &selector.native_db, &selector.binding_digest)?;
+    Ok((selector.native_db, binding))
+}
+
+pub(super) fn read_binding(
+    name: &str,
+    uid: u32,
+    db: &std::path::Path,
+    digest: &str,
+) -> Result<Binding, Error> {
+    let mut path = db.as_os_str().to_owned();
     path.push(".named-retained.json");
     let raw = read_private_file(&PathBuf::from(path), uid, LIMIT).map_err(|_| REFUSED)?;
-    if identity::blob_digest(&raw) != selector.binding_digest {
+    if identity::blob_digest(&raw) != digest {
         return Err(REFUSED);
     }
     let retained: Retained = serde_json::from_slice(&raw).map_err(|_| REFUSED)?;
@@ -78,5 +91,5 @@ pub(super) fn resolve(name: &str, uid: u32) -> Result<(PathBuf, Binding), Error>
     {
         return Err(REFUSED);
     }
-    Ok((selector.native_db, retained.binding))
+    Ok(retained.binding)
 }

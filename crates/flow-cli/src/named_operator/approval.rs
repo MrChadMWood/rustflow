@@ -1,4 +1,4 @@
-//! Deployment-owned approval and one-way redemption for the private operator.
+//! Deployment-owned approval and one-way redemption for the exact named pair.
 
 use crate::private_operator_config::read_private_file;
 use flow_model::{
@@ -55,6 +55,8 @@ pub(super) struct Binding {
 struct Approval {
     version: u8,
     binding: Binding,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_selector_digest: Option<String>,
     worker_incarnation: String,
     expires_at_ms: i64,
     revoked: bool,
@@ -74,7 +76,12 @@ pub(super) struct Execution {
 }
 
 impl PendingApproval {
-    pub(super) fn load(db: &Path, uid: u32, binding: &Binding) -> Result<Self, Error> {
+    pub(super) fn load(
+        db: &Path,
+        uid: u32,
+        binding: &Binding,
+        launch_selector_digest: Option<&str>,
+    ) -> Result<Self, Error> {
         // These are assigned by the deployment, not extra caller operands.
         let sibling = |suffix: &str| {
             let mut name = db.as_os_str().to_owned();
@@ -93,7 +100,13 @@ impl PendingApproval {
         // ordinary serde decoding allows additions.
         let shape: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| REFUSED)?;
         if shape != serde_json::to_value(&approval).map_err(|_| REFUSED)?
-            || approval.version != 1
+            || approval.version
+                != if launch_selector_digest.is_some() {
+                    2
+                } else {
+                    1
+                }
+            || approval.launch_selector_digest.as_deref() != launch_selector_digest
             || approval.revoked
             || &approval.binding != binding
             || approval.worker_incarnation.len() != 32
@@ -250,28 +263,29 @@ mod tests {
                 profile_digest: "profile".into(),
                 native_digest: "native".into(),
             },
+            launch_selector_digest: None,
             worker_incarnation: "00".repeat(16),
             expires_at_ms: i64::MAX,
             revoked: false,
         };
         let original = serde_json::to_vec(&approval).unwrap();
         let marker = scratch.0.join("native.db.named-execution.json");
-        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        assert!(PendingApproval::load(&db, uid, &approval.binding, None).is_err());
         approval.expires_at_ms = 1;
         put(&approval_path, &serde_json::to_vec(&approval).unwrap());
-        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        assert!(PendingApproval::load(&db, uid, &approval.binding, None).is_err());
         approval.expires_at_ms = i64::MAX;
         let mut substituted = serde_json::to_value(&approval).unwrap();
         substituted["binding"]["native_digest"] = "substituted".into();
         put(&approval_path, &serde_json::to_vec(&substituted).unwrap());
-        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        assert!(PendingApproval::load(&db, uid, &approval.binding, None).is_err());
         let duplicate_field = [b"{\"version\":1,", &original[1..]].concat();
         put(&approval_path, &duplicate_field);
-        assert!(PendingApproval::load(&db, uid, &approval.binding).is_err());
+        assert!(PendingApproval::load(&db, uid, &approval.binding, None).is_err());
         assert!(!marker.exists());
         put(&approval_path, &original);
-        let duplicate = PendingApproval::load(&db, uid, &approval.binding).unwrap();
-        let mut execution = PendingApproval::load(&db, uid, &approval.binding)
+        let duplicate = PendingApproval::load(&db, uid, &approval.binding, None).unwrap();
+        let mut execution = PendingApproval::load(&db, uid, &approval.binding, None)
             .unwrap()
             .redeem()
             .unwrap();
@@ -331,7 +345,7 @@ mod tests {
         let db = scratch.0.join("revoked.db");
         let approval_path = scratch.0.join("revoked.db.named-approval.json");
         put(&approval_path, &original);
-        let mut execution = PendingApproval::load(&db, uid, &approval.binding)
+        let mut execution = PendingApproval::load(&db, uid, &approval.binding, None)
             .unwrap()
             .redeem()
             .unwrap();

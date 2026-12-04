@@ -29,6 +29,8 @@ use std::{
 
 #[path = "named_operator/approval.rs"]
 mod approval;
+#[path = "named_operator/launch.rs"]
+mod launch;
 #[path = "named_operator/reference.rs"]
 mod reference;
 use approval::PendingApproval;
@@ -139,13 +141,25 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [path] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    execute_configured(Path::new(path), None)
+}
+
+pub(crate) fn run_retained(name: &str) -> Result<Value, Error> {
+    let selection = launch::Selection::resolve(name)?;
+    execute_configured(selection.config(), Some(&selection))
+}
+
+fn execute_configured(path: &Path, selection: Option<&launch::Selection>) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
-    let config_bytes = read_private_file(Path::new(path), uid, 16 * 1024).map_err(|_| CONFIG)?;
+    let config_bytes = read_private_file(path, uid, 16 * 1024).map_err(|_| CONFIG)?;
     if config_bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(CONFIG);
     }
     let config: Config = serde_json::from_slice(&config_bytes).map_err(|_| CONFIG)?;
     if config.version != 2 || !config.interpreter.is_absolute() {
+        return Err(CONFIG);
+    }
+    if selection.is_some_and(|selected| selected.database() != config.native_db) {
         return Err(CONFIG);
     }
     private_directory(&config.workspace, uid)?;
@@ -186,8 +200,15 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         namespace: local_preview::NAMESPACE.into(),
         incarnation: config.incarnation,
     };
-    let mut native = SqliteTaskStore::open(&config.native_db).map_err(|_| NATIVE)?;
-    if native.deployment() != &expected {
+    if selection.is_some_and(|selected| {
+        selected.binding.deployment != expected
+            || selected.binding.producer != origin.producer().0.id
+            || selected.binding.consumer != origin.consumer().0.id
+    }) {
+        return Err(NATIVE);
+    }
+    let read = SqliteTaskStore::open_read_only(&config.native_db).map_err(|_| NATIVE)?;
+    if read.deployment() != &expected {
         return Err(NATIVE);
     }
     let approval = PendingApproval::load(
@@ -201,16 +222,21 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             profile_digest: identity::blob_digest(&profile_bytes),
             native_digest: approval::running_image_digest()?,
         },
+        selection.map(launch::Selection::digest).as_deref(),
     )?;
-    if !native
+    if !read
         .verify_sdk_named_origin(&expected, &origin)
         .map_err(|_| NATIVE)?
     {
         return Err(NATIVE);
     }
+    drop(read);
     let producer = preparation()?;
     let consumer = preparation()?;
+    let check_selection = || selection.map_or(Ok(()), launch::Selection::check_current);
+    check_selection()?;
     let mut execution = approval.redeem()?;
+    let mut native = SqliteTaskStore::open(&config.native_db).map_err(|_| NATIVE)?;
     let cas = LocalArtifacts::initialize(&config.artifact_root, &expected.namespace)?;
     let run = |deadline| SdkNamedRun {
         interpreter: &config.interpreter,
@@ -219,6 +245,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         cas: &cas,
         deadline,
     };
+    check_selection()?;
     execution.check_current(Role::Producer)?;
     let attempt = native
         .claim_sdk_named_producer(&expected, &origin, execution.worker(), 15_000)
@@ -228,11 +255,15 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let staged = producer.bind(&native, attempt)?.run_approved_producer(
         &native,
         run(producer_deadline),
-        |release| execution.consume(release),
+        |release| {
+            check_selection()?;
+            execution.consume(release)
+        },
     )?;
     let producer_receipt = native
         .complete_sdk_named_producer(&staged, &cas, producer_deadline)
         .map_err(|_| NATIVE)?;
+    check_selection()?;
     execution.check_current(Role::Consumer)?;
     let attempt = native
         .claim_sdk_named_consumer(
@@ -247,6 +278,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let consumer_deadline = Instant::now() + Duration::from_secs(10);
     let staged =
         consumer.run_approved_consumer(&native, attempt, run(consumer_deadline), |release| {
+            check_selection()?;
             execution.consume(release)
         })?;
     let consumer_receipt = native
