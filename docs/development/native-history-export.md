@@ -224,10 +224,11 @@ SQLite transaction does not fence them.
 #### Implemented private SQLite enrollment and archive exporter
 
 On Linux, `flow_store::native_task::history_scope` is a hidden Rust owner
-interface. No installed command calls it. Trusted provisioning supplies
-separate, already durable absolute directories (control owner-private, none
-nested in another), a native file outside them in a trusted owner directory,
-and the exact active `Deployment`. `enroll(paths, &deployment)` requires
+interface. No installed command enrolls or opens a managed scope. Trusted
+provisioning supplies separate, already durable absolute directories
+(control owner-private, none nested in another), a native file outside them
+in a trusted owner directory, and the exact active `Deployment`.
+`enroll(paths, &deployment)` requires
 empty archive, control and destination (except for the permanent lock) and
 no existing history batch in native SQL. Previously accepted, unassigned
 outbox events are eligible. Retain the returned random scope ID with that
@@ -252,10 +253,23 @@ neither the catalog nor Parquet/manifest format changes.
 
 Interrupted enrollment can leave an incomplete marker or sidecar. Marker
 **presence**, not contents, denies the unregistered archive writer and
-`UnregisteredGuard` clients. A missing, corrupt or mismatched component
-never grants managed authority. Do not remove a marker or replace the lock
-to recover. Exclude the destination dotfiles from static serving before
-provisioning any installed route.
+catalog publisher. A missing, corrupt or mismatched component never
+grants managed authority. Do not remove a marker or replace the lock to
+recover.
+
+The existing Linux `flow catalog export-sqlite` route uses the same
+destination lock with or without `--archive`. It resolves the existing
+dedicated destination to an absolute locator (relative arguments still
+work). The locator must be valid UTF-8 and the directory must be owned by
+the caller and not writable by group or others. The nonblocking acquisition
+checks the exact `.rustflow-history.managed` entry without following it,
+before creating generation files or installing reader assets. Contention or
+any entry at that name, including an incomplete file or a dangling symlink,
+fails with `CATALOG_DESTINATION_FAILED` without staging or switching a root.
+The publisher holds the lock across staging, rechecks it and marker absence
+before the rename, and retains the lock through the final directory sync.
+An error after rename still means `CATALOG_PUBLICATION_UNKNOWN`. Keep the
+permanent lock in place and exclude destination dotfiles from static serving.
 
 `ScopeGuard::acquire` takes the nonblocking lock, checks that the named
 binding still matches the held descriptors and retained facts, and verifies
@@ -291,14 +305,10 @@ temporary staging name, never of a final data or manifest name.
 
 Still outside this slice:
 
-- **Catalog (`prepare_root` / `switch_root`):** before enabling any enrollment
-  path for users, route **every** existing unregistered switch, including
-  without `--archive`, through `UnregisteredGuard` on that destination.
-  Acquire before staging and hold from marker absence through rename and
-  final sync; the guard refuses even malformed marker entries. For managed
-  capture, acquire before the native read and keep the same guard through
-  capture recording, preparation, intent, switch and completion. Add narrow
-  scoped read/prepare operations; do not lend open writer handles.
+- **Managed catalog capture and switch:** acquire before the native read and
+  keep the same guard through capture recording, preparation, intent, switch
+  and completion. Add narrow scoped read/prepare operations; do not lend open
+  writer handles.
   Prepare relative to the pinned destination and
   return the sealed locator, exact root pin, cut/coverage and references
   needed for intent; do not pass `root.tmp` to the legacy `switch_root`.

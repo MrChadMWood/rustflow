@@ -8,6 +8,83 @@ use flow_model::{
 };
 use flow_store::native_history::HistoryOutbox;
 
+const MARKER: &str = ".rustflow-history.managed";
+
+fn assert_unregistered_destination_gate(root: &Path, db: &Path, archive: &Path, batch: &str) {
+    use flow_store::native_task::history_scope::{Locators, enroll};
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+
+    let root = fs::canonicalize(root).unwrap();
+    let paths = Locators {
+        native: root.join("managed.sqlite"),
+        archive: root.join("managed-archive"),
+        destination: root.join("managed-output"),
+        control: root.join("managed-control"),
+    };
+    for dir in [&paths.archive, &paths.destination, &paths.control] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let managed = SqliteTaskStore::initialize(&paths.native, "catalog-managed").unwrap();
+    let deployment = managed.deployment().clone();
+    drop(managed);
+    enroll(paths.clone(), &deployment).unwrap();
+
+    let export = |destination: &Path, archived| {
+        let mut args = vec![
+            "export-sqlite".into(),
+            db.as_os_str().into(),
+            destination.as_os_str().into(),
+            "run".into(),
+        ];
+        if archived {
+            args.extend(["--archive".into(), archive.as_os_str().into(), batch.into()]);
+        }
+        execute(&args)
+    };
+    let assert_denied = |destination: &Path| {
+        for archived in [false, true] {
+            assert!(matches!(export(destination, archived), Err(IO)));
+        }
+    };
+    // An unrelated ordinary source cannot switch an enrolled destination,
+    // even with a valid archive selection or with no archive at all.
+    assert_denied(&paths.destination);
+    assert_eq!(fs::read_dir(&paths.destination).unwrap().count(), 2);
+    assert!(!paths.destination.join("generations").exists());
+    assert!(!paths.destination.join("catalog-v1.json").exists());
+
+    let ordinary = root.join("scope-gate-ordinary");
+    fs::create_dir(&ordinary).unwrap();
+    let held = UnregisteredGuard::acquire(&ordinary).unwrap();
+    assert_denied(&ordinary);
+    assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 1);
+    drop(held);
+
+    fs::write(ordinary.join(format!("{MARKER}.backup")), b"not a marker").unwrap();
+    export(&ordinary, false).unwrap();
+    let head = ordinary.join("catalog-v1.json");
+    let before = fs::read(&head).unwrap();
+    let view: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(view["archives"], json!([]));
+    let marker = ordinary.join(MARKER);
+    fs::write(&marker, b"").unwrap();
+    assert_denied(&ordinary);
+    assert_eq!(fs::read(&head).unwrap(), before);
+    assert_eq!(
+        fs::read_dir(ordinary.join("generations")).unwrap().count(),
+        1
+    );
+
+    fs::remove_file(&marker).unwrap();
+    symlink("nonexistent-marker-target", &marker).unwrap();
+    assert_denied(&ordinary);
+    assert_eq!(fs::read(&head).unwrap(), before);
+    assert_eq!(
+        fs::read_dir(ordinary.join("generations")).unwrap().count(),
+        1
+    );
+}
+
 #[test]
 fn sqlite_acknowledged_export_does_not_include_recovery_hold() {
     let mut nonce = [0; 16];
@@ -60,6 +137,8 @@ fn sqlite_acknowledged_export_does_not_include_recovery_hold() {
     writer
         .acknowledge_history(&archive.publish(&batch).unwrap())
         .unwrap();
+
+    assert_unregistered_destination_gate(&root, &db, &archive_dir, &batch.batch_id);
 
     let reader = SqliteTaskStore::open_read_only(&db).unwrap();
     let before = reader
@@ -289,7 +368,7 @@ fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
         &candidate,
     )
     .unwrap();
-    let candidate_bytes = fs::read(prepared.join("root.json")).unwrap();
+    let candidate_bytes = fs::read(prepared.generation_dir.join("root.json")).unwrap();
     assert_eq!(
         fs::read(output.join("catalog-v1.json")).unwrap(),
         successor_root_bytes
@@ -302,7 +381,7 @@ fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
     fs::rename(&parquet, &offline).unwrap();
     let selection = Some((&archive, std::slice::from_ref(&selected)));
     assert_eq!(
-        switch_root(&output, &prepared, selection, |_| panic!("must not switch")).unwrap_err(),
+        switch_root(&prepared, selection, |_| panic!("must not switch")).unwrap_err(),
         ARCHIVE_UNAVAILABLE
     );
     assert_eq!(
@@ -310,21 +389,49 @@ fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
         successor_root_bytes
     );
     assert_eq!(
-        fs::read(prepared.join("root.json")).unwrap(),
+        fs::read(prepared.generation_dir.join("root.json")).unwrap(),
         candidate_bytes
     );
     fs::rename(&offline, &parquet).unwrap();
 
+    // An unexpected marker encountered after staging still prevents rename.
+    let marker = output.join(MARKER);
+    fs::write(&marker, b"").unwrap();
+    assert_eq!(
+        switch_root(&prepared, selection, |_| panic!("must not switch")).unwrap_err(),
+        IO
+    );
+    assert_eq!(
+        fs::read(output.join("catalog-v1.json")).unwrap(),
+        successor_root_bytes
+    );
+    fs::remove_file(marker).unwrap();
+
     // Failure of the last directory sync is ambiguous: the root is already
     // visible. Its exact bytes allow a current-head comparison after reopen.
     assert_eq!(
-        switch_root(&output, &prepared, selection, |_| Err(IO)).unwrap_err(),
+        switch_root(&prepared, selection, |destination| {
+            // The rename is visible, but another publisher still cannot stage.
+            assert_eq!(
+                fs::read(destination.join("catalog-v1.json")).unwrap(),
+                candidate_bytes
+            );
+            assert!(matches!(
+                prepare_root(destination, "contender", &Vec::new(), &[], &candidate),
+                Err(IO)
+            ));
+            assert!(!destination.join("generations/contender").exists());
+            Err(IO)
+        })
+        .unwrap_err(),
         PUBLICATION_UNKNOWN
     );
     assert_eq!(
         fs::read(output.join("catalog-v1.json")).unwrap(),
         candidate_bytes
     );
+    drop(prepared);
+    assert!(UnregisteredGuard::acquire(&fs::canonicalize(&output).unwrap()).is_ok());
     drop(reader);
 
     let mut writer = SqliteTaskStore::open(&db).unwrap();
