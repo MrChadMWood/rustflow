@@ -385,26 +385,50 @@ source-built; this is not evidence of installed public construction or dispatch.
 The separate frozen `34afd347` cut predates the installed operator; its
 qualification does not transfer to the `61cfb7c2` composition or this decision.
 
-### Owner-private receipt status
+### Owner-private retained-reference status
 
-Call the wheel's native binary directly on Linux (not the `flow` shim):
+Call the wheel's native binary directly on Linux (not the `flow` shim) with
+the **one logical name** configured for this installation:
 
 ```sh
 "$site_packages/flow_sdk/_bin/flow-local" __named_sqlite_status \
-  "$absolute_native_db" "$namespace" "$original_incarnation" \
-  "$original_run" "$original_revision" "$producer_task" "$consumer_task"
+  named-example-01
 ```
 
-The trusted owner supplies the original database path, deployment
-namespace/incarnation, and both original invocation IDs from its retained
-execution binding. This pair shares one run and one native revision; pass those
-once, followed by the producer and consumer task keys in that order. Retain
-the binding at provisioning before any claim, independently of the launch
-reply. If the binding was not retained, there is no recovery by scanning the
-database, rereading a selection or rebuilding the origin. Do not relay
-untrusted operands to this owner-only entry. The absolute database path must
-pass the existing private path checks (trusted ancestors, owner-only
-directory and regular owner-private database, no symlinks).
+At provisioning, the trusted deployment owner records the original pair
+from the authenticated native submission and the selected active deployment,
+before any claim and without depending on a launch reply. Install two
+owner-private regular JSON files:
+
+- `<native_db>.named-retained.json` contains `version: 1`, `name`, and
+  `binding` with `deployment`, `producer`, and `consumer`. These are the
+  original native `Deployment` (`namespace`, `incarnation`) and
+  `InvocationId`s (`run`, `revision`, `task`) in role order.
+- `.named-status/reference.json`, beside the **running native executable**
+  (inside its `_bin` directory in an installed wheel), contains `version: 1`,
+  `name`, `native_db` (absolute path), and `binding_digest` (`sha256:` plus
+  the lowercase hex SHA-256 of the exact retained file bytes). The owner
+  retains this pin independently of the database and both launch sidecars.
+  Keep the `.named-status` directory owner-only.
+
+The name is a case-sensitive key, not a credential or path: one to 64 lower-case
+ASCII letters, digits, `_` or `-`, starting with a letter or digit. No request
+operand, working directory or environment variable chooses either file or
+supplies a database path, invocation ID or receipt. Both files are bounded
+at 16 KiB and checked with the existing private file checks. The absolute
+database path requires trusted ancestors, an owner-only parent and a regular
+owner-private, singly linked database. The owner and the trusted installation
+are the trust boundary: do not repoint the selector or regenerate its pin
+from records found during inspection. This is not protection against an owner
+or administrator who can rewrite the trust anchor and its evidence together.
+
+The native reader compares the provisioned deployment and original invocation
+IDs to the active database. Their shared revision pins the original canonical
+origin bytes, including the selected edge and contracts, without needing
+the construction source to authenticate those bytes. An unknown name, absent
+selector or binding, changed binding bytes, or conflicting native evidence
+refuses. No fallback searches the database, reopens a construction, or treats
+approval or redemption as an inspection binding.
 
 The reply contains `deployment`, `producer_invocation`, `consumer_invocation`,
 the retained `edge` (`slot` and `parameter`), and confirmed `producer` and
@@ -413,9 +437,11 @@ the retained `edge` (`slot` and `parameter`), and confirmed `producer` and
 receipts and their outputs/result are `null`. A mismatched deployment, pair
 or conflicting record fails rather than looking up a substitute.
 
-Status opens only the existing SQLite store in read-only mode. It checks the
+Status opens the existing SQLite store in read-only mode and checks the
 active original deployment and exact receipts in one store snapshot. It does
-not open the workspace, source, CAS, interpreter or launch configuration.
+not open the workspace, source, CAS, interpreter, provider, launch
+configuration, current approval or redemption marker. It never launches or
+claims an attempt.
 SQLite may use WAL sidecars for coordination; no task or acceptance state is
 changed. Confirmation is not a check that artifact bytes are still available.
 A missing receipt is unresolved, not proof of non-start or permission to
@@ -435,13 +461,29 @@ TMPDIR=/tmp/opencode CARGO_BUILD_JOBS=2 \
 
 Use HEAD's wheel for this check, not the earlier execution-only wheel. The
 fixture installs offline into a fresh venv, retains both original bindings
-at provisioning, and makes the workspace and both CAS roots unavailable
-before invoking status. Both journeys use the installed approved operator;
+for the launched pairs (plus a pending binding) at provisioning, and makes
+the workspace, profile, both CAS roots and current approvals unavailable
+before invoking status. Both launches use the installed approved operator;
 revocation after the producer release in a separate deployment leaves only
-the producer accepted and prevents a consumer claim. Both status reads use the
-installed `flow-local`. The test checks exact receipts and references,
-rejection of changed bindings and non-private paths, shim refusal, and
-unchanged database bytes and worker trace.
+the producer accepted and prevents a consumer claim. The fixture checks
+pending, partial and complete status, exact receipts and references, refusal
+of unknown names, missing/conflicting metadata and substitute binding bytes,
+private path checks, shim refusal, and unchanged database bytes and worker
+trace. For a source-built check of the same status boundary without a wheel,
+use a private target and the reviewed CPython:
+
+```sh
+CARGO_TARGET_DIR="$private_target" CARGO_PROFILE_DEV_DEBUG=0 \
+  cargo build --locked --offline --jobs 2 -p flow-cli -p flow-runtime -p flow-store \
+  --bin flow-local --bin flow --example trusted_builder --example execution_policy
+RF_NAMED_STATUS_SOURCE_BIN_DIR="$private_target/debug" \
+  RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python3.13 \
+  PYTHONPATH=python:tools/tests python3 -B -m unittest \
+  test_named_installed_operator.NamedSourceStatus
+```
+
+This stages the source-built native image and exact codec in the private
+installation layout. It does not qualify a wheel or its public shim.
 
 ## Public dispatch decision
 
@@ -579,9 +621,10 @@ identities from the execution's retained native state, not the caller or a
 latest-result search. `lookup_named_bundle` is a commit-key read, not the
 execution identity check; join it to the original deployment, invocation and
 fence. `lookup_sdk_named_consumer` also checks the accepted origin and input
-link. A production reader needs the same checks with metadata-only origin
-evidence from the retained execution binding; reconstructing a fresh
-`SdkNamedOrigin` through the construction reader still reads the capture.
+link. The [private reference reader](#owner-private-retained-reference-status)
+uses `read_sdk_named_status` to apply these checks with metadata-only origin
+evidence; reconstructing a fresh `SdkNamedOrigin` through the construction
+reader would still read the capture.
 Report confirmed receipts without opening source or CAS, and report an
 unresolved state when exact evidence is unavailable. A changed binding,
 missing peer pin or conflicting receipt refuses, not repairs.
