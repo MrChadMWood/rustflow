@@ -482,10 +482,73 @@ manifest copies and its original archive files are preserved. A third
 batch with a lost pre-ACK result remains outside the layout and is later
 ACKed from its original manifest and Parquet pins.
 
-This exercises the guarded selection on local Linux SQLite only. There
-is no installed, browser or PostgreSQL selector, no restore/rebind
-qualification for the packed format, no power-loss or performance claim,
-and no authority to reclaim originals or any other files.
+#### Engine-stopped packed run page (private example, R32-H)
+
+The same format-5 switch now projects the checked packed scan into a
+bounded, static JSON run detail. In the example, both original SQL-ACKed
+batches belong to the one selected run. The trusted fixture formatter reads
+the packed groups against the exact batch operands from the native capture;
+it does not add a second set of rows from SQL, the old generation or the
+original Parquet. The writer still verifies the original archive pins and
+rechecks the packed layout before sealing/switching or replaying.
+
+**Serving decision:** Reuse the generation-local v1 page envelope, run
+index/range and path/SHA-256/size member wire. Do not advertise this as a
+`rustflow.static-catalog/1` root. The v1 browser schemas are closed, and
+neither `archives`, attempt labels nor invocation-point evidence mean
+“rows projected from this packed layout.” The private
+`rustflow.packed-catalog-fixture/1` root already pins `packed_layout` by
+exact path, digest and size. Keep `archives` unchanged as the two exact
+original ACK manifest copies; add only a `packed_history` run-detail
+payload, in the order of the layout's two row groups. Each group supplies
+the original batch ID and typed outcome rows (including logical event ID,
+exact invocation, decimal-string epoch, success and outcome digest).
+Its same-position `archives` entry pins the matching original membership
+evidence. No new manifest format, layout copy, endpoint or registry is
+needed for a read. The layout pin is identity evidence, not a browser
+fetch instruction; it transitively identifies the packed file and mapping.
+Coverage is partial with no watermark; neither unlisted outcomes nor
+overall run status are inferred.
+
+After completion the example hands the consumer the immutable root pin.
+With the native database, scope control and entire archive moved out of
+reach (including the packed objects), the consumer reads that exact root,
+its one run index and detail page, and its two pinned JSON manifest copies
+from static files only. Each file is at most 64 KiB; the consumer checks the
+generation, page kind, run, group membership and uniqueness, and recomputes
+the exact native selection digest from deployment, run and original ACK pins
+before returning the four rows once. It does not independently re-verify
+Parquet provenance or row contents against Parquet: the exact root pin is
+trusted and the published projection is the producer's checked result. It
+refuses a wrong root, substituted page or manifest/reference, and missing
+members. Even with the previous root at the mutable head there is no
+fallback. The original reader's held root and original pins are unchanged.
+The third pending export stays outside the selection and recovers its
+original ACK.
+
+**Production seam and dependency:** Put the checked, exact-run packed
+read before the existing static formatter (`project_with_invocations`,
+`seal`/`ranges` in the native catalog command), not in the browser or
+behind a second publication. Pass it the checked rows, original ACK
+copies and exact layout pin together with the same native cut. Reuse the
+existing page codec and bounded member fetch, but recognize an explicitly
+versioned packed-capable root and typed run-detail extension; leave v1
+meaning unchanged. Use the existing capture/intent/completion authority to
+select or deliver a *completed* immutable root pin. The mutable pointer
+alone is not evidence of completion: a rename can precede its durable
+completion record.
+
+The existing restore check (`check_restore_catalog_in`) requires absent
+packed pins. Before any production activation, the inactive restore path
+must verify the completed predecessor chain, selected root and page/copy
+pins against the target's exact ACKs, recheck layout/data and row-group
+membership, and verify the retained projection against that checked
+selection. It must preserve original pins reachable from old readers and
+pending exports, and keep historical reservation/capture incarnations
+distinct from the new active incarnation. The example is local Linux
+SQLite with a file-only static client; it adds no installed/browser or
+PostgreSQL selector, restore/rebind qualification, power-loss or performance
+claim, or reclamation authority.
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
