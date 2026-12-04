@@ -858,7 +858,7 @@ cargo test --offline --locked -j1 -p flow-cli --test local_preview_native \
   workers_overlap_and_feed_exact_accepted_values_then_reopen
 cargo test --offline --locked -j1 -p flow-cli --test local_preview_native \
   ordinary_inspect_refuses_private_named_success
-PYTHONPATH=tools/tests python3 -B -m unittest -v \
+PYTHONPATH=tools/tests:python python3 -B -m unittest -v \
   test_named_plan_construction.NamedPlanConstruction.test_sdk_named_journey_accepts_exact_selected_managed_result \
   test_named_plan_construction.NamedPlanConstruction.test_retained_sdk_right_slot_takes_only_first_producer_attempt
 
