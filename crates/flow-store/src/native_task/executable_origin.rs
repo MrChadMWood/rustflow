@@ -26,8 +26,8 @@ mod sdk_named;
 #[cfg(target_os = "linux")]
 pub use sdk_named::{
     BoundSdkNamedProducer, SdkConsumerAttempt, SdkConsumerResult, SdkConsumerStages,
-    SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence, SdkProducerResult,
-    SdkProducerStages,
+    SdkNamedOrigin, SdkNamedProducerAttempt, SdkNamedProducerEvidence, SdkNamedStatus,
+    SdkProducerResult, SdkProducerStages,
 };
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
@@ -672,10 +672,10 @@ fn matches_named_in_state(
             consumer_state
         };
         let (epoch, state) = phase.unwrap_or((-1, ""));
-        let attempt_state = if state == "claimed" {
-            "dispatch"
-        } else {
-            state
+        let attempt_state = match state {
+            "claimed" => "dispatch",
+            "cancel_held" => "held",
+            other => other,
         };
         let exact = conn.query_row(
             "SELECT origin_required = 1 AND executable_origin IS ?4

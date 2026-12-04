@@ -68,16 +68,7 @@ pub(super) fn verify_origin_input(
     if &input.resolve(tx, &admission.predecessors)? != resolved {
         return Err(Rejection::Conflict.into());
     }
-    let fence = &admission.fence;
-    let expected = input.admission_link(fence, resolved)?;
-    let retained: Option<Vec<u8>> = tx.query_row(
-            "SELECT CASE WHEN length(named_input) BETWEEN 1 AND 8192 THEN named_input END FROM attempt WHERE id = ?1",
-            [&fence.attempt], |row| row.get(0),
-        )?;
-    if retained.as_deref() != Some(expected.as_slice()) {
-        return Err(Rejection::Conflict.into());
-    }
-    Ok(())
+    input.verify_admission_link(tx, &admission.fence, resolved)
 }
 
 impl LocalNamedOriginConsumer<'_> {
@@ -243,6 +234,23 @@ impl LocalNamedInput {
 
     fn admission_link(&self, consumer: &Fence, resolved: &ResolvedInput) -> Result<Vec<u8>> {
         self.link("local-named-input-admission-v1", consumer, resolved)
+    }
+
+    pub(super) fn verify_admission_link(
+        &self,
+        tx: &Connection,
+        fence: &Fence,
+        resolved: &ResolvedInput,
+    ) -> Result<()> {
+        let expected = self.admission_link(fence, resolved)?;
+        let retained: Option<Vec<u8>> = tx.query_row(
+            "SELECT CASE WHEN length(named_input) BETWEEN 1 AND 8192 THEN named_input END FROM attempt WHERE id = ?1",
+            [&fence.attempt], |row| row.get(0),
+        )?;
+        if retained.as_deref() != Some(expected.as_slice()) {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
     }
 
     fn link(
