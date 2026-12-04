@@ -74,9 +74,42 @@ impl Snapshot<'_> {
         coordinate: &str,
         acceptance: &str,
     ) -> Result<Value, Error> {
+        self.exact_upstream_with_limit(coordinate, acceptance, None)
+    }
+
+    /// The same query with a caller-selected, lower work ceiling. The
+    /// profile still owns the hard maximum, deadline and other limits.
+    #[doc(hidden)]
+    pub fn exact_accepted_upstream_with_work_limit(
+        &self,
+        coordinate: &str,
+        acceptance: &str,
+        work_limit: usize,
+    ) -> Result<Value, Error> {
+        self.exact_upstream_with_limit(coordinate, acceptance, Some(work_limit))
+    }
+
+    fn exact_upstream_with_limit(
+        &self,
+        coordinate: &str,
+        acceptance: &str,
+        work_limit: Option<usize>,
+    ) -> Result<Value, Error> {
         let lookup = PublicationLookup::at_acceptance(coordinate, acceptance)?;
         let operation = self.read_operation()?;
-        let result = self.exact_accepted_upstream_inner(&lookup, coordinate, acceptance);
+        let result = (|| {
+            if let Some(limit) = work_limit {
+                let withheld = self
+                    .profile
+                    .limit("parser_work")?
+                    .checked_sub(limit)
+                    .ok_or_else(|| read_operation::resource_limit(&self.connection))?;
+                // Spend rather than replace the inherited allowance: a
+                // nested caller cannot renew already consumed work.
+                read_operation::step(&self.connection, withheld)?;
+            }
+            self.exact_accepted_upstream_inner(&lookup, coordinate, acceptance)
+        })();
         operation.finish(&self.connection, result)
     }
 

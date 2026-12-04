@@ -5,7 +5,11 @@ use flow_model::{
     publication_policy::{self, PublicationMember, PublicationMode, PublicationPolicy},
     release::AssetCoordinate,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    process::{Command, Output},
+};
 
 pub(super) const SOURCE: &[u8] = b"def up(context): return 7\ndef mid(context): return 7\n\
 def left(context): return 7\ndef right(context): return 7\ndef down(context): return 7\n";
@@ -77,15 +81,25 @@ pub(super) fn publish(
     accepted["event_id"].as_str().unwrap().to_owned()
 }
 
-// Use the actual Cargo-built example, not an alternate child test entry point.
-// A plain library test still exercises the same query without the subprocess.
-pub(super) fn operator_reads(path: &Path, queries: &[(&str, &str, Result<&Value, Error>)]) {
-    let Some(example) = std::env::var_os("RF_EXACT_UPSTREAM_EXAMPLE") else {
-        return;
-    };
+fn cli(path: &Path, binary: &Path, args: &[&str], candidate: bool, profile: &str) -> Command {
     let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../profiles/candidates/builder-linux-dx008.json");
+        .join("../../profiles/candidates")
+        .join(profile);
+    let mut process = Command::new(binary);
+    process
+        .env_clear()
+        .args(args)
+        .arg("--workspace")
+        .arg(path)
+        .arg("--profile")
+        .arg(profile);
+    if candidate {
+        process.arg("--candidate-profile");
+    }
+    process
+}
 
+fn read_only(path: &Path, process: &mut Command) -> Output {
     fn digests(dir: &Path) -> BTreeMap<std::path::PathBuf, String> {
         fn visit(dir: &Path, files: &mut BTreeMap<std::path::PathBuf, String>) {
             for entry in fs::read_dir(dir).unwrap() {
@@ -109,28 +123,123 @@ pub(super) fn operator_reads(path: &Path, queries: &[(&str, &str, Result<&Value,
 
     let before = digests(path);
     assert!(before.contains_key(&path.join("metadata.sqlite")));
-    for (coordinate, acceptance, expected) in queries {
-        let output = std::process::Command::new(&example)
-            .arg(path)
-            .arg(&profile)
-            .args([coordinate, acceptance])
-            .output()
-            .unwrap();
-        match expected {
-            Ok(graph) => {
-                assert!(output.status.success(), "{output:?}");
-                assert!(output.stderr.is_empty(), "{output:?}");
-                assert_eq!(output.stdout, format!("{graph}\n").as_bytes());
-            }
-            Err(error) => {
-                assert!(!output.status.success(), "{output:?}");
-                assert!(output.stdout.is_empty(), "{output:?}");
-                assert_eq!(output.stderr, format!("{}\n", error.0).as_bytes());
-            }
+    let output = process.output().unwrap();
+    assert_eq!(digests(path), before);
+    output
+}
+
+const DIAMOND_PROFILE: &str = "builder-linux-dx008.json";
+
+fn check_raw(output: Output, expected: Result<&Value, Error>) {
+    match expected {
+        Ok(graph) => {
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            assert_eq!(output.stdout, format!("{graph}\n").as_bytes());
         }
-        assert_eq!(digests(path), before);
+        Err(error) => {
+            assert!(!output.status.success(), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert_eq!(output.stderr, format!("{}\n", error.0).as_bytes());
+        }
+    }
+}
+
+// Use the actual feature-built flow, not an alternate child test entry point.
+// A plain library test still exercises the same query without the subprocess.
+pub(super) fn operator_reads(path: &Path, queries: &[(&str, &str, Result<&Value, Error>)]) {
+    let Some(binary) = std::env::var_os("RF_EXACT_UPSTREAM_FLOW") else {
+        return;
+    };
+    for (coordinate, acceptance, expected) in queries {
+        let args = ["asset", "exact-upstream", coordinate, "--at", acceptance];
+        let mut process = cli(path, Path::new(&binary), &args, true, DIAMOND_PROFILE);
+        check_raw(read_only(path, &mut process), *expected);
     }
     eprintln!("exact_upstream_operator_processes={}", queries.len());
+}
+
+fn operator_controls(
+    path: &Path,
+    coordinate: &str,
+    acceptance: &str,
+    work: usize,
+    graph: &Value,
+    direct: &Value,
+) {
+    let Some(binary) = std::env::var_os("RF_EXACT_UPSTREAM_FLOW") else {
+        return;
+    };
+    let binary = Path::new(&binary);
+    let args = ["asset", "exact-upstream", coordinate, "--at", acceptance];
+    let exact = |limit: usize| {
+        let mut process = cli(path, binary, &args, true, DIAMOND_PROFILE);
+        process.args(["--work-limit", &limit.to_string()]);
+        process
+    };
+    check_raw(read_only(path, &mut exact(work)), Ok(graph));
+    check_raw(
+        read_only(path, &mut exact(work - 1)),
+        Err(Error("RESOURCE_LIMIT")),
+    );
+    let hard_work = flow_model::profile::parse(TASK_CANDIDATE_PROFILE, true)
+        .unwrap()
+        .limit("parser_work")
+        .unwrap();
+    check_raw(
+        read_only(path, &mut exact(hard_work + 1)),
+        Err(Error("RESOURCE_LIMIT")),
+    );
+    for (limit, code) in [(work, None), (work - 1, Some("RESOURCE_LIMIT"))] {
+        let output = read_only(path, exact(limit).arg("--json"));
+        assert_eq!(output.status.success(), code.is_none(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["operation"], "asset");
+        assert_eq!(
+            envelope["outcomes"],
+            flow_model::command::no_domain_outcomes()
+        );
+        if let Some(code) = code {
+            assert_eq!(envelope["error"]["code"], code);
+            assert!(envelope["data"].is_null(), "{envelope}");
+        } else {
+            assert!(envelope["error"].is_null(), "{envelope}");
+            assert_eq!(envelope["data"], *graph);
+        }
+    }
+    for invalid in [
+        &args[..2], // no coordinate
+        &args[..3], // no acceptance
+        &args[..4], // missing --at value
+        &["asset", "exact-upstream", coordinate, "--head", acceptance],
+    ] {
+        let mut process = cli(path, binary, invalid, true, DIAMOND_PROFILE);
+        check_raw(
+            read_only(path, &mut process),
+            Err(Error("INVALID_ARGUMENTS")),
+        );
+    }
+    for (candidate, profile, error) in [
+        (false, DIAMOND_PROFILE, "UNSUPPORTED_PROFILE"),
+        (true, "builder-linux.json", "PROFILE_CONFLICT"),
+    ] {
+        let mut process = cli(path, binary, &args, candidate, profile);
+        check_raw(read_only(path, &mut process), Err(Error(error)));
+    }
+    let asset = direct["materialization_id"].as_str().unwrap();
+    let direct_args = ["asset", "dependencies", asset];
+    let mut enabled = cli(path, binary, &direct_args, true, DIAMOND_PROFILE);
+    check_raw(read_only(path, &mut enabled), Ok(direct));
+    let default = std::env::var_os("RF_EXACT_UPSTREAM_DEFAULT_FLOW")
+        .expect("pair the feature reader with the default build");
+    for (args, expected) in [
+        (&args[..], Err(Error("INVALID_ARGUMENTS"))),
+        (&direct_args[..], Ok(direct)),
+    ] {
+        let mut process = cli(path, Path::new(&default), args, true, DIAMOND_PROFILE);
+        check_raw(read_only(path, &mut process), expected);
+    }
 }
 
 pub(super) fn define(
@@ -192,7 +301,7 @@ fn exact_accepted_upstream_lineage() {
 }
 
 pub(super) fn exercise(
-    store: &mut Store<'_>,
+    mut store: Store<'_>,
     source: &Value,
     definition: &Value,
     selection: Selection<'_>,
@@ -285,14 +394,14 @@ pub(super) fn exercise(
     assert_eq!(results["left"]["result_id"], results["right"]["result_id"]);
     let scope = object!({"name":["fixture"],"account_scope":"local","resource_scope":"fixture"});
     let key = asset_record(
-        store,
+        &mut store,
         &owner,
         60,
         "asset_key",
         object!({"namespace":"fixture","path":["lineage"]}),
     );
     let finish = asset_record(
-        store,
+        &mut store,
         &owner,
         61,
         "asset_definition",
@@ -336,8 +445,8 @@ pub(super) fn exercise(
             }),
         )
     };
-    let binding = make_binding(store, 62, "result");
-    let later_binding = make_binding(store, 71, LATER_PORT);
+    let binding = make_binding(&mut store, 62, "result");
+    let later_binding = make_binding(&mut store, 71, LATER_PORT);
     let coordinate = AssetCoordinate {
         asset_key_id: key,
         scope: serde_json::from_value(scope).unwrap(),
@@ -360,15 +469,15 @@ pub(super) fn exercise(
             .unwrap();
         got["record"]["record_id"].as_str().unwrap().to_owned()
     };
-    let first_materialization = materialize(store, 64, &binding);
+    let first_materialization = materialize(&mut store, 64, &binding);
     let activated = activate(
-        store,
+        &mut store,
         &owner,
         65,
         &genesis,
         PublicationMember::native_source_runs(coordinate),
     );
-    let first = publish(store, &owner, 66, &activated, &first_materialization);
+    let first = publish(&mut store, &owner, 66, &activated, &first_materialization);
     let snapshot = Snapshot::open(path, p).unwrap();
     let before = state(&snapshot.connection).unwrap();
     let inspect = || snapshot.exact_accepted_upstream(&id, &first);
@@ -476,9 +585,9 @@ pub(super) fn exercise(
     // Process launches and file hashing are not part of the cut-isolation
     // query. Give that control a fresh lifetime at the same pre-successor cut.
     let snapshot = Snapshot::open(path, p).unwrap();
-    let later_materialization = materialize(store, 68, &later_binding);
+    let later_materialization = materialize(&mut store, 68, &later_binding);
     assert_ne!(first_materialization, later_materialization);
-    let later = publish(store, &owner, 69, &first, &later_materialization);
+    let later = publish(&mut store, &owner, 69, &first, &later_materialization);
     let after_publication = state(&snapshot.connection).unwrap();
     assert_ne!(after_publication, before);
     assert_eq!(
@@ -491,6 +600,7 @@ pub(super) fn exercise(
     );
     assert_eq!(state(&snapshot.connection).unwrap(), after_publication);
     assert_eq!(snapshot.connection.total_changes(), 0);
+    drop(store);
     let fresh = Snapshot::open(path, p).unwrap();
     let current = fresh.exact_accepted_upstream(&id, &later).unwrap();
     assert_eq!(current["root_materialization_id"], later_materialization);
@@ -498,7 +608,15 @@ pub(super) fn exercise(
     for field in ["producer_command_id", "producer_attempt_id", "result_id"] {
         assert_eq!(current["nodes"][0][field], graph["nodes"][0][field]);
     }
+    let operation = fresh.read_operation().unwrap();
+    let start = read_operation::remaining_work(&fresh.connection);
     let mut historical = fresh.exact_accepted_upstream(&id, &first).unwrap();
+    let work = start - read_operation::remaining_work(&fresh.connection);
+    operation.finish(&fresh.connection, Ok(())).unwrap();
+    let direct = fresh
+        .materialization_dependencies(&first_materialization)
+        .unwrap();
+    operator_controls(path, &id, &first, work, &historical, &direct);
     operator_reads(
         path,
         &[(&id, &first, Ok(&historical)), (&id, &later, Ok(&current))],

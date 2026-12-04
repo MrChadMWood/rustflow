@@ -16,7 +16,7 @@ rustix.workspace = true
 parquet = { version = "=60.2.0", default-features = false }
 
 [features]
-# Source-built read-only example; no CLI, packaging or format change.
+# Native historical lineage API for the opt-in read-only CLI; no format change.
 exact-upstream-reader = []
 # Nondefault native recognition for the closed Linux decoder proof.
 named-decoder-fixture = []
@@ -26,10 +26,6 @@ sqlite-deferral-candidate = []
 sqlite-mapped-admission-candidate = []
 sqlite-mapped-claim-candidate = []
 sqlite-mapped-result-candidate = ["sqlite-mapped-claim-candidate"]
-
-[[example]]
-name = "exact_upstream"
-required-features = ["exact-upstream-reader"]
 
 [lints]
 workspace = true
