@@ -1,6 +1,8 @@
 //! Private catalog capture, registration and expected-head switch.
 
 use super::*;
+#[cfg(test)]
+use crate::native_task::outbox::load_batch;
 use crate::native_task::{CatalogAcceptedRun, MAX_CATALOG_BATCHES, TransactionBehavior, require};
 use flow_model::{
     native_history::{BatchManifest, OutcomeBatch},
@@ -131,7 +133,7 @@ impl ScopeGuard {
             .opened
             .sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(CatalogPublicationError::from)?;
-        self.verify()?;
+        self.verify_authority()?;
         let dst = &self.opened.guard.dir;
         let id = &request.generation;
         let intent = retained_intent(&sidecar, id)?;
@@ -203,7 +205,7 @@ impl ScopeGuard {
             .map(|id| reader.history_batch(id)?.ok_or(CommandError::Format))
             .collect::<Result<Vec<_>>>()?;
         let (archives, _) = self.catalog_archives(id, &batches)?;
-        require(capture.deployment == self.deployment && capture.archives == archives)?;
+        require(capture.deployment == reader.deployment && capture.archives == archives)?;
         let generation = verify_candidate(dst, id, &capture, &candidate)?;
         if complete {
             return Ok(candidate.root);
@@ -212,7 +214,7 @@ impl ScopeGuard {
         let mut writer = self.open_active_native(false)?;
         let mut visible = false;
         let switched = writer.write(|_, _| {
-            self.verify()?;
+            self.verify_authority()?;
             if head_matches(dst, Some(&candidate.root))? {
                 visible = true;
                 return Ok(());
@@ -236,7 +238,7 @@ impl ScopeGuard {
             dst.sync_all()?;
             boundary(Boundary::Synced)?;
             writer.write(|_, _| {
-                self.verify()?;
+                self.verify_authority()?;
                 require(head_matches(dst, Some(&candidate.root))?)?;
                 let tx = sidecar.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 tx.execute(
@@ -411,44 +413,66 @@ fn last_head(conn: &Connection) -> Result<Option<ObjectPin>> {
         .transpose()
 }
 
-// Fixture-only restore preflight. The activation proof does not rebind the
-// production scope; do not expose a lifecycle that strands a deployment.
+// Fixture-only restore preflight. Do not derive the predecessor from an
+// unregistered root, or abandon a registered but unresolved switch.
 #[cfg(test)]
 impl ScopeGuard {
     pub(super) fn check_restore_catalog(
         &self,
         native: &SqliteTaskStore,
         copy: &SqliteTaskStore,
-    ) -> Result<()> {
+    ) -> Result<Option<ObjectPin>> {
+        let snapshot = copy.conn.unchecked_transaction()?;
+        self.check_restore_catalog_in(native, &snapshot)
+    }
+
+    pub(super) fn check_restore_catalog_in(
+        &self,
+        native: &SqliteTaskStore,
+        target: &Connection,
+    ) -> Result<Option<ObjectPin>> {
         self.verify()?;
         let conn = self.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        self.opened.verify_enrollment(&conn, &self.binding)?;
         let dst = &self.opened.guard.dir;
-        require(!pending(&conn)? && head_matches(dst, last_head(&conn)?.as_ref())?)?;
+        let head = last_head(&conn)?;
+        require(!pending(&conn)? && head_matches(dst, head.as_ref())?)?;
         let mut statement =
             conn.prepare("SELECT generation FROM catalog_completion ORDER BY sequence LIMIT 17")?;
         let mut rows = statement.query([])?;
         let mut remaining = 16;
+        let mut predecessor = None;
         while let Some(row) = rows.next()? {
             require(remaining > 0)?;
             remaining -= 1;
             let id: String = row.get(0)?;
             let (request, capture, candidate, complete) =
                 retained_intent(&conn, &id)?.ok_or(CommandError::Format)?;
-            require(complete && request.generation == id)?;
+            require(
+                complete
+                    && request.generation == id
+                    && request.expected == predecessor
+                    && capture.deployment == native.deployment,
+            )?;
             request.validate()?;
             verify_candidate(dst, &id, &capture, &candidate)?;
             let batches = request
                 .batches
                 .iter()
                 .map(|batch| {
-                    let original = native.history_batch(batch)?.ok_or(CommandError::Format)?;
-                    require(copy.history_batch(batch)?.as_ref() == Some(&original))?;
+                    let namespace = &native.deployment.namespace;
+                    let original =
+                        load_batch(&native.conn, namespace, batch)?.ok_or(CommandError::Format)?;
+                    require(load_batch(target, namespace, batch)?.as_ref() == Some(&original))?;
                     Ok(original)
                 })
                 .collect::<Result<Vec<_>>>()?;
             require(self.catalog_archives(&id, &batches)?.0 == capture.archives)?;
+            predecessor = Some(candidate.root);
         }
-        self.verify()
+        require(predecessor == head && head_matches(dst, head.as_ref())?)?;
+        self.verify()?;
+        Ok(head)
     }
 }
 
