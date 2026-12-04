@@ -193,6 +193,14 @@ exact edge from the fixed accepted source cut, checks the scoped receipt, and
 only then reserves repeat keys, attempt and write scopes. The accepted source
 prefix is immutable. Missing evidence consumes no attempt or scope. The
 passive explanation API instead uses one read-only repeatable-read snapshot.
+`PostgresTasks::matches_ordered_gated_consumption` also uses one such snapshot,
+on the exact active deployment. It compares the retained invocation and
+definition, canonical selector and edge in `ordered_capture_recipe`, bound
+scope and accepted singleton capture, protected intent and contract/binding
+pins, and complete `declared_write` set. `false` means no invocation; missing
+or conflicting evidence on a retained row refuses. A waiting, accepted, or
+held declaration can match: the read neither grants authority nor verifies
+destination finality.
 
 Unqualified ungated/gated consumption refuses the bound scope, including across
 runs; a legacy confirmation-only declaration without a scope cannot claim in an
@@ -210,7 +218,12 @@ private scratch directory for the actual SQLite inboxes. Do not use a shared
 database or existing bucket. The test creates `native-fixture` and enables its
 versioning. It joins exact-version MinIO reads, ordered native reservation and
 gate authorization, the runtime SQLite inbox adapter, and native consumption
-acceptance. The fixture checks two different restart cases:
+acceptance. Before reservation it asserts a match for a waiting successor, an
+absent invocation, and refusal for a different definition, bound scope,
+selector, edge, first capture, write set, or a gated row without an ordered
+recipe. It also covers the declared initial boundary and matches both
+successors below using a read-only PostgreSQL session. The fixture checks two
+different restart cases:
 
 - A successor across an empty capture poll waits for the predecessor in its own
   scope and for the write anchor, then accepts at epoch 1. A fresh connection
@@ -224,14 +237,12 @@ acceptance. The fixture checks two different restart cases:
   with the same pins can reserve. The hold, consumer progress, source checkpoint
   and effect count stay unchanged.
 
-This is a native test, not an installed caller. PostgreSQL has passive order
-reads, but no equivalent to SQLite's `matches_ordered_gated_consumption` read
-that authenticates the exact retained invocation, definition, scope, selector,
-edge and write set together before replay. Also, the runtime's generic
+This is a native test, not an installed caller. The runtime's generic
 `dispatch_with_reservation` is crate-private and today's `InboxDelivery`
 ordered join takes `SqliteTaskStore` and `LocalArtifacts`. The fixture uses
 native ordered reserve/authorize/accept directly and the shared inbox and
-held-read adapters; it does not implement either missing caller join.
+held-read adapters; the trusted shared caller join and installed qualification
+are still open.
 
 Compile only (no service connections):
 

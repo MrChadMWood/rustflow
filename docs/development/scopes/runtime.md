@@ -539,10 +539,11 @@ contains assertions for the original accepted successor receipt and for a
 separate held successor with verified inbox evidence but no native acceptance.
 Neither case grants a new attempt. The fixture uses direct PostgreSQL native
 commands and shared runtime inbox adapters; it is not a packaged PostgreSQL
-consumer. Installed parity still needs an exact retained ordered-invocation
-read on PostgreSQL and a trusted shared caller joining configured versioned
-reads, ordered reservation, and passive accepted/held replay. It then needs a
-live installed check. Neither fixture establishes grouped acceptance or restore.
+consumer. The native exact retained match is read-only and is not a replay or
+start grant. Installed parity still needs a trusted shared caller joining
+configured versioned reads, ordered reservation, and passive accepted/held
+replay, followed by a live installed check. Neither fixture establishes grouped
+acceptance or restore.
 
 #### Inbox recovery and stop
 

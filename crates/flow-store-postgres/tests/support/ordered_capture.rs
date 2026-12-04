@@ -220,6 +220,7 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         matches!(provisioner.bind_ordered_capture_scope(&authority, &scope, "orders", &policy, initial),
         Err(Error::Database(e)) if e.code().is_some_and(|code| code.code() == "55P03"))
     );
+    drop(provisioner);
     locker.rollback().unwrap();
     store
         .bind_ordered_capture_scope(&authority, &scope, "orders", &policy, initial)
@@ -245,6 +246,19 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
     };
     let later_id = id("later-run");
     let exact = ExactCaptureRequest::from_request(&later).unwrap();
+    let match_later = |store: &PostgresTasks, id: &InvocationId| {
+        store.matches_ordered_gated_consumption(
+            &authority,
+            id,
+            &definition,
+            &scope,
+            &exact,
+            OrderedCaptureBoundary::After(edge),
+            edge.first,
+            &writes,
+        )
+    };
+    assert!(!match_later(&store, &later_id).unwrap());
     let group = [first_ids[0].clone(), later_ids[0].clone()];
     let grouped = ExactCaptureRequest::from_request(&request("ordered", &group, 0)).unwrap();
     assert!(
@@ -287,6 +301,84 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
             .reserve_ordered_gated_consumption(&later_id, &worker, 60_000, &admission, &intent)
             .unwrap()
     };
+    assert!(match_later(&store, &later_id).unwrap()); // predecessor not yet confirmed
+    let wrong_selector = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+        limit: 3,
+        ..exact.as_request()
+    })
+    .unwrap();
+    assert_eq!(
+        store
+            .plan_capture_inputs(&wrong_selector.as_request())
+            .unwrap()
+            .digest(),
+        intent.selection_digest()
+    ); // same selected evidence, but not the retained selector
+    let wrong_definition = blob_digest(b"other definition");
+    let wrong_writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("other-inbox"))]).unwrap();
+    for (definition, scope, selector, boundary, first, writes) in [
+        (
+            &wrong_definition,
+            &scope,
+            &exact,
+            OrderedCaptureBoundary::After(edge),
+            edge.first,
+            &writes,
+        ),
+        (
+            &definition,
+            &seal_scope,
+            &exact,
+            OrderedCaptureBoundary::After(edge),
+            edge.first,
+            &writes,
+        ),
+        (
+            &definition,
+            &scope,
+            &wrong_selector,
+            OrderedCaptureBoundary::After(edge),
+            edge.first,
+            &writes,
+        ),
+        (
+            &definition,
+            &scope,
+            &exact,
+            OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                prior: InitialBoundary {
+                    revision: 2,
+                    commit: "capture-2",
+                },
+                first: edge.first,
+            }),
+            edge.first,
+            &writes,
+        ),
+        (
+            &definition,
+            &scope,
+            &exact,
+            OrderedCaptureBoundary::After(edge),
+            initial,
+            &writes,
+        ),
+        (
+            &definition,
+            &scope,
+            &exact,
+            OrderedCaptureBoundary::After(edge),
+            edge.first,
+            &wrong_writes,
+        ),
+    ] {
+        assert!(matches!(
+            store.matches_ordered_gated_consumption(
+                &authority, &later_id, definition, scope, selector, boundary, first, writes,
+            ),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
     assert!(reserve(&mut store).is_none());
     assert_eq!(attempts(&mut admin, &later_id), 0);
     assert!(store.claim(&later_id, &worker, 60_000).unwrap().is_none());
@@ -300,6 +392,10 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
     store
         .submit_gated_consumption(&alternate, &later, intent.operation(), &writes)
         .unwrap();
+    assert!(matches!(
+        match_later(&store, &alternate.id),
+        Err(Error::Rejected(Rejection::Conflict))
+    )); // same invocation pins apart from ID, but no ordered recipe
     assert!(
         store
             .reserve_gated_consumption(&alternate.id, &worker, 60_000, &admission, &intent)
@@ -472,6 +568,17 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
     );
     assert_eq!(effect_count(), 2);
     drop(store);
+    let read_only = std::env::var("RUSTFLOW_TEST_POSTGRES")
+        .unwrap()
+        .parse::<Config>()
+        .unwrap()
+        .options("-c default_transaction_read_only=on")
+        .connect(NoTls)
+        .unwrap();
+    let reader = PostgresTasks::attach(read_only, authority.clone()).unwrap();
+    assert!(match_later(&reader, &later_id).unwrap());
+    assert_eq!(attempts(&mut admin, &later_id), 1);
+    assert_eq!(effect_count(), 2);
     let mut store = PostgresTasks::attach(client(), authority.clone()).unwrap();
     // Restart and read the original receipt using only exact native progress.
     let commit = store
@@ -502,6 +609,10 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         revision: 4,
         commit: "capture-4",
     };
+    let lost_edge = CaptureOrderSuffix {
+        prior: edge.first,
+        first: last,
+    };
     assert!(
         store
             .submit_ordered_gated_consumption(
@@ -524,10 +635,7 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
                 definition.clone(),
                 &scope,
                 &lost_exact,
-                OrderedCaptureBoundary::After(CaptureOrderSuffix {
-                    prior: edge.first,
-                    first: last,
-                }),
+                OrderedCaptureBoundary::After(lost_edge),
                 &writes,
             )
             .unwrap();
@@ -567,6 +675,22 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
     let hold = store.inspect_hold(&lost_id).unwrap().unwrap();
     assert_eq!(hold.summary.attempt, fence.attempt);
     assert_eq!(hold.summary.epoch, fence.epoch);
+    for _ in 0..2 {
+        assert!(
+            reader
+                .matches_ordered_gated_consumption(
+                    &authority,
+                    &lost_id,
+                    &definition,
+                    &scope,
+                    &lost_exact,
+                    OrderedCaptureBoundary::After(lost_edge),
+                    last,
+                    &writes,
+                )
+                .unwrap()
+        );
+    }
     let mut recovery = InboxRecovery::open(&ordered_path, &scope.digest(), writes.clone()).unwrap();
     assert!(
         store
@@ -621,6 +745,21 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
             )
             .unwrap();
     }
+    assert!(
+        reader
+            .matches_ordered_gated_consumption(
+                &authority,
+                &sealed_id,
+                &definition,
+                &seal_scope,
+                &seal_exact,
+                OrderedCaptureBoundary::Initial,
+                initial,
+                &seal_writes,
+            )
+            .unwrap()
+    );
+    assert_eq!(attempts(&mut admin, &sealed_id), 0);
     let (seal_intent, seal_admission) = pins(&store, &seal_request, &seal_writes);
     assert!(
         store
