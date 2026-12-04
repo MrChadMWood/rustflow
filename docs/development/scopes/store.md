@@ -847,6 +847,30 @@ is not a committed delivery watermark. Cursor acceptance itself does not
 publish catalog changes, create runs, or acknowledge delivery. Catalog-dependent
 dispatch needs its own protocol boundary; no legacy route is activated.
 
+The SQLite `resumed_evaluator_keeps_pending_request_and_source_progress_independent`
+journey exercises the native restart/rescan slice of **R32-E**. An ordinary
+task evaluates one finite input and records a successful receipt; a separate
+trigger command accepts its request. After reopening without a dispatch hint,
+another ordinary evaluation resumes from the stored cursor. It accepts a
+request-free poll at the next revision without changing the cursor bytes or
+clearing the pending request. A source capture under the same key still becomes
+ready and advances its own checkpoint. After another reopen, exact evaluation
+replays return their original revisions; changed content conflicts and a new ID
+at an old revision is stale. A fresh pending scan delivers the original intent
+to one ordinary catalog-pinned root, still discoverable and claimable after
+delivery is acknowledged and the database is reopened.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-store --lib resumed_evaluator_keeps_pending_request_and_source_progress_independent
+```
+
+The evaluator is trusted in-process fixture code. The ordinary receipt does
+not authorize or atomically publish the evaluation; the fixture calls the
+existing native acceptance API separately. This tests closing and reopening
+SQLite, not abrupt process loss, scheduled wakes, or an installed sensor
+runtime. It does not verify catalog mutation at acceptance, nonempty capture
+or consumer confirmation, PostgreSQL, backfills, or admission fairness.
+
 ### Native request delivery
 
 `pending_trigger_requests(limit)` returns a bounded page of

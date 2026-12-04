@@ -17,6 +17,8 @@ mod dispatch;
 pub use dispatch::TriggerRun;
 
 #[cfg(test)]
+mod journey;
+#[cfg(test)]
 mod tests;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
