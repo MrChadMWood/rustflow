@@ -1,5 +1,7 @@
 use super::*;
 
+mod compaction;
+
 struct Switched {
     fixture: Fixture,
     scope: String,

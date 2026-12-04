@@ -413,6 +413,64 @@ installed reporting route. No report state permits deletion: production
 retention remains append-only, and restore/rebind and shared backends are
 outside this check.
 
+#### Private two-batch compaction probe (R32-P19)
+
+The Linux SQLite fixture now packs two SQL-ACKed batches from the same
+archive into a new immutable Parquet object. It verifies the original
+manifests, data pins, schema and all typed rows before copying the column
+chunks. Each original batch remains one row group in the new file, ordered
+by batch ID, not by an event cursor. The fixture bounds the inputs to two
+nonempty v1 batches (at most 256 rows and 1 MiB of Parquet each) and refuses
+output above 1 MiB. It reuses the archive's no-replace installer and the
+scope and native writer fences, and syncs the data before returning.
+Discarding that return and retrying uses the same content pin and inode.
+A fresh reader opens only the packed file for the scan and validates both
+groups against the independently retained SQL batch records, including
+every event ID and typed value. A swapped group binding or changed typed
+value fails the read.
+
+The ordinary managed publisher first serves a root selecting both original
+ACKs and recovers a lost response after rename. That root, its generation
+manifest copies and the original archive objects remain readable through
+the rewrite. A third batch with a lost pre-ACK result is excluded from the
+rewrite and later ACKed by the ordinary exporter from its original
+manifest and Parquet bytes. The wrong expected-head control refuses before
+capture. With the right head, substituting v1 manifest copies that name
+the packed object refuses before staging a generation or switching the
+head. The positive packed read uses an in-memory descriptor only.
+
+**Manifest decision:** Keep `BatchManifest` v1 and native ACK unchanged.
+The v1 path is derived from the batch ID, the SQL ACK and catalog copy pin
+the original manifest bytes, and the exporter interprets the referenced
+Parquet as exactly that one batch. Repointing two v1 manifests at a shared
+file would change the ACKed digests and give each batch a file containing
+other rows, without a row-group selector. Treating their union as a new
+batch would invent a reservation and lose the original commit evidence.
+The existing managed `archives` entries cannot represent either change:
+the owner derives and verifies them from exact SQL ACKs, not from writer
+proposals or a directory listing.
+
+A future versioned **history layout reference** needs to be separate from
+the ACK list. For this bounded layout it must pin the packed object (path,
+SHA-256 and length) and map each exact original batch identity
+(namespace, reservation incarnation, batch ID, membership, original
+ACKed manifest and Parquet pins) to its packed row group and row count.
+Before registration, verify that the mapping covers the selected events
+exactly once, with typed rows matching the retained evidence. The
+generation and guarded expected-head intent must bind that reference,
+including on exact replay. A reader must select the packed layout *instead
+of* scanning the originals for the same events; the originals remain
+independent evidence for earlier readers and export/restore recovery. No
+such reference is registered or served by this fixture. There is no
+production selector, schema change, reclamation claim or layout
+performance claim.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --offline --locked -j1 -p flow-store --lib \
+  packed_history_reads_both_exact_batches_without_changing_served_roots -- --test-threads=1
+```
+
 ### Durable facts and handoff
 
 Retain append-only facts for enrollment/authority handoff, capture start and

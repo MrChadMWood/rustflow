@@ -89,6 +89,9 @@ pub struct HistoryArchive(File);
 #[cfg(target_os = "linux")]
 pub(crate) const MANAGED_MARKER: &str = ".rustflow-history.managed";
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod compaction_fixture;
+
 impl HistoryArchive {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self(
