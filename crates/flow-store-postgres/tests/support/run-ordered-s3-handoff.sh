@@ -8,12 +8,18 @@ if [[ $# != 1 || ! -x $1 ]]; then
     exit 2
 fi
 test_executable=$(realpath -- "$1")
+case_name='ordered_capture::ordered_s3_handoff::private_ordered_s3_handoff_uses_original_version_and_does_not_redispatch'
+command -v socat >/dev/null
+command -v timeout >/dev/null
+if [[ $(timeout 10s "$test_executable" --ignored --exact --list --format terse "$case_name") != "$case_name: test" ]]; then
+    echo "test executable does not contain the required ignored ordered S3 case" >&2
+    exit 2
+fi
 docker() { command docker --host unix:///var/run/docker.sock "$@"; }
 
 pg_image='postgres@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412'
 minio_image='minio/minio@sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1'
 docker image inspect --format 'cached image {{.Id}} {{json .RepoDigests}}' "$pg_image" "$minio_image"
-command -v socat timeout >/dev/null
 secret() { openssl rand -hex 16; }
 scratch=$(mktemp -d /tmp/opencode/ordered-s3-services.XXXXXX)
 network=
@@ -178,5 +184,4 @@ RUSTFLOW_TEST_ORDERED_TARGET_INCARNATION="$target_incarnation" \
 RUSTFLOW_TEST_ORDERED_MINIO="http://$s3_address" \
 RUSTFLOW_TEST_ORDERED_S3_PUBLISHER="$publisher_key:$publisher_secret" \
 RUSTFLOW_TEST_ORDERED_S3_READER="$reader_key:$reader_secret" \
-    timeout --kill-after=5s 90s "$test_executable" --ignored --exact --nocapture \
-    ordered_capture::ordered_s3_handoff::private_ordered_s3_handoff_uses_original_version_and_does_not_redispatch
+    timeout --kill-after=5s 90s "$test_executable" --ignored --exact --nocapture "$case_name"

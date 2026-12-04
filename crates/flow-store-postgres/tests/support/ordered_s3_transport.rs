@@ -9,6 +9,11 @@ pub(super) struct FixtureS3 {
     gets: RefCell<Vec<(String, String)>>,
 }
 
+struct FixtureResponse {
+    status: u16,
+    read: S3VersionRead<Cursor<Vec<u8>>>,
+}
+
 impl FixtureS3 {
     pub(super) fn configured(role: &str) -> Self {
         let endpoint = std::env::var("RUSTFLOW_TEST_ORDERED_MINIO").unwrap();
@@ -40,17 +45,17 @@ impl FixtureS3 {
         data: Option<&[u8]>,
         deadline: Instant,
     ) -> Result<S3VersionRead<Cursor<Vec<u8>>>, S3VersionReadError> {
-        let (status, read) = self.exchange(method, path, data, deadline)?;
+        let FixtureResponse { status, read } = self.exchange(method, path, data, deadline)?;
         (status == 200)
             .then_some(read)
             .ok_or(S3VersionReadError::Unverified)
     }
 
     pub(super) fn assert_put_denied(&self, path: &str, deadline: Instant) {
-        let (status, _) = self
+        let result = self
             .exchange("PUT", path, Some(b"denied"), deadline)
             .unwrap();
-        assert_eq!(status, 403);
+        assert_eq!(result.status, 403);
     }
 
     fn exchange(
@@ -59,7 +64,7 @@ impl FixtureS3 {
         path: &str,
         data: Option<&[u8]>,
         deadline: Instant,
-    ) -> Result<(u16, S3VersionRead<Cursor<Vec<u8>>>), S3VersionReadError> {
+    ) -> Result<FixtureResponse, S3VersionReadError> {
         let error = S3VersionReadError::Unverified;
         let millis = deadline
             .saturating_duration_since(Instant::now())
@@ -127,13 +132,13 @@ impl FixtureS3 {
             .filter_map(|line| line.split_once(':'))
             .find(|(name, _)| name.eq_ignore_ascii_case("x-amz-version-id"))
             .map(|(_, value)| value.trim().to_owned());
-        Ok((
+        Ok(FixtureResponse {
             status,
-            S3VersionRead {
+            read: S3VersionRead {
                 returned_version_id: version,
                 body: Cursor::new(response.stdout[split + 4..].to_vec()),
             },
-        ))
+        })
     }
 
     pub(super) fn reads(&self) -> Vec<(String, String)> {
