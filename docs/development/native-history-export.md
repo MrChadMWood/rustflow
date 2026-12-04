@@ -413,7 +413,7 @@ installed reporting route. No report state permits deletion: production
 retention remains append-only, and restore/rebind and shared backends are
 outside this check.
 
-#### Private two-batch compaction and layout reopen probe (R32-P19)
+#### Private two-batch compaction and guarded generation switch (R32-H, R32-P19)
 
 The Linux SQLite fixture now packs two SQL-ACKed batches from the same
 archive into a new immutable Parquet object. It verifies the original
@@ -427,16 +427,6 @@ the packed object and its directory entry before publishing the separate
 layout, then verifies and syncs the layout and directory before returning
 its exact pin. Discarding that return and retrying preserves both pins
 and inodes.
-
-The ordinary managed publisher first serves a root selecting both original
-ACKs and recovers a lost response after rename. That root, its generation
-manifest copies and the original archive objects remain readable through
-the rewrite. A third batch with a lost pre-ACK result is excluded from the
-rewrite and later ACKed by the ordinary exporter from its original
-manifest and Parquet bytes. The wrong expected-head control refuses before
-capture. With the right head, substituting v1 manifest copies that name
-the packed object refuses before staging a generation or switching the
-head. The positive packed read does not consult the catalog.
 
 **Manifest decision:** Keep `BatchManifest` v1 and native ACK unchanged.
 The v1 path is derived from the batch ID, the SQL ACK and catalog copy pin
@@ -459,28 +449,48 @@ bytes, which bind the namespace, reservation incarnation, batch ID,
 member IDs and original Parquet pin without requiring the original files
 for the packed scan.
 
-Before publishing the layout, the writer verifies that both groups cover
-the selected events exactly once and that every typed row matches the SQL
-evidence. A fresh reader takes the previously checked layout pin and the
-independently reloaded SQL batches. It checks the layout and data pins,
-the original ACKed bytes and membership, and the exact schema, row groups,
-counts and typed rows. The fixture repeats this with only the two pinned
-files available. Changed layout or packed bytes fail under the original
-pin; a different content pin does not make a duplicate group, swapped
-batch binding or incorrect row count valid.
+The fixture enrolls an isolated scope with explicit Linux unit-test sidecar
+format **5**. The ordinary managed sidecar (format 2) cannot open it or
+accept a packed request. The fixture first publishes a normal v1 root
+selecting both original ACKs. The successor's request names that exact
+predecessor and the producer's exact layout pin. Capture binds the same
+pin alongside the original SQL/manifest evidence; the intent seals a
+`rustflow.packed-catalog-fixture/1` root containing the same `packed_layout`
+pin. `archives` still pins the original manifest copies as evidence, not
+as another row source. There is no reinterpretation of a v1 catalog
+root or v1 archive manifest.
 
-Future managed serving would need the generation and guarded expected-head
-intent to bind the checked layout reference, including on exact replay,
-and the reader to choose the packed layout *instead of* scanning the
-originals for the same events. This fixture does not register or serve a
-layout. The old root and the original ACKs and files remain pinned for
-earlier readers and export/restore recovery. There is no production
-selector, schema change, reclamation claim or layout performance claim.
+The existing scope lock, native writer fence, expected-head check,
+immutable intent and synced rename/completion protocol own the switch.
+Before intent and on initial switch or exact replay, the fixture
+revalidates the pinned layout against the original batches. A capture
+without intent cannot be retried under the same ID. An unresolved intent
+blocks a competing generation. An identical-row layout with a different
+pin does not authorize replay; neither do changed sealed root, layout,
+packed bytes or unrelated serving head. After a lost rename response the
+same request can complete the already visible generation without a second
+rename. Losing the completion response likewise requires no second write.
+
+A fresh read-only fixture reader selects the completed generation from
+the sidecar, requires its pin to match the serving head, and reloads both
+original SQL ACKs. It checks the captured evidence and catalog manifest
+copies, then uses only the packed file to return each of the four exact
+typed rows once. It fails on an unfinished switch or missing packed data
+even if the originals are readable, and succeeds with the original
+archive files unavailable to the scan. The original held root, its
+manifest copies and its original archive files are preserved. A third
+batch with a lost pre-ACK result remains outside the layout and is later
+ACKed from its original manifest and Parquet pins.
+
+This exercises the guarded selection on local Linux SQLite only. There
+is no installed, browser or PostgreSQL selector, no restore/rebind
+qualification for the packed format, no power-loss or performance claim,
+and no authority to reclaim originals or any other files.
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
   cargo test --offline --locked -j1 -p flow-store --lib \
-  packed_history_reads_both_exact_batches_without_changing_served_roots -- --test-threads=1
+  native_task::history_scope::tests:: -- --test-threads=1
 ```
 
 ### Durable facts and handoff

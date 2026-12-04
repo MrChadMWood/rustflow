@@ -227,9 +227,10 @@ cargo test --offline --locked -j1 -p flow-store --lib \
 prepared-Python producer and exact coverage reader. Unlike the earlier binding
 fixture, its native output is ordinary bytes and its invocation has an ordinary
 revision. Neither carries evidence authority. The test prepares the attachment
-against the live claim and candidate bundle, then performs real fenced
-acceptance, exact replay and history publish/ACK. The attachment, policy and
-new commitment are **detached test inputs**; the real native receipt is unchanged.
+against the live claim and candidate bundle, obtains both holds below, and
+performs real fenced acceptance, exact replay and history publish/ACK. The
+attachment and its receipt commitment are **detached fixture records**; the
+real native receipt is unchanged.
 
 - `rustflow.native-source-evidence.v1` carries the full original `Completion`
   (deployment, invocation, worker, attempt, epoch, commit, terminal status and
@@ -286,19 +287,46 @@ available. The harness supplies the expected operand digests as well; a digest
 returned by an operand is not authority. There is no current-head,
 current-policy, quality-verdict or CAS fallback.
 
-**Retained root and handoff.** The test reopens the original native accepted
-closure plus the SQL-acknowledged one-event history batch, verifies its exact
-manifest and Parquet object references (also readable before ACK), and uses an
-owned copy of the stopped source workspace plus the exact policy bytes. The
-existing publication root walker resolves `Acceptance(event_id)` at that
-event's cut and visits the exact source Result and producer, not the current
-map. It does not pin all the files needed by the freshness reader: keep the
-source initialization/grant, publication closure, exact attempt, Result and
-prepared-code capture available to the authenticated reader. The standalone
-source profile refuses the retention-pin API; the copied workspace is custody
-for the example, not an authorized backup/restore or a deletion decision.
-Inactive restore does not evaluate the workspace grant. Native history pins
-prove the archive objects, not the attachment or either operand.
+**Checked custody handoff (private, stopped source only).** The standalone
+source format refuses `retention_pin_preview`: the `RETENTION_DELETION`
+contract cannot be enabled alongside it. The existing root walker resolves
+`Acceptance(event_id)` at that event's cut and visits the exact Result and
+producer, not the current map. That proof alone is not a hold of everything
+the freshness reader authenticates: the source initialization/grant,
+publication closure, exact attempt, Result and prepared-code capture must
+remain reopenable.
+
+The fixture delegates to the source workspace owner (the existing owner lock,
+with the shared content guard). In a separate private retention namespace the
+fixture acquires a **readable copy** of the stopped metadata via SQLite's backup
+engine, with the original origin/grant and retained prepared-code captures. It
+does not copy the active lock or a live DB/WAL as files. It reopens the selected
+acceptance and exact member in that copy before submission. This is a
+bounded, flat fixture, not general workspace backup, restore or a pin API.
+The independent policy owner publishes the exact canonical policy in another
+namespace. Both publications use the existing protected directory publisher:
+sync the contents and publish once without replacing an existing root. Both
+hold locations are scoped to the accepted-closure commitment. The sender
+durably records the pending reference by **original deployment and commit**
+after both verified holds exist, before delivering the request. The fixture
+uses a single trusted OS user for all roles, not separately enforced production
+credentials. SQLite read-side working files are not held evidence.
+
+The sender gets no completion response. A fresh recovery reader uses the
+original commit and its pending reference; it does not resubmit. A not-found
+lookup retains both operands, as does a real ordinary receipt with no attached
+commitment. The test reopens both exact held operands under uncertainty and
+verifies that a real history ACK changes nothing. To model the future receipt,
+the trusted fixture receiver publishes a detached commitment after checking
+its return against the durable original receipt. A new recovery reader finds
+that exact proof, checks the original fence and output and authenticates both
+held operands again. Transfer means the accepted closure now has the retention
+obligation; the held roots stay in place. A missing source or policy defeats
+the transfer even if the original source or a detached policy copy is
+available. After a native equal-artifact successor and removal of its local
+CAS, the original closure still reopens. Independently, the selected history
+batch reopens through its SQL ACK and exact manifest and Parquet references;
+neither archive reference proves the attachment or releases an operand.
 
 **Native integration point (not implemented).** The acceptance owner would
 stage a checked, bounded reference for `complete_local_materializations`, not
@@ -325,20 +353,40 @@ prove only the ordinary history event, not this complete closure; use them as
 index proofs requiring the original accepted closure. Any future claim of
 complete closure coverage must bind the commitment too.
 
-**Still required: cross-store custody.** Before native acceptance, the
-owners authorized to retain and delete source-workspace records and policy
-objects must issue durable holds covering the exact reopenable source cut and
-the immutable policy. Merely opening the workspace from inside the native SQL
-transaction cannot acquire those holds. The acceptance owner needs durable
-custody evidence tied to the staged fence, commit and attachment, with a
-recovery owner able to reconcile it by original commit after a lost response.
-Retain the hold while acceptance is uncertain (a not-found read while the write
-can still resolve is not proof of rollback). Release only after known rollback
-and proof the hold is unreferenced, or transfer custody to the accepted closure
-on confirmed commit. History publish or ACK alone cannot release it; retirement
-requires a verified replacement preserving the commitment and both reopenable
-operands. Keep deletion disabled absent that authority and handoff. This fixture
-tests identity and readback, not cross-store retention or archive changes.
+**Production custody contract and missing authority.** Before admission, the
+operator authorized over source retention must provide a durable locator for a
+reopenable original source cut. An independent policy owner must supply an
+immutable, durably held policy revision and its expected digest through trusted
+provisioning, not worker output. The acceptance service must verify both
+owners' hold evidence and bind their locators to the staged original fence,
+commit and attachment. An acquisition or publication with an uncertain result
+does not permit submission or cleanup: retain any partially issued holds and
+resolve each by its stable owner-issued identity. No store transaction spans the
+two owners. Opening the source from inside native SQL is not custody.
+
+The narrow source integration seam is an owner-issued protected cut with a
+passive reader of its exact original acceptance. The stopped-copy fixture
+exercises that producer/consumer interface without enabling shared retention
+APIs. A managed backup path would need a verified held-manifest locator and a
+bounded passive reader of the historical source testimony; public inactive
+restore must stay inactive and does not currently assess the grant. A future
+scoped pin would need to protect the *entire* freshness read closure and prevent
+one consumer from removing another's pin. A boolean acceptance-root pin is
+not that authority. Neither production source ownership/provisioning nor an
+independent policy hold service is established by this fixture.
+
+The native owner must record the attachment commitment atomically at
+`complete_with` as described above, with original-commit readback. The fixture
+cannot seal that transaction: a crash between ordinary SQL acceptance and the
+detached receiver publication leaves both holds retained, without authority to
+manufacture the missing receipt. Release is allowed only after authoritative
+final non-acceptance and proof that neither hold is still referenced; a
+not-found read, timeout, expired task lease or archive ACK supplies no such
+proof. On an exact committed attachment transfer custody without unpinning
+either operand. Retirement needs a checked replacement that preserves the
+commitment and both exact reopenable operands, plus disposition of old readers
+and pending references. The fixture exercises no release, reclamation, managed
+backup reader, production credential boundary, or schema/archive change.
 
 With the source journey above already run:
 

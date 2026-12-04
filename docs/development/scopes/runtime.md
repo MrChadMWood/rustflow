@@ -497,11 +497,13 @@ acceptance still requires exact destination confirmation; an uncertain result
 never authorizes a new attempt.
 
 No installed CLI, SDK, shared worker, or DB-host launcher selects this
-embedding. The deterministic handoff fixture exercises the Rust composition
-at the native command and exact-version reader ports, not live PostgreSQL,
-S3, or an installed shared delivery. The native retained match is
-metadata-only evidence, not evidence of byte availability or destination
-finality.
+embedding. The deterministic Runtime test exercises the Rust composition at
+the native command and exact-version reader ports. A separate
+[disposable live fixture](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md)
+joins the real PostgreSQL ordered commands and versioned MinIO to a
+separately provisioned PostgreSQL destination with independent receipt
+verification. The native retained match itself remains metadata-only evidence,
+not evidence of byte availability or destination finality.
 
 #### Worked example: an accepted capture and its selected consumer
 

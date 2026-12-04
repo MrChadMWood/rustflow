@@ -15,6 +15,9 @@ use flow_model::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
 
+#[path = "custody.rs"]
+mod custody;
+
 const LIMIT: usize = 4096;
 const REFERENCE: &str = "rustflow.native-source-evidence.v1";
 const POLICY: &str = "rustflow.native-pinned-prefix-unix-seconds.v1";
@@ -390,14 +393,56 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     let committed = AcceptedClosure::new(&cmd, Some(&reference_digest))
         .commitment()
         .unwrap();
+    let custody_root = directory("custody");
+    // Before submitting completion the owners publish both distinct holds,
+    // and the sender publishes the pending reference addressing the pair.
+    let receiver_submission = custody::Custody::stage(
+        &custody_root,
+        &db,
+        &source_path,
+        &reference_bytes,
+        &policy_bytes,
+        &output,
+    )
+    .unwrap();
+    let reopen_custody =
+        || custody::Custody::open(&custody_root, &db, &cmd.fence.deployment, &cmd.commit).unwrap();
+    let recovering = reopen_custody();
+    assert_eq!(recovering.reconcile(), Ok(custody::Disposition::Retain));
+    assert_eq!(recovering.reopen(&output), Ok(expected.clone()));
+
+    // The ordinary SQL commit happens, but no completion response reaches
+    // the sender. Reconstruct custody and acceptance from disk, not the reply.
     let receipt = complete(&mut writer, &cmd);
     assert_eq!(receipt.completion, cmd);
-    assert_eq!(complete(&mut writer, &cmd), receipt);
+    drop(writer);
+    let recovering = reopen_custody();
+    assert_eq!(recovering.reconcile(), Ok(custody::Disposition::Retain));
+    assert_eq!(recovering.reopen(&output), Ok(expected.clone()));
+
+    let mut writer = SqliteTaskStore::open(&db).unwrap();
     let batch = writer.reserve_history(1).unwrap().unwrap();
     assert!(archive.read_batch_references(&batch).unwrap().is_none());
     let published = archive.publish(&batch).unwrap();
     let archive_pins = archive.read_batch_references(&batch).unwrap().unwrap();
     writer.acknowledge_history(&published).unwrap();
+    assert_eq!(recovering.reconcile(), Ok(custody::Disposition::Retain));
+    // Detached receiver stand-in only: real SQL has no atomic attachment
+    // receipt. Only this exact attachment proof (not ACK) permits transfer.
+    let mut wrong_receipt = receipt.clone();
+    wrong_receipt.completion.fence.epoch += 1;
+    assert_eq!(
+        receiver_submission.record_detached_receiver_proof(&wrong_receipt),
+        Err(NOT_BOUND)
+    );
+    assert_eq!(recovering.reconcile(), Ok(custody::Disposition::Retain));
+    receiver_submission
+        .record_detached_receiver_proof(&receipt)
+        .unwrap();
+    drop(receiver_submission);
+    let recovering = reopen_custody();
+    assert_eq!(recovering.reconcile(), Ok(custody::Disposition::Transfer));
+    assert_eq!(complete(&mut writer, &cmd), receipt);
     let newer = claim(&mut writer, &invocation("v2"), "closure-v2");
     complete(&mut writer, &newer);
     drop(writer);
@@ -405,16 +450,19 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     drop(cas);
     fs::remove_dir_all(&cas_dir).unwrap();
 
-    // Simulate retention ownership for the stopped fixture only. No pin or
-    // side record is written to either store, and this is not a backup API.
-    let retained = directory("source");
-    for entry in fs::read_dir(&source_path).unwrap() {
-        let entry = entry.unwrap();
-        assert!(entry.file_type().unwrap().is_file());
-        if entry.file_name() != "metadata.sqlite-shm" {
-            fs::copy(entry.path(), retained.join(entry.file_name())).unwrap();
-        }
-    }
+    // After loss of the writer and its local CAS, a fresh reader can reopen
+    // the exact held operands, including after the equal-artifact successor.
+    let recovering = reopen_custody();
+    assert_eq!(recovering.reconcile(), Ok(custody::Disposition::Transfer));
+    assert_eq!(recovering.reopen(&output), Ok(expected.clone()));
+    let retained = recovering.source_path();
+    let policy_hold = recovering.policy_path();
+    let unmounted_policy = root.join("unmounted-policy-hold");
+    fs::rename(&policy_hold, &unmounted_policy).unwrap();
+    assert!(recovering.reconcile().is_err()); // no other policy can satisfy custody
+    fs::rename(&unmounted_policy, &policy_hold).unwrap();
+    // These detached files are used for the corruption tests below; the
+    // actual held policy and pending reference are not edited.
     let reference_path = root.join("reference.json");
     let policy_path = root.join("policy.json");
     fs::write(&reference_path, &reference_bytes).unwrap();
@@ -549,6 +597,8 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     let unmounted = root.join("unmounted-source");
     fs::rename(&retained, &unmounted).unwrap();
     assert!(reopen(&retained).is_err()); // the original workspace is still available
+    assert!(recovering.reopen(&output).is_err());
+    assert!(recovering.reconcile().is_err());
     fs::rename(&unmounted, &retained).unwrap();
 
     let mut changed = policy;
@@ -614,6 +664,7 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     fs::write(&reference_path, &bytes).unwrap();
     fs::write(&policy_path, &policy_bytes).unwrap();
     assert_eq!(reopen(&retained).unwrap()["status"], "FRESH");
+    assert_eq!(recovering.reopen(&output).unwrap()["status"], "FRESH");
     assert_eq!(
         archive
             .read_batch_references(&reopened_batch)
@@ -622,7 +673,8 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
         Some(&archive_pins)
     );
     println!(
-        "batch={} accepted_closure={committed}\nreference={reference_digest} {}\npolicy={policy_digest} {}\narchive={archive_pins:?}",
+        "custody original_commit={}: missing receipt, ordinary-only receipt and archive ACK retained both holds; matching attachment transferred custody without release\nbatch={} accepted_closure={committed}\nreference={reference_digest} {}\npolicy={policy_digest} {}\narchive={archive_pins:?}",
+        cmd.commit,
         batch.batch_id,
         String::from_utf8_lossy(&bytes),
         String::from_utf8_lossy(&policy_bytes)

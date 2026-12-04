@@ -51,9 +51,7 @@ impl Fixture {
     fn enroll(&self) -> Result<String> {
         match self.format {
             SidecarFormat::Managed => enroll(self.paths.clone(), &self.deployment),
-            SidecarFormat::RestoreFixture | SidecarFormat::PreparedRestoreFixture => {
-                enroll_format(self.paths.clone(), &self.deployment, self.format)
-            }
+            _ => enroll_format(self.paths.clone(), &self.deployment, self.format),
         }
     }
 
@@ -62,7 +60,7 @@ impl Fixture {
             SidecarFormat::Managed => {
                 ScopeGuard::acquire(self.paths.clone(), scope, &self.deployment)
             }
-            SidecarFormat::RestoreFixture | SidecarFormat::PreparedRestoreFixture => {
+            _ => {
                 ScopeGuard::acquire_format(self.paths.clone(), scope, &self.deployment, self.format)
             }
         }
