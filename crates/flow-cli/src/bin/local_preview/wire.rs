@@ -87,10 +87,31 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub deadline_at_ms: Option<i64>,
+    #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_deferral"
+    )]
+    pub deferral: Option<DeferralContract>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub subsettable: bool,
+}
+
+#[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeferralContract {
+    CheckpointV1,
+}
+
+#[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+fn present_deferral<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<DeferralContract>, D::Error> {
+    DeferralContract::deserialize(d).map(Some)
 }
 
 fn present_codec<'de, D: Deserializer<'de>>(
@@ -275,23 +296,29 @@ pub fn identifier(name: &str) -> bool {
 
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false)
+        Self::read_inner(stdin, false, false, false)
     }
 
     pub fn read_sqlite_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
-        Self::read_inner(stdin, false, true)
+        Self::read_inner(stdin, false, true, false)
     }
 
     pub fn read_materialization(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, true, false)
+        Self::read_inner(stdin, true, false, false)
+    }
+
+    #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+    pub(super) fn read_deferral_candidate(stdin: impl Read) -> Result<Self> {
+        Self::read_inner(stdin, false, false, true)
     }
 
     fn read_inner(
         stdin: impl Read,
         materialization: bool,
         allow_object_repair: bool,
+        _deferral_candidate: bool,
     ) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
@@ -304,6 +331,8 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
+        #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+        plan.validate_deferral(_deferral_candidate)?;
         if plan.version != 1
             || plan.source.is_empty()
             || plan.source.len() > MAX_SOURCE_BYTES
@@ -362,6 +391,28 @@ impl Plan {
         plan.asset_producers()?;
         plan.tasks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(plan)
+    }
+
+    #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+    fn validate_deferral(&self, candidate: bool) -> Result<()> {
+        let mut opted_in = self.tasks.iter().filter(|task| task.deferral.is_some());
+        let first = opted_in.next();
+        if candidate {
+            if first.is_none_or(|task| !task.inputs.is_empty() || !task.after.is_empty())
+                || opted_in.next().is_some()
+                || self.has_all_done()
+                || self.has_objects()
+                || self.artifacts
+                || self.placement.is_some()
+                || self.repair_source.is_some()
+                || self.tasks.iter().any(|task| !task.assets.is_empty())
+            {
+                return Err(Error::Contract);
+            }
+        } else if first.is_some() {
+            return Err(Error::Contract);
+        }
+        Ok(())
     }
 
     pub fn has_all_done(&self) -> bool {

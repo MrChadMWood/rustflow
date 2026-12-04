@@ -229,6 +229,7 @@ def task(
     inputs=None,
     retry=None,
     deadline_at_ms=_DEADLINE_OMITTED,
+    deferral=None,
     after=None,
     trigger_rule=None,
     assets=None,
@@ -279,6 +280,8 @@ def task(
     """
     if deadline_at_ms is not _DEADLINE_OMITTED and not _positive_i64(deadline_at_ms):
         raise ValueError(_DEADLINE_VALUE_ERROR)
+    if deferral is not None and (type(deferral) is not str or deferral != "checkpoint_v1"):
+        raise ValueError("invalid private deferral contract")
     if output_codec is not _OBJECT_OMITTED:
         _codec_descriptor(output_codec)
     if function is None:
@@ -303,7 +306,7 @@ def _declaration_error(node, message):
     return ValueError(f"line {node.lineno}: {message}")
 
 
-def _task_options(node):
+def _task_options(node, *, allow_deferral=False):
     options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
         return options
@@ -318,6 +321,15 @@ def _task_options(node):
     for argument in node.keywords:
         option = argument.arg
         value = argument.value
+        if option == "deferral" and allow_deferral:
+            if (
+                option in seen or not isinstance(value, ast.Constant)
+                or value.value != "checkpoint_v1"
+            ):
+                raise _declaration_error(value, 'deferral must be literal "checkpoint_v1"')
+            seen.add(option)
+            options[option] = value.value
+            continue
         if (
             option not in (
                 "inputs", "retry", "deadline_at_ms", "after", "trigger_rule",
@@ -503,7 +515,7 @@ def _parameters(node):
     return {arg.arg for arg in parameters}
 
 
-def _imports(node):
+def _imports(node, *, allow_deferral=False):
     if isinstance(node, ast.ImportFrom):
         if (
             node.level
@@ -518,6 +530,12 @@ def _imports(node):
             for alias in node.names
         ):
             return [alias.name for alias in node.names]
+        if (
+            allow_deferral and node.module == "flow_sdk._local_deferral"
+            and len(node.names) == 1 and node.names[0].name == "defer"
+            and node.names[0].asname is None
+        ):
+            return ["defer"]
         modules = [node.module]
     else:
         modules = [alias.name for alias in node.names]
@@ -566,7 +584,7 @@ def _parse_source(source):
     return tree, code
 
 
-def _plan(source, *, subset_parameter=None, allow_assets=True):
+def _plan(source, *, subset_parameter=None, allow_assets=True, allow_deferral=False):
     """Validate the entire module and DAG without running any source code."""
     tree, code = _parse_source(source)
 
@@ -584,7 +602,7 @@ def _plan(source, *, subset_parameter=None, allow_assets=True):
             if isinstance(node.value.value, str):
                 continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = _imports(node)
+            names = _imports(node, allow_deferral=allow_deferral)
             if "task" in names and not (
                 isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
             ):
@@ -602,7 +620,7 @@ def _plan(source, *, subset_parameter=None, allow_assets=True):
             if node.decorator_list:
                 if len(node.decorator_list) != 1:
                     raise _declaration_error(node, "only one decorator is supported")
-                options = _task_options(node.decorator_list[0])
+                options = _task_options(node.decorator_list[0], allow_deferral=allow_deferral)
                 if "task" not in bindings:
                     raise _declaration_error(
                         node, "import task from flow_sdk.local before using it"
@@ -611,7 +629,16 @@ def _plan(source, *, subset_parameter=None, allow_assets=True):
                     raise _declaration_error(
                         node, "task parameters must accept explicit keyword bindings"
                     )
-                if "subsettable" in options:
+                if "deferral" in options:
+                    if (
+                        options["inputs"] or options.get("after")
+                        or node.args.args or len(node.args.kwonlyargs) != 1
+                        or parameters != {"checkpoint"}
+                    ):
+                        raise _declaration_error(
+                            node, "deferral requires a scalar root with only keyword-only checkpoint"
+                        )
+                elif "subsettable" in options:
                     allowed = (
                         (subset_parameter,)
                         if subset_parameter is not None
@@ -665,6 +692,14 @@ def _plan(source, *, subset_parameter=None, allow_assets=True):
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
+    deferring = sum("deferral" in options for options in tasks.values())
+    if deferring and (
+        deferring != 1 or has_asset_declaration or any(
+            not options.keys().isdisjoint(("trigger_rule", "output_codec", "subsettable"))
+            for options in tasks.values()
+        )
+    ):
+        raise ValueError("candidate requires one deferring task in an unconfigured scalar DAG")
     if _has_objects(tasks.values()) and (
         has_asset_declaration
         or any(
