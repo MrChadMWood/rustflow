@@ -1,4 +1,4 @@
-//! Private SQLite read fixture. Native DATA provenance, not column lineage,
+//! Private SQLite reader. Native DATA provenance, not column lineage,
 //! external observation, or evidence that user code actually read an argument.
 use super::*;
 use flow_model::release::PublishedBinding;
@@ -66,24 +66,28 @@ impl Graph {
 }
 
 impl Snapshot<'_> {
-    pub(in crate::workspace) fn exact_accepted_upstream(
+    /// Source-only operator query, pinned to one historical publication event.
+    /// No inferred current, declared, or observed lineage is returned.
+    #[doc(hidden)]
+    pub fn exact_accepted_upstream(
         &self,
         coordinate: &str,
         acceptance: &str,
     ) -> Result<Value, Error> {
+        let lookup = PublicationLookup::at_acceptance(coordinate, acceptance)?;
         let operation = self.read_operation()?;
-        let result = self.exact_accepted_upstream_inner(coordinate, acceptance);
+        let result = self.exact_accepted_upstream_inner(&lookup, coordinate, acceptance);
         operation.finish(&self.connection, result)
     }
 
     fn exact_accepted_upstream_inner(
         &self,
+        lookup: &PublicationLookup,
         coordinate: &str,
         acceptance: &str,
     ) -> Result<Value, Error> {
         self.asset_reader_live()?;
-        let lookup = PublicationLookup::at_acceptance(coordinate, acceptance)?;
-        let mut selected = self.publication_binding(&lookup)?;
+        let mut selected = self.publication_binding(lookup)?;
         let cut = sequence(&selected["publication_cut"])?;
         read_operation::native_owned_memory(&self.connection, 4096)?;
         let mut response = object!({
@@ -289,34 +293,4 @@ impl Snapshot<'_> {
 fn copy_text(c: &Connection, text: &str) -> Result<String, Error> {
     read_operation::copy_text_bytes(c, text)?;
     Ok(text.to_owned())
-}
-
-/// Exercise the same traversal internals on the genuine collector's committed
-/// slot. This control provides no acceptance claim for that collector.
-pub(in crate::workspace) fn assert_collection_frontier(
-    snapshot: &Snapshot<'_>,
-    owner: &OwnerStamp,
-    completed: &Value,
-    proofs: &Value,
-) {
-    let c = &snapshot.connection;
-    let operation = snapshot.read_operation().unwrap();
-    let root = Output {
-        command: own_text(c, &completed["command"]["command_id"]).unwrap(),
-        attempt: own_text(c, &completed["attempt_id"]).unwrap(),
-        name: "result".to_owned(),
-        result: own_text(c, &completed["outputs"]["result"]["result"]["record_id"]).unwrap(),
-    };
-    let traversed = snapshot.traverse_exact_outputs(snapshot.cut, owner, root);
-    let graph = operation.finish(c, traversed).unwrap();
-    assert!(graph.incomplete);
-    assert_eq!(graph.nodes.len(), 1);
-    assert_eq!(graph.edges.len(), 2);
-    for (name, edge) in ["a", "b"].into_iter().zip(graph.edges) {
-        assert_eq!(edge["input_name"], name);
-        assert_eq!(edge["status"], "COLLECTION_NOT_TRAVERSED");
-        assert_eq!(edge["upstream_node"], Value::Null);
-        assert_eq!(edge["proof"], proofs[name]);
-    }
-    assert_eq!(c.total_changes(), 0);
 }

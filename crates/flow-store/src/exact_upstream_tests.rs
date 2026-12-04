@@ -30,6 +30,109 @@ fn port(path: &str) -> &str {
     TASKS.iter().find(|(_, task, _)| *task == path).unwrap().2
 }
 
+pub(super) fn activate(
+    store: &mut Store<'_>,
+    owner: &OwnerStamp,
+    n: usize,
+    genesis: &str,
+    coordinate: AssetCoordinate,
+) -> String {
+    let policy = PublicationPolicy {
+        kind: publication_policy::KIND.to_owned(),
+        revision: "1".to_owned(),
+        mode: PublicationMode::NativeJsonResults,
+        members: vec![PublicationMember::native_source_runs(coordinate)],
+        requirements: vec![],
+        release_groups: vec![],
+    };
+    let receipt = store
+        .activate_publication_policy(owner, &event("command", n), genesis, &policy)
+        .unwrap();
+    receipt["event_id"].as_str().unwrap().to_owned()
+}
+
+pub(super) fn publish(
+    store: &mut Store<'_>,
+    owner: &OwnerStamp,
+    n: usize,
+    parent: &str,
+    materialization: &str,
+) -> String {
+    let candidate = store
+        .prepare_publication(
+            owner,
+            &event("command", n),
+            parent,
+            &[materialization.to_owned()],
+            &[],
+        )
+        .unwrap();
+    let accepted = store
+        .accept_publication(
+            owner,
+            &event("command", n + 1),
+            candidate["candidate_id"].as_str().unwrap(),
+        )
+        .unwrap();
+    accepted["event_id"].as_str().unwrap().to_owned()
+}
+
+// Use the actual Cargo-built example, not an alternate child test entry point.
+// A plain library test still exercises the same query without the subprocess.
+pub(super) fn operator_reads(path: &Path, queries: &[(&str, &str, Result<&Value, Error>)]) {
+    let Some(example) = std::env::var_os("RF_EXACT_UPSTREAM_EXAMPLE") else {
+        return;
+    };
+    let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../profiles/candidates/builder-linux-dx008.json");
+
+    fn digests(dir: &Path) -> BTreeMap<std::path::PathBuf, String> {
+        fn visit(dir: &Path, files: &mut BTreeMap<std::path::PathBuf, String>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    visit(&entry.path(), files);
+                } else if entry.file_name() != "metadata.sqlite-shm" {
+                    // SQLite may update ephemeral WAL reader bookkeeping in
+                    // -shm. The database, WAL, and workspace data must not change.
+                    files.insert(
+                        entry.path(),
+                        identity::blob_digest(&fs::read(entry.path()).unwrap()),
+                    );
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        visit(dir, &mut files);
+        files
+    }
+
+    let before = digests(path);
+    assert!(before.contains_key(&path.join("metadata.sqlite")));
+    for (coordinate, acceptance, expected) in queries {
+        let output = std::process::Command::new(&example)
+            .arg(path)
+            .arg(&profile)
+            .args([coordinate, acceptance])
+            .output()
+            .unwrap();
+        match expected {
+            Ok(graph) => {
+                assert!(output.status.success(), "{output:?}");
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert_eq!(output.stdout, format!("{graph}\n").as_bytes());
+            }
+            Err(error) => {
+                assert!(!output.status.success(), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert_eq!(output.stderr, format!("{}\n", error.0).as_bytes());
+            }
+        }
+        assert_eq!(digests(path), before);
+    }
+    eprintln!("exact_upstream_operator_processes={}", queries.len());
+}
+
 pub(super) fn define(
     definition: &mut Value,
     p: &OperationalProfile,
@@ -258,42 +361,8 @@ pub(super) fn exercise(
         got["record"]["record_id"].as_str().unwrap().to_owned()
     };
     let first_materialization = materialize(store, 64, &binding);
-    let policy = PublicationPolicy {
-        kind: publication_policy::KIND.to_owned(),
-        revision: "1".to_owned(),
-        mode: PublicationMode::NativeJsonResults,
-        members: vec![PublicationMember::native_source_runs(coordinate)],
-        requirements: vec![],
-        release_groups: vec![],
-    };
-    let activated = store
-        .activate_publication_policy(&owner, &event("command", 65), &genesis, &policy)
-        .unwrap();
-    let publish = |store: &mut Store<'_>, n, parent, materialization: String| {
-        let candidate = store
-            .prepare_publication(
-                &owner,
-                &event("command", n),
-                parent,
-                &[materialization],
-                &[],
-            )
-            .unwrap();
-        let accepted = store
-            .accept_publication(
-                &owner,
-                &event("command", n + 1),
-                candidate["candidate_id"].as_str().unwrap(),
-            )
-            .unwrap();
-        accepted["event_id"].as_str().unwrap().to_owned()
-    };
-    let first = publish(
-        store,
-        66,
-        activated["event_id"].as_str().unwrap(),
-        first_materialization.clone(),
-    );
+    let activated = activate(store, &owner, 65, &genesis, coordinate);
+    let first = publish(store, &owner, 66, &activated, &first_materialization);
     let snapshot = Snapshot::open(path, p).unwrap();
     let before = state(&snapshot.connection).unwrap();
     let inspect = || snapshot.exact_accepted_upstream(&id, &first);
@@ -335,6 +404,9 @@ pub(super) fn exercise(
     let direct = snapshot
         .materialization_dependencies(&first_materialization)
         .unwrap();
+    assert_eq!(direct["scope"], "DIRECT_OBSERVED_DATA_INPUTS");
+    assert_eq!(direct["inputs"].as_object().unwrap().len(), 2);
+    assert!(direct.get("nodes").is_none());
     for edge in edges.iter().filter(|edge| edge["consumer_node"] == 0) {
         assert_eq!(
             edge["proof"],
@@ -344,6 +416,26 @@ pub(super) fn exercise(
     let no_binding = snapshot.exact_accepted_upstream(&id, &genesis).unwrap();
     assert_eq!(no_binding["status"], "NO_ACCEPTED_BINDING");
     assert_eq!(no_binding["root_node"], Value::Null);
+    let unknown = event("acceptance", 999);
+    let invalid = [
+        (
+            "not-a-coordinate",
+            first.as_str(),
+            Error("PUBLICATION_SELECTOR"),
+        ),
+        (id.as_str(), "current", Error("PUBLICATION_SELECTOR")),
+        (
+            id.as_str(),
+            unknown.as_str(),
+            Error("PUBLICATION_ACCEPTANCE_NOT_FOUND"),
+        ),
+    ];
+    for (coordinate, acceptance, error) in invalid {
+        assert_eq!(
+            snapshot.exact_accepted_upstream(coordinate, acceptance),
+            Err(error)
+        );
+    }
     for allowed in [work, work - 1] {
         let operation = snapshot.read_operation().unwrap();
         read_operation::step(&snapshot.connection, start - allowed).unwrap();
@@ -364,12 +456,29 @@ pub(super) fn exercise(
     }
     assert_eq!(state(&snapshot.connection).unwrap(), before);
     assert_eq!(snapshot.connection.total_changes(), 0);
+    drop(snapshot);
+
+    let mut queries = vec![
+        (id.as_str(), first.as_str(), Ok(&graph)),
+        (id.as_str(), genesis.as_str(), Ok(&no_binding)),
+    ];
+    queries.extend(
+        invalid.map(|(coordinate, acceptance, error)| (coordinate, acceptance, Err(error))),
+    );
+    operator_reads(path, &queries);
+
+    // Process launches and file hashing are not part of the cut-isolation
+    // query. Give that control a fresh lifetime at the same pre-successor cut.
+    let snapshot = Snapshot::open(path, p).unwrap();
     let later_materialization = materialize(store, 68, &later_binding);
     assert_ne!(first_materialization, later_materialization);
-    let later = publish(store, 69, &first, later_materialization.clone());
+    let later = publish(store, &owner, 69, &first, &later_materialization);
     let after_publication = state(&snapshot.connection).unwrap();
     assert_ne!(after_publication, before);
-    assert_eq!(inspect().unwrap(), graph);
+    assert_eq!(
+        snapshot.exact_accepted_upstream(&id, &first).unwrap(),
+        graph
+    );
     assert_eq!(
         snapshot.exact_accepted_upstream(&id, &later),
         Err(Error("CONTEXT_NOT_AT_CUT"))
@@ -384,6 +493,10 @@ pub(super) fn exercise(
         assert_eq!(current["nodes"][0][field], graph["nodes"][0][field]);
     }
     let mut historical = fresh.exact_accepted_upstream(&id, &first).unwrap();
+    operator_reads(
+        path,
+        &[(&id, &first, Ok(&historical)), (&id, &later, Ok(&current))],
+    );
     historical["read_cut"] = graph["read_cut"].clone();
     assert_eq!(historical, graph);
     assert_eq!(fresh.connection.total_changes(), 0);

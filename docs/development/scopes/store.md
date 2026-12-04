@@ -20,11 +20,24 @@ verification and staging/acceptance boundary.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
-The store unit-test build can traverse upstream from an **acceptance event and
-asset coordinate ID**. The historical publication lookup authenticates the
-selected root and binding at the event's original cut. A later publication of
-the same coordinate cannot redirect that read. The lookup still verifies the
-existing publication chain and map; it is not a constant-time catalog lookup.
+The source-built `exact_upstream` example traverses upstream from an
+**asset coordinate ID and acceptance event ID** in an existing local SQLite
+workspace. It requires the workspace's matching profile file. This is an
+explicit private build, not a `flow` command, packaged route, or web query;
+the existing direct materialization dependency response is unchanged.
+
+```sh
+cargo run --offline --locked -j1 -p flow-store --features exact-upstream-reader \
+  --example exact_upstream -- "$WORKSPACE" "$PROFILE" "$COORDINATE_ID" "$ACCEPTANCE_ID"
+```
+
+Use exact IDs (`asset_coordinate:sha256:` plus 64 lowercase hex digits and
+`acceptance:r128:` plus 32 lowercase hex digits); there is no current-head
+default or selector by asset name. The historical publication lookup authenticates
+the selected root and binding at the event's original `publication_cut`. A later
+publication of the same coordinate cannot redirect that read, though the
+snapshot's `read_cut` may advance. The lookup still verifies the existing
+publication chain and map; it is not a constant-time catalog lookup.
 
 Each hop reuses the DATA proof validator behind direct materialization
 dependencies, at the consumer's original admission cut. The indexed native
@@ -33,6 +46,8 @@ name and Result ID. The Result ID is an equality check, never a reverse lookup.
 Intermediate outputs do not have to be published. The graph retains each
 consumer's input name and proof, including any pinned partition mapping, while
 visiting a shared physical output only once.
+The example emits one JSON graph on stdout. Node indices follow breadth-first
+order from `root_node`; each consumer's named proof edges have stable order.
 
 `COMPLETE_NATIVE_DATA` means the graph exhausted the supported **supplied
 native DATA** links, at whole-producing-task precision. It is not evidence of
@@ -42,22 +57,33 @@ retained as `COLLECTION_NOT_TRAVERSED` with no upstream node and an
 `INCOMPLETE` graph; a family template is not a physical output identity.
 `NO_ACCEPTED_BINDING` means the coordinate was not bound at the requested
 event, not that it had no dependencies. Missing or contradictory required
-native evidence fails the read. Limits and deadline errors return no graph
-rather than a truncated success. Resolution and all hops share one inherited
-read operation and its bounds.
+native evidence, malformed IDs, or an unknown acceptance fail the read. On
+query failure the example reports the error code on stderr, exits nonzero and
+emits no graph. Limits and deadline errors do not yield truncated success.
+Resolution and all hops share one inherited read operation and its bounds.
 
 The genuine SQLite fixture commits a three-hop native diamond with equal
 Result IDs on distinct command/attempt/output tuples, republishes the same
 coordinate from an equal-Result sibling output, and exercises exact and one-short
 inherited work budgets. Collector fixtures check the unsupported frontier
-against genuine retained collection proofs, separately from publication.
-Process and worker messages are synthetic; no installed reader, archive
-format, engine activation, or schema change is involved.
+against two genuine retained collection proofs rooted in a published collector.
+When `RF_EXACT_UPSTREAM_EXAMPLE` points to the built example, these tests run
+separate reader processes and compare JSON plus workspace file digests (excluding
+SQLite's transient WAL shared-memory bookkeeping). Writer fixture process and
+worker messages are synthetic; no installed reader, archive format, engine
+activation, or schema change is involved.
 
 ```sh
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
-  CARGO_TARGET_DIR=/tmp/opencode/r32-exact-lineage-target \
-  cargo test --offline --locked -j1 -p flow-store --lib exact_accepted_upstream_lineage
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/r32-exact-upstream.XXXXXX)"
+cargo build --offline --locked -j1 -p flow-store --features exact-upstream-reader \
+  --example exact_upstream
+RF_EXACT_UPSTREAM_EXAMPLE="$CARGO_TARGET_DIR/debug/examples/exact_upstream" \
+  cargo test --offline --locked -j1 -p flow-store --features exact-upstream-reader \
+    --lib -- --test-threads=1 --nocapture exact_accepted_upstream_lineage \
+    native_empty_collector_asset_preserves_named_empty_family_dependencies \
+    native_two_member_collector_asset_queries_exact_physical_sources \
+    native_equal_result_collector_asset_does_not_conflate_member_commands
 ```
 
 The [SQLite ordinary cooperative deferral candidate](../ordinary-sqlite-deferral.md)

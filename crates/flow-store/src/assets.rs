@@ -2,9 +2,9 @@
 //! Registration/materialization is not check acceptance or publication.
 use super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "exact-upstream-reader"))]
 #[path = "exact_upstream.rs"]
-pub(super) mod exact_upstream;
+mod exact_upstream;
 
 #[cfg(test)]
 #[path = "materialization_handoff_controls.rs"]
