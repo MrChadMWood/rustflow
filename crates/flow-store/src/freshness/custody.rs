@@ -28,6 +28,16 @@ pub(super) struct Custody<'a> {
     commitment: String,
 }
 
+/// A fresh mint requires the durable pending record and both owner holds.
+/// Native SQL only sees this already authenticated, immutable projection.
+pub(crate) struct Prepared(Attachment);
+
+impl Prepared {
+    pub(crate) fn attachment(&self) -> &Attachment {
+        &self.0
+    }
+}
+
 fn original_key(deployment: &Deployment, commit: &str) -> Result<String> {
     Ok(blob_digest(&encode(&(deployment, commit))?))
 }
@@ -214,6 +224,49 @@ impl<'a> Custody<'a> {
             output,
             &self.source_path(),
         )
+    }
+
+    pub(super) fn attachment(&self) -> Result<Attachment> {
+        let bytes = read(&self.root.join("pending").join(&self.key), "reference.json")?;
+        if blob_digest(&bytes) != self.reference_digest {
+            return Err(NOT_BOUND);
+        }
+        Attachment::parse(bytes)
+    }
+
+    pub(super) fn prepare_native(
+        &self,
+        independent_policy_pin: &str,
+        output: &NativeMaterialization,
+    ) -> Result<Prepared> {
+        let attachment = self.attachment()?;
+        attachment.check(&self.reference.accepted, output)?;
+        self.reference.assess(
+            independent_policy_pin,
+            &read(&self.policy_path(), "policy.json")?,
+            &self.reference.accepted,
+            output,
+            &self.source_path(),
+        )?;
+        Ok(Prepared(attachment))
+    }
+
+    pub(super) fn reconcile_native(&self) -> Result<Disposition> {
+        let reader = SqliteTaskStore::open_freshness_fixture(self.db, true).map_err(|_| IO)?;
+        let command = &self.reference.accepted;
+        if reader.deployment() != &command.fence.deployment {
+            return Err(NOT_BOUND);
+        }
+        let Some(persisted) = reader.lookup_freshness(&command.commit).map_err(|_| IO)? else {
+            return Ok(Disposition::Retain); // missing commit or ordinary-only receipt
+        };
+        if persisted.receipt.completion != *command
+            || !persisted.attachment.same_as(&self.attachment()?)
+        {
+            return Err(NOT_BOUND);
+        }
+        self.reopen(&persisted.output)?;
+        Ok(Disposition::Transfer)
     }
 
     fn accepted_point(&self) -> Result<Option<ExactPoint>> {

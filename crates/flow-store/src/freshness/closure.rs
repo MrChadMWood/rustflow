@@ -1,5 +1,5 @@
-//! Detached acceptance-format probe. None of these bytes enter native SQL,
-//! the bundle, the invocation revision or the history event.
+//! Private freshness evidence encoding, shared by the detached and format-76
+//! fixtures. Neither writes evidence into bundle or history event bytes.
 use super::*;
 use crate::{
     native_history::{HistoryArchive, HistoryOutbox},
@@ -17,8 +17,12 @@ use std::io::Read;
 
 #[path = "custody.rs"]
 mod custody;
+pub(crate) use custody::Prepared;
+#[path = "native_acceptance.rs"]
+mod native_acceptance;
 
-const LIMIT: usize = 4096;
+pub(crate) const MAX_ATTACHMENT_BYTES: usize = 4096;
+const LIMIT: usize = MAX_ATTACHMENT_BYTES;
 const REFERENCE: &str = "rustflow.native-source-evidence.v1";
 const POLICY: &str = "rustflow.native-pinned-prefix-unix-seconds.v1";
 const ACCEPTED_CLOSURE: &str = "rustflow.native-freshness-accepted-closure.v1";
@@ -46,7 +50,7 @@ fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T> {
     Ok(value)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceRef {
     workspace: String,
@@ -93,6 +97,52 @@ struct AcceptedClosure<'a> {
     format: &'static str,
     completion: &'a Completion,
     source_reference_digest: Option<&'a str>,
+}
+
+/// Metadata only: parsing this value grants no first-acceptance authority.
+#[derive(Debug)]
+pub(crate) struct Attachment {
+    bytes: Vec<u8>,
+    reference: Reference,
+    commitment: String,
+}
+
+impl Attachment {
+    pub(crate) fn parse(bytes: Vec<u8>) -> Result<Self> {
+        let reference: Reference = decode(&bytes)?;
+        if reference.format != REFERENCE || !valid_digest(&reference.policy_digest) {
+            return Err(INVALID);
+        }
+        reference.subject.validate()?;
+        reference.source.validate()?;
+        let commitment =
+            AcceptedClosure::new(&reference.accepted, Some(&blob_digest(&bytes))).commitment()?;
+        Ok(Self {
+            bytes,
+            reference,
+            commitment,
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(crate) fn commitment(&self) -> &str {
+        &self.commitment
+    }
+
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.bytes == other.bytes && self.commitment == other.commitment
+    }
+
+    pub(crate) fn check(
+        &self,
+        accepted: &Completion,
+        output: &NativeMaterialization,
+    ) -> Result<()> {
+        self.reference.check_target(accepted, output)
+    }
 }
 
 impl<'a> AcceptedClosure<'a> {
@@ -187,6 +237,20 @@ impl SourceRef {
 }
 
 impl Reference {
+    fn check_target(&self, accepted: &Completion, output: &NativeMaterialization) -> Result<()> {
+        if self.format != REFERENCE
+            || self.accepted != *accepted
+            || accepted.status != OutcomeStatus::Succeeded
+            || output.commit != accepted.commit
+            || self.coordinate != output.coordinate
+            || self.binding != output.binding
+            || self.subject != output.check_subject()
+        {
+            return Err(NOT_BOUND);
+        }
+        self.subject.validate()
+    }
+
     fn assess(
         &self,
         trusted_policy_digest: &str,
@@ -198,19 +262,12 @@ impl Reference {
         if policy_bytes.len() > LIMIT {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        if self.format != REFERENCE
-            || self.accepted != *accepted
-            || accepted.status != OutcomeStatus::Succeeded
-            || output.commit != accepted.commit
-            || self.coordinate != output.coordinate
-            || self.binding != output.binding
-            || self.subject != output.check_subject()
-            || self.policy_digest != trusted_policy_digest
+        self.check_target(accepted, output)?;
+        if self.policy_digest != trusted_policy_digest
             || self.policy_digest != blob_digest(policy_bytes)
         {
             return Err(NOT_BOUND);
         }
-        self.subject.validate()?;
         let policy: Policy = decode(policy_bytes)?;
         if policy.format != POLICY
             || policy.deployment != accepted.fence.deployment

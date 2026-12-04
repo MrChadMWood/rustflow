@@ -74,6 +74,10 @@ impl SqliteTaskStore {
         incarnation: impl FnOnce(&Connection) -> Result<String>,
         verify_target: impl Fn() -> Result<()>,
     ) -> Result<Deployment> {
+        #[cfg(all(test, target_os = "linux"))]
+        if matches!(self.schema, NativeSchema::FreshnessFixture) {
+            return Err(Rejection::Conflict.into());
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -236,10 +240,14 @@ pub(super) fn require_unrecorded(conn: &Connection, incarnation: &str) -> Result
 /// do not notice missing indexes, triggers or constraints. Compare the owned
 /// catalog to the one SQLite creates from the same DDL used at initialization.
 pub(super) fn validate_schema(conn: &Connection) -> Result<()> {
+    validate_schema_for(conn, NativeSchema::Configured)
+}
+
+pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Result<()> {
     const CATALOG: &str = "SELECT type, name, tbl_name, sql FROM main.sqlite_schema
          ORDER BY type COLLATE BINARY, name COLLATE BINARY";
     let fresh = Connection::open_in_memory()?;
-    install_schema(&fresh)?;
+    schema.install(&fresh)?;
     let mut reference = fresh.prepare(CATALOG)?;
     let mut stored = conn.prepare(CATALOG)?;
     let mut expected = reference.query([])?;

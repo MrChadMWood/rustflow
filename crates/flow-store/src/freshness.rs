@@ -434,6 +434,10 @@ impl Snapshot<'_> {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "freshness/native_point.rs"]
 mod native_point;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use native_point::source_binding::closure::{
+    Attachment, MAX_ATTACHMENT_BYTES, Prepared,
+};
 
 #[cfg(test)]
 mod tests {

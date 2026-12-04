@@ -13,6 +13,35 @@ type PrivateAuthority<'a> = &'a std::convert::Infallible;
 use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
 use rusqlite::{OptionalExtension, params};
 
+#[cfg(all(test, target_os = "linux"))]
+use super::freshness_fixture::{self, Evidence as FreshnessEvidence};
+#[cfg(not(all(test, target_os = "linux")))]
+type FreshnessEvidence<'a> = &'a std::convert::Infallible;
+
+pub(super) struct LocalEvidence<'a> {
+    verified: bool,
+    freshness: Option<FreshnessEvidence<'a>>,
+}
+
+impl From<bool> for LocalEvidence<'_> {
+    fn from(verified: bool) -> Self {
+        Self {
+            verified,
+            freshness: None,
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl<'a> From<FreshnessEvidence<'a>> for LocalEvidence<'a> {
+    fn from(freshness: FreshnessEvidence<'a>) -> Self {
+        Self {
+            verified: true,
+            freshness: Some(freshness),
+        }
+    }
+}
+
 pub(super) fn artifact_return(
     bundle: &ResultBundle,
 ) -> Option<&flow_model::artifact_ref::ArtifactRef> {
@@ -288,16 +317,32 @@ impl SqliteTaskStore {
         clippy::too_many_arguments,
         reason = "shared native completion evidence seam"
     )]
-    pub(super) fn complete_with(
+    pub(super) fn complete_with<'a>(
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
         capture: Option<&EmptyCapture>,
         confirmation: Option<&flow_model::native_consumption::ConsumptionConfirmation>,
-        local_artifact: bool,
+        local: impl Into<LocalEvidence<'a>>,
         named: Option<NamedEvidence<'_>>,
         private: Option<PrivateAuthority<'_>>,
     ) -> Result<Receipt> {
+        let LocalEvidence {
+            verified: local_artifact,
+            freshness,
+        } = local.into();
+        require(
+            freshness.is_none()
+                || (bundle.is_some()
+                    && capture.is_none()
+                    && confirmation.is_none()
+                    && named.is_none()
+                    && private.is_none()),
+        )?;
+        #[cfg(all(test, target_os = "linux"))]
+        let fixture = matches!(self.schema, super::NativeSchema::FreshnessFixture);
+        #[cfg(all(test, target_os = "linux"))]
+        require(fixture || freshness.is_none())?;
         require(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
@@ -357,6 +402,13 @@ impl SqliteTaskStore {
                 if &receipt.completion != completion {
                     return Err(Rejection::Conflict.into());
                 }
+                #[cfg(all(test, target_os = "linux"))]
+                if fixture {
+                    if let Some(evidence) = &freshness {
+                        freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?)?;
+                    }
+                    freshness_fixture::compare_replay(tx, completion, freshness.as_ref())?;
+                }
                 let (stored, captured, prior, reconciled): (Option<Vec<u8>>, bool, Option<String>, bool) = tx.query_row(
                     "SELECT bundle, captured, consumption, reconciled FROM accepted WHERE commit_id = ?1",
                     [&completion.commit],
@@ -384,6 +436,10 @@ impl SqliteTaskStore {
                 } else {
                     Err(Rejection::Conflict.into())
                 };
+            }
+            #[cfg(all(test, target_os = "linux"))]
+            if matches!(freshness, Some(FreshnessEvidence::Replay(_))) {
+                return Err(Rejection::Conflict.into());
             }
             let lease = active_deadline(tx, deployment, fence, now(tx)?)?;
             match (&named_contract, &named) {
@@ -491,14 +547,36 @@ impl SqliteTaskStore {
             if named.is_some() || consumer_origin || mapped {
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(evidence) = &freshness {
+                freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?)?;
+                active_deadline(tx, deployment, fence, now(tx)?)?;
+            }
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
-            tx.execute(
-                "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled, consumption, cutoff_accepted_at_ms, named_bundle, named_input)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![completion.commit, id.run, id.revision, id.task, fence.epoch,
-                    completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed, cutoff_accepted_at_ms, named.is_some(), link],
-            )?;
+            macro_rules! insert_accepted {
+                ($columns:literal, $slots:literal $(, $extra:expr)*) => {
+                    tx.execute(
+                        concat!(
+                            "INSERT INTO accepted (commit_id, run, revision, task, epoch, succeeded, digest, bundle, captured, bundled, consumption, cutoff_accepted_at_ms, named_bundle, named_input",
+                            $columns, ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14", $slots, ")",
+                        ),
+                        params![completion.commit, id.run, id.revision, id.task, fence.epoch,
+                            completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed, cutoff_accepted_at_ms, named.is_some(), link $(, $extra)*],
+                    )
+                };
+            }
+            #[cfg(all(test, target_os = "linux"))]
+            let inserted = if let Some(evidence) = &freshness {
+                let attachment = evidence.attachment();
+                insert_accepted!(", freshness_v1_reference, freshness_v1_commitment", ", ?15, ?16",
+                    attachment.bytes(), attachment.commitment())
+            } else {
+                insert_accepted!("", "")
+            };
+            #[cfg(not(all(test, target_os = "linux")))]
+            let inserted = insert_accepted!("", "");
+            inserted?;
             // The private mapped format cannot release with no terminal row.
             // Keep both operations (and their structural joins) in this same
             // native acceptance transaction; all other routes keep their order.

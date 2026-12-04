@@ -205,9 +205,8 @@ pinned policy, not a stored verdict, a current policy by name, or the source
 head. That requires retention of both referenced operands and an explicit
 evaluation second for replay. Absent or inapplicable evidence yields `UNKNOWN`;
 integrity and resource errors are not freshness. The detached encoding below
-is an integration input; trusted admission and retention still need native
-integration. No native receipt, schema, writer, catalog route or installed
-support changes here.
+is exercised in a native Linux unit test. This does not enable production
+admission, a catalog route or installed support.
 
 Run the private seam from the repository root using the reviewed prepared
 CPython interpreter (with `jsonschema` available), a private Cargo target and
@@ -328,30 +327,49 @@ CAS, the original closure still reopens. Independently, the selected history
 batch reopens through its SQL ACK and exact manifest and Parquet references;
 neither archive reference proves the attachment or releases an operand.
 
-**Native integration point (not implemented).** The acceptance owner would
-stage a checked, bounded reference for `complete_local_materializations`, not
-accept a digest asserted by the worker. In `SqliteTaskStore::complete_with`
-(`native_task/bundle.rs`), after exact bundle/slot and live-fence validation
-and before `INSERT INTO accepted`, compare the staged reference against that
-original fence, commit and projected output. Record the reference (or an exact
-retained locator) and commitment with the accepted row, attempt/invocation
-transition and reservation release in the same transaction. Return the
-commitment with the trusted receipt. In the existing prior-receipt branch
-after `lookup`, compare the exact attachment or absence and the commitment in
-addition to the existing Completion and bundle/capture/named comparisons.
-Exact replay is metadata-only; a difference conflicts. For lost-reply
-reconciliation, extend the original-commit `lookup` (which already joins the
-original attempt to reconstruct the fence) to read the committed attachment
-identity and check it against the staged commitment. A bare ordinary receipt
-is not proof of an accepted attachment or of explicit absence. Passive
-freshness readback starts from that same exact accepted point and authenticates
-the operands; integrity or operand failure is not a verdict.
+### Native SQLite acceptance fixture (Linux unit tests only)
 
-No existing field carries these semantics. Do not repurpose the bundle/Result,
-revision, check, capture or named input link. The current outbox and archive
-prove only the ordinary history event, not this complete closure; use them as
-index proofs requiring the original accepted closure. Any future claim of
-complete closure coverage must bind the commitment too.
+`native_freshness_attachment_survives_uncertain_reply` selects a fresh WAL
+database with native marker **76** using a private `cfg(test)` initializer.
+It is incompatible with formats 71–75 and cannot be selected when the
+configured format is not 70. The ordinary SQL schema and marker 70 are
+unchanged; the ordinary initializer, writer/read-only open, and restore do
+not select 76. The private reader checks the exact marker and DDL. Activation
+of a fixture file is refused. There is no feature flag or installed selector.
+
+Before SQL, the fixture authenticates the stopped source copy and independently
+pinned policy in their durable holds, reads the exact published pending
+reference, and verifies the single local materialized output's CAS object.
+These filesystem/owner checks are not part of the database transaction. An
+opaque prepared value is required for first acceptance; neither a worker's
+digest nor the pending reference alone can create a receipt.
+
+`SqliteTaskStore::complete_with` rechecks the original live fence, full
+Completion and the exact projected output under the existing active writer
+transaction. The accepted row stores the bounded canonical reference and the
+version-one closure commitment together with the ordinary bundle. The
+existing outbox insertion, reservation release and lifecycle changes commit
+with that row, not through a second registry. The fixture reply returns the
+ordinary receipt and the commitment. When that reply is withheld, the
+private reader joins the original commit to the original attempt and accepted
+bundle in one read transaction, verifies the stored commitment and reference
+against that point, and reopens both exact owner-held operands. Only this
+readback transfers the retention obligation; neither hold is released.
+
+Replay compares the original fenced command, ordinary bundle and exact
+attachment bytes/commitment (or SQL absence). It reads no CAS or operand
+roots and cannot first-accept. A different authorized policy, an omitted
+attachment, and an attachment added to a previously ordinary receipt all
+conflict. The test injects failure after the accepted insert and before the
+attempt transition, then reopens: no receipt, attachment or outbox event
+survives, and the original reservation still blocks an overlapping invocation.
+Both holds stay in custody. Missing held operands later prevent custody
+transfer but do not turn replay into a fresh write.
+
+The ordinary bundle/Result, revision, check, capture and named input have no
+freshness meaning. The unchanged outbox and archive identify the ordinary
+event only. A history ACK and exact Parquet references can index the original
+commit; they cannot prove the attachment or release custody.
 
 **Production custody contract and missing authority.** Before admission, the
 operator authorized over source retention must provide a durable locator for a
@@ -375,22 +393,27 @@ one consumer from removing another's pin. A boolean acceptance-root pin is
 not that authority. Neither production source ownership/provisioning nor an
 independent policy hold service is established by this fixture.
 
-The native owner must record the attachment commitment atomically at
-`complete_with` as described above, with original-commit readback. The fixture
-cannot seal that transaction: a crash between ordinary SQL acceptance and the
-detached receiver publication leaves both holds retained, without authority to
-manufacture the missing receipt. Release is allowed only after authoritative
-final non-acceptance and proof that neither hold is still referenced; a
+The native unit test seals the acceptance transaction and verifies
+original-commit readback; it does not establish production custody for either
+owner. In the older detached model, a crash between ordinary SQL acceptance
+and receiver publication leaves both holds retained, without authority to
+manufacture the missing receipt. Release requires authoritative final
+non-acceptance and proof that neither hold is still referenced; a
 not-found read, timeout, expired task lease or archive ACK supplies no such
 proof. On an exact committed attachment transfer custody without unpinning
 either operand. Retirement needs a checked replacement that preserves the
 commitment and both exact reopenable operands, plus disposition of old readers
-and pending references. The fixture exercises no release, reclamation, managed
-backup reader, production credential boundary, or schema/archive change.
+and pending references. Neither fixture exercises release, reclamation, a
+managed backup reader or production credentials. Only the isolated 76 test
+database has the additional accepted-row fields.
 
 With the source journey above already run:
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
   native_source_reference_retained_closure_reopens_exact_operands -- --ignored --nocapture
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_freshness_attachment_survives_uncertain_reply -- --ignored --nocapture
+cargo test --offline --locked -j1 -p flow-store --lib \
+  freshness_fixture_schema_isolated_from_configured_native_formats
 ```
