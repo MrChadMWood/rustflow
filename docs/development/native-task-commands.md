@@ -138,6 +138,19 @@ if the checkpoint is missing or unverified. The checkpoint limit is 64 KiB;
 artifact inputs and checkpoint reads share a 1 MiB budget, including EOF probes,
 and one deadline.
 
+The Linux SQLite `flow-runtime` `replacement_worker` test exercises one
+private typed checkpoint. The first worker uses the ordinary SDK JSON v1
+encoder, then installs and commits the bytes under its own fence. After
+expiry and native recovery, a separately registered worker passes the
+runner's verified bytes directly to the same SDK codec's decoder before
+entering the continuation. Only the fresh fence accepts the result. The
+fixture pins the complete codec descriptor in its invocation inputs and
+refuses a missing or changed worker configuration before claim. The
+checkpoint record itself carries no decoder contract: an embedder needs a
+trusted descriptor bound to the exact invocation and to the writer and
+reader implementations. Neither artifact bytes nor a worker's current
+default codec can supply that authority.
+
 The embedding supplies the configured local CAS on SQLite or a trusted
 exact-version reader on PostgreSQL. Both workers must be able to reach the
 retained objects. Inactive restore validates metadata and preserves the
