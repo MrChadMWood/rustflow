@@ -34,8 +34,13 @@ fn installed_observation_setup() {
         nodes: 1024,
         integer_digits: 20,
     };
-    p["limits"]["observation_invocation_work"] = json!("50000");
-    p["limits"]["parser_work"] = json!("8000000");
+    p["limits"]["observation_object_bytes"] = json!("16384");
+    p["limits"]["observation_frame_bytes"] = json!("16384");
+    p["limits"]["observation_staging_bytes"] = json!("65536");
+    p["limits"]["observation_invocation_work"] = json!("300000");
+    p["limits"]["parser_work"] = json!("32000000");
+    p["limits"]["parser_memory_bytes"] = json!("268435456");
+    p["limits"]["reader_lifetime_ms"] = json!("10000");
     p.as_object_mut().unwrap().remove("profile_id");
     p["profile_id"] = json!(identity::content_id("profile", &p, limits).unwrap());
     let raw_profile = identity::canonical(&p, limits).unwrap();
@@ -56,7 +61,7 @@ fn installed_observation_setup() {
             assert_eq!(args.as_object().unwrap().len(), 3);
             let acknowledged = &args["artifact"];
             assert_eq!(acknowledged.as_object().unwrap().len(), 5);
-            let payload = include_bytes!("fixtures/sealed-openlineage.jsonl");
+            let payload = include_bytes!("fixtures/installed-openlineage.jsonl");
             assert_eq!(acknowledged["blob_digest"], identity::blob_digest(payload));
             assert_eq!(acknowledged["byte_count"], payload.len());
             let artifact = ArtifactRef::s3(
@@ -80,7 +85,7 @@ fn installed_observation_setup() {
             }), profile.limits).unwrap();
             let (source, catalog, turn) = (intent(2), intent(3), intent(4));
             let mut store = Store::open(dir, &profile).unwrap();
-            let seal = SealedS3::new(artifact, 3).unwrap();
+            let seal = SealedS3::new(artifact, 4).unwrap();
             let registered =
                 sealed_s3::register(&mut store, &source, &registration, &seal).unwrap();
             assert_eq!(

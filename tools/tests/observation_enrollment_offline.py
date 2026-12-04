@@ -14,11 +14,11 @@ from urllib.parse import urlsplit
 from botocore.awsrequest import AWSResponse
 
 from tools.s3_provider import StorageBinding
-from tools.tests.installed_observation_reader import OWNER, ROOT, enroll_upload
+from tools.tests.installed_observation_reader import OWNER, PAYLOAD, SIZE, enroll_upload
 from tools.tests.s3_provider_offline import Body
 from tools.tests.versioned_https_fixture import BUCKET, client
 
-RAW = (ROOT / "crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl").read_bytes()
+RAW = PAYLOAD.read_bytes()
 VERSION = "actual-provider~v/1+="
 SECRET = "offline-fixture-credential"
 ENDPOINT = "https://minio.example.invalid"
@@ -81,7 +81,7 @@ class ObservationEnrollmentTests(unittest.TestCase):
             self.assertEqual(url.path, f"/{BUCKET}/rustflow/artifacts/{workspace_hex}/blob-{digest.hexdigest()}")
             self.assertIn(b"Credential=fixture-provider/", put.headers["Authorization"])
             self.assertEqual(put.headers["x-amz-expected-bucket-owner"], OWNER.encode())
-            self.assertEqual(put.headers["Content-Length"], b"633")
+            self.assertEqual(put.headers["Content-Length"], str(SIZE).encode())
             self.assertEqual(put.headers["x-amz-checksum-sha256"], b64encode(digest.digest()))
             self.assertEqual(put.body.read(), RAW)
 

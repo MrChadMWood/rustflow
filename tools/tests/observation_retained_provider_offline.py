@@ -94,8 +94,8 @@ def retained_journey(scratch, raw):
                 producer.close()
             supplied = dict(artifact=asdict(artifact), newer_version=NEWER, ca="unused",
                             reader=dict(endpoint=ENDPOINT, secret="offline-reader-only"))
-            stdout, _ = process.communicate(json.dumps(supplied).encode() + b"\n", timeout=25)
-            assert process.returncode == 0, stdout.decode()
+            fixture.send_artifact_and_wait(process, supplied)
+            stdout = fixture.finish_offline(process)
         finally:
             if process.returncode is None:
                 process.kill()
@@ -112,7 +112,7 @@ def retained_journey(scratch, raw):
 class RetainedProviderConsumer(unittest.TestCase):
     def test_enrolled_producer_to_public_passive_replay(self):
         deps = Path(os.environ["NATIVE_PROVIDER_FIXTURE_DEPS"]).resolve(strict=True)
-        raw = (fixture.ROOT / "crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl").read_bytes()
+        raw = fixture.PAYLOAD.read_bytes()
         with TemporaryDirectory(prefix="m501-offline-", dir="/tmp/opencode") as name:
             scratch = Path(name)
             fixture.stage_inputs(scratch, deps, raw)
