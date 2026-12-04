@@ -77,7 +77,7 @@ assert fields["invocation"] == registration.invocation
 with patch.object(AssignmentStore, "_write", side_effect=AssertionError("Python debit reached write")):
     for issue in (
         admission.current_assignments,
-        lambda: AssignmentStore(assignments, plan).debit(1, cutoff_ns=monotonic_ns() + 1_000_000_000),
+        lambda: AssignmentStore(assignments, plan).debit(0, cutoff_ns=monotonic_ns() + 1_000_000_000),
     ):
         try:
             issue()
@@ -86,5 +86,6 @@ with patch.object(AssignmentStore, "_write", side_effect=AssertionError("Python 
         else:
             raise AssertionError("Python acquired native epoch authority")
 assert not (assignments / "slot-1").exists()
+assert (assignments / "slot-0").read_bytes() == debit
 print("Python v1 debit bytes match; Python epoch and direct debit refused")
 PY
