@@ -92,6 +92,7 @@ memory, work and response bounds; resource refusal is not successful ingest.
 | SQL, schema, dataset version | Query/dialect, observed field descriptions, and producer-reported version. No inferred schema compatibility or schema version from the facet URL. |
 | Explicit lineage and column lineage | Event-local precedence; literal `DIRECT` value derivation and `INDIRECT` match/filter influence stay distinguishable. Unclassified dependencies are not inferred. |
 | Read/write subsets | Recognized location, partition and compare/binary condition descriptions are retained as structured metadata, not evaluated or used as a completeness assertion. |
+| Output dataset rename | The [LifecycleStateChangeDatasetFacet 1-0-0](https://openlineage.io/spec/facets/1-0-0/LifecycleStateChangeDatasetFacet.json) in `RunEvent.outputs[].facets.lifecycleStateChange` attributes a `RENAME` with `previousIdentifier` (namespace and name) to that exact output. Both the schema root and its exact `#/$defs/LifecycleStateChangeDatasetFacet` fragment are accepted. |
 | `rustflow_transform` | Optional `urn:rustflow:openlineage:transform:1` job facet: MERGE match predicate, optional keys, ordered `branches` and reported `captureMethod`. No SQL parsing, branch execution or row proof. |
 | Other or uninterpreted facet versions/shapes | Exact raw facet and event retention; no semantic projection. |
 
@@ -100,6 +101,25 @@ selected shape checked and represented for inspection, not verified producer
 truth; a supported whole-facet tombstone is represented as a deletion claim.
 No facet is used for readiness, publication, checks or native completion. Even
 `COMPLETE` remains an observation.
+
+The rename projection is a reported old identifier paired with the output's
+current identifier, not a catalog alias, a lineage edge, a physical rename or
+a scheduler transition. `RENAME` without a previous identifier, the other
+valid lifecycle operations, other facet versions and other placements remain
+raw-only. For the supported version and placement, a malformed `_deleted`
+marker is rejected before application. `_deleted: true` is a whole-facet
+tombstone, not a dataset `DROP`; otherwise the operation and any supplied
+previous identifier must be well formed.
+A strictly later comparable producer order can replace a rename with that
+tombstone; the old exact facet and source version remain available through
+the historical intent. Unordered claims do not establish which came last.
+
+The offline CLI journey verifies the exact attributed rename and subsequent
+tombstone after removing the producer directory. The database cut can advance
+on writer reopen without changing the applied receipt or inspection evidence.
+The journey also checks that an invalid rename following a valid event, and
+conflicting reuse of an immutable locator, leave the accepted view and applied
+progress unchanged. These checks do not requalify the installed HTTPS fixture.
 
 The CLI cut is local Linux/SQLite on the existing opt-in indexed observation
 workspace. It does not tail a mutable file, provide the complete all-facet

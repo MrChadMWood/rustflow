@@ -8,11 +8,13 @@
     "SQLJobFacet": ["1-0-0", "1-1-0"],
     "SchemaDatasetFacet": ["1-1-1", "1-2-0"],
     "DatasetVersionDatasetFacet": ["1-0-0"],
+    "LifecycleStateChangeDatasetFacet": ["1-0-0"],
     "LineageJobFacet": ["1-0-0"],
     "LineageDatasetFacet": ["1-0-0"],
     "ColumnLineageDatasetFacet": ["1-2-0"],
     "BaseSubsetDatasetFacet": ["1-1-0"],
     "rustflow_transform": ["urn:rustflow:openlineage:transform:1"]
   },
+  "lifecycle_projection": "RunEvent output dataset RENAME with previousIdentifier or facet tombstone only",
   "native_authority": false
 }

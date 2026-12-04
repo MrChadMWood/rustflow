@@ -9,6 +9,7 @@ enum Node {
     Object(BTreeMap<String, Node>, std::ops::Range<usize>),
     Array(Vec<Node>),
     Text(String),
+    Bool(bool),
     Atom,
 }
 impl Node {
@@ -131,7 +132,11 @@ impl Parser<'_> {
                     return Err(Error("INVALID_OBSERVATION_EVENT"));
                 }
                 self.at += literal.len();
-                Node::Atom
+                match literal {
+                    b"true" => Node::Bool(true),
+                    b"false" => Node::Bool(false),
+                    _ => Node::Atom,
+                }
             }
             Some(b'-' | b'0'..=b'9') => {
                 let start = self.at;
