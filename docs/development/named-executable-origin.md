@@ -294,6 +294,48 @@ local object codec, so the Rust harness verifies and uses the installed
 bootstrap still come from the source-built harness. The installed public
 orchestrator does not run this journey.
 
+### Installed private SQLite operator
+
+The wheel's `flow_sdk/_bin/flow-local __named_sqlite_operator CONFIG` is an
+owner-private entry, outside the `flow` shim and ordinary runner. It takes one
+owner-only JSON file with `version: 1`, absolute `workspace`, `profile`,
+`interpreter`, `native_db`, and `artifact_root` paths, the expected SQLite
+`incarnation`, and the exact construction selector (`construction_id`,
+`request_digest`, `cut`, `definition_id`, `producer`, `slot`, `consumer`,
+`parameter`). The workspace and CAS directories and database parent are
+owner-private; the profile and database are owner-only files. Use only an
+explicitly trusted, already committed named construction and a provisioned
+active SQLite database. The config is local operator authority; this is not a
+worker grant or a remotely callable command.
+
+The installed binary checks both ports at the requested cut, compares the
+deployment, retains the exact pair or checks its pending replay, and calls the
+existing producer/consumer stages and fenced writers. It derives slot codecs
+from the authenticated Definition, never from the caller's config. Each worker
+uses the reviewed isolated interpreter, bootstrap and decorator SDK embedded
+in the installed native binary, and the exact checked JSON codec shipped
+beside it. The terminal reply contains the two receipts, per-slot codec and
+artifact references, selected edge, and managed result descriptor.
+
+To exercise the installed operator, set `RF_NAMED_OPERATOR_WHEEL` to the
+matching local wheel and `RF_NAMED_PLAN_PYTHON` to the reviewed interpreter:
+
+```sh
+CARGO_BUILD_JOBS=2 python3 -B tools/project.py test-tools --case \
+  test_named_installed_operator.NamedInstalledOperator.test_wheel_installed_named_operator_carries_exact_slot_and_codec
+```
+
+The case installs the wheel offline into a fresh venv. A source-built helper
+only provisions the retained construction and pending database; the wheel's
+native binary performs both worker exchanges, CAS writes and acceptance.
+The case checks `right → payload`, both JSON codecs, managed `42`, the
+accepted input link, and refusal of wrong slot, wrong deployment, modified
+codec, non-private config, public shim selection and repeat invocation.
+For a fixture or documentation-only follow-up, set
+`RF_NAMED_OPERATOR_WHEEL_COMMIT` to the full tested wheel source commit. The
+probe checks its tree and installed native digest and refuses source changes
+between that cut and the current checkout.
+
 ## Test boundary
 
 Run `cargo test --offline -p flow-store --test origin_named_contract`. With

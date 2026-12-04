@@ -1,6 +1,9 @@
 //! Linux native ordinary-task preview. Do not route through the legacy CLI.
 
 #[cfg(target_os = "linux")]
+#[path = "../named_operator.rs"]
+mod named_operator;
+#[cfg(target_os = "linux")]
 #[path = "../private_operator_config.rs"]
 mod private_operator_config;
 #[cfg(target_os = "linux")]
@@ -14,27 +17,27 @@ mod schedule_operator;
 fn main() -> std::process::ExitCode {
     use std::io::Write;
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("__daily_schedule_operator")) {
-        // The native operator entry behind the public Python CLI, separate
-        // from the ordinary runner. Stdout carries only the terminal result.
-        // The longest private request has four arguments. Preserve one extra
-        // argument so the handler can reject excess operands.
-        let result = schedule_operator::execute(&args.take(5).collect::<Vec<_>>());
-        return match result {
-            Ok(data) => std::process::ExitCode::from(
-                if writeln!(std::io::stdout().lock(), "{data}").is_ok() {
-                    0
-                } else {
-                    1
-                },
-            ),
-            Err(error) => {
-                eprintln!("flow-local: {error}");
-                std::process::ExitCode::from(flow_model::command::exit_code(&[error]))
-            }
-        };
+    let kind = args.next();
+    let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("__daily_schedule_operator") => schedule_operator::execute,
+        Some("__named_sqlite_operator") => named_operator::execute,
+        _ => return runner::main(),
+    };
+    // Preserve one excess operand for validation; the longest request has four.
+    let result = call(&args.take(5).collect::<Vec<_>>());
+    match result {
+        Ok(data) => {
+            std::process::ExitCode::from(if writeln!(std::io::stdout().lock(), "{data}").is_ok() {
+                0
+            } else {
+                1
+            })
+        }
+        Err(error) => {
+            eprintln!("flow-local: {error}");
+            std::process::ExitCode::from(flow_model::command::exit_code(&[error]))
+        }
     }
-    runner::main()
 }
 
 #[cfg(not(target_os = "linux"))]

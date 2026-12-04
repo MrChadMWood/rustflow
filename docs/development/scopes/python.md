@@ -183,6 +183,9 @@ uses explicit producer and consumer actions on that same boundary. It
 accepts both staged producer slots atomically, passes only the verified
 `right` slot to `payload`, and accepts the consumer's managed JSON result
 with exact input provenance. Both receipts replay from retained metadata.
+The [owner-private installed operator](../named-executable-origin.md#installed-private-sqlite-operator)
+now runs this bounded journey from the wheel's native binary with the exact
+retained slot and per-output codecs.
 
 Executable integration needs the following shared decisions:
 
@@ -206,9 +209,9 @@ Executable integration needs the following shared decisions:
 2. **Executable plan and completion.** Today's `wire::Plan` carries one codec
    per task and producer task names as inputs. The executable plan needs the
    exact edge and producer slot descriptors from the retained pair. The
-   private composition exercises managed acceptance directly; ordinary plan
-   lowering and installed orchestration still need to carry the named edge,
-   slot descriptors and consumer codec into that boundary.
+   private installed composition reads those descriptors from the exact
+   retained construction. Ordinary plan lowering and public orchestration
+   still need to carry them into that boundary.
 
 Ordinary YAML admits `{task: producer, output: result}` and projects it to
 a task-only binding. It rejects a producer `outputs` field and a named

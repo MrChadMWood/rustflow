@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -31,8 +32,8 @@ class NamedPlanConstruction(unittest.TestCase):
         cls.builder = build_current_example(ROOT, "flow-runtime", "trusted_builder")
         cls.policy = build_current_example(ROOT, "flow-store", "execution_policy")
 
-    def call(self, command):
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    def call(self, command, *, cwd=None):
+        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
@@ -99,6 +100,134 @@ class NamedPlanConstruction(unittest.TestCase):
                         self.assertEqual(sql.execute("SELECT epoch,state FROM invocation WHERE task=?", [task]).fetchone(),
                                          (1, "claimed"))
                     self.assert_refused(command, "NAMED_NATIVE_PREIMPORT_NO_ATTEMPT")
+
+    def check_wheel_installed_named_operator(self):
+        with tempfile.TemporaryDirectory(prefix="named-installed-operator-") as tmp:
+            path = Path(tmp)
+            python = os.environ["RF_NAMED_PLAN_PYTHON"]
+            wheel = Path(os.environ["RF_NAMED_OPERATOR_WHEEL"]).resolve(strict=True)
+            venv = path / "installed"
+            subprocess.run([python, "-IB", "-m", "venv", "--without-pip", venv], check=True)
+            subprocess.run([
+                "uv", "pip", "install", "--offline", "--no-deps",
+                "--python", venv / "bin/python", wheel,
+            ], check=True)
+            site = Path(subprocess.check_output([
+                venv / "bin/python", "-IB", "-c",
+                "import sysconfig;print(sysconfig.get_path('platlib'))",
+            ], text=True).strip())
+            native = site / "flow_sdk/_bin/flow-local"
+            self.assertTrue(native.is_file())
+            (provenance_file,) = site.glob("rustflow_local_preview-*.dist-info/local-preview-source.json")
+            provenance = json.loads(provenance_file.read_text())
+            head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
+            ).strip()
+            cut = os.environ.get("RF_NAMED_OPERATOR_WHEEL_COMMIT", head)
+            self.assertRegex(cut, r"\A[0-9a-f]{40}\Z")
+            self.assertEqual(provenance["commit"], cut)
+            self.assertEqual(provenance["tree"], subprocess.check_output(
+                ["git", "rev-parse", f"{cut}^{{tree}}"], cwd=ROOT, text=True,
+            ).strip())
+            if head != cut:
+                paths = subprocess.check_output(
+                    ["git", "diff", "--name-only", cut, head], cwd=ROOT, text=True,
+                ).splitlines()
+                self.assertTrue(all(name.startswith(("docs/", "tools/tests/test_named_"))
+                                    for name in paths), paths)
+            self.assertEqual(provenance["native_sha256"], sha256(native.read_bytes()).hexdigest())
+            # Setup ends before the installed executable is invoked. The task
+            # bodies leave evidence of which executable actually started them.
+            marker = path / "workers.jsonl"
+            event = (
+                f"    with open({str(marker)!r}, 'a', encoding='utf-8') as trace:\n"
+                "        trace.write(json.dumps([os.readlink('/proc/self/exe'), "
+                "sys.flags.isolated, sys.flags.no_site, sorted(os.environ)]) + '\\n')\n"
+            )
+            source = "import json, os, sys\n" + SOURCE.replace("    return ", event + "    return ")
+            setup, retained, _ = self.check_construction(
+                path, "right", verify_loader=False, source_text=source,
+            )
+            db = setup[-1]
+            workspace = path / "workspace"
+            workspace.chmod(0o700)
+            cas = path / "installed-cas"
+            cas.mkdir(mode=0o700)
+            profile = path / "profile.json"
+            shutil.copyfile(PROFILE, profile)
+            profile.chmod(0o600)
+            with database(db) as sql:
+                (incarnation,) = sql.execute("SELECT incarnation FROM deployment").fetchone()
+            config = json.loads((path / "selection.json").read_text()) | {
+                "version": 1, "workspace": str(workspace), "profile": str(profile),
+                "native_db": str(db), "artifact_root": str(cas),
+                "interpreter": python, "incarnation": incarnation,
+            }
+            config_path = path / "operator.json"
+            command = [native, "__named_sqlite_operator", config_path]
+
+            def provision(fields, mode=0o600):
+                config_path.write_text(json.dumps(fields), encoding="utf-8")
+                config_path.chmod(mode)
+
+            provision(config, 0o644)
+            self.refuse_installed_operator(command, "INVALID_NAMED_OPERATOR_CONFIG")
+            provision(config | {"slot": "left"})
+            self.refuse_installed_operator(command, "PORT_CONSUMER_EDGE_MISMATCH")
+            provision(config | {"incarnation": "wrong-incarnation"})
+            self.refuse_installed_operator(command, "NAMED_OPERATOR_NATIVE_REFUSED")
+            provision(config)
+            codec_file = site / "flow_sdk/_local_object.py"
+            codec = codec_file.read_bytes()
+            codec_file.write_bytes(codec + b"\n# changed installed codec\n")
+            self.refuse_installed_operator(command, "NAMED_INSTALLED_CODEC_MISMATCH")
+            codec_file.write_bytes(codec)
+            self.assertFalse(marker.exists())
+            with database(db) as sql:
+                self.assertEqual(sql.execute("SELECT count(*) FROM attempt").fetchone()[0], 0)
+            shim = subprocess.run(
+                [venv / "bin/flow", "__named_sqlite_operator", config_path],
+                cwd=path, capture_output=True, timeout=10,
+                env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            self.assertNotEqual(shim.returncode, 0)
+            result = self.call(command, cwd=path)
+            self.assertEqual(result["edge"], {"slot": "right", "parameter": "payload"})
+            self.assertEqual(result["result"]["codec"], retained["consumer_result_codec"])
+            self.assertEqual({slot: item["codec"] for slot, item in result["outputs"].items()},
+                             retained["slots"])
+            for artifact, expected in (
+                (result["outputs"]["left"]["reference"], False),
+                (result["outputs"]["right"]["reference"], 20),
+                (result["result"]["reference"], 42),
+            ):
+                digest = artifact["blob_digest"].removeprefix("sha256:")
+                raw = (cas / artifact["workspace_id"] / f"blob-{digest}").read_bytes()
+                self.assertEqual(sha256(raw).hexdigest(), digest)
+                self.assertEqual(len(raw), int(artifact["byte_count"]))
+                self.assertEqual(json.loads(raw), expected)
+            with database(db) as sql:
+                self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone()[0], 2)
+                (link,) = sql.execute("SELECT named_input FROM accepted WHERE task='consumer'").fetchone()
+                self.assertEqual(json.loads(link)["reference"], result["outputs"]["right"]["reference"])
+            trace = marker.read_text()
+            workers = [json.loads(line) for line in trace.splitlines()]
+            self.assertEqual(len(workers), 2)
+            for executable, isolated, no_site, environment in workers:
+                self.assertEqual((executable, isolated, no_site),
+                                 (str(Path(python).resolve()), 1, 1))
+                # CPython may set LC_CTYPE itself while starting under C locale.
+                self.assertLessEqual(set(environment), {"LC_CTYPE"})
+            self.refuse_installed_operator(command, "NAMED_OPERATOR_NATIVE_REFUSED")
+            self.assertEqual(marker.read_text(), trace)
+
+    def refuse_installed_operator(self, command, error):
+        result = subprocess.run(
+            command, cwd=command[-1].parent, capture_output=True, text=True, timeout=20,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, f"flow-local: {error}\n")
 
     def test_sdk_native_permission_resolves_only_the_exact_producer(self):
         with tempfile.TemporaryDirectory(prefix="named-native-resolve-") as tmp:
