@@ -98,6 +98,22 @@ class LocalYamlSDK(unittest.TestCase):
         self.assertEqual(updated["source"], lowered.replace(digest, sha256(self.yaml.read_bytes()).hexdigest()))
         self.assertEqual(self.source.read_bytes(), _PYTHON.encode())
 
+    def test_after_only_task_keeps_exact_original_lowering(self):
+        raw = _YAML.replace(
+            b"gate: {callable: tasks.gate}",
+            b"gate: {callable: tasks.gate, after: [root]}",
+        )
+        self.yaml.write_bytes(raw)
+        report = _report(raw)
+        report["tasks"][0]["after"] = ["root"]
+        self.native.side_effect = None
+        self.native.return_value = subprocess.CompletedProcess(
+            ["authoring-yaml"], 0, stdout=json.dumps(report).encode(), stderr=b"",
+        )
+        _, data = local._run_request(self.source, self.db, 1, yaml=self.yaml, command="resume")
+        frame = json.loads(data)
+        self.assertIn("@task(inputs={}, after=['root'])\ndef gate", frame["source"])
+
     def test_resume_reuses_run_frame_and_native_report_contract(self):
         run_args, run_frame = local._run_request(
             self.source, None, 2, postgres=True, yaml=self.yaml,

@@ -1044,11 +1044,15 @@ def _yaml_execution_plan(source, yaml):
             if number == first:
                 inserts.extend((f"# RustFlow YAML source {digest}", "from flow_sdk.local import task"))
             options = by_line[number]
-            arguments = ", ".join(
-                f"{key}={options[key]!r}" for key in ("inputs", "after", "retry")
-                if options.get(key)
-            )
-            inserts.append(f"@task({arguments})" if arguments else "@task")
+            arguments = []
+            # Control-only tasks already include inputs={} in retained plans.
+            if options["inputs"] or "after" in options:
+                arguments.append(f"inputs={options['inputs']!r}")
+            if "after" in options:
+                arguments.append(f"after={options['after']!r}")
+            if "retry" in options:
+                arguments.append(f"retry={options['retry']!r}")
+            inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
             generated.extend(text + eol for text in inserts)
             original_lines.extend([number] * len(inserts))
         generated.append(line)
