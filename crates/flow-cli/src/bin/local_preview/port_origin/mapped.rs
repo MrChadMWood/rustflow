@@ -274,7 +274,6 @@ fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
         text(&reviewed["executable"]["source"]).unwrap()
     ));
     let source = std::fs::read_to_string(root.join(format!("source-{sha}.utf8"))).unwrap();
-    let workspace = Snapshot::open(&root, &profile).unwrap();
     let scope = |namespace, resource| {
         WriteSet::new(
             StableKey::new(namespace).unwrap(),
@@ -283,12 +282,15 @@ fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
         .unwrap()
     };
     let destination = scope(super::super::NAMESPACE, RESOURCE);
-    let before = workspace.summary().unwrap();
+    let before = Snapshot::open(&root, &profile).unwrap().summary().unwrap();
     let consume = |reviewed: &Value,
                    source: &str,
                    python: &Path,
                    destination: &WriteSet,
                    proposed: Option<&Invocation>| {
+        // Each independent check reopens the retained cut. Do not spend a
+        // single read snapshot's deadline on unrelated Python probes.
+        let workspace = Snapshot::open(&root, &profile)?;
         prepare(
             &profile,
             &workspace,
@@ -313,7 +315,8 @@ fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
         exact.invocation.id.revision,
         reviewed["workspace_invocation"]["revision"]
     );
-    let receipt = workspace
+    let receipt = Snapshot::open(&root, &profile)
+        .unwrap()
         .task_completion(text(&reviewed["input"]["pin"]["commit"]).unwrap())
         .unwrap()
         .unwrap();
@@ -356,9 +359,7 @@ fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
         ENTRY
     );
     assert_eq!(
-        prepare(
-            &profile,
-            &workspace,
+        consume(
             &reviewed,
             &format!("{source}\n"),
             &python,
@@ -395,4 +396,9 @@ fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
         Snapshot::open(&root, &profile).unwrap().summary().unwrap(),
         before
     );
+    // Opt-in handoff to the SQLite storage probe. Export the original checked
+    // bytes, not a second serialization of the pin or an admission grant.
+    if let Some(path) = std::env::var_os("RF_MAPPED_ORIGIN_CHECKED_INPUT") {
+        std::fs::write(path, exact.admission_input).unwrap();
+    }
 }

@@ -378,7 +378,7 @@ that other paths cannot see is insufficient. Existing
 queued admission predicate. PostgreSQL needs the same atomic decision, not a
 second execution path.
 
-### Private mapped loader check (S11/S15 handoff)
+### Private mapped loader and SQLite storage check (S11/S15 handoff)
 
 The opt-in sparse native-origin fixture uses the same authenticated planner
 preparation with a reviewed SDK callable `down.__wrapped__`. It exports the
@@ -419,23 +419,59 @@ proposed invocation. A future writer must bind a real deployment/run and
 authenticated producer and launcher input, revalidate the complete destination
 scope and authoritative input references, and compare the stable operation
 key and exact input before atomically checking overlap and inserting the one
-intent/reservation in the common exclusion path. This check does none of
-those durable operations; concurrent readers can still see the same
-eligibility. No public dispatch, overlap exclusion, or S11/S15 completion is
-claimed.
+intent/reservation in the common exclusion path.
+
+`mapped_native_storage_checks_guard_and_request_run_rollback` consumes those
+original checked bytes with SQLite's existing `prepare_bound_submission` and
+`executable_origin::retain` hooks under one deployment-fenced writer
+transaction. A short, diagnostic-only marker and the configured
+`declared_write` can be retained on a disposable, guarded **fixed preview-run**
+invocation and reopened at epoch zero. Ordinary discovery, claim and submit
+cannot adopt that row. The marker is not accepted input evidence.
+
+The current native format cannot use that binding for a request-derived run:
+`invocation.executable_origin` requires `run = 'local-preview-v1'`,
+`definition = revision`, `epoch <= 1` and a blob of at most 8192 bytes.
+The checked sparse fixture is already 9871 bytes before binding a native
+deployment, request key and run. It fails the origin `CHECK` even on the fixed
+run; the short marker also fails on the request-derived run. The writer rolls
+back both invocation and scope, as seen from another connection and after
+reopen. Using a `trigger-run-v1:*` ID instead fails earlier: the common
+submit hook reserves that prefix. The verified input also exceeds the
+4096-byte `trigger_request_intent` payload limit, and
+`trigger_logical_run` binds a run, not a guarded
+invocation; generic trigger delivery is not private admission. `protected_key`
+uniqueness belongs to a recorded attempt, too late for request replay. A
+digest-only `invocation.inputs` cannot replace the exact bytes or the guard.
+
+The probe also distinguishes the queued-scope gap from the storage failure:
+the existing claim exclusion check sees an overlapping active reservation and
+the same writer's recovery hold, but does not see its queued declaration.
+The next native increment needs an owner-approved exact request-to-invocation
+storage binding with dispatch still closed, and a queued overlap predicate
+joined to the existing claim-side exclusions in that same writer transaction.
+Reserve the mapped run identity from ordinary submission, and retain a unique
+stable request key independently of the checked input so changed loader or
+origin facts cannot create a second invocation for that key.
+No schema or shared API changed. Mapped replay, exclusion, races, public
+dispatch and S11/S15 completion are not demonstrated.
 
 Focused example (from the checkout; set `RF_MAPPED_ORIGIN_PYTHON` and
 `RF_MAPPED_ORIGIN_WRONG_PYTHON` to different absolute CPython paths, e.g.
-3.13 and 3.11):
+  3.13 and 3.11):
 
 ```sh
+set -e
 scratch=$(mktemp -d /tmp/opencode/r32-mapped-native.XXXXXX)
 export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
 export RF_MAPPED_ORIGIN_FIXTURE="$scratch/workspace"
+export RF_MAPPED_ORIGIN_CHECKED_INPUT="$scratch/checked-mapped.json"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 cargo test --offline --locked -j1 -p flow-store --lib sparse_port_planner -- --include-ignored
 cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
   mapped_native_loader_checks_retained_origin_and_exact_accepted_input -- --ignored
+cargo test --offline --locked -j1 -p flow-store --lib \
+  mapped_native_storage_checks_guard_and_request_run_rollback -- --ignored
 ```
 
 ### Stable partition write scope

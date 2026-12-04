@@ -3,6 +3,7 @@ use crate::test_scratch::Scratch;
 use flow_model::{identity::blob_digest, protected_admission::StableKey};
 use std::sync::Barrier;
 
+mod mapped_storage;
 mod shared_resource;
 
 fn key(s: &str) -> StableKey {
