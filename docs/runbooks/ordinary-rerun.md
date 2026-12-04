@@ -111,6 +111,21 @@ not submitted to the target. Their exact receipts are listed in `reused`, and
 Prior managed outputs of selected tasks appear in `recomputed` as history;
 downstream tasks use the new target receipts instead.
 
+If `B` needs a code fix, keep `dag.py` unchanged and put the body-only edit in
+`fixed.py`. Select `B` explicitly, including when selecting its descendants:
+
+```sh
+flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
+  --repair-task B --repair-source fixed.py --artifact-root /abs/private/cas --dry-run
+```
+
+Replace `--dry-run` with `--db rerun.sqlite` to execute. For linked
+continuation, supply the same `fixed.py` with `--repair-source` as well as the
+exact original `dag.py`. The repair changes the linked revision, not the
+accepted `A` receipt, its encoding, or the original run. Neither `A` nor
+independent `D` executes in this selection. Even a change to the JSON byte limit
+is a declaration change, not a body-only repair.
+
 Required bytes are verified before target creation or continuation, then
 verified again when staged for decoding. A control-only edge carries receipt
 evidence, not data. Missing or corrupt required bytes do not authorize
@@ -121,9 +136,12 @@ source nor the artifact store and does not decode values.
 `--max-attempts 1` (SDK `max_attempts=1`) stops a one-worker linked JSON
 execution after its first attempt; continue pending work with `resume-linked`.
 This is not retry, checkpointing, or recovery of an interrupted body. The
-managed slice excludes repaired source, pickle and custom codecs, shared
-storage and PostgreSQL, asset selection, configured placement, retries,
-deadlines, and `all_done`.
+managed slice excludes pickle and custom codecs, shared storage and PostgreSQL,
+asset selection, configured placement, retries, deadlines, and `all_done`.
+An ordinary SQLite `run` can produce and consume a pickle object with an
+explicit trusted codec, but `rerun` and `resume-linked` do not expose that
+decoder for retained selection. They refuse rather than decode as JSON or rerun
+the producer.
 
 ## Select declared asset producers
 
@@ -298,6 +316,7 @@ From the matching checkout, pass the composed wheel from outside it:
 python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_linked_resume.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
 ```
 
 The journey installs offline in a fresh private venv and runs outside the
@@ -307,3 +326,20 @@ inspection, and unchanged parent database bytes. Once-only task markers and a
 passive import probe check that unselected tasks do not run, and that planning
 and refusals do not import the DAG. The SQLite fixture also refuses mixed
 backend selectors without connecting to PostgreSQL.
+
+For a focused offline source check of the managed JSON journey without a wheel:
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/flow-linked-json.XXXXXX)
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
+export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo build --offline --locked -p flow-cli --bin flow-local
+python3 -B tests/installed/ordinary_linked_json.py --source-native "$CARGO_TARGET_DIR/debug/flow-local"
+```
+
+The check stages the matching SDK and binary in a private venv. It reopens the
+original history and verifies `A` while repaired `B` is running, resumes `C`
+without the parent database, and checks that neither `A` nor `D` runs again.
+Missing and corrupt retained bytes, changed codec declarations, and a real
+ordinary pickle artifact all refuse linked use before entry. This source check
+does not qualify wheel packaging or shared execution.

@@ -1,15 +1,19 @@
-"""Check exact managed JSON rerun and parent-free linked resume on an installed wheel."""
+"""Check exact managed JSON rerun, repair and parent-free linked resume."""
 
 import argparse
+import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from local_preview import ROOT, command, require
-from ordinary_repair import snapshot
-from ordinary_rerun import check_effects, facts, install
+from local_preview import FIXTURES, ROOT, command, require
+from ordinary_repair import replace_once, snapshot
+from ordinary_rerun import IMPORT_PROBE, check_effects, facts, install
 
 SOURCE = '''"Installed selected-rerun fixture: import probe 86d71120."
 from pathlib import Path
@@ -51,6 +55,29 @@ else:
     report = local.resume_linked(source, db, artifact_root=cas)
 print(json.dumps(report))
 '''
+
+REPAIR_BODY = b"""\
+    if Path("hold").exists():
+        until = monotonic() + 30
+        while not Path("release").exists():
+            if monotonic() >= until:
+                raise TimeoutError("test failed to release B")
+            sleep(0.01)
+    return {"key": a["key"], "size": len(a["padding"])}
+"""
+
+REPAIR_SDK = """
+import json, sys
+from flow_sdk import local
+
+operation, source, edit, db, cas = sys.argv[1:]
+if operation == "dry":
+    result = local.rerun(source, db, ["B"], include_downstream=True, dry_run=True,
+                         repair_task="B", repair_source=edit, artifact_root=cas)
+else:
+    result = local.resume_linked(source, db, repair_source=edit, artifact_root=cas)
+print(json.dumps(result))
+"""
 
 
 def blob(cas, ref):
@@ -159,19 +186,239 @@ def journey(root, flow, python, env):
     check_effects(root, dict(a=1, b=2, c=2))
 
 
+def repaired_selection(root, flow, python, env):
+    root = root / "repair"
+    root.mkdir()
+    source, edit, parent, target, cas = (
+        root / name for name in ("dag.py", "fixed.py", "parent.db", "target.db", "cas")
+    )
+    original_source = (FIXTURES / "linked_json_repair.py").read_bytes()
+    repaired = replace_once(original_source, b'    raise ValueError("original B fails")\n', REPAIR_BODY)
+    source.write_bytes(original_source)
+    edit.write_bytes(repaired)
+    live = root / "live"
+    live.write_text("original")
+    cas.mkdir(mode=0o700)
+    imports = root / "source-imports"
+
+    def invoke(label, argv, *, code=0):
+        stdout = command(label, argv, root, env, code=code)
+        if code == 2:
+            require(not stdout, f"{label} returned an execution report")
+            return None
+        return json.loads(stdout)
+
+    storage = ["--artifact-root", cas]
+    original = invoke("original B fails", [flow, "run", source, "--db", parent, *storage], code=1)
+    tasks = original["tasks"]
+    require({name: row["status"] for name, row in tasks.items()} == {
+        "A": "succeeded", "B": "failed", "C": "blocked", "D": "succeeded"
+    } and tasks["D"]["value"] == -9, "wrong original state")
+    a_obj = tasks["A"]["object"]
+    a_blob = blob(cas, a_obj["artifact"])
+    a_bytes = a_blob.read_bytes()
+    require(
+        a_obj["artifact"]["blob_digest"] == "sha256:" + hashlib.sha256(a_bytes).hexdigest()
+        and json.loads(a_bytes) == {"key": "original", "padding": "q" * 300000},
+        "original artifact is not the accepted object",
+    )
+    identity, run, revision, receipts = facts(parent)
+    require(set(receipts) == {"A", "D"}, "wrong original success receipts")
+    before = snapshot(parent)
+    initial_imports = imports.read_bytes()
+    require(initial_imports, "audit probe missed original task execution")
+    live.write_text("new and different")
+
+    rerun = [
+        flow, "rerun", source, "--from-db", parent, "--task", "B", "--include-downstream",
+        "--repair-task", "B", "--repair-source", edit, *storage,
+    ]
+    launch = [*rerun, "--db", target, "--max-attempts", "1"]
+    sdk = [python, "-I", "-c", REPAIR_SDK]
+    dry = invoke("CLI repair preview", [*rerun, "--dry-run"])
+    require(invoke("SDK repair preview", [*sdk, "dry", source, edit, parent, cas]) == dry,
+            "CLI and SDK preview disagree")
+    lineage = dry["rerun"]
+    require(lineage["parent"] == identity and lineage["parent_revision"] == revision
+            and lineage["revision"] != revision and lineage["selected"] == ["B", "C"],
+            "wrong linked revision or selection")
+    require(lineage["reused"] == {"B": {"A": receipts["A"]}}
+            and lineage["retained_objects"] == {"A": a_obj["artifact"]}
+            and lineage["objects"]["outputs"]["A"] == a_obj["codec"],
+            "repair lost exact A binding")
+    require(lineage["repair"] == {
+        "task": "B", "source_digest": "sha256:" + hashlib.sha256(repaired).hexdigest()
+    }, "repair did not pin exact edited bytes")
+
+    for old, new in ((b"400000", b"400001"), (b'"id": "json"', b'"id": "pickle"')):
+        edit.write_bytes(replace_once(repaired, old, new))
+        invoke("repair changes retained codec contract", launch, code=2)
+    source.write_bytes(replace_once(original_source, b"400000", b"400001"))
+    edit.write_bytes(replace_once(repaired, b"400000", b"400001"))
+    invoke("consistent new codec declarations do not match retained parent", launch, code=2)
+    source.write_bytes(original_source)
+    edit.write_bytes(repaired)
+    corrupt(a_blob, a_bytes)
+    invoke("refuse same-length corrupt A", launch, code=2)
+    a_blob.unlink()
+    invoke("refuse missing A", launch, code=2)
+    require(not list(root.glob(f"{target.name}*")), "planning or refusal created the target")
+    require(imports.read_bytes() == initial_imports, "planning or refusal imported DAG source")
+    require(snapshot(parent) == before, "planning or refusal rewrote the parent")
+    check_effects(root, dict(A=1, B=1, D=1))
+    a_blob.write_bytes(a_bytes)
+    a_blob.chmod(0o400)
+
+    # The repaired B reaches its body only after decoding the retained object.
+    # Before allowing it to accept, independently reopen the original run and
+    # re-verify the old A bytes through the same read-only selection interface.
+    (root / "hold").touch()
+    with subprocess.Popen(launch, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            until = time.monotonic() + 20
+            while (root / "B.effect").read_text() != "B\nB\n":
+                require(process.poll() is None and time.monotonic() < until,
+                        "repaired B failed to reach its body")
+                time.sleep(0.01)
+            require(invoke("inspect original while new B runs", [flow, "inspect", "--db", parent]) == original,
+                    "original changed during new revision")
+            require(invoke("verify old A while new B runs", [*rerun, "--dry-run"]) == dry
+                    and a_blob.read_bytes() == a_bytes, "old A changed during new revision")
+        finally:
+            (root / "release").touch()
+            try:
+                stdout, stderr = process.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+    require(process.returncode == 1, f"expected pending C after repair: {stderr!r}")
+    partial = json.loads(stdout)
+    require(partial["rerun"] == lineage and set(partial["tasks"]) == {"B", "C"}
+            and partial["tasks"]["B"]["status"] == "succeeded"
+            and partial["tasks"]["C"] == {"status": "pending"}, "wrong partial target")
+    check_effects(root, dict(A=1, B=2, D=1))
+    target_identity, target_run, target_revision, partial_receipts = facts(target)
+    require(target_identity != identity and target_run == run
+            and target_revision == lineage["revision"] and set(partial_receipts) == {"B"},
+            "wrong target identity or partial receipts")
+
+    target_before = snapshot(target)
+    before_resume = imports.read_bytes()
+    resume = [flow, "resume-linked", source, "--db", target, "--repair-source", edit, *storage]
+    edit.write_bytes(repaired + b"\n")
+    invoke("refuse drift from pinned repair", resume, code=2)
+    edit.write_bytes(repaired)
+    b_blob = blob(cas, partial["tasks"]["B"]["object"]["artifact"])
+    b_bytes = b_blob.read_bytes()
+    b_blob.unlink()
+    invoke("refuse missing fresh B before C", resume, code=2)
+    require(snapshot(target) == target_before and imports.read_bytes() == before_resume,
+            "refused continuation changed target or imported DAG source")
+    check_effects(root, dict(A=1, B=2, D=1))
+    b_blob.write_bytes(b_bytes)
+    b_blob.chmod(0o400)
+    # Continue the exact target with its own B: the original DB need not be open.
+    offline = parent.rename(root / "parent-offline.db")
+    finished = invoke("SDK resumes C", [*sdk, "resume", source, edit, target, cas])
+    offline.rename(parent)
+    require(finished["rerun"] == lineage and finished["tasks"]["B"] == partial["tasks"]["B"]
+            and finished["tasks"]["C"]["value"] == 300000, "continuation changed B or failed C")
+    require(facts(target)[3]["B"] == partial_receipts["B"], "continuation replaced B's receipt")
+    source.unlink()
+    edit.unlink()
+    for db, report in ((parent, original), (target, finished)):
+        require(invoke("source-free inspect", [flow, "inspect", "--db", db]) == report,
+                "history is no longer passively readable")
+    require(snapshot(parent) == before and facts(parent)[3] == receipts
+            and a_blob.read_bytes() == a_bytes, "original receipts or bytes changed")
+    check_effects(root, dict(A=1, B=2, C=1, D=1))
+
+
+def unsupported_retained_codec(root, flow, python, env):
+    root = root / "pickle"
+    root.mkdir()
+    source, parent, target, cas = (
+        root / name for name in ("dag.py", "parent.db", "target.db", "cas")
+    )
+    cas.mkdir(mode=0o700)
+    original = (FIXTURES / "linked_json_repair.py").read_bytes()
+    source.write_bytes(replace_once(
+        replace_once(original, b'"id": "json"', b'"id": "pickle"'),
+        b'    raise ValueError("original B fails")\n', REPAIR_BODY,
+    ))
+    (root / "live").write_text("original")
+    storage = ["--artifact-root", cas]
+    report = json.loads(command(
+        "produce and consume actual pickle in ordinary run",
+        [flow, "run", source, "--db", parent, *storage], root, env,
+    ))
+    a_obj = report["tasks"]["A"]["object"]
+    require(a_obj["codec"]["id"] == "pickle" and blob(cas, a_obj["artifact"]).is_file()
+            and report["tasks"]["C"]["value"] == 300000,
+            "ordinary producer/consumer did not accept and use pickle")
+    before = snapshot(parent)
+    imports = (root / "source-imports").read_bytes()
+    argv = [flow, "rerun", source, "--from-db", parent, "--task", "B", "--include-downstream", *storage]
+    for mode in (["--dry-run"], ["--db", target]):
+        require(not command("refuse retained pickle selection", [*argv, *mode], root, env, code=2),
+                "pickle selection returned a report")
+    result = subprocess.run(
+        [python, "-I", "-c", (
+            "import sys; from flow_sdk import local; "
+            "local.rerun(sys.argv[1], sys.argv[2], ['B'], dry_run=True, artifact_root=sys.argv[3])"
+        ), source, parent, cas],
+        cwd=root, env=env, capture_output=True, timeout=120, check=False,
+    )
+    require(result.returncode != 0 and not result.stdout
+            and b"linked output_codec requires SQLite built-in JSON" in result.stderr,
+            "SDK did not refuse the retained codec")
+    require(not list(root.glob(f"{target.name}*")) and snapshot(parent) == before
+            and (root / "source-imports").read_bytes() == imports,
+            "codec refusal created a target, rewrote the parent, or imported source")
+    check_effects(root, dict(A=1, B=1, C=1, D=1))
+
+
+def stage_source(root, native, env):
+    # Same package-relative native seam as the installed SDK, with no wheel,
+    # network, dependencies or PYTHONPATH inherited by any ordinary worker.
+    venv = root / "venv"
+    command("source venv", [sys.executable, "-I", "-m", "venv", "--without-pip", venv], root, env)
+    python = venv / "bin" / "python"
+    (site,) = venv.glob("lib/python*/site-packages")
+    sdk = site / "flow_sdk"
+    shutil.copytree(ROOT / "python/flow_sdk", sdk, ignore=shutil.ignore_patterns("__pycache__", "_bin"))
+    (sdk / "_bin").mkdir()
+    shutil.copy2(native, sdk / "_bin" / "flow-local")
+    (site / "_rerun_import_probe.py").write_text(IMPORT_PROBE)
+    (site / "_rerun_import_probe.pth").write_text("import _rerun_import_probe\n")
+    flow = python.with_name("flow")
+    flow.write_text(f"#!{python} -I\nfrom flow_sdk._local_cli import main\nraise SystemExit(main())\n")
+    flow.chmod(0o700)
+    return flow, python
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
-    if not wheel.is_file() or wheel.suffix != ".whl" or wheel.is_relative_to(ROOT):
-        parser.error("provide an existing .whl outside this checkout")
+    parser.add_argument("wheel", type=Path, nargs="?", help="composed wheel outside this checkout")
+    parser.add_argument("--source-native", type=Path, help="matching source-built flow-local instead of a wheel")
+    options = parser.parse_args()
+    if (options.wheel is None) == (options.source_native is None):
+        parser.error("provide a wheel or a source-built executable")
+    package = (options.wheel or options.source_native).resolve()
+    if not package.is_file() or package.is_relative_to(ROOT):
+        parser.error("provide an existing file outside this checkout")
+    if options.wheel and package.suffix != ".whl":
+        parser.error("expected a .whl file")
     with tempfile.TemporaryDirectory(prefix="rf-linked-json-") as temp:
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-        flow, python = install(root, wheel, env)
+        flow, python = (install if options.wheel else stage_source)(root, package, env)
         journey(root, flow, python, env)
         blocked_input_does_not_stop_independent_work(root, flow, env)
-    print("PASS installed SQLite linked JSON rerun and resume")
+        repaired_selection(root, flow, python, env)
+        unsupported_retained_codec(root, flow, python, env)
+    print(f"PASS {'installed' if options.wheel else 'source-built'} SQLite linked JSON rerun, repair and resume")
 
 
 def blocked_input_does_not_stop_independent_work(root, flow, env):

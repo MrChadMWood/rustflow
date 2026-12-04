@@ -217,7 +217,6 @@ impl PreviewRerun {
             require(
                 Self::supports_objects(objects)
                     && !self.artifacts
-                    && self.repair.is_none()
                     && self.asset_selection.is_none()
                     && self.tasks.iter().all(|task| task.retry.is_none()),
             )?;

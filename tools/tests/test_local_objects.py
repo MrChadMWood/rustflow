@@ -105,10 +105,25 @@ class ObjectTests(unittest.TestCase):
         for route in (
             {"requested_asset": "ns:a"}, {"requested_assets": ["ns:a", "ns:b"]},
             {"completed_empty": True}, {"empty_asset": "ns:a"},
-            {"repaired": _SOURCE.replace("return False", "return True"), "repair_tasks": ["scalar"]},
         ):
             with self.subTest(route=route), self.assertRaisesRegex(ValueError, "output_codec"):
                 _local_repair._verify(local._encode({**frame, **route}))
+
+        repaired = _SOURCE.replace("return False", "return True")
+        edit = {**frame, "repaired": repaired, "repair_tasks": ["scalar"]}
+        _local_repair._verify(local._encode(edit))
+        changed_codec = 'output_codec={"id": "json", "max_bytes": 1024}'
+        with self.assertRaisesRegex(ValueError, "preserve task declarations"):
+            _local_repair._verify(local._encode({
+                **edit, "repaired": repaired.replace('output_codec="json"', changed_codec),
+            }))
+        pickle_source = _SOURCE.replace('output_codec="json"', 'output_codec="pickle"')
+        with self.assertRaisesRegex(ValueError, "linked output_codec"):
+            _local_repair._verify(local._encode({
+                **edit, "original": pickle_source,
+                "repaired": pickle_source.replace("return False", "return True"),
+                "tasks": local._task_entries(local._plan(pickle_source)[1]),
+            }))
 
     def test_bad_declarations_refused_without_importing_source_or_custom_modules(self):
         for literal in (

@@ -12,8 +12,10 @@ import warnings
 from .local import (
     _TASK_LIMIT,
     _WIRE_LIMIT,
+    _check_linked_object_tasks,
     _completed_empty_producer,
     _decode,
+    _has_objects,
     _identifier,
     _mixed_producer,
     _plan,
@@ -166,8 +168,9 @@ def _verify(raw):
     original, repaired = message["original"], message["repaired"]
     original_code, original_tasks = _plan(original)
     repaired_code, repaired_tasks = _plan(repaired)
-    _reject_objects(original_tasks.values())
-    _reject_objects(repaired_tasks.values())
+    entries = _task_entries(original_tasks)
+    if _has_objects(entries):
+        _check_linked_object_tasks(entries)
     _reject_deadlines(original_tasks.values())
     _reject_deadlines(repaired_tasks.values())
     _reject_all_done(original_tasks.values())
