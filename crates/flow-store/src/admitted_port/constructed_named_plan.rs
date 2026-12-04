@@ -76,7 +76,7 @@ impl Snapshot<'_> {
             cut,
             selected,
             input,
-            |record, profile| lower_definition(record, profile),
+            lower_definition,
         )
     }
 
