@@ -64,7 +64,43 @@ exact binding, live fence and launcher identity. Mapped completion would
 require an explicit private authority at `complete_with`, validating the
 same join and allowed outcome before reusing native fenced acceptance. Neither
 a loader probe nor a generic success proves definitive effects at the sink.
-No mapped launch, completion or hold-release authority is implemented here.
+Format 74 itself still implements no mapped launch, completion or hold-release
+authority. The following test-only bridge does not change that format.
+
+## Private fixed-observer launch fixture
+
+The fixture owner provisions the immutable loader selection from the second,
+independently checked loader export and the configured destination
+(`fixture-business-sink`).
+Separately, the fixture launcher directly starts one fixed observer entry in
+the running Linux test image (`/proc/self/exe`), following the native frontend
+helper's inherited socket-pair pattern. The opposite end is passed only at
+spawn; the greeting marks readiness on that owned connection, not a claim
+that a named or discoverable peer is trustworthy. The launcher registers a fresh
+worker incarnation for that exact child. A worker string, even for the same
+logical slot, cannot select an endpoint.
+
+The adapter joins the selected worker and loader to the typed
+`VerifiedMappedBinding` before claiming. Only the original successful claim
+can move its private `LiveMappedClaim` with the selected endpoint into delivery.
+Immediately before the one nonblocking send, the native immediate transaction
+rechecks the active deployment, exact binding/BLOB and declaration, the
+unreleased reservation and exact attempt/worker, current placement, and the
+full live native fence using the current store clock. It does not renew the
+lease or wait for the child under the writer lock. The child receives the
+original BLOB bytes, checks the bounded canonical input against the digest
+provisioned at startup, and reports their length and digest; the launcher
+requires the exact bounded reply, EOF, and a clean exit. The child never imports
+the mapped callable, executes user code, opens a store, or contacts the
+configured destination.
+
+Neither that observation nor a missing or malformed reply is acceptance.
+The attempted send consumes the endpoint even on uncertain delivery; there
+is no second send, worker fallback, or claim reconstruction. The reservation
+stays unreleased under the original lease; ordinary expiry changes the
+attempt to a hold, with overlap still excluded. Reopened provenance and
+admission replay remain passive. The fixture is not a transport/authentication
+contract for an independently launched worker or arbitrary mapped code.
 
 ## Reproduce
 
@@ -116,3 +152,10 @@ even with the expected catalog, and commit/ACK uncertainty with all writers
 closed. Exact admission replay returns only the ID before and after hold.
 The format-73 tests still check epoch-zero persistence and refusal; earlier
 readers refuse the actual successor file.
+The launch tests (filter `mapped_launch` for a focused rerun) use fresh
+format-74 files with the same checked producer inputs. They cover one real
+observer, naturally elapsed lease and native hold,
+substituted loader and worker, an expired but not yet recovered fence,
+competing claims, and a truncated reply after the child consumed the whole
+valid BLOB. Reopening after that lost observation gives history, not a new
+launch right. None of these tests activates an installed or public route.
