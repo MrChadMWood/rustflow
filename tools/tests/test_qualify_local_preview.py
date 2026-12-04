@@ -36,7 +36,7 @@ class QualificationTests(unittest.TestCase):
                 self.assertIn(f"{phase}/{spec.name}: ", qualify.sys.stdout.getvalue())
         journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
         self.assertEqual(len(journeys), len({spec.name for spec in journeys}))
-        self.assertEqual(len(journeys), 62)
+        self.assertEqual(len(journeys), 63)
         self.assertIn(qualify.journey("ordinary_linked_json"), journeys)
         self.assertIn(qualify.journey("ordinary_objects"), journeys)
         self.assertIn(qualify.journey("ordinary_renewal"), journeys)
@@ -46,6 +46,34 @@ class QualificationTests(unittest.TestCase):
         pool = dict(qualify.JOURNEYS)["sqlite-pool"]
         self.assertEqual(len(pool), 17)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
+
+    def test_postgres_json_runs_once_in_serial_tail_per_interpreter(self):
+        spec = qualify.journey("ordinary_postgres_json")
+        self.assertEqual(
+            [group for group, cases in qualify.JOURNEYS
+             for case in cases if case.args[0] == spec.args[0]],
+            ["serial-regressions"],
+        )
+        self.gate.args.pg_image = "postgres:18"
+        for minor, _ in qualify.PYTHON_LANES:
+            with self.subTest(minor=minor):
+                interpreter = f"/mock/python{minor}"
+                lane = self.root / f"python{minor}"
+                wheel = lane / f"preview-cp{minor.replace('.', '')}.whl"
+                with patch.object(self.gate, "command") as command:
+                    self.assertTrue(self.gate.installed(interpreter, lane, wheel))
+                self.assertEqual(
+                    [call.args for call in command.call_args_list
+                     if call.args[0][4].name == spec.args[0]],
+                    [(
+                        (
+                            interpreter, "-E", "-s", "-B",
+                            qualify.INSTALLED / spec.args[0], wheel,
+                            "--image", "postgres:18",
+                        ),
+                        lane / f"{spec.name}.log",
+                    )],
+                )
 
     def test_postgres_object_harness_provisions_distinct_databases(self):
         (spec,) = [

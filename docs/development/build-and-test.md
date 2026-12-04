@@ -91,10 +91,9 @@ retired profile solely to reproduce an old exit condition.
 
 Use `tools/qualify_local_preview.py` at a composed integration boundary, not as
 the default for focused development. Run it from a clean, dedicated checkout of
-the full cut containing both this tool and `tests/installed/ordinary_deadline.py`.
-The older retry-budget-only baseline does not contain the required deadline
-journey and is rejected before running native checks. Do not edit or reuse an
-already registered checkout to run the maintained gate.
+the full cut containing this tool and all installed journeys in its inventory.
+A missing journey is rejected before running native checks. Do not edit or
+reuse an already registered checkout to run the maintained gate.
 
 ```sh
 # Read-only inventory; no build, install or fixture startup:
@@ -122,12 +121,40 @@ inactive dump/restore sequence. No live PG journey overlaps another journey.
 
 The inventory covers format, workspace Clippy, 15 focused native commands,
 five live native PostgreSQL commands, both exact live S3 acceptance/restore
-tests, 56 installed journeys **per interpreter**, and the final all-target
+tests, 63 installed journeys **per interpreter**, and the final all-target
 workspace regression and harness totals. Builds and lanes run serially. Only
-the 16 independent SQLite journeys use a pool (default and measured cap: 2); build
+the 17 independent SQLite journeys use a pool (default and measured cap: 2); build
 jobs and ordinary native test threads are capped at 2. A failed prerequisite
 stops its lane; pool and serial-tail failures are collected without dropping
 other checks in those groups. A failed lane prevents the next lane/workspace.
+
+Each installed lane runs `ordinary_postgres_json` once in the serial tail. It
+checks fresh CLI and SDK JSON exchange using local CAS, then exact CLI and SDK
+resume after killing the native runner. The original producer receipt and CAS
+identity survive, the never-dispatched consumer accepts once, and neither the
+explicitly held nor the expired uncertain dispatch is replayed. The shared
+oracle also checks changed source/codec and missing/corrupt input refusals and
+read-only inspection with the engine stopped and source/CAS unavailable.
+This is a socket-only single-host journey, not shared storage, cross-host
+recovery or PostgreSQL server-loss coverage.
+
+To run just that journey with a supplied wheel (no build or full qualification),
+verify the retained artifact manifest before and after. Use the matching ABI:
+
+```sh
+(cd "$ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)
+TMPDIR=/tmp/opencode python3.14 -B tests/installed/ordinary_postgres_json.py \
+  /absolute/path/to/verified-cp314.whl --image postgres:16.4
+(cd "$ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)
+```
+
+Use the wheel's actual filename. The script installs it offline into a fresh
+venv outside the checkout, uses the cached image by ID without pulling, and
+checks the server's major before creating case databases. For another cached
+PostgreSQL 16+ major set `RUSTFLOW_QUALIFY_PG_MAJOR` to the expected major (use
+`--pg-major` and `--pg-image` for full qualification). A focused supplied-wheel
+pass is evidence for that artifact and interpreter, not for a newer source cut,
+the other ABI, or the full matrix.
 
 The fresh evidence directory contains native check logs, fixture diagnostics for
 MinIO, per-lane build and journey logs, and `SHA256SUMS` for each lane's wheel and

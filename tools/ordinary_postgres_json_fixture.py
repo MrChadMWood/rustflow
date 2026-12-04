@@ -14,8 +14,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "installed"))
-from ordinary_resume import lose_runner  # noqa: E402
-from postgres_preview import DSN, Journey, require  # noqa: E402
+try:
+    from ordinary_resume import lose_runner
+    from postgres_preview import DSN, Journey, require
+finally:
+    sys.path.pop(0)
 
 
 SOURCE = """\
@@ -259,7 +262,7 @@ print(json.dumps(local.run(sys.argv[1], postgres=True, workers=2, artifact_root=
         "public SDK stopped-engine read", [python, "-I", "-c", sdk_inspect], env=env,
     )) == report, "SDK inspection changed retained report")
     require(journey.snapshot(db) == retained, "inspection modified logical database state")
-    print("PASS source-built CLI/SDK fresh PostgreSQL JSON and stopped-engine inspection", flush=True)
+    print("PASS public CLI/SDK fresh PostgreSQL JSON and stopped-engine inspection", flush=True)
 
 
 def public_resume(journey, python, *, sdk):
