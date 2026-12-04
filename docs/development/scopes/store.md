@@ -213,6 +213,30 @@ installed operator qualification. Run:
 cargo test --offline --locked --jobs 1 -p flow-store --lib native_task::capture_order::tests
 ```
 
+For P28, a trusted SQLite caller can use `bind_ordered_scope_after_completed_empty`
+to start a fresh scope at an exact accepted empty source revision and commit,
+before any nonempty batch in that source. `CompletedEmptyOrder` pins the
+expected prior and next source windows and the predecessor predicate in the
+scope's policy digest. These windows come from trusted schedule preparation;
+adjacent source revisions alone do not imply adjacent calendar days.
+`AfterCompletedEmpty` binds the first nonempty successor's exact revision and
+commit. Reservation rechecks the accepted empty outcome and verifies that
+the selected singleton is at the next revision and has the expected window.
+An empty poll from another window, a missing poll, and a generic success
+receipt without source acceptance cannot provision the boundary. An ordinary
+initial declaration cannot bypass it.
+
+Explicit completed-empty evidence satisfies `TaskSuccess`. It does not
+satisfy `Materialization`: the same successor stays at epoch zero under
+wait-for-repair. `read_completed_empty_capture` verifies the retained outcome
+against the exact source, revision, commit and window and returns the original
+native receipt without granting readiness. The P28 test in the command above
+runs the admitted successor through the native inbox and verifies the exact
+source and delivery receipts after a read-only reopen, with no materialization
+for the empty windows. This is an explicit source-origin boundary, not dense
+calendar activation, a change to sparse ordering after a nonempty batch, or
+an installed caller.
+
 Unqualified protected consumption and combined claims cannot reserve in an
 ordered scope. Legacy confirmation-only claims are refused in an ordered
 file because those declarations are unscoped. Ordinary tasks and independently

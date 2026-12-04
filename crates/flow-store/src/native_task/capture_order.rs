@@ -6,6 +6,7 @@ use flow_core::capture_order::{
     InitialBoundary, OrderPlan,
 };
 use flow_model::{
+    identity::blob_digest,
     native_consumption::{ConsumptionConfirmation, ConsumptionScope},
     native_selection::ExactCaptureRequest,
     native_task::{CaptureBatchPage, EmptyCapture, MAX_CAPTURE_BATCH_PAGE},
@@ -25,6 +26,44 @@ pub const MAX_ORIGIN_CUT: i64 = 4096;
 pub struct CaptureOrderSuffix<'a> {
     pub prior: InitialBoundary<'a>,
     pub first: InitialBoundary<'a>,
+}
+
+/// The two exact source-window pins come from trusted schedule preparation.
+/// Revision adjacency alone is not proof that they are the expected days.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompletedEmptyOrder {
+    pub prior_window: String,
+    pub next_window: String,
+    pub condition: EmptyPredecessorCondition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EmptyPredecessorCondition {
+    TaskSuccess,
+    Materialization,
+}
+
+impl CompletedEmptyOrder {
+    pub fn policy_digest(&self) -> Option<String> {
+        if !valid_digest(&self.prior_window)
+            || !valid_digest(&self.next_window)
+            || self.prior_window == self.next_window
+        {
+            return None;
+        }
+        let condition = match self.condition {
+            EmptyPredecessorCondition::TaskSuccess => "task-success",
+            EmptyPredecessorCondition::Materialization => "materialization",
+        };
+        Some(blob_digest(
+            format!(
+                "rustflow/completed-empty-order/v1\0{condition}\0{}\0{}",
+                self.prior_window, self.next_window
+            )
+            .as_bytes(),
+        ))
+    }
 }
 
 /// One retained read, with no credentials, live authority, or dispatch rights.
@@ -166,6 +205,24 @@ pub fn check_coverage(
 }
 
 impl SqliteTaskStore {
+    /// Verify exact completed-empty source evidence in a single passive read.
+    /// A generic successful receipt, missing capture, other window or nonempty
+    /// capture is not completed-empty evidence. This grants no claim authority.
+    pub fn read_completed_empty_capture(
+        &self,
+        source: &str,
+        pin: InitialBoundary<'_>,
+        window: &str,
+    ) -> Result<Option<Receipt>> {
+        require(
+            valid_key(source) && valid_key(pin.commit) && pin.revision > 0 && valid_digest(window),
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        let receipt = completed_empty(&tx, &self.deployment.namespace, source, pin, window)?;
+        tx.commit()?;
+        Ok(receipt)
+    }
+
     /// Read source-origin history and positive evidence for the independently
     /// authorized scope, without looking up or calling a destination.
     pub fn read_capture_order(&self, order: &AuthorizedOrder<'_>) -> Result<CaptureOrderRead> {
@@ -200,6 +257,43 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(read)
     }
+}
+
+pub(super) fn completed_empty(
+    conn: &Connection,
+    namespace: &str,
+    source: &str,
+    pin: InitialBoundary<'_>,
+    window: &str,
+) -> Result<Option<Receipt>> {
+    let Some(capture) = checkpoint::lookup_capture(conn, pin.commit)? else {
+        return Ok(None);
+    };
+    if capture.source != source
+        || capture.revision() != Some(pin.revision)
+        || capture.window != window
+    {
+        return Ok(None);
+    }
+    let (nonempty, bundled, captured): (bool, bool, bool) = conn.query_row(
+        "SELECT c.batch_digest IS NOT NULL, a.bundle IS NOT NULL, a.captured
+         FROM source_capture c JOIN accepted a USING (commit_id) WHERE c.commit_id = ?1",
+        [pin.commit],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if !captured || nonempty != bundled {
+        return Err(CommandError::Format);
+    }
+    if nonempty {
+        return Ok(None);
+    }
+    let receipt = lookup(conn, namespace, pin.commit)?.ok_or(CommandError::Format)?;
+    if receipt.completion.status != OutcomeStatus::Succeeded
+        || capture.outcome_digest().as_deref() != Some(&receipt.completion.outcome)
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(Some(receipt))
 }
 
 pub(super) fn read_window(
