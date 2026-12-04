@@ -943,6 +943,35 @@ Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.
 
+In native SQLite, an ordinary evaluation can be accepted before its requested
+cut reaches the projection. A pending scan and `lookup_trigger_run` still
+recover the original intent and run after reopen. For that validated run,
+`plan_catalog_trigger_task` returning `None` means the requested digest (from
+`run.request.catalog_cut()`) has not been published. There is no runnable root
+and acknowledgement is stale. Publishing a newer definition of the same task
+does not clear the wait.
+
+A trusted SQLite catalog writer catching up from an evaluation uses
+`project_accepted_trigger_catalog_cut(trigger, evaluation_id, request_key, cut)`.
+It checks the request link in that retained evaluation and the exact digest in
+the accepted intent in the same transaction that publishes the cut. An absent
+evaluation or request link is stale; a different cut conflicts. The current
+trigger cursor does not authorize catch-up. Exact publication replays, and
+publication neither plans nor acknowledges delivery. Resume planning and
+acknowledge the **original** run only after planning succeeds. This operation
+does not accept schedule delivery requests or enable any CLI/SDK route.
+
+The native `accepted_request_waits_for_exact_catalog_projection_across_reopen`
+test exercises the bounded SQLite **R32-P12** path: an accepted request waits
+across reopen while a newer evaluation and same-task catalog fact are present,
+then its exact projection enables one root on the original run. An unrelated
+ordinary invocation can still be claimed during the wait. This is not
+installed or PostgreSQL projection evidence.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-store --lib native_task::trigger
+```
+
 ### Deliberate-repeat audit
 
 `record_deliberate_repeat` is a trusted native write command. Both native
