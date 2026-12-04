@@ -166,7 +166,7 @@ with `STALE_BLUEPRINT_VALIDATION_AUTHORIZATION`. Prepare changed bytes and obtai
 new explicit construction authorization and successful validation before use.
 Old historical PASS remains historical evidence, not renewed execution authority.
 
-### Generated mapping references and declaration limits
+### Generated predecessor declarations (private Python construction)
 
 A Python blueprint can use `OutputRef.mapped(relation_id)` on a generated
 consumer input. That call selects one content-addressed `partition_mapping`
@@ -176,30 +176,59 @@ the same endpoint spaces is not a conflict either: their exact IDs distinguish
 them. Neither a duplicate task path nor a duplicate asset key tests a mapping
 conflict.
 
-`partition_predecessors` is a single map on the enclosing DAG (or the root of
-prepared YAML), not a set of declarations contributed by each blueprint.
-Blueprint expansion publishes task calls and exports into that DAG; it does
-not merge partition groups or policies. The private prepared-Python
-producer/consumer fixture submits a generated DATA binding and a typed
-predecessor group to the existing native Definition validator. Both matching
-relation IDs independently pass through ordinary DAG lowering and execute their
-pinned predecessor edge. Substituting either registered ID for the other on
-one side of the private builder proposal refuses with
-`PREDECESSOR_INPUT_CONTRACT_MISMATCH` before Definition publication or task
-admission. The refusal fixture submits the typed group at that boundary because
-ordinary Python lowering checks agreement first. This is a cross-reference
-check, not a merge diagnostic. It has no pair of mapping-declaration source
-ranges.
+Two top-level Python Blueprint builders can each contribute a complete
+`PredecessorGroup` to the enclosing DAG. The key is the existing
+`partition_predecessors` label, a case-sensitive ASCII identifier (already NFC),
+not the contributor instance name or the relation ID. Use absolute DAG task
+paths in the group. For example, each builder can declare the shared `balance`
+group for a separately generated `state/seed` → `state/advance` DATA edge:
 
-To cover the mapping part of R32-S19 publicly, generated contributions need an
-explicit shared, normalized binding key and separate, source-attributed
-declarations of the exact relation and partition revision(s) being bound.
-The existing Definition lowering must see both declarations before collapsing
-them to one binding: matching identities or disjoint keys can compose, while
-different pins at one key must refuse in either input order. The diagnostic
-needs both original captured declaration ranges, not inferred task-call or
-registry-record locations. No installed generated-declaration merge or
-two-location mapping diagnostic is demonstrated here.
+```python
+from flow_sdk import PredecessorGroup
+from flow_sdk.authoring import _contribute_partition_predecessor
+
+# Inside each Python Blueprint builder; `axis` and `relation` are exact pins.
+_contribute_partition_predecessor(
+    "balance",
+    PredecessorGroup(
+        axis_binding_id=axis,
+        mapping_relation_id=relation,
+        grain="DAY",
+        start_local_seconds="0",
+        end_local_seconds="172800",
+        state_tasks=("state/seed", "state/advance"),
+        state_output_name="result",
+        predecessor_input_name="previous",
+    ),
+)
+```
+
+The consumer independently selects `seed.mapped(relation)` for `previous`.
+Successful expansions keep their contributions in the existing DAG transaction.
+`DAG.definition` keeps disjoint labels and coalesces equal **complete** groups
+(including canonical state-task order). Different declarations of the same
+label refuse before a Definition candidate is returned, regardless of expansion
+order. The Python exception carries the label and both declaration-call
+ranges, in stable module/source order (one-based lines, zero-based UTF-8 byte
+columns, exclusive end). These are CPython call positions, not task-call
+positions, and are never serialized in the Definition. An enclosing DAG group
+can coexist on a disjoint label or agree exactly; an incompatible root group
+refuses without a two-range diagnostic because that declaration has no
+contribution range.
+
+The prepared-Python fixture executes the exact registered producer/consumer
+edge with either contributor alone and with both equal contributors. Two
+disjoint groups survive native Definition compilation. Conflicting registered
+pins in either contribution order report both original module ranges at the
+Python authoring boundary and leave no committed Definition, workflow or
+admission through the native route. The native CLI still reports the existing
+coarse `INVALID_AUTHORING_DEFINITION` rejection; publishing authenticated byte
+ranges needs capture-observer support and a native authoring-diagnostic kind.
+No Definition format change is required. The separate
+`PREDECESSOR_INPUT_CONTRACT_MISMATCH` fixture remains a native cross-reference
+control, not a merge test. This helper is private: no YAML contributions,
+nested Blueprint composition, installed qualification or public activation is
+claimed.
 
 ### Native external-effect composition
 

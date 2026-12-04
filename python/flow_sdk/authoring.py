@@ -10,10 +10,12 @@ import json
 import math
 import os
 import struct
+import sys
 import types
 import unicodedata
 from contextlib import contextmanager
 from collections.abc import Callable
+from itertools import islice
 from typing import Any, NamedTuple
 
 _INVALID = "INVALID_AUTHORING_DEFINITION"
@@ -958,6 +960,74 @@ def _predecessor_groups(groups, tasks=None):
                     )
         result[label] = specification.as_dict()
     return result
+
+
+class _PredecessorDeclarationRange(NamedTuple):
+    """Python-local call geometry: one-based lines, zero-based UTF-8 columns."""
+
+    module: str
+    line: int
+    column: int
+    end_line: int
+    end_column: int
+
+
+class _GeneratedPredecessorConflict(AuthoringError):
+    def __init__(self, label, first, second):
+        super().__init__(_INVALID)
+        self.label = label
+        self.ranges = (first, second)
+
+    def __str__(self):
+        sites = " and ".join(
+            f"{site.module}:{site.line}:{site.column}-{site.end_line}:{site.end_column}"
+            for site in self.ranges
+        )
+        return f"{self.code}: predecessor conflict for {self.label!r} at {sites}"
+
+
+def _contribute_partition_predecessor(label, group):
+    """Submit one complete group from a top-level Python Blueprint builder."""
+    from .blueprint import _charge, _expanding
+
+    graph = _active.get()
+    if graph is None or len(_expanding.get()) != 1:
+        raise AuthoringError(_INVALID)
+    _identifier(label)
+    _require(type(group) is PredecessorGroup)
+    contributions = graph._generated_predecessors
+    _require(
+        len(contributions) < graph._budget.nodes
+        and len(group.state_tasks) <= graph._budget.nodes,
+        _LIMIT,
+    )
+    frame = sys._getframe(1)
+    position = next(islice(frame.f_code.co_positions(), frame.f_lasti // 2, None), None)
+    if position is None:
+        raise AuthoringError(_INVALID)
+    line, end_line, column, end_column = position
+    if line is None or column is None or end_line is None or end_column is None:
+        raise AuthoringError(_INVALID)
+    site = _PredecessorDeclarationRange(
+        frame.f_globals["__name__"], line, column, end_line, end_column
+    )
+    _charge(1 + len(group.state_tasks))
+    # Blueprint's existing expansion transaction copies/installs this list.
+    contributions.append((label, site, group))
+
+
+def _merge_generated_predecessors(authored, contributions):
+    selected = {}
+    for label, site, group in sorted(contributions, key=lambda item: item[:2]):
+        previous = selected.setdefault(label, (site, group))
+        if previous[1].as_dict() != group.as_dict():
+            raise _GeneratedPredecessorConflict(label, previous[0], site)
+    groups = dict(authored or {})
+    for label, (_, group) in selected.items():
+        # Root DAG declarations have no contribution range. Do not replace one.
+        _require(label not in groups or groups[label].as_dict() == group.as_dict())
+        groups.setdefault(label, group)
+    return groups
 
 
 def _input_windows(windows, bindings=None):
@@ -1940,6 +2010,9 @@ class DAG:
             _predecessor_groups(partition_predecessors)
             predecessor_groups = types.MappingProxyType(dict(partition_predecessors))
         self._partition_predecessors = predecessor_groups
+        self._generated_predecessors: list[
+            tuple[str, _PredecessorDeclarationRange, PredecessorGroup]
+        ] = []
         self._budget = _construction_limits.get()
         self.dag_id = _identifier(dag_id)
         _require(parameters is None or type(parameters) is dict)
@@ -2304,6 +2377,11 @@ class DAG:
         return producers
 
     def definition(self, context):
+        predecessors = self._partition_predecessors
+        if self._generated_predecessors:
+            predecessors = _merge_generated_predecessors(
+                predecessors, self._generated_predecessors
+            )
         keyed_expansions = None
         if self._keyed_expansions:
             keyed_expansions, _ = self._prepare_keyed_expansions(self._keyed_expansions)
@@ -2431,10 +2509,8 @@ class DAG:
             required_outputs=[],
             operational_policy_id=context["policy_id"],
         )
-        if self._partition_predecessors is not None:
-            result["partition_predecessors"] = _predecessor_groups(
-                self._partition_predecessors, tasks
-            )
+        if predecessors is not None:
+            result["partition_predecessors"] = _predecessor_groups(predecessors, tasks)
         if keyed_expansions is not None:
             result["keyed_expansions"] = keyed_expansions
         requests = {

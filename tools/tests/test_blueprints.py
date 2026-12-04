@@ -1,5 +1,6 @@
 """Blueprint declaration rollback and actual captured native construction."""
 
+import ast
 import copy
 import hashlib
 import json
@@ -9,12 +10,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
 from flow_sdk import DAG
-from flow_sdk.authoring import AuthoringError
-from flow_sdk.blueprint import Registry
+from flow_sdk.authoring import AuthoringError, _GeneratedPredecessorConflict
+from flow_sdk.blueprint import Registry, prepared_permission
 from flow_sdk.prepare import prepare, prepare_yaml
 import test_source_cli as native
 from current_cli import build_current_example
@@ -543,9 +545,7 @@ class NativeBlueprints(unittest.TestCase):
                 self.assertEqual(rows, 0, table)
         self.assertFalse(self.marker.exists())
 
-    def generated_predecessor_fixture(self):
-        """One generated DATA binding, one explicit group, two immutable pins."""
-
+    def registered_predecessor_pins(self):
         options = [
             "--workspace",
             str(self.workspace),
@@ -604,6 +604,9 @@ class NativeBlueprints(unittest.TestCase):
             )
             relations.append(register("partition_mapping", relation, 102 + index))
         self.assertNotEqual(relations[0], relations[1])
+        return axis, space, days, pairs, relations
+
+    def predecessor_state_blueprint(self):
         self.tasks.write_text(f"""from pathlib import Path
 from flow_sdk import context_ref, task
 @task
@@ -635,6 +638,27 @@ def build(config, inputs, construction_inputs):
                 "additionalProperties": False,
             },
         )
+        return manifest
+
+    def prepare_predecessor_assignments(self, space, axis, pairs, instances):
+        assignments = {
+            f"{instance}/{task}": dict(
+                space_revision_id=space,
+                member_index=member,
+                time_axis_binding_id=axis,
+            )
+            for instance, pin in instances.items()
+            for task, member in zip(("seed", "advance"), pairs[pin])
+        }
+        document = self.root / "assignments.json"
+        document.write_text(json.dumps(assignments))
+        self.partition_args = ["--task-partitions", str(document)]
+
+    def generated_predecessor_fixture(self):
+        """One generated DATA binding, one explicit group, two immutable pins."""
+
+        axis, space, days, pairs, relations = self.registered_predecessor_pins()
+        manifest = self.predecessor_state_blueprint()
         self.registry.write_text(json.dumps([manifest]))
 
         def prepare_binding(group_index, binding_index):
@@ -679,20 +703,214 @@ def build_definition(context):
                 self.source,
                 blueprint_registry=self.registry,
             )
-            assignments = {}
-            for path, member in zip(
-                ("state/seed", "state/advance"), pairs[group_index]
-            ):
-                assignments[path] = dict(
-                    space_revision_id=space,
-                    member_index=member,
-                    time_axis_binding_id=axis,
-                )
-            document = self.root / "assignments.json"
-            document.write_text(json.dumps(assignments))
-            self.partition_args = ["--task-partitions", str(document)]
+            self.prepare_predecessor_assignments(
+                space, axis, pairs, {"state": group_index}
+            )
 
         return relations, prepare_binding
+
+    def test_equal_generated_predecessor_declarations_run(self):
+        self.check_generated_predecessor_merge("equal")
+
+    def test_disjoint_generated_predecessor_declarations_compile(self):
+        self.check_generated_predecessor_merge("disjoint")
+
+    def test_left_generated_predecessor_declaration_runs_alone(self):
+        self.check_generated_predecessor_merge("left")
+
+    def test_right_generated_predecessor_declaration_runs_alone(self):
+        self.check_generated_predecessor_merge("right")
+
+    def test_conflicting_generated_predecessor_declarations_refuse_in_both_orders(self):
+        self.check_generated_predecessor_merge("conflict")
+
+    def check_generated_predecessor_merge(self, mode):
+        axis, space, days, pairs, relations = self.registered_predecessor_pins()
+        state = self.predecessor_state_blueprint()
+        modules, registry, ranges = [("tasks", self.tasks)], [state], []
+        declarations = {}
+        for index, side in enumerate(("left", "right")):
+            pin = 0 if mode == "equal" else index
+            # On equal input the independently authored member orders differ.
+            instance = "other" if mode == "disjoint" and index else "state"
+            tasks = (f"{instance}/seed", f"{instance}/advance")
+            label = "inventory" if instance == "other" else "balance"
+            fields = dict(
+                axis_binding_id=axis,
+                mapping_relation_id=relations[pin],
+                grain="DAY",
+                start_local_seconds=str(days[pin * 2]),
+                end_local_seconds=str(days[pin * 2] + 172800),
+                lag_grains="1",
+                state_tasks=tasks[::-1] if index else tasks,
+                state_output_name="result",
+                predecessor_input_name="previous",
+            )
+            declarations[side] = (instance, pin, label, fields)
+            module = self.root / f"{side}.py"
+            text = f"""from flow_sdk import PredecessorGroup, task
+from flow_sdk.authoring import _contribute_partition_predecessor
+
+@task
+def declaration_owner():
+    return {index}
+
+def build(config, inputs, construction_inputs):
+    group = PredecessorGroup(**{fields!r})
+    label = 'é'; _contribute_partition_predecessor(
+        {label!r}, group
+    )
+    return {{'result': declaration_owner()}}
+"""
+            raw = text.replace("\n", "\r\n").encode()
+            module.write_bytes(raw)
+            declaration = next(
+                node
+                for node in ast.walk(ast.parse(raw))
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "_contribute_partition_predecessor"
+            )
+            self.assertEqual(
+                ast.get_source_segment(text, declaration),
+                f"_contribute_partition_predecessor(\n        {label!r}, group\n    )",
+            )
+            ranges.append(
+                (
+                    side,
+                    declaration.lineno,
+                    declaration.col_offset,
+                    declaration.end_lineno,
+                    declaration.end_col_offset,
+                )
+            )
+            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            manifest = manifests(digest)[1]
+            manifest.update(name=side, validators=[], config_schema=True)
+            manifest["builder"]["implementation"]["module"] = side
+            registry.append(manifest)
+            modules.append((side, module))
+        self.registry.write_text(json.dumps(registry))
+
+        def prepare_merge(sides):
+            instances = dict(declarations[side][:2] for side in sides)
+            if mode == "conflict":
+                # Keep the producer/consumer binding fixed in both orders.
+                instances = {"state": 0}
+            self.prepare_predecessor_assignments(space, axis, pairs, instances)
+            calls = [
+                ("state", instance, {"relation": relations[pin]})
+                for instance, pin in instances.items()
+            ] + [(side, side, {}) for side in sides]
+            entry = self.root / "entry.py"
+            entry.write_text(f"""from flow_sdk import DAG
+from flow_sdk.blueprint import Registry
+
+def build_definition(context):
+    registry = Registry.captured()
+    with DAG('generated_merge') as workflow:
+        for name, instance, config in {calls!r}:
+            registry.instantiate('local.' + name + '@v1', instance_id=instance,
+                config=config, inputs={{}}, construction_inputs={{}})
+    return workflow.definition(context)
+""")
+            self.source.unlink(missing_ok=True)
+            prepare(entry, modules, [], self.source, blueprint_registry=self.registry)
+            return entry
+
+        if mode == "conflict":
+            for index, sides in enumerate((("left", "right"), ("right", "left"))):
+                entry = prepare_merge(sides)
+                # Exercise the same entry and module bytes directly to inspect
+                # the Python exception before the native transport drops ranges.
+                captured, digests = {}, {}
+                for name, path in modules:
+                    raw = path.read_bytes()
+                    digests[name] = "sha256:" + hashlib.sha256(raw).hexdigest()
+                    captured[name] = types.ModuleType(name)
+                    exec(compile(raw, str(path), "exec"), vars(captured[name]))
+                builder = {}
+                exec(compile(entry.read_bytes(), str(entry), "exec"), builder)
+                with (
+                    patch.dict(sys.modules, captured),
+                    prepared_permission(digests, registry),
+                    self.assertRaises(_GeneratedPredecessorConflict) as caught,
+                ):
+                    builder["build_definition"]({})
+                self.assertEqual(caught.exception.label, "balance")
+                self.assertEqual(caught.exception.ranges, tuple(ranges))
+                refused = self.call("run", intent="command:r128:" + str(index + 3) * 32)
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                envelope = json.loads(refused.stdout)
+                self.assertIsNone(envelope["data"])
+                self.assertEqual(
+                    envelope["error"]["code"], "INVALID_AUTHORING_DEFINITION"
+                )
+                self.assertFalse(envelope["error"].get("source_spans"))
+                self.assertFalse(self.marker.exists())
+                with database(self.workspace / "metadata.sqlite") as db:
+                    for statement in (
+                        "records WHERE domain='definition'",
+                        "constructions WHERE state='COMMITTED'",
+                        "workflows",
+                        "runtime_workers",
+                        "runtime_admissions",
+                        "task_completions",
+                    ):
+                        self.assertEqual(
+                            db.execute(f"SELECT count(*) FROM {statement}").fetchone()[
+                                0
+                            ],
+                            0,
+                            statement,
+                        )
+            return
+
+        sides = (mode,) if mode in declarations else ("left", "right")
+        prepare_merge(sides)
+        accepted = self.call("compile" if mode == "disjoint" else "run")
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        workflow = json.loads(accepted.stdout)["data"].get("workflow")
+        if mode != "disjoint":
+            self.assertEqual(workflow["execution"], "SUCCEEDED")
+        with database(self.workspace / "metadata.sqlite") as db:
+            ((body,),) = db.execute(
+                "SELECT canonical_body FROM records WHERE domain='definition'"
+            ).fetchall()
+        definition = json.loads(body)
+        groups = {}
+        for side in sides:
+            instance, pin, label, fields = declarations[side]
+            groups[label] = dict(fields, state_tasks=sorted(fields["state_tasks"]))
+            path = f"{instance}/advance"
+            advance = next(task for task in definition["tasks"] if task["path"] == path)
+            self.assertEqual(
+                advance["bindings"]["previous"],
+                dict(
+                    kind="output",
+                    task_path=f"{instance}/seed",
+                    output_name="result",
+                    mapping_relation_id=relations[pin],
+                ),
+            )
+            if workflow is not None:
+                output = workflow["tasks"][path]["outputs"]["result"]["result"]
+                self.assertEqual(
+                    output["payload"]["value"],
+                    {"tag": "int", "decimal": str(pin * 172800 + 8)},
+                )
+        self.assertEqual(definition["partition_predecessors"], groups)
+        self.assertEqual(
+            {item["path"] for item in definition["blueprint_provenance"]["instances"]},
+            set(sides) | {declarations[side][0] for side in sides},
+        )
+        if mode == "disjoint":
+            self.assertIsNone(workflow)
+            self.assertFalse(self.marker.exists())
+        else:
+            self.assertCountEqual(
+                self.marker.read_text().splitlines(), ["seed", "advance"]
+            )
 
     def check_generated_producer_collision(self, *, asset_conflict):
         paths = {
