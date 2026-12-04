@@ -20,6 +20,9 @@ use std::{
     time::Instant,
 };
 
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod local_launch_example;
+
 pub const SOURCE: &str = concat!(
     include_str!("../../../python/rustflow_worker/sdk_handle.py"),
     "\n",

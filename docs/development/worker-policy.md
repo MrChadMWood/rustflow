@@ -183,6 +183,64 @@ producers. The SQLite submitter launch diagnostics are not worker observations
 either. Do not infer an observation from the required value, a profile,
 a version string, a path, or an earlier incarnation.
 
+### Private selected local launcher handoff
+
+The existing local preview caller is not a source of this selection:
+[`runner::run`](../../crates/flow-cli/src/bin/local_preview/runner.rs) registers
+the configured cohort from the proposed placement before `run_workers` starts
+it. The unconfigured `work` branch registers by slot but does not have a
+deployment-owned relocated runtime selection either. Leave both unpinned.
+The caller for this candidate is the **private worker-host launcher** that
+provisions and controls the individual worker, immediately before that
+worker's fresh registration, not a submitter configuring a cohort or a reader
+inspecting one.
+
+The [private executable example](../../crates/flow-runtime/src/python_worker/local_launch_example.rs)
+shows that caller and its input:
+
+1. The provisioner supplies the exact deployment (namespace **and**
+   incarnation), intended logical slot, and absolute canonical executable in
+   its stable private relocated tree. The launcher owns this selection through
+   registration and any subsequent separately authorized use. `begin`
+   consumes the selection to identify one pending worker launch with a fresh
+   correlation ID, not an existing worker incarnation.
+2. `PendingLaunch::register` consumes that launch. It captures the selected
+   interpreter, refuses a different resolved path or lack of relocated tree
+   evidence, and sends the opaque measured pair with the exact deployment,
+   slot, and launch ID to one trusted fresh-insert call. There are no planner
+   facts in the input. The future private native sink must check the deployment
+   is still active and retain the pair with the newly allocated incarnation
+   **in the same registration transaction**. Only that call's direct
+   acknowledgment may return the new incarnation to the pending launch. The
+   correlation ID is not a database lookup key or a retry token.
+3. A stale deployment, mismatched acknowledgment or missing response leaves
+   no usable handoff for that launch. A missing response is not proof the
+   insert failed. Do not read the slot or replay a measurement to recover the
+   launch. A separately authorized replacement needs its own selection,
+   observation and new registration. Even a successful handoff is not a
+   claim or a process-launch permit. A later authorized launch must use the
+   same selected executable and the independent gate checks.
+
+The example copies reviewed bytes into an owner-private fixture and uses an
+in-memory fresh-insert stand-in with independently selected active deployment.
+It exercises exact measured digests, stale deployment, a read returning an
+earlier same-slot registration, a mismatched acknowledgment, a lost
+acknowledgment followed by a new intent, and image/tree/path substitutions
+(including a fixed-path selection). It starts no Python process, writes no
+SQLite state, and grants nothing from a read. Keeping the selected tree stable
+is the provisioner's duty, not an OS lease or attestation; the fixture's input
+installation is just a source for the byte copy, not a supported deployment.
+
+Run from the product checkout on Linux x86-64 GNU with the already provisioned
+reviewed CPython installation:
+
+```sh
+TMPDIR=/tmp/opencode RUSTFLOW_TEST_FIXED_PYTHON=/absolute/path/to/reviewed/bin/python3.13 \
+  cargo test --offline --locked -p flow-runtime --lib \
+  python_worker::local_launch_example::reviewed_local_launch_hands_off_one_fresh_registration \
+  -- --ignored --exact
+```
+
 ### One concrete retained query
 
 Extend the SQLite retained-pair test: in its `deployment`, submit
@@ -268,19 +326,13 @@ to the ordinary runner: current claims do not enforce retained runtime pins.
    addition to the existing invocation/binding checks: neither a pinned nor
    an unpinned replay can fill, replace or strip it. Leave the trigger
    catalog's separate invocation insert unpinned.
-2. **Measure on the worker host.** The trusted launcher selects the path
-   from worker-local provisioning and controls its stability while binding the
-   launch. In `flow-runtime` it consumes
-   `ObservedInterpreter::capture(path)?.into_relocated_observation()` for that
-   selection. On error or `None`, refuse pinned registration before writing
-   anything. Carry only those measured parts across the private native
-   registration seam. In `register_worker_in_transaction`, write them with the
+2. **Measure on the worker host.** Replace the private launcher example's
+   fresh-insert stand-in with a native consumer of its registration intent.
+   In `register_worker_in_transaction`, write the measured parts with the
    active deployment and newly allocated incarnation in the same worker
-   insert. Return that incarnation to the controlling launcher; never accept
-   an existing incarnation as a destination for the measurement. If the
-   registration result is lost, do not recover the observation by looking up
-   the slot; register a new launch with its own measurement. Ordinary
-   registration and configured preview keep passing no observation.
+   insert. Return that incarnation directly to the pending launch; never
+   accept an existing incarnation as a destination for the measurement.
+   Ordinary registration and configured preview keep passing no observation.
 3. **Read the exact pair.** In `explain_retained_placement`, read the
    requirement on the exact retained placed invocation and the observation on
    the same `(deployment, incarnation)` row that supplies the slot. Compare
@@ -291,19 +343,19 @@ to the ordinary runner: current claims do not enforce retained runtime pins.
    registration of the *same slot* without its own measurement is valid
    registration but has runtime `Unknown`.
 
-Before adopting this delta, the launcher owner must provide a deployment-owned
-path selection and fresh-incarnation handoff, and the planner owner must
-provide an independently approved requirement for the authenticated placed
-scalar definition. Do not substitute a general method accepting raw runtime
-strings from a request. The first composed check should use a private byte-only
-copy of the reviewed image/tree for the exact pair above. No Python process or
-claim is needed. In addition to the query controls, verify exact replay in both
+Before adopting this delta, wire the private launcher handoff above to the
+coordinated native consumer and provide an independently approved planner
+requirement for the authenticated placed scalar definition. Do not substitute
+a general method accepting raw runtime strings from a request. The first
+composed check should use a private byte-only copy of the reviewed image/tree
+for the exact pair above. No Python process or claim is needed. In addition to
+the query controls, verify exact replay in both
 directions (including omitted versus present requirement), a new unmeasured
 incarnation in the same slot, and unchanged ready state, epoch zero and zero
-attempts after the read-only query. The existing capture fixture validates
-measurement separately; it supplies neither a native registration nor the
-independent planner input. No SQLite runtime `Match`, schema change, or
-installed runner qualification is claimed by this candidate.
+attempts after the read-only query. The launcher example supplies neither a
+native registration nor the independent planner input. No SQLite runtime
+`Match`, schema change, or installed runner qualification is claimed by this
+candidate.
 
 Focused behavioral tests:
 
