@@ -514,7 +514,10 @@ fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(read.ready(None, 8).unwrap().ready, [first_root.id.clone()]);
+    assert_eq!(
+        read.ready(None, 8).unwrap().ready,
+        std::slice::from_ref(&first_root.id)
+    );
     assert!(!owner.join("wake.json").exists());
     assert_eq!(fs::read_dir(&handoff).unwrap().count(), 0);
     drop(read);
@@ -638,7 +641,10 @@ fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
         })
     );
     assert_eq!(inspect(), inspected);
-    assert_eq!(reopened.ready(None, 8).unwrap().ready, [root.id.clone()]);
+    assert_eq!(
+        reopened.ready(None, 8).unwrap().ready,
+        std::slice::from_ref(&root.id)
+    );
     let worker = reopened.register_worker("schedule-fixture-worker").unwrap();
     let grant = reopened.claim(&root.id, &worker, 60_000).unwrap().unwrap();
     assert_eq!(grant.invocation, root);
