@@ -18,6 +18,8 @@ parquet = { version = "=60.2.0", default-features = false }
 [features]
 # Nondefault native recognition for the closed Linux decoder proof.
 named-decoder-fixture = []
+# Nondefault native SQLite format 72. No installed route selects this proof.
+sqlite-deferral-candidate = []
 
 [lints]
 workspace = true

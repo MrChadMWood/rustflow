@@ -116,6 +116,8 @@ impl SqliteTaskStore {
     ) -> Result<i64> {
         require(expected_revision.is_none_or(|revision| revision > 0))?;
         self.write(|tx, deployment| {
+            #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+            super::ordinary_deferral::refuse_present(tx)?;
             let installed: bool =
                 tx.query_row("SELECT EXISTS (SELECT 1 FROM preview_placement)", [], |r| {
                     r.get(0)

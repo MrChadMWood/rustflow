@@ -272,6 +272,10 @@ impl SqliteTaskStore {
         id: &InvocationId,
         captured_at: u64,
     ) -> Result<Option<CatalogInvocationEvidence>> {
+        #[cfg(feature = "sqlite-deferral-candidate")]
+        if super::ordinary_deferral::bound(tx, id)? {
+            return Err(Rejection::Conflict.into());
+        }
         let mut stmt = tx.prepare(include_str!("catalog_invocation.sql"))?;
         let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
         let Some(row) = rows.next()? else {

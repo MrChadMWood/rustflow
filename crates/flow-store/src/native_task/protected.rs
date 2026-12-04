@@ -41,6 +41,8 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 
 pub(super) enum ClaimRoute<'a> {
     Regular,
+    #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+    DeferredOrdinary(&'a mut Option<Vec<u8>>),
     #[cfg(target_os = "linux")]
     LocalExecutable(&'a ExecutableOriginPin),
     #[cfg(target_os = "linux")]
@@ -155,19 +157,60 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
-            let Some(StoredInvocation {
+            let Some(stored) = read_invocation(tx, id)? else {
+                return Ok(None);
+            };
+            if stored.state != "ready" {
+                return Ok(None);
+            }
+            #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+            let (deferred, retry_eligible_at_ms) = {
+                let private_continuation = matches!(route, ClaimRoute::DeferredOrdinary(_));
+                if private_continuation {
+                    if protected.is_some() || expected_consumption.is_some() {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    let Some(record) = super::ordinary_deferral::read(tx, deployment, &stored)? else {
+                        return Ok(None);
+                    };
+                    let wake = record.next_wake.ok_or(CommandError::Format)?;
+                    (Some(record), Some(wake))
+                } else {
+                    if super::ordinary_deferral::bound(tx, id)? {
+                        return Ok(None);
+                    }
+                    if stored.epoch > 0 && stored.retry.is_some() {
+                        if !matches!(route, ClaimRoute::Regular) {
+                            return Err(CommandError::Format);
+                        }
+                        let wake = super::ordinary_deferral::closed_prefix(tx, &stored, stored.epoch, false)?
+                            .ok_or(CommandError::Format)?;
+                        (None, Some(wake))
+                    } else if stored.epoch > 0 && id.run == local_preview::RUN
+                        && stored.invocation.loss_policy == LossPolicy::Hold
+                        && stored.invocation.output_contract == local_preview::output_contract()
+                    {
+                        // A noninitial ordinary Hold claim needs positive proof;
+                        // losing both deferral witnesses cannot cold-start it.
+                        return Err(CommandError::Format);
+                    } else {
+                        (None, None)
+                    }
+                }
+            };
+            let StoredInvocation {
                 invocation,
                 epoch,
-                state,
                 placement,
                 predecessors,
                 retry,
                 all_done,
                 deadline_at_ms,
-            }) = read_invocation(tx, id)?
-            else {
-                return Ok(None);
-            };
+                ..
+            } = stored;
+            let ordinary = matches!(route, ClaimRoute::Regular);
+            #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+            let ordinary = ordinary || deferred.is_some();
             let origin = match &route {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
@@ -177,9 +220,6 @@ impl SqliteTaskStore {
                 ClaimRoute::NamedOriginConsumer { origin, .. } => Some(AttemptOrigin::NamedConsumer(*origin)),
                 _ => None,
             };
-            if state != "ready" {
-                return Ok(None);
-            }
             if origin.is_none() && super::executable_origin::guarded(tx, id)? {
                 return Ok(None);
             }
@@ -237,7 +277,7 @@ impl SqliteTaskStore {
                 plan.codec(tx, id)?;
             }
             if deadline_at_ms.is_some()
-                && (!matches!(route, ClaimRoute::Regular)
+                && (!ordinary
                     || protected.is_some()
                     || expected_consumption.is_some())
             {
@@ -402,6 +442,7 @@ impl SqliteTaskStore {
                     return Ok(None);
                 }
             }
+            #[cfg(not(all(target_os = "linux", feature = "sqlite-deferral-candidate")))]
             let retry_eligible_at_ms = if let Some(retry) = retry
                 && epoch != 0
             {
@@ -468,6 +509,10 @@ impl SqliteTaskStore {
                     "INSERT INTO protected_key VALUES (?1,?2,?3)",
                     params![kind, key, fence.attempt],
                 )?;
+            }
+            #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+            if let (ClaimRoute::DeferredOrdinary(checkpoint), Some(record)) = (&mut route, deferred) {
+                **checkpoint = Some(record.checkpoint);
             }
             Ok(Some(Admission {
                 invocation,

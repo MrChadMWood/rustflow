@@ -174,7 +174,7 @@ impl SqliteTaskStore {
     /// A hold only fences native completion; it does not attest physical stop.
     pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation> {
         require(self.deployment.namespace == NAMESPACE && valid_key(task))?;
-        self.write(|tx, _| {
+        self.write(|tx, deployment| {
             let (revision, tasks) = Self::read_local_preview(tx)?;
             if !tasks.iter().any(|row| row.name == task) {
                 return Ok(Cancellation::NotFound);
@@ -184,13 +184,15 @@ impl SqliteTaskStore {
                 revision: revision.ok_or(CommandError::Format)?,
                 task: task.into(),
             };
-            cancel_in_transaction(tx, &id)
+            cancel_in_transaction(tx, deployment, &id)
         })
     }
 
     pub(super) fn read_local_preview(
         tx: &Connection,
     ) -> Result<(Option<String>, Vec<TaskSnapshot>)> {
+        #[cfg(feature = "sqlite-deferral-candidate")]
+        super::ordinary_deferral::refuse_present(tx)?;
         let at = now(tx)?;
         let contract = output_contract();
         let artifact_contract = artifact_output_contract();

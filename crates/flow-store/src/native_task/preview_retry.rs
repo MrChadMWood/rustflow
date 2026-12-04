@@ -216,6 +216,18 @@ impl SqliteTaskStore {
             if installed {
                 Self::read_local_preview(tx)?;
             }
+            #[cfg(feature = "sqlite-deferral-candidate")]
+            let ordinal = {
+                let deferred = super::ordinary_deferral::read(tx, deployment, &stored)?.is_some();
+                if !deferred && stored.epoch > 1 {
+                    // Missing both witnesses cannot turn a live continuation's
+                    // failure into a normal (and differently counted) retry.
+                    super::ordinary_deferral::closed_prefix(tx, &stored, stored.epoch - 1, false)?;
+                }
+                fence.epoch - i64::from(deferred)
+            };
+            #[cfg(not(feature = "sqlite-deferral-candidate"))]
+            let ordinal = fence.epoch;
             if fence.deployment.namespace == deployment.namespace {
                 let historical = tx.query_row(
                     "SELECT f.failed_at_ms, f.eligible_at_ms FROM preview_retry_failure f
@@ -227,7 +239,7 @@ impl SqliteTaskStore {
                     |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)),
                 ).optional()?;
                 if let Some((failed_at_ms, eligible_at_ms)) = historical {
-                    if stored.retry.and_then(|p| p.eligible_for_retry(failed_at_ms, fence.epoch)) != Some(eligible_at_ms) {
+                    if stored.retry.and_then(|p| p.eligible_for_retry(failed_at_ms, ordinal)) != Some(eligible_at_ms) {
                         return Err(CommandError::Format);
                     }
                     return Ok(true);
@@ -235,10 +247,10 @@ impl SqliteTaskStore {
             }
             let at = now(tx)?;
             active_deadline(tx, deployment, fence, at)?;
-            let Some(policy) = stored.retry.filter(|policy| fence.epoch <= i64::from(policy.max_retries)) else {
+            let Some(policy) = stored.retry.filter(|policy| ordinal <= i64::from(policy.max_retries)) else {
                 return Ok(false);
             };
-            let eligible = policy.eligible_for_retry(at, fence.epoch).ok_or(CommandError::Format)?;
+            let eligible = policy.eligible_for_retry(at, ordinal).ok_or(CommandError::Format)?;
             if tx.execute(
                 "INSERT INTO preview_retry_failure VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![id.run, id.revision, id.task, fence.epoch, at, eligible],
