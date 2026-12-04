@@ -1,0 +1,415 @@
+use std::{
+    fs::{self, DirBuilder},
+    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+};
+
+use flow_model::{
+    native_history::{BatchManifest, OutcomeBatch},
+    native_task::{
+        Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection, TaskCommands,
+    },
+};
+
+use super::*;
+use crate::test_scratch::Scratch;
+
+struct Fixture {
+    root: Scratch,
+    paths: Locators,
+    deployment: Deployment,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = Scratch::new("history-scope");
+        let paths = Locators {
+            native: root.path().join("native.sqlite"),
+            archive: root.path().join("archive"),
+            destination: root.path().join("catalog"),
+            control: root.path().join("control"),
+        };
+        for dir in [&paths.archive, &paths.destination, &paths.control] {
+            DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let store = SqliteTaskStore::initialize(&paths.native, "scope-test").unwrap();
+        let deployment = store.deployment().clone();
+        Self {
+            root,
+            paths,
+            deployment,
+        }
+    }
+
+    fn enroll(&self) -> Result<String> {
+        enroll(self.paths.clone(), &self.deployment)
+    }
+
+    fn acquire(&self, scope: &str) -> Result<ScopeGuard> {
+        ScopeGuard::acquire(self.paths.clone(), scope, &self.deployment)
+    }
+
+    fn accept(&self, task: &str) -> SqliteTaskStore {
+        let mut store = SqliteTaskStore::open(&self.paths.native).unwrap();
+        let worker = store.register_worker("export-fixture-worker").unwrap();
+        let id = InvocationId {
+            run: "run".into(),
+            revision: "revision".into(),
+            task: task.into(),
+        };
+        store
+            .submit(&Invocation {
+                id: id.clone(),
+                definition: blob_digest(b"definition"),
+                inputs: blob_digest(b"inputs"),
+                output_contract: blob_digest(b"ordinary"),
+                loss_policy: LossPolicy::Hold,
+            })
+            .unwrap();
+        let fence = store.claim(&id, &worker, 60_000).unwrap().unwrap().fence;
+        store
+            .complete(&Completion {
+                fence,
+                commit: task.into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: blob_digest(task.as_bytes()),
+            })
+            .unwrap();
+        store
+    }
+}
+
+fn io_kind<T>(result: Result<T>, kind: io::ErrorKind) {
+    assert!(matches!(result, Err(CommandError::Io(error)) if error.kind() == kind));
+}
+
+#[test]
+fn exact_scope_reopens_and_serializes_independently_opened_handles() {
+    let f = Fixture::new();
+    let unregistered = UnregisteredGuard::acquire(&f.paths.destination).unwrap();
+    io_kind(f.enroll(), io::ErrorKind::WouldBlock);
+    io_kind(
+        UnregisteredGuard::acquire(&f.paths.destination),
+        io::ErrorKind::WouldBlock,
+    );
+    unregistered.verify().unwrap();
+    drop(unregistered);
+
+    let scope = f.enroll().unwrap();
+    let mut guard = f.acquire(&scope).unwrap();
+    io_kind(f.acquire(&scope), io::ErrorKind::WouldBlock);
+    io_kind(
+        UnregisteredGuard::acquire(&f.paths.destination),
+        io::ErrorKind::WouldBlock,
+    );
+    assert!(!f.paths.destination.join("catalog-v1.json").exists());
+    assert_eq!(guard.export_next(1).unwrap(), None);
+    drop(guard);
+
+    io_kind(
+        UnregisteredGuard::acquire(&f.paths.destination),
+        io::ErrorKind::PermissionDenied,
+    );
+    let fresh = f.acquire(&scope).unwrap();
+    assert_eq!(
+        fresh.open_active_native(true).unwrap().deployment(),
+        &f.deployment,
+    );
+    drop(fresh);
+    assert!(f.enroll().is_err());
+    assert!(f.acquire(&scope).is_ok());
+}
+
+#[test]
+fn refuses_unprovisioned_aliased_and_stale_requests() {
+    let f = Fixture::new();
+    let empty = "00000000000000000000000000000000";
+    assert!(f.acquire(empty).is_err());
+    assert!(!f.paths.destination.join(LOCK).exists());
+    let scope = f.enroll().unwrap();
+    assert!(f.acquire("unknown").is_err());
+    let other = format!(
+        "{}{}",
+        if scope.starts_with('0') { '1' } else { '0' },
+        &scope[1..]
+    );
+    assert!(f.acquire(&other).is_err());
+    let mut stale = f.deployment.clone();
+    stale.incarnation = "older-incarnation".into();
+    assert!(ScopeGuard::acquire(f.paths.clone(), &scope, &stale).is_err());
+
+    let mut paths = f.paths.clone();
+    paths.archive = f.paths.archive.join(".");
+    assert!(ScopeGuard::acquire(paths, &scope, &f.deployment).is_err());
+    let alias = f.root.path().join("alias");
+    symlink(f.root.path(), &alias).unwrap();
+    let mut paths = f.paths.clone();
+    paths.archive = alias.join("archive");
+    assert!(ScopeGuard::acquire(paths, &scope, &f.deployment).is_err());
+    let mut paths = f.paths.clone();
+    paths.native = f.root.path().join("native-copy");
+    fs::copy(&f.paths.native, &paths.native).unwrap();
+    assert_eq!(
+        SqliteTaskStore::open_read_only(&paths.native)
+            .unwrap()
+            .deployment(),
+        &f.deployment
+    );
+    assert!(ScopeGuard::acquire(paths, &scope, &f.deployment).is_err());
+
+    let hard = f.root.path().join("native-hardlink");
+    fs::hard_link(&f.paths.native, &hard).unwrap();
+    assert!(f.acquire(&scope).is_err());
+}
+
+#[test]
+fn refuses_substitution_on_a_held_guard_and_on_reopen() {
+    for entry_path in ["archive", "catalog", LOCK, MARKER, SIDECAR, "native.sqlite"] {
+        let f = Fixture::new();
+        let scope = f.enroll().unwrap();
+        let guard = f.acquire(&scope).unwrap();
+        let path = match entry_path {
+            LOCK | MARKER => f.paths.destination.join(entry_path),
+            SIDECAR => f.paths.control.join(entry_path),
+            _ => f.root.path().join(entry_path),
+        };
+        let old = f.root.path().join("old-inode");
+        fs::rename(&path, &old).unwrap();
+        if old.is_dir() {
+            DirBuilder::new().mode(0o700).create(&path).unwrap();
+            if entry_path == "catalog" {
+                // Even a directory with copied lock and managed marker bytes
+                // cannot stand in for the originally provisioned destination.
+                for name in [LOCK, MARKER] {
+                    fs::copy(old.join(name), path.join(name)).unwrap();
+                }
+            }
+        } else {
+            fs::copy(&old, &path).unwrap();
+        }
+        assert!(guard.verify().is_err(), "{entry_path}");
+        drop(guard);
+        assert!(f.acquire(&scope).is_err(), "{entry_path}");
+    }
+}
+
+#[test]
+fn partial_enrollment_and_already_used_roots_fail_closed() {
+    let f = Fixture::new();
+    let visible = f.paths.destination.join("catalog-v1.json");
+    symlink("missing", &visible).unwrap();
+    assert!(f.enroll().is_err());
+    assert!(!f.paths.destination.join(MARKER).exists());
+
+    let f = Fixture::new();
+    fs::set_permissions(&f.paths.control, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(f.enroll().is_err());
+    assert!(!f.paths.destination.join(MARKER).exists());
+
+    let f = Fixture::new();
+    // An interrupted enrollment may have durably created just the marker,
+    // or the marker and an empty/unreadable sidecar. Neither may fall back.
+    drop(UnregisteredGuard::acquire(&f.paths.destination).unwrap());
+    let scope = "00000000000000000000000000000000";
+    let marker = f.paths.destination.join(MARKER);
+    File::create(&marker).unwrap().sync_all().unwrap();
+    io_kind(
+        UnregisteredGuard::acquire(&f.paths.destination),
+        io::ErrorKind::PermissionDenied,
+    );
+    fs::write(&marker, scope).unwrap();
+    assert!(f.acquire(scope).is_err());
+    fs::write(f.paths.control.join(SIDECAR), b"not an authority database").unwrap();
+    assert!(f.acquire(scope).is_err());
+    assert!(f.enroll().is_err());
+    io_kind(
+        UnregisteredGuard::acquire(&f.paths.destination),
+        io::ErrorKind::PermissionDenied,
+    );
+}
+
+#[test]
+fn persisted_enrollment_does_not_grant_authority_to_an_inactive_native_file() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let mut guard = f.acquire(&scope).unwrap();
+    // Drive only the negative boundary in this disposable file, with the lock
+    // held. No scoped deactivation, copy, or activation API is provided.
+    guard
+        .open_active_native(false)
+        .unwrap()
+        .deactivate()
+        .unwrap();
+    assert!(matches!(
+        guard.export_next(1),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    drop(guard);
+    assert!(matches!(
+        f.acquire(&scope),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+}
+
+#[test]
+fn guarded_publish_and_reopen_ack_the_exact_batch_without_replacing_history() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let mut native = f.accept("z-first");
+    let raw = HistoryArchive::open(&f.paths.archive).unwrap();
+    assert!(matches!(
+        raw.export_next(&mut native, 1),
+        Err(crate::native_history::ExportError::Archive(error))
+            if error.kind() == io::ErrorKind::PermissionDenied
+    ));
+    let guard = f.acquire(&scope).unwrap();
+    // Lose the command result after durable publish and before ACK.
+    io_kind(
+        guard.export(1, |at| {
+            if at == ExportBoundary::BeforeAck {
+                return Err(io::Error::other("injected lost publish result").into());
+            }
+            Ok(())
+        }),
+        io::ErrorKind::Other,
+    );
+    let reserved = native.reserve_history(256).unwrap().unwrap();
+    assert_eq!(reserved.member_ids(), ["z-first"]);
+    assert_eq!(reserved.source, f.deployment);
+    assert!(reserved.manifest.is_none());
+    assert_eq!(
+        raw.publish(&reserved).err().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let pins = raw.read_batch_references(&reserved).unwrap().unwrap();
+    let snapshot = |pin: &ObjectPin| {
+        let path = f.paths.archive.join(&pin.path);
+        (fs::metadata(&path).unwrap(), fs::read(path).unwrap())
+    };
+    let original = snapshot(&pins.manifest);
+    let parquet = snapshot(&pins.parquet);
+    assert_eq!(
+        BatchManifest::decode_pinned(&pins.manifest, &original.1)
+            .unwrap()
+            .member_ids,
+        ["z-first"]
+    );
+    drop(guard);
+    let native = f.accept("a-late");
+    let mut fresh = f.acquire(&scope).unwrap();
+    assert_eq!(fresh.export_next(256).unwrap(), Some(pins.manifest.clone()));
+    let acknowledged = native.history_batch(&reserved.batch_id).unwrap().unwrap();
+    assert_eq!(acknowledged.events, reserved.events);
+    assert_eq!(acknowledged.manifest.as_ref(), Some(&pins.manifest));
+    let late = fresh.export_next(1).unwrap().unwrap();
+    assert_ne!(late, pins.manifest);
+    let late = BatchManifest::decode_pinned(&late, &snapshot(&late).1).unwrap();
+    assert_eq!(late.member_ids, ["a-late"]);
+    assert!(fresh.export_next(1).unwrap().is_none());
+    use std::os::unix::fs::MetadataExt;
+    for (pin, before) in [(&pins.manifest, original), (&pins.parquet, parquet)] {
+        let after = snapshot(pin);
+        assert_eq!(before.0.ino(), after.0.ino());
+        assert_eq!(before.1, after.1);
+    }
+}
+
+#[test]
+fn incarnation_transition_between_links_refuses_manifest_and_ack() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let mut lifecycle = f.accept("race");
+    lifecycle
+        .conn
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    let guard = f.acquire(&scope).unwrap();
+    let mut links = 0;
+    let mut new = None;
+    let result = guard.export(1, |at| {
+        match at {
+            ExportBoundary::LinkFenced => {
+                // Independent SQLite handle: even the raw lifecycle write
+                // cannot commit between the live epoch check and the link.
+                assert!(matches!(
+                    lifecycle.deactivate(),
+                    Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(err, _)))
+                        if err.code == rusqlite::ErrorCode::DatabaseBusy
+                ));
+            }
+            ExportBoundary::BeforeLink => {
+                links += 1;
+                if links == 2 {
+                    lifecycle.deactivate().unwrap();
+                    new = Some(lifecycle.activate_restored().unwrap());
+                }
+            }
+            ExportBoundary::BeforeAck => panic!("old epoch reached ACK"),
+        }
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    let names: Vec<_> = fs::read_dir(&f.paths.archive)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.iter().any(|name| name.ends_with(".parquet")));
+    assert!(names.iter().any(|name| name == MARKER));
+    let mut new_store = SqliteTaskStore::open(&f.paths.native).unwrap();
+    let reserved = new_store.reserve_history(1).unwrap().unwrap();
+    assert_eq!(reserved.source, f.deployment);
+    assert!(reserved.manifest.is_none());
+    let path = OutcomeBatch::manifest_path(&reserved.batch_id).unwrap();
+    drop(guard);
+    assert!(f.acquire(&scope).is_err());
+    assert!(ScopeGuard::acquire(f.paths.clone(), &scope, &new.unwrap()).is_err());
+    assert!(!f.paths.archive.join(path).exists());
+    assert_eq!(fs::read_dir(&f.paths.archive).unwrap().count(), 2);
+}
+
+#[test]
+fn refuses_a_second_pairing_and_nonfresh_native_archive_history() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let mut paths = f.paths.clone();
+    for (dir, label) in [
+        (&mut paths.archive, "archive2"),
+        (&mut paths.destination, "catalog2"),
+        (&mut paths.control, "control2"),
+    ] {
+        *dir = f.root.path().join(label);
+        DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    assert!(enroll(paths.clone(), &f.deployment).is_err());
+    assert!(f.acquire(&scope).is_ok());
+    let other = SqliteTaskStore::initialize(&f.root.path().join("other.sqlite"), "other").unwrap();
+    paths.native = f.root.path().join("other.sqlite");
+    paths.archive = f.paths.archive.clone();
+    assert!(enroll(paths, other.deployment()).is_err());
+
+    let f = Fixture::new();
+    let mut native = f.accept("old-batch");
+    assert!(native.reserve_history(1).unwrap().is_some());
+    assert!(f.enroll().is_err());
+    assert!(!f.paths.archive.join(MARKER).exists());
+}
+
+#[test]
+fn enrollment_respects_archive_lock_and_reopen_checks_sidecar_version() {
+    let f = Fixture::new();
+    let existing_writer = File::open(&f.paths.archive).unwrap();
+    existing_writer.try_lock_shared().unwrap();
+    io_kind(f.enroll(), io::ErrorKind::WouldBlock);
+    assert!(!f.paths.archive.join(MARKER).exists());
+    drop(existing_writer);
+
+    let scope = f.enroll().unwrap();
+    let db = Connection::open(f.paths.control.join(SIDECAR)).unwrap();
+    db.pragma_update(None, "user_version", VERSION + 1).unwrap();
+    drop(db);
+    assert!(matches!(f.acquire(&scope), Err(CommandError::Format)));
+    assert_eq!(fs::read_dir(&f.paths.archive).unwrap().count(), 1);
+}

@@ -30,6 +30,9 @@ pub use ordered_consumption::OrderedCaptureBoundary;
 #[cfg(target_os = "linux")]
 mod catalog_read;
 #[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod history_scope;
+#[cfg(target_os = "linux")]
 pub use catalog_read::{
     CatalogAcceptedRun, CatalogAcceptedTask, CatalogInvocationEvidence, CatalogRecoveryHold,
     MAX_CATALOG_BATCHES,

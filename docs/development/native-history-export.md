@@ -164,7 +164,7 @@ task database formats unchanged.
    are errors. Append-only retention gives every registered or possibly
    served generation indefinite protection in this slice.
 
-## SQLite integration decision — not implemented
+## SQLite integration decision — private enrollment and guard only
 
 ### Owning seams
 
@@ -181,8 +181,11 @@ Use a **private local SQLite authority database** in a provisioned control
 directory outside the archive and static document root. The native storage
 adapter owns it; the catalog supplies a prepared candidate, not a raw rename
 grant. Use FULL-synchronous commits for authority facts and sync the control
-directory when provisioning. Neither SQL database holds a transaction across
-rendering, Parquet I/O, rename or directory sync.
+directory when provisioning. The exporter holds no SQL transaction across
+Parquet encoding, staging writes, verification or sync. Each final
+no-replace link is the only filesystem mutation in its short native writer
+transaction: this closes the active-incarnation check-to-link race even with
+the existing native lifecycle commands.
 
 Enroll once with a random scope ID, one coordination namespace, one exact
 native database file and active incarnation, one fresh archive directory
@@ -217,6 +220,110 @@ alternative enrolled entry points. Ordinary task writes need not take the
 guard. Arbitrary filesystem/SQL writes by the operator, older binaries,
 and independent writable copies are outside the supported perimeter; a
 SQLite transaction does not fence them.
+
+#### Implemented private SQLite enrollment and archive exporter
+
+On Linux, `flow_store::native_task::history_scope` is a hidden Rust owner
+interface. No installed command calls it. Trusted provisioning supplies
+separate, already durable absolute directories (control owner-private, none
+nested in another), a native file outside them in a trusted owner directory,
+and the exact active `Deployment`. `enroll(paths, &deployment)` requires
+empty archive, control and destination (except for the permanent lock) and
+no existing history batch in native SQL. Previously accepted, unassigned
+outbox events are eligible. Retain the returned random scope ID with that
+owner configuration. Enrollment does not adopt existing publications, migrate
+a scope or re-enroll a marked native file, archive or destination. This is
+not a global enrollment or copied-database detection service.
+
+The destination lock is `.rustflow-history.lock`. First-use creators open the
+existing inode on a race; managed reopen never creates it. Enrollment also
+locks the archive directory inode against other enrollments and unscoped
+writers. It creates and syncs three markers without replacement **before**
+committing the binding: a native sibling named
+`.rustflow-history-<sha256 of native basename>.managed` and
+`.rustflow-history.managed` in both the destination and the archive.
+`history-scope.sqlite` in the control directory is private sidecar format
+version 1 (application ID `0x52464853`). Its singleton commit uses an
+immediate transaction, rollback journal and FULL sync; provisioning then
+syncs the control directory. The binding includes all four absolute locators
+and their device/inode identities, the lock, marker and sidecar identities,
+the scope ID, namespace and incarnation. Native SQLite stays at format 70;
+neither the catalog nor Parquet/manifest format changes.
+
+Interrupted enrollment can leave an incomplete marker or sidecar. Marker
+**presence**, not contents, denies the unregistered archive writer and
+`UnregisteredGuard` clients. A missing, corrupt or mismatched component
+never grants managed authority. Do not remove a marker or replace the lock
+to recover. Exclude the destination dotfiles from static serving before
+provisioning any installed route.
+
+`ScopeGuard::acquire` takes the nonblocking lock, checks that the named
+binding still matches the held descriptors and retained facts, and verifies
+the exact active native deployment. Absolute locators reject lexical and
+symlink aliases; regular authority entries reject hard links. Managed
+directories are pinned by descriptor. Native and sidecar SQLite still open
+by checked locator with SQLite's no-follow flag, not through a custom
+descriptor-based VFS. This assumes a trusted local filesystem and cooperating
+writers, not protection against adversarial mount/path changes, inode reuse
+after removal, or in-place operator modification.
+
+The trusted caller retains the supplied authority rather than deriving it
+from the marker, native file, or catalog and runs one bounded cycle:
+
+```rust
+let mut guard = ScopeGuard::acquire(paths, &configured_scope, &configured_deployment)?;
+let acknowledged_manifest = guard.export_next(256)?;
+```
+
+Take a fresh guard per cycle; lock contention returns busy. There is no
+borrowed raw publisher, caller-supplied batch, or deletion operation.
+The guard spans reserve, publication/recovery and ACK. The native writer
+lock orders each final archive link against deactivation or activation
+of the bound file. If the epoch changes between the links or before ACK,
+the old authority stops; previously installed files and the exact pending
+SQL reservation remain. A link error or lost command result does not grant
+permission to undo an installed name. A lost pre-ACK result under the
+same active scope is recovered through the exact manifest and typed-row checks,
+then ACKed with the original members and pin. A raw archive reader can
+still verify retained bytes; unscoped `publish`/`export_next` refuse a
+marked archive. The only file cleanup in an export is of its own private
+temporary staging name, never of a final data or manifest name.
+
+Still outside this slice:
+
+- **Catalog (`prepare_root` / `switch_root`):** before enabling any enrollment
+  path for users, route **every** existing unregistered switch, including
+  without `--archive`, through `UnregisteredGuard` on that destination.
+  Acquire before staging and hold from marker absence through rename and
+  final sync; the guard refuses even malformed marker entries. For managed
+  capture, acquire before the native read and keep the same guard through
+  capture recording, preparation, intent, switch and completion. Add narrow
+  scoped read/prepare operations; do not lend open writer handles.
+  Prepare relative to the pinned destination and
+  return the sealed locator, exact root pin, cut/coverage and references
+  needed for intent; do not pass `root.tmp` to the legacy `switch_root`.
+  Managed switch needs the separate expected-head and exact intent/reopen
+  protocol below, including a fresh active and identity check before rename.
+- **Restore:** the active guard intentionally refuses inactive files and
+  stale deployments. Lifecycle recovery will need an internal guard path
+  that opens the same locked sidecar without assuming active, then validates
+  the exact retained handoff before binding any new native file. Do not
+  re-enroll a restored copy, substitute its pathname, or call raw
+  `activate_restored` as a managed fallback. There is no scoped lifecycle
+  mutation or activation in this slice.
+
+Focused local unit tests:
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib native_task::history_scope::tests::
+```
+
+These tests use independent locks and native SQLite connections, exact
+scope/file/inode checks, incomplete enrollment, and real Parquet/manifest
+publication with a lost pre-ACK result. They exercise a lifecycle writer
+contending at the live link boundary and an incarnation change between
+Parquet and manifest links. They do not simulate power loss or prove
+managed catalog switching, inactive-copy handoff, or reclamation.
 
 ### Durable facts and handoff
 
@@ -317,9 +424,9 @@ original batch and root identities survive.
 
 ### Smallest native slice and its verification
 
-Wire one owner-private SQLite scope adapter to the existing outbox and
-catalog helpers: one same-host pairing, explicit same-run ACKed batches
-and no independent observation join. Acquire scope authority before the
+For a future managed-catalog slice, extend the owner-private SQLite scope
+adapter to the existing catalog helpers: one same-host pairing, explicit
+same-run ACKed batches and no independent observation join. Acquire scope authority before the
 read in `execute`, pass exact sealed pins and references from `prepare_root`
 to registration, and replace the managed `switch_root` with guarded
 completion/reopen. Wire controlled inactive-copy handoff before allowing
@@ -358,8 +465,8 @@ cargo test --offline --locked -j2 -p flow-cli --bin flow \
   successor_catalog_preserves_exact_reader_and_export_recovery_references
 ```
 
-These commands exercise the existing local primitives, not the proposed
-sidecar or guarded restore composition. The SQLite fixture exercises reopen
+These commands exercise the existing local primitives, not the enrolled
+exporter or planned guarded restore. The SQLite fixture exercises reopen
 before publication, a durable data file
 without a manifest, concurrent manifest publication, reopen before ACK,
 idempotent ACK, a corrupt final file that leaves the batch reserved,
