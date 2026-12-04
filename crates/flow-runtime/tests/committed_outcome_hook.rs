@@ -1,9 +1,11 @@
-//! Private format-70 ordinary hook journey; no runner, CLI or SDK registration.
+//! Private format-70 ordinary hook journey and source operator process tests.
 
 #![cfg(target_os = "linux")]
 
-#[path = "committed_outcome_hook/adapter.rs"]
+#[path = "../examples/outcome_hook/adapter.rs"]
 mod adapter;
+#[path = "committed_outcome_hook/process.rs"]
+mod process;
 
 use adapter::OutcomeHook;
 use flow_model::{
