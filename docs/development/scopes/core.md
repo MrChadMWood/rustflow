@@ -468,7 +468,7 @@ cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
 cargo test --offline --locked -j1 -p flow-store --lib \
   mapped_native_storage_checks_guard_and_request_run_rollback -- --ignored
 cargo test --offline --locked -j1 -p flow-store \
-  --features sqlite-mapped-admission-candidate --lib mapped_admission -- --include-ignored
+  --features sqlite-mapped-admission-candidate --lib mapped_admission::binding::tests -- --include-ignored
 ```
 
 ### Stable partition write scope

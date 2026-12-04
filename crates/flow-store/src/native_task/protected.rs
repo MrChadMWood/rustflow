@@ -41,6 +41,12 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 
 pub(super) enum ClaimRoute<'a> {
     Regular,
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        feature = "sqlite-mapped-admission-candidate"
+    ))]
+    MappedFixture(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
     DeferredOrdinary(&'a mut Option<Vec<u8>>),
     #[cfg(target_os = "linux")]
@@ -76,6 +82,12 @@ pub(super) enum ClaimRoute<'a> {
 
 enum AttemptOrigin<'a> {
     Scalar(&'a ExecutableOriginPin),
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        feature = "sqlite-mapped-admission-candidate"
+    ))]
+    MappedFixture(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(target_os = "linux")]
     Named(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
@@ -212,6 +224,8 @@ impl SqliteTaskStore {
             #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
             let ordinary = ordinary || deferred.is_some();
             let origin = match &route {
+                #[cfg(all(test, target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+                ClaimRoute::MappedFixture(binding) => Some(AttemptOrigin::MappedFixture(binding)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
                 #[cfg(target_os = "linux")]
@@ -564,6 +578,17 @@ fn begin_attempt_until(
 ) -> Result<(Fence, i64)> {
     // All attempt inserts, including recovery replacements, use this seam.
     match origin {
+        #[cfg(all(
+            test,
+            target_os = "linux",
+            feature = "sqlite-mapped-admission-candidate"
+        ))]
+        Some(AttemptOrigin::MappedFixture(binding)) => {
+            if epoch != 1 || private_admitted || gate.is_some() || placement_revision.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            binding.check_first_claim(conn, deployment, id, worker)?;
+        }
         Some(AttemptOrigin::Scalar(pin)) => {
             if pin.invocation().id != *id || epoch != 1 || private_admitted || gate.is_some() {
                 return Err(Rejection::Conflict.into());
