@@ -4,8 +4,14 @@
 #[path = "../named_operator.rs"]
 mod named_operator;
 #[cfg(target_os = "linux")]
+#[path = "../ordered_status_operator.rs"]
+mod ordered_status_operator;
+#[cfg(target_os = "linux")]
 #[path = "../private_operator_config.rs"]
 mod private_operator_config;
+#[cfg(target_os = "linux")]
+#[path = "../private_postgres_reader.rs"]
+mod private_postgres_reader;
 #[cfg(target_os = "linux")]
 #[path = "local_preview/runner.rs"]
 mod runner;
@@ -22,6 +28,7 @@ fn main() -> std::process::ExitCode {
         Some("__daily_schedule_operator") => schedule_operator::execute,
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,
+        Some("__ordered_postgres_status") => ordered_status_operator::execute,
         _ => return runner::main(),
     };
     // Preserve one excess operand for validation; the longest request has seven.

@@ -3,11 +3,23 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 1 || ! -x $1 ]]; then
-    echo "usage: bash $0 /path/to/s3_bundle_postgres-test-executable" >&2
+if [[ ($# != 1 && $# != 3) || ! -x $1 ]]; then
+    echo "usage: bash $0 /path/to/s3_bundle_postgres-test-executable [INSTALLED_VENV_PYTHON WHEEL_COMMIT]" >&2
     exit 2
 fi
 test_executable=$(realpath -- "$1")
+support=$(realpath -- "$(dirname -- "$0")")
+installed_python=
+if [[ $# == 3 ]]; then
+    # Resolve the directory, not the venv interpreter's executable symlink.
+    installed_python=$(realpath -- "$(dirname -- "$2")")/$(basename -- "$2")
+    wheel_commit=$3
+    [[ -x $installed_python && $wheel_commit =~ ^[a-f0-9]{40}$ ]]
+    # Check the socket filter and exact installed release before allocating services.
+    "$installed_python" -I "$support/installed_ordered_status.py" verify "$wheel_commit"
+    sha256sum "$test_executable"
+    source "$support/installed-ordered-status-fixture.sh"
+fi
 case_name='ordered_capture::ordered_s3_handoff::private_ordered_s3_handoff_uses_original_version_and_does_not_redispatch'
 command -v socat >/dev/null
 command -v timeout >/dev/null
@@ -57,8 +69,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 network=$(docker network create --internal "ordered-s3-$(secret)")
+pg_docker_args=() pg_server_args=()
+if [[ -n "$installed_python" ]]; then installed_socket_setup; fi
 pg=$(POSTGRES_PASSWORD=$(secret) docker run -d --pull=never --network "$network" \
-    -e POSTGRES_PASSWORD "$pg_image" -c fsync=on -c full_page_writes=on -c synchronous_commit=on)
+    "${pg_docker_args[@]}" -e POSTGRES_PASSWORD "$pg_image" \
+    -c fsync=on -c full_page_writes=on -c synchronous_commit=on "${pg_server_args[@]}")
 s3=$(MINIO_ROOT_USER=$(secret) MINIO_ROOT_PASSWORD=$(secret) \
     docker run -d --pull=never --network "$network" \
     -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -e MINIO_UPDATE=off -e MINIO_BROWSER=off \
@@ -90,11 +105,12 @@ address() {
 }
 pg_address=$(address "$scratch/pg-forward.log")
 s3_address=$(address "$scratch/s3-forward.log")
+pg_ready() { docker exec "$pg" sh -c '[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -h 127.0.0.1 -U postgres -q'; }
 for ((i = 0; i < 60; i++)); do
-    if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then break; fi
+    if pg_ready 2>/dev/null; then break; fi
     sleep .5
 done
-docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -q
+pg_ready
 docker exec "$pg" postgres --version
 for ((i = 0; i < 60; i++)); do
     if curl -q -fsS --noproxy '*' --max-time 1 "http://$s3_address/minio/health/ready" >/dev/null 2>&1; then break; fi
@@ -185,3 +201,5 @@ RUSTFLOW_TEST_ORDERED_MINIO="http://$s3_address" \
 RUSTFLOW_TEST_ORDERED_S3_PUBLISHER="$publisher_key:$publisher_secret" \
 RUSTFLOW_TEST_ORDERED_S3_READER="$reader_key:$reader_secret" \
     timeout --kill-after=5s 90s "$test_executable" --ignored --exact --nocapture "$case_name"
+
+if [[ -n "$installed_python" ]]; then run_installed_status; fi

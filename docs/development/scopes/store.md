@@ -474,6 +474,12 @@ or conflicting evidence on a retained row refuses. A waiting, accepted, or
 held declaration can match: the read neither grants authority nor verifies
 destination finality.
 
+`PostgresTasks::resolve_ordered_s3_status` uses that same matcher and passive
+confirmation/hold readers in one snapshot, rather than combining results of
+separate `PostgresTasks` calls. A consumed input is not a replay unless the
+receipt belongs to the exact original deployment and invocation. A hold
+must still protect the original intent and complete write set.
+
 Unqualified ungated/gated consumption refuses the bound scope, including across
 runs; a legacy confirmation-only declaration without a scope cannot claim in an
 ordered database. Ordinary and once-only routes cannot claim ordered rows;

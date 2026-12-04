@@ -1,6 +1,6 @@
 # Private ordered S3 → PostgreSQL destination
 
-This native-only journey composes the exact versioned S3 handoff and trusted
+The native producer journey composes the exact versioned S3 handoff and trusted
 PostgreSQL ordered reservation with a separate PostgreSQL destination. It does
 not use a SQLite inbox, a stock CLI/SDK, a shared worker or launch service, or a
 production adapter.
@@ -69,7 +69,77 @@ qualification.
   test covers successor/empty/predecessor behavior.
 
 `OrderedS3Destination` and `DestinationLookup` are private Rust embedding
-inputs, not a production configuration or approval path. There is no
-deployment-approved shared adapter/credential provisioning seam or installed
-selector in this fixture, and observing a receipt does not itself confer
-finality, release, or replay authority.
+inputs, not a production configuration or approval path. The handoff still
+has no installed delivery selector. Observing a receipt does not confer
+release or replay authority.
+
+## Installed resolve only
+
+The owner supplies an absolute, symlink-free, owner-only JSON file (for example
+mode `0600`, under a mode `0700` directory). Invoke the private packaged
+binary directly, not `flow` or the SDK:
+
+```sh
+"$site_packages/flow_sdk/_bin/flow-local" __ordered_postgres_status resolve /absolute/private/profile.json
+```
+
+Profile version `1` requires all of the following:
+
+| Field | Meaning |
+| --- | --- |
+| `source` | Object with `socket_dir`, `socket_owner_uid`, `port`, `database`, `reader_role`. The directory must be absolute and the socket and directory must belong to the named trusted UID. Supported directory/socket permissions are `0700`/`0700`, or `0750`/`0770` with identical group. |
+| `namespace`, `incarnation` | The original active source deployment, not the current deployment by default. |
+| `run`, `revision`, `task`, `definition` | The original invocation keys and definition digest. |
+| `selection`, `destination_scope` | The exact retained canonical capture request as a JSON **string**, and its original scope digest, including target incarnation and processing generation. One explicit materialization ID is required. |
+| `order` | `{"kind":"initial","first":PIN}` or `{"kind":"after","prior":PIN,"first":PIN}`; `PIN` is `{"revision":N,"commit":"KEY"}`. `first` identifies the selected batch, not the origin of a suffix. No completed-empty origin. |
+| `writes` | The full declared set, using `{"kind":"resource","resource":"KEY"}`, `{"kind":"asset","asset":"KEY"}`, or `{"kind":"asset_partition","asset":"KEY","partition":"KEY"}`. No missing, empty, duplicate or inferred scope. |
+
+The deployment owner must provide a dedicated, non-owner PostgreSQL login
+with peer authentication, exact source-only SELECT grants and no membership,
+write or DDL authority. The command checks local socket custody and effective
+role capabilities; it cannot configure HBA, roles or grants. Unknown fields,
+missing pins, non-private paths, TCP/DSN selectors and credential defaults are
+not accepted. The connector uses no network, password, service file, `PG*`
+default or ordinary `RUSTFLOW_POSTGRES_DSN` fallback.
+
+A successful read exits zero and returns version-1 JSON: `status:"accepted"`
+with the original native `receipt`, or `status:"held"` with the original
+`hold` fence, reservation generation, reason and full writes. Both have
+`launch_permitted:false`. Held means *native write exclusion remains
+unresolved*; it does not say whether the destination committed or stopped.
+No matching terminal evidence, a changed pin, or an unreadable source
+returns a fixed diagnostic with no partial result. The profile is capped at
+160 KiB. SQL lock and statement
+timeouts and a 12-second one-shot limit bound the read, with no retry.
+No artifact/S3 or destination reads occur. There is no admission, worker,
+repeat, release, observe or production activation route.
+
+### Installed fixture
+
+Use the **unmodified producer test** built offline from
+`3cf9717e5e0c6c9089dfb1ed68b0c226d5528b32` by the command above in a separate
+source cut. Build the consumer wheel from the clean consumer checkout with
+`python3 -B tools/build_local_preview.py --offline --jobs 1 --out-dir OUT`,
+then install that wheel (with no index or dependencies) in a fresh venv
+outside the checkout. Run as a non-root user with local Docker and
+`libseccomp.so.2` available:
+
+```sh
+bash crates/flow-store-postgres/tests/support/run-ordered-s3-handoff.sh \
+  "$producer_test_executable" "$venv/bin/python" "$(git rev-parse HEAD)"
+```
+
+The extension independently provisions the source-only role and extracts the
+expected native fence/receipt/hold from the verified producer rows. Before
+the installed command runs it removes MinIO, removes both forwards and the
+PostgreSQL bridge attachment and disables destination connections. A
+self-tested seccomp filter makes any non-Unix socket creation fatal in each
+native subprocess. It compares both complete logical
+source/destination data and sequence dumps before and after and audits the
+reader's SQL transaction boundary. Positive cases use the initial singleton;
+negative cases include a retained but unstarted alternate, changed
+deployment/definition/invocation/recipe/full writes, wrong or privileged roles,
+non-private configuration, password fallback, a stalled Unix startup, and
+unsupported actions.
+This is a disposable same-kernel status fixture, not public dispatch,
+independent-host recovery, or new destination qualification.

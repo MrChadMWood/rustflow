@@ -5,6 +5,7 @@ use flow_core::capture_order::{
 };
 use flow_model::{
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
+    native_hold::HoldDetails,
     native_selection::{CaptureSelection, ExactCaptureRequest},
     protected_admission::{ProtectedAdmission, WriteSet},
 };
@@ -37,7 +38,7 @@ const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 impl Recipe {
     fn new(
         exact: &ExactCaptureRequest,
-        boundary: OrderedCaptureBoundary<'_>,
+        boundary: &OrderedCaptureBoundary<'_>,
     ) -> Result<Self, Error> {
         Ok(Self {
             exact: exact.canonical_json(),
@@ -54,6 +55,25 @@ impl Recipe {
     fn encode(&self) -> Result<String, Error> {
         serde_json::to_string(&(FORMAT, self)).map_err(|_| Error::Invariant)
     }
+}
+
+/// Complete original declaration of one strict ordered selection, not a
+/// lookup by current head, inferred writes, or a replacement invocation.
+pub struct OrderedConsumptionPins<'a> {
+    pub deployment: &'a Deployment,
+    pub id: &'a InvocationId,
+    pub definition: &'a str,
+    pub scope: &'a ConsumptionScope,
+    pub exact: &'a ExactCaptureRequest,
+    pub boundary: OrderedCaptureBoundary<'a>,
+    pub first: InitialBoundary<'a>,
+    pub writes: &'a WriteSet,
+}
+
+/// Native status only. A hold says nothing about destination finality.
+pub enum OrderedConsumptionStatus {
+    Accepted(Receipt),
+    Held { hold: HoldDetails, fence: Fence },
 }
 
 struct Binding {
@@ -182,7 +202,7 @@ impl PostgresTasks {
             flow_store::native_task::capture_order::coverage_after(request.cut, Some(*edge))
                 .map_err(Error::Selection)?;
         }
-        let recipe = Recipe::new(exact, boundary)?;
+        let recipe = Recipe::new(exact, &boundary)?;
         let raw = recipe.encode()?;
         validate(
             raw.len() <= ExactCaptureRequest::MAX_BYTES
@@ -272,6 +292,91 @@ impl PostgresTasks {
         first: InitialBoundary<'_>,
         writes: &WriteSet,
     ) -> Result<bool, Error> {
+        let pins = OrderedConsumptionPins {
+            deployment,
+            id,
+            definition,
+            scope,
+            exact,
+            boundary,
+            first,
+            writes,
+        };
+        if deployment != &self.deployment {
+            return Err(Rejection::Conflict.into());
+        }
+        self.inspect(|tx| {
+            require_active_snapshot(tx)?;
+            Ok(Self::match_ordered_declaration(tx, &pins)?.is_some())
+        })
+    }
+
+    /// Authenticate the original ordered S3 declaration and read its native
+    /// receipt or unreleased hold in one active, repeatable read-only snapshot.
+    /// Does not consult artifacts or a destination or authorize another attempt.
+    pub fn resolve_ordered_s3_status(
+        client: &mut Client,
+        pins: &OrderedConsumptionPins<'_>,
+    ) -> Result<Option<OrderedConsumptionStatus>, Error> {
+        validate(valid_deployment(pins.deployment))?;
+        let mut tx = read_transaction(client)?;
+        inspect_deployment(&mut tx, pins.deployment)?;
+        verify_attach_format(&mut tx)?;
+        require_active_snapshot(&mut tx)?;
+        let Some(intent) = Self::match_ordered_declaration(&mut tx, pins)? else {
+            return Err(Rejection::Conflict.into());
+        };
+        let [input] = intent.inputs() else {
+            return Err(Error::Invariant);
+        };
+        let namespace = &pins.deployment.namespace;
+        let commit = consumption::consumed_input(&mut tx, pins.scope, input)?;
+        let held = consumption::held_attempt(&mut tx, namespace, pins.id)?;
+        let status = match (commit, held) {
+            (Some(commit), None) => {
+                let (receipt, confirmation) =
+                    capture_order::confirmed_receipt(&mut tx, namespace, pins.scope, &commit)?;
+                if &receipt.completion.fence.invocation != pins.id
+                    || &receipt.completion.fence.deployment != pins.deployment
+                    || !intent.matches_confirmation(&confirmation)
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                Some(OrderedConsumptionStatus::Accepted(receipt))
+            }
+            (None, Some((held, fence))) => {
+                if &fence.deployment != pins.deployment
+                    || &held.hold.writes != pins.writes
+                    || held.intent != intent
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                Some(OrderedConsumptionStatus::Held {
+                    hold: held.hold,
+                    fence,
+                })
+            }
+            (None, None) => None,
+            (Some(_), Some(_)) => return Err(Error::Invariant),
+        };
+        tx.commit()?;
+        Ok(status)
+    }
+
+    fn match_ordered_declaration(
+        tx: &mut Transaction<'_>,
+        pins: &OrderedConsumptionPins<'_>,
+    ) -> Result<Option<ProtectedConsumptionIntent>, Error> {
+        let OrderedConsumptionPins {
+            deployment,
+            id,
+            definition,
+            scope,
+            exact,
+            boundary,
+            first,
+            writes,
+        } = pins;
         let request = exact.as_request();
         let Some([input]) = request.exact_inputs else {
             return Err(Rejection::Invalid.into());
@@ -282,8 +387,7 @@ impl PostgresTasks {
                 && valid_key(first.commit)
                 && first.revision > 0,
         )?;
-        if deployment != &self.deployment
-            || !scope.is_in_namespace(&deployment.namespace)
+        if !scope.is_in_namespace(&deployment.namespace)
             || writes.namespace().as_str() != deployment.namespace
             || writes.scopes().is_empty()
         {
@@ -292,66 +396,67 @@ impl PostgresTasks {
         let recipe = Recipe::new(exact, boundary)?;
         let expected = recipe.encode()?;
         validate(expected.len() <= ExactCaptureRequest::MAX_BYTES)?;
-        self.inspect(|tx| {
-            require_active_snapshot(tx)?;
-            let Some(stored) = read_invocation(tx, id, false)? else {
-                return Ok(false);
-            };
-            let Some((scope_pin, raw)) = read_recipe(tx, id)? else {
-                return Err(Rejection::Conflict.into());
-            };
-            let invocation = &stored.invocation;
-            if scope_pin != scope.digest()
-                || raw != expected
-                || invocation.definition != definition
-                || invocation.loss_policy != LossPolicy::Hold
-                || !stored.gated_dispatch
-                || stored.once_only
-                || stored.placement.is_some()
-                || !stored.predecessors.is_empty()
-                || !write_scope::matches_declaration(tx, id, Some(writes))?
-            {
-                return Err(Rejection::Conflict.into());
-            }
-            let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
-            let page = Self::read_capture_batches(
-                tx,
-                &deployment.namespace,
-                request.source,
-                request.cut,
-                request.after,
-                request.limit,
-            )?;
-            let selection = CaptureSelection::from_page(&deployment.namespace, &request, page)
-                .map_err(Error::Selection)?;
-            if selection.scope() != scope
-                || !matches!(selection.batches(), [selected]
-                    if selected.batch.capture.revision() == Some(first.revision)
-                    && selected.batch.commit == first.commit
-                    && selected.batch.materializations.len() == 1)
-            {
-                return Err(Rejection::Conflict.into());
-            }
-            let operation = scope.application_digest(input).map_err(Error::Selection)?;
-            let expected_intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
-                .map_err(Error::Selection)?;
-            let (_, retained) =
-                consumption::read_protected_pins(tx, invocation, &deployment.namespace)?;
-            if retained.as_ref() != Some(&expected_intent) {
-                return Err(Rejection::Conflict.into());
-            }
-            // Validate the retained edge and capture coverage, not whether the
-            // predecessor is confirmed. Even a waiting declaration can match.
-            Self::check_order(
-                tx,
-                &deployment.namespace,
-                &active,
-                &expected_intent,
-                exact,
-                &recipe,
-            )?;
-            Ok(true)
-        })
+        let Some(stored) = read_invocation(tx, id, false)? else {
+            return Ok(None);
+        };
+        let Some((scope_pin, raw)) = read_recipe(tx, id)? else {
+            return Err(Rejection::Conflict.into());
+        };
+        let invocation = &stored.invocation;
+        if scope_pin != scope.digest()
+            || raw != expected
+            || invocation.definition != *definition
+            || invocation.loss_policy != LossPolicy::Hold
+            || !stored.gated_dispatch
+            || stored.once_only
+            || stored.placement.is_some()
+            || !stored.predecessors.is_empty()
+            || !write_scope::matches_declaration(tx, id, Some(writes))?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+        // Shared capture batches decode the accepted bundle and require S3
+        // materializations; this only reads their retained metadata.
+        let page = Self::read_capture_batches(
+            tx,
+            &deployment.namespace,
+            request.source,
+            request.cut,
+            request.after,
+            request.limit,
+        )?;
+        let selection = CaptureSelection::from_page(&deployment.namespace, &request, page)
+            .map_err(Error::Selection)?;
+        let [selected] = selection.batches() else {
+            return Err(Rejection::Conflict.into());
+        };
+        if selection.scope() != *scope
+            || selected.batch.capture.revision() != Some(first.revision)
+            || selected.batch.commit != first.commit
+            || selected.batch.materializations.len() != 1
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let operation = scope.application_digest(input).map_err(Error::Selection)?;
+        let expected_intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
+            .map_err(Error::Selection)?;
+        let (_, retained) =
+            consumption::read_protected_pins(tx, invocation, &deployment.namespace)?;
+        if retained.as_ref() != Some(&expected_intent) {
+            return Err(Rejection::Conflict.into());
+        }
+        // This validates the retained edge and capture coverage, not whether
+        // the predecessor is confirmed. Even a waiting declaration can match.
+        Self::check_order(
+            tx,
+            &deployment.namespace,
+            &active,
+            &expected_intent,
+            exact,
+            &recipe,
+        )?;
+        Ok(Some(expected_intent))
     }
 
     pub fn reserve_ordered_gated_consumption(

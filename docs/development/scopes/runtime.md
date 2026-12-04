@@ -496,14 +496,26 @@ grant. The destination must not reopen the reference or hide retries. Native
 acceptance still requires exact destination confirmation; an uncertain result
 never authorizes a new attempt.
 
-No installed CLI, SDK, shared worker, or DB-host launcher selects this
-embedding. The deterministic Runtime test exercises the Rust composition at
+No installed CLI, SDK, shared worker, or DB-host launcher selects the
+delivery embedding. The deterministic Runtime test exercises the Rust composition at
 the native command and exact-version reader ports. A separate
 [disposable live fixture](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md)
 joins the real PostgreSQL ordered commands and versioned MinIO to a
 separately provisioned PostgreSQL destination with independent receipt
 verification. The native retained match itself remains metadata-only evidence,
 not evidence of byte availability or destination finality.
+
+The installed Linux wheel's private binary supports
+`flow-local __ordered_postgres_status resolve /absolute/private/profile.json`.
+This is a different route from delivery and from SQLite inbox `resolve`.
+It does not use a DSN, artifact adapter, destination adapter or ordinary
+worker. A separate owner-provisioned source role authenticates on an explicit
+custodied Unix socket; the exact deployment, declaration and native status
+are read in one active, repeatable-read, read-only snapshot. A native accepted
+receipt or unreleased original hold is returned with `launch_permitted:false`.
+A matching declaration alone is not a result and a held response does not
+verify any destination outcome. See the [private profile and installed
+fixture](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fixture.md#installed-resolve-only).
 
 #### Worked example: an accepted capture and its selected consumer
 

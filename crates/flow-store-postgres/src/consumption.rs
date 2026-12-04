@@ -186,9 +186,22 @@ impl PostgresTasks {
         materialization: &str,
     ) -> Result<Option<String>, Error> {
         validate(scope.application_digest(materialization).is_ok())?;
-        self.inspect(|tx| Ok(tx.query_opt("SELECT commit_id FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = $2",
-            &[&scope.digest(), &materialization])?.map(|row| row.try_get(0)).transpose()?))
+        self.inspect(|tx| consumed_input(tx, scope, materialization))
     }
+}
+
+pub(super) fn consumed_input(
+    tx: &mut impl TransactionSql,
+    scope: &ConsumptionScope,
+    materialization: &str,
+) -> Result<Option<String>, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT commit_id FROM flow_native_v1.consumed_input WHERE scope = $1 AND materialization = $2",
+            &[&scope.digest(), &materialization],
+        )?
+        .map(|row| row.try_get(0))
+        .transpose()?)
 }
 
 impl ProtectedConsumptionHistory for PostgresTasks {
