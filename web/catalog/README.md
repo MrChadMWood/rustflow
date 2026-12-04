@@ -27,6 +27,32 @@ logical data change is inferred. Archive and observation coverage are unknown
 by default. This is not a warehouse query or a general indexed catalog for
 PostgreSQL, inactive restores, or past as-of reads.
 
+### Read checks for one exact native version
+
+For retained SQLite native materializations with known acceptance identities,
+query a specific candidate evaluation commit without starting the engine:
+
+```sh
+flow catalog check-sqlite run.sqlite SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json
+```
+
+`SUBJECT_COMMIT` is the producing acceptance commit; `MATERIALIZATION_ID` is
+the exact `materialization:sha256:…` identity, not an asset name or artifact
+digest. A version that does not belong to that commit is refused.
+`EVALUATION_COMMIT` is the candidate check task's acceptance key. The read
+returns the exact materialization/result pair and, if retained, the candidate's
+accepted attempt with verdicts only on that pair. `checks: null` means no
+accepted evaluation receipt was found for that key (which could be pending
+or absent); `checks: []` means the receipt exists but has no matching verdict.
+In particular, an evaluation of an older version does not apply to a later
+one, even when their artifact bytes are identical.
+
+This is a point query, not evaluation discovery: it uses the existing
+commit-key lookups and bounded native bundle validation, not a run, lake or
+archive scan. It does not read artifact bytes or change a static generation.
+Verdicts are native accepted check evidence, not check declarations, proof of
+actual input consumption, observed lineage, or gate decisions.
+
 ### Opt in to acknowledged native history
 
 Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after
@@ -361,6 +387,10 @@ M5 task.
 
 ## Focused checks
 
+- `cargo test --offline --locked -j 1 -p flow-cli --bin flow -- commands::catalog::checked::exact_version_check_uses_only_the_selected_acceptance --exact`
+  creates a private native SQLite fixture with two accepted versions of one
+  asset, prepares and accepts a real evaluation of the older version, and
+  queries exact evidence after closing the writer and removing artifact access.
 - `CARGO_TARGET_DIR=/tmp/opencode/m504-static-catalog-target cargo test --offline --locked -j 2 -p flow-inspect catalog::tests`
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/browser_test.py`
   (prepared Playwright). Uses Python's unmodified static request handler under
