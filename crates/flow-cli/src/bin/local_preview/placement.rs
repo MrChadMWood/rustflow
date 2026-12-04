@@ -17,6 +17,13 @@ use std::{
     marker::PhantomData,
 };
 
+#[path = "placement/runtime_requirement.rs"]
+#[allow(
+    dead_code,
+    reason = "private planner seam; native pin writer not enabled"
+)]
+pub(super) mod runtime_requirement;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
