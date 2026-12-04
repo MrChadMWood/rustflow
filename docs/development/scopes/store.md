@@ -18,6 +18,11 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+The [SQLite ordinary cooperative deferral proposal](../ordinary-sqlite-deferral.md)
+specifies a private fenced producer and consumer on the existing claim path.
+Format 70 does not support it; an explicit scheduled retry and a RetrySafe
+worker checkpoint are not substitutes.
+
 ### SQLite shared resource admission (R32-S24)
 
 For a native ordinary task requiring both placement and exclusion, a trusted
