@@ -929,6 +929,60 @@ Python admission by removing the field.
    authority on that epoch. No authority handover, production launcher, or
    installed shared route is enabled by the fixture.
 
+**Checked local handoff; production activation blocked.** Before the positive
+PostgreSQL launch below, the source test pins the native reservation against
+the disposable service instance, observed postmaster start, database OID/name
+and active native deployment. The Python coordinator initializes a different
+private root and starts one exact, supervised Python owner. The child takes a
+real registration debit, keeps its nonserializable grant, and receives no SQL
+connector, serving credentials, worker endpoints or launch children. Its
+logical old epoch is explicitly offline, not a prior PostgreSQL postmaster
+generation. The coordinator uses the existing `SqlEpochAdmission.maintain`
+close-before-effects path with one lifetime epoch; exhaustion leaves the
+recorded run durably closed without calling a service adapter or opening
+another Python epoch. While still alive and holding the grant, the owner is
+refused both a second debit and registered release. The coordinator then
+observes that exact child exit and reaps it; there are only two private
+supervision pipes and no transferred authority to recall.
+
+The durable fixture operand `owner-retired-0` is written once under the old
+root lock **after** that observation and exact debit readback. It binds the
+old root and assignment-directory identities, original closed service run,
+retired child, entire old envelope and exact old debit digest to the separately
+pinned successor root, native manifest, service, database/deployment and
+registration scope. The same supervising coordinator rechecks the old
+manifest/policy/run/close and the exact debit against independent inputs before
+consuming it. The record is not process evidence on its own, not accepted
+from a caller, and not a restartable PID receipt or launch token. A missing
+record, a different owner or changed reservation (even on the same service
+and deployment), and a real interrupted exclusive debit all refuse. There
+is no refund, reconstruction or override path. Only the confirmed test
+transition proceeds to exclusive native root setup and the real native
+registration. One seven-start native slot is independent of the old
+two-slot, nine-start-per-slot envelope; neither the spent slot nor the unused
+slot funds native admission. The new commit key differs; the old debit is
+unchanged. The server trace covers the handoff and sees no old-owner dial.
+
+For live service cutover the missing operand is an **operator-authenticated
+retirement disposition for the exact closed root, epoch and old authority**,
+joined to the accounted debit/binding inventory and the independently reserved
+successor. It must cover all old launch/provider/publication/issuer owners
+and adopted channels (including accepted SSH commands and already transferred
+FDs), and the same dedicated cluster/database and native incarnation across
+an attributable complete stop and isolated restart. Require pre-authentication
+TCP ingress and Unix peer fencing, inhibited automatic restart and a verified
+empty old server process boundary including pending and attached backends.
+After restart prove old-specific denial on every reopened route, authenticated
+independent recovery, and any required exact publisher OID/name and binding
+retirement. See [the existing PostgreSQL observation
+contract](postgres-maintenance-access.md#postgresql-16-observation-contract).
+This needs the authorized service/ingress and owner supervisors, scoped
+recovery/retirement identities and the joined native downstream debit gates;
+the disposable socket case supplies none of those live permissions or proofs.
+An unresolved debit, owner/channel, stop, restart or retirement observation
+leaves production admission closed. Neither `closed-0`, child reap alone,
+nor a fresh-looking native manifest substitutes for that disposition.
+
 Run from the repository root using a private target and test executable:
 
 ```sh

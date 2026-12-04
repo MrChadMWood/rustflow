@@ -3,6 +3,7 @@ use crate::runner::{PostgresTasks, RUN, TaskCommands};
 use std::{
     fs as std_fs,
     os::unix::fs::DirBuilderExt,
+    process::{Command, Stdio},
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -171,6 +172,49 @@ fn admin(socket_dir: &Path, database: &str) -> postgres::Client {
         .unwrap()
 }
 
+fn check_cutover(base: &Path, owner: &Owner) {
+    assert!(!owner.root.exists());
+    let r = &owner.approved;
+    let debit = owner.debit(r, "not-a-grant").unwrap();
+    let debit: Value = serde_json::from_slice(&debit).unwrap();
+    // Independent native reservation and authenticated database pins go into
+    // the trusted fixture coordinator, not the other way around. Its successful
+    // exit attests that it consumed the exact durable local retirement record.
+    let review = json!({
+        "root": owner.root,
+        "manifest": owner.manifest(),
+        "run": owner.run(),
+        "registration": debit["registration"],
+        "decoder_sha256": owner.decoder_sha256,
+    });
+    let mut child = Command::new("timeout")
+        .args([
+            "--kill-after=2s",
+            "25s",
+            "python3",
+            "-E",
+            "-B",
+            "-m",
+            "tools.tests.db_host_owner_cutover",
+            "coordinate",
+        ])
+        .arg(base)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&encode(&review).unwrap())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "cutover not confirmed");
+    assert!(
+        !owner.root.exists(),
+        "fixture must never adopt a ready root"
+    );
+}
+
 #[test]
 #[ignore = "use the disposable cached PG16.4 socket harness only"]
 fn live_native_launch_custody() {
@@ -212,6 +256,13 @@ fn live_native_launch_custody() {
         .get::<_, String>(0)
         .parse()
         .unwrap();
+    let generation: String = provisioner
+        .query_one(
+            "SELECT extract(epoch FROM pg_postmaster_start_time())::text",
+            &[],
+        )
+        .unwrap()
+        .get(0);
     for (database, failure) in [
         ("postgres", None),
         ("rf_lost", Some(Stop::Unconfirmed)),
@@ -225,7 +276,7 @@ fn live_native_launch_custody() {
             )
             .unwrap()
             .get(0);
-        let owner = owner(
+        let mut owner = owner(
             base.join(database),
             socket.clone(),
             deployment.clone(),
@@ -233,10 +284,20 @@ fn live_native_launch_custody() {
             database,
             oid,
         );
+        let before = std_fs::metadata(&log).unwrap().len() as usize;
+        if database == "postgres" {
+            owner.service_instance = std_fs::read_to_string(base.join("cid"))
+                .unwrap()
+                .trim()
+                .into();
+            owner.approved.server_run = generation.clone();
+            owner.bounds.slots = 1;
+            check_cutover(&base, &owner);
+            owner.cutoff_ns = now_ns() + 5_000_000_000;
+        }
         setup(&owner, true);
         let (ends, peers) = pairs().unwrap();
         let mut worker = None;
-        let before = std_fs::metadata(&log).unwrap().len() as usize;
         let debit = debit_path(&owner);
         let selection = debit.with_file_name("slot-0-selection");
         let result = owner.launch(
@@ -345,6 +406,23 @@ fn live_native_launch_custody() {
             );
         }
         let written = std_fs::read(&debit).unwrap();
+        if database == "postgres" {
+            let old = base.join("cutover-checked/python-epochs/assignments-0/slot-0");
+            let old: Value = serde_json::from_slice(&std_fs::read(old).unwrap()).unwrap();
+            let new: Value = serde_json::from_slice(&written).unwrap();
+            assert_ne!(old["commit"], new["commit"]);
+            for shared in [
+                "system_identifier",
+                "database_oid",
+                "database",
+                "namespace",
+                "incarnation",
+            ] {
+                assert_eq!(old["registration"][shared], new["registration"][shared]);
+            }
+            assert_eq!(owner.bounds.sql_starts_per_slot, 7);
+            assert_eq!(owner.bounds.slots, 1);
+        }
         // Re-enter with only setup pins and a fresh local cutoff, not the
         // previous call stack's result or any in-memory spent flag.
         let owner = Owner {
