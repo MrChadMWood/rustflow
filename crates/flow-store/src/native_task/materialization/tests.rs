@@ -9,6 +9,7 @@ use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
 use std::{fs::Permissions, os::unix::fs::PermissionsExt, path::Path, time::Instant};
 
 mod scope;
+mod version_check_gate;
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const COMBINED_TASK: &str = "planned-combined";

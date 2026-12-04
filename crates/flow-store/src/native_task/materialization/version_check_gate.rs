@@ -1,0 +1,97 @@
+//! Exact checked-materialization evidence as a native submission prerequisite.
+
+use super::*;
+use flow_model::{check::Verdict, identity::blob_digest, result_bundle::CheckSlot};
+
+impl SqliteTaskStore {
+    /// Submit ordinary work only after an explicitly selected, accepted
+    /// same-run/revision evaluation passes the exact required check slot.
+    /// False means no submission by this call. The caller must retry submission
+    /// with applicable evidence; no waiting invocation is created.
+    ///
+    /// `invocation.inputs` is the ungated input digest. The stored input digest
+    /// binds that digest, the required slot and the accepted evaluation commit.
+    /// The evaluation itself becomes an ordinary required-success predecessor.
+    /// This trusted planner port does not resolve "latest" or verify data bytes.
+    pub fn submit_after_exact_check(
+        &mut self,
+        invocation: &Invocation,
+        required: &CheckSlot,
+        evaluation_commit: &str,
+    ) -> Result<bool> {
+        require(
+            invocation.is_valid()
+                && coverage::standalone_output_id(&invocation.id)
+                && valid_key(evaluation_commit)
+                && valid_key(&required.subject_commit)
+                && flow_model::asset::content_ref(&required.contract, "contract").is_ok()
+                && required.subject.validate().is_ok(),
+        )?;
+        // The selected evaluation, its checked pin and its subject are
+        // immutable accepted history. A non-pass snapshot can be retried, while
+        // an exact pass remains true at the subsequent active-deployment write.
+        let predecessor = {
+            let tx = self.conn.unchecked_transaction()?;
+            require_active(&tx, &self.deployment)?;
+            let result =
+                self.exact_check_predecessor(&tx, &invocation.id, required, evaluation_commit)?;
+            tx.commit()?;
+            result
+        };
+        let Some(predecessor) = predecessor else {
+            return Ok(false);
+        };
+        let mut bound = invocation.clone();
+        let mut input = b"rustflow/native-exact-check-prerequisite/v1\0".to_vec();
+        input.extend(
+            serde_json::to_vec(&(&invocation.inputs, required, evaluation_commit))
+                .map_err(|_| Rejection::Invalid)?,
+        );
+        bound.inputs = blob_digest(&input);
+        self.submit_after(&bound, None, &[predecessor])?;
+        Ok(true)
+    }
+
+    fn exact_check_predecessor(
+        &self,
+        tx: &Connection,
+        downstream: &InvocationId,
+        required: &CheckSlot,
+        evaluation_commit: &str,
+    ) -> Result<Option<String>> {
+        let Some(receipt) = lookup(tx, &self.deployment.namespace, evaluation_commit)? else {
+            return Ok(None);
+        };
+        let evaluator = &receipt.completion.fence.invocation;
+        if receipt.completion.status != OutcomeStatus::Succeeded
+            || evaluator.run != downstream.run
+            || evaluator.revision != downstream.revision
+            || evaluator == downstream
+        {
+            return Ok(None);
+        }
+        // read_bundle already checks the accepted digest, canonical bundle,
+        // checked pin and exact accepted subject provenance.
+        let Some(bundle) = self.read_bundle(tx, evaluation_commit)? else {
+            return Ok(None);
+        };
+        let ProposedOutcome::Succeeded { checks, .. } = bundle.proposal() else {
+            return Ok(None);
+        };
+        if !checks.iter().any(|check| {
+            check.verdict == Verdict::Pass
+                && check.contract == required.contract
+                && check.subject == required.subject
+        }) {
+            return Ok(None);
+        }
+        // Match the complete declared slot as well, not a caller-supplied pair
+        // combined with an unrelated subject commit.
+        let pin = coverage::read_contract(tx, evaluator)?.ok_or(CommandError::Format)?;
+        let contract = CheckedOutputContract::parse(&pin).map_err(|_| CommandError::Format)?;
+        Ok(contract
+            .check_slots()
+            .contains(required)
+            .then(|| evaluator.task.clone()))
+    }
+}

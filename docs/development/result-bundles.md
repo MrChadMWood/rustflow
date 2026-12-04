@@ -268,9 +268,25 @@ there is no separately published check to undo on rollback. Exact replay
 does not reread objects or enqueue the event again. A different verdict is
 different evidence, even if the task status and outputs are unchanged.
 
-This native contract does not expose check authoring in the installed CLI/SDK,
-evaluate a check, establish freshness or a gate, support same-bundle subjects,
-or enable checks on capture, mixed, or protected completion routes.
+The output contract itself does not gate on a verdict. Separately, a trusted
+Linux SQLite planner can use `submit_after_exact_check` to submit ordinary
+downstream work. It supplies the required `CheckSlot` and selects one accepted
+evaluation commit from the same run and revision as the downstream task.
+Only an explicit `Pass` for the exact contract and materialization/result pair
+in the evaluation's validated pin permits submission. Missing or non-passing
+evidence leaves nothing queued by this call; the planner may submit again
+when it has the applicable pass. A pass for v1 cannot qualify v2, even if
+both versions reuse the same bytes.
+
+The submit binds the caller's input digest to the required slot and evaluation
+commit, and the ordinary claim carries that evaluation as a required-success
+predecessor. Exact resubmission is a no-op; it cannot retarget an admitted
+invocation. This is an opt-in native submission port, not a change to ordinary
+`submit_after`, a latest-version selector, or a queued check-wait service. It
+does not run the evaluator, verify subject bytes, establish freshness, or
+activate a CLI/SDK or PostgreSQL gate. The checked output contract still does
+not support same-bundle subjects or check-bearing capture, mixed, or protected
+completion.
 
 ### Reserved slices and late-reported history
 
