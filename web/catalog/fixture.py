@@ -54,6 +54,7 @@ def stage(directory, generation, read_cut):
         edge("observed", "Synthetic external event", "mart:daily", confidence="conflicting"),
     ], partitions=None)
     cleaned = detail("asset", "stage:orders", "Orders", [
+        edge("declared", "Synthetic definition", raw["id"], evidence_id="definition:1", confidence="reported"),
         edge("supplied", "Synthetic native binding", raw["id"], evidence_id="binding:1", confidence="verified"),
         edge("observed", "Synthetic external event", None, evidence_id="event:2", confidence="conflicting"),
     ], partitions=[])
