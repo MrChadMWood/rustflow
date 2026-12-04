@@ -318,7 +318,7 @@ command line. The version-1 record contains:
 - `binding.config_digest`, `binding.profile_digest`, `binding.native_digest`:
   `sha256:` followed by lowercase hex of the exact operator config bytes,
   exact profile bytes and installed native executable bytes. The runner
-  checks the **running** executable and prepares the retained interpreter,
+  checks the **running** executable (up to 256 MiB) and prepares the retained interpreter,
   source, SDK and exact installed codec before redemption.
 - `worker_incarnation`, `expires_at_ms` (absolute Unix milliseconds), and
   `revoked: false`. Use the original registered incarnation, not its logical

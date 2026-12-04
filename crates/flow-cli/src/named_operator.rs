@@ -10,9 +10,7 @@ use flow_model::{
 };
 use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
-    task_worker::sdk_named::{
-        PreparedSdkNamedProducer, SdkNamedRole as Role, SdkNamedRun, installed_named_image_digest,
-    },
+    task_worker::sdk_named::{PreparedSdkNamedProducer, SdkNamedRole as Role, SdkNamedRun},
 };
 use flow_store::{
     Snapshot,
@@ -218,7 +216,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             consumer: origin.consumer().0.id.clone(),
             config_digest: identity::blob_digest(&config_bytes),
             profile_digest: identity::blob_digest(&profile_bytes),
-            native_digest: installed_named_image_digest()?,
+            native_digest: approval::running_image_digest()?,
         },
     )?;
     if !native

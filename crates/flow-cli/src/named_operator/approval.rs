@@ -2,14 +2,14 @@
 
 use crate::private_operator_config::read_private_file;
 use flow_model::{
-    Error,
+    Error, identity,
     native_task::{Deployment, Fence, InvocationId},
 };
 use flow_runtime::task_worker::sdk_named::{SdkNamedRelease, SdkNamedRole as Role};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -17,6 +17,27 @@ use std::{
 
 pub(super) const REFUSED: Error = Error("NAMED_OPERATOR_APPROVAL_REFUSED");
 const LIMIT: u64 = 16 * 1024;
+
+/// Hash the running native executable, not a selected path. Native ELF size
+/// is bounded independently of the reviewed Python interpreter image.
+pub(super) fn running_image_digest() -> Result<String, Error> {
+    const NATIVE_IMAGE_LIMIT: u64 = 256 * 1024 * 1024;
+    let image = File::open("/proc/self/exe").map_err(|_| REFUSED)?;
+    let mut reader = BufReader::new(image.take(NATIVE_IMAGE_LIMIT + 1));
+    let mut digest = identity::BlobHasher::default();
+    loop {
+        let bytes = reader.fill_buf().map_err(|_| REFUSED)?;
+        if bytes.is_empty() {
+            let (digest, count) = digest.finish();
+            return (count <= NATIVE_IMAGE_LIMIT)
+                .then_some(digest)
+                .ok_or(REFUSED);
+        }
+        digest.update(bytes)?;
+        let count = bytes.len();
+        reader.consume(count);
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -36,12 +36,6 @@ const CAPABILITY: &str = "task.native-resolve.v1";
 const REFUSED: Error = Error("NAMED_NATIVE_PREIMPORT_REFUSED");
 const UNKNOWN: Error = Error("NAMED_RESOLVE_UNKNOWN");
 
-/// Hash the running native executable, not a path selected by the caller.
-#[doc(hidden)]
-pub fn installed_named_image_digest() -> Result<String, Error> {
-    python_worker::digest_image(&mut File::open("/proc/self/exe").map_err(|_| REFUSED)?)
-}
-
 /// Resources shared by the two typed named execution paths.
 #[doc(hidden)]
 pub struct SdkNamedRun<'a> {
