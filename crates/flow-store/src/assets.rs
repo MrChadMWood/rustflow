@@ -4,7 +4,7 @@ use super::*;
 
 #[cfg(any(test, feature = "exact-upstream-reader"))]
 #[path = "exact_upstream.rs"]
-mod exact_upstream;
+pub(super) mod exact_upstream;
 
 #[cfg(test)]
 #[path = "materialization_handoff_controls.rs"]

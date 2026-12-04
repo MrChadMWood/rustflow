@@ -65,9 +65,10 @@ Resolution and all hops share one inherited read operation and its bounds.
 The genuine SQLite fixture commits a three-hop native diamond with equal
 Result IDs on distinct command/attempt/output tuples, republishes the same
 coordinate from an equal-Result sibling output, and exercises exact and one-short
-inherited work budgets. Collector fixtures check the unsupported frontier
-against two genuine retained collection proofs rooted in a published collector.
-When `RF_EXACT_UPSTREAM_EXAMPLE` points to the built example, these tests run
+inherited work budgets. The published collector fixture checks the unsupported
+frontier for two named proofs of an empty family. Nonempty families retain
+their committed-slot frontier controls without publication.
+When `RF_EXACT_UPSTREAM_EXAMPLE` points to the built example, the publication tests run
 separate reader processes and compare JSON plus workspace file digests (excluding
 SQLite's transient WAL shared-memory bookkeeping). Writer fixture process and
 worker messages are synthetic; no installed reader, archive format, engine

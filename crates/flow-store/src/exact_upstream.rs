@@ -294,3 +294,33 @@ fn copy_text(c: &Connection, text: &str) -> Result<String, Error> {
     read_operation::copy_text_bytes(c, text)?;
     Ok(text.to_owned())
 }
+
+/// Nonempty collector control on a genuine committed slot without publication.
+#[cfg(test)]
+pub(in crate::workspace) fn assert_collection_frontier(
+    snapshot: &Snapshot<'_>,
+    owner: &OwnerStamp,
+    completed: &Value,
+    proofs: &Value,
+) {
+    let c = &snapshot.connection;
+    let operation = snapshot.read_operation().unwrap();
+    let root = Output {
+        command: own_text(c, &completed["command"]["command_id"]).unwrap(),
+        attempt: own_text(c, &completed["attempt_id"]).unwrap(),
+        name: "result".to_owned(),
+        result: own_text(c, &completed["outputs"]["result"]["result"]["record_id"]).unwrap(),
+    };
+    let traversed = snapshot.traverse_exact_outputs(snapshot.cut, owner, root);
+    let graph = operation.finish(c, traversed).unwrap();
+    assert!(graph.incomplete);
+    assert_eq!(graph.nodes.len(), 1);
+    assert_eq!(graph.edges.len(), 2);
+    for (name, edge) in ["a", "b"].into_iter().zip(graph.edges) {
+        assert_eq!(edge["input_name"], name);
+        assert_eq!(edge["status"], "COLLECTION_NOT_TRAVERSED");
+        assert_eq!(edge["upstream_node"], Value::Null);
+        assert_eq!(edge["proof"], proofs[name]);
+    }
+    assert_eq!(c.total_changes(), 0);
+}
