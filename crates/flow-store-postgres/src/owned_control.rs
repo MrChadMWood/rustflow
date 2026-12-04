@@ -24,6 +24,11 @@ use {
 
 mod acceptance;
 pub use acceptance::{Acceptance, CompletionDeadlines};
+#[cfg(any(test, feature = "unix-control-test"))]
+mod db_host_registration;
+#[cfg(feature = "unix-control-test")]
+#[doc(hidden)]
+pub use db_host_registration::{RegistrationPins, RegistrationSelection, register_db_host_once};
 #[cfg(feature = "remote-pg-startup")]
 mod remote;
 #[cfg(feature = "remote-pg-startup")]
