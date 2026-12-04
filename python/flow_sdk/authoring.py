@@ -57,6 +57,14 @@ class AuthoringError(ValueError):
         super().__init__(self.code)
 
 
+class _DuplicateTaskPath(AuthoringError):
+    """An occupied task key, before the rejected call changes the graph."""
+
+    def __init__(self, graph, path):
+        super().__init__(_INVALID)
+        self.graph, self.path = graph, path
+
+
 def _require(condition, code=_INVALID):
     if not condition:
         raise AuthoringError(code)
@@ -2039,7 +2047,9 @@ class DAG:
         _branch_contract(declaration)
         _require(len(self._calls) < self._budget.nodes, _LIMIT)
         key, occurrence, path = self._proposed_path(declaration, self._occurrences)
-        _require(path not in self._paths and path not in self._asset_exports)
+        if path in self._paths:
+            raise _DuplicateTaskPath(self, path)
+        _require(path not in self._asset_exports)
         bindings = {}
         edges = []
         declarations = (
