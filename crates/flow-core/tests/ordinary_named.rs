@@ -1,10 +1,13 @@
-use flow_core::{normalize, ordinary_named::lower_definition};
+use flow_core::{
+    normalize,
+    ordinary_named::{lower_definition, yaml::lower_reviewed_definition},
+};
 use flow_model::{
     Error, identity,
     ordinary_object::{CodecId, DEFAULT_OBJECT_BYTES, ObjectCodec},
     profile::{self, OperationalProfile},
     result_bundle::NamedReturnContract,
-    workflow::partitions::ports::TaskOwner,
+    workflow::partitions::ports::{TaskOwner, TaskPort},
 };
 use serde_json::{Value, json};
 use std::{path::Path, process::Command};
@@ -56,6 +59,193 @@ fn sdk_definitions(profile: &OperationalProfile) -> [Value; 2] {
 fn definition_record(payload: Value, profile: &OperationalProfile) -> Value {
     let id = identity::content_id("definition", &payload, profile.limits).unwrap();
     json!({"schema_version":1,"record_type":"definition","record_id":id,"payload":payload})
+}
+
+const YAML_FIXTURE: &str = r"schema_version: 1
+dag_id: named_example
+producers:
+  producer:
+    callable: named_example.producer
+    outputs:
+      right: {codec: json}
+      left: {codec: json}
+  consumer:
+    callable: named_example.consumer
+    inputs:
+      payload: {task: producer, output: right}
+    outputs:
+      result: {codec: json}
+";
+
+#[test]
+#[ignore = "requires local Python to construct the actual SDK Definitions"]
+fn reviewed_yaml_lowers_to_the_exact_sdk_definition_and_refuses_substitutions() {
+    let profile = profile::parse(
+        include_bytes!("../../../profiles/candidates/builder-linux.json"),
+        true,
+    )
+    .unwrap();
+    let [left, right] = sdk_definitions(&profile);
+    let lower = |source: &str, sdk: &Value, reviewed: (&TaskPort, &TaskPort)| {
+        let task = &sdk["payload"]["tasks"][0];
+        lower_reviewed_definition(
+            source,
+            &task["implementation"]["source_identity"],
+            &task["implementation"]["environment_id"],
+            sdk["payload"]["operational_policy_id"].as_str().unwrap(),
+            &task["resources"],
+            reviewed,
+            &profile,
+        )
+    };
+    let ports = |definition: &Value, slot: &str| {
+        let id = definition["record_id"].as_str().unwrap();
+        let limits = profile.limits;
+        (
+            TaskPort::named_output(
+                &TaskOwner::new(id, "producer", limits).unwrap(),
+                slot,
+                limits,
+            )
+            .unwrap(),
+            TaskPort::input(
+                &TaskOwner::new(id, "consumer", limits).unwrap(),
+                "payload",
+                limits,
+            )
+            .unwrap(),
+        )
+    };
+    let (selected, input) = ports(&right, "right");
+    let report: Value =
+        serde_json::from_str(&flow_frontends::validate_named_yaml(YAML_FIXTURE).unwrap()).unwrap();
+    assert_eq!(report["execution_authorized"], false);
+    assert_eq!(report["apply_authorized"], false);
+    let manifest = &report["manifest"]["producers"];
+    assert_eq!(manifest[0]["path"], "consumer");
+    assert_eq!(
+        manifest[0]["bindings"]["payload"],
+        json!({"kind":"output","task_path":"producer","output_name":"right"})
+    );
+    assert_eq!(
+        manifest[1]["outputs"],
+        right["payload"]["tasks"][1]["outputs"]
+    );
+
+    let yaml = lower(YAML_FIXTURE, &right, (&selected, &input)).unwrap();
+    assert_eq!(yaml, right);
+    assert!(yaml["payload"].get("assets").is_none());
+    let plan = lower_definition(&yaml, &profile).unwrap();
+    assert_eq!(plan, lower_definition(&right, &profile).unwrap());
+    assert_eq!(
+        (plan.producer.path, plan.selected_slot),
+        ("producer", "right")
+    );
+    assert_eq!(
+        (plan.consumer.path, plan.parameter),
+        ("consumer", "payload")
+    );
+    assert_eq!(
+        (plan.slots["right"].id, plan.slots["right"].version),
+        (CodecId::Json, 1)
+    );
+    assert_eq!(plan.consumer_result, plan.slots["right"]);
+
+    let refuse = |source: &str, code: &str| {
+        assert_eq!(
+            lower(source, &right, (&selected, &input)).unwrap_err().code,
+            code
+        );
+    };
+    for (from, to, code) in [
+        ("output: right", "output: [right]", "YAML_EXPECTED_TEXT"),
+        (", output: right", "", "YAML_REQUIRED_FIELD"),
+        (
+            "output: right",
+            "output: absent",
+            "UNKNOWN_OUTPUT_REFERENCE",
+        ),
+        (
+            "output: right",
+            "output: result",
+            "UNKNOWN_OUTPUT_REFERENCE",
+        ),
+        (
+            "      right: {codec: json}\n",
+            "",
+            "UNKNOWN_OUTPUT_REFERENCE",
+        ),
+        ("right: {codec: json}", "right: {}", "YAML_REQUIRED_FIELD"),
+        (
+            "right: {codec: json}",
+            "right: {codec: pickle}",
+            "UNSUPPORTED_YAML_IMPLEMENTATION",
+        ),
+        (
+            "left: {codec: json}",
+            "left: {codec: pickle}",
+            "UNSUPPORTED_YAML_IMPLEMENTATION",
+        ),
+        (
+            "output: right",
+            "output: left",
+            "NAMED_YAML_REVIEW_MISMATCH",
+        ),
+        ("payload:", "other:", "NAMED_YAML_REVIEW_MISMATCH"),
+        (
+            "task: producer, output: right",
+            "asset: {namespace: demo, path: [right]}",
+            "YAML_UNKNOWN_FIELD",
+        ),
+        (
+            "    outputs:\n      right: {codec: json}\n      left: {codec: json}",
+            "    assets:\n      right: {namespace: demo, path: [right]}",
+            "YAML_UNKNOWN_FIELD",
+        ),
+    ] {
+        assert!(YAML_FIXTURE.contains(from));
+        refuse(&YAML_FIXTURE.replace(from, to), code);
+    }
+    let asset = TaskPort::asset_output(selected.owner(), "right", profile.limits).unwrap();
+    let sibling = TaskPort::named_output(selected.owner(), "left", profile.limits).unwrap();
+    for substituted in [&asset, &sibling] {
+        assert_eq!(
+            lower(YAML_FIXTURE, &right, (substituted, &input))
+                .unwrap_err()
+                .code,
+            "NAMED_YAML_REVIEW_MISMATCH"
+        );
+    }
+    let left_yaml = YAML_FIXTURE.replace("output: right", "output: left");
+    let (left_selected, left_input) = ports(&left, "left");
+    assert_eq!(
+        lower(&left_yaml, &left, (&left_selected, &left_input)).unwrap(),
+        left
+    );
+    assert_ne!(left["record_id"], yaml["record_id"]);
+
+    // Even with installed-compatible callable spelling, the installed scalar
+    // front end does not accept the named authoring form (or erase its slot).
+    let scalar_callables = YAML_FIXTURE.replace("callable: named_example.", "callable: tasks.");
+    assert!(flow_frontends::validate_ordinary_yaml(&scalar_callables).is_err());
+    let no_declarations = scalar_callables
+        .replace(
+            "    outputs:\n      right: {codec: json}\n      left: {codec: json}\n",
+            "",
+        )
+        .replace("    outputs:\n      result: {codec: json}\n", "");
+    assert_eq!(
+        flow_frontends::validate_ordinary_yaml(&no_declarations)
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED_YAML_IMPLEMENTATION"
+    );
+    assert!(
+        flow_frontends::validate_ordinary_yaml(
+            &no_declarations.replace("output: right", "output: result")
+        )
+        .is_ok()
+    );
 }
 
 #[test]

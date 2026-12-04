@@ -331,12 +331,63 @@ Executable integration needs the following shared decisions:
    retained construction. Ordinary plan lowering and public orchestration
    still need to carry them into that boundary.
 
-Ordinary YAML admits `{task: producer, output: result}` and projects it to
-a task-only binding. It rejects a producer `outputs` field and a named
-`output: right`. Its Python lowering accepts only unadorned functions.
-YAML parity needs the existing parser and projection to preserve both
-per-slot codec declarations and the slot-qualified binding into the same
-checked ordinary plan.
+#### Named YAML Definition construction
+
+The passive named authoring adapter uses the bounded YAML parser and the
+same native Definition normalization and `ordinary_named::lower_definition`
+check as the Python fixture. For the same reviewed decorated Python
+implementations and construction context as above, declare:
+
+```yaml
+schema_version: 1
+dag_id: named_example
+producers:
+  producer:
+    callable: named_example.producer
+    outputs:
+      left: {codec: json}
+      right: {codec: json}
+  consumer:
+    callable: named_example.consumer
+    inputs:
+      payload: {task: producer, output: right}
+    outputs:
+      result: {codec: json}
+```
+
+`flow_frontends::validate_named_yaml` preserves each explicit codec and
+the exact `{task, output}` binding in a passive manifest. It does not
+import the callables. `flow_core::ordinary_named::yaml::lower_reviewed_definition`
+takes the YAML text, the reviewed implementation identity, environment,
+policy and resources, and the independently reviewed Definition-owned
+named-output and input ports. It lowers the binding and DATA edge without
+dropping the slot, checks the bounded named shape, and requires the exact
+checked Definition ID and both typed ports to match the review. The
+implementation identity describes the selected Python source, not the YAML
+document. The caller still owns authentication of the source and context.
+
+Each output independently declares required managed JSON v1. This slice
+does not accept optional outputs, other codecs, asset declarations or
+asset inputs. `result` is declared on the consumer, not an alias for a
+producer slot. Changing `right` to `left` is a different Definition and
+requires a different review. An asset output with the same owner and name
+is not the reviewed named port.
+
+This is **not** an installed dispatch route. The installed scalar YAML
+frontend still accepts `{task: producer, output: result}` as a task-only
+binding with undecorated functions, and refuses named slots and `outputs`
+declarations before producing a runnable plan.
+
+```sh
+cargo test --offline --locked -p flow-core -p flow-frontends \
+  --test ordinary_named --test ordinary_yaml --test asset_authoring -- --include-ignored
+```
+
+The test constructs the actual Python SDK Definition using local `python3`
+and checks full Definition equality, including both codec declarations and
+the exact `producer.right → consumer.payload` edge. It also checks malformed
+or missing slots, sibling and same-spelled asset-port substitutions, and
+the unchanged scalar/asset parser boundaries. Neither task body runs.
 
 The focused tests exercise real SDK construction, checked planner lowering
 and the bounded private SQLite journey:

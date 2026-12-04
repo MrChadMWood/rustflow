@@ -168,11 +168,12 @@ pub(crate) fn render(
     budget: &mut Budget,
     bytes: usize,
     limits: flow_model::Limits,
-    ordinary_source: Option<&str>,
+    projection: Option<crate::ordinary_yaml::Projection<'_>>,
 ) -> Result<String, Error> {
-    use crate::ordinary_yaml::{MAX_INPUTS, MAX_TASKS, named_python};
+    use crate::ordinary_yaml::{MAX_INPUTS, MAX_TASKS, Projection, named_python};
 
-    let ordinary = ordinary_source.is_some();
+    let ordinary = projection.is_some();
+    let named = matches!(projection, Some(Projection::Named));
     // Structural/schema work counts semantic visits. Output bytes retain their
     // independent response cap and remaining-parser-work admission in render.
     charge_tree(root, budget)?;
@@ -210,7 +211,13 @@ pub(crate) fn render(
     let Kind::Map(producers) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));
     };
-    let max_producers = if ordinary { MAX_TASKS } else { 1024 };
+    let max_producers = if named {
+        2
+    } else if ordinary {
+        MAX_TASKS
+    } else {
+        1024
+    };
     if producers.len() > max_producers || (ordinary && producers.is_empty()) {
         return Err(fail(node, "RESOURCE_LIMIT"));
     }
@@ -405,7 +412,9 @@ pub(crate) fn render(
         }
         let properties = fields(
             &entry.node,
-            if ordinary {
+            if named {
+                &["callable", "inputs", "outputs", "trigger_rule"]
+            } else if ordinary {
                 &["callable", "inputs", "after", "trigger_rule"]
             } else {
                 &[
@@ -419,7 +428,11 @@ pub(crate) fn render(
                     "branch",
                 ]
             },
-            &["callable"],
+            if named {
+                &["callable", "outputs"]
+            } else {
+                &["callable"]
+            },
         )?;
         let callable_node = &properties["callable"].node;
         let callable = text(callable_node)?;
@@ -456,7 +469,7 @@ pub(crate) fn render(
         if !flow_model::prepared_project::python_module(module)
             || !flow_model::prepared_project::python_module(function)
             || function.contains('.')
-            || (ordinary && (module != "tasks" || function != path))
+            || (ordinary && (function != path || (!named && module != "tasks")))
         {
             return Err(callable_error());
         }
@@ -561,7 +574,7 @@ pub(crate) fn render(
                             .ok_or_else(|| fail(&input.node, "YAML_REQUIRED_FIELD"))?
                             .node,
                     )?;
-                    if ordinary && output != "result" {
+                    if ordinary && !named && output != "result" {
                         return Err(fail(
                             &binding["output"].node,
                             "UNSUPPORTED_YAML_IMPLEMENTATION",
@@ -645,6 +658,30 @@ pub(crate) fn render(
             }
         }
         let mut producer = json!({"path":path,"module":module,"callable":function,"bindings":bindings,"assets":assets,"scope":scope,"after":after});
+        if named {
+            let outputs_node = &properties["outputs"].node;
+            let Kind::Map(outputs) = &outputs_node.kind else {
+                return Err(fail(outputs_node, "YAML_EXPECTED_MAPPING"));
+            };
+            if !(1..=2).contains(&outputs.len()) {
+                return Err(fail(outputs_node, "UNSUPPORTED_YAML_IMPLEMENTATION"));
+            }
+            let mut declarations = Vec::with_capacity(outputs.len());
+            for (name, output) in outputs {
+                charge(budget, 1)?;
+                if !named_python(name) {
+                    return Err(at_key(output, "UNSUPPORTED_IDENTIFIER_PROFILE"));
+                }
+                let declaration = fields(&output.node, &["codec"], &["codec"])?;
+                let codec = &declaration["codec"].node;
+                if text(codec)? != "json" {
+                    return Err(fail(codec, "UNSUPPORTED_YAML_IMPLEMENTATION"));
+                }
+                declarations.push(json!({"name":name,"codec":"json","codec_version":"1",
+                    "optional":false,"managed":true,"schema_id":null}));
+            }
+            producer["outputs"] = Value::Array(declarations);
+        }
         if let Some(rule) = trigger_rule {
             producer["trigger_rule"] = rule.into();
         }
@@ -709,7 +746,7 @@ pub(crate) fn render(
     }
     // The ordinary allowlists above checked the original clauses, including
     // empty declarations that the richer manifest may omit when normalized.
-    if let Some(source) = ordinary_source {
+    if let Some(Projection::Scalar(source)) = projection {
         return crate::ordinary_yaml::project(
             node,
             dag,
@@ -880,7 +917,12 @@ pub(crate) fn render(
             manifest["asset_graph"]["registered"] = Value::Array(registered);
         }
     }
-    let report = json!({"status":"ASSET_MANIFEST_VALIDATED","manifest":manifest,
+    let status = if named {
+        "NAMED_YAML_VALIDATED"
+    } else {
+        "ASSET_MANIFEST_VALIDATED"
+    };
+    let report = json!({"status":status,"manifest":manifest,
         "task_origins":{"coverage":"TASK_KEY_ANCHOR","paths":task_origins},
         "execution_authorized":false,"apply_authorized":false});
     let encoded =

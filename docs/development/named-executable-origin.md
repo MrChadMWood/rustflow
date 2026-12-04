@@ -588,7 +588,9 @@ missing peer pin or conflicting receipt refuses, not repairs.
 
 **Integration still required:** the installed `flow_sdk.local` parser and
 `wire::Plan` do not carry this retained selection, named slots or slot-qualified
-input; the YAML path projects `result` to a task-only binding. Wire the run
+input. The installed scalar YAML path projects `result` to a task-only
+binding; the separate [named YAML Definition](scopes/python.md#named-yaml-definition-construction)
+adapter preserves the exact slot but does not grant dispatch. Wire the run
 selector to the trusted retained construction and deployment approval, the
 existing native submit/claim/acceptance writers, a production-owned typed
 launch handoff with cutoff, and a public retained-reference adapter for passive
