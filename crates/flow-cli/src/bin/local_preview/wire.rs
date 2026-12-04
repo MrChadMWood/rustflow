@@ -97,10 +97,31 @@ pub struct Task {
         deserialize_with = "present_deferral"
     )]
     pub deferral: Option<DeferralContract>,
+    #[cfg(feature = "sqlite-semantic-yield-candidate")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_semantic_yield"
+    )]
+    pub semantic_yield: Option<SemanticYield>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub subsettable: bool,
+}
+
+#[cfg(feature = "sqlite-semantic-yield-candidate")]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticYield {
+    BytesV1,
+}
+
+#[cfg(feature = "sqlite-semantic-yield-candidate")]
+fn present_semantic_yield<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<SemanticYield>, D::Error> {
+    SemanticYield::deserialize(d).map(Some)
 }
 
 #[cfg(any(
@@ -348,6 +369,10 @@ impl Plan {
             all(test, feature = "sqlite-deferral-worker-test")
         ))]
         plan.validate_deferral(_deferral_candidate)?;
+        #[cfg(feature = "sqlite-semantic-yield-candidate")]
+        if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
+            return Err(Error::Contract);
+        }
         if plan.version != 1
             || plan.source.is_empty()
             || plan.source.len() > MAX_SOURCE_BYTES

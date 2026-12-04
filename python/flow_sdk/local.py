@@ -5,6 +5,7 @@ from bisect import bisect_right
 from collections import Counter
 from hashlib import sha256
 from importlib import metadata
+from inspect import CO_GENERATOR
 import io
 from itertools import islice
 import json
@@ -17,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tokenize
+from types import CodeType
 import warnings
 
 from ._local_object import descriptor as _codec_descriptor
@@ -56,6 +58,7 @@ _INPUT_LIMIT = 64
 _WIRE_LIMIT = 512 * 1024
 _ARTIFACT_LIMIT = 2 * 1024
 _MATERIALIZATION_ASSET_LIMIT = 4
+_SEMANTIC_YIELD_BYTES = "bytes_v1"
 _PLACEMENT_GROUP_LIMIT = 64
 _PLACEMENT_PROFILE_LIMIT = 32
 _PLACEMENT_FACT_LIMIT = 32
@@ -235,6 +238,7 @@ def task(
     assets=None,
     subsettable=False,
     output_codec=_OBJECT_OMITTED,
+    semantic_yield=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
 
@@ -282,6 +286,10 @@ def task(
         raise ValueError(_DEADLINE_VALUE_ERROR)
     if deferral is not None and (type(deferral) is not str or deferral != "checkpoint_v1"):
         raise ValueError("invalid private deferral contract")
+    if semantic_yield is not None and (
+        type(semantic_yield) is not str or semantic_yield != _SEMANTIC_YIELD_BYTES
+    ):
+        raise ValueError("invalid private semantic yield contract")
     if output_codec is not _OBJECT_OMITTED:
         _codec_descriptor(output_codec)
     if function is None:
@@ -306,7 +314,7 @@ def _declaration_error(node, message):
     return ValueError(f"line {node.lineno}: {message}")
 
 
-def _task_options(node, *, allow_deferral=False):
+def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
     options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
         return options
@@ -321,6 +329,15 @@ def _task_options(node, *, allow_deferral=False):
     for argument in node.keywords:
         option = argument.arg
         value = argument.value
+        if option == "semantic_yield" and allow_semantic_yield:
+            if (
+                option in seen or not isinstance(value, ast.Constant)
+                or value.value != _SEMANTIC_YIELD_BYTES
+            ):
+                raise _declaration_error(value, 'semantic_yield must be literal "bytes_v1"')
+            seen.add(option)
+            options[option] = value.value
+            continue
         if option == "deferral" and allow_deferral:
             if (
                 option in seen or not isinstance(value, ast.Constant)
@@ -550,18 +567,6 @@ def _imports(node, *, allow_deferral=False):
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
 
-def _function_nodes(node):
-    """Walk one function scope for yields (nested scopes do not make it a generator)."""
-    pending = list(node.body)
-    while pending:
-        child = pending.pop()
-        yield child
-        if not isinstance(
-            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-        ):
-            pending.extend(ast.iter_child_nodes(child))
-
-
 def _parse_source(source):
     if type(source) is not str or len(source.encode("utf-8")) > _SOURCE_LIMIT:
         raise ValueError("local source must be UTF-8 text up to 64 KiB")
@@ -584,9 +589,16 @@ def _parse_source(source):
     return tree, code
 
 
-def _plan(source, *, subset_parameter=None, allow_assets=True, allow_deferral=False):
+def _plan(
+    source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
+    allow_semantic_yield=False,
+):
     """Validate the entire module and DAG without running any source code."""
     tree, code = _parse_source(source)
+    generators = {
+        body.co_name for body in code.co_consts
+        if isinstance(body, CodeType) and body.co_flags & CO_GENERATOR
+    }
 
     bindings = {"__builtins__", "__name__", "__doc__"}
     functions = []
@@ -620,7 +632,10 @@ def _plan(source, *, subset_parameter=None, allow_assets=True, allow_deferral=Fa
             if node.decorator_list:
                 if len(node.decorator_list) != 1:
                     raise _declaration_error(node, "only one decorator is supported")
-                options = _task_options(node.decorator_list[0], allow_deferral=allow_deferral)
+                options = _task_options(
+                    node.decorator_list[0], allow_deferral=allow_deferral,
+                    allow_semantic_yield=allow_semantic_yield,
+                )
                 if "task" not in bindings:
                     raise _declaration_error(
                         node, "import task from flow_sdk.local before using it"
@@ -656,11 +671,12 @@ def _plan(source, *, subset_parameter=None, allow_assets=True, allow_deferral=Fa
                     raise _declaration_error(
                         node, "every task parameter needs exactly one input binding"
                     )
-                if any(
-                    isinstance(child, (ast.Yield, ast.YieldFrom))
-                    for child in _function_nodes(node)
-                ):
-                    raise _declaration_error(node, "generator tasks are unsupported")
+                if (node.name in generators) != ("semantic_yield" in options):
+                    raise _declaration_error(
+                        node,
+                        "generator tasks are unsupported"
+                        if node.name in generators else "semantic_yield requires a synchronous generator",
+                    )
                 if "assets" in options:
                     if not allow_assets:
                         raise _declaration_error(
@@ -2413,6 +2429,30 @@ def _materialization_graph(tasks):
             "multi-task materialize requires every follower to depend on the producer via after"
         )
     return producer, ordinary, predecessors
+
+
+def _semantic_yield_producer(tasks):
+    """Restrict the private contract to an all-required byte batch with scalar followers."""
+    producer, _, predecessors = _materialization_graph(tasks)
+    if (
+        producer.keys() != {"name", "inputs", "assets", "semantic_yield"}
+        or producer["semantic_yield"] != _SEMANTIC_YIELD_BYTES
+        or producer["inputs"] or predecessors or len(producer["assets"]) < 2
+        or any(
+            entry is not producer and entry.keys() != {"name", "inputs", "after"}
+            for entry in tasks
+        )
+    ):
+        raise ValueError("semantic_yield requires one root byte batch and ordinary followers")
+    return producer
+
+
+def _semantic_yield_plan(source):
+    """Build a private plan from source text; no public planner dispatches this contract."""
+    _, tasks = _plan(source, allow_semantic_yield=True)
+    entries = _task_entries(tasks)
+    _semantic_yield_producer(entries)
+    return {"version": 1, "source": source, "tasks": entries, "artifacts": True}
 
 
 def preview_materialization(source, *, asset=None, assets=None):

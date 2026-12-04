@@ -1,4 +1,4 @@
-"""Trusted test source, not a generator authoring API."""
+"""Trusted authored source for the private semantic yield process test."""
 
 import sqlite3
 from contextlib import closing
@@ -16,13 +16,21 @@ def mark(event):
         file.write(f"{event}\n")
 
 
-def yields():
+@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")
+def producer():
     from flow_sdk.local import _ARTIFACT_LIMIT
 
     mode = root().name
+    mark("producer entered")
     yield "ns:a", b"a"
     if mode == "duplicate":
         yield "ns:a", b"a"
+    if mode == "unknown":
+        yield "ns:c", b"c"
+    if mode == "wrong_type":
+        yield "ns:b", bytearray(b"b")
+    if mode == "wrong_shape":
+        yield ["ns:b", b"b"]
     if mode != "incomplete":
         yield "ns:b", b"b" * (_ARTIFACT_LIMIT - (mode != "overflow"))
 
@@ -38,38 +46,16 @@ def yields():
     mark("nothing accepted before terminal")
     if mode == "raises":
         mark("raise after both yields")
-        raise RuntimeError("private fixture exception after both records")
-
-
-def collect(records):
-    from flow_sdk.local import _ARTIFACT_LIMIT, _MATERIALIZATION_ASSET_LIMIT, _asset_key
-
-    # Per-yield portion of the seam. Keep bounded, ephemeral bytes only;
-    # _local_worker owns the exact declared-set check on the final dict.
-    outputs = {}
-    total = 0
-    for key, data in records:
-        if not _asset_key(key) or type(data) is not bytes:
-            raise ValueError("invalid materialization")
-        if key in outputs:
-            mark("duplicate refused")
-            raise ValueError("duplicate materialization")
-        total += len(data)
-        if len(outputs) >= _MATERIALIZATION_ASSET_LIMIT or total > _ARTIFACT_LIMIT:
-            mark("bound refused")
-            raise ValueError("materialization limit exceeded")
-        outputs[key] = data
-        mark(f"buffered {key} {len(data)}")
+        raise RuntimeError("private semantic yield exception after both records")
     mark("normally exhausted")
-    return outputs
-
-
-@task(assets=["ns:a", "ns:b"])
-def producer():
-    return collect(yields())
+    # The generator's return value is not a yielded record.
+    return {"ns:a": b"not accepted"}
 
 
 @task(after=["producer"])
 def follower():
+    with closing(sqlite3.connect((root() / "tasks.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT count(*) FROM accepted").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM outcome_outbox").fetchone() == (1,)
     mark("follower ran")
     return False

@@ -684,6 +684,6 @@ The installed SQLite materialization DAG fixture compares a successful batch
 with an exception after building the same batch. It checks the failed native
 receipt has no bundle, no asset bytes are published, and no success-dependent
 task is attempted. A separate case confirms the generator declaration is
-refused before execution. A separate [private R32-P07 fixture](../development/result-bundles.md#private-provisional-yield-handoff-r32-p07)
-proves buffered yields through native acceptance without enabling generator
-task declarations in the installed interface.
+refused before execution. A separate [private R32-P07 source candidate](../development/result-bundles.md#private-provisional-yield-handoff-r32-p07)
+verifies worker-owned buffering through native acceptance without enabling
+generator task declarations in the installed interface.

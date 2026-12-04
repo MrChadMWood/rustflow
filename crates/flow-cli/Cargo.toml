@@ -45,6 +45,8 @@ flow-store-postgres = { path = "../flow-store-postgres", features = ["unix-contr
 tokio-postgres = "=0.7.18"
 
 [features]
+# Private source-built selector for check-free SQLite semantic byte batches.
+sqlite-semantic-yield-candidate = []
 # Enables an explicit disposable transport fixture, not a shipped selector.
 remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
 # Compiles the private Linux flow-local worker fixture only in a test harness.

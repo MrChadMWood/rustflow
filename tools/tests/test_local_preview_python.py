@@ -20,6 +20,69 @@ _VALID = _IMPORT + "@task\ndef source():\n    return False\n"
 
 
 class LocalPlanning(unittest.TestCase):
+    def test_private_semantic_yield_requires_literal_and_actual_generator(self):
+        from flow_sdk import _local_worker
+
+        source = _IMPORT + textwrap.dedent('''\
+            @task(assets=["ns:b", "ns:a"], semantic_yield="bytes_v1")
+            def produce():
+                yield "ns:a", b"a"
+                yield "ns:b", b"b"
+        ''')
+        plan = local._semantic_yield_plan(source)
+        self.assertEqual(plan["tasks"], [{
+            "name": "produce", "inputs": {}, "assets": ["ns:a", "ns:b"],
+            "semantic_yield": "bytes_v1",
+        }])
+        with self.assertRaises(ValueError):
+            local._plan(source)
+        for invalid in [
+            source.replace('"bytes_v1"', '"bytes_" + "v1"'),
+            source.replace('"bytes_v1"', 'True'),
+            source.replace('def produce', 'async def produce'),
+            source.replace('    yield', '    return'),
+            source.replace(', "ns:a"', ''),
+            source.replace(', semantic_yield="bytes_v1"', ''),
+        ]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                local._semantic_yield_plan(invalid)
+
+        # Exact source plus selected slots, not source alone, authorizes collection.
+        with self.assertRaises(ValueError):
+            _local_worker._request(json.dumps({
+                "version": 1, "source": source, "task": "produce", "inputs": {},
+                "artifacts": True,
+            }).encode())
+
+    def test_yield_in_nested_function_default_still_makes_task_a_generator(self):
+        source = _IMPORT + textwrap.dedent('''\
+            @task
+            def produce():
+                def inner(value=(yield 1)):
+                    return value
+                return inner()
+        ''')
+        with self.assertRaisesRegex(ValueError, "generator tasks are unsupported"):
+            local._plan(source)
+
+    def test_ordinary_generator_return_is_never_iterated(self):
+        from flow_sdk import _local_worker
+
+        source = _IMPORT + textwrap.dedent('''\
+            def helper():
+                raise AssertionError("ordinary generator must not run")
+                yield "ns:a", b"a"
+
+            @task(assets=["ns:a", "ns:b"])
+            def produce():
+                return helper()
+        ''')
+        request = _local_worker._request(json.dumps({
+            "version": 1, "source": source, "task": "produce", "inputs": {},
+            "artifacts": True, "materialization_assets": ["ns:a", "ns:b"],
+        }).encode())
+        self.assertEqual(_local_worker._execute(*request), {"version": 1, "status": "failed"})
+
     def test_forward_bindings_and_source_bytes_are_pinned(self):
         source = textwrap.dedent('''\
             """Données."""
