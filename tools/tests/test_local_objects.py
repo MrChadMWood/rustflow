@@ -156,7 +156,10 @@ class ObjectTests(unittest.TestCase):
         ):
             for call in (
                 lambda: local.run(self.source, self.db),
-                lambda: local.run(self.source, postgres=True, artifact_root=self.root),
+                lambda: local.run(self.source, postgres=True),
+                lambda: local.run(self.source, postgres=True, artifact_root=self.root, max_attempts=1),
+                lambda: local.resume(self.source, postgres=True, artifact_root=self.root),
+                lambda: local.resume_linked(self.source, postgres=True, artifact_root=self.root),
                 lambda: local.resume(self.source, self.db),
                 lambda: local.materialize(self.source, self.db, artifact_root=self.root),
                 lambda: local.preview_materialization(self.source, asset="ns:a"),
@@ -175,6 +178,8 @@ class ObjectTests(unittest.TestCase):
                 with self.subTest(option=option), self.assertRaisesRegex(ValueError, "cannot share"):
                     local.run(self.source, self.db, artifact_root=self.root)
             self.source.write_text(_SOURCE.replace('output_codec="json"', 'output_codec="pickle"'))
+            with self.assertRaisesRegex(ValueError, "built-in JSON v1"):
+                local.run(self.source, postgres=True, artifact_root=self.root)
             with self.assertRaises(ValueError):
                 local.resume_linked(self.source, self.db, artifact_root=self.root)
             with self.assertRaises(ValueError):
@@ -182,11 +187,20 @@ class ObjectTests(unittest.TestCase):
             self.source.write_text(_SOURCE.replace(
                 'output_codec="json"', 'output_codec="json", retry={"delay_ms": 1}',
             ))
+            with self.assertRaisesRegex(ValueError, "without retries"):
+                local.run(self.source, postgres=True, artifact_root=self.root)
             with self.assertRaisesRegex(ValueError, "linked output_codec"):
                 local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
             with self.assertRaisesRegex(ValueError, "linked output_codec"):
                 local.resume_linked(self.source, self.db, artifact_root=self.root)
         self.source.write_text(_SOURCE)
+        with patch.object(local, "environment", side_effect=AssertionError):
+            args, frame = local._run_request(
+                self.source, None, 2, postgres=True, artifact_root=self.root,
+            )
+        self.assertEqual(args[:4], ["run", "--postgres", "--artifact-root", str(self.root)])
+        self.assertEqual(json.loads(frame)["tasks"][0]["output_codec"], _JSON)
+        self.assertIs(json.loads(frame)["artifacts"], True)
         opts = {"command": "resume", "artifact_root": self.root}
         for maximum in (None, 1):
             args, frame = local._run_request(self.source, self.db, 1, max_attempts=maximum, **opts)
@@ -578,6 +592,18 @@ def echo(obj):
                 report(invalid)
         with self.assertRaises(local.LocalCommandError):
             report(row, placement_revision=1)
+        for codec in (_JSON, {**_JSON, "id": "pickle"},
+                      {**_JSON, "id": "custom", "module": "example.codec"}):
+            item = {**row, "object": {**obj, "codec": codec}}
+            native = SimpleNamespace(
+                returncode=0, stdout=local._encode({"version": 1, "tasks": {"root": item}})
+            )
+            with patch.object(local, "_native", return_value=native):
+                if codec == _JSON:
+                    self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], row)
+                else:
+                    with self.assertRaises(local.LocalCommandError):
+                        local.inspect(postgres=True)
 
 
 if __name__ == "__main__":

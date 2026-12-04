@@ -78,7 +78,7 @@ pub(super) trait PreviewStore: TaskCommands {
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty, $submit:ident, $verify:ident, $renewal:literal) => {
+    ($store:ty, $submit:ident, $verify:ident, $renewal:literal, $object_error:path) => {
         impl PreviewStore for $store {
             const ORDINARY_RENEWAL: bool = $renewal;
 
@@ -161,10 +161,15 @@ macro_rules! impl_preview_store {
                     object_limit.unwrap_or(MAX_ARTIFACT_BYTES),
                     deadline,
                 )
-                .map_err(|error| match error.into() {
-                    error @ Error::CompletionStale => error,
-                    error if object_limit.is_some() => error,
-                    _ => Error::Artifact,
+                .map_err(|error| {
+                    if object_limit.is_some() {
+                        $object_error(error)
+                    } else {
+                        match error.into() {
+                            Error::CompletionStale => Error::CompletionStale,
+                            _ => Error::Artifact,
+                        }
+                    }
                 })
             }
 
@@ -218,8 +223,13 @@ fn submit_postgres(
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
 ) -> Result<()> {
-    if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() || objects.is_some() {
+    if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
+    }
+    if let Some(objects) = objects {
+        return store
+            .submit_local_json_plan(tasks, objects)
+            .map_err(Into::into);
     }
     store.submit_local_preview_plan(tasks).map_err(Into::into)
 }
@@ -237,8 +247,28 @@ fn verify_postgres(
     store.verify_local_preview_plan(tasks).map_err(Into::into)
 }
 
-impl_preview_store!(SqliteTaskStore, submit_sqlite, verify_sqlite, true);
-impl_preview_store!(PostgresTasks, submit_postgres, verify_postgres, false);
+impl_preview_store!(
+    SqliteTaskStore,
+    submit_sqlite,
+    verify_sqlite,
+    true,
+    Error::from
+);
+impl_preview_store!(
+    PostgresTasks,
+    submit_postgres,
+    verify_postgres,
+    false,
+    postgres_object_error
+);
+
+fn postgres_object_error(error: flow_store_postgres::Error) -> Error {
+    match error {
+        flow_store_postgres::Error::Rejected(Rejection::Stale) => Error::CompletionStale,
+        flow_store_postgres::Error::Artifact(_) => Error::Artifact,
+        other => other.into(),
+    }
+}
 
 impl From<CommandError> for Error {
     fn from(error: CommandError) -> Self {
@@ -502,6 +532,10 @@ impl SocketEndpoint {
         )?)
     }
 }
+
+#[cfg(test)]
+#[path = "postgres_local_json_fixture.rs"]
+mod postgres_local_json_fixture;
 
 #[cfg(test)]
 mod tests {

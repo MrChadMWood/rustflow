@@ -126,3 +126,58 @@ Raw local evidence: `/tmp/opencode/r32-pg-microbatch-83816b9b.JThkxX/observation
 with `fixture.log` and `provenance.log` in the same directory. The JSON includes
 the precise DAG and driver hashes, independent database identities, observed
 server settings, and per-repetition retained rows and counts.
+
+## Source-built strict JSON v1 successor boundary
+
+R32-M2-02 adds a PostgreSQL/local-CAS input to the existing ordinary runner,
+not another benchmark engine. `PostgresTasks::submit_local_json_plan` accepts a
+fresh unconfigured graph using only built-in JSON v1 descriptors and inline
+scalars. The existing immutable plan row stores the canonical descriptor
+prefixed with `rustflow/pg-local-json/v1` and a NUL byte. Its SHA-256 digest
+is pinned in the row and each invocation's output contract. Readback checks
+both identities; the unprefixed S3 encoding and its descriptor digest
+remain unchanged. This route does not authorize shared S3. Managed bytes are bounded by
+the retained codec limit, not the raw control-frame bytes limit. Verified CAS
+bytes and the native fence are both required for fresh acceptance; exact
+receipt replay and passive inspection do not require the bytes.
+The fixture is same-host and uses the existing bounded local PostgreSQL
+attempt window and an operator-owned CAS. It is not a renewable-lease,
+independent-host, restore, or crash-durability result.
+
+To exercise the consumer boundary with a source-built engine and stock Python:
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/rf-pg-json.XXXXXX)
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS=1
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo build --locked --offline -p flow-cli --bin flow-local
+cargo test --locked --offline -p flow-cli --bin flow-local --no-run \
+  >"$scratch/build.log" 2>&1
+# Use the exact test executable printed by Cargo, not target/debug/flow-local.
+test_binary=$(sed -n 's/.*Executable unittests .* (\(.*\))/\1/p' "$scratch/build.log")
+python3.14 -B tools/ordinary_postgres_json_fixture.py "$test_binary" \
+  --source-native "$CARGO_TARGET_DIR/debug/flow-local" --temp-parent "$scratch"
+```
+
+The fixture runs the same generic ordinary worker loop in a two-worker
+candidate, plus explicit attempt-boundary cases. The stock SDK decodes `False`
+from the producer and returns an exact JSON value containing `null` and a 4 KiB
+field. It checks pinned predecessor and accepted receipt metadata, removes CAS
+from its configured location for read-only inspection after workers stop,
+and demonstrates exact replay without the producer blob. Changed bytes of the
+same length refuse before consumer execution; cancellation after staging
+refuses the stale fence. Neither case fabricates a successful receipt. The
+fixture removes the local tag and adds it to an untagged S3 plan, checking
+that retained inspection and replay refuse both with the original digest
+and with the substituted provider's digest. Fresh failure acceptance also
+refuses a stripped tag. The fixture faults a disposable row as admin; the
+normal immutability trigger remains in place.
+
+The source-built CLI and SDK run the same public fresh selector
+(`run --postgres --artifact-root`) over the existing engine and compare exact
+accepted bytes, independently computed provider pins, and read-only reports
+with the engine stopped. SDK and direct native refusal controls check the
+unsupported execution routes before connecting or initializing CAS. Object
+restore is also refused. This is not matching installed wheel evidence and
+does not replace the historical installed refusal or qualify parity or
+performance.

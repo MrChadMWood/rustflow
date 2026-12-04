@@ -288,7 +288,7 @@ impl PostgresTasks {
                 lock_invocation(tx, id)?.ok_or(Error::Invariant)?;
                 preview_materialization::verify_route(tx, &self.deployment, id, &head)?;
             }
-            replay_completion(
+            let prior = replay_completion(
                 tx,
                 &self.deployment.namespace,
                 completion,
@@ -297,7 +297,9 @@ impl PostgresTasks {
                 None,
                 false,
             )?
-            .ok_or(Error::Invariant)
+            .ok_or(Error::Invariant)?;
+            ordinary_object::validate_replay(tx, &self.deployment, completion, Some(bundle), true)?;
+            Ok(prior)
         })
     }
 
@@ -383,7 +385,7 @@ impl<'a> PreparedAcceptance<'a> {
                         && bundle.is_none()
                         && capture.is_none()
                         && confirmation.is_none()))
-                && bundle.and_then(preview_artifact).is_some()
+                && bundle.and_then(bundle::local_return).is_some()
                     == (route == Evidence::VerifiedLocalReturn)
                 && bundle.and_then(preview_outputs).is_some()
                     == (route == Evidence::VerifiedLocalMaterialization)
@@ -558,7 +560,7 @@ impl<'a> PreparedAcceptance<'a> {
             (None, None) => (),
             _ => return Err(Rejection::Conflict.into()),
         }
-        ordinary_object::validate_completion(
+        let object_plan = ordinary_object::validate_completion(
             tx, deployment, invocation, completion, bundle, ordinary,
         )?;
         if let Some(head) = materialization_head {
@@ -589,7 +591,10 @@ impl<'a> PreparedAcceptance<'a> {
                 return Err(Rejection::Conflict.into());
             }
         } else if route == Evidence::VerifiedLocalReturn {
-            bundle::validate_artifact_invocation(tx, invocation)?;
+            if !object_plan {
+                validate(bundle.and_then(preview_artifact).is_some())?;
+                bundle::validate_artifact_invocation(tx, invocation)?;
+            }
         } else if deployment.namespace == NAMESPACE
             && id.run == RUN
             && invocation.invocation.output_contract == artifact_output_contract()

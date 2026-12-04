@@ -712,10 +712,12 @@ class LocalCommands(unittest.TestCase):
             with self.assertRaises(SystemExit) as help_exit:
                 _local_cli.main(["run", "--help"])
         self.assertEqual(help_exit.exception.code, 0)
-        self.assertIn("--workers {1,2}", output.getvalue())
+        help_text = " ".join(output.getvalue().split())
+        self.assertIn("--workers {1,2}", help_text)
+        self.assertIn("(--db PATH | --postgres | --retained NAME)", help_text)
         self.assertIn(
-            "(--db PATH | --postgres | --retained NAME)",
-            " ".join(output.getvalue().split()),
+            "--postgres and --artifact-root support built-in JSON v1 task objects",
+            help_text,
         )
         with (
             contextlib.redirect_stderr(io.StringIO()),

@@ -214,6 +214,10 @@ def main(argv=None):
         backend = _add_backend(command, db_help=db_help)
         if verb == "run":
             run = command
+            run.epilog = (
+                "Fresh unconfigured runs with --postgres and --artifact-root support "
+                "built-in JSON v1 task objects without retries or --max-attempts."
+            )
             backend.add_argument(
                 "--retained", metavar="NAME", action="append",
                 help="launch one owner-approved retained named execution (Linux SQLite)",
