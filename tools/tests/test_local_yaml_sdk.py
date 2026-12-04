@@ -123,6 +123,29 @@ class LocalYamlSDK(unittest.TestCase):
             "--workers", "2",
         ]), 1)
 
+    def test_selected_and_linked_commands_reuse_exact_run_frame(self):
+        for postgres, rerun_command in ((False, "rerun"), (True, "rerun-postgres")):
+            with self.subTest(postgres=postgres):
+                database = None if postgres else self.db
+                _, original = local._run_request(
+                    self.source, database, 1, postgres=postgres, yaml=self.yaml,
+                    command="resume",
+                )
+                rerun_args, rerun_frame = local._rerun_request(
+                    self.source, database, ["join"], None, yaml=self.yaml,
+                    postgres=postgres, dry_run=True, workers=1,
+                    include_downstream=False, include_upstream=True,
+                )
+                resume_args, resume_frame = local._resume_linked_request(
+                    self.source, database, 1, postgres=postgres, yaml=self.yaml,
+                )
+                self.assertEqual(rerun_args[0], rerun_command)
+                self.assertIn("--dry-run", rerun_args)
+                self.assertEqual(resume_args[0], "resume-linked")
+                self.assertEqual(rerun_frame, original)
+                self.assertEqual(resume_frame, original)
+        self.assertFalse(self.db.exists())
+
     def test_lowering_refuses_with_original_coordinates_before_run(self):
         cases = (
             ("def missing(): return None", r"YAML line 9, column 3: task needs"),
@@ -177,14 +200,22 @@ class LocalYamlSDK(unittest.TestCase):
             ):
                 with self.subTest(execute=execute, args=args), self.assertRaises(ValueError):
                     execute(self.source, self.db, yaml=self.yaml, **args)
-        for verb, options in (
-            ("resume-linked", ["--db", str(self.db), "--repair-source", "repair.py"]),
-            ("rerun", ["--from-db", str(self.db), "--task", "root", "--dry-run"]),
-            ("materialize", ["--asset", "key", "--dry-run"]),
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            _local_cli.main([
+                "materialize", str(self.source), "--yaml", str(self.yaml),
+                "--asset", "key", "--dry-run",
+            ])
+        self.assertEqual(error.exception.code, 2)
+        for args in ({"repair_source": "repair.py"}, {"artifact_root": "ignored"}):
+            with self.subTest(linked=args), self.assertRaisesRegex(ValueError, "YAML execution"):
+                local.resume_linked(self.source, self.db, yaml=self.yaml, **args)
+        for args, diagnostic in (
+            ({"repair_source": "repair.py", "repair_task": "root"}, "YAML execution"),
+            ({"artifact_root": "ignored"}, "YAML execution"),
+            ({"assets": ["sales:daily"]}, "YAML rerun supports task selection only"),
         ):
-            with self.subTest(verb=verb), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                _local_cli.main([verb, str(self.source), "--yaml", str(self.yaml), *options])
-            self.assertEqual(error.exception.code, 2)
+            with self.subTest(rerun=args), self.assertRaisesRegex(ValueError, diagnostic):
+                local.rerun(self.source, self.db, ["root"], dry_run=True, yaml=self.yaml, **args)
         for verb in ("run", "resume"):
             for extras, diagnostic in (
                 (["--artifact-root", "private-path-not-in-output"], "YAML execution"),

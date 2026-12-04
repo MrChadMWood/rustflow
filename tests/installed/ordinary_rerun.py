@@ -172,7 +172,13 @@ def C(b):
     assert type(b) is int and b == 41
     if Path("lose-c").exists():
         os._exit(23)
-    return b + 1'''.replace(b"\n", b"\r\n")
+    return b + 1
+
+
+def D(b):
+    record("D")
+    assert type(b) is int and b == 41
+    return b + 2'''.replace(b"\n", b"\r\n")
 
 YAML_DAG = b"""\
 schema_version: 1
@@ -186,6 +192,10 @@ producers:
       a: {task: A, output: result}
   C:
     callable: tasks.C
+    inputs:
+      b: {task: B, output: result}
+  D:
+    callable: tasks.D
     inputs:
       b: {task: B, output: result}
 """.replace(b"\n", b"\r\n")
@@ -204,7 +214,7 @@ try:
             options["dry_run"] = True
         else:
             options["target_database" if postgres else "db"] = destination[0]
-        report = local.rerun(source, yaml=yaml, tasks=["C"], include_upstream=True, **options)
+        report = local.rerun(source, yaml=yaml, tasks=["C", "D"], include_upstream=True, **options)
     else:
         options = {"postgres": postgres} if postgres else {"db": database}
         report = local.resume_linked(source, yaml=yaml, **options)
@@ -361,7 +371,10 @@ def check_yaml_linked(root, flow, python, env, *, postgres=None, read_facts=fact
     original = invoke("YAML original", [flow, "run", *authoring, *storage(parent)], code=1)
     check_report(
         original,
-        {"A": ("succeeded", False), "B": ("failed", NO_VALUE), "C": ("blocked", NO_VALUE)},
+        {
+            "A": ("succeeded", False), "B": ("failed", NO_VALUE),
+            "C": ("blocked", NO_VALUE), "D": ("blocked", NO_VALUE),
+        },
     )
     effects = {"A": 1, "B": 1}
     check_effects(cwd, effects)
@@ -404,7 +417,7 @@ def check_yaml_linked(root, flow, python, env, *, postgres=None, read_facts=fact
                 "unsupported YAML combination returned a rerun report")
 
     dry = json.loads(invoke("YAML CLI dry-run", dry_args))
-    lineage = check_plan(dry, identity, revision, ["B", "C"], {"B": {"A": receipts["A"]}})
+    lineage = check_plan(dry, identity, revision, ["B", "C", "D"], {"B": {"A": receipts["A"]}})
     require(
         json.loads(invoke("YAML SDK upstream dry-run", sdk("rerun", parent))) == dry,
         "YAML CLI downstream and SDK upstream disagree",
@@ -431,22 +444,22 @@ def check_yaml_linked(root, flow, python, env, *, postgres=None, read_facts=fact
         )
         return target_id, target_run, target_revision, success
 
-    complete = {"B": ("succeeded", 41), "C": ("succeeded", 42)}
+    complete = {"B": ("succeeded", 41), "C": ("succeeded", 42), "D": ("succeeded", 43)}
     report(invoke("YAML SDK execute", sdk("rerun", parent, target)), complete)
-    completed_facts = linked_facts(target, {"B", "C"})
-    check_effects(cwd, {"A": 1, "B": 2, "C": 1})
+    completed_facts = linked_facts(target, complete)
+    check_effects(cwd, {"A": 1, "B": 2, "C": 1, "D": 1})
 
-    # C cannot enter until B's acceptance is durable. Lose C after its
-    # observable effect; restarting must preserve B, not repeat uncertain C.
+    # One worker starts C before D, after their shared B input is durable.
+    # Losing C leaves D queued, while restarting must not repeat B or C.
     lose_c = cwd / "lose-c"
     lose_c.touch()
     invoke("lose final YAML worker", [*select, *destination(interrupted)], code=2)
     lose_c.unlink()
-    held = {**complete, "C": ("held", NO_VALUE)}
+    held = {**complete, "C": ("held", NO_VALUE), "D": ("pending", NO_VALUE)}
     report(invoke("inspect interrupted YAML", [flow, "inspect", *storage(interrupted)],
                   at=interrupted), held)
     stopped_facts = linked_facts(interrupted, {"B"})
-    effects = {"A": 1, "B": 3, "C": 2}
+    effects = {"A": 1, "B": 3, "C": 2, "D": 1}
     check_effects(cwd, effects)
     require(snapshot(parent) == retained, "linked executions changed YAML parent history")
     if postgres:
@@ -480,14 +493,21 @@ def check_yaml_linked(root, flow, python, env, *, postgres=None, read_facts=fact
     require(imports.read_bytes() == imported, "linked refusal imported Python")
     check_effects(cwd, effects)
 
-    report(invoke("YAML CLI reopen after worker loss", resume(interrupted),
-                  at=interrupted, code=1), held)
-    report(invoke("YAML SDK reopen after worker loss", sdk("resume", interrupted),
-                  at=interrupted, code=1), held)
+    resumed = {**complete, "C": ("held", NO_VALUE)}
+    report(invoke("YAML CLI continues queued task", resume(interrupted),
+                  at=interrupted, code=1), resumed)
+    continued = linked_facts(interrupted, {"B", "D"})
+    require(continued[:3] == stopped_facts[:3], "continuation changed linked identity")
+    require(continued[3]["B"] == stopped_facts[3]["B"], "continuation replaced B's receipt")
+    effects["D"] += 1
+    check_effects(cwd, effects)
+    imported = imports.read_bytes()
+    report(invoke("YAML SDK reopens continued target", sdk("resume", interrupted),
+                  at=interrupted, code=1), resumed)
     report(invoke("YAML CLI reopen completed target", resume(target), at=target), complete)
     report(invoke("YAML SDK reopen completed target", sdk("resume", target), at=target), complete)
-    require(linked_facts(interrupted, {"B"}) == stopped_facts, "interrupted receipt changed")
-    require(linked_facts(target, {"B", "C"}) == completed_facts, "completed receipts changed")
+    require(linked_facts(interrupted, {"B", "D"}) == continued, "continued receipts changed")
+    require(linked_facts(target, complete) == completed_facts, "completed receipts changed")
     require(imports.read_bytes() == imported, "linked reopen imported Python without eligible work")
     require(source.read_bytes() == YAML_PYTHON and manifest.read_bytes() == YAML_DAG,
             "authoring bytes were rewritten")
