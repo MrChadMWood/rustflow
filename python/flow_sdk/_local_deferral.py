@@ -1,4 +1,4 @@
-"""Private source-only cooperative deferral authoring and lifecycle."""
+"""Private cooperative deferral authoring and source-fixture lifecycle."""
 
 from .local import (
     _absolute_path,
@@ -41,23 +41,26 @@ def _execution_plan(path):
     return {"version": 1, "source": source, "tasks": _task_entries(tasks)}
 
 
-def _invoke(command, db, *, engine, source=None, workers=1):
-    engine = _absolute_path(engine, "candidate requires an absolute engine path",
-                            require_absolute=True)
+def _request(command, db, *, source=None, workers=1, package=False):
     arguments = ["--db", _db_path(db)]
     running = command != "inspect"
     if running:
         if type(workers) is not int or workers not in (1, 2):
             raise ValueError("workers must be 1 or 2")
-        args = _execution_args(command, arguments, workers)
+        args = ([command, *arguments, "--workers", str(workers)] if package else
+                _execution_args(command, arguments, workers))
         frame = _encode(_execution_plan(source))
     else:
         args, frame = [command, *arguments], None
-    return _report(
-        _native((["__sqlite_deferral_candidate", *args], frame), capture=True, _engine=engine),
-        running=running,
-        _allow_deferral=True,
-    )
+    return ["__sqlite_deferral_candidate", *args], frame
+
+
+def _invoke(command, db, *, engine, source=None, workers=1):
+    engine = _absolute_path(engine, "candidate requires an absolute engine path",
+                            require_absolute=True)
+    request = _request(command, db, source=source, workers=workers)
+    return _report(_native(request, capture=True, _engine=engine),
+                   running=command != "inspect", _allow_deferral=True)
 
 
 def run(source, db, *, engine, workers=1):

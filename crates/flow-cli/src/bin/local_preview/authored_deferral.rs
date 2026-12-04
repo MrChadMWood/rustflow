@@ -1,4 +1,4 @@
-//! Source-only authored worker transport; the ordinary loop owns transitions.
+//! Private authored worker transport; the ordinary loop owns transitions.
 use super::{
     super::{
         AttemptResult, Entry, check_claim, predecessor_bundle,
@@ -47,8 +47,12 @@ fn send(python: &Path, frame: &serde_json::Value, lease_until_ms: i64) -> Result
         local: Instant::now() + PIPE_LIMIT,
         unix_ms: lease_until_ms,
     };
+    #[cfg(not(feature = "sqlite-deferral-package-candidate"))]
+    let launch = Launch::Direct(python);
+    #[cfg(feature = "sqlite-deferral-package-candidate")]
+    let launch = Launch::DeferralPackage(python);
     exchange(
-        Launch::Direct(python),
+        launch,
         MODULE,
         &frame,
         vec![],
