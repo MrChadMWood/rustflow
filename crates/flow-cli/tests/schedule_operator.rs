@@ -268,7 +268,10 @@ fn operator_journey(binary: &Path, group: &str) {
         .unwrap();
     assert_eq!(&run_binding.request, request);
     let root = cut.invocation(&run_binding.id).unwrap();
-    assert_eq!(reopened.ready(None, 8).unwrap().ready, [root.id.clone()]);
+    assert_eq!(
+        reopened.ready(None, 8).unwrap().ready,
+        std::slice::from_ref(&root.id)
+    );
     assert_eq!(
         wake,
         json!({
