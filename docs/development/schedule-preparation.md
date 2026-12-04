@@ -349,10 +349,13 @@ target; a logical run lookup alone cannot prove that link.
 
 `wheel_installed_public_manual_schedule_handoff` calls the installed console
 script and consumes its returned selector. It compares the exact evaluation,
-request, cut, and root against an independently reopened SQLite store and checks
-duplicate and conflicting requests and resolution after cancellation frees the
-slot. This covers a focused manual-wake slice of R32-E, R32-S16, R32-P10 and
-R32-P11.
+request, cut, and root against an independently reopened SQLite store. It checks
+duplicate wakes, invalid or mismatched inputs, refusal of a crossed selector,
+inconclusive resolution after cancellation frees the slot, and exact admission
+read-back after a discarded reply to a later explicit wake. View the maintained
+R32-E, R32-S16, R32-P10 and R32-P11 bindings with
+`python3 -B tools/project.py task R32-M4-05 --tests`. These register the focused
+public check; catalog lookup doesn't execute it or qualify the source cut.
 
 #### Exact-wheel checks for the schedule and ordered inbox operators
 
@@ -402,12 +405,13 @@ print(binary)
 PY
 )
 sha256sum -- "$1" "$FLOW_LOCAL"
+FLOW="$SCRATCH/venv/bin/flow"
 mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/public-tmp" "$SCRATCH/inspection-tmp" "$SCRATCH/ordered-tmp"
 RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/schedule-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
   wheel_installed_operator_wake_and_read_only_resolution -- --ignored --exact
-RF_M405_INSTALLED_FLOW="$SCRATCH/venv/bin/flow" \
+RF_M405_INSTALLED_FLOW="${FLOW:?set FLOW to the exact wheel-installed console script}" \
   TMPDIR="$SCRATCH/public-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
   wheel_installed_public_manual_schedule_handoff -- --ignored --exact

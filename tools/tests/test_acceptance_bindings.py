@@ -1,7 +1,8 @@
 """Acceptance bindings describe checks; catalog inspection never executes them."""
 import json
+import unittest
 
-from test_maintained_contracts import ACCEPTANCE, CatalogFixture, WORK_ITEMS, command
+from test_maintained_contracts import ACCEPTANCE, ROOT, CatalogFixture, WORK_ITEMS, command
 
 
 class AcceptanceBindings(CatalogFixture):
@@ -77,3 +78,29 @@ class AcceptanceBindings(CatalogFixture):
         self.assertEqual(report['contract']['implementation_status'], 'IN_PROGRESS')
         self.assertEqual(report['acceptance_rows'][0]['verification_status'], 'BLOCKED')
         self.assertEqual(report['product_qualification'], 'NOT_RUN')
+
+
+class PublicScheduleBinding(unittest.TestCase):
+    def test_task_report_selects_the_exact_installed_public_handoff(self):
+        result = command(ROOT, 'task', 'R32-M4-05', '--tests')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['product_qualification'], 'NOT_RUN')
+
+        registered = {row['acceptance_id']: row['current_binding']
+                      for row in report['acceptance_rows']}
+        case = 'wheel_installed_public_manual_schedule_handoff'
+        target = ROOT / 'crates/flow-cli/tests/schedule_operator.rs'
+        # An --exact filter can silently run zero tests if the ignored test is
+        # renamed. Check the registered selector without invoking Cargo.
+        self.assertRegex(target.read_text(), rf'#\[ignore = "[^"]+"\]\s+fn {case}\(\)')
+        expected = (
+            'RF_M405_INSTALLED_FLOW="${FLOW:?set FLOW to the exact wheel-installed console script}" '
+            f'cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator {case} '
+            '-- --ignored --exact'
+        )
+        for acceptance_id in ('R32-E', 'R32-S16', 'R32-P10', 'R32-P11'):
+            with self.subTest(acceptance_id=acceptance_id):
+                binding = registered[acceptance_id]
+                self.assertEqual(binding['command'], expected)
+                self.assertIn('verified exact-source Linux release wheel', binding['inputs'])

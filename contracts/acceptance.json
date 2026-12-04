@@ -129,7 +129,12 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator wheel_installed_public_manual_schedule_handoff -- --ignored --exact",
+        "covers": "The installed public flow schedule wake-once accepts an exact evaluation and admits one root on a provisioned SQLite deployment. Inspect consumes the returned evaluation/request pair and verifies the retained observation cut and full target pins. Read-only resolve recovers exact retained identity or reports each side inconclusive without admitting work. Duplicate wake does not create another run; used handoff, nonprivate profile, unregistered trigger, missing or regressed cut, changed incarnation or schedule pin, and crossed inspection keys are refused.",
+        "limitations": "One trusted manual operator and a pinned UTC calendar on Linux SQLite. The lost reply is deliberately discarded, not a two-node race or process crash. No sensors, backfills, DST, timer/reconnect behavior, fairness, task dispatch, PostgreSQL or restore qualification.",
+        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required; the test provisions its own SQLite deployment."
+      },
       "adjustments": [
         "Exercise duplicate evaluator/schedule requests, restart and missed startup/reconnect hints with stable durable occurrence/request identities. Verify bounded admission, useful fairness between finite automation/backfill and independent ordinary work, time-based eligibility without a new notification, and the documented all-off/no-progress behavior through the common task engine."
       ]
@@ -584,7 +589,12 @@
         "R32-M4-05"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator wheel_installed_public_manual_schedule_handoff -- --ignored --exact",
+        "covers": "The installed public manual wake uses a provisioned inclusive UTC cut. Inspect returns that exact retained cut for the selected tick; a missing or regressed cut is refused and a same-cut duplicate produces no new candidate.",
+        "limitations": "Only the manual-cut slice on Linux SQLite with a pinned UTC calendar. No DST transitions, downtime catch-up/skip/coalescing or missed-deadline policy, timers, PostgreSQL or restore qualification.",
+        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required; the test provisions its own SQLite deployment."
+      }
     },
     {
       "acceptance_id": "R32-S17",
@@ -1780,7 +1790,12 @@
         "R32-M4-05"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator wheel_installed_public_manual_schedule_handoff -- --ignored --exact",
+        "covers": "A second installed manual wake accepts day two but returns waiting while the first root holds the slot. Resolve reports retained acceptance and inconclusive admission even after pre-dispatch cancellation frees the slot; it does not create a root or replace the retained commands. A later explicit wake on a fresh handoff can admit the original pending request.",
+        "limitations": "One pending schedule request on Linux SQLite. No evaluator/dispatcher crash injection, general request-backlog coverage, task execution, timers, PostgreSQL or restore qualification.",
+        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required; the test provisions its own SQLite deployment."
+      }
     },
     {
       "acceptance_id": "R32-P11",
@@ -1798,7 +1813,12 @@
         "R32-M4-05"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator wheel_installed_public_manual_schedule_handoff -- --ignored --exact",
+        "covers": "Discard a later installed wake reply after admission, then resolve that handoff to the same request and invocation as an independently reopened SQLite store. With no new evaluation on that wake, acceptance remains inconclusive. On the original handoff, a repeat wake is refused and inspect accepts the exact pair recovered from retained admission evidence.",
+        "limitations": "Lost caller reply after an atomic SQLite schedule admission, not failure between separate run creation and an internal dispatcher acknowledgement. No process crash, task dispatch, timers, PostgreSQL or restore qualification.",
+        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required; the test provisions its own SQLite deployment."
+      }
     },
     {
       "acceptance_id": "R32-P12",
