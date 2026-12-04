@@ -21,7 +21,7 @@ fn conflict<T: std::fmt::Debug>(result: Result<T>) {
     );
 }
 
-fn fixture(name: &str) -> (Scratch, PathBuf, SqliteTaskStore) {
+pub(super) fn fixture(name: &str) -> (Scratch, PathBuf, SqliteTaskStore) {
     let scratch = Scratch::new(name);
     let path = scratch.path().join("native.sqlite");
     let store = SqliteTaskStore::initialize(&path, local_preview::NAMESPACE).unwrap();
@@ -65,7 +65,7 @@ fn assert_rolled_back(store: &SqliteTaskStore, id: &InvocationId, operation: &St
 }
 
 #[test]
-fn mapped_format_73_requires_exact_version_and_schema() {
+fn mapped_format_requires_exact_version_and_schema() {
     let (_scratch, path, store) = fixture("mapped-format");
     let version = || {
         store
@@ -73,8 +73,11 @@ fn mapped_format_73_requires_exact_version_and_schema() {
             .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
             .unwrap()
     };
-    assert_eq!(version(), 73);
-    for other in [70, 72] {
+    assert_eq!(version(), FORMAT_VERSION);
+    for other in [70, 72, 73, 74]
+        .into_iter()
+        .filter(|v| *v != FORMAT_VERSION)
+    {
         store
             .conn
             .pragma_update(None, "user_version", other)
@@ -89,11 +92,19 @@ fn mapped_format_73_requires_exact_version_and_schema() {
         ));
         assert_eq!(version(), other);
     }
-    store.conn.pragma_update(None, "user_version", 73).unwrap();
-    assert!(SqliteTaskStore::open_read_only(&path).is_ok());
     store
         .conn
-        .execute_batch("DROP TRIGGER mapped_attempt_refused")
+        .pragma_update(None, "user_version", FORMAT_VERSION)
+        .unwrap();
+    assert!(SqliteTaskStore::open_read_only(&path).is_ok());
+    let trigger = if cfg!(feature = "sqlite-mapped-claim-candidate") {
+        "mapped_attempt_first"
+    } else {
+        "mapped_attempt_refused"
+    };
+    store
+        .conn
+        .execute_batch(&format!("DROP TRIGGER {trigger}"))
         .unwrap();
     assert!(matches!(
         SqliteTaskStore::open(&path),
@@ -156,16 +167,24 @@ fn mapped_exact_replay_is_guarded_across_reopen_and_existing_overlap() {
         Err(CommandError::Rejected(Rejection::Invalid))
     ));
     assert_eq!(peer.recover_expired(id).unwrap(), Recovery::NotExpired);
+    // Format 73 refuses even the first insert. The successor's SQL checks
+    // structure only; at the common claim seam the exact typed proof is required.
+    let refused_epoch = if cfg!(feature = "sqlite-mapped-claim-candidate") {
+        2
+    } else {
+        1
+    };
     let attempt = peer.conn.execute(
         "INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, state)
-         VALUES ('forbidden', ?1, ?2, ?3, 1, ?4, ?5, ?6, 'dispatch')",
+         VALUES ('forbidden', ?1, ?2, ?3, ?7, ?4, ?5, ?6, 'dispatch')",
         params![
             id.run,
             id.revision,
             id.task,
             deployment.incarnation,
             worker,
-            now(&peer.conn).unwrap() + 60_000
+            now(&peer.conn).unwrap() + 60_000,
+            refused_epoch
         ],
     );
     assert_eq!(

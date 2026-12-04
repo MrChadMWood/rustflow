@@ -44,7 +44,10 @@ pub(super) enum ClaimRoute<'a> {
     #[cfg(all(
         test,
         target_os = "linux",
-        feature = "sqlite-mapped-admission-candidate"
+        any(
+            feature = "sqlite-mapped-admission-candidate",
+            feature = "sqlite-mapped-claim-candidate"
+        )
     ))]
     MappedFixture(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
@@ -85,7 +88,10 @@ enum AttemptOrigin<'a> {
     #[cfg(all(
         test,
         target_os = "linux",
-        feature = "sqlite-mapped-admission-candidate"
+        any(
+            feature = "sqlite-mapped-admission-candidate",
+            feature = "sqlite-mapped-claim-candidate"
+        )
     ))]
     MappedFixture(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(target_os = "linux")]
@@ -224,7 +230,7 @@ impl SqliteTaskStore {
             #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
             let ordinary = ordinary || deferred.is_some();
             let origin = match &route {
-                #[cfg(all(test, target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+                #[cfg(all(test, target_os = "linux", any(feature = "sqlite-mapped-admission-candidate", feature = "sqlite-mapped-claim-candidate")))]
                 ClaimRoute::MappedFixture(binding) => Some(AttemptOrigin::MappedFixture(binding)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
@@ -581,7 +587,10 @@ fn begin_attempt_until(
         #[cfg(all(
             test,
             target_os = "linux",
-            feature = "sqlite-mapped-admission-candidate"
+            any(
+                feature = "sqlite-mapped-admission-candidate",
+                feature = "sqlite-mapped-claim-candidate"
+            )
         ))]
         Some(AttemptOrigin::MappedFixture(binding)) => {
             if epoch != 1 || private_admitted || gate.is_some() || placement_revision.is_some() {

@@ -1,9 +1,11 @@
-# Private mapped claim successor proposal
+# Private SQLite mapped claim and hold
 
 This is a claim/hold contract for the bounded S11/S15 fixture, not an execution
 route or acceptance of either full case. [Format 73](scopes/store.md#private-sqlite-mapped-admission-format-73)
 remains epoch-zero-only. Even a valid fixture proof cannot claim its row on that
-format. No persistent successor format number or implementation is approved here.
+format. The isolated Linux format-74 successor is selected only by the
+`flow-store/sqlite-mapped-claim-candidate` feature. Formats 72, 73 and 74 are
+mutually exclusive. There is no migration, and the default remains format 70.
 
 ## Authority
 
@@ -42,34 +44,34 @@ format. No persistent successor format number or implementation is approved here
    overlapping writer. A declaration alone is not a lock. Commit one native
    epoch-one attempt, invocation transition and reservation together or none.
 
-The private test hooks into the same attempt-insert seam as
-`claim_local_executable_origin`; it uses the ordinary scoped reservation and
-hold implementation. The laboratory imports real committed format-73 rows into
-an unversioned in-memory database, not a migrated or attachable successor. The
-test harness's second independently checked loader file is a trusted fixture
-handoff only; it does not implement a production verifier or authenticate IPC.
+The format-74 fixture admits directly into a fresh, versioned SQLite WAL file
+and uses the same attempt-insert seam as `claim_local_executable_origin`.
+Format 73 retains its separate refusal and unversioned lab control. The test
+harness's second independently checked loader file and its preselected worker
+registration are trusted fixture inputs only. They do not implement a
+production verifier, authenticate IPC or start a worker body.
 
-## Exact successor delta for review
+## Exact successor boundary
 
-| Boundary | Proposed change |
+| Boundary | Format 74 |
 | --- | --- |
-| SQLite format | Allocate a separate opt-in exact schema/version, mutually exclusive with 72/73. Keep the mapped BLOB and operation index, reserved run prefix, declaration and `origin_required = 1` with null `executable_origin`. Allow only `ready/0 → claimed/1 → held/1` for the claim/hold slice. Preserve all other invocation columns and the no-replacement rule. Replace the absolute mapped-attempt refusal **only in the successor** with a first-attempt check: same binding/invocation and active deployment, registered worker, epoch one, initial dispatch state, no other attempt, placement override, named link or gate. SQL enforces the durable join, not external authentication. Protect mapped binding, declaration and attempt identity from update/delete/replacement (lease deadline and permitted attempt state transitions are the exceptions). Validate the binding/attempt/reservation join on attachment; a half-join or invalid lifecycle is a format error. Keep restore and activation refused for mapped data. No format-73 rewrite or upgrade. |
+| SQLite format | Keep the mapped BLOB and operation index, reserved run prefix, declaration and `origin_required = 1` with null `executable_origin`. Allow only `ready/0 → claimed/1 → held/1`. Preserve all other invocation columns and the no-replacement rule. Replace the absolute mapped-attempt refusal **only in the successor** with a first-attempt check: same binding/invocation and active deployment, registered worker, epoch one, initial dispatch state, no other attempt, placement override, named link or gate. SQL constrains durable structure, not external authentication. Protect the mapped binding, declaration, attempt and reservation from replacement/deletion and permit only lease-deadline and lifecycle changes. Both writable and read-only attachment validate the exact catalog and binding/attempt/reservation join; a half-join or invalid lifecycle is a format error. Restore and activation remain refused for mapped data. |
 | Common claim | Guard all generic discovery, claim and submission as today. Add the typed route **and** check it at `begin_attempt_until` so a replacement entry cannot bypass it. Do not widen the existing scalar/named origin routes or accept a `CheckedMappedInput` as this authority. Exact admission replay may return the existing ID, including after claim when the successor join is valid; it must not reset state or return a fence. No retries, new epochs, repeat, generic cancellation or automatic recovery release. Keep `recover_expired` and hold inspection; refuse generic `release_stopped_and_assessed` for the mapped prefix at `hold::match_release` until separately reviewed. |
-| Receipt and consumer | No extra claim receipt table: the operation row joined to the epoch-one `attempt` and `write_reservation` retains operation, deployment, exact BLOB, invocation, worker, attempt and generation. A private point read after reply loss reports that provenance/state, **not** live worker authority. Only the successful claim returns a private live handle around the native `Admission`; before any later dispatch it must recheck exact binding, live fence and launcher identity. An elapsed or lost attempt goes to the native hold with unreleased reservation. Generic `complete` continues to refuse even with the original fence. A later completion owner must add an explicit mapped private authority at `complete_with`, validate that same join and allowed outcome/bundle, then reuse normal fenced acceptance/exact replay and reservation handling. Join its receipt via the existing attempt and binding; no parallel acceptance stream. Neither a loader probe nor a generic success is evidence that a configured sink's effects are definitive. |
+| Readback and hold | No extra receipt: the operation row joined to the epoch-one `attempt` and `write_reservation` retains operation, deployment, exact BLOB, invocation, worker, attempt and generation. A private point read after simulated reply loss matches the exact verified binding and reports attempt, worker, generation and hold state, **not** a live handle or a fence. Only a successful claim returns the fixture's private wrapper around the native `Admission`. While the native lease is live, uncertainty leaves the reservation unreleased; after expiry native recovery holds it, without replay. Generic `complete` refuses even with the original fence. |
 
-Approval requested **before** implementing a persistent successor or actual
-dispatch: SQLite format/schema/attachment owner for the new exact format;
-common claim, acceptance and recovery owners for the two guard seams and
-receipt/hold behavior; mapped origin/loader and configured launch owners for
-the trusted mint and live handoff. The fixture has no body dispatch, mapped
-completion or mapped hold-release authority.
+Any actual dispatch requires a separate trusted launch handoff rechecking the
+exact binding, live fence and launcher identity. Mapped completion would
+require an explicit private authority at `complete_with`, validating the
+same join and allowed outcome before reusing native fenced acceptance. Neither
+a loader probe nor a generic success proves definitive effects at the sink.
+No mapped launch, completion or hold-release authority is implemented here.
 
 ## Reproduce
 
 Use a fresh private scratch directory and set `RF_MAPPED_ORIGIN_PYTHON` and
 `RF_MAPPED_ORIGIN_WRONG_PYTHON` to reviewed absolute CPython paths with distinct
 ABIs. Run the steps in order; the independent loader check is after the
-format-73 admission has committed and closed.
+format-73 and format-74 admissions have committed and closed.
 
 ```sh
 set -eu
@@ -86,17 +88,31 @@ cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
   mapped_native_loader_checks_retained_origin_and_exact_accepted_input -- --ignored --test-threads=1
 cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-admission-candidate \
   --lib mapped_claim_persist_format_73 -- --ignored --test-threads=1
+RF_MAPPED_ORIGIN_CLAIM_DATABASE="$scratch/format74.sqlite" \
+  cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-claim-candidate \
+    --lib mapped_claim_persist_format_74 -- --ignored --test-threads=1
 RF_MAPPED_ORIGIN_CHECKED_INPUT="$RF_MAPPED_ORIGIN_REVALIDATED_INPUT" \
   cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
     mapped_native_loader_checks_retained_origin_and_exact_accepted_input -- --ignored --test-threads=1
 cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-admission-candidate \
   --lib mapped_admission -- --include-ignored --skip mapped_claim_persist_format_73 --test-threads=1
+export RF_MAPPED_ORIGIN_CLAIM_DATABASE="$scratch/format74.sqlite"
+cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-claim-candidate \
+  --lib mapped_admission -- --include-ignored --skip mapped_claim_persist_format_74 --test-threads=1
+cargo test --offline --locked -j1 -p flow-store --test mapped_claim_format_boundary -- --ignored
+for older in sqlite-deferral-candidate sqlite-mapped-admission-candidate; do
+  cargo test --offline --locked -j1 -p flow-store --features "$older" \
+    --test mapped_claim_format_boundary -- --ignored
+done
 ```
 
 The controls cover substituted loader/ABI/input, changed bytes with the same
 invocation, wrong configured scope, unknown operation/worker, different or
 inactive deployment, change to current placement, ordinary and replacement
 claim refusal, active and held overlap, disjoint claim, rollback at reservation
-insert, one fence with durable provenance, and stale renewal after native hold.
-The separate format-73 tests check exact reopen, refusal and admission races;
-the in-memory proof does not qualify persistent successor reopen or races.
+insert, and stale renewal after native hold. Format 74 exercises two writers
+with separately registered workers and one winner, exact reopen, corrupt joins
+even with the expected catalog, and commit/ACK uncertainty with all writers
+closed. Exact admission replay returns only the ID before and after hold.
+The format-73 tests still check epoch-zero persistence and refusal; earlier
+readers refuse the actual successor file.

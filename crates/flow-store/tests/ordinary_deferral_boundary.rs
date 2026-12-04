@@ -3,7 +3,8 @@
     target_os = "linux",
     not(any(
         feature = "sqlite-deferral-candidate",
-        feature = "sqlite-mapped-admission-candidate"
+        feature = "sqlite-mapped-admission-candidate",
+        feature = "sqlite-mapped-claim-candidate"
     )),
 ))]
 

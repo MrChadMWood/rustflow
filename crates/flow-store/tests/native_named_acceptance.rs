@@ -349,7 +349,9 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
     let version: i32 = sql
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    let expected = if cfg!(feature = "sqlite-mapped-admission-candidate") {
+    let expected = if cfg!(feature = "sqlite-mapped-claim-candidate") {
+        74
+    } else if cfg!(feature = "sqlite-mapped-admission-candidate") {
         73
     } else if cfg!(feature = "sqlite-deferral-candidate") {
         72

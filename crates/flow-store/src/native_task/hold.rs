@@ -215,6 +215,15 @@ fn match_release(
     request: &StoppedAndAssessed,
 ) -> Result<Option<HoldReleaseReceipt>> {
     let wanted = &request.hold;
+    #[cfg(all(target_os = "linux", feature = "sqlite-mapped-claim-candidate"))]
+    if wanted
+        .summary
+        .invocation
+        .run
+        .starts_with(super::mapped_admission::RUN_PREFIX)
+    {
+        return Err(Rejection::Conflict.into());
+    }
     #[cfg(target_os = "linux")]
     if wanted.summary.invocation.run == super::preview_materialization::RUN
         && super::preview_materialization::closed(conn)?
