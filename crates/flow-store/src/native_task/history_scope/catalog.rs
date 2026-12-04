@@ -10,6 +10,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+pub(super) mod retention;
+
 pub(super) const SCHEMA: &str = "
 CREATE TABLE catalog_capture (
     generation TEXT PRIMARY KEY,
@@ -257,26 +259,32 @@ impl ScopeGuard {
         generation: &str,
         batches: &[OutcomeBatch],
     ) -> Result<(Vec<Archive>, Vec<Vec<u8>>)> {
-        let mut archives = Vec::new();
-        let mut manifests = Vec::new();
-        for batch in batches {
-            let bytes = self.archive.read_acknowledged_manifest(batch)?;
-            let manifest = batch.manifest.clone().ok_or(CommandError::Format)?;
-            let parquet = BatchManifest::decode_pinned(&manifest, &bytes)
-                .ok_or(CommandError::Format)?
-                .parquet;
-            let path = member_path(generation, "manifests", &manifest.sha256)?;
-            archives.push(Archive {
-                batch_id: batch.batch_id.clone(),
-                source: batch.source.clone(),
-                copy: pin(path, &bytes),
-                manifest,
-                parquet,
-            });
-            manifests.push(bytes);
-        }
-        Ok((archives, manifests))
+        batches
+            .iter()
+            .map(|batch| catalog_archive(&self.archive, generation, batch))
+            .collect()
     }
+}
+
+fn catalog_archive(
+    archive: &HistoryArchive,
+    generation: &str,
+    batch: &OutcomeBatch,
+) -> Result<(Archive, Vec<u8>)> {
+    let bytes = archive.read_acknowledged_manifest(batch)?;
+    let manifest = batch.manifest.clone().ok_or(CommandError::Format)?;
+    let parquet = BatchManifest::decode_pinned(&manifest, &bytes)
+        .ok_or(CommandError::Format)?
+        .parquet;
+    let path = member_path(generation, "manifests", &manifest.sha256)?;
+    let record = Archive {
+        batch_id: batch.batch_id.clone(),
+        source: batch.source.clone(),
+        copy: pin(path, &bytes),
+        manifest,
+        parquet,
+    };
+    Ok((record, bytes))
 }
 
 impl CatalogRequest {
@@ -296,17 +304,20 @@ impl CatalogRequest {
                 && self.batches.windows(2).all(|p| p[0] < p[1]),
         )?;
         if let Some(pin) = &self.expected {
-            let generation = pin
-                .path
-                .strip_prefix("generations/")
-                .and_then(|suffix| suffix.strip_suffix("/root.json"))
-                .ok_or(CommandError::Format)?;
-            require(
-                valid_generation(generation) && generation != self.generation && valid_pin(pin),
-            )?;
+            require(root_generation(pin)? != self.generation)?;
         }
         Ok(())
     }
+}
+
+fn root_generation(pin: &ObjectPin) -> Result<&str> {
+    let generation = pin
+        .path
+        .strip_prefix("generations/")
+        .and_then(|suffix| suffix.strip_suffix("/root.json"))
+        .ok_or(CommandError::Format)?;
+    require(valid_generation(generation) && valid_pin(pin))?;
+    Ok(generation)
 }
 
 fn valid_generation(id: &str) -> bool {

@@ -4,6 +4,7 @@ use catalog::Boundary;
 use serde_json::json;
 
 mod restore_handoff;
+mod retention;
 
 fn selection(f: &Fixture, scope: &str, task: &str) -> String {
     f.accept(task);
