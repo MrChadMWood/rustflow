@@ -25,6 +25,26 @@ pub(super) fn s3_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
     }
 }
 
+/// A managed result uses its retained codec's payload ceiling, not the raw
+/// control-frame bytes limit. Recognition alone does not authorize acceptance.
+pub(super) fn local_return(bundle: &ResultBundle) -> Option<&ArtifactRef> {
+    match bundle.proposal() {
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs,
+            checks,
+        } if outputs.is_empty()
+            && checks.is_empty()
+            && bundle.workspace() == NAMESPACE
+            && reference.workspace_id() == NAMESPACE
+            && reference.local_blob_name().is_some() =>
+        {
+            Some(reference)
+        }
+        _ => None,
+    }
+}
+
 pub(super) struct S3Return<'a> {
     completion: &'a Completion,
     bundle: &'a ResultBundle,
@@ -73,17 +93,7 @@ impl<'a> S3Return<'a> {
         let Some(plan) = ordinary_object::read(tx, deployment)? else {
             return Ok(byte_limit);
         };
-        require_active_snapshot(tx)?;
-        if &self.completion.fence.deployment != deployment {
-            return Err(Rejection::Stale.into());
-        }
-        let invocation = read_invocation(tx, &self.completion.fence.invocation, false)?
-            .ok_or(Rejection::Stale)?;
-        let codec = plan.codec(tx, &invocation)?.ok_or(Rejection::Conflict)?;
-        if !ordinary_object::matches_success(self.bundle, Some(codec)) {
-            return Err(Rejection::Conflict.into());
-        }
-        Ok(byte_limit.min(codec.max_bytes))
+        plan.return_limit(tx, deployment, self.completion, self.bundle, byte_limit)
     }
 
     pub(super) fn verify(
@@ -120,7 +130,7 @@ impl PostgresTasks {
         self.complete_inner(completion, None, Some(bundle))
     }
 
-    /// Accept one bounded local byte return for an unplaced ordinary preview
+    /// Accept one bounded local object or byte return for an unplaced ordinary preview
     /// or the exact artifact-capable prerequisite of a materialization preview.
     /// The trusted preview runner supplies its CAS; no artifact I/O runs in SQL.
     #[cfg(target_os = "linux")]
@@ -141,10 +151,7 @@ impl PostgresTasks {
                 && bundle.status() == completion.status
                 && bundle.outcome_digest() == completion.outcome,
         )?;
-        let reference = preview_artifact(bundle).ok_or(Rejection::Invalid)?;
-        if id.run == RUN && self.inspect(|tx| ordinary_object::exists(tx))? {
-            return Err(Rejection::Conflict.into());
-        }
+        let reference = local_return(bundle).ok_or(Rejection::Invalid)?;
         if id.run == preview_materialization::RUN {
             self.inspect(|tx| {
                 let head = placement::read_head_state(tx)?;
@@ -161,6 +168,18 @@ impl PostgresTasks {
         if self.lookup(&completion.commit)?.is_some() {
             return self.replay_local_bundle(completion, bundle);
         }
+        let byte_limit = if id.run == RUN {
+            self.inspect(|tx| {
+                let Some(plan) = ordinary_object::read(tx, &self.deployment)? else {
+                    validate(preview_artifact(bundle).is_some())?;
+                    return Ok(byte_limit);
+                };
+                plan.return_limit(tx, &self.deployment, completion, bundle, byte_limit)
+            })?
+        } else {
+            validate(preview_artifact(bundle).is_some())?;
+            byte_limit
+        };
         artifacts
             .verify_durable(reference, byte_limit, deadline)
             .map_err(Error::Artifact)?;
@@ -219,7 +238,6 @@ pub(super) fn read_bundle(
             )? else {
                 return Ok(None);
             };
-    let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &deployment.namespace)?;
     let run: &str = row.try_get(2)?;
     if let Some(plan) = ordinary_object::read(tx, deployment)? {
         let id = InvocationId {
@@ -228,13 +246,18 @@ pub(super) fn read_bundle(
             task: row.try_get(4)?,
         };
         let invocation = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
-        if !row.try_get::<_, bool>(5)?
-            || !ordinary_object::matches_success(&bundle, plan.codec(tx, &invocation)?)
-        {
+        if !row.try_get::<_, bool>(5)? {
             return Err(Error::Invariant);
         }
-        return Ok(Some(bundle));
+        return plan
+            .decode_success(
+                row.try_get(0)?,
+                row.try_get(1)?,
+                plan.codec(tx, &invocation)?,
+            )
+            .map(Some);
     }
+    let bundle = decode_bytes(row.try_get(0)?, row.try_get(1)?, &deployment.namespace)?;
     if materialization::is_late_pin(row.try_get(6)?)
         || materialization::late_s3_outputs(&bundle).is_some()
     {
