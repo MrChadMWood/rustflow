@@ -724,7 +724,7 @@ fn receipt(row: Row, namespace: &str) -> Receipt {
 }
 
 fn register_worker_in(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     worker: &str,
 ) -> Result<String, Error> {

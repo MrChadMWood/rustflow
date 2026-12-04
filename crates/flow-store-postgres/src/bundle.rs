@@ -142,7 +142,7 @@ impl PostgresTasks {
                 && bundle.outcome_digest() == completion.outcome,
         )?;
         let reference = preview_artifact(bundle).ok_or(Rejection::Invalid)?;
-        if id.run == RUN && self.inspect(ordinary_object::exists)? {
+        if id.run == RUN && self.inspect(|tx| ordinary_object::exists(tx))? {
             return Err(Rejection::Conflict.into());
         }
         if id.run == preview_materialization::RUN {

@@ -4,6 +4,7 @@ import hashlib
 import json
 import multiprocessing as mp
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -302,8 +303,9 @@ class DbHostRegistrationJoin(unittest.TestCase):
             [NATIVE_TEST, "--ignored", "--exact",
              f"runner::db_host_registration::{name}", "--nocapture"],
             input=json.dumps(request) if request is not None else "",
-            capture_output=True, text=True, timeout=timeout, check=True, env=env,
+            capture_output=True, text=True, timeout=timeout, env=env,
         )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         prefix = "DB_HOST_REGISTRATION "
         replies = [line.split(prefix, 1)[1] for line in result.stdout.splitlines() if prefix in line]
         self.assertEqual(len(replies), 1, result.stdout + result.stderr)
@@ -422,7 +424,7 @@ class DbHostRegistrationJoin(unittest.TestCase):
                 > /fixture/db/pg_ident.conf
             exec gosu "$owner" postgres -D /fixture/db -c listen_addresses='' \
                 -c unix_socket_directories=/wire -c log_line_prefix='%p ' \
-                -c log_connections=on -c log_statement=all
+                -c log_connections=on -c log_statement=all >> /wire/server.log 2>&1
             """)
         cid = cidfile.read_text().strip()
 
@@ -432,15 +434,16 @@ class DbHostRegistrationJoin(unittest.TestCase):
                        check=check)
 
         def logs():
-            result = run("logs", cid)
-            return (result.stdout + result.stderr).splitlines()
+            return (directory / "server.log").read_text().splitlines()
 
         for _ in range(60):
             if sql("SELECT 1", check=False).returncode == 0:
                 break
             sleep(0.1)
         else:
-            self.fail("\n".join(logs()))
+            boot = run("logs", cid)
+            server = directory / "server.log"
+            self.fail(boot.stdout + boot.stderr + (server.read_text() if server.exists() else ""))
         self.assertEqual(sql("SHOW server_version_num").stdout.strip(), "160004")
         deployment = self.native_test("initialize_fixture_database", env={
             **os.environ, "RF_DB_HOST_FIXTURE_SOCKET_DIR": str(directory),
@@ -510,7 +513,15 @@ class DbHostRegistrationJoin(unittest.TestCase):
                         line.startswith(pid + " ") and "Peer authentication failed" in line
                         for line in trace
                     ), trace)
-                writes = [line for line in trace if "INSERT INTO flow_native_v1." in line]
+                # Match actual commands, not trigger source echoed in the
+                # format-check query or its logged parameter values.
+                writes = [
+                    match.groups() for line in trace
+                    if (match := re.match(
+                        r"^(\d+) LOG:\s+(?:statement|execute [^:]+): "
+                        r"INSERT INTO flow_native_v1\.(\w+)\b", line,
+                    ))
+                ]
                 if status:
                     self.assertFalse(writes, trace)
                     self.assertEqual(sql("""
@@ -519,10 +530,10 @@ class DbHostRegistrationJoin(unittest.TestCase):
                                (SELECT count(*) FROM flow_native_v1.worker);
                     """).stdout.strip(), "0|0|0")
                 else:
-                    self.assertEqual(len(writes), 3, trace)
-                    self.assertTrue(all(line.startswith(pid + " ") for line in writes), trace)
-                    self.assertTrue(any(line.startswith(pid + " ") and "statement: COMMIT" in line
-                                        for line in trace), trace)
+                    self.assertEqual(writes, [(pid, "invocation"), (pid, "preview_object_plan"),
+                                              (pid, "worker")])
+                    self.assertEqual([line for line in trace if "statement: COMMIT" in line],
+                                     [f"{pid} LOG:  statement: COMMIT"])
                     observed = sql("""
                         SELECT i.run, i.revision, i.task, i.deadline_at_ms, i.state,
                                w.logical_id, w.incarnation, p.revision,

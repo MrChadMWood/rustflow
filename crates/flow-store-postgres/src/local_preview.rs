@@ -191,13 +191,13 @@ impl PostgresTasks {
     }
 }
 
-fn lock_plan_table(tx: &mut Transaction<'_>) -> Result<(), Error> {
+fn lock_plan_table(tx: &mut impl TransactionSql) -> Result<(), Error> {
     tx.batch_execute("LOCK TABLE flow_native_v1.invocation IN SHARE ROW EXCLUSIVE MODE")?;
     Ok(())
 }
 
 pub(super) fn prepare_fresh_plan(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
 ) -> Result<(), Error> {
     require_preview(tx, deployment)?;
@@ -214,7 +214,7 @@ pub(super) fn prepare_fresh_plan(
     require_empty_invocations(tx)
 }
 
-pub(super) fn has_link(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn has_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(rerun_target::read_link(tx)?.is_some())
 }
 
@@ -229,7 +229,7 @@ pub(super) fn insert_plan(
 }
 
 pub(super) fn insert_plan_with(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     tasks: &[PreviewSubmission<'_>],
     bindings: &BTreeMap<String, Vec<u8>>,
     pin: impl Fn(&PreviewSubmission<'_>) -> placement::CompletionPin<'static>,
@@ -250,7 +250,7 @@ pub(super) fn insert_plan_with(
     Ok(())
 }
 
-fn require_empty_invocations(tx: &mut Transaction<'_>) -> Result<(), Error> {
+fn require_empty_invocations(tx: &mut impl TransactionSql) -> Result<(), Error> {
     let populated: bool = tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation)",

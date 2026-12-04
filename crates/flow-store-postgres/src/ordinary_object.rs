@@ -44,26 +44,8 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<(), Error> {
-        let (digest, bytes) = validate_request(&self.deployment, tasks, objects, deadlines)?;
-        self.command(|tx| {
-            local_preview::prepare_fresh_plan(tx, &self.deployment)?;
-            if placement::lock_head(tx, false)?.is_some()
-                || local_preview::has_link(tx)?
-                || exists(tx)?
-            {
-                return Err(Rejection::Conflict.into());
-            }
-            local_preview::insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
-                placement::CompletionPin::SharedObject(
-                    deadlines.get(&task.invocation.id.task).copied(),
-                )
-            })?;
-            tx.execute(
-                "INSERT INTO flow_native_v1.preview_object_plan VALUES (true, $1, $2, $3)",
-                &[&tasks[0].invocation.id.revision, &digest, &bytes],
-            )?;
-            Ok(())
-        })
+        let plan = NewSharedPlan::validate(&self.deployment, tasks, objects, deadlines)?;
+        self.command(|tx| plan.install(tx))
     }
 
     /// Verify exact retained graph and codec pins in one active snapshot.
@@ -111,6 +93,55 @@ impl PostgresTasks {
     }
 }
 
+/// Validated inputs to the same fresh-plan decision on either transaction owner.
+pub(super) struct NewSharedPlan<'a, 'plan> {
+    deployment: &'a Deployment,
+    tasks: &'a [PreviewSubmission<'plan>],
+    deadlines: &'a BTreeMap<String, i64>,
+    digest: String,
+    bytes: Vec<u8>,
+}
+
+impl<'a, 'plan> NewSharedPlan<'a, 'plan> {
+    pub(super) fn validate(
+        deployment: &'a Deployment,
+        tasks: &'a [PreviewSubmission<'plan>],
+        objects: &ObjectPlan,
+        deadlines: &'a BTreeMap<String, i64>,
+    ) -> Result<Self, Error> {
+        let (digest, bytes) = validate_request(deployment, tasks, objects, deadlines)?;
+        Ok(Self {
+            deployment,
+            tasks,
+            deadlines,
+            digest,
+            bytes,
+        })
+    }
+
+    pub(super) fn install(self, tx: &mut impl TransactionSql) -> Result<(), Error> {
+        local_preview::prepare_fresh_plan(tx, self.deployment)?;
+        if placement::lock_head(tx, false)?.is_some() || local_preview::has_link(tx)? || exists(tx)?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        local_preview::insert_plan_with(tx, self.tasks, &BTreeMap::new(), |task| {
+            placement::CompletionPin::SharedObject(
+                self.deadlines.get(&task.invocation.id.task).copied(),
+            )
+        })?;
+        tx.execute(
+            "INSERT INTO flow_native_v1.preview_object_plan VALUES (true, $1, $2, $3)",
+            &[
+                &self.tasks[0].invocation.id.revision,
+                &self.digest,
+                &self.bytes,
+            ],
+        )?;
+        Ok(())
+    }
+}
+
 fn validate_request(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
@@ -142,7 +173,7 @@ fn validate_request(
     Ok((digest, bytes))
 }
 
-pub(super) fn exists(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+pub(super) fn exists(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan)",

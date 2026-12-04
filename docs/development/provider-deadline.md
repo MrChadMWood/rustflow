@@ -725,15 +725,12 @@ The private native adapter is scoped to a fresh ordinary shared-object plan
 and one selected worker. Its test-only importer verifies the launch digest
 and lowers the ordinary plan with the runner's existing parser/graph. It
 passes one allowance and the original cutoff to the native owner. The
-native decision is intended to install the graph, selected task cutoff and
-worker in **one** transaction on the guarded `Exchange`, with an ACK only
-after the final commit response and `ReadyForQuery`. It must share the
-native submission and registration decisions, not hand a second client to
-`PostgresTasks` or copy SQL into a second implementation. There is no
-installed or production Python-to-native importer in this slice.
-The native fixture is not yet verified on this checkpoint: the shared
-submission decision and worker helper still need a `TransactionSql` entry
-usable by the deadline-owned exchange.
+native decision installs the graph, selected task cutoff and worker in
+**one** transaction on the guarded `Exchange`, with an ACK only after the
+final commit response and `ReadyForQuery`. The existing synchronous commands
+and this adapter share the same `TransactionSql` submission and worker
+registration decisions; the adapter does not open a second client. There
+is no installed or production Python-to-native importer in this slice.
 
 Return `RegistrationAck(pins, acknowledged_worker)` from the connector.
 Only that live assignment can feed the ACK's invocation, digest and worker
@@ -765,9 +762,9 @@ TMPDIR=/tmp/opencode RF_DB_HOST_REGISTRATION_TEST=/absolute/path/to/test/executa
   python3 -B -m unittest -v tools.tests.test_db_host_registration
 ```
 
-The startup fault test uses a private Unix listener: it receives a native
-StartupMessage and sends AuthenticationOk but withholds ReadyForQuery. Its
-oracles require EOF without SQL, no second dial, no worker selection, and
+The startup fault test passed with a private Unix listener: it received a native
+StartupMessage and sent AuthenticationOk but withheld ReadyForQuery. Its
+oracles observed EOF without SQL, no second dial, no worker selection, and
 the original durable debit still present and non-replaceable after cutoff.
 
 For the live case also set `RF_DB_HOST_REGISTRATION_PG=1`. It requires an
@@ -777,13 +774,15 @@ authentication, and a short checkout path for its socket (107 bytes max).
 It starts a new socket-only cluster (`--pull=never`, `--network=none`); no
 existing fixture, external service, S3, or Python worker is needed. Bootstrap
 and observation clients are separate harness connections, not part of the
-debited registration. The case requires one real peer-authenticated
-connection, with graph/plan/worker writes and commit on its backend PID;
-then an independent observer compares the retained rows to the exact worker
-frame. An unmapped login and an authenticated wrong database OID must not
-write or release a worker. The fixture's peer mapping and grants are not
-production role provisioning. Neither case qualifies deployment fencing,
-task execution, installed dispatch, backend cleanup, or capacity recovery.
+debited registration. On PostgreSQL 16.4 the fixture observed one real
+peer-authenticated connection, with the invocation, object plan and worker
+inserts and the commit on its backend PID. An independent observer matched
+the retained rows and exact task cutoff to the worker frame and saw no
+task attempt. An unmapped peer login and an authenticated wrong database
+OID both refused without writes or a worker frame; neither returned a slot.
+The fixture's peer mapping and grants are not production role provisioning.
+Neither case qualifies deployment fencing, task execution, installed
+dispatch, backend cleanup, or capacity recovery.
 
 **Positive provisioner-to-worker example.** Assume the operator has confirmed
 the exact retained `produce` → `consume` plan and both worker registrations

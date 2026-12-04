@@ -143,7 +143,7 @@ pub(super) fn publish_locked(
 /// The caller validates the route and supplies canonical predecessor pins.
 /// Returns whether a new row was inserted.
 pub(super) fn submit_bound_in(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     placement: Option<&[u8]>,
     predecessors: &[String],
@@ -295,7 +295,10 @@ pub(super) fn read_head(tx: &mut Transaction<'_>) -> Result<Option<i64>, Error> 
     Ok(read_head_state(tx)?.revision)
 }
 
-pub(super) fn lock_head(tx: &mut Transaction<'_>, activation: bool) -> Result<Option<i64>, Error> {
+pub(super) fn lock_head(
+    tx: &mut impl TransactionSql,
+    activation: bool,
+) -> Result<Option<i64>, Error> {
     Ok(lock_head_state(tx, activation)?.revision)
 }
 

@@ -312,7 +312,7 @@ pub(super) fn has_contract(tx: &mut impl TransactionSql, id: &InvocationId) -> R
 }
 
 pub(super) fn matches_pins(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     contract: Option<&str>,
     intent: Option<&str>,

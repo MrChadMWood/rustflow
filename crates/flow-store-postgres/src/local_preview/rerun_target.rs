@@ -223,7 +223,7 @@ pub(super) fn check_link_presence(tx: &mut impl TransactionSql) -> Result<bool, 
 }
 
 /// Decode the exact retained link in the caller's snapshot.
-pub(super) fn read_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
+pub(super) fn read_link(tx: &mut impl TransactionSql) -> Result<Option<PreviewRerun>, Error> {
     if !expects_link(tx)? {
         return Ok(None);
     }
