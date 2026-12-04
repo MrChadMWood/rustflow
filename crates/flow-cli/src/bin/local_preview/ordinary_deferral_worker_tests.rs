@@ -199,7 +199,7 @@ fn supervised_checkpoint_survives_restart() {
             version: 1,
             source: SOURCE,
             task: "dependent",
-            inputs: BTreeMap::from([("value".into(), WireValue::Scalar(value))]),
+            inputs: BTreeMap::from([("value", WireValue::Scalar(value))]),
             object_io: None,
             artifacts: false,
             materialization_assets: &[],
