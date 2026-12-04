@@ -2824,6 +2824,12 @@ def down(payload): return payload + 22
                 .unwrap()
                 .authorize(&binding, &process)
                 .unwrap();
+            // The sparse condition fixture needs the registered asset and
+            // exact durable launch together, before completion is accepted.
+            let sparse_active = sparse.as_ref().map(|sparse| {
+                let binding = sparse.register_binding(&mut store, &path, &definition, &environment);
+                (binding, Snapshot::open(&path, &p).unwrap())
+            });
             if mapped && name == "down" {
                 mapped_permit_preparation_controls(&store, &admitted);
             }
@@ -3106,13 +3112,14 @@ def down(payload): return payload + 22
                 .unwrap();
             if let Some(sparse) = &sparse {
                 assert_eq!(name, "up");
+                let (binding, active) = sparse_active.unwrap();
                 sparse.check(
                     &mut store,
                     &path,
                     &workflow_id,
                     &completed,
-                    &definition,
-                    &environment,
+                    &binding,
+                    &active,
                 );
                 return;
             }

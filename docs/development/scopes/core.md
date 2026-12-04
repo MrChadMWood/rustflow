@@ -289,6 +289,55 @@ plan evidence. The fixture supplies the extra anchors and derivation rule;
 production use still needs an authoritative retained rule and per-port anchors,
 plus a trusted planner-to-consumer handoff. No dense coverage is inferred.
 
+### Read-only condition on mapped prerequisites (bounded R32-S15)
+
+`partition::ports::condition::explain` consumes the existing resolved mapped
+`PortPlan`. It reports the expression revision, evidence and baseline cuts,
+exact input ports, relation revisions, anchors, and an ordered candidate set.
+The candidates are the mapped **upstream** port/slice pairs, not downstream
+anchors or all members of the asset. Overlapping input selections refer to
+the same candidate; a mapped input with no edges adds none. The report
+cannot grow from later membership or evidence reads.
+
+This slice evaluates `(missing OR newly_accepted) AND NOT in_flight`.
+Only exact accepted materializations count. A materialization is newly
+accepted when its acceptance order is in `(baseline, cut]`; one visible
+at or before the baseline is current (false). This is not a data-version
+comparison: observations, source cursors, task success, and proposed work
+do not count as updates. A planner `Missing` is a known miss only with a
+trusted coverage proof. Unproven coverage, unavailable acceptance order,
+an in-plan producer without accepted evidence, and unknown activity are
+distinguishable in the readback. An exact in-flight reservation suppresses
+eligibility without erasing the underlying coverage reason. An idle result
+requires completeness under the reader's explicitly bounded activity policy.
+The supplemental read must match the plan's namespace and cut, and neither
+an unavailable reader nor a partial inventory may be treated as idle.
+
+The sparse workspace fixture above inspects a durable permitted producer
+at the original cut, with one other known missing slice and one required
+slice outside verified coverage. The exact completion and historical launch
+readers share the plan's workspace cut; the asset inventory and materialization
+registration supply coverage and acceptance order. Activity covers the
+fixture run's exact assigned producer only, not queued work, campaigns, or
+other runs. Member 0 is suppressed while permitted, missing after task
+completion but before materialization, newly accepted at registration, and
+current against the later baseline. Members 2 and 4 stay known missing and
+unknown, respectively. Re-reading the active cut after later writes preserves
+the suppression and exact candidate set. The core `partition_ports` test
+also checks deduplication across overlapping inputs and rejects foreign or
+future evidence.
+
+**Missing durable consumer:** no native admission command binds an eligible
+mapped port/slice from this report to its authenticated executable invocation
+and stable write scope, and atomically rechecks overlapping queued, reserved,
+and held work while retaining one deduplicated durable intent/reservation.
+The existing trigger key/payload compare-and-replay and catalog-root planner
+do not consume these mapped pins or reserve these scopes. Until that join
+exists, two readers may see the same eligibility at the same cut; neither
+can authorize work. This fixture is workspace readback only: no native
+`SqliteTaskStore`/PostgreSQL admission, installed automation, timer, trigger
+writer, general condition language, or full S15 acceptance.
+
 ### Stable partition write scope
 
 `partition::stable_write::bind_partition_write` derives a stable write scope

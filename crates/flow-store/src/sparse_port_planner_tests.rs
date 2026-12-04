@@ -1,4 +1,4 @@
-//! Bounded S11 composition; no dispatch, schema, or mapping grammar change.
+//! Bounded S11 planner and S15 readback; no dispatch or schema change.
 use super::{
     weekly_planner_tests::{
         fixture_tzif, read_acceptance, read_asset_key, read_workflow, register_producer,
@@ -7,7 +7,10 @@ use super::{
 };
 use flow_core::partition::{
     compose_with_meter,
-    ports::{self, Domain, InputBinding, InvocationPorts, MappingDomains, RegisteredRelation},
+    ports::{
+        self, Domain, InputBinding, InvocationPorts, MappingDomains, RegisteredRelation,
+        condition::{self, Activity, Coverage, Decision, SliceFacts},
+    },
 };
 use flow_model::{
     asset::AssetPayload,
@@ -161,15 +164,13 @@ impl Sparse {
         object!({"up":hour,"unused":hour,"down":selection(&self.days,&self.days_time,0)})
     }
 
-    pub(super) fn check(
+    pub(super) fn register_binding(
         &self,
         store: &mut Store<'_>,
         path: &std::path::Path,
-        workflow: &str,
-        completed: &Value,
         definition: &Value,
         environment: &Value,
-    ) {
+    ) -> String {
         let binding = register_producer(
             store,
             definition,
@@ -177,6 +178,24 @@ impl Sparse {
             &self.hours,
             coordinate(SOURCE[0]),
         );
+        let snapshot = Snapshot::open(path, store.profile).unwrap();
+        let mut next = snapshot.asset_record(&binding).unwrap()["record"]["payload"].clone();
+        next["partition"]["values"] = coordinate(SOURCE[2]);
+        drop(snapshot);
+        let owner = store.stamp();
+        asset_record(store, &owner, 315, "asset_binding", next);
+        binding
+    }
+
+    pub(super) fn check(
+        &self,
+        store: &mut Store<'_>,
+        path: &std::path::Path,
+        workflow: &str,
+        completed: &Value,
+        binding: &str,
+        active: &Snapshot<'_>,
+    ) {
         let owner = store.stamp();
         let profile = store.profile;
         let command = completed["command"]["command_id"].as_str().unwrap();
@@ -185,14 +204,20 @@ impl Sparse {
             .record_asset_materialization(
                 &owner,
                 &event("command", 314),
-                &binding,
+                binding,
                 command,
                 &object!({"tag":"map","entries":{}}),
             )
             .unwrap();
         let id = materialized["record"]["record_id"].as_str().unwrap();
         let original = Snapshot::open(path, profile).unwrap();
-        let plan = |snapshot| self.read_plan(snapshot, workflow, &binding, id);
+        let plan = |snapshot| {
+            self.with_plan(snapshot, workflow, binding, id, |plan, _, _| {
+                Ok(ports::pins::SubmissionPins::prepare(plan, profile.limits)?
+                    .canonical_bytes()
+                    .to_vec())
+            })
+        };
         let retained = plan(&original).unwrap();
         let readback = flow_model::json::parse(&retained, profile.limits).unwrap();
         assert_eq!(readback["cut"], original.cut.to_string());
@@ -304,7 +329,207 @@ impl Sparse {
         // Even a fresh evidence cut doesn't substitute new membership for
         // the explicitly retained workflow and mapping endpoints.
         assert_eq!(at_new_cut["invocations"], readback["invocations"]);
+        self.check_condition(
+            [active, &before_acceptance, &original, &fresh],
+            workflow,
+            binding,
+            id,
+        );
         assert_eq!(original.connection.total_changes(), 0);
+    }
+
+    fn check_condition(
+        &self,
+        [active, before, accepted, fresh]: [&Snapshot<'_>; 4],
+        workflow: &str,
+        binding: &str,
+        materialization: &str,
+    ) {
+        use Decision::*;
+        let mut expected_slices = None;
+        for (reader, lower, expected_first) in [
+            (active, active.cut, FalseInFlight),
+            (before, active.cut, Eligible),
+            (accepted, before.cut, Eligible),
+            (fresh, accepted.cut, FalseCurrent),
+            // Re-read the original active cut after later writes.
+            (active, active.cut, FalseInFlight),
+        ] {
+            // The registered bindings specify the coverage scope. Validate the
+            // full finite inventory: a point miss on member 4, which has no
+            // such binding, cannot prove absence within a covered scope.
+            let inventory = reader.asset_records(None, 48).unwrap();
+            assert_eq!(inventory["has_more"], false);
+            let records = inventory["records"].as_array().unwrap();
+            let base = reader.asset_record(binding).unwrap();
+            let base = &base["record"]["payload"];
+            let covered = records
+                .iter()
+                .filter_map(|item| {
+                    let record = &item["record"];
+                    let payload = &record["payload"];
+                    (record["record_id"].as_str()?.starts_with("asset_binding:")
+                        && payload["target"] == base["target"]
+                        && payload["scope"] == base["scope"]
+                        && payload["asset_key_id"] == base["asset_key_id"]
+                        && payload["partition"]["space_revision_id"] == self.hours)
+                        .then_some(&payload["partition"]["values"])
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(covered.len(), 2);
+            let visible = records
+                .iter()
+                .filter_map(|item| item["record"]["record_id"].as_str())
+                .filter(|id| id.starts_with("materialization:"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                visible,
+                if reader.cut >= accepted.cut {
+                    vec![materialization]
+                } else {
+                    vec![]
+                }
+            );
+            self.with_plan(
+                reader,
+                workflow,
+                binding,
+                materialization,
+                |plan, initial, cut| {
+                    let c = &reader.connection;
+                    let command = initial["task_commands"]["up"].as_str().unwrap();
+                    let admission = runtime_admissions::load(c, reader.profile, command)?.unwrap();
+                    assert!(
+                        admission["committed_sequence"]
+                            .as_str()
+                            .unwrap()
+                            .parse::<i64>()
+                            .unwrap()
+                            <= reader.cut
+                    );
+                    assert_eq!(admission["command"]["arguments"]["task_path"], "up");
+                    assert_eq!(
+                        admission["command"]["arguments"]["partition"],
+                        self.assignments()["up"]
+                    );
+                    let launch_id = admission["launch_intent_id"].as_str().unwrap();
+                    let (launch, _) =
+                        launch::read_body_at(c, reader.profile, launch_id, reader.cut)?;
+                    let activity = if reader.task_completion(command)?.is_some() {
+                        Activity::Idle
+                    } else if launch["state"] == "PERMITTED" {
+                        Activity::InFlight {
+                            reference: launch_id,
+                        }
+                    } else {
+                        Activity::Unknown
+                    };
+                    let since = PortCut {
+                        sequence: lower.try_into().unwrap(),
+                        ..cut
+                    };
+                    let report =
+                        condition::explain(plan, since, |same_cut, port, slice, evidence| {
+                            assert_eq!(cut, same_cut);
+                            assert_eq!(port.name(), "other");
+                            let partition = slice.partition().unwrap();
+                            let index = partition.member_index();
+                            let materialized_at = match evidence {
+                                ports::Evidence::Accepted(pin) => {
+                                    assert_eq!(visible, [pin.materialization_id()]);
+                                    // The existing sparse acceptance reader verified the
+                                    // exact pin. Its registry visibility, not the producer
+                                    // task's earlier completion, determines the delta.
+                                    let sequence: i64 = c
+                                        .query_row(
+                                            "SELECT created_sequence FROM records WHERE record_id=?1",
+                                            [pin.materialization_id()],
+                                            |row| row.get(0),
+                                        )
+                                        .map_err(db_error)?;
+                                    Some(sequence.try_into().unwrap())
+                                }
+                                _ => None,
+                            };
+                            Ok(SliceFacts {
+                                cut: same_cut,
+                                absence_proven: covered.contains(&&coordinate(SOURCE[index]))
+                                    && matches!(evidence, ports::Evidence::Missing),
+                                materialized_at,
+                                activity: match index {
+                                    0 => activity,
+                                    // The one retained invocation of this producer in
+                                    // this run is assigned to 0, not 2. No global
+                                    // inactivity inference is made from a single run.
+                                    2 => Activity::Idle,
+                                    4 => Activity::Unknown,
+                                    _ => panic!("unexpected condition candidate"),
+                                },
+                            })
+                        })?;
+                    assert_eq!(report.expression(), condition::EXPRESSION);
+                    assert_eq!(report.cut(), cut);
+                    assert_eq!(report.since(), since);
+                    assert_eq!(report.inputs()[0].candidates, [0, 1, 2]);
+                    assert!(report.inputs()[1].candidates.is_empty());
+                    assert_eq!(report.inputs()[0].relation_revision, self.mapping);
+                    assert_eq!(
+                        report
+                            .candidates()
+                            .iter()
+                            .map(|row| row.decision)
+                            .collect::<Vec<_>>(),
+                        [expected_first, Eligible, UnknownCoverage]
+                    );
+                    let first = &report.candidates()[0];
+                    match expected_first {
+                        FalseInFlight => {
+                            assert_eq!(first.coverage, Coverage::Missing);
+                            assert_eq!(
+                                first.activity,
+                                Activity::InFlight {
+                                    reference: launch_id
+                                }
+                            );
+                        }
+                        Eligible if reader.cut == accepted.cut => {
+                            assert!(matches!(first.coverage, Coverage::NewlyAccepted { pin, at }
+                            if pin.materialization_id() == materialization
+                                && since.sequence < at && at <= cut.sequence));
+                        }
+                        Eligible => assert_eq!(first.coverage, Coverage::Missing),
+                        FalseCurrent => {
+                            assert!(matches!(first.coverage, Coverage::Current { pin, at }
+                                if pin.materialization_id() == materialization && at <= since.sequence))
+                        }
+                        other => panic!("unexpected condition {other:?}"),
+                    }
+                    assert_eq!(report.candidates()[1].coverage, Coverage::Missing);
+                    assert_eq!(report.candidates()[2].coverage, Coverage::CoverageUnknown);
+                    let indices = |row: &condition::Candidate<'_>| {
+                        row.slice.partition().unwrap().member_index()
+                    };
+                    assert_eq!(
+                        report.eligible().map(indices).collect::<Vec<_>>(),
+                        if expected_first == Eligible {
+                            vec![0, 2]
+                        } else {
+                            vec![2]
+                        }
+                    );
+                    let slices = report
+                        .candidates()
+                        .iter()
+                        .map(|row| row.slice.clone())
+                        .collect::<Vec<_>>();
+                    let pinned = expected_slices.get_or_insert_with(|| slices.clone());
+                    assert_eq!(*pinned, slices);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(reader.connection.total_changes(), 0);
+        }
     }
 
     fn derive(
@@ -362,13 +587,18 @@ impl Sparse {
         compose_with_meter(&time, &rename, hours, middle, days, limits, &mut charge)
     }
 
-    fn read_plan(
+    fn with_plan<T>(
         &self,
         reader: &Snapshot<'_>,
         workflow: &str,
         binding: &str,
         materialization: &str,
-    ) -> Result<Vec<u8>, Error> {
+        consume: impl FnOnce(
+            &ports::PortPlan<'_>,
+            &WorkflowInitialView,
+            PortCut<'_>,
+        ) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let operation = reader.read_operation()?;
         let result = (|| {
             let p = reader.profile;
@@ -522,9 +752,7 @@ impl Sparse {
                     }
                 },
             )?;
-            Ok(ports::pins::SubmissionPins::prepare(&plan, p.limits)?
-                .canonical_bytes()
-                .to_vec())
+            consume(&plan, &initial, cut)
         })();
         operation.finish(&reader.connection, result)
     }

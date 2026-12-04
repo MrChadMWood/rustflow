@@ -291,13 +291,14 @@ fn sunday_week_maps_sparse_daily_slices_at_a_pinned_cut() {
             selection: Selection::Mapped(&empty),
         },
     ];
-    let invocation = invocation("weekly");
-    let batch = [InvocationPorts {
-        invocation: &invocation,
+    let first = invocation("weekly");
+    let second = invocation("weekly-overlap");
+    let batch = [&first, &second].map(|id| InvocationPorts {
+        invocation: id,
         owner: &consumer,
         inputs: &bindings,
         outputs: &[],
-    }];
+    });
     let declared = BTreeSet::from([upstream.clone()]);
     let plan = plan(&batch, &declared, CUT, 32, &mut |cut, port, slice| {
         assert_eq!(cut, CUT);
@@ -317,6 +318,68 @@ fn sunday_week_maps_sparse_daily_slices_at_a_pinned_cut() {
     assert_eq!(
         plan.inputs()[0][1].requirements,
         Requirements::NoDependencies
+    );
+
+    use condition::{Activity, Decision, SliceFacts};
+    let mut reads = 0;
+    let mut facts = |cut, _, item: &AssetSlice, evidence: &Evidence<'_>| {
+        reads += 1;
+        Ok(SliceFacts {
+            cut,
+            absence_proven: matches!(evidence, Evidence::Missing),
+            materialized_at: (item == &expected[0]).then_some(CUT.sequence),
+            activity: if item == &expected[1] {
+                Activity::Unknown
+            } else {
+                Activity::Idle
+            },
+        })
+    };
+    let since = PortCut {
+        sequence: CUT.sequence - 1,
+        ..CUT
+    };
+    let report = condition::explain(&plan, since, &mut facts).unwrap();
+    assert_eq!(reads, 3);
+    assert_eq!(report.inputs()[0].candidates, [0, 1, 2]);
+    assert_eq!(report.inputs()[2].candidates, [0, 1, 2]);
+    assert_eq!(
+        report.eligible().map(|row| row.slice).collect::<Vec<_>>(),
+        [&expected[0]]
+    );
+    assert_eq!(report.candidates()[1].decision, Decision::UnknownActivity);
+    assert_eq!(
+        report.candidates()[2].decision,
+        Decision::UnknownAcceptanceOrder
+    );
+    assert_eq!(
+        condition::explain(
+            &plan,
+            PortCut {
+                namespace: "foreign",
+                ..since
+            },
+            |_, _, _, _| unreachable!()
+        ),
+        Err(Error("MAPPED_CONDITION_BASELINE_MISMATCH"))
+    );
+    assert_eq!(
+        condition::explain(&plan, since, |_, _, _, _| Ok(SliceFacts {
+            cut: since,
+            absence_proven: false,
+            materialized_at: None,
+            activity: Activity::Idle,
+        })),
+        Err(Error("MAPPED_CONDITION_CUT_MISMATCH"))
+    );
+    assert_eq!(
+        condition::explain(&plan, since, |cut, _, _, _| Ok(SliceFacts {
+            cut,
+            absence_proven: false,
+            materialized_at: Some(cut.sequence + 1),
+            activity: Activity::Idle,
+        })),
+        Err(Error("MAPPED_CONDITION_CONTRADICTORY_EVIDENCE"))
     );
 }
 
