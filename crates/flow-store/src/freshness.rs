@@ -197,6 +197,28 @@ fn unknown(reason: &str) -> Value {
     object!({"status":"UNKNOWN","reason":reason})
 }
 
+// Shared fixed-horizon rule; callers must bind the claim and policy to the
+// accepted subject before evaluating. Not an interpretation of store clocks.
+fn assess_prefix(
+    claim: &Claim<'_>,
+    required_complete_before: u64,
+    expires_at: u64,
+    evaluated_at: u64,
+) -> Result<(&'static str, bool), &'static str> {
+    if evaluated_at < claim.observed_at || claim.observed_at >= expires_at {
+        return Err("OBSERVATION_OUTSIDE_EVALUATION_WINDOW");
+    }
+    let reaches_horizon = claim.complete_before >= required_complete_before;
+    let status = if evaluated_at >= expires_at {
+        "EXPIRED"
+    } else if reaches_horizon {
+        "FRESH"
+    } else {
+        "SHORT"
+    };
+    Ok((status, reaches_horizon))
+}
+
 impl Snapshot<'_> {
     /// Called only after full authentication of the chosen acceptance and exact
     /// coverage membership, in the same native read operation and at its cut.
@@ -319,16 +341,14 @@ impl Snapshot<'_> {
         if claim.snapshot != grant.source_snapshot_id || claim.coordinate != coordinate {
             return Ok(unknown("SOURCE_OR_MARKER_COORDINATE_NOT_GRANTED"));
         }
-        if evaluated_at < claim.observed_at || claim.observed_at >= grant.expires_at {
-            return Ok(unknown("OBSERVATION_OUTSIDE_EVALUATION_WINDOW"));
-        }
-        let reaches_horizon = claim.complete_before >= grant.required_complete_before;
-        let status = if evaluated_at >= grant.expires_at {
-            "EXPIRED"
-        } else if reaches_horizon {
-            "FRESH"
-        } else {
-            "SHORT"
+        let (status, reaches_horizon) = match assess_prefix(
+            &claim,
+            grant.required_complete_before,
+            grant.expires_at,
+            evaluated_at,
+        ) {
+            Ok(decision) => decision,
+            Err(reason) => return Ok(unknown(reason)),
         };
         Ok(
             object!({"status":status,"authority":"OPERATOR_GRANTED_PRODUCER_TESTIMONY",
@@ -410,6 +430,10 @@ impl Snapshot<'_> {
         Ok(prepared)
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "freshness/native_point.rs"]
+mod native_point;
 
 #[cfg(test)]
 mod tests {
