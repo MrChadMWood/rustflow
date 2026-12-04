@@ -50,6 +50,36 @@ the oracles, not fixed timing assumptions.
 
 The replay case discards the receipt and checks lookup, exact replay, and changed
 payload rejection on another connection. It does not inject a SQLite I/O fault;
-the runtime's unit tests separately script lost acknowledgement. These tests do
-not demonstrate PostgreSQL, a Python or CLI journey, or arbitrary external effect
-safety.
+the runtime's unit tests separately script lost acknowledgement. Those runtime
+tests do not demonstrate PostgreSQL, the CLI, or arbitrary external effect safety.
+
+## R32-P03: SQLite managed-object runner loss at commit
+
+The native managed-result fixture runs one body in a separate process, stages
+its JSON return in the local CAS, and submits the fenced envelope through
+`complete_local_bundle`. A fresh reader at SQLite's pre-commit hook sees no
+receipt, bundle, or deliverable outcome. That miss is inconclusive: the
+original transaction is still live. After release, the WAL hook exits the
+runner after commit but before completion returns a receipt. A new read-only
+connection resolves the original operation key, compares the full receipt and
+canonical bundle, and verifies the exact CAS bytes. Explicit replay of that
+same envelope returns the same receipt; no body is dispatched and no attempt
+or outbox entry is added. This is not permission to redispatch when lookup
+returns nothing.
+
+The same fixture can drive the unmodified source-built `flow-local inspect`
+against both cuts: pending before commit, the exact object reference and codec
+after process loss, with database and WAL bytes unchanged by inspection. Use a
+fresh, private absolute scratch directory:
+
+```sh
+export CARGO_TARGET_DIR="$scratch/target"
+export RUSTFLOW_TEST_P03_FLOW_LOCAL="$CARGO_TARGET_DIR/debug/flow-local"
+cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib \
+  --test local_preview_native native_managed_completion_survives_process_loss_at_wal_commit
+```
+
+Without the CLI variable, the native test can run with `-p flow-store --lib`
+alone. This covers one ordinary local managed return and one SQLite process
+failure, not a killed stock Python/CLI dispatcher, a wheel install, storage
+power loss, PostgreSQL, or grouped acceptance.
