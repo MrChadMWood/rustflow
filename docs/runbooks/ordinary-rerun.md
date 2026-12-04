@@ -343,3 +343,46 @@ without the parent database, and checks that neither `A` nor `D` runs again.
 Missing and corrupt retained bytes, changed codec declarations, and a real
 ordinary pickle artifact all refuse linked use before entry. This source check
 does not qualify wheel packaging or shared execution.
+
+### R32-P14: overlap two live retained-JSON consumers
+
+The linked JSON check also runs two sibling selections from the same completed
+ordinary parent. The CLI selects `b` alone. Inside `b`, after decoding and
+checking the complete `a` value (including 300,000 padding characters), the
+fixture writes an entry marker and waits for a release marker. Only after that
+signal does the driver use `local.rerun` to select `b` and its descendant `c`
+into another fresh target. The second target finishes before the driver
+releases the first. Read-only native probes check that the first `b` is still
+in dispatch with no success receipt at that point; a passive inspection or a
+sleep alone does not establish overlap.
+
+Both native links bind the exact original `a` receipt and JSON reference.
+Changing the producer's external fixture input makes unintended recomputation
+observable. Both `b` attempts accept the expected result from the original
+JSON, and `c` receives the second target's deliberately distinguishable fresh
+`b` result. The checks compare the original native receipt and bundle digest,
+original CAS bytes and durable database bytes, and distinct target revisions,
+deployment incarnations, attempts and `b` commits in the same logical run.
+The markers live only in the private fixture working directory; this is not a
+user task coordination API.
+
+**Installed evidence (2026-12-04):** the full `ordinary_linked_json.py` journey,
+including this overlap, passed with Linux x86-64 CPython 3.14.7 in a fresh
+offline venv, using the prebuilt
+`rustflow_local_preview-0.1.0.dev0+g2e7c1480984ca4fd1da5db9a60d8159b8f5d1891-cp314-none-linux_x86_64.whl`.
+The wheel SHA-256 is
+`aeb65f71ec41a68f6931a8f9861c3b89bab6b05c3a52b0350fb2f21a0fc9e706`.
+Both the wheel and source archive matched the supplied `SHA256SUMS` before
+and after execution. Use the verified wheel outside the checkout with:
+
+```sh
+TMPDIR=/tmp/opencode python3.14 -B tests/installed/ordinary_linked_json.py /absolute/path/to/verified-cp314.whl
+```
+
+The installed SDK and native binary are from `2e7c1480984ca4fd1da5db9a60d8159b8f5d1891`.
+The test-only overlay is based on `f878c2d41b6453c4381f5bdac7403668f1d037bb`;
+it does not qualify that newer production tree. This case covers a completed
+original parent, two distinct linked SQLite targets, and one private local CAS
+with built-in JSON. It does not exercise a rerun sourced from a still-running
+original, concurrent recomputation of the producer, PostgreSQL, shared storage,
+cross-host access, other codecs, or other wheel/interpreter variants.

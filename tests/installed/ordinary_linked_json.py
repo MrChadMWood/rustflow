@@ -5,10 +5,12 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from local_preview import FIXTURES, ROOT, command, require
@@ -77,6 +79,20 @@ if operation == "dry":
 else:
     result = local.resume_linked(source, db, repair_source=edit, artifact_root=cas)
 print(json.dumps(result))
+"""
+
+OVERLAP_GATE = b"""\
+    count = len(upstream["padding"])
+    if Path("hold-b").exists() and not Path("b-entered").exists():
+        Path("b-entered").touch()
+        until = monotonic() + 30
+        while not Path("release-b").exists():
+            if monotonic() >= until:
+                raise TimeoutError("test failed to release retained JSON consumer")
+            sleep(0.01)
+        assert upstream == {"key": "original", "padding": "q" * 300000}
+    elif Path("hold-b").exists():
+        count += 1  # Distinguish the sibling's fresh B result from the parent's.
 """
 
 
@@ -335,6 +351,135 @@ def repaired_selection(root, flow, python, env):
     check_effects(root, dict(A=1, B=2, C=1, D=1))
 
 
+def overlapping_consumers(root, flow, python, env):
+    """R32-P14: start a sibling revision while a retained-input body is live."""
+    cwd = root / "overlap"
+    cwd.mkdir()
+    source, parent, first, second, cas = (
+        cwd / name for name in ("dag.py", "parent.db", "first.db", "second.db", "cas")
+    )
+    cas.mkdir(mode=0o700)
+    exact = replace_once(SOURCE.encode(), b"from pathlib import Path\n",
+                         b"from pathlib import Path\nfrom time import monotonic, sleep\n")
+    marker = b'    with Path("b.effect").open("a") as effect:\n'
+    exact = replace_once(exact, marker, OVERLAP_GATE + marker)
+    source.write_bytes(replace_once(exact, b'"count": len(upstream["padding"])', b'"count": count'))
+
+    def invoke(label, argv):
+        return json.loads(command(label, argv, cwd, env))
+
+    def verified_bytes(db, name, receipt, report):
+        ref = report["tasks"][name]["object"]["artifact"]
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            [(bundle,)] = con.execute(
+                "SELECT bundle FROM accepted WHERE task = ? AND commit_id = ? AND succeeded = 1",
+                (name, receipt["commit"]),
+            )
+        require(receipt["outcome"] == "sha256:" + hashlib.sha256(bundle).hexdigest()
+                and json.loads(bundle)["returned"] == {"kind": "artifact", "artifact": ref},
+                f"{db.name}/{name}: report did not name the native accepted object")
+        data = blob(cas, ref).read_bytes()
+        require(ref["blob_digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+                and int(ref["byte_count"]) == len(data), f"{db.name}/{name}: wrong CAS bytes")
+        return data
+
+    def b_attempt(db, state):
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            [(attempt, epoch, actual)] = con.execute(
+                "SELECT id, epoch, state FROM attempt WHERE task = 'b'"
+            )
+        require(epoch == 1 and actual == state, f"{db.name}: unexpected B attempt {epoch}/{actual}")
+        return attempt
+
+    live = cwd / "live"
+    live.write_text("original")
+    store = ["--artifact-root", cas]
+    original = invoke("seed successful overlap parent", [flow, "run", source, "--db", parent, *store])
+    parent_facts = facts(parent)
+    identity, run, revision, receipts = parent_facts
+    before = snapshot(parent)
+    old_ref = original["tasks"]["a"]["object"]["artifact"]
+    old_bytes = verified_bytes(parent, "a", receipts["a"], original)
+    require(json.loads(old_bytes) == {"key": "original", "padding": "q" * 300000}, "wrong seed input")
+    # Accidental recomputation cannot satisfy the fixture's exact JSON assertion.
+    live.write_text("different")
+    rerun = [flow, "rerun", source, "--from-db", parent, "--task", "b", *store]
+    (cwd / "hold-b").touch()
+    with subprocess.Popen([*rerun, "--db", first], cwd=cwd, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            until = time.monotonic() + 20
+            while not (cwd / "b-entered").exists():
+                require(process.poll() is None and time.monotonic() < until,
+                        "first B did not enter its body with exact retained JSON")
+                time.sleep(0.01)
+            active_attempt = b_attempt(first, "dispatch")
+            require(not facts(first)[3], "first B accepted before the release")
+
+            sdk_rerun = (
+                "import json, sys; from flow_sdk import local; "
+                "source, parent, target, cas = sys.argv[1:]; "
+                "print(json.dumps(local.rerun(source, parent, ['b'], db=target, "
+                "include_downstream=True, artifact_root=cas)))"
+            )
+            newer = invoke("complete sibling rerun during first B",
+                           [python, "-I", "-c", sdk_rerun, source, parent, second, cas])
+            require(process.poll() is None and b_attempt(first, "dispatch") == active_attempt
+                    and not facts(first)[3], "first B did not stay active across sibling execution")
+            require(facts(parent) == parent_facts
+                    and verified_bytes(parent, "a", receipts["a"], original) == old_bytes,
+                    "parent input changed during overlap")
+        finally:
+            (cwd / "release-b").touch()
+            try:
+                stdout, stderr = process.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+    require(process.returncode == 0, f"first B did not complete after release: {stdout!r} {stderr!r}")
+    older = json.loads(stdout)
+    require(b_attempt(first, "accepted") == active_attempt
+            and b_attempt(second, "accepted") != active_attempt, "B attempt identities were not preserved/distinct")
+
+    target_revisions, incarnations, commits = {revision}, {identity["incarnation"]}, {receipts["b"]["commit"]}
+    for db, report, dependencies, count in (
+        (first, older, {"b": []}, 300000),
+        (second, newer, {"b": [], "c": ["b"]}, 300001),
+    ):
+        selected = list(dependencies)
+        deployment, target_run, target_revision, accepted = facts(db)
+        lineage = report["rerun"]
+        require(target_run == run and target_revision == lineage["revision"]
+                and target_revision not in target_revisions and deployment["namespace"] == identity["namespace"]
+                and deployment["incarnation"] not in incarnations, "rerun did not get a distinct revision and incarnation")
+        target_revisions.add(target_revision)
+        incarnations.add(deployment["incarnation"])
+        require(lineage["parent"] == identity and lineage["parent_revision"] == revision
+                and lineage["selected"] == selected and lineage["retained_objects"] == {"a": old_ref}
+                and lineage["reused"] == {name: {"a": receipts["a"]} for name in selected},
+                f"{db.name}: wrong exact retained receipts or references")
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            [(plan,)] = con.execute("SELECT plan FROM preview_rerun_link")
+        require(
+            {task["name"]: (task["predecessors"], task["retained"]) for task in json.loads(plan)["tasks"]}
+            == {name: (parents, {"a": {**receipts["a"], "value": old_ref}})
+                for name, parents in dependencies.items()},
+            f"{db.name}: native dependency bindings differ from the exact accepted inputs",
+        )
+        require(set(accepted) == set(report["tasks"]) == set(selected)
+                and accepted["b"]["commit"] not in commits, f"{db.name}: wrong native success receipts")
+        commits.add(accepted["b"]["commit"])
+        require(json.loads(verified_bytes(db, "b", accepted["b"], report)) == {"key": "original", "count": count},
+                f"{db.name}: B did not return the result of consuming the accepted input")
+    require(newer["tasks"]["c"]["value"] == 300001, "sibling C did not consume its own fresh B")
+    require(facts(parent) == parent_facts and snapshot(parent) == before
+            and verified_bytes(parent, "a", receipts["a"], original) == old_bytes,
+            "overlapping executions changed the original history")
+    check_effects(cwd, dict(a=1, b=3, c=2))
+    print("PASS R32-P14 SQLite: sibling rerun accepted while first retained JSON consumer was in dispatch")
+
+
 def unsupported_retained_codec(root, flow, python, env):
     root = root / "pickle"
     root.mkdir()
@@ -417,6 +562,7 @@ def main():
         journey(root, flow, python, env)
         blocked_input_does_not_stop_independent_work(root, flow, env)
         repaired_selection(root, flow, python, env)
+        overlapping_consumers(root, flow, python, env)
         unsupported_retained_codec(root, flow, python, env)
     print(f"PASS {'installed' if options.wheel else 'source-built'} SQLite linked JSON rerun, repair and resume")
 
