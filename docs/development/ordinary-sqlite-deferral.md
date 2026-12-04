@@ -351,9 +351,7 @@ retry, loss fencing, substitutions while a continuation is due, and
 default-path isolation. Candidate approval and exact dual-ABI testing
 are separate from public authoring/API and installed release approval.
 
-**Native lifecycle evidence is stage-only.** The wheel packaging checks use
-synthetic source and controlled executable bytes, not an actual candidate
-artifact. `stage_deferral_preview.py` reuses the
+**Staging the launcher.** `stage_deferral_preview.py` reuses the
 preview payload, binary checks, locked Cargo dependency notices and
 source provenance conventions. It builds offline in a private single-job
 target from the clean committed Git archive and writes the payload at its
@@ -449,6 +447,27 @@ The console `flow` and ordinary SDK must still create format 70 and preserve
 loss-fencing and substitution cases. Record each artifact pair, interpreter,
 commit and result separately. A staged pass is not an installed pass, and
 neither enables a public authoring or dispatch path.
+
+### Verified private wheel cut
+
+The exact `2925a29d09f99a520e920949568b02df30254432` candidate passed
+all eight installed lifecycle cases on Linux x86-64 with CPython 3.13.15
+and 3.14.7 in separate offline venvs. Both installs resumed the original
+checkpoint and deadline through a classified retry, admitted one
+continuation across competing controllers, held an uncertain attempt after
+controller loss, and refused launcher or worker substitution before
+registration or claim. Ordinary `flow` and SDK dispatch still used format 70.
+
+| Exact artifact | SHA-256 |
+| --- | --- |
+| `deferral72` wheel, `cp313-none-linux_x86_64` | `d08ccd40294bacb7ca9b2ebbccf04b0145d80e470c2f672c6ac325cdc359ba0a` |
+| `deferral72` wheel, `cp314-none-linux_x86_64` | `7a34bad0994d3fe2314c7b888adb1e89e1aaa36d790b46bfbb59489c1aee4445` |
+| Source archive, both lanes | `732a6fa90fbad017ce6a50bc327988ff7412d4efa65552ff6979c6a1b5184e1d` |
+
+Both interpreter pins and artifact manifests were verified before and after
+the installed checks. This verifies the private launcher and lifecycle on
+these artifacts. Public API review and a supported release packaging decision
+remain open.
 
 ## Native verification
 
