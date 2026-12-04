@@ -12,6 +12,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+#[cfg(test)]
+pub(super) mod packed;
 pub(super) mod retention;
 
 pub(super) const SCHEMA: &str = "
@@ -50,6 +52,9 @@ pub struct CatalogRequest {
     pub run: String,
     pub assets: Vec<String>,
     pub batches: Vec<String>,
+    #[cfg(test)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) packed_layout: Option<ObjectPin>,
 }
 
 /// Output of the trusted catalog formatter. The scope owns all disk writes,
@@ -83,12 +88,16 @@ struct Archive {
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Capture {
     deployment: Deployment,
     captured_at: u64,
     cut: String,
     coverage: Value,
     archives: Vec<Archive>,
+    #[cfg(test)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    packed_layout: Option<ObjectPin>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +137,11 @@ impl ScopeGuard {
         mut boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
         request.validate()?;
+        #[cfg(test)]
+        require(
+            request.packed_layout.is_none()
+                || self.opened.format == SidecarFormat::PackedCatalogFixture,
+        )?;
         let reader = self.open_active_native(true)?;
         let mut sidecar = self
             .opened
@@ -159,6 +173,11 @@ impl ScopeGuard {
                     &request.batches,
                 )?;
                 let (archives, manifests) = self.catalog_archives(id, &read.archives)?;
+                #[cfg(test)]
+                let layout_batches = request
+                    .packed_layout
+                    .as_ref()
+                    .map(|_| read.archives.clone());
                 let deployment = read.deployment.clone();
                 let captured_at = read.captured_at;
                 let rendered = render(read, &manifests)?;
@@ -171,6 +190,8 @@ impl ScopeGuard {
                         .into(),
                     coverage: rendered.root["coverage"].clone(),
                     archives,
+                    #[cfg(test)]
+                    packed_layout: request.packed_layout.clone(),
                 };
                 verify_root(id, &capture, &rendered.root)?;
                 record(
@@ -181,6 +202,13 @@ impl ScopeGuard {
                 )?;
                 self.opened.control.sync_all().map_err(io_error)?;
                 boundary(Boundary::Captured)?;
+                #[cfg(test)]
+                packed::verify_layout(
+                    &self.archive,
+                    request,
+                    &capture,
+                    layout_batches.as_deref().unwrap_or_default(),
+                )?;
                 let candidate = prepare(dst, id, rendered, &capture, &manifests)?;
                 self.open_active_native(true)?;
                 require(head_matches(dst, request.expected.as_ref())?)?;
@@ -208,6 +236,8 @@ impl ScopeGuard {
         require(capture.deployment == reader.deployment && capture.archives == archives)?;
         let generation = verify_candidate(dst, id, &capture, &candidate)?;
         if complete {
+            #[cfg(test)]
+            packed::verify_layout(&self.archive, request, &capture, &batches)?;
             return Ok(candidate.root);
         }
         require(last_head(&sidecar)? == request.expected)?;
@@ -215,12 +245,17 @@ impl ScopeGuard {
         let mut visible = false;
         let switched = writer.write(|_, _| {
             self.verify_authority()?;
-            if head_matches(dst, Some(&candidate.root))? {
+            let already_visible = head_matches(dst, Some(&candidate.root))?;
+            if !already_visible {
+                require(head_matches(dst, request.expected.as_ref())?)?;
+                boundary(Boundary::Renaming)?;
+            }
+            #[cfg(test)]
+            packed::verify_layout(&self.archive, request, &capture, &batches)?;
+            if already_visible {
                 visible = true;
                 return Ok(());
             }
-            require(head_matches(dst, request.expected.as_ref())?)?;
-            boundary(Boundary::Renaming)?;
             stage_and_rename(dst, &generation)?;
             visible = true;
             boundary(Boundary::Renamed)
@@ -274,19 +309,23 @@ fn catalog_archive(
     batch: &OutcomeBatch,
 ) -> Result<(Archive, Vec<u8>)> {
     let bytes = archive.read_acknowledged_manifest(batch)?;
+    Ok((archive_record(generation, batch, &bytes)?, bytes))
+}
+
+fn archive_record(generation: &str, batch: &OutcomeBatch, bytes: &[u8]) -> Result<Archive> {
     let manifest = batch.manifest.clone().ok_or(CommandError::Format)?;
-    let parquet = BatchManifest::decode_pinned(&manifest, &bytes)
+    let parquet = BatchManifest::decode_pinned(&manifest, bytes)
+        .filter(|proof| proof.matches(batch))
         .ok_or(CommandError::Format)?
         .parquet;
     let path = member_path(generation, "manifests", &manifest.sha256)?;
-    let record = Archive {
+    Ok(Archive {
         batch_id: batch.batch_id.clone(),
         source: batch.source.clone(),
-        copy: pin(path, &bytes),
+        copy: pin(path, bytes),
         manifest,
         parquet,
-    };
-    Ok((record, bytes))
+    })
 }
 
 impl CatalogRequest {
@@ -307,6 +346,13 @@ impl CatalogRequest {
         )?;
         if let Some(pin) = &self.expected {
             require(root_generation(pin)? != self.generation)?;
+        }
+        #[cfg(test)]
+        if let Some(layout) = &self.packed_layout {
+            require(
+                self.batches.len() == 2
+                    && crate::native_history::compaction_fixture::valid_layout_pin(layout),
+            )?;
         }
         Ok(())
     }
@@ -401,16 +447,24 @@ fn pending(conn: &Connection) -> Result<bool> {
 }
 
 fn last_head(conn: &Connection) -> Result<Option<ObjectPin>> {
-    let last: Option<Vec<u8>> = conn
+    // Read the completion key before opening its intent. A malformed latest
+    // join is a refusal, not evidence that the older completion is current.
+    let last: Option<String> = conn
         .query_row(
-            "SELECT candidate FROM catalog_completion JOIN catalog_intent USING (generation)
-         ORDER BY sequence DESC LIMIT 1",
+            "SELECT generation FROM catalog_completion ORDER BY sequence DESC LIMIT 1",
             [],
             |row| row.get(0),
         )
         .optional()?;
-    last.map(|raw| Ok(decode::<Candidate>(&raw)?.root))
+    last.map(|id| completed_intent(conn, &id).map(|(_, _, candidate, _)| candidate.root))
         .transpose()
+}
+
+fn completed_intent(facts: &Connection, id: &str) -> Result<Intent> {
+    let intent = retained_intent(facts, id)?.ok_or(CommandError::Format)?;
+    require(intent.3 && intent.0.generation == id && root_generation(&intent.2.root)? == id)?;
+    intent.0.validate()?;
+    Ok(intent)
 }
 
 // Fixture-only restore preflight. Do not derive the predecessor from an
@@ -452,6 +506,8 @@ impl ScopeGuard {
                 complete
                     && request.generation == id
                     && request.expected == predecessor
+                    && request.packed_layout.is_none()
+                    && capture.packed_layout.is_none()
                     && capture.deployment == native.deployment,
             )?;
             request.validate()?;
@@ -549,8 +605,21 @@ fn write_file(dir: &File, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 fn verify_root(id: &str, capture: &Capture, root: &Value) -> Result<()> {
+    #[cfg(test)]
+    let layout = capture.packed_layout.as_ref();
+    #[cfg(not(test))]
+    let layout: Option<&ObjectPin> = None;
+    let format = match layout {
+        #[cfg(test)]
+        Some(_) => packed::ROOT_FORMAT,
+        _ => "rustflow.static-catalog/1",
+    };
+    require(match layout {
+        Some(pin) => root.get("packed_layout") == Some(&json!(pin)),
+        None => root.get("packed_layout").is_none(),
+    })?;
     require(
-        root["format"] == "rustflow.static-catalog/1"
+        root["format"] == format
             && root["mode"] == "export"
             && root["generation"] == id
             && root["native"]

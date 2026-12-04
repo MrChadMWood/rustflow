@@ -33,6 +33,8 @@ enum SidecarFormat {
     RestoreFixture = 3,
     #[cfg(test)]
     PreparedRestoreFixture = 4,
+    #[cfg(test)]
+    PackedCatalogFixture = 5,
 }
 
 #[cfg(test)]

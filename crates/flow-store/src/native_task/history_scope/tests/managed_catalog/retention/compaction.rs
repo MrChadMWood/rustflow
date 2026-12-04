@@ -1,5 +1,6 @@
 use super::*;
 use crate::native_history::compaction_fixture::layout_path;
+use catalog::packed::{ROOT_FORMAT, read_head};
 use std::{io::Read, os::unix::fs::MetadataExt};
 
 fn copies(generation: &str, manifests: &[Vec<u8>]) -> serde_json::Value {
@@ -14,6 +15,20 @@ fn copies(generation: &str, manifests: &[Vec<u8>]) -> serde_json::Value {
             })
             .collect::<Vec<_>>()
     )
+}
+
+fn render_generation(
+    req: &CatalogRequest,
+    read: CatalogAcceptedRun,
+    manifests: &[Vec<u8>],
+) -> Result<CatalogCandidate> {
+    let mut candidate = render(req, read, manifests)?;
+    candidate.root["archives"] = copies(&req.generation, manifests);
+    if let Some(layout) = &req.packed_layout {
+        candidate.root["format"] = json!(ROOT_FORMAT);
+        candidate.root["packed_layout"] = json!(layout);
+    }
+    Ok(candidate)
 }
 
 fn check_layout_reopen(
@@ -84,9 +99,14 @@ fn check_layout_reopen(
 }
 
 #[test]
-fn packed_history_reads_both_exact_batches_without_changing_served_roots() {
-    let f = Fixture::new();
+fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
+    let f = Fixture::new_format(SidecarFormat::PackedCatalogFixture);
     let scope = f.enroll().unwrap();
+    assert!(ScopeGuard::acquire(f.paths.clone(), &scope, &f.deployment).is_err());
+    io_kind(
+        UnregisteredGuard::acquire(&f.paths.destination),
+        io::ErrorKind::PermissionDenied,
+    );
     let mut ids = Vec::new();
     for tasks in [["z-first", "b-first"], ["m-late", "a-late"]] {
         for task in tasks {
@@ -109,11 +129,7 @@ fn packed_history_reads_both_exact_batches_without_changing_served_roots() {
     req.batches.clone_from(&ids);
     let result = f.acquire(&scope).unwrap().catalog(
         &req,
-        |read, manifests| {
-            let mut candidate = render(&req, read, manifests)?;
-            candidate.root["archives"] = copies(&req.generation, manifests);
-            Ok(candidate)
-        },
+        |read, manifests| render_generation(&req, read, manifests),
         |at| {
             if at == Boundary::Renamed {
                 return Err(CommandError::Format);
@@ -125,6 +141,11 @@ fn packed_history_reads_both_exact_batches_without_changing_served_roots() {
     let head = f.paths.destination.join("catalog-v1.json");
     let mut old_reader = File::open(&head).unwrap();
     let old = observed_head(&f, "original");
+    let read = || read_head(f.paths.clone(), &scope, &f.deployment);
+    assert!(
+        read().is_err(),
+        "the original head is not a packed selection"
+    );
     assert_eq!(
         f.acquire(&scope)
             .unwrap()
@@ -260,10 +281,244 @@ fn packed_history_reads_both_exact_batches_without_changing_served_roots() {
     );
     assert_eq!(fs::metadata(&head).unwrap().ino(), head_inode);
     assert_eq!(fs::read(&head).unwrap(), old_root);
+
+    // An alternate valid layout with identical decoded rows is still a
+    // different object. It cannot substitute for the producer's exact pin.
+    let mut alternate_bytes = layout_bytes.clone();
+    alternate_bytes.push(b' ');
+    let sha256 = blob_digest(&alternate_bytes);
+    let alternate = ObjectPin {
+        path: layout_path(&sha256).unwrap(),
+        sha256,
+        size: alternate_bytes.len() as u64,
+    };
+    fs::write(f.paths.archive.join(&alternate.path), alternate_bytes).unwrap();
+    let exact_rows = batches.clone().map(|batch| batch.events);
+    assert_eq!(
+        archive.read_packed(&alternate, &batches).unwrap(),
+        exact_rows
+    );
+    let mut req = CatalogRequest {
+        generation: "wrong-root-pin".into(),
+        packed_layout: Some(reference.clone()),
+        ..req
+    };
+    assert!(matches!(
+        f.acquire(&scope)
+            .unwrap()
+            .publish_catalog(&req, |read, manifests| {
+                let mut root = render_generation(&req, read, manifests)?;
+                root.root["packed_layout"] = json!(alternate);
+                Ok(root)
+            }),
+        Err(CatalogPublicationError::Refused(_))
+    ));
+    assert!(
+        !f.paths
+            .destination
+            .join("generations/wrong-root-pin")
+            .exists()
+    );
+
+    let layout_file = f.paths.archive.join(&reference.path);
+    let data_file = f.paths.archive.join(&data.path);
+    let no_render = |_, _: &[Vec<u8>]| panic!("must not render or recapture");
+    let publish = |request: &CatalogRequest| {
+        f.acquire(&scope)
+            .unwrap()
+            .publish_catalog(request, no_render)
+    };
+    let boundary_facts = |table: &str, column: &str, id: &str| {
+        let raw: Vec<u8> = sidecar
+            .query_row(
+                &format!("SELECT {column} FROM {table} WHERE generation = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&raw).unwrap()
+    };
+
+    req.generation = "pre-intent".into();
+    let result = f.acquire(&scope).unwrap().catalog(
+        &req,
+        |read, manifests| render_generation(&req, read, manifests),
+        |at| {
+            if at == Boundary::Captured {
+                fs::write(&layout_file, b"changed after binding").unwrap();
+            }
+            Ok(())
+        },
+    );
+    assert!(matches!(result, Err(CatalogPublicationError::Refused(_))));
+    fs::write(&layout_file, &layout_bytes).unwrap();
+    assert_eq!(
+        boundary_facts("catalog_capture_binding", "binding", "pre-intent")["packed_layout"],
+        json!(reference)
+    );
+    assert_eq!(generations("catalog_intent"), ["original"]);
+    assert!(publish(&req).is_err(), "capture-only cannot be replayed");
+    assert_eq!(fs::read(&head).unwrap(), old_root);
+
+    req.generation = "packed".into();
+    let result = f.acquire(&scope).unwrap().catalog(
+        &req,
+        |read, manifests| render_generation(&req, read, manifests),
+        |at| {
+            if at == Boundary::Intent {
+                return Err(CommandError::Format);
+            }
+            Ok(())
+        },
+    );
+    assert!(matches!(result, Err(CatalogPublicationError::Refused(_))));
+    assert_eq!(fs::read(&head).unwrap(), old_root);
+    assert_eq!(generations("catalog_intent"), ["original", "packed"]);
+    assert_eq!(generations("catalog_completion"), ["original"]);
+    assert!(read().is_err(), "pending intent is not a serving grant");
+    for (table, column) in [
+        ("catalog_capture", "request"),
+        ("catalog_capture_binding", "binding"),
+    ] {
+        assert_eq!(
+            boundary_facts(table, column, "packed")["packed_layout"],
+            json!(reference)
+        );
+    }
+    let sealed: ObjectPin = serde_json::from_value(
+        boundary_facts("catalog_intent", "candidate", "packed")["root"].clone(),
+    )
+    .unwrap();
+    let sealed_bytes = assert_pin(&f.paths.destination, &sealed);
+    let sealed_root: serde_json::Value = serde_json::from_slice(&sealed_bytes).unwrap();
+    assert_eq!(sealed_root["format"], ROOT_FORMAT);
+    assert_eq!(sealed_root["packed_layout"], json!(reference));
+    for substituted in [
+        CatalogRequest {
+            packed_layout: None,
+            ..req.clone()
+        },
+        CatalogRequest {
+            packed_layout: Some(alternate),
+            ..req.clone()
+        },
+        CatalogRequest {
+            generation: "competing".into(),
+            ..req.clone()
+        },
+    ] {
+        assert!(matches!(
+            publish(&substituted),
+            Err(CatalogPublicationError::Refused(_))
+        ));
+    }
+    for path in [
+        &layout_file,
+        &data_file,
+        &f.paths.destination.join(&sealed.path),
+    ] {
+        let bytes = fs::read(path).unwrap();
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        fs::write(path, changed).unwrap();
+        assert!(matches!(
+            publish(&req),
+            Err(CatalogPublicationError::Refused(_))
+        ));
+        fs::write(path, bytes).unwrap();
+        assert_eq!(fs::read(&head).unwrap(), old_root);
+    }
+    let parked_head = f.root.path().join("parked-head");
+    fs::rename(&head, &parked_head).unwrap();
+    fs::write(&head, b"unregistered head").unwrap();
+    assert!(publish(&req).is_err());
+    assert_eq!(fs::read(&head).unwrap(), b"unregistered head");
+    fs::rename(&parked_head, &head).unwrap();
+
+    let result = f.acquire(&scope).unwrap().catalog(&req, no_render, |at| {
+        if at == Boundary::Renamed {
+            return Err(CommandError::Format);
+        }
+        Ok(())
+    });
+    assert!(matches!(result, Err(CatalogPublicationError::Unknown(_))));
+    assert_eq!(observed_head(&f, "packed"), sealed);
+    let packed_inode = fs::metadata(&head).unwrap().ino();
+    assert_ne!(packed_inode, head_inode);
+    assert!(
+        read().is_err(),
+        "visible bytes cannot settle the missing completion"
+    );
+    assert_eq!(generations("catalog_completion"), ["original"]);
+
+    fs::write(&data_file, b"changed after rename").unwrap();
+    assert!(matches!(
+        publish(&req),
+        Err(CatalogPublicationError::Refused(_))
+    ));
+    assert_eq!(observed_head(&f, "packed"), sealed);
+    assert_eq!(generations("catalog_completion"), ["original"]);
+    fs::write(&data_file, &data_bytes).unwrap();
+    let result = f.acquire(&scope).unwrap().catalog(&req, no_render, |at| {
+        assert!(at != Boundary::Renaming && at != Boundary::Renamed);
+        if at == Boundary::Completed {
+            return Err(CommandError::Format);
+        }
+        Ok(())
+    });
+    assert!(matches!(result, Err(CatalogPublicationError::Unknown(_))));
+    assert_eq!(generations("catalog_completion"), ["original", "packed"]);
+    assert_eq!(read().unwrap(), (sealed.clone(), exact_rows.clone()));
+    let replayed = f.acquire(&scope).unwrap().catalog(&req, no_render, |_| {
+        panic!("completed replay does not write or rename")
+    });
+    assert_eq!(replayed.unwrap(), sealed);
+    assert_eq!(fs::metadata(&head).unwrap().ino(), packed_inode);
+    assert_eq!(inodes(), before);
+
+    fs::rename(&head, &parked_head).unwrap();
+    fs::write(&head, &old_root).unwrap();
+    assert!(
+        read().is_err(),
+        "the prior root at the head is not current evidence"
+    );
+    fs::rename(&parked_head, &head).unwrap();
+
+    // No fallback with the original file pins still present. Conversely,
+    // the fresh reader does not need those original files to serve the rows.
+    let parked_data = f.root.path().join("parked-packed-data");
+    fs::rename(&data_file, &parked_data).unwrap();
+    assert!(read().is_err());
+    assert!(
+        publish(&req).is_err(),
+        "completed replay still verifies the exact layout"
+    );
+    fs::rename(parked_data, &data_file).unwrap();
+    let mut parked_originals = Vec::new();
+    for original in &originals {
+        for pin in [&original.manifest, &original.parquet] {
+            let path = f.paths.archive.join(&pin.path);
+            let parked = f.root.path().join(&pin.path);
+            fs::rename(&path, &parked).unwrap();
+            parked_originals.push((parked, path));
+        }
+    }
+    assert_eq!(read().unwrap(), (sealed.clone(), exact_rows));
+    assert!(
+        publish(&req).is_err(),
+        "writer replay still verifies originals"
+    );
+    for (parked, path) in parked_originals {
+        fs::rename(parked, path).unwrap();
+    }
+
     let mut still_pinned = Vec::new();
     old_reader.read_to_end(&mut still_pinned).unwrap();
     assert_eq!(still_pinned, old_root);
+    assert_eq!(assert_pin(&f.paths.destination, &old), old_root);
     let root: serde_json::Value = serde_json::from_slice(&still_pinned).unwrap();
+    assert_eq!(root["format"], "rustflow.static-catalog/1");
+    assert!(root.get("packed_layout").is_none());
     let mut manifests = Vec::new();
     for (batch, original) in batches.iter().zip(&originals) {
         let bytes = assert_pin(&f.paths.archive, &original.manifest);
@@ -308,5 +563,55 @@ fn packed_history_reads_both_exact_batches_without_changing_served_roots() {
         Some(acknowledged)
     );
     assert_eq!(load(), batches);
-    assert_eq!(observed_head(&f, "original"), old);
+    assert_eq!(observed_head(&f, "packed"), sealed);
+}
+
+#[test]
+fn managed_v2_refuses_packed_request_and_root_without_opt_in() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let batch = selection(&f, &scope, "stock");
+    let next = selection(&f, &scope, "stock-next");
+    let mut req = request("stock", &batch, None);
+    req.batches.push(next);
+    req.batches.sort();
+    let sha256 = blob_digest(b"layout");
+    let packed = ObjectPin {
+        path: layout_path(&sha256).unwrap(),
+        sha256,
+        size: 6,
+    };
+    req.packed_layout = Some(packed.clone());
+    let mut guard = f.acquire(&scope).unwrap();
+    assert!(matches!(
+        guard.publish_catalog(&req, |_, _| panic!("stock must refuse before capture")),
+        Err(CatalogPublicationError::Refused(_))
+    ));
+    let conn = Connection::open_with_flags(
+        f.paths.control.join(SIDECAR),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM catalog_capture", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    req.packed_layout = None;
+    assert!(matches!(
+        guard.publish_catalog(&req, |read, bytes| {
+            let mut root = render_generation(&req, read, bytes)?;
+            root.root["packed_layout"] = json!(packed);
+            Ok(root)
+        }),
+        Err(CatalogPublicationError::Refused(_))
+    ));
+    req.generation = "stock-fresh-id".into();
+    let root = guard
+        .publish_catalog(&req, |read, bytes| render_generation(&req, read, bytes))
+        .unwrap();
+    assert_eq!(root, observed_head(&f, &req.generation));
+    drop(guard);
+    assert!(read_head(f.paths.clone(), &scope, &f.deployment).is_err());
 }

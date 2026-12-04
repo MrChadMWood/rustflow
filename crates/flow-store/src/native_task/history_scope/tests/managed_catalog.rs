@@ -21,6 +21,7 @@ fn request(generation: &str, batch: &str, expected: Option<ObjectPin>) -> Catalo
         run: "run".into(),
         assets: vec![],
         batches: vec![batch.into()],
+        packed_layout: None,
     }
 }
 
@@ -269,4 +270,37 @@ fn capture_only_can_start_fresh_but_stale_deployment_cannot_switch() {
     assert!(!f.paths.destination.join("catalog-v1.json").exists());
     drop(guard);
     assert!(f.acquire(&scope).is_err());
+}
+
+#[test]
+fn latest_completion_without_intent_cannot_authorize_an_older_head() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let batch = selection(&f, &scope, "original");
+    let first = request("original", &batch, None);
+    let pin = f
+        .acquire(&scope)
+        .unwrap()
+        .publish_catalog(&first, |read, bytes| render(&first, read, bytes))
+        .unwrap();
+    // Simulate damaged sidecar evidence; normal publishers cannot do this.
+    let sidecar = Connection::open(f.paths.control.join(SIDECAR)).unwrap();
+    sidecar
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO catalog_completion (generation) VALUES ('missing-intent');",
+        )
+        .unwrap();
+    drop(sidecar);
+    let next = request("successor", &batch, Some(pin.clone()));
+    assert!(matches!(
+        f.acquire(&scope)
+            .unwrap()
+            .publish_catalog(&next, |_, _| panic!(
+                "broken latest completion cannot be skipped"
+            )),
+        Err(CatalogPublicationError::Refused(_))
+    ));
+    let head = fs::read(f.paths.destination.join("catalog-v1.json")).unwrap();
+    assert_eq!(blob_digest(&head), pin.sha256);
 }
