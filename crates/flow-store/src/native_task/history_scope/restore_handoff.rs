@@ -101,20 +101,7 @@ fn reopen_source_format(
     old: &Deployment,
     format: SidecarFormat,
 ) -> Result<ScopeGuard> {
-    validate_scope(scope, old)?;
-    let opened = OpenScope::open_format(paths, false, format)?;
-    let binding = opened.binding(scope, old)?;
-    opened.check_enrollment(&binding)?;
-    let archive = HistoryArchive::from_bound_directory(opened.archive.try_clone()?);
-    let guard = ScopeGuard {
-        opened,
-        scope: scope.into(),
-        deployment: old.clone(),
-        binding,
-        archive,
-        rebound: None,
-    };
-    guard.verify()?;
+    let guard = reopen_enrollment(paths, scope, old, format, true)?;
     let source = SqliteTaskStore::open_read_only(&guard.opened.paths.native)?;
     require(
         source.deployment() == old
@@ -125,6 +112,48 @@ fn reopen_source_format(
     guard.opened.control.sync_all()?;
     guard.verify()?;
     Ok(guard)
+}
+
+fn reopen_enrollment(
+    paths: Locators,
+    scope: &str,
+    old: &Deployment,
+    format: SidecarFormat,
+    recover: bool,
+) -> Result<ScopeGuard> {
+    validate_scope(scope, old)?;
+    let opened = OpenScope::open_format(paths, false, format)?;
+    let binding = opened.binding(scope, old)?;
+    if recover {
+        opened.check_enrollment(&binding)?;
+    } else {
+        let conn = opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        opened.verify_enrollment(&conn, &binding)?;
+    }
+    let archive = HistoryArchive::from_bound_directory(opened.archive.try_clone()?);
+    let guard = ScopeGuard {
+        opened,
+        scope: scope.into(),
+        deployment: old.clone(),
+        binding,
+        archive,
+        rebound: None,
+    };
+    guard.verify()?;
+    Ok(guard)
+}
+
+// Unlike Handoff::reopen, a selection can't be used to settle or activate.
+fn completed_intent(guard: &ScopeGuard, target: &Path) -> Result<Intent> {
+    let (bytes, complete) = records(guard)?;
+    require(complete.is_some())?;
+    decode_intent(&bytes.ok_or(CommandError::Format)?, target)
+}
+
+fn decode_intent(bytes: &[u8], target: &Path) -> Result<Intent> {
+    let intent: Intent = serde_json::from_slice(bytes).map_err(|_| CommandError::Format)?;
+    require(intent.target == target && encode(&intent)? == bytes && exact_locator(target))?;
+    Ok(intent)
 }
 
 impl ScopeGuard {
@@ -199,8 +228,7 @@ impl<'a> Handoff<'a> {
     pub(super) fn reopen(guard: &'a ScopeGuard, target: &Path) -> Result<Self> {
         let (intent, _) = records(guard)?;
         let bytes = intent.ok_or(CommandError::Format)?;
-        let intent: Intent = serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
-        require(intent.target == target && encode(&intent)? == bytes && exact_locator(target))?;
+        let intent = decode_intent(&bytes, target)?;
         let handoff = Self {
             guard,
             intent,
@@ -358,7 +386,26 @@ impl Intent {
         };
         super::super::require_active(&store.conn, &self.intended)?;
         require(store.deployment() == &self.intended)?;
-        restore::validate_history(&store.conn)?;
+        if guard.opened.format == SidecarFormat::PreparedRestoreFixture {
+            // Activation and settlement already validated the restored
+            // history. Reopen checks the two exact history keys, not a
+            // database-wide restore preflight or a search for authority.
+            let recorded = store.conn.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM deployment_history AS prior
+                    CROSS JOIN deployment_history AS replacement
+                    CROSS JOIN write_generation AS g
+                    WHERE prior.incarnation = ?1 AND replacement.incarnation = ?2
+                    AND g.singleton = 1 AND replacement.sequence > prior.sequence
+                    AND replacement.generation_floor BETWEEN prior.generation_floor AND g.highwater
+                )",
+                params![guard.deployment.incarnation, self.intended.incarnation],
+                |row| row.get(0),
+            )?;
+            require(recorded)?;
+        } else {
+            restore::validate_history(&store.conn)?;
+        }
         if let Some(reserved) = &self.reservation {
             let batch = store
                 .history_batch(&reserved.id)?

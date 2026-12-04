@@ -344,15 +344,41 @@ pub(in crate::native_task::history_scope) fn resume<'a>(
     Handoff::append(guard, prep.into_intent(seal))
 }
 
-pub(in crate::native_task::history_scope) fn rebind(
+/// Pure selection under the original destination lock. No recovery API is
+/// called, even when an exact inactive or already-activated target exists.
+fn open_current(
     paths: Locators,
     scope: &str,
     old: &Deployment,
     target: &Path,
+    replay: Option<&CatalogRequest>,
+) -> Result<(ScopeGuard, Option<PublishedRoot>)> {
+    let mut guard = reopen_enrollment(paths, scope, old, FORMAT, false)?;
+    guard.rebound = Some(completed_intent(&guard, target)?);
+    let native = guard.open_active_native(true)?;
+    let head = guard.read_selected_head(&native, replay)?;
+    Ok((guard, head))
+}
+
+/// New writes use the normal managed publisher. An exact replay request
+/// may reopen a registered candidate whose rename preceded catalog completion.
+pub(in crate::native_task::history_scope) fn acquire_current(
+    paths: Locators,
+    scope: &str,
+    old: &Deployment,
+    target: &Path,
+    replay: Option<&CatalogRequest>,
 ) -> Result<ScopeGuard> {
-    let mut guard = reopen_source(paths, scope, old)?;
-    let handoff = resume(&guard, target, || ())?;
-    guard.rebound = Some(handoff.settled_intent()?);
-    guard.open_active_native(true)?;
-    Ok(guard)
+    open_current(paths, scope, old, target, replay).map(|(guard, _)| guard)
+}
+
+/// Fresh passive reader; never opens either database read-write or returns
+/// a publication guard. Previously pinned roots do not need this selection.
+pub(in crate::native_task::history_scope) fn read_current(
+    paths: Locators,
+    scope: &str,
+    old: &Deployment,
+    target: &Path,
+) -> Result<Option<PublishedRoot>> {
+    open_current(paths, scope, old, target, None).map(|(_, head)| head)
 }

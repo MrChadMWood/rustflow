@@ -71,6 +71,89 @@ pub fn read_retention_report(
 
 #[cfg(test)]
 impl ScopeGuard {
+    /// Check the restore anchor and current serving head without walking
+    /// generations. A post-restore publication has its own predecessor;
+    /// the restore-time head need not still be served.
+    pub(in crate::native_task::history_scope) fn read_selected_head(
+        &self,
+        native: &SqliteTaskStore,
+        replay: Option<&CatalogRequest>,
+    ) -> Result<Option<PublishedRoot>> {
+        let restored = self.rebound.as_ref().ok_or(CommandError::Format)?;
+        let sidecar = self.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let facts = sidecar.unchecked_transaction()?;
+        self.opened.verify_enrollment(&facts, &self.binding)?;
+        let snapshot = native.conn.unchecked_transaction()?;
+        let deployment = &native.deployment;
+        require_active(&snapshot, deployment)?;
+        let dst = &self.opened.guard.dir;
+        let verify = |intent, deployment| {
+            verify_published(dst, &self.archive, &snapshot, deployment, intent)
+        };
+        let anchor = restored
+            .head
+            .as_ref()
+            .map(|pin| {
+                let intent = completed_intent(&facts, root_generation(pin)?)?;
+                require(intent.2.root == *pin)?;
+                verify(intent, &self.deployment)
+            })
+            .transpose()?;
+        let mut statement = facts
+            .prepare("SELECT generation FROM catalog_completion ORDER BY sequence DESC LIMIT 2")?;
+        let mut rows = statement.query([])?;
+        let latest = if let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let intent = completed_intent(&facts, &id)?;
+            let at_anchor = restored.head.as_ref() == Some(&intent.2.root);
+            let previous = rows
+                .next()?
+                .map(|row| completed_intent(&facts, &row.get::<_, String>(0)?))
+                .transpose()?;
+            if let Some((request, capture, candidate, _)) = &previous {
+                let expected = if at_anchor || restored.head.as_ref() == Some(&candidate.root) {
+                    &self.deployment
+                } else {
+                    deployment
+                };
+                require(
+                    capture.deployment == *expected
+                        && root_generation(&candidate.root)? == request.generation,
+                )?;
+            } else {
+                require(at_anchor || anchor.is_none())?;
+            }
+            require(intent.0.expected.as_ref() == previous.as_ref().map(|p| &p.2.root))?;
+            if at_anchor {
+                anchor
+            } else {
+                Some(verify(intent, deployment)?)
+            }
+        } else {
+            require(anchor.is_none())?;
+            None
+        };
+        let pin = latest.as_ref().map(|root| &root.root);
+        let served = if head_matches(dst, pin)? {
+            pin.cloned()
+        } else {
+            // Never infer a pending candidate from served bytes. Only the
+            // writer may name its exact registered request for replay.
+            let replay = replay.ok_or(CommandError::Format)?;
+            let intent =
+                retained_intent(&facts, &replay.generation)?.ok_or(CommandError::Format)?;
+            require(!intent.3 && intent.0 == *replay && replay.expected.as_ref() == pin)?;
+            replay.validate()?;
+            let candidate = verify(intent, deployment)?;
+            Some(candidate.root)
+        };
+        snapshot.commit()?;
+        require_active(&native.conn, deployment)?;
+        self.verify_authority()?;
+        require(head_matches(dst, served.as_ref())?)?;
+        Ok(latest)
+    }
+
     /// The only mixed-incarnation predecessor admitted by the fixture is the
     /// exact root in the completed handoff. No adoption from served bytes.
     pub(in crate::native_task::history_scope) fn retention_after_rebind(

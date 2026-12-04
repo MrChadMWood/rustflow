@@ -315,12 +315,16 @@ fn restore_loss_child() {
         assert!(!active(&prepared.source) && !active(&prepared.copy));
         std::process::exit(CRASH);
     }
-    let guard = reopen_source(paths, &scope, &source).unwrap();
+    let guard = if stage.starts_with("prepared-") {
+        preparation::reopen_source(paths, &scope, &source).unwrap()
+    } else {
+        reopen_source(paths, &scope, &source).unwrap()
+    };
     let handoff = Handoff::reopen(&guard, &target).unwrap();
     let _keep_wal = SqliteTaskStore::open_read_only(&target).unwrap();
     match stage.as_str() {
-        "native" => drop(restore::activate_scoped(&handoff).unwrap()),
-        "completion" => drop(handoff.settle().unwrap()),
+        "native" | "prepared-native" => drop(restore::activate_scoped(&handoff).unwrap()),
+        "completion" | "prepared-completion" => drop(handoff.settle().unwrap()),
         _ => panic!("unknown restore loss boundary"),
     }
     // A real commit has returned inside the child. The owner receives no
@@ -504,6 +508,17 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
     let target = f.root.path().join("target.sqlite");
     let guess = f.root.path().join("guess.sqlite");
     let marker = f.root.path().join(native_marker(&target).unwrap());
+    let acquire = |target, replay| {
+        preparation::acquire_current(f.paths.clone(), &scope, &f.deployment, target, replay)
+    };
+    let passive =
+        |target| preparation::read_current(f.paths.clone(), &scope, &f.deployment, target);
+    let both_refuse = |target| {
+        assert!(acquire(target, None).is_err());
+        assert!(passive(target).is_err());
+    };
+    both_refuse(&target);
+    assert!(!target.exists());
     let guard = f.acquire(&scope).unwrap();
     assert!(matches!(
         guard.export(1, |at| if at == ExportBoundary::BeforeAck {
@@ -529,9 +544,9 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
     };
     let original_objects = (bytes_at(&objects.manifest), bytes_at(&objects.parquet));
     let sidecar_path = f.paths.control.join(SIDECAR);
-    let sidecar = Connection::open(&sidecar_path).unwrap();
     let facts = || {
-        sidecar
+        Connection::open(&sidecar_path)
+            .unwrap()
             .query_row(
                 "SELECT (SELECT count(*) FROM restore_preparation),
                     (SELECT count(*) FROM restore_staged_seal),
@@ -559,7 +574,8 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
     preparation::begin(&guard, &target).unwrap();
     assert!(!target.exists() && !marker.exists() && active(&writer));
     assert_eq!(facts(), (1, 0, 0, 0));
-    let prepared: Vec<u8> = sidecar
+    let prepared: Vec<u8> = Connection::open(&sidecar_path)
+        .unwrap()
         .query_row("SELECT record FROM restore_preparation", [], |r| r.get(0))
         .unwrap();
     let selected: serde_json::Value = serde_json::from_slice(&prepared).unwrap();
@@ -570,6 +586,8 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
     );
     drop(guard);
     assert!(f.acquire(&scope).is_err());
+    both_refuse(&target);
+    assert_eq!(facts(), (1, 0, 0, 0));
     assert!(preparation::reopen_source(f.paths.clone(), &"0".repeat(32), &f.deployment).is_err());
     let reopen = || preparation::reopen_source(f.paths.clone(), &scope, &f.deployment).unwrap();
     let guard = reopen();
@@ -588,6 +606,7 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
 
     lose_reply(&f, &scope, "sealed-before-intent");
     assert_eq!(facts(), (1, 1, 0, 0));
+    both_refuse(&target);
     assert!(matches!(
         writer.reserve_history(1),
         Err(CommandError::Rejected(Rejection::Inactive))
@@ -668,8 +687,171 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
     );
     check_inactive(&target);
     drop(guard);
-    let mut rebound = preparation::rebind(f.paths.clone(), &scope, &f.deployment, &target).unwrap();
+    both_refuse(&target);
+    assert_eq!(facts(), (1, 1, 1, 0));
+    assert!(!active(&SqliteTaskStore::open_read_only(&target).unwrap()));
+    lose_reply(&f, &scope, "prepared-native");
+    both_refuse(&target);
+    assert_eq!(facts(), (1, 1, 1, 0));
+    {
+        let active_copy = SqliteTaskStore::open_read_only(&target).unwrap();
+        assert!(active(&active_copy));
+        assert_eq!(active_copy.deployment().incarnation, expected);
+    }
+    lose_reply(&f, &scope, "prepared-completion");
     assert_eq!(facts(), (1, 1, 1, 1));
+    let completed_bytes = fs::read(&sidecar_path).unwrap();
+    let selected_head = passive(&target).unwrap().unwrap();
+    assert_eq!(selected_head.root, head);
+    assert_eq!(selected_head.archives.len(), 1);
+    assert_eq!(fs::read(&sidecar_path).unwrap(), completed_bytes);
+    both_refuse(&guess);
+    assert!(!guess.exists());
+    let mut wrong_old = f.deployment.clone();
+    wrong_old.incarnation = expected.clone();
+    assert!(preparation::read_current(f.paths.clone(), &scope, &wrong_old, &target).is_err());
+    assert!(
+        preparation::acquire_current(f.paths.clone(), &scope, &wrong_old, &target, None).is_err()
+    );
+
+    // Neither byte-identical copies at the right path nor the old served
+    // generation can stand in for the enrolled identities/current head.
+    for path in [&target, &marker, &sidecar_path] {
+        let parked = path.with_extension("parked");
+        fs::rename(path, &parked).unwrap();
+        fs::copy(&parked, path).unwrap();
+        assert_eq!(fs::read(path).unwrap(), fs::read(&parked).unwrap());
+        both_refuse(&target);
+        fs::rename(parked, path).unwrap();
+    }
+    let saved_head = f.paths.destination.join("parked-head");
+    fs::rename(&head_path, &saved_head).unwrap();
+    fs::hard_link(f.paths.destination.join(&old.path), &head_path).unwrap();
+    both_refuse(&target);
+    fs::rename(&saved_head, &head_path).unwrap();
+
+    // Mutate one record at a time on the same control inode. Restore its
+    // exact value before probing the next contradiction.
+    let sidecar = Connection::open(&sidecar_path).unwrap();
+    sidecar.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    sidecar
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
+            false,
+        )
+        .unwrap();
+    for (table, column) in [
+        ("restore_preparation", "record"),
+        ("restore_staged_seal", "record"),
+        ("restore_intent", "intent"),
+        ("restore_completion", "intent_digest"),
+    ] {
+        let value: rusqlite::types::Value = sidecar
+            .query_row(&format!("SELECT {column} FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        sidecar
+            .execute(&format!("DELETE FROM {table}"), [])
+            .unwrap();
+        both_refuse(&target);
+        sidecar
+            .execute(&format!("INSERT INTO {table} VALUES (1, ?1)"), [&value])
+            .unwrap();
+        let changed = match &value {
+            rusqlite::types::Value::Blob(bytes) => {
+                let mut changed = bytes.clone();
+                changed.push(b' ');
+                rusqlite::types::Value::Blob(changed)
+            }
+            _ => rusqlite::types::Value::Text(blob_digest(b"wrong intent")),
+        };
+        sidecar
+            .execute(&format!("UPDATE {table} SET {column} = ?1"), [changed])
+            .unwrap();
+        both_refuse(&target);
+        sidecar
+            .execute(&format!("UPDATE {table} SET {column} = ?1"), [value])
+            .unwrap();
+    }
+    // A fresh matching completion digest can't make a different canonical
+    // intent agree with the immutable preparation and seal.
+    let intent: Vec<u8> = sidecar
+        .query_row("SELECT intent FROM restore_intent", [], |r| r.get(0))
+        .unwrap();
+    let changed = String::from_utf8(intent.clone())
+        .unwrap()
+        .replace(&head.sha256, &blob_digest(b"wrong head"))
+        .into_bytes();
+    assert_ne!(changed, intent);
+    let write_intent = |bytes: &[u8]| {
+        sidecar
+            .execute("UPDATE restore_intent SET intent = ?1", [bytes])
+            .unwrap();
+        sidecar
+            .execute(
+                "UPDATE restore_completion SET intent_digest = ?1",
+                [blob_digest(bytes)],
+            )
+            .unwrap();
+    };
+    write_intent(&changed);
+    both_refuse(&target);
+    write_intent(&intent);
+    // A dangling latest catalog completion must not select an older root.
+    let latest_key = "next";
+    let candidate: Vec<u8> = sidecar
+        .query_row(
+            "SELECT candidate FROM catalog_intent WHERE generation = ?1",
+            [latest_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    sidecar
+        .execute(
+            "DELETE FROM catalog_intent WHERE generation = ?1",
+            [latest_key],
+        )
+        .unwrap();
+    both_refuse(&target);
+    sidecar
+        .execute(
+            "INSERT INTO catalog_intent VALUES (?1, ?2)",
+            rusqlite::params![latest_key, candidate],
+        )
+        .unwrap();
+    drop(sidecar);
+
+    // On the exact database inode, an active deployment at the wrong pin
+    // and a missing history key are both refused, without attempting repair.
+    let native = Connection::open(&target).unwrap();
+    native
+        .execute(
+            "UPDATE deployment SET incarnation = ?1",
+            [&f.deployment.incarnation],
+        )
+        .unwrap();
+    both_refuse(&target);
+    native
+        .execute("UPDATE deployment SET incarnation = ?1", [&expected])
+        .unwrap();
+    let (sequence, floor): (i64, i64) = native
+        .query_row(
+            "DELETE FROM deployment_history WHERE incarnation = ?1
+             RETURNING sequence, generation_floor",
+            [&expected],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    both_refuse(&target);
+    native
+        .execute(
+            "INSERT INTO deployment_history (sequence, incarnation, generation_floor)
+             VALUES (?1, ?2, ?3)",
+            rusqlite::params![sequence, expected, floor],
+        )
+        .unwrap();
+    drop(native);
+
+    let mut rebound = acquire(&target, None).unwrap();
     let live = SqliteTaskStore::open_read_only(&target).unwrap();
     assert!(active(&live));
     assert_eq!(live.deployment().incarnation, expected);
@@ -696,7 +878,7 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
             render(&req, read, bytes)
         })
         .unwrap();
-    assert_eq!(blob_digest(&fs::read(head_path).unwrap()), next.sha256);
+    assert_eq!(blob_digest(&fs::read(&head_path).unwrap()), next.sha256);
     let mut served = Vec::new();
     reader.read_to_end(&mut served).unwrap();
     assert_eq!(
@@ -717,7 +899,38 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
     assert_eq!(retained.head.root, next);
     assert!(matches!(retained.pending_export, PendingExport::Absent));
     drop(rebound);
-    assert!(preparation::rebind(f.paths.clone(), &scope, &f.deployment, &target).is_ok());
+    let selected_head = passive(&target).unwrap().unwrap();
+    assert_eq!(selected_head.root, next);
+    assert_eq!(selected_head.archives[0].batch.batch_id, batch.batch_id);
+    assert_eq!(selected_head.archives[0].archive.manifest, objects.manifest);
+    assert!(acquire(&target, None).is_ok());
+
+    // A lost successor catalog completion is not passive current evidence.
+    // Only the exact registered replay can regain the writer after rename.
+    let replay = request("after-rebound", &batch.batch_id, Some(next));
+    assert!(matches!(
+        acquire(&target, None).unwrap().catalog(
+            &replay,
+            |read, bytes| render(&replay, read, bytes),
+            |at| if at == Boundary::Renamed {
+                Err(CommandError::Format)
+            } else {
+                Ok(())
+            }
+        ),
+        Err(CatalogPublicationError::Unknown(_))
+    ));
+    both_refuse(&target);
+    let wrong_request = CatalogRequest {
+        run: "wrong".into(),
+        ..replay.clone()
+    };
+    assert!(acquire(&target, Some(&wrong_request)).is_err());
+    let replayed = acquire(&target, Some(&replay))
+        .unwrap()
+        .publish_catalog(&replay, |_, _| panic!("cannot recapture a pending intent"))
+        .unwrap();
+    assert_eq!(passive(&target).unwrap().unwrap().root, replayed);
     assert_eq!(facts(), (1, 1, 1, 1));
     assert_eq!(
         live.conn
@@ -725,6 +938,27 @@ fn sealed_pre_intent_process_loss_recovers_only_the_original_target() {
                 .get::<_, i64>(0))
             .unwrap(),
         2
+    );
+}
+
+#[test]
+fn completed_selection_distinguishes_no_catalog_from_no_completion() {
+    let f = Fixture::new_format(SidecarFormat::PreparedRestoreFixture);
+    let scope = f.enroll().unwrap();
+    let target = f.root.path().join("target.sqlite");
+    let passive = || preparation::read_current(f.paths.clone(), &scope, &f.deployment, &target);
+    let guard = f.acquire(&scope).unwrap();
+    preparation::begin(&guard, &target).unwrap();
+    preparation::resume(&guard, &target, || ()).unwrap();
+    drop(guard);
+    assert!(passive().is_err());
+    let guard = preparation::reopen_source(f.paths.clone(), &scope, &f.deployment).unwrap();
+    let handoff = Handoff::reopen(&guard, &target).unwrap();
+    handoff.settle().unwrap();
+    drop(guard);
+    assert!(passive().unwrap().is_none());
+    assert!(
+        preparation::acquire_current(f.paths.clone(), &scope, &f.deployment, &target, None).is_ok()
     );
 }
 
