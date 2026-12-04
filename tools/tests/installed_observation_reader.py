@@ -22,7 +22,11 @@ from tools.tests.versioned_https_fixture import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-DIGEST = "0fed740036f4d17a3f2cfe03fb603e0353c77b195b7bc7df1ef218d102bd697f"
+PAYLOAD = ROOT / "crates/flow-runtime/tests/fixtures/installed-openlineage.jsonl"
+SIZE = 1311
+DIGEST = "a30eb44b6671032ebb196120a0e5bc944bc0f437d2e9d652a92756a0818fdd06"
+OFFLINE_READY = b"OFFLINE_READY\n"
+OFFLINE = b"OFFLINE\n"
 OWNER = "123456789012"  # stock MinIO fixture's expected-owner header pin
 ENV = {"LC_ALL": "C"}
 ARTIFACTS = {"reader": "RF_M501_INSTALLED_READER", "setup": "RF_M501_SETUP", "flow": "RF_M501_FLOW"}
@@ -39,7 +43,7 @@ def enroll_upload(producer, binding, raw):
 
     digest = sha256(raw)
     if (
-        binding.bucket != BUCKET or len(raw) != 633 or len(raw) > binding.byte_limit
+        binding.bucket != BUCKET or len(raw) != SIZE or len(raw) > binding.byte_limit
         or digest.hexdigest() != DIGEST
     ):
         raise ValueError("payload does not match the enrolled observation fixture")
@@ -62,8 +66,9 @@ def setup(phase, **fields):
     result = subprocess.run(
         ["./setup", "--ignored", "--exact", "installed_observation_setup", "--nocapture"],
         input=json.dumps(dict(phase=phase, workspace_path=str(Path("db/store").resolve()), **fields)),
-        text=True, capture_output=True, timeout=5, check=True, **run_as(role.CALLER),
+        text=True, capture_output=True, timeout=10, **run_as(role.CALLER),
     )
+    assert result.returncode == 0, result.stderr
     [line] = [line for line in result.stdout.splitlines() if line.startswith("OBSERVATION_FIXTURE ")]
     return json.loads(line.removeprefix("OBSERVATION_FIXTURE "))
 
@@ -86,7 +91,7 @@ def provider(ready, deadline, prepare_client=None):
 
     assert os.getresuid() == (role.PROVIDER,) * 3
     config = json.loads(Path("p/config").read_text())
-    binding = StorageBinding(config["workspace_id"], BUCKET, OWNER, "us-west-2", "aws", 633)
+    binding = StorageBinding(config["workspace_id"], BUCKET, OWNER, "us-west-2", "aws", SIZE)
 
     def make_client():
         s3 = client(config["endpoint"], Path("p/ca.pem").resolve(), "fixture-reader", config["secret"])
@@ -124,7 +129,7 @@ def mapped(provider_module="tools.tests.installed_observation_reader"):
     try:
         mapped_journey(provider_module)
     finally:
-        for directory in ("db", "p"):
+        for directory in ("db", "p", "local-source"):
             if Path(directory).exists():
                 shutil.rmtree(directory)
 
@@ -140,6 +145,22 @@ def mapped_journey(provider_module):
     assert artifact["workspace_id"] == initialized["workspace_id"] and artifact["bucket"] == BUCKET
     selection = setup("register", artifact=artifact)
     raw = Path("payload").read_bytes()
+    stage_profile(initialized["profile"])
+    sealed_registration = turn_data(public_inspection("intent", "--intent", selection["source_intent"]))
+    local = LocalProducer(sealed_registration["registration"])
+    local.publish(raw, "events.jsonl")
+    # Same workspace, catalog, event bytes, producer URL, reported run/job/
+    # dataset, producer_id and generation_id. Only the enrolled registration
+    # and physical source differ. The catalog advances local -> S3 -> local.
+    singleton_catalog = selection["catalog_intent"]
+    selection["catalog_intent"] = intent(6)
+    public_inspection("indexed-catalog", "--intent", selection["catalog_intent"],
+                      "--sources", ",".join((local.source, selection["source_intent"])),
+                      "--directory", local.directory)
+    local_applied = local.step(7, selection["catalog_intent"])
+    assert local_applied["source_access"] == "READ_ONLY"
+    local_version = local.version()
+
     config = dict(supplied["reader"], workspace_id=artifact["workspace_id"],
                   version=artifact["version_id"], key=key(artifact["workspace_id"], raw))
     for name, contents in (("config", json.dumps(config)), ("ca.pem", supplied["ca"])):
@@ -150,6 +171,44 @@ def mapped_journey(provider_module):
     frame = dict(version=1, workspace_path=str(Path("db/store").resolve()),
                  provider_path="/proc/self/cwd/p/s", bucket=BUCKET,
                  provider_uid=role.PROVIDER, task_uid=role.TASK, **initialized, **selection)
+    fresh = capture_provider(frame, provider_module)
+    assert fresh["source_access"] == "EXACT_VERSION" and fresh["native_authority"] is False
+
+    view_before = public_inspection("indexed-inspect", "--catalog", selection["catalog_intent"])
+    # The prefix is valid yet distinctive; the next record has a malformed
+    # standard dataset identity. Publish both as one complete immutable JSONL.
+    valid, malformed = [
+        raw.split(b"\n")[2].replace(b'"name":"output"', replacement)
+        for replacement in (b'"name":"must-not-apply"', b'"name":12')
+    ]
+    local.publish(valid + b"\n" + malformed + b"\n", "malformed.jsonl")
+    local_poison = local.step(8, selection["catalog_intent"])
+    failure = turn_data(local_poison["turn"])
+    assert failure["status"] == "POISON"
+    assert failure["retry_key"]["outcome"] == "INVALID_OBSERVATION_EVENT"
+    assert failure["previous_source_turn"] == intent(7)
+    assert failure["occurrences"] == [] and failure["capture_bytes"] == ""
+    assert failure["projection_delta"] == []
+    prior = turn_data(local_applied["turn"])
+    assert failure["progress"] == prior["progress"]
+    assert failure["cuts"]["ingested"] == failure["cuts"]["applied"] == prior["input_cut"]
+
+    shutil.rmtree(local.directory)
+    for path in ("p/s", "p/config", "p/ca.pem", "payload"):
+        Path(path).unlink()
+    # The parent stops the actual MinIO container and removes its provisioning
+    # files before releasing this barrier. The mapped provider has already exited.
+    sys.stdout.buffer.write(OFFLINE_READY)
+    sys.stdout.buffer.flush()
+    assert sys.stdin.readline(64).encode() == OFFLINE
+    assert not Path("minio").exists()
+
+    inspect_offline(initialized, selection, singleton_catalog, local, local_applied,
+                    local_poison, local_version, view_before, frame, fresh, raw,
+                    artifact, config["key"], supplied["newer_version"])
+
+
+def capture_provider(frame, provider_module):
     deadline = monotonic() + 12
     read_fd, write_fd = os.pipe()
     try:
@@ -176,67 +235,206 @@ def mapped_journey(provider_module):
         os.close(read_fd)
         if write_fd is not None:
             os.close(write_fd)
-    assert fresh["source_access"] == "EXACT_VERSION" and fresh["native_authority"] is False
-    for path in ("p/s", "p/config", "p/ca.pem", "payload"):
-        Path(path).unlink()
-    replay = provisioned_turn(frame)
-    assert replay == dict(fresh, source_access="NOT_REQUIRED")
+    return fresh
+
+
+def stage_profile(raw_profile):
     profile = Path("db/profile.json")
-    profile.write_text(initialized["profile"], encoding="utf-8")
+    profile.write_text(raw_profile, encoding="utf-8")
     profile.chmod(0o400)
     os.chown(profile, role.CALLER, role.FIXTURE_GID)
-    turn = public_inspection("intent", "--intent", selection["turn_intent"])
-    assert turn["receipt"] == fresh["receipt"]
-    data = turn["record"]["payload"]["data"]
+
+
+def intent(number):
+    return f"command:r128:{number:032x}"
+
+
+def turn_data(turn):
+    return turn["record"]["payload"]["data"]
+
+
+class LocalProducer:
+    source = intent(5)
+
+    def __init__(self, sealed):
+        self.directory = Path("local-source").absolute()
+        # Reuse the pinned framing and support inventory from the S3
+        # registration, but enroll a separate local source and authority.
+        self.registration = dict(
+            sealed, source=dict(
+                sealed["source"], profile="INDEXED_BATCHES/1", source_id="fixture-local",
+                locator_scope="direct-local-files", producer_registration_id="operator-local",
+            ), head_locator="head.json", head_policy="exclusive-owner-replace/1",
+        )
+        self.directory.mkdir(mode=0o700)
+        os.chown(self.directory, role.CALLER, role.FIXTURE_GID)
+        registration = self.directory / "registration.json"
+        registration.write_text(json.dumps(self.registration), encoding="utf-8")
+        registration.chmod(0o400)
+        os.chown(registration, role.CALLER, role.FIXTURE_GID)
+        public_inspection("indexed-register", "--intent", self.source, "--directory", self.directory,
+                          "--registration", registration)
+        self.head = None
+
+    def publish(self, raw, locator):
+        # A short-lived local writer uses the existing SDK publisher; never
+        # hand-build a head or bypass the installed observer's source checks.
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c",
+             "import json, sys; from pathlib import Path; sys.path.insert(0, '.'); "
+             "from flow_sdk.observations import publish_openlineage_segment; "
+             "p = Path(sys.argv[1]); r = json.loads((p / 'registration.json').read_bytes()); "
+             "h = json.loads(sys.argv[3]); raw = sys.stdin.buffer.read(); "
+             "print(json.dumps(publish_openlineage_segment(p, r, raw, locator=sys.argv[2], "
+             "previous_head=h, maximum_bytes=16384)))",
+             self.directory, locator, json.dumps(self.head)],
+            input=raw, capture_output=True, timeout=5, **run_as(role.CALLER),
+        )
+        assert result.returncode == 0, result.stderr
+        self.head = json.loads(result.stdout)
+
+    def version(self):
+        manifest = self.directory / (self.head["manifest_digest"].removeprefix("sha256:") + ".manifest.json")
+        [segment] = json.loads(manifest.read_bytes())["segments"]
+        return segment["immutable_version"]
+
+    def step(self, number, catalog):
+        return public_inspection("indexed-step", "--intent", intent(number), "--catalog", catalog,
+                                 "--directory", self.directory)
+
+
+def require_capture(turn, raw, catalog, source, source_id, locator, version):
+    data = turn_data(turn)
     assert data["status"] == "APPLIED"
+    assert (data["catalog_intent"], data["source_intent"]) == (catalog, source)
     capture = data["capture_bytes"].encode("latin1")
-    assert capture == raw
-    assert data["file_witness"]["artifact"] == {
-        "format":"artifact-ref-v1", "backend":"s3", "workspace_id":initialized["workspace_id"],
-        "blob_digest":"sha256:" + DIGEST, "byte_count":"633",
-        "bucket":BUCKET, "version_id":artifact["version_id"],
+    assert data["capture_codec"] == "BYTE_SCALARS/1" and capture == raw
+    records = raw.removesuffix(b"\n").split(b"\n")
+    assert len(records) == 4 and records[0] == records[3]
+    offsets = []
+    offset = 0
+    for row, record in zip(data["occurrences"], records, strict=True):
+        offsets.append(row["physical"])
+        assert row == {
+            "physical": [source_id, version, str(offset)], "logical": None,
+            "logical_conflict": False, "producer_order": None, "locator": locator,
+            "source_digest": "sha256:" + DIGEST, "payload_digest": "sha256:" + sha256(record).hexdigest(),
+            "event_offset": str(offset), "event_length": str(len(record)),
+        }
+        assert capture[offset:offset + len(record)] == record
+        offset += len(record) + 1
+    assert len({tuple(physical) for physical in offsets}) == 4 and offset == len(raw)
+    return records, offsets
+
+
+def inspect_offline(initialized, selection, singleton_catalog, local, local_applied,
+                    local_poison, local_version, view_before, frame, fresh, raw,
+                    artifact, managed_key, newer_version):
+    from flow_sdk.observations import _canonical
+
+    catalog = selection["catalog_intent"]
+    s3_source, s3_turn = selection["source_intent"], selection["turn_intent"]
+    turn = public_inspection("intent", "--intent", s3_turn)
+    assert turn["receipt"] == fresh["receipt"]
+    s3_locator = "sealed-managed-s3/1"
+    sealed_version = "sha256:" + sha256(_canonical([
+        s3_locator, initialized["workspace_id"], BUCKET, managed_key, artifact["version_id"],
+    ]).encode()).hexdigest()
+    records, sealed_offsets = require_capture(turn, raw, catalog, s3_source, "fixture",
+                                              "sealed-object", sealed_version)
+    assert turn_data(turn)["file_witness"] == {
+        "kind": s3_locator, "frame_count": "4",
+        "artifact": {"format": "artifact-ref-v1", "backend": "s3",
+                     "workspace_id": initialized["workspace_id"], "blob_digest": "sha256:" + DIGEST,
+                     "byte_count": str(SIZE), "bucket": BUCKET, "version_id": artifact["version_id"]},
     }
-    assert [item["event_offset"] for item in data["occurrences"]] == ["0", "260", "442"]
-    for row, record in zip(data["occurrences"], raw.splitlines(), strict=True):
-        assert row["payload_digest"] == "sha256:" + sha256(record).hexdigest()
-        offset, length = int(row["event_offset"]), int(row["event_length"])
-        assert capture[offset:offset + length] == record
-    view = public_inspection("indexed-inspect", "--catalog", selection["catalog_intent"])
+    local_turn = public_inspection("intent", "--intent", intent(7))
+    assert local_turn["record"] == local_applied["turn"]["record"]
+    _, local_offsets = require_capture(local_turn, raw, catalog, local.source, "fixture-local",
+                                       "events.jsonl", local_version)
+    poison_turn = public_inspection("intent", "--intent", intent(8))
+    assert poison_turn["record"] == local_poison["turn"]["record"]
+    assert (turn_data(poison_turn)["catalog_intent"], turn_data(poison_turn)["source_intent"]) == (catalog, local.source)
+    view = public_inspection("indexed-inspect", "--catalog", catalog)
     assert view["native_authority"] is False
-    families = {alternative["payload"]["family"]
-                for row in view["projection"] for alternative in row["alternatives"]
-                if "family" in alternative["payload"]}
-    assert families == {"RunEvent", "JobEvent", "DatasetEvent"}
-    [run_state] = view["diagnostics"]["contexts"]
+    assert view["latest_turn"]["intent_id"] == intent(8) and view["latest_turn"]["status"] == "POISON"
+    assert view["projection"] == view_before["projection"]
+    assert view["diagnostics"] == view_before["diagnostics"]
+    event_rows = [alt for row in view["projection"] for alt in row["alternatives"]
+                  if "family" in alt["payload"]]
+    expected = {
+        tuple(physical): (registration, family, "sha256:" + sha256(raw_event).hexdigest())
+        for registration, positions in (("operator", sealed_offsets), ("operator-local", local_offsets))
+        for physical, family, raw_event in zip(
+            positions, ("RunEvent", "JobEvent", "DatasetEvent", "RunEvent"), records, strict=True
+        )
+    }
+    assert len(event_rows) == len(expected) == 8  # no stable key: no collapsed occurrence
+    for alt in event_rows:
+        [physical] = alt["physical_witnesses"]
+        registered, family, event_digest = expected.pop(tuple(physical))
+        assert alt["qualifier"] == [registered, "fixture", "sealed", "rf-generation-u64-order/1"]
+        assert alt["payload"]["producer"] == "urn:test"
+        assert (alt["payload"]["family"], alt["payload_digest"]) == (family, event_digest)
+    assert not expected
+    [facet_row] = [row for row in view["projection"] if row["context"][-1] == "x_fixture"]
+    assert len(facet_row["alternatives"]) == 2
+    unknown = records[2].split(b'"x_fixture":', 1)[1].removesuffix(b"}}}").decode()
+    for alt in facet_row["alternatives"]:
+        payload = alt["payload"]
+        assert payload["support"] == "UNKNOWN" and payload["normalized"] is None
+        assert payload["raw"] == unknown
+    assert {tuple(p) for alt in facet_row["alternatives"] for p in alt["physical_witnesses"]} == {
+        tuple(sealed_offsets[2]), tuple(local_offsets[2]),
+    }
+    [run_state] = [row for row in view["diagnostics"]["contexts"]
+                   if row["context"][0] == "openlineage-run-state"]
     assert run_state["context"] == [
         "openlineage-run-state", ["test", "build"], "00000000-0000-0000-0000-000000000001",
     ]
     assert run_state["state"] == "COMPLETE"
-    cut = public_inspection("indexed-lineage-snapshot", "--catalog", selection["catalog_intent"],
-                            "--source-intent", selection["source_intent"])
-    assert cut["scope"] == "OBSERVATION_WORKSPACE_ONLY" and cut["native_authority"] is False
-    assert cut["as_of_cut"] == view["as_of_cut"]
-    assert cut["workspace_id"] == initialized["workspace_id"]
-    assert cut["catalog_intent"] == selection["catalog_intent"]
-    assert cut["source_intent"] == selection["source_intent"]
-    receipt_keys = ("intent_id", "record_id", "committed_sequence")
-    receipt = {name: fresh["receipt"][name] for name in receipt_keys}
-    assert cut["latest_source_turn"] == {"status": "APPLIED", "receipt": receipt}
-    assert cut["applied_progress"]["receipt"] == receipt
-    assert cut["applied_progress"]["applied_input_cut"] == data["input_cut"]
-    assert cut["applied_progress"]["progress"]["closed"] is True
-    assert cut["edge_claims"] == []  # the fixture asserts no dependencies
-    public_inspection("indexed-lineage-snapshot", "--catalog", selection["catalog_intent"],
-                      "--source-intent", selection["turn_intent"],
-                      expected_error="OBSERVATION_SCOPE_MISMATCH")
-    public_inspection("intent", "--intent", selection["turn_intent"],
+    for source, applied, latest, offsets, closed in (
+        (s3_source, turn, turn, sealed_offsets, True),
+        (local.source, local_turn, poison_turn, local_offsets, False),
+    ):
+        cut = public_inspection("indexed-lineage-snapshot", "--catalog", catalog, "--source-intent", source)
+        assert cut["scope"] == "OBSERVATION_WORKSPACE_ONLY" and cut["native_authority"] is False
+        assert (cut["as_of_cut"], cut["workspace_id"]) == (view["as_of_cut"], initialized["workspace_id"])
+        assert (cut["catalog_intent"], cut["source_intent"], cut["source_id"]) == (catalog, source, offsets[0][0])
+        registration = public_inspection("intent", "--intent", source)
+        assert cut["source_registration_record_id"] == registration["record"]["record_id"]
+        assert cut["latest_source_turn"] == {"status": turn_data(latest)["status"], "receipt": receipt_ref(latest)}
+        assert cut["applied_progress"] == {
+            "receipt": receipt_ref(applied), "applied_input_cut": turn_data(applied)["input_cut"],
+            "progress": turn_data(applied)["progress"],
+        }
+        assert cut["applied_progress"]["progress"]["closed"] is closed
+        [claim] = cut["edge_claims"]
+        assert claim["event_family"] == "JobEvent"
+        assert claim["occurrences"] == ["sha256:" + sha256(_canonical(offsets[1]).encode()).hexdigest()]
+        [edge] = claim["edges"]
+        assert (edge["from"]["name"], edge["to"]["name"]) == ("source", "output")
+    for wrong_catalog, wrong_source in ((catalog, s3_turn), (singleton_catalog, local.source)):
+        public_inspection("indexed-lineage-snapshot", "--catalog", wrong_catalog,
+                          "--source-intent", wrong_source, expected_error="OBSERVATION_SCOPE_MISMATCH")
+    public_inspection("intent", "--intent", s3_turn,
                       "--version", artifact["version_id"], expected_error="INVALID_ARGUMENTS")
-    assert public_inspection("intent", "--intent", selection["turn_intent"]) == turn
+
+    assert provisioned_turn(frame) == dict(fresh, source_access="NOT_REQUIRED")
+    for number, original in ((7, local_applied), (8, local_poison)):
+        assert local.step(number, catalog) == {"turn": original["turn"], "source_access": "NOT_REQUIRED"}
+    assert public_inspection("intent", "--intent", s3_turn) == turn
     print("PASS sealed observation public inspection " + json.dumps({
-        "workspace":initialized["workspace_id"], "key":config["key"],
-        "version":artifact["version_id"], "newer_version":supplied["newer_version"],
-        "receipt":receipt, "exact_gets":1, "offline_replay":True, "observation_cut":cut["as_of_cut"],
+        "workspace": initialized["workspace_id"], "key": managed_key,
+        "version": artifact["version_id"], "newer_version": newer_version,
+        "receipt": receipt_ref(turn), "local_receipt": receipt_ref(local_turn),
+        "local_poison": receipt_ref(poison_turn), "offsets": [p[2] for p in sealed_offsets],
+        "exact_gets": 1, "offline_replay": True, "observation_cut": view["as_of_cut"],
     }), flush=True)
+
+
+def receipt_ref(turn):
+    return {name: turn["receipt"][name] for name in ("intent_id", "record_id", "committed_sequence")}
 
 
 def public_inspection(action, *selector, expected_error=None):
@@ -245,7 +443,7 @@ def public_inspection(action, *selector, expected_error=None):
     run = subprocess.run(
         ["./flow", "observation", action, "--json", "--candidate-profile",
          "--workspace", "db/store", "--profile", "db/profile.json", *selector],
-        capture_output=True, text=True, timeout=5, **run_as(role.CALLER),
+        capture_output=True, text=True, timeout=10, **run_as(role.CALLER),
     )
     response = json.loads(run.stdout)
     for domain in ("publication", "execution"):
@@ -280,6 +478,8 @@ def stage_inputs(scratch, deps, raw):
     scratch.chmod(0o755)
     digests = stage_artifacts(scratch)
     (scratch / "payload").write_bytes(raw)
+    (scratch / "flow_sdk").mkdir()
+    shutil.copyfile(ROOT / "python/flow_sdk/observations.py", scratch / "flow_sdk/observations.py")
     # Only staged fixture inputs are used by the mapped roles.
     shutil.copytree(deps, scratch / "deps")
     for item in ("provider_upload_ipc.py", "s3_provider.py", "s3_provider_ipc.py",
@@ -308,8 +508,8 @@ def checked_inputs():
     deps = Path(os.environ["NATIVE_PROVIDER_FIXTURE_DEPS"])
     if not deps.is_absolute() or not deps.is_dir():
         raise ValueError("NATIVE_PROVIDER_FIXTURE_DEPS must name an absolute package directory")
-    raw = (ROOT / "crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl").read_bytes()
-    if len(raw) != 633 or sha256(raw).hexdigest() != DIGEST:
+    raw = PAYLOAD.read_bytes()
+    if len(raw) != SIZE or sha256(raw).hexdigest() != DIGEST:
         raise ValueError("unexpected enrolled payload bytes")
     return source, deps, raw
 
@@ -391,12 +591,13 @@ def live(scratch, raw):
                     supplied = dict(artifact=asdict(artifact), newer_version=newer,
                                     ca=ca.read_text(), reader=dict(endpoint=endpoint,
                                     secret=(directory / "reader.secret").read_text()))
-                    stdout, _ = mapped_process.communicate(json.dumps(supplied).encode() + b"\n", timeout=25)
-                    assert mapped_process.returncode == 0
-                    print(stdout.decode().strip())
+                    send_artifact_and_wait(mapped_process, supplied)
                 finally:
                     put.close()
                     admin.close()
+            shutil.rmtree(directory)
+            stdout = finish_offline(mapped_process)
+            print(stdout.decode().strip())
         finally:
             if mapped_process.returncode is None:
                 # EOF lets the namespace owner remove its role-owned files.
@@ -407,6 +608,19 @@ def live(scratch, raw):
                 except subprocess.TimeoutExpired:
                     mapped_process.kill()
                     mapped_process.wait(timeout=3)
+
+
+def send_artifact_and_wait(process, supplied):
+    process.stdin.write(json.dumps(supplied).encode() + b"\n")
+    process.stdin.flush()
+    assert select.select([process.stdout], [], [], 45)[0], "capture did not finish before teardown"
+    assert process.stdout.readline(128) == OFFLINE_READY, "mapped capture failed before teardown"
+
+
+def finish_offline(process):
+    stdout, _ = process.communicate(OFFLINE, timeout=50)
+    assert process.returncode == 0, stdout.decode()
+    return stdout
 
 
 if __name__ == "__main__":

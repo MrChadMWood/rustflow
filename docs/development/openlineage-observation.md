@@ -170,7 +170,7 @@ remain available.
 Build only the opt-in operator binary, outside the public wheel:
 
 ```sh
-cargo install --offline --locked --debug -j2 --path crates/flow-cli \
+cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
   --features operator-observation-reader --bin flow-observation-reader \
   --root "$OPERATOR_INSTALL"
 ```
@@ -212,13 +212,14 @@ only `s3:GetObjectVersion` on
 Bind its callback to that reference's exact digest, byte count and opaque
 version, the provisioned endpoint, partition and expected bucket owner.
 Do not reuse the ordinary fixture's combined PUT/GET credentials. A separate
-producer uploads [the immutable 633-byte JSONL fixture](../../crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl)
-(`sha256:0fed740036f4d17a3f2cfe03fb603e0353c77b195b7bc7df1ef218d102bd697f`)
+producer uploads [the immutable 1311-byte JSONL fixture](../../crates/flow-runtime/tests/fixtures/installed-openlineage.jsonl)
+(`sha256:a30eb44b6671032ebb196120a0e5bc944bc0f437d2e9d652a92756a0818fdd06`)
 through the deployment-owned procedure below; the fixture then places a newer
-version at the same key. Observe exactly one GET for the retained version,
-three occurrence receipts at offsets 0/260/442, passive `COMPLETE`, and exact
-receipt recovery after removing the reader endpoint. The owner of the live
-fixture must supply the launcher, registration setup, role credentials and protected socket;
+version with different bytes at the same key. Require exactly one GET for the
+retained version, four occurrence receipts at offsets 0/260/716/1051, passive
+`COMPLETE`, and exact receipt recovery with the service and reader endpoint gone.
+The live fixture owner supplies the launcher, registration setup, role
+credentials and protected socket;
 the no-service test substitutes only the deployment connection and does not
 qualify those provisioned boundaries. No arbitrary S3 keys, latest fallback,
 or installed live result are implied.
@@ -232,7 +233,9 @@ Only this fixture mode provisions a PUT-only producer and a
 shared-worker fixture keeps its existing policy. The reader and provider run as
 distinct mapped nonroot UIDs. The observation caller and the passive
 `flow observation` commands run from a fresh installation; only initialization
-and registration use a Rust test executable.
+and sealed registration use a Rust test executable. The SDK publisher writes
+the same bytes in a separately registered local directory; an installed CLI
+turn ingests them into the same observation catalog before the sealed turn.
 No PostgreSQL, worker, wheel or task execution is needed.
 
 Use a clean assigned checkout, a dedicated run directory, absolute CPython 3.14
@@ -266,10 +269,10 @@ r=$(mktemp -d /tmp/opencode/m501-installed-build.XXXXXX)
 mkdir "$r/tmp"
 export TMPDIR="$r/tmp" CARGO_TARGET_DIR="$r/target" CARGO_INCREMENTAL=0
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-cargo install --offline --locked --debug -j2 --path crates/flow-cli \
+cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
   --features operator-observation-reader --bin flow-observation-reader --bin flow \
   --root "$r/install"
-cargo test --offline --locked -j2 -p flow-runtime --test installed_observation_setup \
+cargo test --offline --locked --jobs 1 -p flow-runtime --test installed_observation_setup \
   --no-run --message-format=json >"$r/setup.jsonl"
 export RF_M501_INSTALLED_READER="$r/install/bin/flow-observation-reader"
 export RF_M501_FLOW="$r/install/bin/flow"
@@ -324,15 +327,26 @@ pull an image or substitute a running service. The fixture creates independent
 one-use producer, reader and provisioning-admin credentials in its scratch;
 don't supply or reuse existing credentials or qualification resources.
 
-The fixture checks bucket versioning as administrator before upload. It checks
-that the two provider versions
-are distinct and only the second is latest, and requires one actual GET with
-the older `versionId` and expected-owner header. It verifies
-the exact bytes and digests of all three indexed occurrences and replays the
-same receipt after the provider exits and the socket, provider configuration
-and staging payload are removed. The public CLI opens the same metadata
-workspace in separate processes, with execution and publication outcomes both
-`NOT_APPLICABLE`. It does not probe denied writes or issue an unversioned GET;
+The fixture checks bucket versioning as administrator before upload, then
+proves that only the second version is latest. The supervised reader makes one
+actual GET with the retained `versionId` and expected-owner header. A local
+turn then rejects a complete published JSONL segment containing a valid
+DatasetEvent followed by a malformed DatasetEvent. The rejection leaves the
+projection and both sources' applied progress unchanged.
+
+Before final inspection, the runner removes the local source directory,
+waits for the provider to exit, removes its socket/configuration/CA and staging
+payload, and tears down the disposable HTTPS service. In fresh installed CLI
+processes it verifies exact raw record bytes, digests and offsets from both
+sources, independent registration and physical witnesses despite identical
+reported identities and bytes, both occurrences of the duplicate RunEvent,
+and exact retention of a non-ASCII unknown DatasetEvent facet. The JobEvent's
+lineage claim and applied receipts stay scoped to the selected source; the
+poison receipt is latest only for the local source. Both readers replay
+retained intents with `source_access:NOT_REQUIRED`; execution and publication
+are `NOT_APPLICABLE`, and the passive view carries `native_authority:false`.
+
+The fixture does not probe denied writes or issue an unversioned GET;
 the exact version is enforced by the callback's sealed reference, not by a
 version restriction on the key-scoped `GetObjectVersion` policy. Retain the
 input report, live image check, receipt evidence and terminal
@@ -421,9 +435,11 @@ version report, even from a producer allowed to PUT to the bucket.
    the request, not by parsing an externally supplied reference. The fixture
    [`installed_observation_setup`](../../crates/flow-runtime/tests/installed_observation_setup.rs)
    checks the payload identity and calls `ArtifactRef::s3`, `SealedS3::new`
-   with frame count `3`, `sealed_s3::register` and `indexed::catalog` for the
-   singleton catalog. Setup gets its source/producer/generation names from
-   trusted configuration (fixed fixture values here). The seal and catalog are
+   with frame count `4`, `sealed_s3::register` and `indexed::catalog` for the
+   singleton catalog. The composed fixture uses a second catalog containing
+   the local and sealed registrations in that order. Setup gets its source,
+   producer and generation names from trusted configuration (fixed fixture
+   values here). The seal and catalog are
    separate journal commands. If setup's reply is lost, reconcile the retained
    intents and repeat only identical metadata setup as needed; a different
    seal for the same generation conflicts.
@@ -436,7 +452,7 @@ version report, even from a producer allowed to PUT to the bucket.
    the retained seal supplies the only eligible reference. One bounded GET
    requests its version even when a newer version exists. A fresh turn checks
    the provider version, byte count and digest and records `APPLIED` with the
-   original 633 bytes, artifact witness and positions `0`, `260`, `442`.
+   original 1311 bytes, artifact witness and positions `0`, `260`, `716`, `1051`.
 
 This is a deployment-side composition of existing seams. In particular,
 [`S3Provider.put`](../../tools/s3_provider.py) performs its own
@@ -468,13 +484,13 @@ flow observation indexed-lineage-snapshot --json --candidate-profile \
   --source-intent "$SOURCE_INTENT"
 ```
 
-For the 633-byte fixture, `intent` returns the sealed version and all three raw
+For the 1311-byte fixture, `intent` returns the sealed version and all four raw
 occurrences; `indexed-inspect` shows `test/build` with a reported `COMPLETE`
 and `native_authority:false`. The source-scoped lineage snapshot ties both its
 latest turn and closed applied progress to that same `APPLIED` receipt, even
 though the reader endpoint is gone. Selecting the turn as a source fails scope
 validation; attaching a provider version override to the intent lookup fails
-argument validation. This fixture declares no edge claims; for the static exporter,
+argument validation. For static export outside this fixture,
 use the same [source-scoped handoff](../../crates/flow-cli/src/commands/catalog/observed.rs).
 Its separate observation cut must survive export independently of native
 catalog state. Raw receipt access is for authorized operators; the static
@@ -510,7 +526,7 @@ evidence for a newly composed cut.
 ```sh
 PYTHONPATH="$NATIVE_PROVIDER_FIXTURE_DEPS" "$PYTHON" -B -m unittest -v \
   tools.tests.observation_retained_provider_offline tools.tests.observation_enrollment_offline
-cargo test --offline --locked -j2 -p flow-runtime --lib \
+cargo test --offline --locked --jobs 1 -p flow-runtime --lib \
   --features operator-observation-reader provider_read::tests
 ```
 
