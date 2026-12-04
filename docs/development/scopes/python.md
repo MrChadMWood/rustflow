@@ -177,7 +177,12 @@ explicit [first producer attempt](../named-executable-origin.md#sdk-producers-fi
 now supplies live SQLite fence, lease and exact origin evidence for the next
 permission boundary. The [native pre-import handoff](../named-executable-origin.md#native-pre-import-handoff)
 joins that attempt to independently checked loader inputs and exercises
-resolve-only permission in the isolated decorated worker.
+resolve-only permission in the isolated decorated worker. The
+[private SDK journey](../named-executable-origin.md#private-sdk-producer-to-consumer-journey)
+uses explicit producer and consumer actions on that same boundary. It
+accepts both staged producer slots atomically, passes only the verified
+`right` slot to `payload`, and accepts the consumer's managed JSON result
+with exact input provenance. Both receipts replay from retained metadata.
 
 Executable integration needs the following shared decisions:
 
@@ -195,17 +200,15 @@ Executable integration needs the following shared decisions:
    Definition, plan, environment and bound input values are checked against
    the prepared worker message. A native SQLite `Admission` supplies a
    fence and native predecessor evidence, but no `TaskExecutionPermit`.
-   The private SDK producer probe now supplies a native-backed variant of
-   the same sequence-1 frame, bound to one worker and one resolve-only
-   exchange. This does not activate task execution or accept an SDK result.
+   The private SDK fixture supplies a native-backed variant of the same
+   sequence-1 frame, bound to one worker, role, and exchange.
    The private import-free worker remains a separate supported fixture.
 2. **Executable plan and completion.** Today's `wire::Plan` carries one codec
    per task and producer task names as inputs. The executable plan needs the
    exact edge and producer slot descriptors from the retained pair. The
-   existing private named consumer attempt still requires an inline scalar
-   contract. A managed attempt needs to compose the exact named-input check
-   with ordinary single-result verification and acceptance at the same native
-   fence, using the independently retained consumer codec for replay.
+   private composition exercises managed acceptance directly; ordinary plan
+   lowering and installed orchestration still need to carry the named edge,
+   slot descriptors and consumer codec into that boundary.
 
 Ordinary YAML admits `{task: producer, output: result}` and projects it to
 a task-only binding. It rejects a producer `outputs` field and a named
@@ -214,8 +217,8 @@ YAML parity needs the existing parser and projection to preserve both
 per-slot codec declarations and the slot-qualified binding into the same
 checked ordinary plan.
 
-The focused tests exercise real SDK construction and the checked planner
-lowering without dispatch:
+The focused tests exercise real SDK construction, checked planner lowering
+and the bounded private SQLite journey:
 
 ```sh
 python3 -B tools/project.py test-tools --module test_named_output_authoring.py
