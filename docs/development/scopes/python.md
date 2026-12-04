@@ -15,6 +15,56 @@ and factories lower to the common lifecycle. Ordinary packages supply integratio
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
+### Exact-key expansion discovery (S18 development boundary)
+
+The source fixture uses a private `flow_sdk.authoring._encode_keyed_rows` helper
+for a trusted `DAG.keyed_map` managed-file producer. It serializes a finite
+iterable of `(stable_key, {input_name: literal_value})` pairs. Use logical keys,
+not enumeration indexes, and pass the same `input_names` as the declaration.
+In the fixture's producer:
+
+```python
+from flow_sdk.authoring import _encode_keyed_rows
+
+data = _encode_keyed_rows(
+    discovered, input_names=["label"], max_rows=128, max_bytes=4096
+)
+output = context.output_file()
+with output.open() as stream:
+    stream.write(data)
+return output
+```
+
+Match `max_bytes` to the producer's file-output budget. The fixture helper
+sorts and checks duplicates by case-sensitive Python NFC, but retains the
+original spelling in each row. It returns no partial stream on error; an empty
+batch produces a zero-byte file. The helper is not exported as public SDK API:
+the Python interpreter and native validator may use different Unicode tables,
+and authoring limits do not represent native profile-dependent admission. Native
+validates the accepted file independently and uses NFC for identity, not to
+rewrite row or payload bytes. The transport accepts key-only rows, but the
+current SDK `DAG.keyed_map` declaration still requires a nonempty input list.
+Fixture sorting is not a change to the existing discovery transport's
+source-order semantics. See
+the [Definition-declared keyed expansion reference](../../formats/workflow-declared-keyed-expansions-candidate.md)
+for the template and producer declaration.
+
+The native template binds each row's exact literals to the retained Definition
+and derives the child task path from the template contract and canonical key,
+not the row's position. The retained seal also pins actual producer bytes;
+later discovery is not allowed to replace inputs behind that seal.
+`DeclaredExpansion.test_exact_keyed_producer_restarts_on_original_plan_after_first_durable_child`
+uses an ordinary trusted Python producer and three keyed workers on source-built
+SQLite with explicit fixture capabilities. It kills the source driver after one
+child's receipt is durable. Stopped-engine reads refuse reversed raw rows and
+a same-key changed payload in place of the accepted bytes, without changing
+metadata. The successor then uses the original seal despite changed discovery
+input and removed authoring source, keeps the first receipt and allocation
+unchanged, and runs only the remaining children before collecting the results.
+The test checks the exact bindings and receipts, one attempt per task, and
+passive replay without a worker. This is development S18 evidence, not installed
+or default public authority to seal, dispatch, or recover mapped work.
+
 ### Ordinary object handoff: first implementation cut
 
 Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`

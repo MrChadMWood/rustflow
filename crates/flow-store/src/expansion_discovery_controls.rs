@@ -1,6 +1,9 @@
 //! Genuine native managed-file completion, not a fabricated producer claim.
 use super::*;
 
+pub(super) const EXACT_KEYED_ROWS: &[u8] =
+    include_bytes!("../../../tests/fixtures/keyed_expansion/exact_rows.jsonl");
+
 thread_local! {
     static MEMBERSHIP_WITNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -151,6 +154,24 @@ fn workflow_expansion_seal_is_durable_and_reserves_original_slots() {
 }
 
 #[test]
+fn exact_keyed_rows_survive_retained_workspace_reopen() {
+    genuine_fixture_configured(FixtureSettings {
+        pure: false,
+        value_len: 64,
+        file_completion_abort: Some(false),
+        mapped: false,
+        diagnostic_budget: None,
+        completion_scope: false,
+        task_candidate: true,
+        cancellation_controls: false,
+        sealing: true,
+        guard_measurement: false,
+        discovery: Some((EXACT_KEYED_ROWS, None)),
+        discovery_inputs: &["label"],
+    });
+}
+
+#[test]
 fn observed_empty_family_publication_rolls_back_after_its_fact() {
     genuine_fixture_configured(FixtureSettings {
         pure: false,
@@ -271,6 +292,10 @@ pub(super) fn check<'a>(
         expected,
         sealing,
     } = case;
+    if bytes == EXACT_KEYED_ROWS {
+        exact_keyed_rows_reopen(store, completion, blob_path, inputs);
+        return;
+    }
     if super::collection_controls::requested() {
         super::collection_controls::check(store, completion, inputs);
         return;
@@ -411,6 +436,120 @@ pub(super) fn check<'a>(
             sealing,
         );
     }
+}
+
+fn exact_keyed_rows_reopen(
+    store: &mut Store<'_>,
+    completion: &Value,
+    blob_path: &std::path::Path,
+    inputs: &[String],
+) {
+    use super::cancellation_controls::image;
+    let producer = completion["command"]["command_id"].as_str().unwrap();
+    let workflow = completion["command"]["arguments"]["workflow_id"]
+        .as_str()
+        .unwrap();
+    let owner = store.stamp();
+    let discovery = event("command", 241);
+    let prepare_discovery =
+        |store: &Store<'_>| store.prepare_keyed_discovery(producer, "result", inputs);
+    let published = store
+        .publish_keyed_discovery(&owner, &discovery, prepare_discovery(store).unwrap())
+        .unwrap();
+    let requests = ["down", "unused"].map(|path| KeyedExpansionRequest {
+        template_path: path,
+        discovery_intent: &discovery,
+    });
+    let seal_intent = event("command", 250);
+    let prepared = store
+        .prepare_workflow_keyed_expansions(workflow, &requests)
+        .unwrap();
+    let sealed = store
+        .seal_workflow_keyed_expansions(&owner, &seal_intent, prepared)
+        .unwrap();
+    enable_family_fixture(store, false);
+    let allocate = |store: &mut Store<'_>, path, ordinal, command| {
+        store.allocate_workflow_expansion_child(
+            &owner,
+            ExpansionChildRequest {
+                workflow_id: workflow,
+                seal_intent: &seal_intent,
+                template_path: path,
+                ordinal,
+                command_id: &event("command", command),
+            },
+        )
+    };
+    let mut children = Vec::new();
+    let mut paths = std::collections::BTreeSet::new();
+    for (index, request) in requests.iter().enumerate() {
+        for (ordinal, (key, label)) in [("a", "one"), ("b", "two")].into_iter().enumerate() {
+            let command = 270 + index * 2 + ordinal;
+            let child = allocate(store, request.template_path, ordinal as u64, command).unwrap();
+            assert_eq!(child["child"]["row"]["key"], key);
+            assert_eq!(
+                child["child"]["task"]["bindings"]["label"]["value"],
+                object!({"tag":"text","value":label})
+            );
+            assert!(paths.insert(child["child"]["task"]["path"].as_str().unwrap().to_owned()));
+            children.push((request.template_path, ordinal as u64, command, child));
+        }
+    }
+    let workspace = store
+        .root
+        .sqlite_path()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let retained = image(&store.connection);
+    // Separate native reader: the retained seal reauthenticates the original
+    // discovery, Definition, and complete ordered candidates after reopen.
+    let profile = store.profile;
+    let inspect = || {
+        Snapshot::open(&workspace, profile)
+            .unwrap()
+            .workflow_expansion_seal(&seal_intent)
+    };
+    assert_eq!(inspect().unwrap().unwrap(), sealed);
+
+    // Neither source-order changes nor a changed payload for the same key
+    // can replace the accepted bytes, even when lengths and membership match.
+    let original = std::str::from_utf8(EXACT_KEYED_ROWS).unwrap();
+    let mut lines: Vec<_> = original.split_inclusive('\n').collect();
+    lines.reverse();
+    for alternate in [lines.concat(), original.replace("\"one\"", "\"new\"")] {
+        assert_ne!(alternate.as_bytes(), EXACT_KEYED_ROWS);
+        assert_eq!(alternate.len(), EXACT_KEYED_ROWS.len());
+        fs::write(blob_path, alternate).unwrap();
+        assert_eq!(inspect().unwrap_err(), Error("CORRUPT_ARTIFACT"));
+        assert_eq!(
+            prepare_discovery(store).err(),
+            Some(Error("CORRUPT_ARTIFACT"))
+        );
+        assert_eq!(
+            allocate(store, "down", 0, 274),
+            Err(Error("CORRUPT_ARTIFACT"))
+        );
+        assert_eq!(image(&store.connection), retained);
+    }
+    fs::write(blob_path, EXACT_KEYED_ROWS).unwrap();
+
+    assert_eq!(inspect().unwrap().unwrap(), sealed);
+    assert_eq!(
+        store
+            .publish_keyed_discovery(&owner, &discovery, prepare_discovery(store).unwrap())
+            .unwrap(),
+        published
+    );
+    for (path, ordinal, command, child) in children {
+        assert_eq!(allocate(store, path, ordinal, command).unwrap(), child);
+    }
+    assert_eq!(
+        allocate(store, "down", 0, 274),
+        Err(Error("EXPANSION_CHILD_ALREADY_ALLOCATED"))
+    );
+    assert_eq!(image(&store.connection), retained);
 }
 
 fn membership_witness(store: &mut Store<'_>, completion: &Value, inputs: &[String]) {
