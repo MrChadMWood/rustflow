@@ -58,6 +58,8 @@ sqlite-deferral-package-candidate = ["sqlite-deferral-ordinary-candidate"]
 operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
 operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
 operator-observation-reader = ["flow-runtime/operator-observation-reader"]
+# Source-built Linux static export using an owner-provisioned local PostgreSQL reader.
+operator-postgres-static-catalog = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }

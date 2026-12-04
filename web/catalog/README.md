@@ -215,35 +215,90 @@ cargo test --offline --locked -p flow-store-postgres --lib \
   -- --ignored --exact
 ```
 
-An internal fixture passes the PostgreSQL accepted-run read to the **same** catalog
-projection, sealing and local publication code as the SQLite CLI. It closes
-the reader before export, emits native-only v1 pages, and leaves archive and
-observation coverage unknown. The read-result digest uses a PostgreSQL domain
-tag; it is not a snapshot token or a watermark. No PostgreSQL public export
-command, connection configuration or credential path is added.
-
-To check the complete fixture, use a fresh `catalog_static` database in an
-isolated PostgreSQL 16.4 instance listening on a private Unix socket. Set
-`CATALOG_PG_SOCKET` to that socket directory, `CATALOG_PG_CAS` to an empty
-owner-only (`0700`) local CAS directory, and `CATALOG_PG_OUTPUT` to
-`HTTP_ROOT/catalog` (an existing empty directory dedicated to serving the
-export). The fixture uses the disposable `postgres` role to set up acceptance and a SELECT-only
-role to read it. Do not point it at an existing deployment.
+### Opt in to a source-built PostgreSQL export (Linux)
 
 ```sh
-cargo test --offline --locked -p flow-cli --bin flow \
-  commands::catalog::postgres_fixture::postgres_static_generation \
-  -- --ignored --exact --nocapture > fixture.log
-# Stop the disposable PostgreSQL instance before starting the browser check.
-python3 -B web/catalog/postgres_browser_test.py HTTP_ROOT fixture.log
+cargo build --offline --locked -j1 -p flow-cli --bin flow \
+  --features operator-postgres-static-catalog
+"$CARGO_TARGET_DIR/debug/flow" catalog export-postgres "$OWNER_PROFILE" "$HTTP_ROOT/catalog"
 ```
 
-With prepared Playwright/Chromium, the browser test verifies exact run and
-asset lookup, accepted attempt identity, unknown lineage, and GET-only access
-to the pinned generation on the stock static HTTP handler. Keep private
-fixture inputs and logs outside the served directory.
+Set `CARGO_TARGET_DIR` to an absolute local build directory. This feature is
+off by default and is not a stock-wheel route. Use an existing trusted
+destination directory dedicated to static export. The owner supplies an
+absolute path to a private, regular, operator-owned JSON file (use mode `0600`,
+with trusted, symlink-free parents). This profile is the whole source selection;
+there are no connection or selection overrides on the command line. For example:
 
-For exact invocation evidence, the internal
+```json
+{
+  "version": 1,
+  "socket_dir": "/absolute/private/postgres-socket",
+  "socket_owner_uid": 999,
+  "port": 5432,
+  "database": "catalog_static",
+  "reader_role": "catalog_static_reader",
+  "namespace": "EXACT_NATIVE_NAMESPACE",
+  "deployment_incarnation": "EXACT_ACTIVE_INCARNATION",
+  "run": "local-materialization-v1",
+  "assets": ["sales:Daily"]
+}
+```
+
+The database owner must provision the dedicated native database and a separate
+login with `CONNECT`, native schema `USAGE` and only the `SELECT` grants needed
+by the chosen read. Revoke inherited/public write or create privileges
+(including database `TEMP`), avoid role memberships and ownership, and use a
+database-and-role-specific `local ... peer map=...` HBA rule mapping the
+operator's Unix identity to that login. Do not give the export operator the
+database owner's credentials or data-directory access. The socket and its
+symlink-free directory must belong to `socket_owner_uid`: modes `0700`/`0700`
+for directory/socket, or `0750`/`0770` with the same dedicated group. The
+directory must be under trusted root- or socket-owner-controlled parents.
+There is no TCP, default host, DSN, password, or PostgreSQL environment default
+in this command. Use explicit database and role names made of lowercase
+ASCII letters, digits and underscores. The CLI checks the session's exact
+database and role and refuses common elevated privileges; this does not
+replace the owner's SQL grant and HBA review. The profile narrows this command, not what an independent
+SQL client could query with the role. Keep the socket and profile under
+trusted owner/operator custody and never place them in the published tree.
+
+This path takes one exact accepted run (bounded to 64 accepted tasks and 64
+total attempts). `assets` must be an explicit array; use `[]` for run-only
+export or name up to four distinct unpartitioned preview materializations on
+`local-materialization-v1`. For a run-only read, the adapter needs `SELECT`
+on `deployment`, `acceptance`, `attempt` and `worker` in `flow_native_v1`;
+the fixture script and its Rust test show the additional grants for the
+checked materialization shape. No broad schema read grant is needed for that
+fixture. A mismatched or inactive deployment, invalid selector, missing run or
+missing selected asset refuses before publication. The CLI closes the
+read-only repeatable-read session before handing the result to the **same**
+v1 projection, sealing and publication code used by the SQLite CLI. The
+PostgreSQL-domain read-cut digest describes selected evidence, not a reusable
+snapshot token or watermark. The route is native-only: no archive or
+observation joins, managed/packed export, or invocation point selectors.
+
+To reproduce the checked materialization and internal invocation journeys with
+cached PostgreSQL 16.4 (Docker), Cargo inputs and prepared Playwright/Chromium:
+
+```sh
+# Set CATALOG_BROWSER_PYTHON if Playwright is not in python3.
+# Optionally set PLAYWRIGHT_CHROMIUM_EXECUTABLE to the prepared Chromium binary.
+bash web/catalog/postgres_operator_fixture.sh
+```
+
+The script uses fresh databases, no external network or image pull, and a
+private Unix socket. The materialization test seeds one accepted result, disconnects its
+local CAS, then invokes the real CLI with the separate SELECT-only role and
+compares its cut to the internal reader. Bad selectors and roles neither
+create a generation at an empty destination nor change an existing root.
+After PostgreSQL stops and is removed, Chromium loads the exact CLI generation
+over plain static HTTP, verifies accepted attempt and materialization identity
+and unknown lineage, and requests only GETs for that generation. The fixture
+maps seed and reader logins to the same OS UID for disposable setup only;
+do not reuse its HBA setup on a real deployment.
+
+For **fixture-only** exact invocation evidence, the internal
 `PostgresTasks::read_catalog_export` adapter takes the same accepted-run
 selection and up to 64 strictly sorted, distinct native `(run, revision,
 task)` triples belonging to that run. It refuses points on the dedicated
@@ -253,7 +308,8 @@ receipts must agree between the two reads, and the point validator checks
 hold/attempt/receipt consistency separately. Invalid or inconsistent
 selections refuse the entire read; an exact miss is retained.
 Neither the read nor the fixture supplies archive/observation joins,
-retention protection, current authority, or a public PostgreSQL exporter.
+retention protection or current authority. Invocation evidence is not part of
+`export-postgres`.
 
 The `catalog_holds` test above commits an audited release from a second
 session between reading the accepted run and its invocation points. The
@@ -276,8 +332,8 @@ This uses the existing v1 page producer and browser. The test replays the
 two captured roots with only static HTTP running: an open view lazily
 reads the original held generation, while a fresh view reads the
 hold-free successor and the same receipt. Both read only their own
-generation's pages by GET. This is a native-only fixture, not an installed,
-public, or managed PostgreSQL export route.
+generation's pages by GET. The invocation path remains an internal fixture,
+not an operator, installed, public, or managed export route.
 
 Focused PostgreSQL check (two disposable empty databases named
 `catalog_tasks` and `catalog_assets` on an isolated 16.4 Unix-socket fixture,

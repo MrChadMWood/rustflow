@@ -14,6 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 def check_materialization(host, fixture_log):
     expected = json.loads(fixture_log.read_text().split("CATALOG_PG_EXPECT ", 1)[1].splitlines()[0])
     root = json.loads((host / "catalog" / "catalog-v1.json").read_bytes())
+    assert root["generation"] == expected["generation"]
     assert root["native"] == expected["native"] and root["native"]["cut_kind"] == "selected-native-sha256"
     assert root["observation"] is None and root["archives"] == []
     assert root["coverage"]["archive_watermark"] is None and root["coverage"]["observed_watermark"] is None
@@ -47,7 +48,7 @@ def check_materialization(host, fixture_log):
             prefix = url + f'generations/{root["generation"]}/pages/'
             assert sum(target == url + "catalog-v1.json" for _, target in requests) == 1
             assert all(method == "GET" and (target in fixed or target.startswith(prefix)) for method, target in requests)
-    print("PostgreSQL native static catalog: accepted run and materialization, GET-only")
+    print("PostgreSQL operator static catalog: exact CLI generation, accepted run and materialization, GET-only")
 
 
 def check_invocations(host, fixture_log):

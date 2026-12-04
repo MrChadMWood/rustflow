@@ -26,13 +26,15 @@ mod invocation_detail;
 #[cfg(target_os = "linux")]
 mod managed;
 mod observed;
+#[cfg(feature = "operator-postgres-static-catalog")]
+mod postgres;
 #[cfg(test)]
 mod postgres_fixture;
 
 #[derive(Clone, Copy)]
 enum NativeBackend {
     Sqlite,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "operator-postgres-static-catalog"))]
     Postgres,
 }
 
@@ -40,7 +42,7 @@ impl NativeBackend {
     fn selection_domain(self) -> &'static str {
         match self {
             Self::Sqlite => "rustflow.sqlite-accepted-catalog/1",
-            #[cfg(test)]
+            #[cfg(any(test, feature = "operator-postgres-static-catalog"))]
             Self::Postgres => "rustflow.postgres-accepted-catalog/1",
         }
     }
@@ -48,7 +50,7 @@ impl NativeBackend {
     fn label(self) -> &'static str {
         match self {
             Self::Sqlite => "SQLite",
-            #[cfg(test)]
+            #[cfg(any(test, feature = "operator-postgres-static-catalog"))]
             Self::Postgres => "PostgreSQL",
         }
     }
@@ -74,6 +76,12 @@ fn catalog_archive_browser_fixture() {
 }
 
 pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
+    #[cfg(feature = "operator-postgres-static-catalog")]
+    if let [verb, rest @ ..] = args
+        && verb == "export-postgres"
+    {
+        return postgres::execute(rest);
+    }
     if let [verb, keys @ ..] = args
         && verb == "check-sqlite"
     {
@@ -162,26 +170,6 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         archive_root,
         observation,
         invocation_evidence,
-    )
-}
-
-#[cfg(test)]
-fn export_selected(
-    backend: NativeBackend,
-    destination: &Path,
-    run: &str,
-    read: CatalogAcceptedRun,
-    archive_root: Option<&Path>,
-    observation: Option<observed::Capture>,
-) -> Result<Success, Error> {
-    export_selected_with_invocations(
-        backend,
-        destination,
-        run,
-        read,
-        archive_root,
-        observation,
-        None,
     )
 }
 

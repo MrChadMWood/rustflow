@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Run from the repository root with cached PostgreSQL, Cargo and browser inputs.
+set -euo pipefail
+umask 077
+uid=$(id -u)
+gid=$(id -g)
+test "$uid" != 0
+work=$(mktemp -d /tmp/opencode/r32-static-pg-fixture.XXXXXX)
+echo "Fixture evidence: $work"
+exec > >(tee "$work/result.log") 2>&1
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
+[[ $CARGO_TARGET_DIR = /* ]]
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+
+mkdir -m700 "$work/s" "$work/cas" "$work/http" "$work/holds-http"
+mkdir -m700 "$work/http/catalog" "$work/holds-http/catalog"
+cargo build --offline --locked -j1 -p flow-cli --bin flow
+if "$CARGO_TARGET_DIR/debug/flow" catalog export-postgres "$work/owner.json" \
+    "$work/http/catalog" > "$work/default.stdout" 2> "$work/default.stderr"; then
+    echo "Unexpected export-postgres success without the source opt-in" >&2
+    exit 1
+fi
+grep -Fx INVALID_ARGUMENTS "$work/default.stderr"
+test ! -s "$work/default.stdout"
+cargo build --offline --locked -j1 -p flow-cli --bin flow --features operator-postgres-static-catalog
+
+# No TCP interface, host port or network pull. The same host UID is allowed
+# the operator and seed-only roles on this disposable server via peer maps.
+container=
+cleanup() {
+    if [[ -n $container ]]; then
+        docker rm -f "$container" >/dev/null
+    fi
+}
+trap cleanup EXIT
+container=$(docker run --rm --detach --pull=never --network none \
+    --env "FIXTURE_UID=$uid" --env "FIXTURE_GID=$gid" \
+    --tmpfs /data --mount "type=bind,source=$work/s,target=/socket" \
+    --entrypoint sleep postgres:16.4 infinity)
+docker exec "$container" bash -ceu '
+    if ! getent passwd "$FIXTURE_UID" >/dev/null; then
+        useradd --no-create-home --uid "$FIXTURE_UID" catalog_os
+    fi
+    runner=$(getent passwd "$FIXTURE_UID" | cut -d: -f1)
+    install -d -o "$FIXTURE_UID" -g "$FIXTURE_GID" -m 0700 /data/pg
+    run() { gosu "$FIXTURE_UID:$FIXTURE_GID" "$@"; }
+    run initdb -D /data/pg -U postgres --no-sync --locale=C \
+        --auth-local=peer --auth-host=scram-sha-256 >/dev/null
+    cat > /data/pg/pg_hba.conf <<EOF
+local all postgres peer map=static_catalog
+local catalog_static catalog_static_reader,catalog_static_ungranted,catalog_static_writer peer map=static_catalog
+local catalog_static_holds catalog_static_hold_reader peer map=static_catalog
+local all all reject
+EOF
+    for role in postgres catalog_static_reader catalog_static_ungranted catalog_static_writer catalog_static_hold_reader; do
+        echo "static_catalog $runner $role"
+    done > /data/pg/pg_ident.conf
+    run pg_ctl -D /data/pg -l /data/pg/server.log -w -t 10 \
+        -o "-c listen_addresses= -c unix_socket_directories=/socket -c unix_socket_permissions=0700 -p 5432" \
+        start >/dev/null
+    version=$(run psql -XAtw -h /socket -U postgres -d postgres -c "SHOW server_version_num")
+    test "$version" = 160004
+    echo "Fixture PostgreSQL server_version_num=$version"
+    for db in catalog_static catalog_static_holds; do
+        run createdb -h /socket -U postgres "$db"
+    done
+'
+
+export CATALOG_PG_SOCKET="$work/s" CATALOG_PG_CAS="$work/cas"
+export CATALOG_PG_PROFILE="$work/owner.json" CATALOG_PG_FLOW="$CARGO_TARGET_DIR/debug/flow"
+export CATALOG_PG_OUTPUT="$work/http/catalog"
+cargo test --offline --locked -j1 -p flow-cli --bin flow --features operator-postgres-static-catalog \
+    commands::catalog::postgres_fixture::postgres_static_generation \
+    -- --ignored --exact --nocapture | tee "$work/fixture.log"
+CATALOG_PG_OUTPUT="$work/holds-http/catalog" \
+    cargo test --offline --locked -j1 -p flow-cli --bin flow --features operator-postgres-static-catalog \
+    commands::catalog::postgres_fixture::postgres_static_invocation_generations \
+    -- --ignored --exact --nocapture | tee "$work/fixture-holds.log"
+
+docker exec "$container" gosu "$uid:$gid" pg_ctl -D /data/pg -w -t 10 -m fast stop
+test ! -e "$work/s/.s.PGSQL.5432"
+docker rm -f "$container" >/dev/null
+container=
+test ! -e "$work/cas"
+echo "PostgreSQL stopped and removed; CAS disconnected before Chromium"
+"${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
+    "$work/http" "$work/fixture.log"
+"${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
+    "$work/holds-http" "$work/fixture-holds.log" --invocations
