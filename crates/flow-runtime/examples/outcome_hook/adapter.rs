@@ -1,5 +1,6 @@
 //! Private, explicit SQLite adapter. The caller supplies one trusted producer
-//! identity and an independently configured, pre-provisioned notification cut.
+//! identity and an independently configured notification cut. Only a separate
+//! catalog writer can publish that cut.
 
 use flow_model::{
     identity::blob_digest,

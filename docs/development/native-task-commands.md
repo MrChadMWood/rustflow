@@ -85,46 +85,90 @@ accepted successful outcome. Run-wide intent and physical cancellation are separ
 
 ### Private SQLite outcome hook
 
-The `flow-runtime` integration target `committed_outcome_hook` contains a
-private adapter for one trusted, independently configured ordinary producer
-invocation and one no-input notification. The configuration pins the active
-deployment, the complete producer invocation key and the notification's
-immutable catalog task cut. This is not a general classifier for arbitrary
-accepted tasks: the deploying caller selects the ordinary producer, owns this
-hook's trigger key, and provisions the catalog cut separately.
+The Linux `flow-runtime` example `outcome_hook` is a source-built, one-shot
+operator for one independently configured ordinary producer invocation and one
+no-input notification. It is not a general classifier for arbitrary accepted
+tasks. Use it on a private format-70 native SQLite deployment. The trusted
+deployment owner selects the ordinary producer and owns the trigger slot; the
+trusted catalog owner publishes the cut separately using
+`SqliteTaskStore::publish_catalog_task_cut`. Submit the producer separately;
+both tasks run through ordinary native claims and completion. The operator does
+not submit the producer, publish a cut, claim tasks or execute bodies.
 
-An explicit observation uses the native read-only invocation point lookup.
+Provision a version-1 JSON object with these exact fields:
+
+| Fields | Provisioned values |
+| --- | --- |
+| `version`, `native_db` | `1` and the absolute path of the existing native database |
+| `namespace`, `incarnation` | The expected active `Deployment` from trusted provisioning |
+| `producer_run`, `producer_revision`, `producer_task` | The complete, independently selected ordinary `InvocationId` submitted by the owner |
+| `trigger` | `outcome-hook-v1:sha256:` followed by lowercase SHA-256 hex of the exact producer keys, in the order above, joined by one NUL byte between keys (no trailing NUL) |
+| `target_task`, `target_definition`, `target_inputs`, `target_output_contract` | The exact `CatalogTaskCut` metadata; the input pin must hash the two bytes `[]`, and the task key must differ from the producer's |
+
+The JSON file is limited to 4096 bytes. Its path and the database path must
+have trusted directory prefixes, immediate parents owned by the operator UID
+with mode `0700`, and regular files owned by that UID with mode `0600`. The
+owner controls the profile, storage and process invocation. Do not let worker
+code supply the profile path or write the profile, database, or their
+directories; code sharing the owner's filesystem authority is not an untrusted
+caller boundary. The entry accepts no request, receipt, or invocation override
+on stdin, the command line, or through an environment variable.
+
+```sh
+# One private scratch/target, using already-provisioned locked dependencies.
+scratch=$(mktemp -d /tmp/opencode/r32-outcome-hook.XXXXXX)
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+cargo build --offline --locked -j1 -p flow-runtime --example outcome_hook
+operator="$CARGO_TARGET_DIR/debug/examples/outcome_hook"
+
+# Use the same absolute path to the owner-provisioned profile in each process.
+"$operator" observe-once "$OWNER_CONFIG"
+"$operator" deliver-once "$OWNER_CONFIG"
+```
+
+`observe-once` uses the native read-only invocation point lookup, then records
+one exact evaluation on success.
 An unavailable invocation, an uncommitted attempt, a recovery hold or a
-committed failure cannot create a request. The exact committed success envelope
-and a single ordinary catalog request are retained together by the existing
-trigger evaluation command. The slot is stable per producer; the receipt
+committed failure returns `no_success` and cannot create a request. The exact
+committed success envelope and one ordinary catalog request are retained by
+the existing trigger evaluation command. The slot is stable per producer; the receipt
 commit is the request key, and the target cut digest is pinned in the request.
-An exact replay returns the same evaluation. A changed target cannot fork a
-second request. No producer acknowledgment, wake hint or history-outbox
-acknowledgment is required.
+An exact replay returns the same `recorded` result, trigger and request key. A
+changed target cannot fork a second request. No producer acknowledgment, wake
+hint or history-outbox acknowledgment is required.
 
-The consumer rechecks the point lookup and exact retained evaluation before
+`deliver-once` rechecks the point lookup and exact retained evaluation before
 calling ordinary trigger delivery. It creates or recovers the same logical
 run, plans an ordinary root from the exact provisioned cut and acknowledges
-delivery only after the plan exists. If the cut is absent, the request remains
-pending. The ordinary worker claim governs execution; delivery is not a claim
-or permission to repeat an external effect. Failed notification acceptance
+delivery only after the plan exists. It reports `not_delivered` if there is no
+eligible retained observation or the cut is absent. In the latter case the
+request remains pending even if a logical run ID exists. A mismatching retained
+evaluation is an error, not alternate authority. Repeat either operation with
+the unchanged profile if the response is lost. An exact replay of delivery
+reports `delivered` and the same invocation without moving it back to ready.
+The ordinary worker claim governs execution; delivery is not a claim or
+permission to repeat an external effect. Failed notification acceptance
 belongs to the notification's own run and task, not the producer's. This path
 does not use ordered capture delivery or destination confirmation: there is no
 captured data or external consumption checkpoint.
 
+To exercise the real entry on a disposable deployment with the build above:
 ```sh
-TMPDIR=/tmp/opencode CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
-  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=target/private-outcome-hook \
-  cargo test --offline --locked -j1 -p flow-runtime --test committed_outcome_hook -- --test-threads=1
+RUSTFLOW_TEST_OUTCOME_HOOK_EXAMPLE="$operator" \
+  cargo test --offline --locked -j1 -p flow-runtime --test committed_outcome_hook \
+  -- --include-ignored --test-threads=1
 ```
 
-The fixture uses real format-70 acceptance and exact completion replay,
-including a false return, a failure in the follow-up, and separate native
-histories. It discards the initial observation and delivery responses, races
-two repeat observations, and reads across independent connections before
-completion is submitted. There is no schema change, background observer,
-second queue, public selector, nesting, or restore/shared-backend support.
+The tests share the operator's checked adapter. They cover real format-70
+acceptance (including a `false` return), read-before-commit, held and failed
+producer refusal, and concurrent record replay. The process tests force output
+failure after record and delivery, then reopen in new processes. They verify
+that another published cut does not satisfy a missing cut, a retained mismatched
+offer cannot admit work, and a failed notification leaves both tasks' separate
+receipts and one attempt each. There is no schema change, background observer,
+second queue, public selector, installed entry, nesting, or
+restore/shared-backend support.
 
 The commands do not yet perform artifact/output-scope admission,
 remote reconciliation, retry budgeting, or cross-run protected admissions.
