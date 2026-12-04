@@ -1802,20 +1802,19 @@ def provider_operation(
     return declaration(**bindings)
 
 
-def encode_keyed_rows(
+def _encode_keyed_rows(
     rows, *, input_names, max_bytes: int, max_rows: int = 1024
 ) -> bytes:
-    """Encode (key, literal inputs) pairs for the managed file of a DAG.keyed_map.
+    """Development encoder for a DAG.keyed_map managed file; not public API.
 
-    Canonical NFC keys determine order; no ordinal or payload contributes to
-    key identity. Reject every duplicate, even if the inputs agree. No bytes
-    are returned until the whole batch passes. Native limits, Definition joins,
-    accepted-file verification and sealing still apply independently.
+    Python's NFC keys determine local order and duplicate checks, but the
+    accepted file preserves each original spelling. Native normalization and
+    profile-dependent admission remain authoritative.
     """
     _require(type(max_bytes) is int and 0 < max_bytes <= 2**63 - 1, _LIMIT)
     _require(type(max_rows) is int and 0 <= max_rows <= 2**63 - 1, _LIMIT)
     _require(
-        type(input_names) in (tuple, list) and input_names, "INVALID_EXPANSION_INPUTS"
+        type(input_names) in (tuple, list), "INVALID_EXPANSION_INPUTS"
     )
     _require(len(input_names) <= 1024, _LIMIT)
     names = {_identifier(name) for name in input_names}
@@ -1830,8 +1829,7 @@ def encode_keyed_rows(
         _require(len(key) <= 1024, _LIMIT)
         try:
             _require(len(key.encode("utf-8")) <= 1024, _LIMIT)
-            key = unicodedata.normalize("NFC", key)
-            key_bytes = key.encode("utf-8")
+            key_bytes = unicodedata.normalize("NFC", key).encode("utf-8")
         except UnicodeEncodeError:
             raise AuthoringError("INVALID_EXPANSION_KEY") from None
         _require(len(key_bytes) <= 1024, _LIMIT)

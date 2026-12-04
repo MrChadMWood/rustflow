@@ -513,24 +513,26 @@ fn exact_keyed_rows_reopen(
     };
     assert_eq!(inspect().unwrap().unwrap(), sealed);
 
-    // A well-formed, same-length replacement that changes only an existing
-    // key's payload must not be interpreted as new bindings for that key.
-    let changed = std::str::from_utf8(EXACT_KEYED_ROWS)
-        .unwrap()
-        .replace("\"one\"", "\"new\"");
-    assert_ne!(changed.as_bytes(), EXACT_KEYED_ROWS);
-    assert_eq!(changed.len(), EXACT_KEYED_ROWS.len());
-    fs::write(blob_path, changed).unwrap();
-    assert_eq!(inspect().unwrap_err(), Error("CORRUPT_ARTIFACT"));
-    assert_eq!(
-        prepare_discovery(store).err(),
-        Some(Error("CORRUPT_ARTIFACT"))
-    );
-    assert_eq!(
-        allocate(store, "down", 0, 274),
-        Err(Error("CORRUPT_ARTIFACT"))
-    );
-    assert_eq!(image(&store.connection), retained);
+    // Neither source-order changes nor a changed payload for the same key
+    // can replace the accepted bytes, even when lengths and membership match.
+    let original = std::str::from_utf8(EXACT_KEYED_ROWS).unwrap();
+    let mut lines: Vec<_> = original.split_inclusive('\n').collect();
+    lines.reverse();
+    for alternate in [lines.concat(), original.replace("\"one\"", "\"new\"")] {
+        assert_ne!(alternate.as_bytes(), EXACT_KEYED_ROWS);
+        assert_eq!(alternate.len(), EXACT_KEYED_ROWS.len());
+        fs::write(blob_path, alternate).unwrap();
+        assert_eq!(inspect().unwrap_err(), Error("CORRUPT_ARTIFACT"));
+        assert_eq!(
+            prepare_discovery(store).err(),
+            Some(Error("CORRUPT_ARTIFACT"))
+        );
+        assert_eq!(
+            allocate(store, "down", 0, 274),
+            Err(Error("CORRUPT_ARTIFACT"))
+        );
+        assert_eq!(image(&store.connection), retained);
+    }
     fs::write(blob_path, EXACT_KEYED_ROWS).unwrap();
 
     assert_eq!(inspect().unwrap().unwrap(), sealed);

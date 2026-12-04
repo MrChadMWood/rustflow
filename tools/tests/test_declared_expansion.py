@@ -8,6 +8,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 import time
 
@@ -19,12 +20,30 @@ import test_asset_authoring as asset_authoring
 import test_source_finalization_repeat as source_recovery
 from historical_inputs import historical_executable, provisioned_path
 from store_fixtures import database
+from flow_sdk.authoring import _encode_keyed_rows
+from test_environment_store import content_id
 
 
 class DeclaredExpansion(files.FileWorkflow):
     setUpClass = classmethod(collection.CollectionData.setUpClass.__func__)
 
     def setUp(self):
+        if self._testMethodName in {
+            'test_exact_keyed_producer_restarts_on_original_plan_after_first_durable_child',
+            'test_native_stepper_discovers_seals_and_runs_ordered_children_without_controller_calls',
+        }:
+            # These journeys launch four or five real workers on an
+            # unoptimized build. Give the fixture a finite invocation budget
+            # without changing task, parser-work, artifact or concurrency limits.
+            profile = json.loads(PROFILE.read_bytes())
+            del profile['profile_id']
+            profile['limits']['invocation_deadline_ms'] = '30000'
+            profile['profile_id'] = content_id('profile', profile)
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False,
+                    dir=os.environ.get('FLOW_NATIVE_TEST_FIXTURE_ROOT', files.ROOT / 'target')) as stream:
+                self.profile_path = Path(stream.name)
+                self.addCleanup(self.profile_path.unlink)
+                json.dump(profile, stream)
         super().setUp()
         self.passed = False
 
@@ -230,8 +249,32 @@ with DAG('declared') as workflow:
         self.assertEqual(self.task_marker.read_text(), 'rows\nwork:one\nwork:two\ngather\n')
         self.passed = True
 
-    def check_source_gone_recovery(self, closed=False, steps=0, metadata=None):
-        self.construct_declared(source_only=True)
+    def check_source_gone_recovery(self, closed=False, steps=0, metadata=None, keyed_restart=False):
+        if keyed_restart:
+            # The worker (not the test driver) reads and encodes actual discovery
+            # input. Its storage is independent of the immutable accepted output.
+            discovered = [("z", {"chunk": "six"}), ("e\u0301", {"chunk": "two"}),
+                          ("a", {"chunk": "one"})]
+            expected_rows = _encode_keyed_rows(discovered, input_names=["chunk"], max_bytes=4096)
+            discovery_path = self.root / "discovery.json"
+            discovery_path.write_text(json.dumps(discovered))
+
+            def transform(source):
+                return (source.replace('from pathlib import Path', '''from pathlib import Path
+import json
+from flow_sdk.authoring import _encode_keyed_rows''')
+                    .replace('    output = context.output_file()', f'''    rows = json.loads(Path({str(discovery_path)!r}).read_text())
+    data = _encode_keyed_rows(rows, input_names=['chunk'], max_bytes=4096)
+    output = context.output_file()''', 1)
+                    .replace("stream.write(b'')", 'stream.write(data)')
+                    .replace("('one', 'two')", "('one', 'six', 'two')")
+                    .replace("assert result == []", "assert result == ['one', 'six', 'two']"))
+
+            self.construct_declared(rows=b'', source_only=True, transform=transform)
+        else:
+            self.construct_declared(source_only=True)
+        marker = 'rows\nwork:one\nwork:six\nwork:two\ngather\n' if keyed_restart else 'rows\nwork:one\nwork:two\ngather\n'
+        child_count = 3 if keyed_restart else 2
         source_recovery.SourceFinalizationRepeat.enable_source_recovery(self, invocation=True, successor=True)
         self.enable_declared(mapped_recovery=True)
         prepared = os.environ.get('COLLECTION_PREPARED_BINARIES')
@@ -247,18 +290,19 @@ with DAG('declared') as workflow:
                 source=str(self.source), interpreter=sys.executable, cwd=str(self.root), trust_project=True,
                 invocation_policy=dict(version=2, clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
                     recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3',
-                    overall_deadline_ms='30000', segment_deadline_ms='9000')))
+                    overall_deadline_ms='60000' if keyed_restart else '30000',
+                    segment_deadline_ms='25000' if keyed_restart else '9000')))
         request = self.root / 'recovery-request.json'
         request.write_text(json.dumps(command))
-        argv = [str(driver), str(self.workspace), str(PROFILE), str(request)]
+        argv = [str(driver), str(self.workspace), str(self.profile), str(request)]
         stderr_path = self.root / 'declared-recovery.stderr'
         with stderr_path.open('w+') as stderr:
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
             try:
                 def receive():
-                    deadline = time.monotonic() + 20
+                    deadline = time.monotonic() + (30 if keyed_restart else 20)
                     line = bytearray()
-                    maximum = int(json.loads(PROFILE.read_text())['limits']['metadata_document_bytes']) + 4096
+                    maximum = int(json.loads(self.profile.read_text())['limits']['metadata_document_bytes']) + 4096
                     while not line.endswith(b'\n'):
                         remaining = deadline - time.monotonic()
                         self.assertGreater(remaining, 0, 'partial recovery frame timeout')
@@ -278,6 +322,9 @@ with DAG('declared') as workflow:
                 process.stdin.flush()
                 pending = receive()
                 self.assertIn('result', pending, pending)
+                if keyed_restart:
+                    self.assertEqual(pending['result']['state'], 'WORKFLOW_STEPPED_PARENT_PENDING')
+                    self.assertEqual(pending['result']['steps'], 2)
                 process.kill()
                 process.wait(timeout=5)
                 self.assertEqual(process.returncode, -signal.SIGKILL)
@@ -301,12 +348,45 @@ with DAG('declared') as workflow:
             original_members = connection.execute("SELECT * FROM facts WHERE kind='SOURCE_INVOCATION_MEMBER' ORDER BY sequence").fetchall()
             original_construction = connection.execute('SELECT * FROM constructions ORDER BY rowid').fetchall()
             preserved_completions = connection.execute('SELECT * FROM task_completions ORDER BY rowid').fetchall()
+            if keyed_restart:
+                self.assertEqual(len(preserved_completions), 2)
+                self.assertEqual(connection.execute('SELECT count(*) FROM runtime_admissions').fetchone()[0], 2)
+                self.assertEqual(self.task_marker.read_text(), 'rows\nwork:one\n')
+                self.assertEqual([fact[4] for fact in original_dynamic], [
+                    'KEYED_DISCOVERY_PUBLISHED', 'WORKFLOW_KEYED_EXPANSION_SEALED',
+                    'WORKFLOW_EXPANSION_CHILD_ALLOCATED'])
             if metadata is not None:
                 self.assertEqual(len(preserved_completions), 1)
                 for kind, count in [('KEYED_DISCOVERY_PUBLISHED',1), ('WORKFLOW_KEYED_EXPANSION_SEALED',int(metadata == 'seal')), ('WORKFLOW_EXPANSION_CHILD_ALLOCATED',0), ('WORKFLOW_INVOCATION_SEGMENT_ACQUIRED',0)]:
                     self.assertEqual(connection.execute('SELECT count(*) FROM facts WHERE kind=?', (kind,)).fetchone()[0], count, kind)
         self.source.unlink()
         before = image()
+        if keyed_restart:
+            seal = self.read_keyed_restart_seal(command, roles)
+            self.assertEqual(seal['record']['payload']['templates'][0]['candidate_count'], '3')
+            blob = self.blob()
+            accepted = blob.read_bytes()
+            self.assertEqual(accepted, expected_rows)
+            changed = [(key, {"chunk": "new"}) if key == "z" else (key, inputs)
+                       for key, inputs in reversed(discovered)]
+            discovery_path.write_text(json.dumps(changed))
+            changed_bytes = _encode_keyed_rows(changed, input_names=["chunk"], max_bytes=4096)
+            self.assertNotEqual(changed_bytes, accepted)
+            self.assertEqual(_encode_keyed_rows(reversed(discovered), input_names=["chunk"],
+                                               max_bytes=4096), accepted)
+            # Same key set and valid rows are not a replacement for the pinned
+            # blob, whether only the transport order or a binding changes.
+            reversed_bytes = b''.join(reversed(accepted.splitlines(keepends=True)))
+            try:
+                for alternate in (reversed_bytes, changed_bytes):
+                    self.assertNotEqual(alternate, accepted)
+                    self.assertEqual(len(alternate), len(accepted))
+                    blob.write_bytes(alternate)
+                    self.read_keyed_restart_seal(command, roles, error='CORRUPT_ARTIFACT')
+                    self.assertEqual(image(), before)
+            finally:
+                blob.write_bytes(accepted)
+            self.assertEqual(self.read_keyed_restart_seal(command, roles), seal)
         refused = subprocess.run(argv, input='', capture_output=True, text=True, timeout=20)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('SOURCE_RECOVERY_REQUIRED' if closed else 'WORKFLOW_RECOVERY_REQUIRED', refused.stderr)
@@ -317,7 +397,7 @@ with DAG('declared') as workflow:
         result = json.loads(recovered.stdout)['result']
         self.assertEqual(result['workflow']['execution'], 'SUCCEEDED')
         self.assertEqual(result['recovery']['kind'], 'SOURCE_FINALIZATION_ONLY:1' if closed else 'SOURCE_WORKFLOW_SUCCESSOR:1')
-        self.assertEqual(self.task_marker.read_text(), 'rows\nwork:one\nwork:two\ngather\n')
+        self.assertEqual(self.task_marker.read_text(), marker)
         with database(db) as connection:
             self.assertEqual(connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INTENDED'").fetchone()[0], intended_raw)
             self.assertEqual(connection.execute("SELECT * FROM facts WHERE kind='SOURCE_INVOCATION_MEMBER' ORDER BY sequence").fetchall(), original_members)
@@ -328,7 +408,7 @@ with DAG('declared') as workflow:
             for completion in preserved_completions:
                 self.assertIn(completion, connection.execute('SELECT * FROM task_completions ORDER BY rowid').fetchall())
             self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_KEYED_EXPANSION_SEALED'").fetchone()[0], 1)
-            self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_CHILD_ALLOCATED'").fetchone()[0], 2)
+            self.assertEqual(connection.execute("SELECT count(*) FROM facts WHERE kind='WORKFLOW_EXPANSION_CHILD_ALLOCATED'").fetchone()[0], child_count)
             segments = connection.execute("SELECT canonical_body FROM facts WHERE kind='WORKFLOW_INVOCATION_SEGMENT_ACQUIRED'").fetchall()
             self.assertEqual(len(segments), 0 if closed else 1)
             if segments:
@@ -338,6 +418,11 @@ with DAG('declared') as workflow:
                 self.assertLessEqual(int(segment['deadline_lower_ms']), int(original_budget['deadline_lower_ms']))
             self.assertEqual(connection.execute("SELECT entity_id FROM facts WHERE kind='KEYED_DISCOVERY_PUBLISHED'").fetchone()[0], roles['templates']['work']['discovery_intent'])
             self.assertEqual(connection.execute("SELECT entity_id FROM facts WHERE kind='WORKFLOW_KEYED_EXPANSION_SEALED'").fetchone()[0], roles['seal_intent'])
+            if keyed_restart:
+                self.check_keyed_restart_receipts(connection, seal, result['workflow'])
+        if keyed_restart:
+            self.assertEqual(self.read_keyed_restart_seal(command, roles), seal)
+            self.assertEqual(blob.read_bytes(), accepted)
         after = image()
         inspected = subprocess.run(source_argv(self, operation='inspect'),
             env={'PATH':'/nonexistent','HOME':str(self.root)}, capture_output=True, text=True, timeout=20)
@@ -349,8 +434,72 @@ with DAG('declared') as workflow:
         self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['result'], result)
         self.assertEqual(image(), after)
-        self.assertEqual(self.task_marker.read_text(), 'rows\nwork:one\nwork:two\ngather\n')
+        self.assertEqual(self.task_marker.read_text(), marker)
         self.passed = True
+
+    def read_keyed_restart_seal(self, command, roles, error=None):
+        request = self.root / 'keyed-restart-read.json'
+        request.write_text(json.dumps(dict(command=command, interpreter='/nonexistent',
+            task_path='work', discovery_inputs=['chunk'], seal_intent=roles['seal_intent'],
+            discovery_intent=roles['templates']['work']['discovery_intent'])))
+        result = subprocess.run([str(self.workflow_driver), 'read-expansion-seal',
+            str(self.workspace), str(self.profile), str(request)], capture_output=True, text=True, timeout=20)
+        if error:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+            return None
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def check_keyed_restart_receipts(self, connection, seal, workflow):
+        family = workflow['tasks']['work']
+        self.assertEqual(family['seal_id'], seal['record']['record_id'])
+        self.assertEqual(family['execution'], 'SUCCEEDED')
+        children = [json.loads(body)['child'] for (body,) in connection.execute(
+            "SELECT canonical_body FROM facts WHERE kind='WORKFLOW_EXPANSION_CHILD_ALLOCATED' ORDER BY sequence")]
+        attempts = {
+            command: (json.loads(admission), json.loads(receipt))
+            for command, admission, receipt in connection.execute(
+                "SELECT a.command_id,a.body,c.body FROM runtime_admissions a "
+                "JOIN task_completions c USING (command_id) WHERE a.state='TERMINAL'")
+        }
+        for table in ('runtime_admissions', 'runtime_workers', 'task_completions'):
+            self.assertEqual(connection.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 5)
+        self.assertEqual(len(attempts), 5)  # producer + 3 mapped children + collect
+        self.assertEqual(len({a['binding']['attempt_id'] for a, _ in attempts.values()}), 5)
+        self.assertEqual(len({child['task']['path'] for child in children}), len(children))
+        self.assertEqual(len(family['children']), len(children))
+        slots = family['outputs']['result']['collection']
+        self.assertEqual(len(slots), len(children))
+        template_id = seal['record']['payload']['templates'][0]['template_contract_id']
+        for ordinal, (key, canonical_key, value) in enumerate([
+                ('a', 'a', 'one'), ('z', 'z', 'six'), ('e\u0301', 'é', 'two')]):
+            child = children[ordinal]
+            reference = family['children'][ordinal]
+            command = child['command_id']
+            self.assertEqual(child['seal_id'], family['seal_id'])
+            self.assertEqual(child['ordinal'], str(ordinal))
+            self.assertEqual(reference['ordinal'], str(ordinal))
+            self.assertEqual(reference['key'], key)
+            self.assertEqual(reference['command_id'], command)
+            admission, receipt = attempts[command]
+            tagged = {'tag': 'text', 'value': value}
+            fingerprint = content_id('fingerprint', dict(template_contract_id=template_id, key=canonical_key))
+            self.assertEqual(child['row']['key'], key)
+            self.assertEqual(child['task']['path'], 'work.__map_' + fingerprint.rsplit(':', 1)[1])
+            self.assertEqual(child['task']['bindings']['chunk']['value'], tagged)
+            self.assertEqual(admission['binding']['task_path'], child['task']['path'])
+            self.assertEqual(admission['binding']['attempt_id'], receipt['attempt_id'])
+            self.assertEqual(receipt['run_id'], workflow['run']['record_id'])
+            self.assertEqual(receipt['execution'], 'SUCCEEDED')
+            self.assertEqual(reference['committed_sequence'], receipt['committed_sequence'])
+            result = receipt['outputs']['result']['result']
+            self.assertEqual(result['payload']['value'], tagged)
+            self.assertEqual(slots[ordinal], dict(ordinal=str(ordinal), key=key, command_id=command,
+                                                  presence='PRESENT', result_id=result['record_id']))
+
+    def test_exact_keyed_producer_restarts_on_original_plan_after_first_durable_child(self):
+        self.check_source_gone_recovery(steps=2, keyed_restart=True)
 
     def test_source_gone_successor_preserves_declared_roles_and_runs_original_family(self):
         self.check_source_gone_recovery()
