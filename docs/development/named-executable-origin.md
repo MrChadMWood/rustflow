@@ -1,8 +1,9 @@
 # Named return from an admitted executable origin (R32-M4-02)
 
-This private Linux/SQLite fixture runs an admitted named producer through
-fenced acceptance, then runs its independently constructed consumer from the
-exact accepted slot and retains the consumer's scalar result.
+The private Linux/SQLite fixtures run a named producer through fenced
+acceptance, then run its consumer from the exact accepted slot. The installed
+SDK pair retains a managed consumer result. The [public dispatch decision
+below](#public-dispatch-decision) describes a future caller, not an enabled route.
 See [result bundles](result-bundles.md) and
 [exact asset-port planning](scopes/core.md#exact-asset-port-planning-finite-native-slice).
 
@@ -296,17 +297,11 @@ orchestrator does not run this journey.
 
 ### Installed private SQLite operator
 
-The wheel's `flow_sdk/_bin/flow-local __named_sqlite_operator CONFIG` is an
-owner-private entry, outside the `flow` shim and ordinary runner. It takes one
-owner-only JSON file with `version: 1`, absolute `workspace`, `profile`,
-`interpreter`, `native_db`, and `artifact_root` paths, the expected SQLite
-`incarnation`, and the exact construction selector (`construction_id`,
-`request_digest`, `cut`, `definition_id`, `producer`, `slot`, `consumer`,
-`parameter`). The workspace and CAS directories and database parent are
-owner-private; the profile and database are owner-only files. Use only an
-explicitly trusted, already committed named construction and a provisioned
-active SQLite database. The config is local operator authority; this is not a
-worker grant or a remotely callable command.
+The installed native binary has an owner-private fixture entry outside the
+`flow` shim and ordinary runner. Its test provisions owner-only configuration,
+an explicitly trusted committed named construction, a reviewed interpreter,
+and a private active SQLite deployment and artifact root. Local custody of
+those resources is fixture authority, not a public worker grant.
 
 The installed binary checks both ports at the requested cut, compares the
 deployment, retains the exact pair or checks its pending replay, and calls the
@@ -335,6 +330,170 @@ For a fixture or documentation-only follow-up, set
 `RF_NAMED_OPERATOR_WHEEL_COMMIT` to the full tested wheel source commit. The
 probe checks its tree and installed native digest and refuses source changes
 between that cut and the current checkout.
+
+The recorded installed success is for the wheel built from
+`e73d87ec672498d569c244e7ecad956c0e1b8bb5`. The focused test at `6a3f8b16`
+also checks that the two bodies ran in the reviewed isolated interpreter
+without inheriting the caller's environment. The provisioning helper is
+source-built; this is not evidence of installed public construction or dispatch.
+The separate frozen `34afd347` cut predates the installed operator; its
+qualification does not transfer to the `61cfb7c2` composition or this decision.
+
+## Public dispatch decision
+
+**Expose selection of a reviewed retained execution, not the private
+operator or its configuration.** For the first Linux/SQLite composition use
+one deployment-scoped execution reference, addressed through the ordinary run
+surface. The caller's authenticated local identity and provisioned deployment
+are implicit inputs. The reference selects a single already-reviewed pair
+and one execution, not a recipe that can mint another run. It is not a bearer
+credential. A construction receipt authenticates a declaration, including
+approval to compile; it does not grant authority to run either body.
+
+### Positive caller and native handoff
+
+The project author supplies `named.py` through the existing trusted
+construction path:
+
+```python
+from flow_sdk import DAG, Output, task
+
+@task(outputs={"right": Output(codec="json"), "left": Output(codec="json")})
+def producer():
+    return {"left": False, "right": 20}
+
+@task
+def consumer(payload):
+    return payload + 22
+
+with DAG("named_example") as workflow:
+    consumer(payload=producer()["right"])
+```
+
+[`definition_from_module`](../../python/flow_sdk/authoring.py) records both
+required outputs and the DATA edge `producer.right → consumer.payload`.
+After construction and a separate deployment launch approval, a caller
+selects that exact execution:
+
+```sh
+# Proposed syntax; this command does not exist in the checked wheel.
+flow run --retained named-example-01
+```
+
+The trusted runner resolves `named-example-01` in its configured deployment
+(never as a path), authorizes that caller to start it, and uses these joins:
+
+1. **Select the original construction.** The deployment's retained entry
+   binds the workspace, construction ID, request digest, exact original commit
+   sequence and workspace Definition ID. For this example it also binds
+   `TaskPort::named_output(producer, "right")` and
+   `TaskPort::input(consumer, "payload")` under that Definition.
+   [`Snapshot::read_constructed_named_plan`](../../crates/flow-store/src/admitted_port/constructed_named_plan.rs)
+   authenticates the committed record, source capture, compile approval and
+   environment at that cut, and matches
+   both ports against `ordinary_named::lower_definition`. This cut is not a
+   native receipt cut. The runner derives both slot codecs and the consumer
+   codec from the checked Definition. The caller supplies no source path,
+   interpreter, database, CAS root, digests, ports, codecs, input values,
+   worker facts or receipts. `left` is not an override; changing the binding
+   is a different construction. Selecting this execution runs both tasks
+   and requires both outputs. Ordinary rerun task/asset selectors and asset
+   subset selection do not authorize this named edge or turn `left` optional.
+2. **Bind the execution and launch authority.** `SdkNamedOrigin::new` derives
+   the canonical origin pin and native revision, then the producer's
+   invocation-owned `NamedReturnContract`, the consumer's `LocalNamedInput`,
+   managed result codec pin and required-success edge.
+   `submit_sdk_named_origin` binds both invocations, contracts and pins
+   atomically in the exact active SQLite namespace/incarnation. The existing
+   shape is one pair in a dedicated local-preview database with a fixed
+   native run key. Bind the public reference to that deployment and exact pair
+   before a claim; do not allocate a new database or revision on a repeated
+   request. Require a deployment-owned, current launch approval for the
+   authorized caller, exact origin and deployment, both roles, and reviewed
+   installed executable, interpreter, SDK and codec, with an explicit launch
+   cutoff. Serialize redemption of the reference with retention of the
+   one execution binding before dispatch. Each role gets at most one release,
+   tied to its owned native attempt and channel. Check current approval at
+   that release boundary, not just at request parsing; do not extend the
+   cutoff with the attempt lease or vice versa. Unknown, changed, revoked or
+   expired authority fails closed. The existing owner-private config does
+   not implement this approval or authorize a production cutoff.
+3. **Join authority at the worker boundary.** For this first slice approve
+   only a provisioned local worker in unconfigured native placement mode;
+   check the active registration and absence of configured placement at claim.
+   Registration alone is not eligibility or launch approval.
+   `submit_sdk_named_origin` has no `TaskPlacement` and the named pair expects
+   no placement revision or dispatch gate. `claim_inner` calls
+   `placement::check_claim`; a configured store must not fall back to
+   unrestricted mode. Future configured support needs each role's own hard
+   eligibility against the accepted task/Definition and capability facts in
+   the claim transaction, not a route for `right` or an inheritance from
+   the producer to the consumer. See [worker policy](worker-policy.md).
+   [`PreparedSdkNamedProducer::prepare_installed`](../../crates/flow-runtime/src/task_worker/sdk_named.rs)
+   checks the interpreter image identity and ABI, captured source, shipped SDK
+   digest/size and installed codec bytes. Join that preparation to the original
+   `claim_sdk_named_producer` attempt via `bind_sdk_named_producer`. Before releasing either child,
+   require still-valid launch authority and recheck the original active
+   deployment, exact pair/role, registered worker, fence and lease in the
+   consuming handoff. The private `run_producer_fixture` and
+   `run_consumer_fixture` show the single-exchange binding: the child
+   verifies the typed sequence-1 permission and loader evidence before
+   project evaluation. A workspace `TaskExecutionPermit`, a native read
+   snapshot or an accepted preview wheel alone is not this join.
+4. **Accept, then consume.** `complete_sdk_named_producer` accepts the
+   original attempt's verified complete named bundle (`left=false`,
+   `right=20`) and outbox event. `claim_sdk_named_consumer` joins the exact
+   original producer receipt, complete bundle and both pinned invocations;
+   `LocalNamedInput::resolve` selects only the codec and reference for
+   `right`, and the claim transaction retains its `payload` link. The worker
+   decodes verified JSON `20` from the sealed input descriptor. Then
+   `complete_sdk_named_consumer` commits managed JSON `42`, the original
+   input link and the consumer outbox event together. Report success only
+   for the confirmed pair with both receipts and the selected edge; no
+   materialization, check verdict or external-effect finality follows.
+
+### No repeat on a partial or ambiguous result
+
+The pair is submitted atomically, but acceptance is **per attempt**, not a
+two-task commit. Use the same execution reference for passive status. A
+committed producer with no consumer receipt is a partial result: preserve its
+complete bundle and do not rerun it. The original live orchestrator can take
+the consumer's first claim only after confirming the exact producer receipt,
+consumer epoch zero, and current launch authority for that role. A fresh
+caller finding this partial state may inspect only; resumption after owner
+loss is not part of the first public slice.
+
+After a missing worker response, ambiguous native write, or loss of the
+original attempt owner, do not resend permission, relend stages, fabricate a
+reply, or open another attempt. Native hold-on-loss still applies. Receipt
+absence, lease expiry and staged/CAS bytes do not establish non-start or
+authorize repeat. `replay_sdk_named_producer` and `replay_sdk_named_consumer`
+compare the original prepared results to already accepted metadata; they
+cannot publish a missing receipt. A fresh reader must recover original commit
+identities from the execution's retained native state, not the caller or a
+latest-result search. `lookup_named_bundle` is a commit-key read, not the
+execution identity check; join it to the original deployment, invocation and
+fence. `lookup_sdk_named_consumer` also checks the accepted origin and input
+link. A production reader needs the same checks with metadata-only origin
+evidence from the retained execution binding; reconstructing a fresh
+`SdkNamedOrigin` through the construction reader still reads the capture.
+Report confirmed receipts without opening source or CAS, and report an
+unresolved state when exact evidence is unavailable. A changed binding,
+missing peer pin or conflicting receipt refuses, not repairs.
+
+**Integration still required:** the installed `flow_sdk.local` parser and
+`wire::Plan` do not carry this retained selection, named slots or slot-qualified
+input; the YAML path projects `result` to a task-only binding. Wire the run
+selector to the trusted retained construction and deployment approval, the
+existing native submit/claim/acceptance writers, a production-owned typed
+launch handoff with cutoff, and a passive status reader for partial or lost
+replies. Do not wrap the private fixture command. Exercise the public installed
+path on an exact composed wheel: positive `right → payload → 42`, unauthorized
+and substituted selections with no launch, ambiguous producer/consumer
+acceptance and partial reopen with no second body execution. Current installed
+evidence covers the private local worker path, not this approval and recovery
+composition, worker-policy activation, arbitrary process-tree custody, YAML
+parity, PostgreSQL named dispatch, historical reuse or restore.
 
 ## Test boundary
 
