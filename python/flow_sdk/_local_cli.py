@@ -224,8 +224,7 @@ def main(argv=None):
             "source", metavar="SOURCE", help=source_help,
             **({"nargs": "?"} if verb == "run" else {}),
         )
-        if verb == "run":
-            _add_yaml(command)
+        _add_yaml(command)
         backend = _add_backend(command, db_help=db_help)
         if verb == "run":
             run = command
@@ -589,7 +588,7 @@ def main(argv=None):
         if options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
         elif options.command in ("run", "resume"):
-            yaml = getattr(options, "yaml", None)
+            yaml = options.yaml
             placement = None
             if options.placement is not None:
                 if yaml is not None:

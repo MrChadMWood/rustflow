@@ -53,6 +53,13 @@ For a linked target created by `flow rerun`, use
 [`flow resume-linked`](ordinary-rerun.md#continue-a-linked-target-after-runner-exit)
 instead. Ordinary `resume` deliberately refuses linked targets.
 
+For an [ordinary scalar YAML run](ordinary-yaml.md), keep the exact original
+implementation **and** manifest bytes. Use
+`flow resume tasks.py --yaml dag.yaml --db run.sqlite` or add `yaml="dag.yaml"`
+to the SDK call below. A change in either file is refused by the same native
+plan check before task dispatch, even if the displayed graph is unchanged.
+This does not enable YAML with placement, artifacts, deferral or linked repair.
+
 The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
 or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
 report on success, raises `LocalRunIncomplete` with `.report` on an incomplete
@@ -80,9 +87,10 @@ releasing the gate. The body's late marker demonstrates that cancellation and
 coordinator exit did **not** physically stop it. This is controlled test setup,
 not a production recovery procedure.
 
-The test checks the complete task report after exit, read-only source-free
-inspection, changed-source refusal without store or task mutations, exact
-predecessor inputs, and once-only markers. Both the never-started consumer and
-an unrelated queued root succeed on resume; the held and failed branches stay
-blocked where they require success. The test does not inject any graph, claim,
-hold, or completion records into the database.
+The test checks Python CLI, YAML CLI, and YAML SDK continuation in separate
+runs. It checks the complete task report after exit, read-only source-free
+inspection, independent Python and manifest byte changes refused without store
+or task mutations, exact predecessor inputs, and once-only markers. Both the
+never-started consumer and an unrelated queued root succeed on resume; the
+held and failed branches stay blocked where they require success. The test
+does not inject any graph, claim, hold, or completion records into the database.

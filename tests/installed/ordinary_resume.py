@@ -1,4 +1,4 @@
-"""Resume the pending frontier of an installed ordinary DAG after runner loss."""
+"""Resume installed ordinary Python and scalar YAML DAGs after runner loss."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from time import monotonic, sleep
 
-from local_preview import NO_VALUE, ROOT, check_report, command, db_snapshot, require
+from local_preview import NO_VALUE, ROOT, check_report, db_snapshot, require
 from postgres_preview import Journey
 
 DAG = """\
@@ -94,6 +94,56 @@ def z_unrelated():
     return 73
 """
 
+YAML = """\
+# Résumé fixture
+schema_version: 1
+dag_id: ordinary_resume
+producers:
+  a_flag: {callable: tasks.a_flag}
+  a_empty: {callable: tasks.a_empty}
+  a_number: {callable: tasks.a_number}
+  a_failed: {callable: tasks.a_failed}
+  b_held:
+    callable: tasks.b_held
+    after: [a_flag, a_empty, a_number]
+  c_child:
+    callable: tasks.c_child
+    inputs:
+      value: {task: b_held, output: result}
+  c_grandchild: {callable: tasks.c_grandchild, after: [c_child]}
+  c_failed_child: {callable: tasks.c_failed_child, after: [a_failed]}
+  z_consumer:
+    callable: tasks.z_consumer
+    inputs:
+      flag: {task: a_flag, output: result}
+      empty: {task: a_empty, output: result}
+      number: {task: a_number, output: result}
+  z_unrelated: {callable: tasks.z_unrelated}
+"""
+
+SDK_RESUME = """\
+import json
+import sys
+from pathlib import Path
+from flow_sdk import local
+
+if sys.prefix == sys.base_prefix or not Path(local.__file__).resolve().is_relative_to(sys.prefix):
+    raise RuntimeError("SDK did not import from the acceptance venv")
+source, manifest, *storage = sys.argv[1:]
+backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
+try:
+    report = local.resume(source, yaml=manifest, workers=1, **backend)
+except local.LocalRunIncomplete as exc:
+    print(json.dumps(exc.report))
+    sys.exit(exc.returncode)
+except local.LocalCommandError as exc:
+    if str(exc) != "local engine exited with status 2; no usable report":
+        raise
+    sys.exit(2)
+else:
+    print(json.dumps(report))
+"""
+
 
 def wait_for(marker, runner=None):
     deadline = monotonic() + 8
@@ -148,15 +198,32 @@ def lose_runner(run, cwd, env, flow, hold, *, held_task="b_held"):
     wait_for(cwd / "late_return.effect")
 
 
-def check_resume(root, flow, storage, env, invoke, snapshot):
+def check_resume(root, flow, storage, env, invoke, snapshot, *, route):
+    root.mkdir()
     cwd = root / "work"
     operator = root / "operator"
     cwd.mkdir()
     operator.mkdir()
     source = cwd / "dag.py"
-    source.write_text(DAG, encoding="utf-8")
-    run = [flow, "run", source, *storage, "--workers", "1"]
-    resume = [flow, "resume", source, *storage, "--workers", "1"]
+    yaml_args, plan_args = [], []
+    original = DAG.encode()
+    manifest = cwd / "dag.yaml"
+    if route != "python":
+        unadorned = "\n".join(
+            line for line in DAG.splitlines()
+            if not line.startswith(("@task", "from flow_sdk.local import task"))
+        )
+        original = ("# Implémentation\r\n" + unadorned.replace("\n", "\r\n")).encode()
+        manifest_bytes = YAML.rstrip("\n").replace("\n", "\r\n").encode()
+        manifest.write_bytes(manifest_bytes)
+        yaml_args, plan_args = ["--yaml", manifest], ["--json"]
+    source.write_bytes(original)
+    run = [flow, "run", source, *yaml_args, *storage, "--workers", "1"]
+    resume = [flow, "resume", source, *yaml_args, *storage, "--workers", "1"]
+    continuation = (
+        [flow.with_name("python"), "-I", "-c", SDK_RESUME, source, manifest, *storage]
+        if route == "yaml_sdk" else resume
+    )
     inspect = [flow, "inspect", *storage]
 
     def hold():
@@ -199,7 +266,8 @@ def check_resume(root, flow, storage, env, invoke, snapshot):
             "unexpected or repeated task effects",
         )
 
-    plan = json.loads(invoke("plan ordinary DAG", [flow, "plan", source], cwd))
+    plan_command = [flow, "plan", source, *yaml_args, *plan_args]
+    plan = json.loads(invoke("plan ordinary DAG", plan_command, cwd))
     require(
         {entry["name"] for entry in plan["tasks"]} == retained.keys()
         and all("retry" not in entry for entry in plan["tasks"]),
@@ -208,30 +276,51 @@ def check_resume(root, flow, storage, env, invoke, snapshot):
     lose_runner(run, cwd, env, flow, hold)
     check_effects(first_effects)
     source.unlink()
+    if yaml_args:
+        manifest.unlink()
     before = snapshot()
     pending = check_report(
         invoke("source-free inspect after exit", inspect, operator), retained
     )
     require(snapshot() == before, "inspection changed the store")
 
-    # Keep declarations identical while changing runnable code. The pending
-    # frontier is already eligible, so drift must be refused before any writes.
-    source.write_text(
-        DAG.replace('record("z_consumer")', 'record("changed")'), encoding="utf-8"
-    )
-    require(
-        json.loads(invoke("plan changed source", [flow, "plan", source], cwd)) == plan,
-        "fixture source edit unexpectedly changed the static plan",
-    )
-    reply = invoke("refuse changed-source resume", resume, cwd, code=2)
-    require(not reply.strip(), "changed source unexpectedly returned a report")
-    require(snapshot() == before, "changed-source refusal mutated the store")
-    check_effects(first_effects)
+    def refuse(label, argv, diagnostic=None):
+        reply = invoke(label, argv, cwd, code=2, error=diagnostic)
+        require(not reply.strip(), f"{label}: refusal returned a report")
+        require(snapshot() == before, f"{label}: refusal mutated the store")
+        check_effects(first_effects)
 
-    source.write_text(DAG, encoding="utf-8")
+    # The pending consumer is eligible. Change just one input at a time
+    # while keeping declarations identical, reaching the native exact check.
+    if yaml_args:
+        manifest.write_bytes(manifest_bytes)
+    changed_python = original.replace(b'record("z_consumer")', b'record("changed")')
+    changes = [(source, original, changed_python)]
+    if yaml_args:
+        changes.append((manifest, manifest_bytes, manifest_bytes + b"\r\n# same graph"))
+    for path, exact, changed in changes:
+        require(changed != exact, f"{path.name}: fixture mutation did not apply")
+        path.write_bytes(changed)
+        require(
+            json.loads(invoke("plan changed source", plan_command, cwd)) == plan,
+            f"{path.name}: fixture edit unexpectedly changed the static plan",
+        )
+        refuse(
+            f"refuse changed {path.name}", resume,
+            "resume plan does not match the retained ordinary DAG",
+        )
+        if route == "yaml_sdk":
+            refuse(f"SDK refuses changed {path.name}", continuation)
+        path.write_bytes(exact)
+
+    if yaml_args:
+        manifest.write_bytes(manifest_bytes + b"\r\ngroups: {batch: [z_consumer]}")
+        refuse("refuse unsupported manifest", resume, "YAML_UNKNOWN_FIELD")
+        manifest.write_bytes(manifest_bytes)
+
     expected = {**retained, **completed}
     finished = check_report(
-        invoke("resume the ordinary frontier", resume, cwd, code=1), expected
+        invoke("resume the ordinary frontier", continuation, cwd, code=1), expected
     )
     require(
         all(
@@ -247,6 +336,8 @@ def check_resume(root, flow, storage, env, invoke, snapshot):
         "repeated resume changed the report",
     )
     source.unlink()
+    if yaml_args:
+        manifest.unlink()
     after = snapshot()
     require(
         check_report(invoke("final source-free inspect", inspect, operator), expected)
@@ -259,45 +350,18 @@ def check_resume(root, flow, storage, env, invoke, snapshot):
 
 
 def check_sqlite(root, wheel):
-    env = {
-        "PATH": os.defpath,
-        "HOME": str(root),
-        "TMPDIR": str(root),
-        "LANG": "C.UTF-8",
-    }
-    venv = root / "venv"
-    command("fresh venv", [sys.executable, "-I", "-m", "venv", venv], root, env)
-    bin_dir = venv / "bin"
-    env["PATH"] = os.pathsep.join((str(bin_dir), os.defpath))
-    command(
-        "install wheel",
-        [
-            bin_dir / "python",
-            "-I",
-            "-m",
-            "pip",
-            "--isolated",
-            "--disable-pip-version-check",
-            "install",
-            "--no-index",
-            wheel,
-        ],
-        root,
-        env,
-    )
-    db = root / "run.sqlite"
+    journey = Journey(root, None)
+    journey.install(wheel)
 
-    def invoke(label, argv, cwd, *, code=0):
-        return command(label, argv, cwd, env, code=code)
+    def invoke(label, argv, cwd, **kwargs):
+        return journey.command(label, argv, cwd=cwd, **kwargs)
 
-    check_resume(
-        root,
-        bin_dir / "flow",
-        ["--db", db],
-        env,
-        invoke,
-        lambda: db_snapshot(db, ignore_empty_wal=True),
-    )
+    for route in ("python", "yaml_cli", "yaml_sdk"):
+        db = root / f"{route}.sqlite"
+        check_resume(
+            root / route, journey.flow, ["--db", db], journey.env, invoke,
+            lambda: db_snapshot(db, ignore_empty_wal=True), route=route,
+        )
 
 
 def check_postgres(root, wheel, image):
@@ -309,22 +373,19 @@ def check_postgres(root, wheel, image):
     )
     journey = Journey(root, Path(docker).resolve())
     journey.install(wheel)
-    db = "ordinary_resume"
-    env = journey.flow_env(db)
-
-    def invoke(label, argv, cwd, *, code=0):
-        return journey.command(label, argv, cwd=cwd, env=env, code=code)
-
     with journey.server(image):
-        journey.sql("postgres", f"CREATE DATABASE {db}")
-        check_resume(
-            root,
-            journey.flow,
-            ["--postgres"],
-            env,
-            invoke,
-            lambda: journey.snapshot(db),
-        )
+        for route in ("python", "yaml_cli", "yaml_sdk"):
+            db = f"ordinary_resume_{route}"
+            journey.sql("postgres", f"CREATE DATABASE {db}")
+            env = journey.flow_env(db)
+
+            def invoke(label, argv, cwd, **kwargs):
+                return journey.command(label, argv, cwd=cwd, env=env, **kwargs)
+
+            check_resume(
+                root / route, journey.flow, ["--postgres"], env, invoke,
+                lambda: journey.snapshot(db), route=route,
+            )
 
 
 def main():
