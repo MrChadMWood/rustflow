@@ -22,6 +22,9 @@ use flow_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "sparse_mapped_execution.rs"]
+mod mapped_execution;
+
 const SOURCE: [(i64, &str); 5] = [
     (259200, "a-east"),
     (262800, "b-west"),
@@ -43,6 +46,8 @@ const TARGET: [(i64, &str); 4] = [
 ];
 
 pub(super) struct Sparse {
+    executable: bool,
+    source: [(i64, &'static str); 5],
     hours: String,
     hours_time: String,
     raw_days: String,
@@ -56,6 +61,15 @@ pub(super) struct Sparse {
 
 #[test]
 fn sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut() {
+    exercise_sparse(false);
+}
+
+#[test]
+fn sparse_port_planner_prepares_exact_mapped_execution() {
+    exercise_sparse(true);
+}
+
+fn exercise_sparse(executable: bool) {
     genuine_fixture_mode(
         FixtureSettings {
             pure: false,
@@ -73,7 +87,7 @@ fn sparse_port_planner_reads_exact_date_region_pins_at_the_original_cut() {
         },
         TASK_CANDIDATE_PROFILE,
         None,
-        Some(PartitionPlannerFixture::SparseRegions),
+        Some(PartitionPlannerFixture::SparseRegions { executable }),
     );
 }
 
@@ -105,14 +119,20 @@ fn membership(previous: Option<&str>, active: &[&str]) -> Value {
         "active_values":active.iter().map(|name| text(name)).collect::<Vec<_>>(),"retired_values":[]})
 }
 
-pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp) -> Sparse {
+pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp, executable: bool) -> Sparse {
+    let mut source = SOURCE;
+    if executable {
+        // An equally sparse domain, but the exact east input now needs only
+        // the fixture's one accepted hour. The other hours remain real tuples.
+        source[2].1 = "b-west";
+    }
     let mut add = |n, kind, payload| asset_record(store, owner, n, kind, payload);
     let regions = add(
         320,
         "partition_membership",
         membership(None, &["a-east", "b-west"]),
     );
-    let hours = add(321, "partition_space", space(&SOURCE, Some(&regions)));
+    let hours = add(321, "partition_space", space(&source, Some(&regions)));
     let raw_days = add(322, "partition_space", space(&MIDDLE, None));
     let days = add(323, "partition_space", space(&TARGET, None));
     let hours_time = add(324, "partition_time_axis", time_axis(&hours));
@@ -125,11 +145,16 @@ pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp) -> Sparse {
     );
     // Author's explicit finite lowering. The planner independently verifies it
     // using the registered window subsets and rename before reading evidence.
+    let pairs = if executable {
+        [[0, 0], [1, 2], [2, 2], [4, 3]]
+    } else {
+        [[0, 0], [1, 2], [2, 0], [4, 3]]
+    };
     let mapping = add(
         327,
         "partition_mapping",
         object!({"source_space_revision_id":hours,"target_space_revision_id":days,
-            "pairs":[[0,0],[1,2],[2,0],[4,3]]}),
+            "pairs":pairs}),
     );
     let excluded = add(
         328,
@@ -137,6 +162,8 @@ pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp) -> Sparse {
         object!({"source_space_revision_id":hours,"target_space_revision_id":days,"pairs":[]}),
     );
     Sparse {
+        executable,
+        source,
         hours,
         hours_time,
         raw_days,
@@ -176,11 +203,11 @@ impl Sparse {
             definition,
             environment,
             &self.hours,
-            coordinate(SOURCE[0]),
+            coordinate(self.source[0]),
         );
         let snapshot = Snapshot::open(path, store.profile).unwrap();
         let mut next = snapshot.asset_record(&binding).unwrap()["record"]["payload"].clone();
-        next["partition"]["values"] = coordinate(SOURCE[2]);
+        next["partition"]["values"] = coordinate(self.source[2]);
         drop(snapshot);
         let owner = store.stamp();
         asset_record(store, &owner, 315, "asset_binding", next);
@@ -211,6 +238,17 @@ impl Sparse {
             .unwrap();
         let id = materialized["record"]["record_id"].as_str().unwrap();
         let original = Snapshot::open(path, profile).unwrap();
+        if self.executable {
+            mapped_execution::check(
+                self,
+                store,
+                [&before_acceptance, &original],
+                workflow,
+                binding,
+                id,
+            );
+            return;
+        }
         let plan = |snapshot| {
             self.with_plan(snapshot, workflow, binding, id, |plan, _, _| {
                 Ok(ports::pins::SubmissionPins::prepare(plan, profile.limits)?
@@ -288,7 +326,7 @@ impl Sparse {
             "partition_membership",
             membership(Some(&self.regions), &["a-east", "b-west", "c-north"]),
         );
-        let mut expanded = SOURCE.to_vec();
+        let mut expanded = self.source.to_vec();
         expanded.insert(3, (273600, "c-north"));
         let new_space = asset_record(
             store,
@@ -453,7 +491,7 @@ impl Sparse {
                             };
                             Ok(SliceFacts {
                                 cut: same_cut,
-                                absence_proven: covered.contains(&&coordinate(SOURCE[index]))
+                                absence_proven: covered.contains(&&coordinate(self.source[index]))
                                     && matches!(evidence, ports::Evidence::Missing),
                                 materialized_at,
                                 activity: match index {
@@ -707,7 +745,14 @@ impl Sparse {
                     &mut |n| read_operation::step(c, n),
                 )
             };
-            let x_slices = select(&x, &populated)?;
+            let x_slices = select(
+                &x,
+                if self.executable {
+                    &populated[1..]
+                } else {
+                    &populated
+                },
+            )?;
             let y_slices = select(&y, &empty)?;
             let inputs = [
                 InputBinding {

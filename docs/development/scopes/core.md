@@ -327,16 +327,67 @@ the suppression and exact candidate set. The core `partition_ports` test
 also checks deduplication across overlapping inputs and rejects foreign or
 future evidence.
 
-**Missing durable consumer:** no native admission command binds an eligible
-mapped port/slice from this report to its authenticated executable invocation
-and stable write scope, and atomically rechecks overlapping queued, reserved,
-and held work while retaining one deduplicated durable intent/reservation.
-The existing trigger key/payload compare-and-replay and catalog-root planner
-do not consume these mapped pins or reserve these scopes. Until that join
-exists, two readers may see the same eligibility at the same cut; neither
-can authorize work. This fixture is workspace readback only: no native
-`SqliteTaskStore`/PostgreSQL admission, installed automation, timer, trigger
-writer, general condition language, or full S15 acceptance.
+### Private mapped executable preparation (S11/S15 handoff)
+
+`sparse_port_planner_prepares_exact_mapped_execution` varies the sparse
+fixture so `x` selects one accepted hour and `y` legitimately has no
+dependencies. It compares retained `SubmissionPins` bytes against a fresh,
+exact workspace replay of the same cut. The private `ExactMappedExecution`
+carries the unchanged Definition-owned downstream executable selection,
+workspace invocation and Plan identities, target partition, both mapped port
+bindings, the exact selected materialization, the cut and pins, and a
+declared write set. The request only carries selectors and retained bytes.
+The producer checks the exact `EXECUTE` unit for that target in the
+authenticated workspace Plan and calls the existing
+`Store::construction_outcome_shared` authority for the committed construction
+and its compile approval and retained source bytes. It checks the committed
+Definition, callable and environment against the task and the fixture-chosen
+interpreter selection. It does not import Python or attest worker
+compatibility, load accepted input bytes, or discharge separate control
+predecessors. The ordinary declared output is unchanged and is not input
+evidence. This fixture uses controller-synthetic builder/worker observations.
+
+The selected input must bind the exact downstream target as its single
+anchor; another port may have its own anchors. Missing or merely planned
+materializations are not executable input. Substituted evidence at the same
+cut, a replay at a different cut, a sibling input, a different target, an
+environment mismatch, and a construction from a superseded owner generation
+refuse. Historical pins still read identically after the generation fence.
+The destination declaration
+is one whole-resource exclusion key, independent of revision, run and
+partition index. It is supplied by trusted fixture configuration, not
+inferred from the code or the asset's logical coordinates. A separate fixture
+consumer verifies its configured Definition/task, target and complete write
+set; an unavailable or different confirmation refuses. Matching declarations
+do not prove physical write coverage or destination finality.
+
+**Atomic consumer decision:** put the mapped input at the native
+request-to-invocation admission boundary, in a single deployment-fenced
+`SqliteTaskStore::write` transaction like `trigger/catalog.rs::admit_occurrence`.
+Do not attach it to `accept_trigger_evaluation` (which accepts evaluation
+evidence), to the split `create_or_get_trigger_run`/`plan_catalog_trigger_task`
+sequence, or to worker claim after enqueue has committed. The new consumer
+must compare/replay the exact accepted request and immutable input before
+allocating fresh work; resolve the native executable/loader and complete
+destination scopes from trusted configuration, and atomically check overlap
+against queued work, active reservations and recovery holds before recording
+one deduplicated intent or reservation and its exact input. Any admitted
+intent must participate in the common exclusion check; a trigger-only row
+that other paths cannot see is insufficient. Existing
+`write_scope::check_claim` only checks the claim-side protections, not the
+queued admission predicate. PostgreSQL needs the same atomic decision, not a
+second execution path.
+
+The first unimplemented join is the workspace construction/task and accepted
+materialization pins to an independently verified **native** executable
+revision, loader and accepted-input references. The `workspace_invocation`
+and workspace completion references in the fixture are not native identities;
+passing their digests to an ordinary submit or forging an execution permit
+would not supply that join. Native destination confirmation must be bound
+to the same executable target and native coordination namespace. No native
+writer consumes the type yet. Concurrent readers can still see the same
+condition eligibility; neither grants dispatch. This is private readback,
+not installed automation or full S11/S15 acceptance.
 
 ### Stable partition write scope
 
