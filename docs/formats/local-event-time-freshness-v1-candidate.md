@@ -174,10 +174,10 @@ readback it authenticates the workspace record again and matches the
 projection's bytes by digest and length to the accepted artifact reference.
 It also checks the explicitly pinned native completion (including its
 original fence and commit) and materialization/result pair. The fixture-only
-invocation revision commits to the separately configured snapshot,
-coordinate/binding, Unix-second semantics and observation pin, horizon and
-expiry. The reader rederives the commitment, checks the exact deployment and
-producer, and evaluates at a separately supplied second. The native horizon
+invocation revision commits to the separately configured producer deployment
+and task, snapshot, coordinate/binding, Unix-second semantics and observation
+pin, horizon and expiry. The reader rederives the commitment, checks the exact
+invocation, and evaluates at a separately supplied second. The native horizon
 and expiry differ from the workspace grant, so this does not forward the
 workspace verdict. After reopening both stores the same policy and evaluation
 second give the same answer without the producer project input or the native

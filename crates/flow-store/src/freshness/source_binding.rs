@@ -14,15 +14,32 @@ const EVALUATED_AT: u64 = 111;
 const REQUIRED_BEFORE: u64 = 99; // Workspace grant requires 100.
 const EXPIRES_AT: u64 = 118; // Workspace grant expires at 120.
 
+fn provision_policy<'a>(
+    deployment: &'a Deployment,
+    producer: &'a InvocationId,
+    output: &'a EmptyOutputSlot,
+) -> PrefixPolicy<'a> {
+    PrefixPolicy {
+        deployment,
+        producer,
+        output,
+        source_pin: SNAPSHOT,
+        required_complete_before: REQUIRED_BEFORE,
+        expires_at: EXPIRES_AT,
+    }
+}
+
 // The fixture uses the existing opaque invocation revision as a commitment.
 // The accepted fence already retains it; no new public revision semantics.
-fn policy_revision(slot: &EmptyOutputSlot, snapshot: &str, horizon: u64, expiry: u64) -> String {
+fn policy_revision(policy: &PrefixPolicy<'_>) -> String {
     blob_digest(
         &serde_json::to_vec(&object!({
             "rule":"PINNED_SOURCE_PREFIX_V1", "clock":"unix_seconds",
-            "coordinate":slot.coordinate, "binding":slot.binding, "snapshot":snapshot,
-            "observation_inclusive":OBSERVED_AT, "required_complete_before_exclusive":horizon,
-            "expires_at_exclusive":expiry,
+            "deployment":policy.deployment, "run":policy.producer.run, "task":policy.producer.task,
+            "coordinate":policy.output.coordinate, "binding":policy.output.binding,
+            "snapshot":policy.source_pin, "observation_inclusive":OBSERVED_AT,
+            "required_complete_before_exclusive":policy.required_complete_before,
+            "expires_at_exclusive":policy.expires_at,
         }))
         .unwrap(),
     )
@@ -119,13 +136,7 @@ fn checked_freshness(
     let artifact = &point.materialization.artifact;
     if artifact.byte_count() != expected.len() as u64
         || artifact.blob_digest() != blob_digest(&expected)
-        || point.accepted.completion.fence.invocation.revision
-            != policy_revision(
-                policy.output,
-                policy.source_pin,
-                policy.required_complete_before,
-                policy.expires_at,
-            )
+        || point.accepted.completion.fence.invocation.revision != policy_revision(policy)
     {
         return unknown("TESTIMONY_NOT_BOUND");
     }
@@ -170,28 +181,26 @@ fn native_point_reopens_authenticated_workspace_source_prefix() {
         asset: "covered".into(),
     };
     let outputs = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
-    let invocation = |task: &str| Invocation {
-        id: InvocationId {
+    let deployment = writer.deployment().clone();
+    let invocation = |task: &str| {
+        let mut id = InvocationId {
             run: "source-binding".into(),
-            revision: policy_revision(&slot, SNAPSHOT, REQUIRED_BEFORE, EXPIRES_AT),
+            revision: String::new(),
             task: task.into(),
-        },
-        definition: blob_digest(b"publish exact workspace prefix projection"),
-        inputs: blob_digest(b"private fixture source selection"),
-        output_contract: outputs.digest(),
-        loss_policy: LossPolicy::Hold,
+        };
+        id.revision = policy_revision(&provision_policy(&deployment, &id, &slot));
+        Invocation {
+            id,
+            definition: blob_digest(b"publish exact workspace prefix projection"),
+            inputs: blob_digest(b"private fixture source selection"),
+            output_contract: outputs.digest(),
+            loss_policy: LossPolicy::Hold,
+        }
     };
     let original = invocation("produce-v1");
     let newer = invocation("produce-v2");
-    let deployment = writer.deployment().clone();
-    let policy = PrefixPolicy {
-        deployment: &deployment,
-        producer: &original.id,
-        output: &slot,
-        source_pin: SNAPSHOT,
-        required_complete_before: REQUIRED_BEFORE,
-        expires_at: EXPIRES_AT,
-    };
+    let policy = provision_policy(&deployment, &original.id, &slot);
+    assert_ne!(original.id.revision, newer.id.revision);
 
     let bytes = reopen("qualified", "accepted").unwrap().bytes();
     let artifact = cas.install(bytes.as_slice(), 2048, deadline()).unwrap();
