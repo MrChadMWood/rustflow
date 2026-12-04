@@ -7,6 +7,7 @@ use flow_model::{
 };
 
 pub const MAX_CATALOG_BATCHES: usize = 8;
+pub const MAX_CATALOG_INVOCATIONS: usize = 64;
 
 pub struct CatalogAcceptedTask {
     pub receipt: Receipt,
@@ -82,9 +83,25 @@ mod tests {
             Some(CatalogRecoveryHold::Scoped(hold.clone()))
         );
 
+        let (export, points) = reader
+            .read_catalog_export(&scoped.run, &[], &[], std::slice::from_ref(&scoped))
+            .unwrap();
+        let [Some(export_point)] = points.as_slice() else {
+            panic!("selected invocation missing")
+        };
+        assert_eq!(export_point.captured_at, export.captured_at);
+        assert_eq!(
+            export_point.accepted.as_ref(),
+            Some(&export.tasks[0].receipt)
+        );
+        assert_eq!(export_point.recovery_hold, point.recovery_hold);
+
         // Release suppresses only hold evidence, and only in a new snapshot.
         let pinned = reader.conn.unchecked_transaction().unwrap();
         require_active(&pinned, reader.deployment()).unwrap();
+        let accepted_cut = reader
+            .read_accepted_catalog_at(&pinned, &scoped.run, &[], point.captured_at)
+            .unwrap();
         writer
             .release_stopped_and_assessed(
                 &StoppedAndAssessed {
@@ -98,7 +115,7 @@ mod tests {
             )
             .unwrap();
         let prior = reader
-            .read_catalog_invocation_at(&pinned, &scoped, point.captured_at)
+            .read_catalog_invocation_at(&pinned, &scoped, accepted_cut.captured_at)
             .unwrap()
             .unwrap();
         assert_eq!(prior, point);
@@ -135,6 +152,10 @@ mod tests {
             reader.read_catalog_invocation(lost),
             Err(CommandError::Format)
         ));
+        assert!(matches!(
+            reader.read_catalog_export(&lost.run, &[], &[], std::slice::from_ref(lost)),
+            Err(CommandError::Format)
+        ));
 
         invocation.id.task = "unscoped".into();
         writer.submit(&invocation).unwrap();
@@ -165,6 +186,24 @@ mod tests {
             ..scoped
         };
         assert!(reader.read_catalog_invocation(&miss).unwrap().is_none());
+        let (read, points) = reader
+            .read_catalog_export(&miss.run, &[], &[], std::slice::from_ref(&miss))
+            .unwrap();
+        assert_eq!(read.tasks.len(), 1);
+        assert_eq!(points, [None]);
+        for invalid in [
+            vec![miss.clone(); MAX_CATALOG_INVOCATIONS + 1],
+            vec![miss.clone(), miss.clone()],
+            vec![InvocationId {
+                run: "not-this-run".into(),
+                ..miss.clone()
+            }],
+        ] {
+            assert!(matches!(
+                reader.read_catalog_export(&miss.run, &[], &[], &invalid),
+                Err(CommandError::Rejected(Rejection::Invalid))
+            ));
+        }
         assert!(matches!(
             writer.read_catalog_invocation(&miss),
             Err(CommandError::Rejected(Rejection::Invalid))
@@ -229,7 +268,7 @@ impl SqliteTaskStore {
 
     fn read_catalog_invocation_at(
         &self,
-        tx: &Connection,
+        tx: &rusqlite::Transaction<'_>,
         id: &InvocationId,
         captured_at: u64,
     ) -> Result<Option<CatalogInvocationEvidence>> {
@@ -353,6 +392,32 @@ impl SqliteTaskStore {
         assets: &[String],
         batches: &[String],
     ) -> Result<CatalogAcceptedRun> {
+        self.read_catalog_run_selection(run, assets, batches, &[])
+            .map(|(read, _)| read)
+    }
+
+    /// Capture the accepted run, batch pins and exact invocation evidence in
+    /// one read-only snapshot. IDs must be distinct, sorted, same-run and
+    /// outside the preview materialization route. The result in input order
+    /// distinguishes exact misses from failures that refuse the entire read.
+    pub fn read_catalog_export(
+        &self,
+        run: &str,
+        assets: &[String],
+        batches: &[String],
+        invocations: &[InvocationId],
+    ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>)> {
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        self.read_catalog_run_selection(run, assets, batches, invocations)
+    }
+
+    fn read_catalog_run_selection(
+        &self,
+        run: &str,
+        assets: &[String],
+        batches: &[String],
+        invocations: &[InvocationId],
+    ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>)> {
         require(
             valid_key(run)
                 && assets.len() <= 4
@@ -368,6 +433,13 @@ impl SqliteTaskStore {
                 .iter()
                 .all(|key| local_preview::valid_preview_asset_key(key)),
         )?;
+        require(
+            invocations.len() <= MAX_CATALOG_INVOCATIONS
+                && invocations.iter().all(|id| {
+                    id.is_valid() && id.run == run && id.run != preview_materialization::RUN
+                })
+                && invocations.windows(2).all(|ids| ids[0] < ids[1]),
+        )?;
         let tx = self.conn.unchecked_transaction()?;
         // First read fixes the snapshot and verifies the loaded deployment is
         // still current. Never use a separately read header as a cut.
@@ -378,8 +450,23 @@ impl SqliteTaskStore {
             .as_secs();
         let mut selection = self.read_accepted_catalog_at(&tx, run, assets, captured_at)?;
         self.read_catalog_batches_at(&tx, &mut selection, batches)?;
+        let points = invocations
+            .iter()
+            .map(|id| {
+                let point = self.read_catalog_invocation_at(&tx, id, captured_at)?;
+                let accepted = selection
+                    .tasks
+                    .iter()
+                    .map(|task| &task.receipt)
+                    .find(|receipt| &receipt.completion.fence.invocation == id);
+                if accepted != point.as_ref().and_then(|point| point.accepted.as_ref()) {
+                    return Err(CommandError::Format);
+                }
+                Ok(point)
+            })
+            .collect::<Result<Vec<_>>>()?;
         tx.commit()?;
-        Ok(selection)
+        Ok((selection, points))
     }
 
     pub(super) fn read_catalog_batches_at(
