@@ -99,6 +99,14 @@ pub(super) fn bind(
     }
     let site = site_packages()?;
     let package = site.join("flow_sdk");
+    // Python may prefer an extension module or a same-named package directory
+    // to the reviewed .py. Do not allow either alongside the exact sources.
+    for entry in fs::read_dir(&package).map_err(|_| Error::DeferralPackage)? {
+        let name = entry.map_err(|_| Error::DeferralPackage)?.file_name();
+        if name != "_bin" && name != "__pycache__" && !PACKAGE.iter().any(|(p, _)| name == *p) {
+            return Err(Error::DeferralPackage);
+        }
+    }
     for (name, expected) in PACKAGE {
         let path = package.join(name);
         let meta = fs::symlink_metadata(&path).map_err(|_| Error::DeferralPackage)?;
@@ -109,8 +117,9 @@ pub(super) fn bind(
             return Err(Error::DeferralPackage);
         }
     }
-    let mut bound = vec![verb.clone()];
-    if verb != "inspect" {
+    let running = verb != "inspect";
+    let mut bound = vec![verb];
+    if running {
         let python = interpreter(&site)?;
         // Args::parse rejects a second --python. Neither the original plan
         // nor any external argument supplies the interpreter.
@@ -130,11 +139,15 @@ pub(super) fn worker(python: &Path, module: &str) -> Result<Command> {
         .args([
             "-ISB",
             "-c",
-            "import runpy, sys; sys.pycache_prefix = '/dev/null'; \
-             sys.path.append(sys.argv.pop(1)); \
+            "import importlib.util, runpy, sys\n\
+             sys.pycache_prefix = '/dev/null'\n\
+             spec = importlib.util.spec_from_file_location('flow_sdk', sys.argv.pop(1))\n\
+             package = importlib.util.module_from_spec(spec)\n\
+             sys.modules['flow_sdk'] = package\n\
+             spec.loader.exec_module(package)\n\
              runpy.run_module('flow_sdk._local_deferral_worker', run_name='__main__')",
         ])
-        .arg(site_packages()?)
+        .arg(site_packages()?.join("flow_sdk/__init__.py"))
         .env_clear()
         .stderr(Stdio::null());
     Ok(command)

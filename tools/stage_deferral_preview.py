@@ -2,7 +2,6 @@
 """Stage a private, offline install-like deferral fixture; never write a wheel."""
 
 import argparse
-import os
 from pathlib import Path
 import shutil
 import subprocess

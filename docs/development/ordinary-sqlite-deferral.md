@@ -262,12 +262,8 @@ success. It races two reopened controllers, rejects changed plans and
 malformed, missing or additional retained evidence before registration,
 and kills a controller after the private claim to verify hold without
 replay. This remains a private short-exchange route, not public or installed
-qualification. Before public activation: review authoring/API naming and
-trusted interpreter/launcher binding, choose and register the supported
-packaging and format route, then qualify the exact installed artifacts on
-the maintained Python ABI lanes. The installed cases must independently
-verify stopped/reopened run/inspect/resume, loss fencing and default-path
-isolation. No wheel was built for this candidate.
+qualification. The staged package below checks a launcher binding for the
+same authoring subset without approving it as public authoring.
 
 Run the source-only ordinary process journey using the private interpreter
 prepared above:
@@ -292,6 +288,97 @@ TMPDIR="$scratch" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
   --include-ignored --skip controller_process
 python3 -B tools/project.py test-tools --module test_authored_deferral.py
 ```
+
+## Private package binding and proposed artifact
+
+Keep `_bin/flow-local` and all default dispatch at format 70. The explicit
+candidate adds a second binary, `_bin/flow-local-deferral`, built from the
+same source cut with `flow-cli/sqlite-deferral-package-candidate`. It
+accepts only `__sqlite_deferral_candidate {run,inspect,resume}`, using a
+separate fresh format-72 SQLite database. The private
+`flow_sdk._local_deferral_package` invokes this fixed sibling after checking
+its packaged digest; it has no `engine=`, `python=`, PATH search, environment
+override, or fallback. No default `flow` command, SDK export, ordinary
+`@task` opt-in, feature autodetection, or default wheel changes.
+
+The sidecar accepts no worker launcher operand. It finds the exact
+`flow_sdk` under its own standard Linux venv
+`lib/python3.X/site-packages`, checks all approved Python files against its
+build inputs, and refuses shadow module files and directories. For run and
+resume it checks that the sibling venv's `bin/python` executable bytes
+match the builder's reviewed CPython executable, including the recorded
+minor lane. It preserves the venv executable path rather than launching
+its resolved symlink target. The existing supervisor launches that path
+with isolated no-site Python, a cleared environment, and an explicit
+package root. Neither startup hooks, working-directory imports, other
+site packages nor cached package bytecode can replace the worker. It
+validates declarations with that worker before opening the DB for run or
+registering or claiming for resume. Inspect checks the package, but runs
+no Python worker, reads no task source, and exposes no checkpoint bytes.
+
+Trust boundary: the operator provisions a private, stable candidate
+installation, the reviewed same-build CPython and its base libraries
+(including stdlib and loader), and trusted task source. The engine pin is
+part of that installation, not an independent signature. These checks
+refuse a changed launcher or worker against the reviewed installation;
+they do not defend against a privileged installer, concurrent same-UID
+modification of the installation/interpreter, or hostile task bodies.
+No alternate venv layout, custom interpreter wrapper, third-party
+worker dependencies, or deployment launcher is admitted here.
+
+**Build decision for later review:** produce a distinct **opt-in local
+candidate** of the *same distribution* `rustflow-local-preview`, with
+version `0.1.0.dev0+g<commit>.deferral72`. Keeping the name prevents
+installing two distributions over the same `flow_sdk` namespace. Use
+distinct fresh standard venvs and explicit exact wheel installation; do
+not publish, select through an index, or change the ordinary PEP 517
+default. After coordinator approval, add a separate explicit candidate
+builder selection reusing `build_local_preview.py`'s clean Git archive,
+locked native build, registry notices, provenance and wheel `RECORD`.
+Build the default binary without candidate features and the sidecar with
+the private package feature from the same archive, and mark both executable
+in the wheel ZIP permissions. Add only `_local_deferral.py`,
+`_local_deferral_worker.py`, `_local_deferral_package.py`, the sidecar and
+its pin to the normal payload. Bind both native digests and feature sets,
+all package member digests, interpreter executable SHA-256, source
+archive/lock, and actual toolchain to provenance. The existing platform
+policy yields `cp313-none-linux_x86_64` and
+`cp314-none-linux_x86_64`; provision the exact reviewed base interpreter
+for each lane, not merely one with a matching ABI tag. On each exact
+artifact run the same lifecycle with the source checkout unavailable
+to imports, including stopped/reopened run/inspect/resume, classified
+retry, loss fencing, substitutions while a continuation is due, and
+default-path isolation. Candidate approval and exact dual-ABI testing
+are separate from public authoring/API and installed release approval.
+
+**Current check is stage-only.** `stage_deferral_preview.py` reuses the
+preview payload, binary checks, locked Cargo dependency notices and
+source provenance conventions. It builds offline in a private single-job
+target from the clean committed Git archive and writes the payload at its
+install-like location in a fresh venv. It produces no wheel, pip install,
+release build, maintained qualification result, or public activation.
+Use a provisioned standard Linux x86_64 CPython 3.13 or 3.14:
+
+```sh
+repo="$PWD"
+scratch=$(mktemp -d /tmp/opencode/r32-deferral-package.XXXXXX)
+TMPDIR="$scratch" "$reviewed_python" -B tools/stage_deferral_preview.py \
+  --out-dir "$scratch/stage"
+(
+  cd "$scratch"
+  TMPDIR="$scratch" RF_DEFERRAL_STAGED=1 "$scratch/stage/venv/bin/python" -IB \
+    "$repo/tools/tests/ordinary_deferral_lifecycle.py" -v
+)
+```
+
+The consumer verifies staged payload, source and interpreter digests both
+before and after the cases. It uses the same lifecycle as the source
+candidate and adds two controls: ordinary SDK remains format 70, and a
+due format-72 continuation refuses caller-supplied launch operands,
+engine/worker replacement and an alternate interpreter without adding
+a worker or attempt. The restored approved package then accepts the
+exact checkpoint at epoch two and releases the dependent. A `.pth`
+startup hook is not evaluated on the staged worker route.
 
 ## Native verification
 
