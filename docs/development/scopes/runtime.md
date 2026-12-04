@@ -516,15 +516,34 @@ does not run the producer. These are the acknowledged source records:
 | `capture-1` | 1 → 2 | Explicit completed-empty, no materialization |
 | `capture-2` | 2 → 3 | `M3` |
 | `capture-3` | 3 → 4 | `M4` |
+| `capture-4` | 4 → 5 | Explicit completed-empty with a new source schema, no materialization |
 
 `M1`, `M3`, and `M4` stand for the exact IDs read from accepted batch metadata,
 not task names or payload digests. `M1` and `M3` have the same stored bytes
 but are different materializations. The `capture-2` receipt names the original
 fence and outcome; its acceptance transaction binds cursor, window, schema,
-and `M3`. Replaying that exact completion at head 4 returns the original
+and `M3`. Replaying that exact completion at head 5 returns the original
 receipt and leaves the head unchanged. A *new* completion expecting revision
-2 at head 4 is stale; the native compare is not relaxed by historical replay
+2 at head 5 is stale; the native compare is not relaxed by historical replay
 (see the [checkpoint race fixture](../../../crates/flow-store/src/native_task/checkpoint/tests.rs)).
+
+For **R32-P25**, the fixture records a pending scan at cut 4, then accepts
+`capture-4` before any delivery. After reopening SQLite, the scan at cut 4
+still finds the same exact inputs, and a scan at head 5 finds those inputs
+and nothing new. The empty acceptance has its own receipt but no result
+bundle, no landing materialization and no need for a reader for the new
+schema. A separate native trigger evaluation for the same key `orders`
+retains its own cursor at revision 1; neither source nor consumer progress
+moves it. The fixture supplies this evaluation and performs discovery through
+the native store; the operator does not evaluate triggers or scan for work.
+
+The fixture pins the first pending materialization `M1` in
+`first-run/deliver` at the retained cut 4. After native and destination
+reopen, inbox lookup verifies that exact input against its delivery row.
+The destination confirmation digest matches the accepted native outcome,
+and the scoped consumer record points to that commit. A fresh `run` with
+the same descriptor returns the same receipt without a second application;
+substituting cut 5 is refused even though it can select the same input.
 
 The `next-run/deliver` invocation uses `ExactCaptureRequest` with source
 `orders`, cut `4`, exclusive `after: 1`, limit `1`, and `exact_inputs: [M3]`.
@@ -541,7 +560,7 @@ as the config's `selection` string. The separate `order` object is:
 `prior` must be the adjacent accepted nonempty capture in the checked source
 history. `capture-1` proves empty coverage, not an extra batch. The producer
 receipt answers **which input exists**; it does not confirm its application.
-Even with source head 4 and another consumer having confirmed `M1`, `run`
+Even with source head 5 and another consumer having confirmed `M1`, `run`
 for `next-run` reports `not_admitted` until `first-run/deliver` confirms `M1`
 in the `ordered` scope. The native transaction checks that scoped predecessor
 and reserves the successor together. The first admitted `next-run` attempt
@@ -566,7 +585,13 @@ also stays unchanged. This fault models a lost native acceptance boundary,
 not a power-loss test or an adapter for arbitrary writes.
 
 This is a bounded example for R32-M4-03/M4-04 (notably W04, W09, W10, W23
-and P25), not the full exits. The [native PostgreSQL fixture](store.md#postgresql-ordered-capture-native-reservation)
+and P25), not the full exits. With no installed-engine override,
+`cargo test --offline --locked -j 1 -p flow-cli --test local_capture_inbox`
+runs the source-built operator. The ignored
+`wheel_installed_ordered_capture_and_read_only_resolution` case runs the same
+fixture against an independently verified matching wheel's `flow-local`
+specified by `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE`; the source-built check
+is not an installed pass. The [native PostgreSQL fixture](store.md#postgresql-ordered-capture-native-reservation)
 contains assertions for the original accepted successor receipt and for a
 separate held successor with verified inbox evidence but no native acceptance.
 Neither case grants a new attempt. The fixture uses direct PostgreSQL native
