@@ -418,7 +418,10 @@ pub(super) fn read_tasks_with_objects(
         let commit: Option<&str> = row.try_get("commit_id")?;
         let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
         if let Some(plan) = objects
-            && (id.revision != plan.revision || epoch > 1 || policy.is_some())
+            && (id.revision != plan.revision
+                || epoch > 1
+                || policy.is_some()
+                || (plan.local_cas() && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
         {
             return Err(Error::Invariant);
         }
@@ -474,23 +477,39 @@ pub(super) fn read_tasks_with_objects(
                         if outcome == failure
                             || (objects.is_some() && ordinary_object::matches_failure(outcome)) =>
                     {
-                        TaskState::Failed { worker }
+                        if let Some(stage) =
+                            objects.filter(|plan| plan.local_cas()).and_then(|_| {
+                                flow_model::ordinary_object::ObjectFailure::from_digest(outcome)
+                            })
+                        {
+                            TaskState::ObjectFailed { worker, stage }
+                        } else {
+                            TaskState::Failed { worker }
+                        }
                     }
                     (true, Some(bytes)) => {
-                        let bundle = bundle::decode_bytes(bytes, outcome, NAMESPACE)?;
-                        let matches = if let Some(plan) = objects {
-                            ordinary_object::matches_success(
-                                &bundle,
-                                plan.objects.outputs.get(&id.task),
-                            )
+                        let bundle = if let Some(plan) = objects {
+                            plan.decode_success(bytes, outcome, plan.objects.outputs.get(&id.task))?
                         } else {
-                            bundle.is_inline_ordinary()
-                                || artifacts && preview_artifact(&bundle).is_some()
+                            let bundle = bundle::decode_bytes(bytes, outcome, NAMESPACE)?;
+                            if !(bundle.is_inline_ordinary()
+                                || artifacts && preview_artifact(&bundle).is_some())
+                            {
+                                return Err(Error::Invariant);
+                            }
+                            bundle
                         };
-                        if !matches {
-                            return Err(Error::Invariant);
+                        match objects
+                            .filter(|plan| plan.local_cas())
+                            .and_then(|plan| plan.objects.outputs.get(&id.task))
+                        {
+                            Some(codec) => TaskState::ObjectSucceeded {
+                                worker,
+                                bundle,
+                                codec: codec.clone(),
+                            },
+                            None => TaskState::Succeeded { worker, bundle },
                         }
-                        TaskState::Succeeded { worker, bundle }
                     }
                     _ => return Err(Error::Invariant),
                 }
@@ -555,8 +574,10 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
             if !matches!(
                 task.state,
                 TaskState::Queued | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
-            ) && !matches!(state, TaskState::Succeeded { .. })
-            {
+            ) && !matches!(
+                state,
+                TaskState::Succeeded { .. } | TaskState::ObjectSucceeded { .. }
+            ) {
                 return Err(Error::Invariant);
             }
         }

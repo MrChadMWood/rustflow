@@ -126,3 +126,52 @@ Raw local evidence: `/tmp/opencode/r32-pg-microbatch-83816b9b.JThkxX/observation
 with `fixture.log` and `provenance.log` in the same directory. The JSON includes
 the precise DAG and driver hashes, independent database identities, observed
 server settings, and per-repetition retained rows and counts.
+
+## Source-built strict JSON v1 successor boundary
+
+R32-M2-02 adds a PostgreSQL/local-CAS input to the existing ordinary runner,
+not another benchmark engine. `PostgresTasks::submit_local_json_plan` accepts a
+fresh unconfigured graph using only built-in JSON v1 descriptors and inline
+scalars. It retains the existing descriptor digest and records a distinct
+local-CAS binding in the existing PostgreSQL plan row. It neither changes the
+shared S3 encoding nor authorizes that route. Managed bytes are bounded by
+the retained codec limit, not the raw control-frame bytes limit. Verified CAS
+bytes and the native fence are both required for fresh acceptance; exact
+receipt replay and passive inspection do not require the bytes.
+The fixture is same-host and uses the existing bounded local PostgreSQL
+attempt window and an operator-owned CAS. It is not a renewable-lease,
+independent-host, restore, or crash-durability result.
+
+To exercise the consumer boundary with a source-built engine and stock Python:
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/rf-pg-json.XXXXXX)
+export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS=1
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo test --locked --offline -j 1 -p flow-cli --bin flow-local --no-run \
+  >"$scratch/build.log" 2>&1
+# Use the exact test executable printed by Cargo, not target/debug/flow-local.
+test_binary=$(sed -n 's/.*Executable unittests .* (\(.*\))/\1/p' "$scratch/build.log")
+python3.14 -B tools/ordinary_postgres_json_fixture.py "$test_binary" --temp-parent "$scratch"
+```
+
+The fixture runs the same generic ordinary worker loop in a two-worker
+candidate, plus explicit attempt-boundary cases. The stock SDK decodes `False`
+from the producer and returns an exact JSON value containing `null` and a 4 KiB
+field. It checks pinned predecessor and accepted receipt metadata, removes CAS
+from its configured location for read-only inspection after workers stop,
+and demonstrates exact replay without the producer blob. Changed bytes of the
+same length refuse before consumer execution; cancellation after staging
+refuses the stale fence. Neither case fabricates a successful receipt.
+
+The historical installed refusal above is unchanged. The remaining integration
+is a coordinated fresh-run-only opt-in in both `python/flow_sdk/local.py`
+(`_run_request` / `_execution_request`) and native `Args::Execute`
+(`runner.rs`), before connecting or initializing CAS. Admit only
+`run --postgres --artifact-root` with an unconfigured Python DAG, exact JSON
+v1, no retries or attempt cut, and the existing wire exclusions. The PostgreSQL
+store adapter already submits this variant; the existing fresh database check
+runs for artifact plans and inspection needs no selector change. Keep
+resume/rerun, restore, placement, pickle/custom, and shared provider launch
+refused. Qualify the composed selector with a matching
+installed wheel before treating it as a new parity or performance result.

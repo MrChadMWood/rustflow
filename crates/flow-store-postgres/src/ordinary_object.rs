@@ -1,8 +1,8 @@
-//! Native pins for a dedicated, unconfigured ordinary preview using shared S3.
+//! Native pins for dedicated, unconfigured ordinary object previews.
 
 use super::*;
 use flow_model::{
-    ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan},
+    ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::{PreviewSubmission, validate_preview_plan},
     result_bundle::ResultBundle,
 };
@@ -10,6 +10,9 @@ use flow_store::native_task::local_preview::{NAMESPACE, RUN, failed_outcome};
 use std::collections::BTreeMap;
 
 const MAX_PLAN_BYTES: usize = 65_536;
+// A separate, explicitly admitted PostgreSQL route. The original shared S3
+// encoding is the unprefixed canonical ObjectPlan and remains unchanged.
+const LOCAL_PLAN_TAG: &[u8] = b"rustflow/pg-local-json/v1\0";
 // A version ID can itself be 1024 bytes. This is a metadata bound, not an
 // artifact payload limit, and does not widen the local preview's other routes.
 pub(super) const MAX_BUNDLE_BYTES: i32 = 2048;
@@ -18,10 +21,37 @@ pub(super) struct RetainedPlan {
     pub revision: String,
     pub digest: String,
     pub objects: ObjectPlan,
+    storage: Storage,
     bytes: Vec<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Storage {
+    SharedS3,
+    LocalCas,
+}
+
 impl PostgresTasks {
+    /// Install a fresh ordinary strict JSON v1 graph in a dedicated local
+    /// preview. Managed outputs require the trusted runner's local CAS; other
+    /// tasks use inline scalars. This grants no shared provider or resume
+    /// authority.
+    pub fn submit_local_json_plan(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+    ) -> Result<(), Error> {
+        let deadlines = BTreeMap::new();
+        let plan = NewSharedPlan::validate_for(
+            &self.deployment,
+            tasks,
+            objects,
+            &deadlines,
+            Storage::LocalCas,
+        )?;
+        self.command(|tx| plan.install(tx))
+    }
+
     /// Install a fresh ordinary graph with immutable output codec pins. Tasks
     /// absent from the map must return inline scalars; the others require an
     /// exact versioned S3 return through `complete_s3_bundle`. No placement,
@@ -66,7 +96,13 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<(), Error> {
-        let (digest, bytes) = validate_request(&self.deployment, tasks, objects, deadlines)?;
+        let (digest, bytes) = validate_request(
+            &self.deployment,
+            tasks,
+            objects,
+            deadlines,
+            Storage::SharedS3,
+        )?;
         self.inspect_preview(|tx| {
             let plan = read(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
             if plan.revision != tasks[0].invocation.id.revision
@@ -109,7 +145,17 @@ impl<'a, 'plan> NewSharedPlan<'a, 'plan> {
         objects: &ObjectPlan,
         deadlines: &'a BTreeMap<String, i64>,
     ) -> Result<Self, Error> {
-        let (digest, bytes) = validate_request(deployment, tasks, objects, deadlines)?;
+        Self::validate_for(deployment, tasks, objects, deadlines, Storage::SharedS3)
+    }
+
+    fn validate_for(
+        deployment: &'a Deployment,
+        tasks: &'a [PreviewSubmission<'plan>],
+        objects: &ObjectPlan,
+        deadlines: &'a BTreeMap<String, i64>,
+        storage: Storage,
+    ) -> Result<Self, Error> {
+        let (digest, bytes) = validate_request(deployment, tasks, objects, deadlines, storage)?;
         Ok(Self {
             deployment,
             tasks,
@@ -147,6 +193,7 @@ fn validate_request(
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
     deadlines: &BTreeMap<String, i64>,
+    storage: Storage,
 ) -> Result<(String, Vec<u8>), Error> {
     validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
@@ -168,9 +215,26 @@ fn validate_request(
                 *cutoff > 0 && tasks.iter().any(|task| task.invocation.id.task == *key)
             }),
     )?;
-    let bytes = serde_json::to_vec(objects).map_err(|_| Rejection::Invalid)?;
+    validate(storage == Storage::SharedS3 || (deadlines.is_empty() && local_codecs(objects)))?;
+    let bytes = encode(objects, storage).map_err(|_| Rejection::Invalid)?;
     validate(bytes.len() <= MAX_PLAN_BYTES)?;
     Ok((digest, bytes))
+}
+
+fn local_codecs(objects: &ObjectPlan) -> bool {
+    objects
+        .outputs
+        .values()
+        .all(|codec| codec.id == CodecId::Json)
+}
+
+fn encode(objects: &ObjectPlan, storage: Storage) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = match storage {
+        Storage::SharedS3 => Vec::new(),
+        Storage::LocalCas => LOCAL_PLAN_TAG.to_vec(),
+    };
+    serde_json::to_writer(&mut bytes, objects)?;
+    Ok(bytes)
 }
 
 pub(super) fn exists(tx: &mut impl TransactionSql) -> Result<bool, Error> {
@@ -182,7 +246,7 @@ pub(super) fn exists(tx: &mut impl TransactionSql) -> Result<bool, Error> {
         .try_get(0)?)
 }
 
-// Both restore routes deliberately exclude shared objects. Do not treat a
+// Both restore routes deliberately exclude managed objects. Do not treat a
 // partial cut missing its object plan as a restorable unbounded scalar graph.
 pub(super) fn blocks_restore(tx: &mut Transaction<'_>) -> Result<bool, Error> {
     Ok(tx.query_one(
@@ -209,11 +273,17 @@ pub(super) fn read(
     let revision: String = row.try_get(0)?;
     let digest: String = row.try_get(1)?;
     let bytes: Vec<u8> = row.try_get::<_, Option<_>>(2)?.ok_or(Error::Invariant)?;
-    let objects: ObjectPlan = serde_json::from_slice(&bytes).map_err(|_| Error::Invariant)?;
+    let (storage, descriptor) = bytes
+        .strip_prefix(LOCAL_PLAN_TAG)
+        .map_or((Storage::SharedS3, bytes.as_slice()), |descriptor| {
+            (Storage::LocalCas, descriptor)
+        });
+    let objects: ObjectPlan = serde_json::from_slice(descriptor).map_err(|_| Error::Invariant)?;
     if !valid_digest(&revision)
         || !objects.is_valid()
         || objects.digest() != digest
-        || serde_json::to_vec(&objects).map_err(|_| Error::Invariant)? != bytes
+        || (storage == Storage::LocalCas && !local_codecs(&objects))
+        || encode(&objects, storage).map_err(|_| Error::Invariant)? != bytes
     {
         return Err(Error::Invariant);
     }
@@ -221,19 +291,9 @@ pub(super) fn read(
         revision,
         digest,
         objects,
+        storage,
         bytes,
     }))
-}
-
-pub(super) fn matches_success(bundle: &ResultBundle, codec: Option<&ObjectCodec>) -> bool {
-    bundle.workspace() == NAMESPACE
-        && bundle.canonical_bytes().len() <= MAX_BUNDLE_BYTES as usize
-        && match codec {
-            None => bundle.is_inline_ordinary(),
-            Some(codec) => bundle::s3_return(bundle).is_some_and(|reference| {
-                reference.workspace_id() == NAMESPACE && reference.byte_count() <= codec.max_bytes
-            }),
-        }
 }
 
 pub(super) fn matches_failure(digest: &str) -> bool {
@@ -241,6 +301,65 @@ pub(super) fn matches_failure(digest: &str) -> bool {
 }
 
 impl RetainedPlan {
+    pub(super) fn local_cas(&self) -> bool {
+        self.storage == Storage::LocalCas
+    }
+
+    fn matches_success(&self, bundle: &ResultBundle, codec: Option<&ObjectCodec>) -> bool {
+        bundle.workspace() == NAMESPACE
+            && bundle.canonical_bytes().len() <= MAX_BUNDLE_BYTES as usize
+            && match codec {
+                None => bundle.is_inline_ordinary(),
+                Some(codec) => {
+                    let reference = match self.storage {
+                        Storage::SharedS3 => bundle::s3_return(bundle),
+                        Storage::LocalCas => bundle::local_return(bundle),
+                    };
+                    reference.is_some_and(|reference| {
+                        reference.workspace_id() == NAMESPACE
+                            && reference.byte_count() <= codec.max_bytes
+                    })
+                }
+            }
+    }
+
+    pub(super) fn decode_success(
+        &self,
+        bytes: &[u8],
+        digest: &str,
+        codec: Option<&ObjectCodec>,
+    ) -> Result<ResultBundle, Error> {
+        let bundle = ResultBundle::parse(bytes).map_err(|_| Error::Invariant)?;
+        if !self.matches_success(&bundle, codec)
+            || bundle.canonical_bytes() != bytes
+            || bundle.outcome_digest() != digest
+        {
+            return Err(Error::Invariant);
+        }
+        Ok(bundle)
+    }
+
+    pub(super) fn return_limit(
+        &self,
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        requested_limit: u64,
+    ) -> Result<u64, Error> {
+        require_active_snapshot(tx)?;
+        if &completion.fence.deployment != deployment {
+            return Err(Rejection::Stale.into());
+        }
+        let invocation =
+            read_invocation(tx, &completion.fence.invocation, false)?.ok_or(Rejection::Stale)?;
+        let codec = self.codec(tx, &invocation)?.ok_or(Rejection::Conflict)?;
+        if !self.matches_success(bundle, Some(codec)) {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(requested_limit.min(codec.max_bytes))
+    }
+
     pub(super) fn codec<'a>(
         &'a self,
         tx: &mut impl TransactionSql,
@@ -255,6 +374,7 @@ impl RetainedPlan {
             || locked.placement.is_some()
             || locked.retry.is_some()
             || locked.epoch > 1
+            || (self.local_cas() && locked.deadline_at_ms.is_some())
             || locked.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !write_scope::matches_declaration(tx, &pins.id, None)?
         {
@@ -275,7 +395,8 @@ impl RetainedPlan {
         if !ordinary
             || !match completion.status {
                 OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| {
-                    matches_success(bundle, codec) && bundle.outcome_digest() == completion.outcome
+                    self.matches_success(bundle, codec)
+                        && bundle.outcome_digest() == completion.outcome
                 }),
                 OutcomeStatus::Failed => bundle.is_none() && matches_failure(&completion.outcome),
             }
@@ -305,13 +426,14 @@ pub(super) fn validate_completion(
     completion: &Completion,
     bundle: Option<&ResultBundle>,
     ordinary: bool,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     if let Some(plan) = read(tx, deployment)? {
         plan.validate_result(tx, invocation, completion, bundle, ordinary)?;
+        return Ok(true);
     } else if invocation.deadline_at_ms.is_some() {
         return Err(Error::Invariant);
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(super) fn validate_replay(
@@ -373,19 +495,22 @@ mod tests {
             retry: None,
         });
         let exact = BTreeMap::from([("producer".into(), i64::MAX), ("scalar".into(), 1)]);
-        assert!(validate_request(&deployment, &tasks, &objects, &exact).is_ok());
+        assert!(validate_request(&deployment, &tasks, &objects, &exact, Storage::SharedS3).is_ok());
+        assert!(
+            validate_request(&deployment, &tasks, &objects, &exact, Storage::LocalCas).is_err()
+        );
         for invalid in [
             BTreeMap::from([("unknown".into(), 1)]),
             BTreeMap::from([("scalar".into(), 0)]),
         ] {
             assert!(matches!(
-                validate_request(&deployment, &tasks, &objects, &invalid),
+                validate_request(&deployment, &tasks, &objects, &invalid, Storage::SharedS3),
                 Err(Error::Rejected(Rejection::Invalid))
             ));
         }
         tasks[0].retry = Some(RetryPolicy::fixed(1));
         assert!(matches!(
-            validate_request(&deployment, &tasks, &objects, &exact),
+            validate_request(&deployment, &tasks, &objects, &exact, Storage::SharedS3),
             Err(Error::Rejected(Rejection::Invalid))
         ));
     }
