@@ -206,6 +206,44 @@ Calendar data can compile a finite relation before planning, but sparse calendar
 membership does not itself prove expected coverage. No submission, claim, or
 acceptance path uses these pins yet.
 
+### Sparse daily-to-weekly mapping (R32-S09 week-boundary slice)
+
+`LocalWindow::containing_week(WeekStart, local_seconds)` takes an explicit
+weekday and returns a half-open civil week from midnight to midnight. The
+model/core path does not introduce a wire grain, a schedule, or an ISO default.
+`partition::weekly::sparse_daily_to_weekly` takes the pinned daily and weekly
+spaces with one TIME axis each, using identical TZif bytes and horizons under
+the explicit-transition compiler. Every weekly member must name the UTC
+instant of its declared weekday's local midnight. The compiler proves seven
+adjacent daily windows per target week, using real UTC boundaries rather than
+adding `7 × 24` elapsed hours. It refuses unproven horizons, ambiguous or
+nonexistent midnights, disjoint projections, and non-midnight source keys
+inside a selected week. It does not assign source keys outside the declared
+weeks or invent keys for unlisted days.
+
+**Planner handoff:** Lower the canonical `MappingRelation` to the existing
+`partition_mapping` record. A trusted caller must authenticate both TIME
+bindings and space revisions, the weekday and sparse policy, and the relation
+at the original cut, then pass that record, both domain TIME pins and the exact
+weekly `PartitionSelection` anchors to `ports::select_mapped`. The mapping
+record identifies the endpoints and edges, not the calendar derivation:
+retain the rule and inputs with the plan (and its resolved boundary facts
+where retained for inspection), not just the edge digest. Never recompute
+from current membership or the host timezone on replay. A registered empty
+week is `NoDependencies` under this explicit sparse policy. A mapped daily
+member with no accepted evidence remains `Missing`; a refusal is neither.
+Dense completeness, cross-zone/offset rules, future-rule-only horizons and
+native or installed dispatch are not supported by this slice.
+
+The `partition_window` and `partition_ports` tests exercise model alignment
+and the existing planner handoff. A synthetic Sunday-start spring-forward
+week is exactly 167 elapsed hours; the last boundary belongs only to the next
+week. The fixture also checks a declared empty week, missing evidence for a
+selected slice, and refusal rather than partial selection. This is not
+full R32-S09 or R32-D qualification.
+
+### Stable partition write scope
+
 `partition::stable_write::bind_partition_write` derives a stable write scope
 for a single dynamic typed axis. The trusted planner supplies the asset's
 membership lineage anchor, the same revision or a validated direct successor,

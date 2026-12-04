@@ -1,5 +1,6 @@
 use flow_core::partition::{
     ports::{pins::SubmissionPins, *},
+    weekly::{Endpoint, sparse_daily_to_weekly},
     window,
 };
 use flow_model::{
@@ -9,7 +10,7 @@ use flow_model::{
     partition::{
         PartitionSelection, PinnedSpace,
         time::{InvocationTimePin, TimeAxisBinding, utc_value},
-        window::{LocalGrain, LocalWindow},
+        window::{LocalGrain, LocalWindow, WeekStart},
     },
     workflow::partitions::ports::{
         AssetSlice, MappedPortInput, MaterializationPin, PortCut, TaskOwner, TaskPort,
@@ -85,12 +86,16 @@ fn time_space(axis: &str, instants: impl IntoIterator<Item = i64>) -> PinnedSpac
 
 fn binding(space: &PinnedSpace, axis: &str) -> TimeAxisBinding {
     // Pinned TZif: spring forward on day 0 and fall back on day 1 (UTC).
+    synthetic_binding(space, axis, [-86400, 7200, 93600, 259200])
+}
+
+fn synthetic_binding(space: &PinnedSpace, axis: &str, times: [i32; 4]) -> TimeAxisBinding {
     let mut raw = b"TZif\0".to_vec();
     raw.extend_from_slice(&[0; 15]);
     for count in [0u32, 0, 0, 4, 2, 4] {
         raw.extend_from_slice(&count.to_be_bytes());
     }
-    for time in [-86400i32, 7200, 93600, 259200] {
+    for time in times {
         raw.extend_from_slice(&time.to_be_bytes());
     }
     raw.extend_from_slice(&[0, 1, 0, 0]);
@@ -103,8 +108,8 @@ fn binding(space: &PinnedSpace, axis: &str) -> TimeAxisBinding {
         space_revision_id: space.id().into(),
         axis: axis.into(),
         tzif_hex: raw.iter().map(|byte| format!("{byte:02x}")).collect(),
-        start_utc: "-86400".into(),
-        end_utc: "259200".into(),
+        start_utc: times[0].to_string(),
+        end_utc: times[3].to_string(),
     }
 }
 
@@ -116,6 +121,294 @@ fn index(space: &PinnedSpace, axis: &str, utc: i64) -> usize {
     (0..space.len())
         .find(|&i| instant(space, axis, i) == utc)
         .unwrap()
+}
+
+#[test]
+fn sunday_week_maps_sparse_daily_slices_at_a_pinned_cut() {
+    // Sunday 00:00 starts the week. Two hours later the clock skips an hour.
+    // The following Sunday 00:00 is at 860400 UTC, not 864000.
+    let times = [-86400, 266400, 2210000, 2300000];
+    let days = time_space("day", [172800, 259200, 428400, 774000, 860400]);
+    let weeks = time_space("week", [259200, 860400, 1465200]);
+    let day_binding = synthetic_binding(&days, "day", times);
+    let week_binding = synthetic_binding(&weeks, "week", times);
+    let mut meter = |_| Ok(());
+    let relation = sparse_daily_to_weekly(
+        Endpoint {
+            space: &days,
+            time: day_binding.fields(LIMITS, &mut meter).unwrap(),
+        },
+        Endpoint {
+            space: &weeks,
+            time: week_binding.fields(LIMITS, &mut meter).unwrap(),
+        },
+        WeekStart::Sunday,
+        LIMITS,
+        &mut meter,
+    )
+    .unwrap();
+    let mut expected = [
+        (259200, 259200),
+        (428400, 259200),
+        (774000, 259200),
+        (860400, 860400),
+    ]
+    .map(|(day, week)| (index(&days, "day", day), index(&weeks, "week", week)));
+    expected.sort_unstable();
+    assert_eq!(relation.pairs(), expected);
+
+    let record = AssetPayload::parse(
+        "partition_mapping",
+        &serde_json::to_value(&relation).unwrap(),
+        LIMITS,
+    )
+    .unwrap()
+    .record(LIMITS)
+    .unwrap();
+    let calendar = day_binding
+        .fields(LIMITS, &mut meter)
+        .unwrap()
+        .compile(&days, LIMITS, &mut meter)
+        .unwrap();
+    let window = LocalWindow::containing_week(WeekStart::Sunday, 500000).unwrap();
+    assert_eq!((window.start(), window.end()), (259200, 864000));
+    let intervals = calendar
+        .resolve_local_window_unique_boundaries(window, LIMITS, &mut meter)
+        .unwrap();
+    assert_eq!(
+        intervals
+            .iter()
+            .map(|i| (i.start_utc, i.end_utc, i.offset_seconds))
+            .collect::<Vec<_>>(),
+        [(259200, 266400, 0), (266400, 860400, 3600)]
+    );
+    assert_eq!(860400 - 259200, 167 * 3600);
+
+    let mut pin = |binding: &TimeAxisBinding, space| {
+        let record = AssetPayload::TimeAxis(binding.clone())
+            .record(LIMITS)
+            .unwrap();
+        InvocationTimePin::from_calendar(
+            record["record_id"].as_str().unwrap(),
+            space,
+            &binding.axis,
+            &calendar,
+            LIMITS,
+            &mut meter,
+        )
+        .unwrap()
+    };
+    let day_pin = pin(&day_binding, &days);
+    let week_pin = pin(&week_binding, &weeks);
+    let source = owner("source/daily");
+    let consumer = owner("weekly");
+    let upstream = output(&source, "days");
+    let input = input(&consumer, "days");
+    let empty_input = TaskPort::input(&consumer, "empty_week", LIMITS).unwrap();
+    let asset = id("asset_key", 1);
+    let anchors =
+        [
+            PartitionSelection::for_member(&weeks, index(&weeks, "week", 259200), Some(&week_pin))
+                .unwrap(),
+        ];
+    let domains = MappingDomains {
+        source_asset_key_id: &asset,
+        source: Domain {
+            space: &days,
+            time: Some(&day_pin),
+        },
+        target: Domain {
+            space: &weeks,
+            time: Some(&week_pin),
+        },
+    };
+    let spec = MappedPortInput {
+        input: &input,
+        upstream: &upstream,
+        relation_revision: record["record_id"].as_str().unwrap(),
+        anchors: &anchors,
+    };
+    let registered = || RegisteredRelation {
+        namespace: CUT.namespace,
+        record: &record,
+        registered_at: CUT.sequence,
+    };
+    let mapped = select_mapped(spec, domains, registered(), CUT, LIMITS, &mut meter).unwrap();
+    let empty_anchors =
+        [
+            PartitionSelection::for_member(&weeks, index(&weeks, "week", 1465200), Some(&week_pin))
+                .unwrap(),
+        ];
+    let empty = select_mapped(
+        MappedPortInput {
+            input: &empty_input,
+            anchors: &empty_anchors,
+            ..spec
+        },
+        domains,
+        registered(),
+        CUT,
+        LIMITS,
+        &mut meter,
+    )
+    .unwrap();
+    assert!(empty.slices().is_empty());
+    let expected = [259200, 428400, 774000].map(|day| {
+        slice(
+            1,
+            Some(
+                PartitionSelection::for_member(&days, index(&days, "day", day), Some(&day_pin))
+                    .unwrap(),
+            ),
+        )
+    });
+    assert_eq!(mapped.slices(), expected);
+    assert_eq!(
+        select_mapped(
+            spec,
+            domains,
+            registered(),
+            PortCut {
+                sequence: CUT.sequence - 1,
+                ..CUT
+            },
+            LIMITS,
+            &mut meter
+        )
+        .unwrap_err(),
+        Error("PORT_RELATION_NOT_AT_CUT"),
+    );
+
+    let bindings = [
+        InputBinding {
+            input: &input,
+            upstream: &upstream,
+            selection: Selection::Mapped(&mapped),
+        },
+        InputBinding {
+            input: &empty_input,
+            upstream: &upstream,
+            selection: Selection::Mapped(&empty),
+        },
+    ];
+    let invocation = invocation("weekly");
+    let batch = [InvocationPorts {
+        invocation: &invocation,
+        owner: &consumer,
+        inputs: &bindings,
+        outputs: &[],
+    }];
+    let declared = BTreeSet::from([upstream.clone()]);
+    let plan = plan(&batch, &declared, CUT, 32, &mut |cut, port, slice| {
+        assert_eq!(cut, CUT);
+        assert_eq!(port, &upstream);
+        assert!(expected.contains(slice));
+        Ok((slice != &expected[1]).then(|| evidence("accepted", 1)))
+    })
+    .unwrap();
+    assert_eq!(
+        plan.inputs()[0][0].requirements,
+        Requirements::Required(vec![
+            (&expected[0], Evidence::Accepted(evidence("accepted", 1))),
+            (&expected[1], Evidence::Missing),
+            (&expected[2], Evidence::Accepted(evidence("accepted", 1))),
+        ])
+    );
+    assert_eq!(
+        plan.inputs()[0][1].requirements,
+        Requirements::NoDependencies
+    );
+}
+
+#[test]
+fn sparse_weekly_compilation_refuses_unproven_or_misaligned_domains() {
+    let times = [-86400, 266400, 1600000, 1728000];
+    let days = time_space("day", [259200, 428400]);
+    let weeks = time_space("week", [259200, 860400]);
+    let compile = |days, weeks, from: &TimeAxisBinding, to: &TimeAxisBinding| {
+        let mut meter = |_| Ok(());
+        sparse_daily_to_weekly(
+            Endpoint {
+                space: days,
+                time: from.fields(LIMITS, &mut meter).unwrap(),
+            },
+            Endpoint {
+                space: weeks,
+                time: to.fields(LIMITS, &mut meter).unwrap(),
+            },
+            WeekStart::Sunday,
+            LIMITS,
+            &mut meter,
+        )
+    };
+    let day_binding = synthetic_binding(&days, "day", times);
+    let week_binding = synthetic_binding(&weeks, "week", times);
+    let off_grid = time_space("day", [262800]);
+    assert_eq!(
+        compile(&off_grid, &weeks, &day_binding, &week_binding),
+        Err(Error("PARTITION_SPACE_REVISION_MISMATCH"))
+    );
+    assert_eq!(
+        compile(
+            &off_grid,
+            &weeks,
+            &synthetic_binding(&off_grid, "day", times),
+            &week_binding
+        ),
+        Err(Error("EXPECTED_DAY_START"))
+    );
+    // The second week really is declared, but has no daily members.
+    let sparse = compile(&days, &weeks, &day_binding, &week_binding).unwrap();
+    assert_eq!(sparse.pairs(), &[(0, 0), (1, 0)]);
+
+    let wrong_week = time_space("week", [345600]);
+    assert_eq!(
+        compile(
+            &days,
+            &wrong_week,
+            &day_binding,
+            &synthetic_binding(&wrong_week, "week", times)
+        ),
+        Err(Error("EXPECTED_WEEK_START"))
+    );
+    let shorter = |binding: &TimeAxisBinding| TimeAxisBinding {
+        end_utc: "1400000".into(),
+        ..binding.clone()
+    };
+    assert_eq!(
+        compile(&days, &weeks, &day_binding, &shorter(&week_binding)),
+        Err(Error("WEEKLY_CALENDAR_MISMATCH"))
+    );
+    assert_eq!(
+        compile(
+            &days,
+            &weeks,
+            &shorter(&day_binding),
+            &shorter(&week_binding)
+        ),
+        Err(Error("CALENDAR_HORIZON_UNPROVEN"))
+    );
+    let midnight_gap = [-86400, 345600, 1600000, 1728000];
+    assert_eq!(
+        compile(
+            &days,
+            &weeks,
+            &synthetic_binding(&days, "day", midnight_gap),
+            &synthetic_binding(&weeks, "week", midnight_gap),
+        ),
+        Err(Error("NONEXISTENT_CALENDAR_BOUNDARY"))
+    );
+    let midnight_fold = [-86400, 0, 345600, 1728000];
+    let folded_weeks = time_space("week", [255600, 864000]);
+    assert_eq!(
+        compile(
+            &days,
+            &folded_weeks,
+            &synthetic_binding(&days, "day", midnight_fold),
+            &synthetic_binding(&folded_weeks, "week", midnight_fold),
+        ),
+        Err(Error("AMBIGUOUS_CALENDAR_BOUNDARY"))
+    );
 }
 
 #[test]

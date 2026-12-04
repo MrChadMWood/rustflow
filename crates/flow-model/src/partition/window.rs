@@ -8,6 +8,18 @@ pub enum LocalGrain {
     Month,
 }
 
+/// The local midnight that starts a week. No implicit ISO default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeekStart {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
 impl LocalGrain {
     /// Fixed local-clock widths only; a month has no constant width.
     pub fn fixed_seconds(self) -> Option<i64> {
@@ -36,6 +48,29 @@ pub struct LocalWindow {
 }
 
 impl LocalWindow {
+    /// The half-open civil week containing `anchor` (local epoch seconds).
+    /// This is a data-only constructor, not a wire grain or schedule rule.
+    pub fn containing_week(week_start: WeekStart, anchor: i64) -> Result<Self, Error> {
+        const DAY: i128 = 86400;
+        let weekday_from_epoch = match week_start {
+            WeekStart::Thursday => 0,
+            WeekStart::Friday => 1,
+            WeekStart::Saturday => 2,
+            WeekStart::Sunday => 3,
+            WeekStart::Monday => 4,
+            WeekStart::Tuesday => 5,
+            WeekStart::Wednesday => 6,
+        };
+        let day = i128::from(anchor).div_euclid(DAY);
+        let start = (day - (day - weekday_from_epoch).rem_euclid(7)) * DAY;
+        Ok(Self {
+            start: start.try_into().map_err(|_| Error("INVALID_TIME_WINDOW"))?,
+            end: (start + 7 * DAY)
+                .try_into()
+                .map_err(|_| Error("INVALID_TIME_WINDOW"))?,
+        })
+    }
+
     pub fn containing(grain: LocalGrain, anchor: i64, preceding: i64) -> Result<Self, Error> {
         if preceding < 0 {
             return Err(Error("INVALID_TIME_WINDOW"));

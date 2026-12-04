@@ -1,7 +1,7 @@
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
-    partition::window::{LocalGrain, LocalWindow, TimeWindowQuery},
+    partition::window::{LocalGrain, LocalWindow, TimeWindowQuery, WeekStart},
 };
 use serde_json::{Value, json};
 
@@ -11,6 +11,26 @@ fn limits() -> Limits {
         nodes: 4096,
         depth: 32,
         integer_digits: 64,
+    }
+}
+
+#[test]
+fn civil_week_boundaries_use_the_declared_weekday_including_before_epoch() {
+    for (weekday, anchor, start, end) in [
+        (WeekStart::Sunday, -1, -345600, 259200),
+        (WeekStart::Sunday, 259199, -345600, 259200),
+        (WeekStart::Sunday, 259200, 259200, 864000),
+        (WeekStart::Monday, 259200, -259200, 345600),
+        (WeekStart::Thursday, 0, 0, 604800),
+    ] {
+        let window = LocalWindow::containing_week(weekday, anchor).unwrap();
+        assert_eq!((window.start(), window.end()), (start, end));
+    }
+    for anchor in [i64::MIN, i64::MAX] {
+        assert_eq!(
+            LocalWindow::containing_week(WeekStart::Sunday, anchor),
+            Err(Error("INVALID_TIME_WINDOW"))
+        );
     }
 }
 

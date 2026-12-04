@@ -11,6 +11,7 @@ pub mod coverage;
 pub mod ports;
 pub mod predecessor;
 pub mod stable_write;
+pub mod weekly;
 pub mod window;
 
 /// Revision-local history continuity, not a mutable current-membership decision.
