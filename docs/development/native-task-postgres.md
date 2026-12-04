@@ -465,6 +465,34 @@ admission primitive only: no external adapter dispatch, repeat override, or
 operator resolution is provided, and it does not prove physical at-most-once
 execution.
 
+The R32-P16 regression
+`protected_postgres::resource_hold_survives_live_worker_lease_loss` uses a
+separate fixture worker process and PostgreSQL session. The worker claims a
+protected resource and waits at a simulated task-body boundary without an open
+transaction. The parent forces only that attempt's lease deadline into the
+past, then calls native recovery. A new run cannot claim the same resource,
+and a replacement worker cannot reclaim the original invocation, but it can
+complete work on a different resource while the original process is still
+alive. The original client then submits a success with its exact old fence and
+receives `Stale`. A newly attached session reads the same hold (original
+attempt, epoch, generation, reason, and writes), sees no late receipt or
+outcome event, and still cannot make either blocked claim.
+
+Run against a dedicated empty fixture database:
+
+```sh
+RUSTFLOW_TEST_POSTGRES='<disposable database profile>' \
+  cargo test --offline --locked -j1 -p flow-store-postgres --test protected_postgres \
+  resource_hold_survives_live_worker_lease_loss -- --ignored --exact
+```
+
+This proves logical exclusion among participating native clients on one
+PostgreSQL deployment. The subprocess is not a dispatched Python task or an
+installed protected CLI route. The forced deadline is not a heartbeat or
+network-partition test; the fresh session is not a server restart or failover.
+Neither the stale result nor process exit proves physical stop, external
+effect rollback, or exclusion of nonparticipating clients.
+
 ### Protected exact consumption
 
 `submit_protected_consumption` requires an explicit ordered `exact_inputs` list

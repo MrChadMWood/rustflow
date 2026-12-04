@@ -130,6 +130,8 @@ run_case native_stable_partition_once stable_partition_once_postgres stable_part
 
 docker exec "$cid" createdb -U postgres native_protected_source
 run_case native_protected_source protected_postgres admission_race_regrouping_loss_and_rollback
+docker exec "$cid" createdb -U postgres native_protected_resource_loss
+run_case native_protected_resource_loss protected_postgres resource_hold_survives_live_worker_lease_loss
 docker exec "$cid" pg_dump -U postgres --format=custom \
     --file=/tmp/native-protected.dump native_protected_source
 docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
