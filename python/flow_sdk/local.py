@@ -29,6 +29,7 @@ __all__ = [
     "LocalRunIncomplete",
     "RetryTask",
     "cancel",
+    "defer",
     "environment",
     "explain",
     "inspect",
@@ -226,6 +227,22 @@ def _retained_environment(db):
     return report
 
 
+class _Defer:
+    def __init__(self, delay_ms, checkpoint):
+        self.delay_ms = delay_ms
+        self.checkpoint = checkpoint
+
+
+def defer(*, delay_ms, checkpoint):
+    """Return a cooperative end from the first dispatch of a checkpoint_v1 task.
+
+    Use only with the explicit local SQLite deferral route. Pass a delay of
+    1–60,000 ms and a canonical JSON object as bytes (up to 2,048 bytes).
+    The engine validates the request after the task returns.
+    """
+    return _Defer(delay_ms, checkpoint)
+
+
 def task(
     function=None,
     *,
@@ -257,6 +274,11 @@ def task(
     after the deadline. A task that expires before admission or while waiting
     to retry reports ``deadline_expired``; an interrupted claim stays held.
 
+    For explicit SQLite deferral, use literal ``deferral="checkpoint_v1"``
+    on exactly one scalar root with signature ``(*, checkpoint)``. The
+    initial dispatch receives ``None`` and may return ``defer(...)``. A
+    continuation receives the exact checkpoint bytes, not a decoded object.
+
     By default, all upstream tasks must succeed. In an unconfigured scalar
     SQLite run or resume, use ``trigger_rule="all_done"`` with a nonempty
     ``after`` list to wait for each named parent to commit success or
@@ -285,7 +307,7 @@ def task(
     if deadline_at_ms is not _DEADLINE_OMITTED and not _positive_i64(deadline_at_ms):
         raise ValueError(_DEADLINE_VALUE_ERROR)
     if deferral is not None and (type(deferral) is not str or deferral != "checkpoint_v1"):
-        raise ValueError("invalid private deferral contract")
+        raise ValueError("invalid deferral contract")
     if semantic_yield is not None and (
         type(semantic_yield) is not str or semantic_yield != _SEMANTIC_YIELD_BYTES
     ):
@@ -543,7 +565,8 @@ def _imports(node, *, allow_deferral=False):
                 node, "relative and wildcard imports are unsupported"
             )
         if node.module == "flow_sdk.local" and all(
-            alias.name in ("task", "RetryTask", "COMPLETED_EMPTY") and alias.asname is None
+            (alias.name in ("task", "RetryTask", "COMPLETED_EMPTY")
+             or (allow_deferral and alias.name == "defer")) and alias.asname is None
             for alias in node.names
         ):
             return [alias.name for alias in node.names]
@@ -2003,9 +2026,28 @@ def _report(
     return report
 
 
+def _deferral_selected(deferral):
+    if type(deferral) is not bool:
+        raise ValueError("deferral must be True or False")
+    return deferral
+
+
+def _run_deferral(command, db, *, postgres, incompatible=False, **execution):
+    if postgres is not False or db is None or incompatible:
+        raise ValueError("deferral requires unconfigured scalar Python execution on SQLite")
+    try:
+        from ._local_deferral_package import _invoke
+    except ModuleNotFoundError as exc:
+        if exc.name != "flow_sdk._local_deferral_package":
+            raise
+        # An ordinary wheel deliberately omits this module. Never fall back.
+        raise LocalCommandError("deferral requires the opt-in deferral72 package") from None
+    return _invoke(command, db, **execution)
+
+
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None,
+    yaml=None, max_attempts=None, deferral=False,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
@@ -2028,9 +2070,17 @@ def run(
     and capability. Omit expected_revision and leave workers at its default;
     placement and artifact_root are mutually exclusive. A configured report
     includes the active placement_revision.
+    Pass ``deferral=True`` to use the opt-in deferral72 package on a fresh
+    SQLite DB with a ``checkpoint_v1`` root. It excludes YAML, artifacts,
+    placement and max_attempts. A future deferral wake also returns incomplete.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """
+    if _deferral_selected(deferral):
+        return _run_deferral(
+            "run", db, postgres=postgres, source=source, workers=workers,
+            incompatible=any(v is not None for v in (artifact_root, placement, yaml, max_attempts)),
+        )
     return _report(
         _native(
             _run_request(
@@ -2053,7 +2103,7 @@ def run(
     )
 
 
-def inspect(db=None, *, postgres=False):
+def inspect(db=None, *, postgres=False, deferral=False):
     """Read a stored report without executing tasks or loading source.
 
     SQLite and PostgreSQL reports may include the bounded lineage object
@@ -2061,7 +2111,11 @@ def inspect(db=None, *, postgres=False):
     opening the artifact store. Configured ordinary runs instead include their
     current placement_revision.
     A ``deadline_expired`` task reports only its status and ``deadline_at_ms``.
+    Pass ``deferral=True`` for an existing authored format-72 SQLite run.
+    A waiting deferral reports its ``eligible_at_ms``, never checkpoint bytes.
     """
+    if _deferral_selected(deferral):
+        return _run_deferral("inspect", db, postgres=postgres)
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True),
         running=False,
@@ -2892,7 +2946,7 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
 
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    max_attempts=None,
+    max_attempts=None, deferral=False,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -2907,9 +2961,16 @@ def resume(
     PostgreSQL object plans support only unconfigured built-in JSON v1 and
     require the original local CAS bytes for pending consumers.
 
+    For an authored format-72 SQLite run, pass ``deferral=True`` again.
+    The original absolute cutoff still applies, and future wakes return incomplete.
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
     """
+    if _deferral_selected(deferral):
+        return _run_deferral(
+            "resume", db, postgres=postgres, source=source, workers=workers,
+            incompatible=any(v is not None for v in (artifact_root, placement, max_attempts)),
+        )
     return _report(
         _native(
             _run_request(

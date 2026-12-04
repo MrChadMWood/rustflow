@@ -44,6 +44,13 @@ def _add_yaml(parser):
     parser.add_argument("--yaml", metavar="DAG.yaml", help="ordinary scalar YAML DAG")
 
 
+def _add_deferral(parser):
+    parser.add_argument(
+        "--deferral", action="store_true",
+        help="explicit opt-in to the deferral72 package (unconfigured scalar SQLite only)",
+    )
+
+
 def _print_yaml_plan(report):
     print(f"DAG plan: {len(report['tasks'])} tasks")
     for task in report["tasks"]:
@@ -223,6 +230,7 @@ def main(argv=None):
                 help="launch one owner-approved retained named execution (Linux SQLite)",
             )
         _add_artifact_root(command)
+        _add_deferral(command)
         command.add_argument(
             "--max-attempts", type=int, choices=(1,),
             help="stop after one attempt (SQLite object plans with one worker)",
@@ -330,6 +338,7 @@ def main(argv=None):
         "inspect", help="read the stored report", allow_abbrev=False
     )
     inspect_selection = _add_backend(inspect, db_help="existing SQLite database")
+    _add_deferral(inspect)
     inspect_selection.add_argument(
         "--retained", metavar="NAME", action="append",
         help="read one owner-provisioned retained named execution (Linux SQLite)",
@@ -465,6 +474,27 @@ def main(argv=None):
             2, "flow rerun: requires at least one task or asset seed (--task or --asset)\n"
         )
     try:
+        if getattr(options, "deferral", False):
+            # Refuse before reading alternate-route inputs or launching anything.
+            if any(getattr(options, name, None) is not None for name in (
+                "retained", "yaml", "placement", "artifact_root", "max_attempts",
+            )):
+                raise ValueError("--deferral requires unconfigured scalar Python execution on SQLite")
+            if options.command == "inspect":
+                report = local.inspect(options.db, postgres=options.postgres, deferral=True)
+                status = 0
+            else:
+                operation = local.run if options.command == "run" else local.resume
+                try:
+                    report = operation(
+                        options.source, options.db, postgres=options.postgres, deferral=True,
+                        workers=options.workers if options.workers is not None else 1,
+                    )
+                    status = 0
+                except local.LocalRunIncomplete as exc:
+                    report, status = exc.report, exc.returncode
+            print(json.dumps(report, separators=(",", ":")))
+            return status
         if options.command == "environment":
             print(json.dumps(local.environment(db=options.db), separators=(",", ":")))
             return 0

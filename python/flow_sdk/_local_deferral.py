@@ -10,6 +10,7 @@ from .local import (
     _read_source,
     _report,
     _task_entries,
+    defer as defer,  # retained spelling for the private source fixtures
 )
 
 
@@ -17,21 +18,10 @@ from .local import (
 CHECKPOINT_LIMIT = 2048
 
 
-class _Defer:
-    def __init__(self, delay_ms, checkpoint):
-        self.delay_ms = delay_ms
-        self.checkpoint = checkpoint
-
-
-def defer(*, delay_ms, checkpoint):
-    """Return a cooperative end. Only an opted-in first dispatch may use it."""
-    return _Defer(delay_ms, checkpoint)
-
-
 def _declarations(source):
     code, tasks = _plan(source, allow_assets=False, allow_deferral=True)
     if not any("deferral" in options for options in tasks.values()):
-        raise ValueError("private deferral plan needs an explicit opt-in")
+        raise ValueError("deferral plan needs an explicit checkpoint_v1 opt-in")
     return code, tasks
 
 
