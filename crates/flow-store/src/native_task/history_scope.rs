@@ -1,4 +1,4 @@
-//! Private exact local authority. No catalog, export, or lifecycle route calls this yet.
+//! Owner-private Linux SQLite archive authority. No installed command uses it.
 
 use std::{
     fs::File,
@@ -14,10 +14,10 @@ use rustix::{
 use serde::Serialize;
 
 use super::{CommandError, Connection, Deployment, OpenFlags, Result, SqliteTaskStore, valid_key};
-use crate::native_history::HistoryArchive;
+use crate::native_history::{HistoryArchive, HistoryOutbox, MANAGED_MARKER as MARKER};
+use flow_model::{identity::blob_digest, native_history::ObjectPin};
 
 const LOCK: &str = ".rustflow-history.lock";
-const MARKER: &str = ".rustflow-history.managed";
 const SIDECAR: &str = "history-scope.sqlite";
 const APPLICATION_ID: i32 = 0x5246_4853;
 const VERSION: i32 = 1;
@@ -25,6 +25,12 @@ const MAX_BINDING_BYTES: usize = 32 * 1024;
 
 fn io_error(value: impl Into<io::Error>) -> CommandError {
     CommandError::Io(value.into())
+}
+
+impl From<io::Error> for CommandError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
 }
 
 fn exact_locator(path: &Path) -> bool {
@@ -174,16 +180,16 @@ impl DestinationLock {
 /// Shared lock and marker oracle for the future unregistered publisher. It
 /// must hold this through its rename and last directory sync, even without an
 /// archive selection. Any marker entry (including a torn or invalid one) denies.
-pub(super) struct UnregisteredGuard(DestinationLock);
+pub struct UnregisteredGuard(DestinationLock);
 
 impl UnregisteredGuard {
-    pub(super) fn acquire(destination: &Path) -> Result<Self> {
+    pub fn acquire(destination: &Path) -> Result<Self> {
         let guard = Self(DestinationLock::acquire(destination, true)?);
         guard.verify()?;
         Ok(guard)
     }
 
-    pub(super) fn verify(&self) -> Result<()> {
+    pub fn verify(&self) -> Result<()> {
         self.0.verify()?;
         if !absent(&self.0.dir, MARKER)? {
             return Err(io_error(io::Error::new(
@@ -195,12 +201,13 @@ impl UnregisteredGuard {
     }
 }
 
+/// Absolute locators from trusted owner configuration, not a catalog or request.
 #[derive(Clone, Serialize)]
-pub(super) struct Locators {
-    pub(super) native: PathBuf,
-    pub(super) archive: PathBuf,
-    pub(super) destination: PathBuf,
-    pub(super) control: PathBuf,
+pub struct Locators {
+    pub native: PathBuf,
+    pub archive: PathBuf,
+    pub destination: PathBuf,
+    pub control: PathBuf,
 }
 
 impl Locators {
@@ -232,7 +239,9 @@ struct Binding<'a> {
     destination: Identity,
     control: Identity,
     lock: Identity,
-    marker: Identity,
+    destination_marker: Identity,
+    archive_marker: Identity,
+    native_marker: Identity,
     sidecar: Identity,
 }
 
@@ -241,6 +250,8 @@ struct OpenScope {
     guard: DestinationLock,
     archive: File,
     control: File,
+    native_parent: File,
+    native_marker: String,
 }
 
 impl OpenScope {
@@ -249,11 +260,23 @@ impl OpenScope {
         let guard = DestinationLock::acquire(&paths.destination, create_lock)?;
         let archive = open_directory(&paths.archive)?;
         let control = open_directory(&paths.control)?;
+        let native_parent = open_directory(paths.native.parent().ok_or(CommandError::Format)?)?;
+        dir_stat(&native_parent)?;
+        let digest = blob_digest(
+            paths
+                .native
+                .file_name()
+                .ok_or(CommandError::Format)?
+                .as_bytes(),
+        );
+        let native_marker = format!(".rustflow-history-{}.managed", &digest["sha256:".len()..]);
         let opened = Self {
             paths,
             guard,
             archive,
             control,
+            native_parent,
+            native_marker,
         };
         opened.directories()?;
         Ok(opened)
@@ -280,8 +303,16 @@ impl OpenScope {
         // Do not open/close a separate regular FD on a native SQLite database:
         // POSIX record locks held by SQLite elsewhere in this process matter.
         let parent = self.paths.native.parent().ok_or(CommandError::Format)?;
-        let name = self.paths.native.file_name().ok_or(CommandError::Format)?;
-        Ok(entry(&open_directory(parent)?, name)?.into())
+        if Identity::from(dir_stat(&self.native_parent)?)
+            != dir_stat(&open_directory(parent)?)?.into()
+        {
+            return Err(CommandError::Format);
+        }
+        Ok(entry(
+            &self.native_parent,
+            self.paths.native.file_name().ok_or(CommandError::Format)?,
+        )?
+        .into())
     }
 
     fn native(&self, expected: &Deployment, read_only: bool) -> Result<SqliteTaskStore> {
@@ -300,28 +331,6 @@ impl OpenScope {
 
     fn binding(&self, scope: &str, deployment: &Deployment) -> Result<Vec<u8>> {
         let (destination, lock, archive, control) = self.directories()?;
-        let marker = entry(&self.guard.dir, MARKER)?;
-        if marker.st_size != 32 {
-            return Err(CommandError::Format);
-        }
-        let marker_file = fs::openat(
-            &self.guard.dir,
-            MARKER,
-            FILE_FLAGS | OFlags::RDONLY,
-            Mode::empty(),
-        )
-        .map(File::from)
-        .map_err(io_error)?;
-        let mut bytes = Vec::new();
-        (&marker_file)
-            .take(33)
-            .read_to_end(&mut bytes)
-            .map_err(io_error)?;
-        if bytes != scope.as_bytes()
-            || Identity::from(marker) != regular(fs::fstat(&marker_file).map_err(io_error)?)?.into()
-        {
-            return Err(CommandError::Format);
-        }
         let binding = Binding {
             scope,
             deployment,
@@ -331,7 +340,9 @@ impl OpenScope {
             destination,
             control,
             lock,
-            marker: marker.into(),
+            destination_marker: read_marker(&self.guard.dir, MARKER, scope)?,
+            archive_marker: read_marker(&self.archive, MARKER, scope)?,
+            native_marker: read_marker(&self.native_parent, &self.native_marker, scope)?,
             sidecar: entry(&self.control, SIDECAR)?.into(),
         };
         let bytes = serde_json::to_vec(&binding).map_err(|_| CommandError::Format)?;
@@ -360,33 +371,70 @@ impl OpenScope {
     }
 }
 
+fn write_marker(dir: &File, name: &str, scope: &str) -> Result<()> {
+    let mut marker = create_file(dir, name).map_err(io_error)?;
+    marker.write_all(scope.as_bytes())?;
+    marker.sync_all()?;
+    dir.sync_all()?;
+    Ok(())
+}
+
+fn read_marker(dir: &File, name: &str, scope: &str) -> Result<Identity> {
+    let marker = Identity::from(entry(dir, name)?);
+    let file: File = fs::openat(dir, name, FILE_FLAGS | OFlags::RDONLY, Mode::empty())
+        .map_err(io_error)?
+        .into();
+    let mut bytes = Vec::new();
+    (&file).take(33).read_to_end(&mut bytes)?;
+    if bytes != scope.as_bytes() || marker != regular(fs::fstat(&file).map_err(io_error)?)?.into() {
+        return Err(CommandError::Format);
+    }
+    Ok(marker)
+}
+
 /// Enroll only a fresh pairing under the same lock the unregistered path
 /// will use. A failure after creating the marker is not a retry-as-unmanaged
 /// grant. No files are removed; incomplete enrollment requires reconciliation.
-pub(super) fn enroll(paths: Locators, deployment: &Deployment) -> Result<String> {
+pub fn enroll(paths: Locators, deployment: &Deployment) -> Result<String> {
     if !valid_key(&deployment.namespace) || !valid_key(&deployment.incarnation) {
         return Err(CommandError::Format);
     }
     let opened = OpenScope::open(paths, true)?;
+    // Serialize against another destination enrolling the same archive,
+    // and against an unscoped archive writer already using it.
+    opened.archive.try_lock().map_err(io_error)?;
     empty_except(&opened.guard.dir, &[LOCK.as_bytes()])?;
     empty_except(&opened.archive, &[])?;
     empty_except(&opened.control, &[])?;
-    opened.native(deployment, true)?;
+    let native_identity = opened.native_identity()?;
+    let store = opened.native(deployment, true)?;
+    let existing: bool =
+        store
+            .conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM history_batch)", [], |row| {
+                row.get(0)
+            })?;
+    if existing || opened.native_identity()? != native_identity {
+        return Err(CommandError::Format);
+    }
     let scope: String = Connection::open_in_memory()?.query_row(
         "SELECT lower(hex(randomblob(16)))",
         [],
         |row| row.get(0),
     )?;
-    let mut marker = create_file(&opened.guard.dir, MARKER).map_err(io_error)?;
-    marker.write_all(scope.as_bytes()).map_err(io_error)?;
-    marker.sync_all().map_err(io_error)?;
-    opened.guard.dir.sync_all().map_err(io_error)?;
-    opened.archive.sync_all().map_err(io_error)?;
+    // CREATE EXCL: a second pairing for this native file cannot win even
+    // when it shares neither the destination nor the archive.
+    write_marker(&opened.native_parent, &opened.native_marker, &scope)?;
+    write_marker(&opened.guard.dir, MARKER, &scope)?;
+    write_marker(&opened.archive, MARKER, &scope)?;
 
     // Close the creation FD before SQLite attaches to avoid affecting its
     // record locks. No replace or implicit create on subsequent opens.
     drop(create_file(&opened.control, SIDECAR).map_err(io_error)?);
     let binding = opened.binding(&scope, deployment)?;
+    if opened.native_identity()? != native_identity {
+        return Err(CommandError::Format);
+    }
     let mut conn = opened.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = conn.transaction_with_behavior(super::TransactionBehavior::Immediate)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -401,15 +449,18 @@ pub(super) fn enroll(paths: Locators, deployment: &Deployment) -> Result<String>
     tx.commit()?;
     conn.close().map_err(|(_, err)| err)?;
     opened.control.sync_all().map_err(io_error)?;
-    if opened.binding(&scope, deployment)? != binding {
+    if opened.binding(&scope, deployment)? != binding
+        || opened.native_identity()? != native_identity
+    {
         return Err(CommandError::Format);
     }
+    opened.native(deployment, true)?;
     Ok(scope)
 }
 
 /// Non-cloneable lock lifetime. All future scoped effects must be inside it;
 /// this type does not authorize a root switch or restored activation.
-pub(super) struct ScopeGuard {
+pub struct ScopeGuard {
     opened: OpenScope,
     scope: String,
     deployment: Deployment,
@@ -418,7 +469,9 @@ pub(super) struct ScopeGuard {
 }
 
 impl ScopeGuard {
-    pub(super) fn acquire(paths: Locators, scope: &str, deployment: &Deployment) -> Result<Self> {
+    /// Compare trusted configuration to durable enrollment and the active
+    /// SQLite deployment under an exclusive, nonblocking destination lock.
+    pub fn acquire(paths: Locators, scope: &str, deployment: &Deployment) -> Result<Self> {
         if !valid_key(&deployment.namespace)
             || !valid_key(&deployment.incarnation)
             || scope.len() != 32
@@ -460,24 +513,58 @@ impl ScopeGuard {
         })
     }
 
-    pub(super) fn verify(&self) -> Result<()> {
+    fn verify(&self) -> Result<()> {
         if self.opened.binding(&self.scope, &self.deployment)? != self.binding {
             return Err(CommandError::Format);
         }
         Ok(())
     }
 
-    pub(super) fn open_active_native(&self, read_only: bool) -> Result<SqliteTaskStore> {
+    fn open_active_native(&self, read_only: bool) -> Result<SqliteTaskStore> {
         self.verify()?;
         let native = self.opened.native(&self.deployment, read_only)?;
         self.verify()?;
         Ok(native)
     }
 
-    pub(super) fn directories(&self) -> Result<(&HistoryArchive, &File)> {
-        self.verify()?;
-        Ok((&self.archive, &self.opened.guard.dir))
+    /// Reserve, publish or recover, and acknowledge one exact batch in the
+    /// enrolled archive. No caller-supplied batch, directory, or publisher.
+    pub fn export_next(&mut self, limit: u32) -> Result<Option<ObjectPin>> {
+        self.export(limit, |_| Ok(()))
     }
+
+    fn export(
+        &self,
+        limit: u32,
+        mut boundary: impl FnMut(ExportBoundary) -> Result<()>,
+    ) -> Result<Option<ObjectPin>> {
+        let mut store = self.open_active_native(false)?;
+        let Some(batch) = store.reserve_history(limit)? else {
+            return Ok(None);
+        };
+        let durable = self
+            .archive
+            .publish_checked::<CommandError>(&batch, |link| {
+                boundary(ExportBoundary::BeforeLink)?;
+                store.write(|_, _| {
+                    self.verify()?;
+                    boundary(ExportBoundary::LinkFenced)?;
+                    link()?;
+                    Ok(())
+                })
+            })?;
+        boundary(ExportBoundary::BeforeAck)?;
+        self.verify()?;
+        store.acknowledge_history(&durable)?;
+        Ok(durable.batch().manifest.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportBoundary {
+    BeforeLink,
+    LinkFenced,
+    BeforeAck,
 }
 
 #[cfg(test)]

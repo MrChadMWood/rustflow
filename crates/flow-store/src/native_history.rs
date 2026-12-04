@@ -86,6 +86,9 @@ pub struct BatchArchiveReferences {
 /// supplied independently of a validated batch or content digest.
 pub struct HistoryArchive(File);
 
+#[cfg(target_os = "linux")]
+pub(crate) const MANAGED_MARKER: &str = ".rustflow-history.managed";
+
 impl HistoryArchive {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self(
@@ -110,10 +113,14 @@ impl HistoryArchive {
         store: &mut S,
         limit: u32,
     ) -> Result<Option<ObjectPin>, ExportError<S::Error>> {
+        #[cfg(target_os = "linux")]
+        let _unmanaged = self.unmanaged_writer().map_err(ExportError::Archive)?;
         let Some(batch) = store.reserve_history(limit).map_err(ExportError::Outbox)? else {
             return Ok(None);
         };
-        let durable = self.publish(&batch).map_err(ExportError::Archive)?;
+        let durable = self
+            .publish_checked(&batch, |link| link())
+            .map_err(ExportError::Archive)?;
         store
             .acknowledge_history(&durable)
             .map_err(ExportError::Outbox)?;
@@ -121,15 +128,49 @@ impl HistoryArchive {
     }
 
     pub fn publish(&self, batch: &OutcomeBatch) -> io::Result<DurableBatch> {
+        #[cfg(target_os = "linux")]
+        let _unmanaged = self.unmanaged_writer()?;
+        self.publish_checked(batch, |link| link())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unmanaged_writer(&self) -> io::Result<File> {
+        // Open an independent description: concurrent calls on one archive
+        // handle must not release each other's advisory locks.
+        let dir: File = fs::openat(
+            &self.0,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+        dir.try_lock_shared().map_err(io::Error::from)?;
+        match fs::statat(&dir, MANAGED_MARKER, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => Ok(dir),
+            Err(err) => Err(err.into()),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "managed history archive",
+            )),
+        }
+    }
+
+    /// The managed caller supplies the live authority check at each final
+    /// no-replace link, not merely before preparing or syncing the bytes.
+    pub(crate) fn publish_checked<E: From<io::Error>>(
+        &self,
+        batch: &OutcomeBatch,
+        mut finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<(), E>,
+    ) -> Result<DurableBatch, E> {
         if !batch.is_valid() {
-            return Err(invalid());
+            return Err(invalid().into());
         }
         let path = OutcomeBatch::manifest_path(&batch.batch_id).ok_or_else(invalid)?;
         if let Some(proof) = self.recover(batch, &path)? {
             return Ok(proof);
         }
         if batch.manifest.is_some() {
-            return Err(invalid());
+            return Err(invalid().into());
         }
 
         let parquet = encode(batch).map_err(|_| invalid())?;
@@ -137,9 +178,9 @@ impl HistoryArchive {
         let file_path = BatchManifest::parquet_path(&digest).ok_or_else(invalid)?;
         let file_pin = pin(&file_path, &parquet);
         if file_pin.size > MAX_PARQUET_BYTES {
-            return Err(invalid());
+            return Err(invalid().into());
         }
-        self.install(&file_path, &parquet)?;
+        self.install_checked(&file_path, &parquet, &mut finalize)?;
         self.verify_file(&file_pin)?;
         // Establish durability of the data filename before linking the manifest.
         self.0.sync_all()?;
@@ -154,12 +195,12 @@ impl HistoryArchive {
         };
         let bytes = serde_json::to_vec(&manifest).map_err(|_| invalid())?;
         if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-            return Err(invalid());
+            return Err(invalid().into());
         }
-        self.install(&path, &bytes)?;
+        self.install_checked(&path, &bytes, &mut finalize)?;
         // A concurrent exporter (or a different writer version) may have won
         // the no-replace link. Validate the winner, not the staged candidate.
-        self.recover(batch, &path)?.ok_or_else(invalid)
+        self.recover(batch, &path)?.ok_or_else(|| invalid().into())
     }
 
     /// Read exact bytes from a previously SQL-acknowledged batch. This neither
@@ -282,7 +323,12 @@ impl HistoryArchive {
         Ok(Some((file, bytes)))
     }
 
-    fn install(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fn install_checked<E: From<io::Error>>(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        finalize: &mut impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<(), E>,
+    ) -> Result<(), E> {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         for _ in 0..64 {
             let stage = format!(
@@ -299,22 +345,28 @@ impl HistoryArchive {
             let mut file: File = match file {
                 Ok(fd) => fd.into(),
                 Err(Errno::EXIST) => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(io::Error::from(e).into()),
             };
-            let publish: io::Result<()> = (|| {
+            let publish: Result<(), E> = (|| {
                 file.write_all(bytes)?;
                 file.sync_all()?;
-                match fs::linkat(&self.0, stage.as_str(), &self.0, name, AtFlags::empty()) {
+                finalize(&|| match fs::linkat(
+                    &self.0,
+                    stage.as_str(),
+                    &self.0,
+                    name,
+                    AtFlags::empty(),
+                ) {
                     Ok(()) | Err(Errno::EXIST) => Ok(()),
                     Err(e) => Err(e.into()),
-                }
+                })
             })();
             let cleanup = fs::unlinkat(&self.0, stage.as_str(), AtFlags::empty());
             publish?;
-            cleanup?;
+            cleanup.map_err(io::Error::from)?;
             return Ok(());
         }
-        Err(io::Error::other("archive staging slots unavailable"))
+        Err(io::Error::other("archive staging slots unavailable").into())
     }
 }
 
@@ -468,7 +520,9 @@ mod tests {
         // Simulate the boundary after only the data filename was committed.
         let bytes = encode(&batch).unwrap();
         let parquet_path = BatchManifest::parquet_path(&blob_digest(&bytes)).unwrap();
-        archive.install(&parquet_path, &bytes).unwrap();
+        archive
+            .install_checked::<io::Error>(&parquet_path, &bytes, &mut |link| link())
+            .unwrap();
         archive.0.sync_all().unwrap();
         let manifest_path = OutcomeBatch::manifest_path(&batch.batch_id).unwrap();
         assert!(!root.join(&manifest_path).exists());

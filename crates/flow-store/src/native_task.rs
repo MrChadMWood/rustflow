@@ -30,9 +30,8 @@ pub use ordered_consumption::OrderedCaptureBoundary;
 #[cfg(target_os = "linux")]
 mod catalog_read;
 #[cfg(target_os = "linux")]
-// Do not expose a partial managed publisher or lifecycle entry point.
-#[allow(dead_code)]
-mod history_scope;
+#[doc(hidden)]
+pub mod history_scope;
 #[cfg(target_os = "linux")]
 pub use catalog_read::{
     CatalogAcceptedRun, CatalogAcceptedTask, CatalogInvocationEvidence, CatalogRecoveryHold,
