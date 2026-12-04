@@ -75,11 +75,30 @@ def main():
                 expect(detail).to_contain_text("javascript:void(0)")
                 expect(detail.locator("b, a, img")).to_have_count(0)
                 page.get_by_role("button", name="Inspect stage:orders").click()
-                expect(detail).to_contain_text("Synthetic external event")
-                expect(detail).to_contain_text("conflicting")
-                expect(detail).to_contain_text("Target identity is unknown")
-                page.get_by_role("button", name="Inspect raw:orders").click()
+
+                # One upstream ID can carry distinct claims; a verified binding is not a read.
+                expect(detail).to_contain_text("Orders — stage:orders")
+                expect(detail).to_contain_text("Supplied inputs do not prove a read")
+                claims = detail.get_by_role("listitem")
+                expect(claims).to_have_count(3)
+                declared = claims.filter(has_text="definition:1")
+                supplied = claims.filter(has_text="binding:1")
+                observed = claims.filter(has_text="event:2")
+                expect(declared.locator("dd")).to_have_text([
+                    "raw:orders", "declared", "Synthetic definition", "definition:1", "Unknown", "reported", "Unknown",
+                ])
+                expect(supplied.locator("dd")).to_have_text([
+                    "raw:orders", "supplied", "Synthetic native binding", "binding:1", "Unknown", "verified", "Unknown",
+                ])
+                expect(observed.locator("dd")).to_have_text([
+                    "Unknown", "observed", "Synthetic external event", "event:2", "Unknown", "conflicting", "Unknown",
+                ])
+                expect(observed).to_contain_text("Target identity is unknown")
+                expect(observed.get_by_role("button")).to_have_count(0)
+                expect(declared.get_by_role("button", name="Inspect raw:orders", exact=True)).to_be_visible()
+                supplied.get_by_role("button", name="Inspect raw:orders", exact=True).click()
                 expect(state).to_contain_text("raw:orders in generation fixture-g1")
+                expect(detail).to_contain_text("Orders — raw:orders")
                 expect(detail).to_contain_text("Unknown")
                 expect(detail).to_contain_text("Already on this lineage path")
                 page.get_by_role("button", name="Back to previous entity").click()

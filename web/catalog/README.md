@@ -365,8 +365,10 @@ M5 task.
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/browser_test.py`
   (prepared Playwright). Uses Python's unmodified static request handler under
   a subpath and starts no RustFlow process. Exercises navigation and bounded
-  fetches, explicit provenance/unknowns, inert text/URLs, root turnover,
-  corruption, missing pages, cross-generation binding and path rejection.
+  fetches, separate declared and supplied claims for the same upstream ID,
+  and an attributed conflicting observation with no navigable target.
+  Also checks inert text/URLs, root turnover, corruption, missing pages,
+  cross-generation binding and path rejection.
 - `cargo test --offline --locked -p flow-store --lib catalog_read_keeps_the_transaction_cut`
   commits a second real accepted receipt on another connection after the read
   pins its transaction; only the refreshed read can see that receipt.
