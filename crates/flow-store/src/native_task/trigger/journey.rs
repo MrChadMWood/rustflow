@@ -4,11 +4,15 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Checkpoint, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-        TaskCommands,
+        Receipt, TaskCommands,
     },
     native_trigger::CatalogTaskCut,
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use std::process::{self, Command};
+use std::{
+    path::Path,
+    process::{self, Command},
+};
 
 // Use the same name for the sensor and source: the two revisions are still
 // independent. The fixture is a trusted in-process evaluator, not a runner.
@@ -254,24 +258,134 @@ const RESTART_STAGE: &str = "RUSTFLOW_TEST_TRIGGER_RESTART_STAGE";
 const EXIT_AT_WAL_COMMIT: i32 = 87;
 const RESTART_TRIGGER: &str = "restart-sensor";
 const RESTART_EVALUATION: &str = "poll-1";
+const RESTART_WORKSPACE: &str = "workspace:r128:00000000000000000000000000000001";
+const RESTART_ITEMS: [&str; 2] = ["item-1", "item-2"];
 
-fn restart_cut() -> CatalogTaskCut {
+fn restart_cut(item: &str) -> CatalogTaskCut {
     CatalogTaskCut {
         task: "process-item".into(),
         definition: blob_digest(b"process-item"),
-        inputs: blob_digest(b"item-1"),
+        inputs: blob_digest(item.as_bytes()),
         output_contract: blob_digest(b"processed-item"),
     }
 }
 
-fn restart_evaluation() -> TriggerEvaluation {
+fn restart_evaluation(cursor: &TriggerCursor, through: i64) -> TriggerEvaluation {
+    // Fixture-only adaptation of a scalar result over a fixed ordered input.
+    // The worker reports the last observed offset, not arbitrary request bytes.
+    let start = match cursor.value.as_slice() {
+        b"" => 0,
+        [offset] => usize::from(*offset),
+        other => panic!("unexpected fixture cursor: {other:?}"),
+    };
+    let end = usize::try_from(through).unwrap();
+    let items = &RESTART_ITEMS[start..end];
     TriggerEvaluation {
         trigger: RESTART_TRIGGER.into(),
         id: RESTART_EVALUATION.into(),
-        expected_revision: 0,
-        next_cursor: b"seen-item-1".to_vec(),
-        requests: vec![TriggerRequest::for_catalog_task("item-1", &restart_cut()).unwrap()],
+        expected_revision: cursor.revision,
+        next_cursor: vec![u8::try_from(end).unwrap()],
+        requests: items
+            .iter()
+            .map(|item| TriggerRequest::for_catalog_task(item, &restart_cut(item)).unwrap())
+            .collect(),
     }
+}
+
+fn restart_bundle(value: ReturnValue) -> ResultBundle {
+    ResultBundle::new(
+        RESTART_WORKSPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(value),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap()
+}
+
+fn produce_restart_evaluation(path: &Path, store: &mut SqliteTaskStore) -> TriggerEvaluation {
+    let cursor = store.trigger_cursor(RESTART_TRIGGER).unwrap();
+    assert_eq!(cursor, TriggerCursor::default());
+    let worker = store.register_worker("sensor-worker").unwrap();
+    let fence = ordinary_claim(
+        store,
+        &worker,
+        RESTART_EVALUATION,
+        blob_digest(
+            &[
+                cursor.revision.to_be_bytes().as_slice(),
+                &cursor.value,
+                RESTART_ITEMS.join("\0").as_bytes(),
+            ]
+            .concat(),
+        ),
+        blob_digest(b"fixture sensor last observed offset"),
+    );
+    // The finite sensor body runs once, between ordinary claim and completion.
+    let through = RESTART_ITEMS.len();
+    let bundle = restart_bundle(ReturnValue::Integer(i64::try_from(through).unwrap()));
+    let receipt = store
+        .complete_bundle(
+            &Completion {
+                fence,
+                commit: RESTART_EVALUATION.into(),
+                status: bundle.status(),
+                outcome: bundle.outcome_digest(),
+            },
+            &bundle,
+        )
+        .unwrap();
+
+    // Read back the exact ordinary acceptance, not the worker's local return.
+    let reader = SqliteTaskStore::open_read_only(path).unwrap();
+    assert_eq!(reader.lookup(RESTART_EVALUATION).unwrap(), Some(receipt));
+    let retained = reader.lookup_bundle(RESTART_EVALUATION).unwrap().unwrap();
+    assert_eq!(retained, bundle);
+    assert_eq!(reader.trigger_cursor(RESTART_TRIGGER).unwrap(), cursor);
+    assert!(reader.pending_trigger_requests(1).unwrap().is_empty());
+    let ProposedOutcome::Succeeded {
+        returned: Some(ReturnValue::Integer(through)),
+        ..
+    } = retained.proposal()
+    else {
+        panic!("expected the retained scalar sensor offset");
+    };
+    restart_evaluation(&cursor, *through)
+}
+
+fn finish_restart_request(
+    store: &mut SqliteTaskStore,
+    intent: &DiscoveredTriggerRequest,
+    run: &TriggerRun,
+    worker: &str,
+) -> (Invocation, Receipt) {
+    assert_eq!(run.trigger, intent.trigger);
+    assert_eq!(run.request, intent.request);
+    let root = store.plan_catalog_trigger_task(run).unwrap().unwrap();
+    assert_eq!(
+        root,
+        restart_cut(&intent.request.key)
+            .invocation(&run.id)
+            .unwrap()
+    );
+    store.acknowledge_trigger_request(run).unwrap();
+    assert_eq!(store.ready(None, 1).unwrap().ready, vec![root.id.clone()]);
+    let admission = store.claim(&root.id, worker, 60_000).unwrap().unwrap();
+    assert_eq!(admission.invocation, root);
+    let bundle = restart_bundle(ReturnValue::Null);
+    let receipt = store
+        .complete_bundle(
+            &Completion {
+                fence: admission.fence,
+                commit: format!("processed-{}", intent.request.key),
+                status: bundle.status(),
+                outcome: bundle.outcome_digest(),
+            },
+            &bundle,
+        )
+        .unwrap();
+    (root, receipt)
 }
 
 #[test]
@@ -279,7 +393,10 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
     let Some(path) = std::env::var_os(RESTART_DB) else {
         return;
     };
-    let mut store = SqliteTaskStore::open(std::path::Path::new(&path)).unwrap();
+    let path = Path::new(&path);
+    let mut store = SqliteTaskStore::open(path).unwrap();
+    let stage = std::env::var(RESTART_STAGE).unwrap();
+    let prepared = (stage == "accept").then(|| produce_restart_evaluation(path, &mut store));
     // On this child connection only: SQLite invokes the hook after committing
     // the WAL write but before COMMIT returns to the native command. Exit
     // without closing SQLite, returning a reply, or doing another write.
@@ -289,14 +406,13 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
         }
         Ok(())
     }));
-    match std::env::var(RESTART_STAGE).unwrap().as_str() {
+    match stage.as_str() {
         "accept" => {
-            store
-                .accept_trigger_evaluation(&restart_evaluation())
-                .unwrap();
+            store.accept_trigger_evaluation(&prepared.unwrap()).unwrap();
         }
         "create" => {
-            let pending = store.pending_trigger_requests(8).unwrap();
+            // This consumer is passed no request key, evaluator or scan token.
+            let pending = store.pending_trigger_requests(1).unwrap();
             let [intent] = pending.as_slice() else {
                 panic!("expected one accepted request on startup");
             };
@@ -313,15 +429,16 @@ fn subprocess_loses_reply_at_trigger_wal_commit() {
 fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     let scratch = Scratch::new("trigger-wal-restart");
     let path = scratch.path().join("tasks.db");
-    let cut = restart_cut();
     let alternate = CatalogTaskCut {
         inputs: blob_digest(b"different-item"),
-        ..cut.clone()
+        ..restart_cut(RESTART_ITEMS[1])
     };
-    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
-    store.publish_catalog_task_cut(&cut).unwrap();
+    let mut store = SqliteTaskStore::initialize(&path, RESTART_WORKSPACE).unwrap();
+    for item in RESTART_ITEMS {
+        store.publish_catalog_task_cut(&restart_cut(item)).unwrap();
+    }
     store.publish_catalog_task_cut(&alternate).unwrap();
-    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
+    assert!(store.pending_trigger_requests(1).unwrap().is_empty());
     drop(store);
 
     let (_, module) = module_path!().split_once("::").unwrap();
@@ -343,19 +460,59 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     };
     lose_reply("accept");
 
-    let store = SqliteTaskStore::open(&path).unwrap();
+    let mut store = SqliteTaskStore::open(&path).unwrap();
     let accepted = store
         .lookup_trigger_evaluation(RESTART_TRIGGER, RESTART_EVALUATION)
         .unwrap()
         .unwrap();
-    assert_eq!(accepted, restart_evaluation());
-    let pending = store.pending_trigger_requests(8).unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].trigger, RESTART_TRIGGER);
-    assert_eq!(pending[0].request, accepted.requests[0]);
-    let key = &pending[0].request.key;
+    assert_eq!(accepted, restart_evaluation(&TriggerCursor::default(), 2));
+    let evaluator_receipt = store.lookup(RESTART_EVALUATION).unwrap().unwrap();
+    let evaluator_bundle = restart_bundle(ReturnValue::Integer(2));
     assert_eq!(
-        store.lookup_trigger_run(RESTART_TRIGGER, key).unwrap(),
+        evaluator_receipt.completion.outcome,
+        evaluator_bundle.outcome_digest()
+    );
+    assert_eq!(
+        store.lookup_bundle(RESTART_EVALUATION).unwrap(),
+        Some(evaluator_bundle.clone())
+    );
+    let cursor = TriggerCursor {
+        revision: 1,
+        value: vec![2],
+    };
+    assert_eq!(store.trigger_cursor(RESTART_TRIGGER).unwrap(), cursor);
+    assert_eq!(store.accept_trigger_evaluation(&accepted).unwrap(), cursor);
+    let history = store.discover_trigger_requests(0, 3).unwrap();
+    let [first, second] = history.as_slice() else {
+        panic!("expected exactly two durable intents");
+    };
+    for (intent, request) in history.iter().zip(&accepted.requests) {
+        assert_eq!(intent.trigger, RESTART_TRIGGER);
+        assert_eq!(&intent.request, request);
+        assert_eq!(
+            store
+                .lookup_trigger_run(&intent.trigger, &request.key)
+                .unwrap(),
+            None
+        );
+    }
+    let worker = store.register_worker("first-consumer").unwrap();
+    let first_page = store.pending_trigger_requests(1).unwrap();
+    assert_eq!(first_page, std::slice::from_ref(first));
+    let first = &first_page[0];
+    let first_run = store
+        .create_or_get_trigger_run(&first.trigger, &first.request)
+        .unwrap();
+    let (first_root, first_receipt) =
+        finish_restart_request(&mut store, first, &first_run, &worker);
+    assert_eq!(
+        store.pending_trigger_requests(1).unwrap(),
+        std::slice::from_ref(second)
+    );
+    assert_eq!(
+        store
+            .lookup_trigger_run(&second.trigger, &second.request.key)
+            .unwrap(),
         None
     );
     drop(store);
@@ -364,73 +521,125 @@ fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
     lose_reply("create");
 
     let mut store = SqliteTaskStore::open(&path).unwrap();
-    let recovered_page = store.pending_trigger_requests(8).unwrap();
-    assert_eq!(recovered_page, pending);
-    let intent = &recovered_page[0];
-    let run = store
+    assert_eq!(
+        store.lookup(&first_receipt.completion.commit).unwrap(),
+        Some(first_receipt.clone())
+    );
+    assert_eq!(store.trigger_cursor(RESTART_TRIGGER).unwrap(), cursor);
+    let recovered_page = store.pending_trigger_requests(1).unwrap();
+    assert_eq!(recovered_page, std::slice::from_ref(second));
+    let intent = &recovered_page[0]; // Only the durable scan drives this consumer.
+    let second_run = store
         .lookup_trigger_run(&intent.trigger, &intent.request.key)
         .unwrap()
         .expect("run must already exist, before replaying creation");
-    assert_eq!(run.request, intent.request);
-    assert_eq!(run.trigger, intent.trigger);
+    assert_ne!(first_run.id, second_run.id);
     assert_eq!(
         store
             .create_or_get_trigger_run(&intent.trigger, &intent.request)
             .unwrap(),
-        run
+        second_run
     );
-
-    let changed = TriggerRequest::for_catalog_task(key, &alternate).unwrap();
-    assert!(matches!(
-        store.create_or_get_trigger_run(RESTART_TRIGGER, &changed),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    let root = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
-    assert_eq!(root, cut.invocation(&run.id).unwrap());
-    store.acknowledge_trigger_request(&run).unwrap();
     let worker = store.register_worker("restarted-worker").unwrap();
-    assert_eq!(store.ready(None, 8).unwrap().ready, vec![root.id.clone()]);
-    let admission = store.claim(&root.id, &worker, 60_000).unwrap().unwrap();
-    assert_eq!(admission.invocation, root);
-    let receipt = store
-        .complete(&Completion {
-            fence: admission.fence,
-            commit: "processed-item-1".into(),
-            status: OutcomeStatus::Succeeded,
-            outcome: blob_digest(b"item-1-result"),
-        })
-        .unwrap();
+    let (second_root, second_receipt) =
+        finish_restart_request(&mut store, intent, &second_run, &worker);
     drop(store);
 
     let mut store = SqliteTaskStore::open(&path).unwrap();
-    // A new evaluation may reuse the accepted bytes but cannot requeue
-    // delivery or make the completed invocation claimable again.
-    store
-        .accept_trigger_evaluation(&TriggerEvaluation {
-            id: "poll-2".into(),
-            expected_revision: 1,
-            ..accepted
-        })
-        .unwrap();
+    // Retry the original evaluator reply and both delivery commands without
+    // calling the evaluator again or minting a new occurrence.
+    assert_eq!(store.accept_trigger_evaluation(&accepted).unwrap(), cursor);
+    let changed = TriggerRequest::for_catalog_task(&second.request.key, &alternate).unwrap();
+    let mut conflicting = accepted.clone();
+    conflicting.requests[1] = changed.clone();
+    assert!(matches!(
+        store.accept_trigger_evaluation(&conflicting),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    // Also reach the request-key comparison in a new evaluation at the live
+    // cursor revision. The tentative evaluation and request link roll back.
+    conflicting.id = "conflicting-poll".into();
+    conflicting.expected_revision = cursor.revision;
+    assert!(matches!(
+        store.accept_trigger_evaluation(&conflicting),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(
+        store
+            .lookup_trigger_evaluation(RESTART_TRIGGER, &conflicting.id)
+            .unwrap(),
+        None
+    );
     assert!(matches!(
         store.create_or_get_trigger_run(RESTART_TRIGGER, &changed),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
-    assert_eq!(store.discover_trigger_requests(0, 8).unwrap(), pending);
+    for (run, root, receipt) in [
+        (first_run, first_root, first_receipt),
+        (second_run, second_root, second_receipt),
+    ] {
+        assert_eq!(
+            store
+                .create_or_get_trigger_run(&run.trigger, &run.request)
+                .unwrap(),
+            run
+        );
+        assert_eq!(
+            store.plan_catalog_trigger_task(&run).unwrap(),
+            Some(root.clone())
+        );
+        store.acknowledge_trigger_request(&run).unwrap();
+        assert!(store.claim(&root.id, &worker, 60_000).unwrap().is_none());
+        assert_eq!(
+            store.lookup(&receipt.completion.commit).unwrap(),
+            Some(receipt.clone())
+        );
+        assert_eq!(
+            store
+                .complete_bundle(&receipt.completion, &restart_bundle(ReturnValue::Null))
+                .unwrap(),
+            receipt
+        );
+    }
+    assert_eq!(store.trigger_cursor(RESTART_TRIGGER).unwrap(), cursor);
     assert_eq!(
         store
-            .create_or_get_trigger_run(RESTART_TRIGGER, &intent.request)
+            .lookup_trigger_evaluation(RESTART_TRIGGER, RESTART_EVALUATION)
             .unwrap(),
-        run
+        Some(accepted)
     );
     assert_eq!(
-        store.plan_catalog_trigger_task(&run).unwrap(),
-        Some(root.clone())
+        store.lookup(RESTART_EVALUATION).unwrap(),
+        Some(evaluator_receipt.clone())
     );
-    store.acknowledge_trigger_request(&run).unwrap();
-    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
+    assert!(
+        store
+            .claim(
+                &evaluator_receipt.completion.fence.invocation,
+                &worker,
+                60_000
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.lookup_bundle(RESTART_EVALUATION).unwrap(),
+        Some(evaluator_bundle)
+    );
+    assert!(store.pending_trigger_requests(1).unwrap().is_empty());
+    assert_eq!(store.discover_trigger_requests(0, 3).unwrap(), history);
     assert!(store.ready(None, 8).unwrap().ready.is_empty());
-    assert!(store.claim(&root.id, &worker, 60_000).unwrap().is_none());
-    assert_eq!(store.lookup("processed-item-1").unwrap(), Some(receipt));
+    let counts: (i64, i64, i64, i64) = store
+        .conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM trigger_evaluation),
+                    (SELECT count(*) FROM trigger_logical_run),
+                    (SELECT count(*) FROM attempt),
+                    (SELECT count(*) FROM accepted)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    // One sensor attempt/receipt plus one for each of its two requested roots.
+    assert_eq!(counts, (1, 2, 3, 3));
 }
