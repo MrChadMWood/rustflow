@@ -15,5 +15,9 @@ rusqlite.workspace = true
 rustix.workspace = true
 parquet = { version = "=60.2.0", default-features = false }
 
+[features]
+# Nondefault native recognition for the closed Linux decoder proof.
+named-decoder-fixture = []
+
 [lints]
 workspace = true

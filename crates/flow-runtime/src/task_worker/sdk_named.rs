@@ -3,6 +3,7 @@
 
 mod resolve;
 pub use resolve::{ResolveProbe, SdkNamedRelease, SdkNamedRole, SdkNamedRun};
+#[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
 #[doc(hidden)]
 pub mod reviewed_decoder;
 
@@ -17,17 +18,17 @@ use flow_store::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-fn read_installed_codec(installed: &Path) -> Result<String, Error> {
+const INSTALLED_CODEC_MISMATCH: Error = Error("NAMED_INSTALLED_CODEC_MISMATCH");
+
+fn read_installed_codec(file: std::fs::File) -> Result<String, Error> {
     use std::io::Read;
     let expected = crate::python_worker::NAMED_CODEC_SOURCE;
-    let mismatch = Error("NAMED_INSTALLED_CODEC_MISMATCH");
     let mut codec = String::new();
-    crate::python_location::open_regular(&installed.join("flow_sdk/_local_object.py"), mismatch)?
-        .take(expected.len() as u64 + 1)
+    file.take(expected.len() as u64 + 1)
         .read_to_string(&mut codec)
-        .map_err(|_| mismatch)?;
+        .map_err(|_| INSTALLED_CODEC_MISMATCH)?;
     if codec != expected {
-        return Err(mismatch);
+        return Err(INSTALLED_CODEC_MISMATCH);
     }
     Ok(codec)
 }
@@ -130,7 +131,10 @@ impl PreparedSdkNamedProducer {
         installed: &Path,
     ) -> Result<Self, Error> {
         let mut loader = NamedSdkLoader::prepare(proof, profile, interpreter)?;
-        let codec = read_installed_codec(installed)?;
+        let codec = read_installed_codec(
+            std::fs::File::open(installed.join("flow_sdk/_local_object.py"))
+                .map_err(|_| INSTALLED_CODEC_MISMATCH)?,
+        )?;
         loader.installed_executor = Some(format!("{codec}\n{}", crate::python_worker::TASK_SOURCE));
         Self::from_loader(proof, profile, loader)
     }

@@ -16,6 +16,8 @@ rustix = { workspace = true, features = ["net"] }
 
 [features]
 operator-observation-reader = ["rustix/time"]
+# Explicit offline trusted_builder proof only; no operator or installed feature enables it.
+named-decoder-fixture = ["flow-store/named-decoder-fixture"]
 
 [lints]
 workspace = true

@@ -130,10 +130,7 @@ impl LocalNamedInput {
         contract: &NamedReturnContract,
         name: &str,
     ) -> Result<Self> {
-        require(
-            super::named_returns::local_shape(contract)
-                || (name == "right" && super::named_returns::reviewed_sdk_shape(contract)),
-        )?;
+        require(sdk_shape(contract, name))?;
         Self::from_slot(parameter, producer, contract, name)
     }
 
@@ -600,6 +597,7 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         let (producer, contract) = origin.producer();
         let (consumer, input) = origin.consumer();
+        require(sdk_shape(contract, input.slot()))?;
         self.submit_local_named_dependency_bound(
             producer,
             contract,
@@ -779,4 +777,12 @@ impl SqliteTaskStore {
             Some(super::local_named_attempt::Authority::Consumer(attempt)),
         )
     }
+}
+
+fn sdk_shape(contract: &NamedReturnContract, _slot: &str) -> bool {
+    #[cfg(feature = "named-decoder-fixture")]
+    if _slot == "right" && super::named_returns::reviewed_sdk_shape(contract) {
+        return true;
+    }
+    super::named_returns::local_shape(contract)
 }

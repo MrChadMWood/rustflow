@@ -39,6 +39,7 @@ impl SdkNamedOrigin {
     }
 
     /// Metadata for the private reviewed fixture, not an execution grant.
+    #[cfg(feature = "named-decoder-fixture")]
     #[doc(hidden)]
     pub fn reviewed_mixed(
         proof: &ConstructedNamedPlan,

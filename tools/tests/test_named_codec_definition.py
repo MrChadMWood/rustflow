@@ -53,6 +53,7 @@ class NamedCodecDefinition(unittest.TestCase):
     def test_decoder_approval_is_for_one_exact_live_attempt(self):
         binary = Path(os.environ["RF_NAMED_CODEC_TARGET"]).resolve(strict=True) / "debug"
         builder = binary / "examples/trusted_builder"
+        ordinary_builder = Path(os.environ["RF_NAMED_DECODER_DEFAULT_BUILDER"]).resolve(strict=True)
         python = Path(os.environ["RF_NAMED_PLAN_PYTHON"]).resolve(strict=True)
         installed = Path(os.environ["RF_NAMED_DECODER_INSTALLED"]).resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix="named-decoder-") as tmp:
@@ -77,12 +78,27 @@ class NamedCodecDefinition(unittest.TestCase):
                 "cut": int(receipt["committed_sequence"]), "definition_id": receipt["definition"]["record_id"],
                 "producer": "producer", "slot": "right", "consumer": "consumer", "parameter": "payload",
             }), encoding="utf-8")
-            self.call([builder, "named-plan", workspace, PROFILE, selector],
-                      error="UNSUPPORTED_OUTPUT_CONTRACT")
+            for reader in (builder, ordinary_builder):
+                self.call([reader, "named-plan", workspace, PROFILE, selector],
+                          error="UNSUPPORTED_OUTPUT_CONTRACT")
+
+            mode = "reviewed-named-decoder-fixture"
+            refused = root / "default-refusal"
+            arguments = [mode, workspace, PROFILE, selector, refused, python, installed, "exact"]
+            self.call([ordinary_builder, *arguments], error="TRUST_REQUIRED")
+            for name, status, message in (
+                ("flow", 3, "UNSUPPORTED_COMMAND\n"),
+                ("flow-local", 2, "flow-local: usage:"),
+            ):
+                run = subprocess.run([binary / name, *arguments], capture_output=True,
+                                     text=True, timeout=20)
+                self.assertEqual((run.returncode, run.stdout), (status, ""))
+                self.assertTrue(run.stderr.startswith(message), run.stderr)
+            self.assertFalse(refused.exists())
 
             def run_case(case, *, error=None, case_python=python, sdk=installed, tag=None):
                 scratch = root / (tag or case)
-                result = self.call([builder, "reviewed-named-decoder-fixture", workspace, PROFILE,
+                result = self.call([builder, mode, workspace, PROFILE,
                                     selector, scratch, case_python, sdk, case], error=error)
                 return result, scratch
 

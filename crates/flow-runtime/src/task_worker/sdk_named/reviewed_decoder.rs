@@ -1,6 +1,6 @@
 //! The closed mixed-codec fixture. No production worker message can use it.
 
-use super::{NamedSdkLoader, SdkNamedRole, read_installed_codec};
+use super::{INSTALLED_CODEC_MISMATCH, NamedSdkLoader, SdkNamedRole, read_installed_codec};
 use crate::{python_location::Location, python_worker, sdk_bundle::seal_bytes};
 use flow_model::{
     Error, identity,
@@ -21,8 +21,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const DEFINITION_ID: &str =
-    "definition:sha256:b5e63bc2ab16c9acba4d428a7ecea79f31b68e103b3a13d1bc5642ffdbbcc9d5";
+#[path = "reviewed_definition_id.rs"]
+mod reviewed_definition_id;
+use reviewed_definition_id::DEFINITION_ID;
 const SOURCE_DIGEST: &str =
     "sha256:5c01b0c7ddc987a909a718288a7401b21866c9a99160404bca25433aa046beec";
 const CODEC_DIGEST: &str =
@@ -90,7 +91,10 @@ impl ReviewedFixtureDecoder {
         if identity::blob_digest(proof.source().bytes()) != SOURCE_DIGEST {
             return Err(REFUSED);
         }
-        let codec = read_installed_codec(installed)?;
+        let codec = read_installed_codec(crate::python_location::open_regular(
+            &installed.join("flow_sdk/_local_object.py"),
+            INSTALLED_CODEC_MISMATCH,
+        )?)?;
         let codec_digest = identity::blob_digest(codec.as_bytes());
         if codec_digest != CODEC_DIGEST {
             return Err(REFUSED);

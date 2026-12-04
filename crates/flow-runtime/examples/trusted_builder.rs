@@ -20,6 +20,7 @@ use std::{
 mod named;
 #[path = "trusted_builder/named_codec.rs"]
 mod named_codec;
+#[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
 #[path = "trusted_builder/named_decoder.rs"]
 mod named_decoder;
 #[path = "trusted_builder/named_yaml.rs"]
@@ -71,6 +72,7 @@ fn pause(state: &str, process: &Value, launcher: u32) -> Result<(), Error> {
     Ok(())
 }
 fn run(args: &[String]) -> Result<Value, Error> {
+    #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
     if let [
         _,
         mode,

@@ -1,7 +1,9 @@
 //! A retained SDK construction selection, independent of execution eligibility.
 
 use super::*;
-use flow_core::ordinary_named::{NamedPlan, lower_definition, lower_reviewed_mixed_definition};
+use flow_core::ordinary_named::{NamedPlan, lower_definition};
+#[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
+use flow_core::ordinary_named::lower_reviewed_mixed_definition;
 use flow_model::source::CapturedSource;
 
 /// Exact checked construction data. The SDK bundle is the one pinned by the
@@ -33,6 +35,7 @@ impl ConstructedNamedPlan {
         lower_definition(&self.retained["definition"], profile)
     }
 
+    #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
     #[doc(hidden)]
     pub fn reviewed_mixed_plan(
         &self,
@@ -78,6 +81,7 @@ impl Snapshot<'_> {
     }
 
     /// Private fixture readback; review comes from the owner, not the selector.
+    #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
     #[doc(hidden)]
     pub fn read_reviewed_mixed_named_plan(
         &self,

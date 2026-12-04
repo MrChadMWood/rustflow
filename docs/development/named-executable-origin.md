@@ -790,16 +790,23 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --offline --locked -j1
   -p flow-cli -p flow-runtime -p flow-store --bin flow \
   --example trusted_builder --example execution_policy
 RF_NAMED_CODEC_TARGET="$CARGO_TARGET_DIR" \
-  python3 -B -m unittest discover -s tools/tests -p test_named_codec_definition.py -v
+  PYTHONPATH=tools/tests python3 -B -m unittest -v \
+  test_named_codec_definition.NamedCodecDefinition.test_reviewed_mixed_definition_reopens_with_exact_selected_codec
 ```
 
 ### Private decoder release on the original SDK named claim
 
-The `trusted_builder` example can reopen that exact reviewed construction
-through a separate checked reader and project it into the existing SQLite SDK
-named origin and producer/consumer claims. The mixed contract is readable in
-this local lane only with its SDK origin pin and exact fixture slot map. The
-plain named-plan constructors and installed worker exchange remain JSON-only.
+Only a Linux `trusted_builder` build with the explicit, nondefault
+`flow-runtime/named-decoder-fixture` feature can reopen that exact reviewed
+construction through a separate checked reader and project it into the
+existing SQLite SDK named origin and producer/consumer claims. That feature
+enables the corresponding `flow-store` fixture branch: even there, native
+recognition requires the SDK origin pin and exact fixture slot map. Default
+libraries do not compile the mixed reader/projection, fixture attempt verifier,
+raw approval constructor or decoder. No CLI or packaging feature enables this
+opt-in; do not ship fixture-enabled or workspace `--all-features` artifacts.
+The plain named-plan constructors and installed named worker exchange remain
+JSON-only, even when building the example with the opt-in.
 
 This example is a decode fixture, not execution of the captured Definition's
 bodies: those stop if called. The isolated fixture producer uses the exact
@@ -826,12 +833,54 @@ handle; a successful decode does not complete the attempt. As with other
 native releases, cancellation after the live check is not proof that a child
 already released by that check did not start.
 
-Run the construction commands above with `RF_NAMED_DECODER_INSTALLED` pointing
-to the `site-packages` of an offline installed, verified CPython 3.13 preview
-wheel containing the exact reviewed `_local_object.py`, and
-`RF_NAMED_PLAN_PYTHON` pointing to a fresh private copy of the reviewed relocatable
-interpreter tree. Both focused tests must pass with no skips. The installed
-wheel supplies codec bytes, not the example or the native binaries under test.
+Verify the default libraries and CLIs **before** building the opt-in example.
+Use one private target, set `RF_NAMED_PLAN_PYTHON` to a fresh private copy of
+the reviewed relocatable CPython 3.13 interpreter, and set
+`RF_NAMED_DECODER_INSTALLED` to `site-packages` from a verified offline preview
+wheel with `_local_object.py` SHA-256
+`67db4ac8df5a27a06a7fd3d38b905ffaa621c2efb2cb2137fbc733e37748ca0b`.
+The installed wheel supplies only codec bytes, not the example or CLI under
+test.
+
+```sh
+export TMPDIR=/tmp/opencode
+export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/named-decoder-isolation.XXXXXX)"
+export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+cargo build --offline --locked -j1 -p flow-store -p flow-runtime --lib
+cargo build --offline --locked -j1 -p flow-cli -p flow-runtime -p flow-store \
+  --bin flow --bin flow-local --example trusted_builder --example execution_policy
+export RF_NAMED_DECODER_DEFAULT_BUILDER="$CARGO_TARGET_DIR/default-trusted-builder"
+cp "$CARGO_TARGET_DIR/debug/examples/trusted_builder" "$RF_NAMED_DECODER_DEFAULT_BUILDER"
+
+cargo test --offline --locked -j1 -p flow-store --lib \
+  default_local_named_recognition_requires_json_even_with_sdk_pin
+cargo test --offline --locked -j1 -p flow-cli --test local_preview_native \
+  workers_overlap_and_feed_exact_accepted_values_then_reopen
+cargo test --offline --locked -j1 -p flow-cli --test local_preview_native \
+  ordinary_inspect_refuses_private_named_success
+PYTHONPATH=tools/tests python3 -B -m unittest -v \
+  test_named_plan_construction.NamedPlanConstruction.test_sdk_named_journey_accepts_exact_selected_managed_result \
+  test_named_plan_construction.NamedPlanConstruction.test_retained_sdk_right_slot_takes_only_first_producer_attempt
+
+# Rebuild only the example; leave both default CLIs and the saved default
+# example in place for same-request routing refusal controls.
+cargo build --offline --locked -j1 -p flow-runtime --example trusted_builder \
+  --features named-decoder-fixture
+RF_NAMED_CODEC_TARGET="$CARGO_TARGET_DIR" \
+  python3 -B -m unittest discover -s tools/tests -p test_named_codec_definition.py -v
+```
+
+Both final tests must pass with no skips. The runtime/store API check used
+downstream `rustc --edition=2024 --emit=metadata` with
+`-L dependency=$CARGO_TARGET_DIR/debug/deps` and
+`--extern flow_runtime=$CARGO_TARGET_DIR/debug/libflow_runtime.rlib`
+and `--extern flow_store=$CARGO_TARGET_DIR/debug/libflow_store.rlib` from
+the default library build. In a `fn main() { let _ = PATH; }` probe,
+`NamedSdkLoader::prepare` and `SdkNamedOrigin::new` resolve. Probes for
+`reviewed_decoder::FixtureApproval::for_selected_attempt`,
+`SdkNamedOrigin::reviewed_mixed`, `Snapshot::read_reviewed_mixed_named_plan`,
+`ConstructedNamedPlan::reviewed_mixed_plan`, and
+`SdkConsumerAttempt::verify_against` must fail as missing items.
 
 Production still needs owner provisioning into the retained named launch,
 and an SDK child that preserves the independent slot descriptors through

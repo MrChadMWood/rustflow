@@ -6,7 +6,9 @@ use flow_model::{
     workflow::partitions::ports::{TaskOwner, TaskPort},
 };
 use flow_runtime::python_builder;
-use flow_runtime::task_worker::sdk_named::reviewed_decoder::DEFINITION_ID;
+#[path = "../../src/task_worker/sdk_named/reviewed_definition_id.rs"]
+mod reviewed_definition_id;
+pub(super) use reviewed_definition_id::DEFINITION_ID;
 use serde_json::{Value, json as object};
 use std::path::Path;
 

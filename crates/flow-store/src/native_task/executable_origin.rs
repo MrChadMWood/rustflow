@@ -739,7 +739,7 @@ pub(super) fn present(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM invocation WHERE origin_required OR executable_origin IS NOT NULL)", [], |r| r.get(0))?)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
 pub(super) fn has_sdk_named_pin(conn: &Connection, id: &InvocationId) -> Result<bool> {
     let pin: Option<Vec<u8>> = conn.query_row(
         "SELECT CASE WHEN origin_required AND length(executable_origin) BETWEEN 1 AND ?4

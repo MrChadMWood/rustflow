@@ -1,5 +1,6 @@
 //! Owner of the private, one-attempt fixture. All disagreement probes originate here.
 
+use super::named_codec::DEFINITION_ID;
 use flow_model::{
     Error,
     native_task::{Receipt, TaskCommands},
@@ -8,7 +9,7 @@ use flow_model::{
 };
 use flow_runtime::task_worker::sdk_named::{
     SdkNamedRole, SdkNamedRun,
-    reviewed_decoder::{DEFINITION_ID, FixtureApproval, ReviewedFixtureDecoder},
+    reviewed_decoder::{FixtureApproval, ReviewedFixtureDecoder},
 };
 use flow_store::{
     Snapshot,

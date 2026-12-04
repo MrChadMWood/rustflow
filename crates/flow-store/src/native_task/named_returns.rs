@@ -23,7 +23,7 @@ pub(super) fn local_shape(contract: &NamedReturnContract) -> bool {
             <= MAX_OBJECT_BYTES
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
 pub(super) fn reviewed_sdk_shape(contract: &NamedReturnContract) -> bool {
     use flow_model::ordinary_object::{CodecId, ObjectCodec};
     let slots = contract.slots();
@@ -82,7 +82,7 @@ pub(super) fn read_contract(
     let contract =
         evidence::retained_contract(&bytes, &stored.invocation).ok_or(CommandError::Format)?;
     if id.run == LOCAL_RUN && !local_shape(&contract) {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
         if reviewed_sdk_shape(&contract) && super::executable_origin::has_sdk_named_pin(conn, id)? {
             return Ok(Some(contract));
         }
@@ -315,4 +315,88 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux", not(feature = "named-decoder-fixture")))]
+mod tests {
+    use super::*;
+    use crate::test_scratch::Scratch;
+    use flow_model::{
+        identity::blob_digest,
+        ordinary_object::{CodecId, ObjectCodec},
+        workflow::partitions::ports::TaskOwner,
+    };
+
+    #[test]
+    fn default_local_named_recognition_requires_json_even_with_sdk_pin() {
+        let scratch = Scratch::new("native-named-contract-default");
+        // Seed just the storage-layer pins, not a graph or execution grant.
+        // The exact constructed SDK origin is exercised by the separate fixture.
+        let pin = br#"["rustflow/native-sdk-named-origin/v1",{}]"#;
+        let revision = blob_digest(pin);
+        for (task, right) in [("json", CodecId::Json), ("mixed", CodecId::Pickle)] {
+            let mut store =
+                SqliteTaskStore::initialize(&scratch.path().join(task), LOCAL_NAMESPACE).unwrap();
+            let owner = TaskOwner::new(
+                &format!("definition:{revision}"),
+                task,
+                flow_model::Limits {
+                    bytes: 1024,
+                    depth: 8,
+                    nodes: 32,
+                    integer_digits: 20,
+                },
+            )
+            .unwrap();
+            let codec = |id, max_bytes| ObjectCodec {
+                id,
+                version: 1,
+                max_bytes,
+                module: None,
+            };
+            let contract = NamedReturnContract::new(
+                owner,
+                vec![
+                    ("left".into(), codec(CodecId::Json, 8)),
+                    ("right".into(), codec(right, 32)),
+                ],
+            )
+            .unwrap();
+            let invocation = Invocation {
+                id: InvocationId {
+                    run: LOCAL_RUN.into(),
+                    revision: revision.clone(),
+                    task: task.into(),
+                },
+                definition: revision.clone(),
+                inputs: blob_digest(b"inputs"),
+                output_contract: contract.digest(),
+                loss_policy: LossPolicy::Hold,
+            };
+            store
+                .submit_bound(
+                    &invocation,
+                    None,
+                    &[],
+                    None,
+                    None,
+                    Some(placement::CompletionPin::NamedPreview(&contract)),
+                )
+                .unwrap();
+            super::super::executable_origin::retain(&store.conn, &invocation.id, pin).unwrap();
+            assert_eq!(
+                read_raw(&store.conn, &invocation.id).unwrap().unwrap(),
+                contract.canonical_bytes()
+            );
+            let read = read_contract(&store.conn, &invocation.id);
+            if right == CodecId::Json {
+                assert_eq!(read.unwrap(), Some(contract));
+            } else {
+                assert!(matches!(read, Err(CommandError::Format)));
+                assert!(
+                    LocalNamedInput::new_sdk("payload", &invocation.id, &contract, "right").is_err()
+                );
+            }
+        }
+    }
 }

@@ -36,8 +36,17 @@ impl<'a> SdkConsumerAttempt<'a> {
 
     /// Read back the exact original claim and selected input, with no writer
     /// extent or permission granted. Callers must recheck at release.
+    #[cfg(feature = "named-decoder-fixture")]
     #[doc(hidden)]
     pub fn verify_against(
+        &self,
+        native: &SqliteTaskStore,
+        prepared: &SdkNamedOrigin,
+    ) -> Result<SdkNamedProducerEvidence<'_>> {
+        self.verify_prepared(native, prepared)
+    }
+
+    fn verify_prepared(
         &self,
         native: &SqliteTaskStore,
         prepared: &SdkNamedOrigin,
@@ -70,7 +79,7 @@ impl<'a> SdkConsumerAttempt<'a> {
         prepared: &SdkNamedOrigin,
     ) -> Result<(SdkConsumerStages<'a>, File)> {
         use rustix::fs::{self, MemfdFlags};
-        self.verify_against(native, prepared)?;
+        self.verify_prepared(native, prepared)?;
         let failure = || CommandError::Artifact(Error("NAMED_STAGE_CREATE"));
         let output = File::from(
             fs::memfd_create(
