@@ -50,9 +50,20 @@ fn unreviewed_tree_is_not_observed() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires RUSTFLOW_TEST_FIXED_PYTHON pointing to the reviewed local installation"]
-fn reviewed_local_bytes_produce_registration_pin() {
-    use crate::python_worker::ObservedInterpreter;
+fn reviewed_local_capture_supplies_registration_observation() {
+    use crate::python_worker::{ObservedInterpreter, ObservedRelocatedRuntime};
     use std::io::{Seek, Write};
+
+    // Stand-in for the trusted controller's new-registration input, using the
+    // deployment and exact fresh incarnation from the controlled launch. No
+    // invocation requirement, registration write, or claim is involved.
+    fn registration_input<'a>(
+        deployment: &'a str,
+        incarnation: &'a str,
+        observation: ObservedRelocatedRuntime,
+    ) -> (&'a str, &'a str, (&'static str, String, String)) {
+        (deployment, incarnation, observation.into_pin_parts())
+    }
 
     // Prepare a private byte-only copy; do not launch Python or alter the input.
     fn copy_lib(source: &Path, destination: &Path, relative: &Path) {
@@ -85,7 +96,12 @@ fn reviewed_local_bytes_produce_registration_pin() {
         &std::env::var_os("RUSTFLOW_TEST_FIXED_PYTHON").expect("reviewed local Python path"),
     ))
     .unwrap();
-    assert_eq!(fixed.verify_import_tree(), Ok(None));
+    assert!(
+        ObservedInterpreter::capture(&fixed.executable)
+            .unwrap()
+            .into_relocated_observation()
+            .is_none()
+    );
     let fixture = Fixture::new();
     fs::create_dir(fixture.0.join("bin")).unwrap();
     let executable = fixture.0.join(EXE);
@@ -96,21 +112,38 @@ fn reviewed_local_bytes_produce_registration_pin() {
         Path::new("lib"),
     );
 
-    let location = Location::select(&executable).unwrap();
-    let image = ObservedInterpreter::capture(&executable).unwrap();
-    let (class, tree) = location
-        .verify_import_tree()
+    let observation = ObservedInterpreter::capture(&executable)
         .unwrap()
-        .unwrap()
-        .into_pin_parts();
+        .into_relocated_observation()
+        .unwrap();
+    let (deployment, incarnation, (class, image, tree)) =
+        registration_input("deployment-v1", "W2", observation);
     assert_eq!(
-        (class, image.digest(), tree.as_str()),
         (
+            deployment,
+            incarnation,
+            class,
+            image.as_str(),
+            tree.as_str()
+        ),
+        (
+            "deployment-v1",
+            "W2",
             "INTERNAL_CPYTHON_313_LINUX_X86_64_GNU_RELOCATION_V1",
             "sha256:8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f",
             "sha256:6ebc62f0d78b5b5356b1a4c05e0d99789d080c262933a2bc8ea5161a984e8644",
         )
     );
+
+    // An exact tree is not sufficient with an unrelated image.
+    let wrong_image = fixture.0.join("bin/other");
+    fs::write(&wrong_image, b"not the reviewed executable").unwrap();
+    fs::rename(wrong_image, &executable).unwrap();
+    assert_eq!(
+        ObservedInterpreter::capture(&executable).err(),
+        Some(Error("UNREVIEWED_INTERPRETER"))
+    );
+    fs::copy(&fixed.executable, &executable).unwrap();
 
     // Change a byte without changing the entry count or total size.
     let mut stdlib = OpenOptions::new()
@@ -122,7 +155,23 @@ fn reviewed_local_bytes_produce_registration_pin() {
     stdlib.read_exact(&mut byte).unwrap();
     stdlib.rewind().unwrap();
     stdlib.write_all(&[byte[0] ^ 1]).unwrap();
-    assert_eq!(location.verify_import_tree(), Err(MISMATCH));
+    assert_eq!(
+        ObservedInterpreter::capture(&executable).err(),
+        Some(MISMATCH)
+    );
+
+    // Selecting a fixed image via an alias in this relocated layout cannot
+    // produce a relocated pin (even if the adjacent tree is exact).
+    stdlib.rewind().unwrap();
+    stdlib.write_all(&byte).unwrap();
+    fs::remove_file(&executable).unwrap();
+    std::os::unix::fs::symlink(&fixed.executable, &executable).unwrap();
+    assert!(
+        ObservedInterpreter::capture(&executable)
+            .unwrap()
+            .into_relocated_observation()
+            .is_none()
+    );
 }
 
 #[test]

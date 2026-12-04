@@ -2,7 +2,7 @@
 //! admitted literal-task capability is driven by task_worker with a store permit.
 use crate::{
     ipc::{self, BoundReceiver, Budget},
-    python_location::{self, Location},
+    python_location::{self, Location, ObservedRelocatedTree},
     supervisor::GatedChild,
 };
 use flow_model::{
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    os::unix::{fs::MetadataExt, net::UnixStream},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -55,23 +55,69 @@ const IMAGE_CAP: u64 = 64 * 1024 * 1024;
 pub(crate) struct ObservedInterpreter {
     path: PathBuf,
     digest: String,
+    relocated_tree: Option<ObservedRelocatedTree>,
 }
+
+/// One worker-local measurement, not a registration or a launch permit.
+/// Neither component can be supplied by the consumer of this type.
+pub(crate) struct ObservedRelocatedRuntime {
+    image_digest: String,
+    tree: ObservedRelocatedTree,
+}
+
+impl ObservedRelocatedRuntime {
+    // The launcher-to-registration binding is not wired yet.
+    #[allow(dead_code)]
+    pub(crate) fn into_pin_parts(self) -> (&'static str, String, String) {
+        let (class, tree_digest) = self.tree.into_pin_parts();
+        (class, self.image_digest, tree_digest)
+    }
+}
+
 impl ObservedInterpreter {
     pub(crate) fn capture(interpreter: &Path) -> Result<Self, Error> {
         let path = std::fs::canonicalize(interpreter).map_err(|_| Error("INTERPRETER_IO"))?;
-        let digest = digest_image(&mut python_location::open_regular(
-            &path,
-            Error("INTERPRETER_IO"),
-        )?)?;
+        let mut image = python_location::open_regular(&path, Error("INTERPRETER_IO"))?;
+        let digest = digest_image(&mut image)?;
         if python_location::interpreter_digest()? != digest {
             return Err(Error("UNREVIEWED_INTERPRETER"));
         }
         let location = Location::select(&path)?;
-        location.verify_import_tree()?;
-        Ok(Self { path, digest })
+        let mismatch = Error("INTERPRETER_LOCATION_MISMATCH");
+        if location.executable != path {
+            return Err(mismatch);
+        }
+        let relocated_tree = location.verify_import_tree()?;
+        if relocated_tree.is_some() {
+            // Don't pair the tree with a superseded image if the selected
+            // executable was replaced while we were measuring. This check
+            // is not a filesystem snapshot; the launcher provisions a stable
+            // tree and the launch gate still independently verifies it.
+            let opened = image.metadata().map_err(|_| Error("INTERPRETER_IO"))?;
+            let selected = std::fs::symlink_metadata(&path).map_err(|_| mismatch)?;
+            if (opened.dev(), opened.ino()) != (selected.dev(), selected.ino()) {
+                return Err(mismatch);
+            }
+        }
+        Ok(Self {
+            path,
+            digest,
+            relocated_tree,
+        })
     }
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    /// A trusted deployment launcher can consume this capture and bind the
+    /// pin parts to its fresh registration in the exact deployment and worker
+    /// incarnation. No fixed-path observation can supply the pair.
+    #[allow(dead_code)]
+    pub(crate) fn into_relocated_observation(self) -> Option<ObservedRelocatedRuntime> {
+        self.relocated_tree.map(|tree| ObservedRelocatedRuntime {
+            image_digest: self.digest,
+            tree,
+        })
     }
 }
 
