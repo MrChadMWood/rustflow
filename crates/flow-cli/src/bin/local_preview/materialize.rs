@@ -939,6 +939,10 @@ fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializat
 }
 
 #[cfg(test)]
+#[path = "materialize/provisional_yield_fixture.rs"]
+mod provisional_yield_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
