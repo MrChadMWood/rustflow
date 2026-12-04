@@ -55,9 +55,22 @@ pub struct SdkNamedRun<'a> {
 /// The coordinator sees the role from the original staged attempt, not
 /// from caller operands or the worker's reply.
 #[doc(hidden)]
-pub enum SdkNamedRelease<'a> {
-    Producer(&'a Fence),
-    Consumer(&'a Fence),
+pub struct SdkNamedRelease<'a> {
+    role: SdkNamedRole,
+    fence: &'a Fence,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SdkNamedRole {
+    Producer,
+    Consumer,
+}
+
+impl<'a> SdkNamedRelease<'a> {
+    pub fn into_parts(self) -> (SdkNamedRole, &'a Fence) {
+        (self.role, self.fence)
+    }
 }
 
 type ApprovalCheck<'a> = Box<dyn FnOnce(SdkNamedRelease<'_>) -> Result<i64, Error> + 'a>;
@@ -547,10 +560,13 @@ impl<'a> ProducerExchange<'a> {
             Some(consume) => {
                 let role = match self.authority {
                     ProducerAuthority::Resolve(_) => return Err(REFUSED),
-                    ProducerAuthority::Invoke(_) => SdkNamedRelease::Producer(live.fence()),
-                    ProducerAuthority::Consume(_) => SdkNamedRelease::Consumer(live.fence()),
+                    ProducerAuthority::Invoke(_) => SdkNamedRole::Producer,
+                    ProducerAuthority::Consume(_) => SdkNamedRole::Consumer,
                 };
-                live.lease_until_ms().min(consume(role)?)
+                live.lease_until_ms().min(consume(SdkNamedRelease {
+                    role,
+                    fence: live.fence(),
+                })?)
             }
             None => live.lease_until_ms(),
         };

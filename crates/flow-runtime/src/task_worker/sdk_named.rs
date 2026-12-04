@@ -2,7 +2,9 @@
 //! The private fixture may consume the join to resolve the producer.
 
 mod resolve;
-pub use resolve::{ResolveProbe, SdkNamedRelease, SdkNamedRun, installed_named_image_digest};
+pub use resolve::{
+    ResolveProbe, SdkNamedRelease, SdkNamedRole, SdkNamedRun, installed_named_image_digest,
+};
 
 use crate::{python_builder, python_location::Location, sdk_bundle::SdkPackage};
 use flow_model::{Error, identity, profile::OperationalProfile};

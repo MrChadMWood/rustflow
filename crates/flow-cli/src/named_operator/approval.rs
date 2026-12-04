@@ -3,9 +3,9 @@
 use crate::private_operator_config::read_private_file;
 use flow_model::{
     Error,
-    native_task::{Deployment, InvocationId},
+    native_task::{Deployment, Fence, InvocationId},
 };
-use flow_runtime::task_worker::sdk_named::SdkNamedRelease;
+use flow_runtime::task_worker::sdk_named::{SdkNamedRelease, SdkNamedRole as Role};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
@@ -50,12 +50,6 @@ pub(super) struct PendingApproval {
 pub(super) struct Execution {
     retained: PendingApproval,
     next: Option<Role>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Role {
-    Producer,
-    Consumer,
 }
 
 impl PendingApproval {
@@ -157,10 +151,11 @@ impl Execution {
     /// Called only from the matching consuming runtime entry, after it has
     /// reverified the original claim (including attempt ID, epoch and lease).
     pub(super) fn consume(&mut self, release: SdkNamedRelease<'_>) -> Result<i64, Error> {
-        let (role, fence) = match release {
-            SdkNamedRelease::Producer(fence) => (Role::Producer, fence),
-            SdkNamedRelease::Consumer(fence) => (Role::Consumer, fence),
-        };
+        let (role, fence) = release.into_parts();
+        self.consume_verified(role, fence)
+    }
+
+    fn consume_verified(&mut self, role: Role, fence: &Fence) -> Result<i64, Error> {
         let binding = &self.retained.approval.binding;
         let invocation = match role {
             Role::Producer => &binding.producer,
@@ -185,7 +180,6 @@ impl Execution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flow_model::native_task::Fence;
     use std::fs;
 
     #[test]
@@ -255,20 +249,20 @@ mod tests {
             attempt: "original-producer".into(),
         };
         assert_eq!(
-            execution.consume(SdkNamedRelease::Producer(&producer)),
+            execution.consume_verified(Role::Producer, &producer),
             Err(REFUSED)
         );
         producer.worker_incarnation = approval.worker_incarnation.clone();
         assert_eq!(
-            execution.consume(SdkNamedRelease::Consumer(&producer)),
+            execution.consume_verified(Role::Consumer, &producer),
             Err(REFUSED)
         );
         assert_eq!(
-            execution.consume(SdkNamedRelease::Producer(&producer)),
+            execution.consume_verified(Role::Producer, &producer),
             Ok(i64::MAX)
         );
         assert_eq!(
-            execution.consume(SdkNamedRelease::Producer(&producer)),
+            execution.consume_verified(Role::Producer, &producer),
             Err(REFUSED)
         );
         execution.check_current(Role::Consumer).unwrap();
@@ -280,7 +274,7 @@ mod tests {
         approval.revoked = true;
         put(&serde_json::to_vec(&approval).unwrap());
         assert_eq!(
-            execution.consume(SdkNamedRelease::Consumer(&consumer)),
+            execution.consume_verified(Role::Consumer, &consumer),
             Err(REFUSED)
         );
     }

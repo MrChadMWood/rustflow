@@ -10,7 +10,9 @@ use flow_model::{
 };
 use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
-    task_worker::sdk_named::{PreparedSdkNamedProducer, SdkNamedRun, installed_named_image_digest},
+    task_worker::sdk_named::{
+        PreparedSdkNamedProducer, SdkNamedRole as Role, SdkNamedRun, installed_named_image_digest,
+    },
 };
 use flow_store::{
     Snapshot,
@@ -29,7 +31,7 @@ use std::{
 
 #[path = "named_operator/approval.rs"]
 mod approval;
-use approval::{PendingApproval, Role};
+use approval::PendingApproval;
 
 const CONFIG: Error = Error("INVALID_NAMED_OPERATOR_CONFIG");
 const NATIVE: Error = Error("NAMED_OPERATOR_NATIVE_REFUSED");
