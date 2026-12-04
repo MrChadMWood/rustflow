@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 
 from current_cli import build_current_cli, build_current_example
@@ -139,12 +140,20 @@ class NamedPlanConstruction(unittest.TestCase):
             # Setup ends before the installed executable is invoked. The task
             # bodies leave evidence of which executable actually started them.
             marker = path / "workers.jsonl"
+            revoke = path / "revoke-at-producer"
             event = (
                 f"    with open({str(marker)!r}, 'a', encoding='utf-8') as trace:\n"
                 "        trace.write(json.dumps([os.readlink('/proc/self/exe'), "
                 "sys.flags.isolated, sys.flags.no_site, sorted(os.environ)]) + '\\n')\n"
             )
-            source = "import json, os, sys\n" + SOURCE.replace("    return ", event + "    return ")
+            source = "import json, os, sys\nfrom pathlib import Path\n" + SOURCE.replace(
+                "    return ", event + "    return "
+            ).replace(
+                '    return {"left": False, "right": 20}',
+                f"    if Path({str(revoke)!r}).exists():\n"
+                f"        Path(Path({str(revoke)!r}).read_text()).unlink()\n"
+                '    return {"left": False, "right": 20}',
+            )
             setup, retained, _, projection = self.check_construction(
                 path, "right", verify_loader=False, source_text=source,
             )
@@ -158,7 +167,7 @@ class NamedPlanConstruction(unittest.TestCase):
             profile.chmod(0o600)
             original = self.original_named_binding(db, projection)
             config = json.loads((path / "selection.json").read_text()) | {
-                "version": 1, "workspace": str(workspace), "profile": str(profile),
+                "version": 2, "workspace": str(workspace), "profile": str(profile),
                 "native_db": str(db), "artifact_root": str(cas),
                 "interpreter": python, "incarnation": original[0]["incarnation"],
             }
@@ -176,6 +185,34 @@ class NamedPlanConstruction(unittest.TestCase):
             provision(config | {"incarnation": "wrong-incarnation"})
             self.refuse_installed_operator(command, "NAMED_OPERATOR_NATIVE_REFUSED")
             provision(config)
+            refusal = "NAMED_OPERATOR_APPROVAL_REFUSED"
+            approval_path = Path(f"{db}.named-approval.json")
+            binding_path = Path(f"{db}.named-execution.json")
+            approval = self.named_operator_approval(native, profile, db, original, config_path)
+
+            def approve(fields):
+                approval_path.write_text(json.dumps(fields), encoding="utf-8")
+                approval_path.chmod(0o600)
+
+            self.refuse_installed_operator(command, refusal)  # construction is not a grant
+            for change in (
+                {"revoked": True},
+                {"expires_at_ms": 1},
+                {"binding": approval["binding"] | {"producer": original[2]}},
+                {"binding": approval["binding"] | {"native_digest": "sha256:" + "0" * 64}},
+            ):
+                approve(approval | change)
+                self.refuse_installed_operator(command, refusal)
+                self.assertFalse(binding_path.exists())
+            approve(approval)
+            approval_path.write_bytes(b'{"version":1,' + approval_path.read_bytes()[1:])
+            self.refuse_installed_operator(command, refusal)
+            approve(approval)
+            # A partially persisted redemption is not repairable by execute.
+            binding_path.touch(mode=0o600)
+            self.refuse_installed_operator(command, refusal)
+            self.assertEqual(binding_path.read_bytes(), b"")
+            binding_path.unlink()  # synthetic fixture only, no claim was possible
             codec_file = site / "flow_sdk/_local_object.py"
             codec = codec_file.read_bytes()
             codec_file.write_bytes(codec + b"\n# changed installed codec\n")
@@ -191,6 +228,7 @@ class NamedPlanConstruction(unittest.TestCase):
             )
             self.assertNotEqual(shim.returncode, 0)
             result = self.call(command, cwd=path)
+            self.assertEqual(binding_path.read_bytes(), approval_path.read_bytes())
             self.assertEqual(result["edge"], {"slot": "right", "parameter": "payload"})
             self.assertEqual(result["result"]["codec"], retained["consumer_result_codec"])
             self.assertEqual({slot: item["codec"] for slot, item in result["outputs"].items()},
@@ -209,6 +247,12 @@ class NamedPlanConstruction(unittest.TestCase):
                 self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone()[0], 2)
                 (link,) = sql.execute("SELECT named_input FROM accepted WHERE task='consumer'").fetchone()
                 self.assertEqual(json.loads(link)["reference"], result["outputs"]["right"]["reference"])
+                for role in ("producer", "consumer"):
+                    fence = result[role]["completion"]["fence"]
+                    self.assertEqual(
+                        sql.execute("SELECT id, worker, epoch FROM attempt WHERE task=?", [role]).fetchall(),
+                        [(fence["attempt"], approval["worker_incarnation"], 1)],
+                    )
             trace = marker.read_text()
             workers = [json.loads(line) for line in trace.splitlines()]
             self.assertEqual(len(workers), 2)
@@ -221,7 +265,32 @@ class NamedPlanConstruction(unittest.TestCase):
             self.assertEqual(marker.read_text(), trace)
 
             if inspect_status:
-                self.check_installed_named_status(native, venv / "bin/flow", setup, original, result)
+                self.check_installed_named_status(
+                    native, venv / "bin/flow", setup, original, result, config, revoke,
+                )
+
+    def named_operator_approval(self, native, profile, db, original, config_path):
+        deployment, producer, consumer = original
+        with database(f"file:{db}?mode=ro", uri=True) as sql:
+            (worker,) = sql.execute(
+                "SELECT incarnation FROM worker WHERE logical_id='named-sdk-probe'"
+            ).fetchone()
+        return {
+            "version": 1,
+            "binding": {
+                "deployment": deployment, "producer": producer, "consumer": consumer,
+                **{
+                    name: "sha256:" + sha256(file.read_bytes()).hexdigest()
+                    for name, file in (
+                        ("config_digest", config_path), ("profile_digest", profile),
+                        ("native_digest", native),
+                    )
+                },
+            },
+            "worker_incarnation": worker,
+            "expires_at_ms": time.time_ns() // 1_000_000 + 120_000,
+            "revoked": False,
+        }
 
     def original_named_binding(self, db, projection):
         # Test provisioner records this once, before any claim. Only the
@@ -235,7 +304,7 @@ class NamedPlanConstruction(unittest.TestCase):
             projection["producer_invocation"]["id"], projection["consumer_invocation"]["id"],
         )
 
-    def check_installed_named_status(self, native, shim, setup, original, accepted):
+    def check_installed_named_status(self, native, shim, setup, original, accepted, config, revoke):
         db = setup[-1]
         path = db.parent
         workspace, complete_cas = path / "workspace", path / "installed-cas"
@@ -243,12 +312,52 @@ class NamedPlanConstruction(unittest.TestCase):
         partial_cas.mkdir(mode=0o700)
         partial_origin = self.call([*setup[:-1], partial_db])
         partial_binding = self.original_named_binding(partial_db, partial_origin)
-        # Existing source fixture deterministically aborts the consumer's
-        # acceptance transaction; no status or execution bypass in the wheel.
-        self.assert_refused([
-            setup[0], "named-native-journey", *setup[2:-1], partial_db,
-            os.environ["RF_NAMED_PLAN_PYTHON"], partial_cas, "abort-consumer",
-        ], "NAMED_CONSUMER_ACCEPTANCE")
+        partial_config = path / "partial-operator.json"
+        partial_config.write_text(json.dumps(config | {
+            "native_db": str(partial_db), "artifact_root": str(partial_cas),
+            "incarnation": partial_binding[0]["incarnation"],
+        }), encoding="utf-8")
+        partial_config.chmod(0o600)
+        approval_path = Path(f"{partial_db}.named-approval.json")
+        approval = self.named_operator_approval(
+            native, Path(config["profile"]), partial_db, partial_binding, partial_config,
+        )
+        command = [native, "__named_sqlite_operator", partial_config]
+        # An unregistered incarnation must never reach a body. This is the
+        # same pending pair, but a separate deployment to burn redemption in.
+        wrong_db = path / "wrong-worker.db"
+        wrong_origin = self.call([*setup[:-1], wrong_db])
+        wrong_binding = self.original_named_binding(wrong_db, wrong_origin)
+        wrong_config = path / "wrong-worker.json"
+        wrong_config.write_text(json.dumps(config | {
+            "native_db": str(wrong_db), "artifact_root": str(partial_cas),
+            "incarnation": wrong_binding[0]["incarnation"],
+        }), encoding="utf-8")
+        wrong_config.chmod(0o600)
+        wrong_approval = self.named_operator_approval(
+            native, Path(config["profile"]), wrong_db, wrong_binding, wrong_config,
+        )
+        wrong_path = Path(f"{wrong_db}.named-approval.json")
+        wrong_path.write_text(json.dumps(wrong_approval | {
+            "worker_incarnation": approval["worker_incarnation"],
+        }), encoding="utf-8")
+        wrong_path.chmod(0o600)
+        self.refuse_installed_operator(
+            [native, "__named_sqlite_operator", wrong_config], "NAMED_OPERATOR_NATIVE_REFUSED",
+        )
+        with database(wrong_db) as sql:
+            self.assertEqual(sql.execute("SELECT count(*) FROM attempt").fetchone(), (0,))
+        # Trusted fixture code removes approval during the producer body,
+        # after its release. Acceptance remains independent; the original
+        # coordinator must not claim or release the consumer.
+        approval_path.write_text(json.dumps(approval), encoding="utf-8")
+        approval_path.chmod(0o600)
+        revoke.write_text(str(approval_path), encoding="utf-8")
+        self.refuse_installed_operator(command, "NAMED_OPERATOR_APPROVAL_REFUSED")
+        self.assertFalse(approval_path.exists())
+        approval_path.write_text(json.dumps(approval), encoding="utf-8")
+        approval_path.chmod(0o600)
+        self.refuse_installed_operator(command, "NAMED_OPERATOR_NATIVE_REFUSED")
         with database(f"file:{partial_db}?mode=ro", uri=True) as sql:
             producer = partial_binding[1]
             (partial_commit,) = sql.execute(
@@ -257,11 +366,13 @@ class NamedPlanConstruction(unittest.TestCase):
             ).fetchone()
             self.assertEqual(sql.execute("SELECT count(*) FROM accepted").fetchone(), (1,))
             self.assertEqual(sql.execute("SELECT count(*) FROM outcome_outbox").fetchone(), (1,))
+            self.assertEqual(sql.execute("SELECT task, epoch FROM attempt").fetchall(), [("producer", 1)])
 
         for unavailable in (workspace, complete_cas, partial_cas):
             unavailable.rename(unavailable.with_suffix(".offline"))
         marker = path / "workers.jsonl"
         trace = marker.read_bytes()
+        self.assertEqual(len(trace.splitlines()), 3)
         digests = {file: sha256(file.read_bytes()).digest() for file in (db, partial_db)}
 
         def command(file, binding):
