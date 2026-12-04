@@ -81,7 +81,7 @@ _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite run or resume with --artifact-root"
-_LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires unchanged SQLite built-in JSON with --artifact-root"
+_LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
 _MATERIALIZATION_UNKNOWN = (
@@ -1217,6 +1217,15 @@ def _execution_args(command, arguments, workers):
     return [command, *arguments, *_python_args(), "--workers", str(workers)]
 
 
+def _check_linked_object_tasks(tasks):
+    if any(
+        entry.get("output_codec", {}).get("id", "json") != "json"
+        or "retry" in entry or entry.get("assets")
+        for entry in tasks
+    ):
+        raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
+
+
 def _execution_request(
     command,
     source,
@@ -1247,12 +1256,9 @@ def _execution_request(
     objects = _has_objects(plan["tasks"])
     if objects:
         if command in ("rerun", "rerun-postgres", "resume-linked"):
-            if not linked_object_sqlite or any(
-                entry.get("output_codec", {}).get("id", "json") != "json"
-                or "retry" in entry or entry.get("assets")
-                for entry in plan["tasks"]
-            ):
+            if not linked_object_sqlite:
                 raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
+            _check_linked_object_tasks(plan["tasks"])
         elif not unconfigured_object_sqlite:
             raise ValueError(_OBJECT_SCOPE_ERROR)
     attempt_args = []
@@ -1333,7 +1339,7 @@ def _resume_linked_request(
         workers,
         repair_source=repair_source,
         artifact_root=artifact_root,
-        linked_object_sqlite=not postgres and repair_source is None and artifact_root is not None,
+        linked_object_sqlite=not postgres and artifact_root is not None,
     )
 
 
@@ -1463,9 +1469,7 @@ def _rerun_request(
         workers,
         repair_source=repair_source,
         artifact_root=artifact_root,
-        linked_object_sqlite=(
-            not postgres and artifact_root is not None and not keys and repair_source is None
-        ),
+        linked_object_sqlite=not postgres and artifact_root is not None and not keys,
         max_attempts=max_attempts,
     )
 
@@ -1707,7 +1711,7 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects):
         if (
             type(objects) is not dict or objects.keys() != {"outputs"}
             or type(objects["outputs"]) is not dict or not _task_selection(objects["outputs"])
-            or not lineage.keys().isdisjoint(("repair", "asset_selection"))
+            or "asset_selection" in lineage
         ):
             raise ValueError
         codecs = {
@@ -2828,8 +2832,9 @@ def resume_linked(
     selection, any repair, and retained inputs; the parent database is not
     needed. Accepted work is preserved, and holds and cancellations are not reset.
     If artifacts were enabled, pass the same private artifact root used for
-    the rerun. Only unchanged SQLite plans with built-in JSON codecs support
-    managed object reuse; required bytes are verified before continuation.
+    the rerun. Only SQLite plans with built-in JSON codecs support this
+    managed object reuse, including body-only repairs that preserve all codec
+    declarations. Required bytes are verified before continuation.
 
     Return the execution report with linked lineage, or raise
     LocalRunIncomplete with .report if any selected task has not succeeded.
@@ -2916,7 +2921,7 @@ def rerun(
     this is provenance, not a reused input or proof of new success. The map is
     absent when no artifact producer is scheduled for recomputation.
 
-    Unchanged SQLite built-in JSON plans also report the exact codec map as
+    SQLite built-in JSON plans also report the exact codec map as
     objects.outputs and inherited references as retained_objects, separately
     from reused receipt identities. With one worker, max_attempts=1 may stop
     linked JSON execution after the first attempt without resetting any work.

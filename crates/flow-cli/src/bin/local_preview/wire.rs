@@ -275,14 +275,24 @@ pub fn identifier(name: &str) -> bool {
 
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false)
+        Self::read_inner(stdin, false, false)
+    }
+
+    pub fn read_sqlite_linked(stdin: impl Read) -> Result<Self> {
+        // The linked runner also checks the retained codec plan and verifies
+        // the exact body-only edit before admitting any worker.
+        Self::read_inner(stdin, false, true)
     }
 
     pub fn read_materialization(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, true)
+        Self::read_inner(stdin, true, false)
     }
 
-    fn read_inner(stdin: impl Read, materialization: bool) -> Result<Self> {
+    fn read_inner(
+        stdin: impl Read,
+        materialization: bool,
+        allow_object_repair: bool,
+    ) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
             .take(MAX_RUN_BYTES as u64 + 1)
@@ -310,7 +320,7 @@ impl Plan {
                     || plan.placement.is_some()
                     || plan.has_all_done()
                     || plan.has_deadlines()
-                    || plan.repair_source.is_some()
+                    || (plan.repair_source.is_some() && !allow_object_repair)
                     || plan.tasks.iter().any(|task| !task.assets.is_empty())))
             || (plan.has_deadlines()
                 && (materialization
@@ -820,6 +830,17 @@ mod tests {
             assert!(Plan::read(invalid.as_bytes()).is_err());
         }
         assert!(Plan::read_materialization(raw.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn object_repair_frame_is_only_read_by_sqlite_linked_mode() {
+        let raw = br#"{"version":1,"source":"old","repair_source":"new","artifacts":true,"tasks":[{"name":"root","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":64}}]}"#;
+        assert!(Plan::read(raw.as_slice()).is_err());
+        assert!(Plan::read_materialization(raw.as_slice()).is_err());
+        let linked = Plan::read_sqlite_linked(raw.as_slice()).unwrap();
+        assert_eq!(linked.source, "old");
+        assert_eq!(linked.repair_source.as_deref(), Some("new"));
+        assert!(linked.has_objects());
     }
 
     #[test]

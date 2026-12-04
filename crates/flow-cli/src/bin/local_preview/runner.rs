@@ -1010,7 +1010,7 @@ fn command() -> Result<u8> {
             workers,
             stop_after_attempt,
         } => {
-            let mut plan = Plan::read(io::stdin().lock())?;
+            let mut plan = Plan::read_sqlite_linked(io::stdin().lock())?;
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
@@ -1457,7 +1457,11 @@ fn resume_linked(
     workers: usize,
     root: Option<&Path>,
 ) -> Result<u8> {
-    let mut plan = Plan::read(io::stdin().lock())?;
+    let input = io::stdin().lock();
+    let mut plan = match backend {
+        Backend::Sqlite(_) => Plan::read_sqlite_linked(input)?,
+        Backend::Postgres => Plan::read(input)?,
+    };
     if plan.has_all_done()
         || plan.has_extended_retry()
         || plan.has_deadlines()
