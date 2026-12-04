@@ -60,16 +60,56 @@ pub fn read_retention_report(
     deployment: &Deployment,
     observed: &ObjectPin,
 ) -> Result<RetentionReport> {
-    let previous_id = root_generation(observed)?;
     validate_scope(scope, deployment)?;
     let opened = OpenScope::open(paths, false)?;
     let binding = opened.binding(scope, deployment)?;
+    let native = opened.native(deployment, true)?;
+    read_report(&opened, &binding, &native, deployment, observed, || {
+        require(opened.binding(scope, deployment)? == binding)
+    })
+}
+
+#[cfg(test)]
+impl ScopeGuard {
+    /// The only mixed-incarnation predecessor admitted by the fixture is the
+    /// exact root in the completed handoff. No adoption from served bytes.
+    pub(in crate::native_task::history_scope) fn retention_after_rebind(
+        &self,
+        observed: &ObjectPin,
+    ) -> Result<RetentionReport> {
+        let intent = self.rebound.as_ref().ok_or(CommandError::Format)?;
+        let native = self.open_active_native(true)?;
+        let previous_deployment = if intent.head.as_ref() == Some(observed) {
+            &self.deployment
+        } else {
+            &native.deployment
+        };
+        read_report(
+            &self.opened,
+            &self.binding,
+            &native,
+            previous_deployment,
+            observed,
+            || self.verify_authority(),
+        )
+    }
+}
+
+fn read_report(
+    opened: &OpenScope,
+    binding: &[u8],
+    native: &SqliteTaskStore,
+    previous_deployment: &Deployment,
+    observed: &ObjectPin,
+    verify_endpoint: impl Fn() -> Result<()>,
+) -> Result<RetentionReport> {
+    let previous_id = root_generation(observed)?;
     let sidecar = opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let facts = sidecar.unchecked_transaction()?;
-    OpenScope::verify_enrollment(&facts, &binding)?;
-    require(opened.binding(scope, deployment)? == binding)?;
-    let native = opened.native(deployment, true)?;
+    opened.verify_enrollment(&facts, binding)?;
+    verify_endpoint()?;
     let snapshot = native.conn.unchecked_transaction()?;
+    let deployment = &native.deployment;
     require_active(&snapshot, deployment)?;
 
     // Read the two completion keys directly: a broken intent join must not
@@ -90,13 +130,19 @@ pub fn read_retention_report(
     require(&previous_intent.2.root == observed)?;
 
     let archive = HistoryArchive::from_bound_directory(opened.archive.try_clone()?);
-    let verify = |intent| verify_published(dst, &archive, &snapshot, deployment, intent);
-    let previous = verify(previous_intent)?;
-    let head = verify(head_intent)?;
+    let previous = verify_published(
+        dst,
+        &archive,
+        &snapshot,
+        previous_deployment,
+        previous_intent,
+    )?;
+    let head = verify_published(dst, &archive, &snapshot, deployment, head_intent)?;
     let pending_export = read_pending_export(&snapshot, &deployment.namespace, &archive);
     snapshot.commit()?;
     require_active(&native.conn, deployment)?;
-    require(opened.binding(scope, deployment)? == binding && head_matches(dst, Some(&head.root))?)?;
+    verify_endpoint()?;
+    require(head_matches(dst, Some(&head.root))?)?;
     Ok(RetentionReport {
         previous,
         head,

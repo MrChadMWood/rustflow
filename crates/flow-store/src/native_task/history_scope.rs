@@ -23,6 +23,16 @@ const APPLICATION_ID: i32 = 0x5246_4853;
 const VERSION: i32 = 2;
 const MAX_BINDING_BYTES: usize = 32 * 1024;
 
+// The sidecar format is chosen by the trusted constructor, never by sniffing
+// a file or by building a unit-test binary.
+#[derive(Clone, Copy)]
+#[repr(i32)]
+enum SidecarFormat {
+    Managed = VERSION,
+    #[cfg(test)]
+    RestoreFixture = 3,
+}
+
 mod catalog;
 pub use catalog::retention::{
     CatalogArchiveRoot, PendingExport, PublishedRoot, RetentionReport, read_retention_report,
@@ -262,6 +272,7 @@ struct OpenScope {
     control: File,
     native_parent: File,
     native_marker: String,
+    format: SidecarFormat,
 }
 
 fn native_marker(path: &Path) -> Result<String> {
@@ -275,6 +286,10 @@ fn native_marker(path: &Path) -> Result<String> {
 
 impl OpenScope {
     fn open(paths: Locators, create_lock: bool) -> Result<Self> {
+        Self::open_format(paths, create_lock, SidecarFormat::Managed)
+    }
+
+    fn open_format(paths: Locators, create_lock: bool, format: SidecarFormat) -> Result<Self> {
         paths.validate()?;
         let guard = DestinationLock::acquire(&paths.destination, create_lock)?;
         let archive = open_directory(&paths.archive)?;
@@ -289,6 +304,7 @@ impl OpenScope {
             control,
             native_parent,
             native_marker,
+            format,
         };
         opened.directories()?;
         Ok(opened)
@@ -387,15 +403,15 @@ impl OpenScope {
     fn check_enrollment(&self, binding: &[u8]) -> Result<()> {
         // Recover a hot sidecar journal before comparing the enrollment.
         let conn = self.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        Self::verify_enrollment(&conn, binding)?;
+        self.verify_enrollment(&conn, binding)?;
         conn.close().map_err(|(_, err)| err)?;
         Ok(())
     }
 
-    fn verify_enrollment(conn: &Connection, binding: &[u8]) -> Result<()> {
+    fn verify_enrollment(&self, conn: &Connection, binding: &[u8]) -> Result<()> {
         let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if (app, version) != (APPLICATION_ID, VERSION) {
+        if (app, version) != (APPLICATION_ID, self.format as i32) {
             return Err(CommandError::Format);
         }
         let matched: bool = conn.query_row(
@@ -435,10 +451,18 @@ fn read_marker(dir: &File, name: &str, scope: &str) -> Result<Identity> {
 /// will use. A failure after creating the marker is not a retry-as-unmanaged
 /// grant. No files are removed; incomplete enrollment requires reconciliation.
 pub fn enroll(paths: Locators, deployment: &Deployment) -> Result<String> {
+    enroll_format(paths, deployment, SidecarFormat::Managed)
+}
+
+fn enroll_format(
+    paths: Locators,
+    deployment: &Deployment,
+    format: SidecarFormat,
+) -> Result<String> {
     if !valid_key(&deployment.namespace) || !valid_key(&deployment.incarnation) {
         return Err(CommandError::Format);
     }
-    let opened = OpenScope::open(paths, true)?;
+    let opened = OpenScope::open_format(paths, true, format)?;
     // Serialize against another destination enrolling the same archive,
     // and against an unscoped archive writer already using it.
     opened.archive.try_lock().map_err(io_error)?;
@@ -477,7 +501,7 @@ pub fn enroll(paths: Locators, deployment: &Deployment) -> Result<String> {
     let mut conn = opened.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = conn.transaction_with_behavior(super::TransactionBehavior::Immediate)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.pragma_update(None, "user_version", format as i32)?;
     tx.execute_batch(
         "CREATE TABLE enrollment (
              singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -485,6 +509,10 @@ pub fn enroll(paths: Locators, deployment: &Deployment) -> Result<String> {
          ) STRICT;",
     )?;
     tx.execute_batch(catalog::SCHEMA)?;
+    #[cfg(test)]
+    if matches!(format, SidecarFormat::RestoreFixture) {
+        tx.execute_batch(restore_handoff::SCHEMA)?;
+    }
     tx.execute("INSERT INTO enrollment VALUES (1, ?1)", [&binding])?;
     tx.commit()?;
     conn.close().map_err(|(_, err)| err)?;
@@ -506,14 +534,25 @@ pub struct ScopeGuard {
     deployment: Deployment,
     binding: Vec<u8>,
     archive: HistoryArchive,
+    #[cfg(test)]
+    rebound: Option<restore_handoff::Intent>,
 }
 
 impl ScopeGuard {
     /// Compare trusted configuration to durable enrollment and the active
     /// SQLite deployment under an exclusive, nonblocking destination lock.
     pub fn acquire(paths: Locators, scope: &str, deployment: &Deployment) -> Result<Self> {
+        Self::acquire_format(paths, scope, deployment, SidecarFormat::Managed)
+    }
+
+    fn acquire_format(
+        paths: Locators,
+        scope: &str,
+        deployment: &Deployment,
+        format: SidecarFormat,
+    ) -> Result<Self> {
         validate_scope(scope, deployment)?;
-        let opened = OpenScope::open(paths, false)?;
+        let opened = OpenScope::open_format(paths, false, format)?;
         let binding = opened.binding(scope, deployment)?;
         opened.check_enrollment(&binding)?;
         if opened.binding(scope, deployment)? != binding {
@@ -525,13 +564,17 @@ impl ScopeGuard {
         opened.control.sync_all().map_err(io_error)?;
         let archive =
             HistoryArchive::from_bound_directory(opened.archive.try_clone().map_err(io_error)?);
-        Ok(Self {
+        let guard = Self {
             opened,
             scope: scope.into(),
             deployment: deployment.clone(),
             binding,
             archive,
-        })
+            #[cfg(test)]
+            rebound: None,
+        };
+        guard.verify_authority()?;
+        Ok(guard)
     }
 
     fn verify(&self) -> Result<()> {
@@ -542,10 +585,26 @@ impl ScopeGuard {
     }
 
     fn open_active_native(&self, read_only: bool) -> Result<SqliteTaskStore> {
-        self.verify()?;
+        self.verify_authority()?;
+        #[cfg(test)]
+        if let Some(intent) = &self.rebound {
+            return intent.open_active(self, read_only);
+        }
         let native = self.opened.native(&self.deployment, read_only)?;
-        self.verify()?;
+        self.verify_authority()?;
         Ok(native)
+    }
+
+    fn verify_authority(&self) -> Result<()> {
+        self.verify()?;
+        #[cfg(test)]
+        if matches!(self.opened.format, SidecarFormat::RestoreFixture) {
+            match &self.rebound {
+                Some(intent) => intent.verify_completed(self)?,
+                None => restore_handoff::require_no_intent(self)?,
+            }
+        }
+        Ok(())
     }
 
     /// Reserve, publish or recover, and acknowledge one exact batch in the
@@ -568,14 +627,14 @@ impl ScopeGuard {
             .publish_checked::<CommandError>(&batch, |link| {
                 boundary(ExportBoundary::BeforeLink)?;
                 store.write(|_, _| {
-                    self.verify()?;
+                    self.verify_authority()?;
                     boundary(ExportBoundary::LinkFenced)?;
                     link()?;
                     Ok(())
                 })
             })?;
         boundary(ExportBoundary::BeforeAck)?;
-        self.verify()?;
+        self.verify_authority()?;
         store.acknowledge_history(&durable)?;
         Ok(durable.batch().manifest.clone())
     }

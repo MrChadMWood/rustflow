@@ -8,8 +8,65 @@ use crate::native_task::{
     restore,
 };
 
+fn fixture() -> Fixture {
+    Fixture::new_format(SidecarFormat::RestoreFixture)
+}
+
 fn active(store: &SqliteTaskStore) -> bool {
     scoped::active(store).unwrap()
+}
+
+#[test]
+fn restore_sidecar_requires_explicit_opt_in_in_both_directions() {
+    #[cfg(feature = "sqlite-deferral-candidate")]
+    let native_version = 72;
+    #[cfg(feature = "sqlite-mapped-admission-candidate")]
+    let native_version = 73;
+    #[cfg(not(any(
+        feature = "sqlite-deferral-candidate",
+        feature = "sqlite-mapped-admission-candidate"
+    )))]
+    let native_version = 70;
+    for (f, version, restore_tables) in [(Fixture::new(), 2, 0), (fixture(), 3, 2)] {
+        let scope = f.enroll().unwrap();
+        let sidecar = Connection::open(f.paths.control.join(SIDECAR)).unwrap();
+        assert_eq!(
+            sidecar
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+                .unwrap(),
+            version
+        );
+        assert_eq!(
+            sidecar.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name IN ('restore_intent', 'restore_completion')",
+                [],
+                |r| r.get::<_, i32>(0),
+            ).unwrap(),
+            restore_tables
+        );
+        let source = SqliteTaskStore::open_read_only(&f.paths.native).unwrap();
+        assert_eq!(
+            source
+                .conn
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+                .unwrap(),
+            native_version
+        );
+        if version == 2 {
+            assert!(with_target(&f, &f.paths.native, &scope, &f.deployment).is_err());
+            let guard = f.acquire(&scope).unwrap();
+            let target = f.root.path().join("not-created.sqlite");
+            assert!(Handoff::begin(&guard, &target).is_err());
+            assert!(!target.exists());
+        } else {
+            assert!(matches!(
+                ScopeGuard::acquire(f.paths.clone(), &scope, &f.deployment),
+                Err(CommandError::Format)
+            ));
+            assert!(f.acquire(&scope).is_ok());
+        }
+        assert!(active(&source));
+    }
 }
 
 fn with_target(
@@ -20,12 +77,12 @@ fn with_target(
 ) -> Result<ScopeGuard> {
     let mut paths = f.paths.clone();
     paths.native = target.into();
-    ScopeGuard::acquire(paths, scope, deployment)
+    ScopeGuard::acquire_format(paths, scope, deployment, SidecarFormat::RestoreFixture)
 }
 
 #[test]
 fn checked_inactive_copy_preserves_catalog_and_pending_batch_but_has_no_authority() {
-    let f = Fixture::new();
+    let f = fixture();
     let scope = f.enroll().unwrap();
     let batch = selection(&f, &scope, "accepted");
     let first = request("first", &batch, None);
@@ -138,7 +195,7 @@ fn checked_inactive_copy_preserves_catalog_and_pending_batch_but_has_no_authorit
     fs::rename(&f.paths.native, &parked).unwrap();
     fs::rename(&alternate, &f.paths.native).unwrap();
     assert!(f.acquire(&scope).is_err());
-    assert!(ScopeGuard::acquire(f.paths.clone(), &scope, &other_deployment).is_err());
+    assert!(with_target(&f, &f.paths.native, &scope, &other_deployment).is_err());
     fs::rename(&f.paths.native, &alternate).unwrap();
     fs::rename(&parked, &f.paths.native).unwrap();
     assert!(!active(
@@ -158,7 +215,7 @@ fn checked_inactive_copy_preserves_catalog_and_pending_batch_but_has_no_authorit
 
 #[test]
 fn unresolved_switch_or_unregistered_head_refuses_before_deactivation() {
-    let f = Fixture::new();
+    let f = fixture();
     let scope = f.enroll().unwrap();
     let batch = selection(&f, &scope, "first");
     let req = request("first", &batch, None);
@@ -190,6 +247,7 @@ fn unresolved_switch_or_unregistered_head_refuses_before_deactivation() {
 }
 
 const CHILD_ENV: &str = "RUSTFLOW_TEST_SCOPED_RESTORE_CHILD";
+const CHILD_STAGE: &str = "RUSTFLOW_TEST_SCOPED_RESTORE_STAGE";
 const CHILD_TEST: &str = "native_task::history_scope::tests::managed_catalog::restore_handoff::native_commit_without_reply_child";
 const CRASH: i32 = 72;
 
@@ -213,22 +271,63 @@ fn native_commit_without_reply_child() {
     let target = root.join("target.sqlite");
     let handoff = Handoff::reopen(&guard, &target).unwrap();
     let _keep_wal = SqliteTaskStore::open_read_only(&target).unwrap();
-    drop(restore::activate_scoped(&handoff).unwrap());
-    // Commit returned inside the native executor. Do not return success to
-    // the owner, write completion, or run guard destructors.
+    match std::env::var(CHILD_STAGE).unwrap().as_str() {
+        "native" => drop(restore::activate_scoped(&handoff).unwrap()),
+        "completion" => drop(handoff.settle().unwrap()),
+        _ => panic!("unknown restore loss boundary"),
+    }
+    // A real commit has returned inside the child. The owner receives no
+    // activation/settlement result, and guard destructors don't run.
     std::process::exit(CRASH);
+}
+
+fn lose_reply(f: &Fixture, scope: &str, stage: &str) {
+    let outcome = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", CHILD_TEST])
+        .env(CHILD_ENV, f.root.path())
+        .env(CHILD_STAGE, stage)
+        .env("RUSTFLOW_TEST_SCOPED_RESTORE_SCOPE", scope)
+        .output()
+        .unwrap();
+    assert_eq!(outcome.status.code(), Some(CRASH), "{outcome:?}");
 }
 
 #[test]
 fn exact_activation_survives_native_commit_without_owner_reply() {
-    let f = Fixture::new();
+    let f = fixture();
     let scope = f.enroll().unwrap();
     let batch = selection(&f, &scope, "accepted");
     let req = request("first", &batch, None);
     let mut guard = f.acquire(&scope).unwrap();
-    guard
+    let first = guard
         .publish_catalog(&req, |read, bytes| render(&req, read, bytes))
         .unwrap();
+    let head = f.paths.destination.join("catalog-v1.json");
+    let served = fs::read(&head).unwrap();
+    assert_eq!(
+        (blob_digest(&served), served.len() as u64),
+        (first.sha256.clone(), first.size)
+    );
+    let sealed = f.paths.destination.join(&first.path);
+    let mut old_reader = File::open(&head).unwrap();
+    let prior = serde_json::from_slice::<serde_json::Value>(&served).unwrap();
+    let prior_manifest = f
+        .paths
+        .destination
+        .join(prior["archives"][0]["path"].as_str().unwrap());
+    let prior_manifest_bytes = fs::read(&prior_manifest).unwrap();
+    let prior_page = f.paths.destination.join(format!(
+        "generations/first/pages/{}.json",
+        &blob_digest(b"exact page bytes")[7..]
+    ));
+    let prior_page_bytes = fs::read(&prior_page).unwrap();
+    let sidecar = Connection::open(f.paths.control.join(SIDECAR)).unwrap();
+    let enrollment = || -> Vec<u8> {
+        sidecar
+            .query_row("SELECT binding FROM enrollment", [], |r| r.get(0))
+            .unwrap()
+    };
+    let original_binding = enrollment();
     let mut writer = f.accept("pending");
     assert!(
         guard
@@ -242,6 +341,17 @@ fn exact_activation_survives_native_commit_without_owner_reply() {
             .is_err()
     );
     let reservation = pending(&writer).unwrap().unwrap();
+    let objects = guard
+        .archive
+        .read_batch_references(&reservation)
+        .unwrap()
+        .unwrap();
+    let archive_manifest = f.paths.archive.join(&objects.manifest.path);
+    let archive_parquet = f.paths.archive.join(&objects.parquet.path);
+    let pre_ack_bytes = (
+        fs::read(&archive_manifest).unwrap(),
+        fs::read(&archive_parquet).unwrap(),
+    );
     let id = InvocationId {
         run: "run".into(),
         revision: "revision".into(),
@@ -265,32 +375,54 @@ fn exact_activation_survives_native_commit_without_owner_reply() {
         .to_owned();
     let mut stale = SqliteTaskStore::open(&target).unwrap();
     assert!(!active(&stale));
+    assert!(
+        guard
+            .export(1, |_| panic!("incomplete intent must not export"))
+            .is_err()
+    );
+    assert!(
+        guard
+            .publish_catalog(&req, |_, _| panic!("incomplete intent must not publish"))
+            .is_err()
+    );
     drop((guard, writer));
 
-    let outcome = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", CHILD_TEST])
-        .env(CHILD_ENV, f.root.path())
-        .env("RUSTFLOW_TEST_SCOPED_RESTORE_SCOPE", &scope)
-        .output()
-        .unwrap();
-    assert_eq!(outcome.status.code(), Some(CRASH), "{outcome:?}");
+    lose_reply(&f, &scope, "native");
     assert!(matches!(
         stale.register_worker("old-inactive-handle"),
         Err(CommandError::Rejected(Rejection::Inactive))
     ));
     drop(stale);
 
-    let restart = reopen_source(f.paths.clone(), &scope, &f.deployment).unwrap();
-    let handoff = Handoff::reopen(&restart, &target).unwrap();
-    assert_eq!(handoff.incarnation(), pin);
+    assert!(f.acquire(&scope).is_err());
     let exact = SqliteTaskStore::open(&target).unwrap();
     let expected = Deployment {
         namespace: f.deployment.namespace.clone(),
-        incarnation: pin,
+        incarnation: pin.clone(),
     };
     assert!(active(&exact));
     assert_eq!(exact.deployment(), &expected);
+    assert!(with_target(&f, &target, &scope, &expected).is_err());
+    assert_eq!(
+        sidecar
+            .query_row("SELECT count(*) FROM restore_completion", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let restart = reopen_source(f.paths.clone(), &scope, &f.deployment).unwrap();
+    let handoff = Handoff::reopen(&restart, &target).unwrap();
+    assert_eq!(handoff.incarnation(), pin);
     assert!(restore::activate_scoped(&handoff).is_err());
+
+    // A conflicting current root does not get adopted as the restore base.
+    let foreign_head = f.root.path().join("foreign-head");
+    fs::write(&foreign_head, b"unknown current head").unwrap();
+    fs::rename(&foreign_head, &head).unwrap();
+    assert!(handoff.settle().is_err());
+    assert_eq!(fs::read(&head).unwrap(), b"unknown current head");
+    fs::remove_file(&head).unwrap();
+    fs::hard_link(&sealed, &head).unwrap();
 
     // Even a byte-identical active file claiming the exact fresh pin is
     // foreign at the target locator. Keep the genuine inode alive.
@@ -301,6 +433,7 @@ fn exact_activation_survives_native_commit_without_owner_reply() {
     drop(exact);
     let original_inode = f.root.path().join("activated-inode");
     fs::rename(&target, &original_inode).unwrap();
+    assert!(Handoff::reopen(&restart, &original_inode).is_err());
     fs::copy(&original_inode, &target).unwrap();
     let foreign = SqliteTaskStore::open_read_only(&target).unwrap();
     assert!(active(&foreign));
@@ -308,26 +441,34 @@ fn exact_activation_survives_native_commit_without_owner_reply() {
     assert!(handoff.settle().is_err());
     drop(foreign);
     fs::rename(&original_inode, &target).unwrap();
-    assert_eq!(handoff.settle().unwrap(), expected);
     drop(restart);
 
     // Lose the settlement acknowledgement too. The original intent and
     // completion reopen after dropping the guard; no new native history.
-    let restart = reopen_source(f.paths.clone(), &scope, &f.deployment).unwrap();
+    lose_reply(&f, &scope, "completion");
     assert_eq!(
-        Handoff::reopen(&restart, &target)
-            .unwrap()
-            .settle()
+        sidecar
+            .query_row("SELECT count(*) FROM restore_completion", [], |r| r
+                .get::<_, i64>(0))
             .unwrap(),
-        expected
+        1
     );
+    let reopen = |target: &Path| ScopeGuard::rebind(f.paths.clone(), &scope, &f.deployment, target);
+    let mut rebound = reopen(&target).unwrap();
+    assert!(Handoff::begin(&rebound, &f.root.path().join("second.sqlite")).is_err());
     let mut live = SqliteTaskStore::open(&target).unwrap();
     assert_eq!(
         live.conn
-            .query_row("SELECT count(*) FROM deployment_history", [], |r| r
-                .get::<_, u32>(0))
+            .prepare("SELECT incarnation FROM deployment_history ORDER BY sequence")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap(),
-        2
+        [
+            f.deployment.incarnation.clone(),
+            expected.incarnation.clone()
+        ]
     );
     assert_eq!(pending(&live).unwrap().unwrap(), reservation);
     assert_eq!(
@@ -348,16 +489,114 @@ fn exact_activation_survives_native_commit_without_owner_reply() {
         live.claim(&id, &worker, 60_000),
         Err(CommandError::Rejected(Rejection::Stale))
     ));
-    assert!(!active(
-        &SqliteTaskStore::open_read_only(&f.paths.native).unwrap()
-    ));
-    drop(restart);
+    assert_eq!(
+        rebound.export_next(4).unwrap(),
+        Some(objects.manifest.clone())
+    );
+    let acknowledged = live.history_batch(&reservation.batch_id).unwrap().unwrap();
+    assert_eq!(acknowledged.manifest, Some(objects.manifest));
+    assert_eq!(acknowledged.source, reservation.source);
+    assert_eq!(acknowledged.events, reservation.events);
+    assert_eq!(pending(&live).unwrap(), None);
+    assert_eq!(
+        (
+            fs::read(archive_manifest).unwrap(),
+            fs::read(archive_parquet).unwrap()
+        ),
+        pre_ack_bytes
+    );
+
+    let next = request("next", &reservation.batch_id, Some(first.clone()));
+    assert!(
+        rebound
+            .publish_catalog(
+                &request("stale", &reservation.batch_id, None),
+                |_, _| panic!("stale predecessor must not render"),
+            )
+            .is_err()
+    );
+    let next_pin = rebound
+        .publish_catalog(&next, |read, bytes| {
+            assert_eq!(read.deployment, expected);
+            assert_eq!(bytes, std::slice::from_ref(&pre_ack_bytes.0));
+            render(&next, read, bytes)
+        })
+        .unwrap();
+    let next_bytes = fs::read(&head).unwrap();
+    assert_eq!(blob_digest(&next_bytes), next_pin.sha256);
+    assert_ne!(next_bytes, served);
+    let mut old_bytes = Vec::new();
+    old_reader.read_to_end(&mut old_bytes).unwrap();
+    assert_eq!(old_bytes, served);
+    assert_eq!(fs::read(sealed).unwrap(), served);
+    assert_eq!(fs::read(prior_manifest).unwrap(), prior_manifest_bytes);
+    assert_eq!(fs::read(&prior_page).unwrap(), prior_page_bytes);
+    let sidecar_path = f.paths.control.join(SIDECAR);
+    let facts_before_read = fs::read(&sidecar_path).unwrap();
+    let report = rebound.retention_after_rebind(&first).unwrap();
+    assert_eq!(report.previous.root, first);
+    assert_eq!(report.head.root, next_pin);
+    assert_eq!(
+        report.previous.pages[0].path,
+        prior_page
+            .strip_prefix(&f.paths.destination)
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(report.previous.archives[0].batch.source, f.deployment);
+    assert_eq!(report.head.archives[0].batch, acknowledged);
+    assert!(matches!(report.pending_export, PendingExport::Absent));
+    let wrong = ObjectPin {
+        sha256: blob_digest(b"wrong observed pin"),
+        ..first.clone()
+    };
+    assert!(rebound.retention_after_rebind(&wrong).is_err());
+    assert_eq!(fs::read(sidecar_path).unwrap(), facts_before_read);
+    assert_eq!(enrollment(), original_binding);
+    for (table, count) in [
+        ("restore_intent", 1),
+        ("restore_completion", 1),
+        ("catalog_completion", 2),
+    ] {
+        assert_eq!(
+            sidecar
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            count
+        );
+    }
+    let original = SqliteTaskStore::open_read_only(&f.paths.native).unwrap();
+    assert!(!active(&original));
+    assert_eq!(original.deployment(), &f.deployment);
+    assert_eq!(pending(&original).unwrap().as_ref(), Some(&reservation));
+    drop((rebound, live));
+
+    // After progress, reopen doesn't demand the pre-restore head or a still
+    // pending reservation. A renamed original inode and an independent active
+    // copy remain ineligible.
+    let alternate = f.root.path().join("alternate.sqlite");
+    let mut other = SqliteTaskStore::restore_inactive(&f.paths.native, &alternate).unwrap();
+    assert_ne!(other.activate_restored().unwrap(), expected);
+    assert!(reopen(&alternate).is_err());
+    fs::rename(&target, &original_inode).unwrap();
+    assert!(reopen(&original_inode).is_err());
+    assert!(reopen(&target).is_err());
+    fs::rename(&original_inode, &target).unwrap();
+    assert_eq!(
+        reopen(&target)
+            .unwrap()
+            .publish_catalog(&next, |_, _| panic!("completed successor must not render"))
+            .unwrap(),
+        next_pin
+    );
     assert!(with_target(&f, &target, &scope, &expected).is_err());
 }
 
 #[test]
 fn original_inactive_target_and_unrecorded_candidate_are_required() {
-    let f = Fixture::new();
+    let f = fixture();
     let scope = f.enroll().unwrap();
     let guard = f.acquire(&scope).unwrap();
     let target = f.root.path().join("target.sqlite");
@@ -396,7 +635,7 @@ fn original_inactive_target_and_unrecorded_candidate_are_required() {
 
 #[test]
 fn pending_intent_can_activate_exact_inactive_target_after_reopen() {
-    let f = Fixture::new();
+    let f = fixture();
     let scope = f.enroll().unwrap();
     let target = f.root.path().join("target.sqlite");
     let pin = {
@@ -420,7 +659,7 @@ fn pending_intent_can_activate_exact_inactive_target_after_reopen() {
 
 #[test]
 fn same_target_activated_outside_intent_cannot_settle() {
-    let f = Fixture::new();
+    let f = fixture();
     let scope = f.enroll().unwrap();
     let guard = f.acquire(&scope).unwrap();
     let target = f.root.path().join("target.sqlite");
@@ -431,4 +670,14 @@ fn same_target_activated_outside_intent_cannot_settle() {
         .unwrap();
     assert_ne!(handoff.incarnation(), foreign.incarnation);
     assert!(handoff.settle().is_err());
+    let sidecar = Connection::open(f.paths.control.join(SIDECAR)).unwrap();
+    assert_eq!(
+        sidecar
+            .query_row("SELECT count(*) FROM restore_completion", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(guard);
+    assert!(ScopeGuard::rebind(f.paths.clone(), &scope, &f.deployment, &target).is_err());
 }

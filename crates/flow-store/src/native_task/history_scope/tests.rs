@@ -19,10 +19,15 @@ struct Fixture {
     root: Scratch,
     paths: Locators,
     deployment: Deployment,
+    format: SidecarFormat,
 }
 
 impl Fixture {
     fn new() -> Self {
+        Self::new_format(SidecarFormat::Managed)
+    }
+
+    fn new_format(format: SidecarFormat) -> Self {
         let root = Scratch::new("history-scope");
         let paths = Locators {
             native: root.path().join("native.sqlite"),
@@ -39,15 +44,28 @@ impl Fixture {
             root,
             paths,
             deployment,
+            format,
         }
     }
 
     fn enroll(&self) -> Result<String> {
-        enroll(self.paths.clone(), &self.deployment)
+        match self.format {
+            SidecarFormat::Managed => enroll(self.paths.clone(), &self.deployment),
+            SidecarFormat::RestoreFixture => {
+                enroll_format(self.paths.clone(), &self.deployment, self.format)
+            }
+        }
     }
 
     fn acquire(&self, scope: &str) -> Result<ScopeGuard> {
-        ScopeGuard::acquire(self.paths.clone(), scope, &self.deployment)
+        match self.format {
+            SidecarFormat::Managed => {
+                ScopeGuard::acquire(self.paths.clone(), scope, &self.deployment)
+            }
+            SidecarFormat::RestoreFixture => {
+                ScopeGuard::acquire_format(self.paths.clone(), scope, &self.deployment, self.format)
+            }
+        }
     }
 
     fn accept(&self, task: &str) -> SqliteTaskStore {
