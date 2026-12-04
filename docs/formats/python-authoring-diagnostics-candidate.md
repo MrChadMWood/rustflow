@@ -26,6 +26,14 @@ error. Missing instruction ranges or a dynamic first call do not produce
 guessed related locations. A loop can truthfully have identical source ranges
 for both construction occurrences.
 
+For two distinct task paths that produce the same asset key, the SDK reports
+`DUPLICATE_ASSET_DECLARATION` while assembling the Definition. When both
+construction calls were observed, the same range machinery attributes the
+later and first producers and supplies `asset_key`, `task_path` and
+`related_task_path`. Native checks the proposed key and distinct paths and
+verifies the ranges against the retained bytes; it does not independently
+re-evaluate the factory to establish semantic attribution.
+
 The private AUTHORING_REJECTED frame carries an optional diagnostic and explicit
 boolean omission flag. The same source/environment/launch binding checks remain
 mandatory. Native `flow-core::authoring_diagnostic` validates the finite reason,

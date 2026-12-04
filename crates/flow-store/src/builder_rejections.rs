@@ -199,6 +199,8 @@ fn report(
         return Err(Error("CORRUPT_STORE"));
     }
     let prepared_origins = spans.iter().any(|span| span.get("source_origin").is_some())
+        || value["details"].get("asset_key").is_some()
+        || (value["code"] == "DUPLICATE_ASSET_DECLARATION" && !spans.is_empty())
         || (value["code"] == "GRAPH_CYCLE" && !spans.is_empty());
     if prepared_origins {
         retained_origins(c, p, start, sequence, value)?;
@@ -240,6 +242,7 @@ fn report(
             "source_location_status",
             "task_path",
             "related_task_path",
+            "asset_key",
             "cycle_paths",
         ];
         if fields.keys().any(|name| !allowed.contains(&name.as_str()))
@@ -412,7 +415,7 @@ pub(super) fn retained_origins(
 ) -> Result<(Value, Vec<flow_model::source::CapturedSource>), Error> {
     if !matches!(
         report["code"].as_str(),
-        Some("INVALID_AUTHORING_DEFINITION" | "GRAPH_CYCLE")
+        Some("INVALID_AUTHORING_DEFINITION" | "DUPLICATE_ASSET_DECLARATION" | "GRAPH_CYCLE")
     ) || report["source_spans"]
         .as_array()
         .is_none_or(|spans| spans.is_empty())
@@ -442,7 +445,10 @@ pub(super) fn retained_origins(
         flow_core::authoring_diagnostic::validate_retained_cycle(report, &mapping, &captures, p)?
     } else {
         flow_core::authoring_diagnostic::validate_prepared(
-            Error("INVALID_AUTHORING_DEFINITION"),
+            report["code"]
+                .as_str()
+                .and_then(flow_core::authoring_diagnostic::public_code)
+                .ok_or(Error("CORRUPT_STORE"))?,
             &private,
             &object!(false),
             capture,

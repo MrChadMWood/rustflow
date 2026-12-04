@@ -20,6 +20,7 @@ pub fn rejection_code(code: &str) -> Option<Error> {
         "UNSUPPORTED_AUTHORING_CODEC" => "UNSUPPORTED_AUTHORING_CODEC",
         "AUTHORING_RESOURCE_LIMIT" => "RESOURCE_LIMIT",
         "INVALID_AUTHORING_DEFINITION" => "INVALID_AUTHORING_DEFINITION",
+        "DUPLICATE_ASSET_DECLARATION" => "DUPLICATE_ASSET_DECLARATION",
         _ => return None,
     }))
 }
@@ -65,6 +66,22 @@ pub fn validate(
     validate_prepared(code, diagnostic, omitted, capture, profile).map(|result| result.0)
 }
 
+fn diagnostic_task_path<'a>(
+    value: &'a Value,
+    profile: &OperationalProfile,
+) -> Result<&'a str, Error> {
+    let path = value
+        .as_str()
+        .filter(|path| path.len() <= 1024 && path.is_ascii())
+        .ok_or(Error("INVALID_BUILDER_PROPOSAL"))?;
+    for segment in path.split('/') {
+        if identity::normalized_identifiers(&[segment.into()], profile.limits)?[0] != segment {
+            return Err(Error("INVALID_BUILDER_PROPOSAL"));
+        }
+    }
+    Ok(path)
+}
+
 /// Module bytes are derived from the retained root, never supplied by the worker.
 /// The caller may persist these captures only after normal builder quiescence.
 pub fn validate_prepared(
@@ -91,24 +108,38 @@ pub fn validate_prepared(
     if diagnostic["kind"] == "BLUEPRINT_EXPANSION_ERROR_V1" {
         return crate::blueprint::validate_diagnostic(code, diagnostic, capture, profile);
     }
-    exact_fields(
-        diagnostic
-            .as_object()
-            .ok_or(Error("INVALID_BUILDER_PROPOSAL"))?,
-        &["kind", "task_path", "primary", "first"],
-    )?;
-    if code != Error("INVALID_AUTHORING_DEFINITION") || diagnostic["kind"] != "DUPLICATE_TASK_PATH"
-    {
-        return Err(Error("INVALID_BUILDER_PROPOSAL"));
-    }
-    let path = diagnostic["task_path"]
-        .as_str()
+    let fields = diagnostic
+        .as_object()
         .ok_or(Error("INVALID_BUILDER_PROPOSAL"))?;
-    if path.len() > 1024 || !path.is_ascii() {
-        return Err(Error("INVALID_BUILDER_PROPOSAL"));
-    }
-    for segment in path.split('/') {
-        if identity::normalized_identifiers(&[segment.into()], profile.limits)?[0] != segment {
+    let path = diagnostic_task_path(&diagnostic["task_path"], profile)?;
+    match (code.0, diagnostic["kind"].as_str()) {
+        ("INVALID_AUTHORING_DEFINITION", Some("DUPLICATE_TASK_PATH")) => {
+            exact_fields(fields, &["kind", "task_path", "primary", "first"])?;
+        }
+        ("DUPLICATE_ASSET_DECLARATION", Some("DUPLICATE_ASSET_PRODUCER")) => {
+            exact_fields(
+                fields,
+                &[
+                    "kind",
+                    "task_path",
+                    "related_task_path",
+                    "asset_key",
+                    "primary",
+                    "first",
+                ],
+            )?;
+            let first_path = diagnostic_task_path(&diagnostic["related_task_path"], profile)?;
+            if first_path == path {
+                return Err(Error("INVALID_BUILDER_PROPOSAL"));
+            }
+            let key: flow_model::asset::AssetKey =
+                serde_json::from_value(diagnostic["asset_key"].clone())
+                    .map_err(|_| Error("INVALID_BUILDER_PROPOSAL"))?;
+            flow_model::asset_graph::key_id(&key, profile.limits)?;
+            output["details"]["asset_key"] = diagnostic["asset_key"].clone();
+            output["details"]["related_task_path"] = first_path.into();
+        }
+        _ => {
             return Err(Error("INVALID_BUILDER_PROPOSAL"));
         }
     }
@@ -346,6 +377,10 @@ pub fn retained_rejection_map(
     }
     let diagnostic = if cycle {
         Value::Null
+    } else if report["code"] == "DUPLICATE_ASSET_DECLARATION" {
+        json!({"kind":"DUPLICATE_ASSET_PRODUCER","task_path":path,
+            "related_task_path":report["details"]["related_task_path"],
+            "asset_key":report["details"]["asset_key"],"primary":private[0],"first":private[1]})
     } else {
         json!({"kind":"DUPLICATE_TASK_PATH","task_path":path,"primary":private[0],"first":private[1]})
     };
