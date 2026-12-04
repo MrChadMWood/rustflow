@@ -9,6 +9,8 @@ const OPERATION: &str = "first-tick";
 #[cfg(feature = "sqlite-mapped-claim-candidate")]
 #[path = "persistent_fixture.rs"]
 mod persistent_fixture;
+#[cfg(feature = "sqlite-mapped-result-candidate")]
+pub(in crate::native_task) use persistent_fixture::PreparedMappedResult;
 
 fn native_path() -> std::path::PathBuf {
     std::env::var_os("RF_MAPPED_ORIGIN_CLAIM_DATABASE")

@@ -1,4 +1,4 @@
-//! Format-74 read-side integrity, not origin authentication or dispatch.
+//! Mapped read-side integrity, not origin authentication or dispatch.
 use super::*;
 
 /// Passive provenance only: intentionally not a Fence or an Admission.
@@ -8,6 +8,7 @@ pub(super) struct ClaimHistory {
     pub(super) worker: String,
     pub(super) generation: i64,
     pub(super) held: bool,
+    pub(super) accepted: bool,
 }
 
 pub(in crate::native_task) fn validate_attachment(conn: &Connection) -> Result<()> {
@@ -26,6 +27,7 @@ pub(in crate::native_task) fn validate_attachment(conn: &Connection) -> Result<(
         .ok_or(CommandError::Format)?;
     // Examine both sides of the join. External modification may have disabled
     // foreign keys; even an exact DDL catalog must not admit a half-join.
+    let allowed_acceptance = cfg!(feature = "sqlite-mapped-result-candidate");
     let bad: bool = conn.query_row(
         "SELECT EXISTS (
             SELECT 1 FROM invocation i WHERE i.run GLOB 'mapped-run-v1:*'
@@ -38,9 +40,11 @@ pub(in crate::native_task) fn validate_attachment(conn: &Connection) -> Result<(
                             WHERE (m.run,m.revision,m.task) = (s.run,s.revision,s.task))
             UNION ALL SELECT 1 FROM write_reservation r WHERE r.run GLOB 'mapped-run-v1:*'
             AND NOT EXISTS (SELECT 1 FROM mapped_admission m WHERE m.run = r.run)
-            UNION ALL SELECT 1 FROM accepted WHERE run GLOB 'mapped-run-v1:*'
+            UNION ALL SELECT 1 FROM accepted a WHERE a.run GLOB 'mapped-run-v1:*'
+            AND (NOT ?1 OR NOT EXISTS (SELECT 1 FROM mapped_admission m
+                     WHERE (m.run,m.revision,m.task) = (a.run,a.revision,a.task)))
         )",
-        [],
+        [allowed_acceptance],
         |r| r.get(0),
     )?;
     if bad {
@@ -92,7 +96,7 @@ pub(super) fn validate_join(
     let pins: bool = conn.query_row(
         &format!(
             "SELECT ({}) IS TRUE FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-            super::super::CLAIM_ROW
+            super::super::claim_row()
         ),
         params![id.run, id.revision, id.task],
         |r| r.get(0),
@@ -104,7 +108,7 @@ pub(super) fn validate_join(
         "SELECT a.id,a.worker,r.generation,
              (a.epoch = 1 AND (a.revision,a.task,a.deployment) = (?2,?3,?4)
               AND a.state = ?5 AND a.dispatch_gate IS NULL AND a.placement_revision IS NULL
-              AND a.named_input IS NULL AND r.epoch = 1 AND r.released = 0
+              AND a.named_input IS NULL AND r.epoch = 1 AND r.released = ?6
               AND (r.revision,r.task) = (?2,?3)
               AND EXISTS (SELECT 1 FROM worker w WHERE w.incarnation = a.worker AND w.deployment = ?4)
               AND EXISTS (SELECT 1 FROM deployment_history h
@@ -116,12 +120,20 @@ pub(super) fn validate_join(
          WHERE (i.run,i.revision,i.task) = (?1,?2,?3)",
     )?;
     let held = stored.state == "held";
+    let accepted = cfg!(feature = "sqlite-mapped-result-candidate") && stored.state == "accepted";
     let mut rows = stmt.query(params![
         id.run,
         id.revision,
         id.task,
         deployment.incarnation,
-        if held { "held" } else { "dispatch" },
+        if held {
+            "held"
+        } else if accepted {
+            "accepted"
+        } else {
+            "dispatch"
+        },
+        accepted,
     ])?;
     let row = rows.next()?.ok_or(CommandError::Format)?;
     let history = match (
@@ -140,11 +152,22 @@ pub(super) fn validate_join(
                 worker,
                 generation,
                 held,
+                accepted,
             })
         }
         _ => return Err(CommandError::Format),
     };
     if rows.next()?.is_some() {
+        return Err(CommandError::Format);
+    }
+    #[cfg(feature = "sqlite-mapped-result-candidate")]
+    if let Some(history) = &history {
+        super::result::terminal(conn, deployment, id, history)?;
+    } else if conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM accepted WHERE run = ?1)",
+        [&id.run],
+        |r| r.get::<_, bool>(0),
+    )? {
         return Err(CommandError::Format);
     }
     Ok(history)

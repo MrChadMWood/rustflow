@@ -166,10 +166,20 @@ const FORMAT_VERSION: i32 = 73;
     feature = "sqlite-mapped-claim-candidate",
     not(any(
         feature = "sqlite-deferral-candidate",
-        feature = "sqlite-mapped-admission-candidate"
+        feature = "sqlite-mapped-admission-candidate",
+        feature = "sqlite-mapped-result-candidate"
     ))
 ))]
 const FORMAT_VERSION: i32 = 74;
+#[cfg(all(
+    target_os = "linux",
+    feature = "sqlite-mapped-result-candidate",
+    not(any(
+        feature = "sqlite-deferral-candidate",
+        feature = "sqlite-mapped-admission-candidate"
+    ))
+))]
+const FORMAT_VERSION: i32 = 75;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 fn install_schema(conn: &Connection) -> Result<()> {

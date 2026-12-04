@@ -70,6 +70,17 @@ activation, runtime dispatch, completion and generic hold release remain
 refused. Format 73 remains admission-only; neither format has a production
 authority mint or a runner/CLI/SDK selector.
 
+### Private SQLite mapped fixed result (format 75)
+
+Linux `flow-store/sqlite-mapped-result-candidate` selects a distinct, fresh
+format for the [private fixed managed result fixture](../mapped-claim-contract.md#private-fixed-managed-result-format-75).
+A test-only child computes one integer from exact selected bytes, and the
+original live claim can accept that bundle through the shared native
+transaction. The receipt, result, event, terminal lifecycle and release of the
+original reservation commit together. Reopen observes the original receipt
+without granting authority. Formats 70, 72, 73 and 74 do not attach format 75;
+no default, installed, public, restore or generic mapped completion route changes.
+
 ### SQLite shared resource admission (R32-S24)
 
 For a native ordinary task requiring both placement and exclusion, a trusted

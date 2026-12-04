@@ -329,8 +329,12 @@ impl SqliteTaskStore {
             let managed_named_consumer = false;
             #[cfg(not(target_os = "linux"))]
             let consumer_origin = false;
-            let origin = scalar_origin || named_origin || consumer_origin;
-            if private_task != (private.is_some() && !scalar_origin)
+            #[cfg(all(test, target_os = "linux", feature = "sqlite-mapped-result-candidate"))]
+            let mapped = matches!(private, Some(PrivateAuthority::MappedResult(_)));
+            #[cfg(not(all(test, target_os = "linux", feature = "sqlite-mapped-result-candidate")))]
+            let mapped = false;
+            let origin = scalar_origin || named_origin || consumer_origin || mapped;
+            if private_task != (private.is_some() && !scalar_origin && !mapped)
                 || super::executable_origin::guarded(tx, &fence.invocation)? != origin
                 || (origin && (capture.is_some() || confirmation.is_some() || local_artifact != managed_named_consumer))
             {
@@ -468,7 +472,9 @@ impl SqliteTaskStore {
             }
             let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
             super::checkpoint::validate_advance(tx, completion, capture, batch_digest.as_deref())?;
-            super::write_scope::finish(tx, completion)?;
+            if !mapped {
+                super::write_scope::finish(tx, completion)?;
+            }
             let id = &fence.invocation;
             let cutoff_accepted_at_ms = if lease.cutoff.is_some() {
                 let at = now(tx)?;
@@ -482,7 +488,7 @@ impl SqliteTaskStore {
             if let (Some(contract), Some(named)) = (&named_contract, &named) {
                 named.check_verified(contract).map_err(CommandError::Artifact)?;
             }
-            if named.is_some() || consumer_origin {
+            if named.is_some() || consumer_origin || mapped {
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
             // The accepted-row insert also appends the outbox event via the schema
@@ -493,6 +499,12 @@ impl SqliteTaskStore {
                 params![completion.commit, id.run, id.revision, id.task, fence.epoch,
                     completion.status == OutcomeStatus::Succeeded, completion.outcome, bytes, capture.is_some(), bytes.is_some(), consumed, cutoff_accepted_at_ms, named.is_some(), link],
             )?;
+            // The private mapped format cannot release with no terminal row.
+            // Keep both operations (and their structural joins) in this same
+            // native acceptance transaction; all other routes keep their order.
+            if mapped {
+                super::write_scope::finish(tx, completion)?;
+            }
             if let Some(confirmation) = confirmation {
                 super::consumption::record(tx, &completion.commit, confirmation)?;
             }

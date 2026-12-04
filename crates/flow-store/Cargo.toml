@@ -23,6 +23,7 @@ sqlite-deferral-candidate = []
 # Nondefault native Linux SQLite format 73. No dispatch or installed route.
 sqlite-mapped-admission-candidate = []
 sqlite-mapped-claim-candidate = []
+sqlite-mapped-result-candidate = ["sqlite-mapped-claim-candidate"]
 
 [lints]
 workspace = true

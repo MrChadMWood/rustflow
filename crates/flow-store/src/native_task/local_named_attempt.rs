@@ -154,6 +154,8 @@ pub(super) enum Authority<'a> {
     },
     Consumer(&'a LocalNamedConsumer),
     ExecutableOrigin(&'a LocalExecutableAttempt<'a>),
+    #[cfg(all(test, feature = "sqlite-mapped-result-candidate"))]
+    MappedResult(&'a super::mapped_admission::PreparedMappedResult<'a>),
 }
 impl Authority<'_> {
     pub(super) fn check(
@@ -166,6 +168,14 @@ impl Authority<'_> {
         replay: bool,
     ) -> Result<Option<Vec<u8>>> {
         match self {
+            #[cfg(all(test, feature = "sqlite-mapped-result-candidate"))]
+            Self::MappedResult(result) => {
+                if contract.is_some() || named.is_some() || replay {
+                    return Err(Rejection::Conflict.into());
+                }
+                result.check(tx, completion, ordinary)?;
+                Ok(None)
+            }
             Self::Producer(attempt) => {
                 if attempt.admission.fence != completion.fence
                     || Some(&attempt.contract) != contract
