@@ -457,10 +457,11 @@ definitively missing directory entry matches `absent`.
    protected.
 4. **Reserve and ACK.** Hold the same guard across `reserve_history`,
    `HistoryArchive::publish` and ACK using the enrolled archive handle.
-   The native reservation is durable before any file write; do not
-   duplicate it in the sidecar. No visible manifest is a valid pending
-   state, not evidence that no bytes were written. Catalog capture accepts
-   only ACKed pins, not a pre-ACK recovery read.
+   The native reservation is durable before any file write and remains the
+   authority for membership and ACK; the restore intent below binds evidence
+   about it, not a second reservation. No visible manifest is a valid pending
+   state, not evidence that no bytes were written. Catalog capture accepts only
+   ACKed pins, not a pre-ACK recovery read.
 
 **Inactive restore preflight (offline fixture only).** Under the guard, refuse
 unresolved switches before deactivation and verify the served head against the
@@ -475,39 +476,81 @@ manifest is present, verify its references without publishing or ACKing it.
 Preserve the sidecar rather than copying it with, or rolling it back to,
 a SQL snapshot.
 
-**Exact activation join (offline fixture only).** Ordinary
-`activate_restored` still chooses a fresh incarnation inside the native
+**Exact activation and rebind (explicit offline unit-test fixture only).**
+Only the fixture constructor enrolls a fresh sidecar at `user_version=3`
+with `restore_intent` and `restore_completion`. Normal enrollment, acquire,
+and retention reporting still use sidecar 2, even in a unit-test binary.
+Neither sidecar reader adopts the other's format. These version markers are
+unrelated to native SQLite format 70 or the separately built 72/73 feature
+formats; no native schema or restore eligibility changes here.
+
+Ordinary `activate_restored` still chooses a fresh incarnation inside the native
 transaction and returns it after commit; it accepts no caller pin. For the
-fixture, the owner instead allocates a fresh pin before activation and writes
-and syncs a private intent under the destination lock. It binds the durable
-enrollment (including the exact source locator, inode and deployment), exact
-target locator and device/inode, and intended deployment. The native executor
+fixture, the owner instead allocates a fresh pin before activation and appends
+one private intent under the destination lock, with SQLite FULL sync and a
+control-directory sync. It binds the digest of durable enrollment (including
+the exact source locator, inode and deployment), the target locator, parent,
+device/inode and managed marker, the intended deployment, the last completed
+head pin (or absence), and the original pending reservation (batch ID, digest
+of exact rows and any visible manifest/Parquet pins). The native executor
 accepts only a handoff constructed by that fixture and borrowed from the held
 lock, not a caller-supplied native handle or pin. It uses the same `IMMEDIATE`
 activation transaction and mutation helper as ordinary restore: check the old
-inactive deployment, schema, history and unsupported routes, reject an already
-recorded incarnation, hold uncertain prior work, then commit the exact fresh
-pin and generation floor together. Old handles remain fenced.
+inactive deployment, schema, history and unsupported routes, recheck the
+retained root/batch bindings and pending reservation against that transaction,
+reject an already recorded incarnation, hold uncertain prior work, then
+commit the exact fresh pin and generation floor together. Old handles remain
+fenced.
 
 On restart, the owner reopens the exact intent under the same lock and requires
 the original source to remain inactive. The exact inactive target can consume
 that intent; the exact target already active at the precommitted deployment,
-with retained native history and references, can settle without activating
-again. The fixture exits a separate process after real native commit but
-before owner confirmation. A byte-identical active file at the intended
+with retained native history and references, can append one completion keyed
+by the intent digest without activating again. Separate fixture processes exit
+after the native commit and after the sidecar completion commit, each before
+owner confirmation. A byte-identical active file at the intended
 pathname still cannot settle if its inode differs; neither can the original
 inode activated under any other pin. An inactive copy left before intent has
 no activation authority. The fixture relies on the trusted owner to exclude
 concurrent raw lifecycle operations and keep the target private from workers.
 
-The fixture's intent and completion files are not a sidecar schema or an
-enrolled rebind. Format 2 still binds the original pathname, inode and
-deployment. The next production decision is how to retain the scoped intent
-and completion in the sidecar, and select the authoritative replacement on
-reopen without editing or losing the original registration and catalog
-history. Until that decision and its real recovery route are implemented,
-managed restore stays disabled: neither ordinary native activation nor
-fixture settlement grants managed export, publication or worker admission.
+After settlement, fixture reopen returns a guard for the exact active target
+while keeping the original enrollment, inactive source, archive and
+destination lock. It does not require the restore-time reservation to remain
+pending or the restore-time root to remain current. The current export path
+ACKs that reservation in the target without changing its original source or
+object bytes. The current expected-head publisher can then switch from the
+pre-restore root to a new generation captured under the new incarnation.
+The existing passive retention verifier checks both completed roots against
+their respective capture incarnations; only the exact predecessor bound by
+the restore intent may cross that boundary. It checks the sealed old root,
+pages, manifest copy and original archive pins. Neither the bound predecessor
+nor the append-only facts confer reader leases or reclamation authority.
+Old captures remain readable, but are not new capture or switch authority for
+the rebound publisher.
+
+**Next consumer contract (not an activation grant).** Supply the original
+trusted `Locators`, scope ID and old `Deployment`, and the exact preselected
+target locator. Open the original enrollment under its destination lock
+and load the canonical intent and digest-linked completion from the same
+control inode; never choose a target or fresh incarnation from a native
+activation reply, a scan of active files, or the served catalog. Before
+completion admit only the exact inactive target for activation, or the exact
+active target at the precommitted pin for settlement with the unchanged
+expected head and reservation. After completion select only the bound active
+target; check future catalog operations against their own registered
+predecessor/candidate. Keep writer and reader selection consistent and fail
+closed on missing or contradictory evidence. Preserve the source,
+enrollment, archived objects and all generations.
+
+To enable this in production, the native lifecycle and managed-history
+owners must agree on who excludes raw restore/activate and worker startup
+throughout the handoff and selects the replacement on every reopen. They
+must also define recovery custody for interruption before intent append
+(possibly an inactive source and copied file, but no activation grant) and
+approve the production sidecar contract. Format 2 cannot express this
+authority; a normal scope cannot reopen the fixture and neither ordinary
+native activation nor the fixture authorizes any installed route.
 
 ### Ordered producer/consumer example
 
@@ -525,7 +568,8 @@ fixture settlement grants managed export, publication or worker admission.
    A trusted offline reader verifies sealed `G1` against its retained pin,
    matches the manifest copy by digest and size to `B1`'s SQL pin, and
    decodes it to find the original Parquet pin.
-3. **Future handoff:** Reserve `B3`, publish its manifest and lose the process before ACK.
+3. **Private fixture handoff:** Reserve `B3`, publish its manifest and lose
+   confirmation before ACK.
    After controlled inactive copy and activation to `I2`, reopen the same
    scope and archive. The outstanding SQL reservation is still
    `(I1, B3, exact members)`. Verify the existing bytes and typed rows,
@@ -533,6 +577,20 @@ fixture settlement grants managed export, publication or worker admission.
    catalog publication uses `I2` and the registered predecessor `G2`.
 
 ## Focused verification
+
+Run the private restore composition and ordinary sidecar controls serially:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::history_scope::tests:: -- --test-threads=1
+```
+
+The same selector can be run in separate builds with
+`--features sqlite-deferral-candidate` or
+`--features sqlite-mapped-admission-candidate` to check that sidecar selection
+does not change or stand in for the native format. The handoff input is an
+ordinary test store, not admitted deferral or mapped work.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib --bins -- \
@@ -553,9 +611,11 @@ run's batch. Legacy composition also checks unregistered success and
 refusal. The `restore_handoff` fixtures additionally check inactive SQL copy,
 catalog and pending-batch preservation, refusal before deactivation for an
 unresolved switch or unregistered head, exact activation from durable intent,
-crash after native commit, and settlement without adopting a foreign inode
-or activating twice. They do not prove a production rebind to a fresh
-scoped authority, physical power loss, HTTP deployment,
+crash after native commit, and settlement without adopting a foreign
+incarnation, inode or head or activating twice. The opt-in format-3 journey
+also checks exact export ACK, successor publication, passive retention
+verification and the still-open old root descriptor. These tests do not
+prove a production rebind, physical power loss, HTTP deployment,
 reclamation or the full R32-M5-03/M5-04 exits.
 
 ```sh

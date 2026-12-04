@@ -111,7 +111,7 @@ pub(super) fn activate_scoped(
     handoff: &super::history_scope::restore_handoff::Handoff<'_>,
 ) -> Result<Deployment> {
     let mut target = handoff.open_inactive_target()?;
-    target.activate_inactive(|_| Ok(handoff.incarnation().into()), || handoff.verify())
+    target.activate_inactive(|tx| handoff.activation_pin(tx), || handoff.verify())
 }
 
 pub(super) fn copy_snapshot<T>(
