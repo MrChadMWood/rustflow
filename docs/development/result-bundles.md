@@ -251,49 +251,55 @@ destination consumption. Ordinary materialization does not advance a checkpoint.
 
 ### Private provisional-yield handoff (R32-P07)
 
-The local source planner and the general Python SDK reject generator task
-declarations. The local subprocess executes a synchronous task and, for a
-required materialization batch, accepts only a terminal dict with the exact
-declared asset keys and byte values. The coordinator independently checks the
-bounded terminal frame before installing artifacts and calling
-`complete_local_materializations`. The captured SDK worker also runs a callable
-once and validates declared return slots; its separate `TASK_COMPLETION` frame
-is not a semantic-yield consumer or the local native materialization path.
-Neither supplies an iterator consumer or per-yield message.
+The source-only Linux/SQLite candidate replaces the wrapper used in `cbcbde51`
+with a synchronous generator task authored as
+`@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")`. The flow-cli
+`sqlite-semantic-yield-candidate` build feature and the private first argument
+`flow-local materialize --semantic-yield-candidate` are both required. The
+private SDK `_semantic_yield_plan(source_text)` builds an ordinary version-1
+materialization plan with the literal mode on the producer task. It permits
+one no-input root with two to four required byte slots, standalone or with
+ordinary `after` followers in the existing bounded materialization DAG. The
+general SDK and default local planning/dispatch still refuse generator tasks.
 
-The private Linux/SQLite `provisional_yield_fixture` exercises the earliest
-reusable seam: a synchronous `@task(assets=...)` calls a real, trusted Python
-generator through a test-only collector. Each `(asset key, bytes)` record is
-buffered in the child, not sent to the coordinator. The collector rejects
-duplicate keys before a dict could overwrite them and enforces the existing
-four-output/2 KiB aggregate preview ceilings without refreshing either budget.
-On normal exhaustion it returns the dict to the unmodified worker, which still
-enforces the exact required set. A later exception never hands off that dict,
-even if the generator yielded every required record.
+The native caller checks SQLite and the ordinary all-required batch shape
+before touching the database or CAS. The existing static source verifier
+re-derives the exact declarations. The canonical plan digest binds both the
+source and literal mode to the existing revision, definition and output
+bindings. The ordinary supervised Python child independently replans the same
+source and requires the selected producer's existing `materialization_assets`
+to match the declaration exactly. The request and reply framing, claim and
+native acceptance command are unchanged; this mode is not inferred from an
+ordinary return that happens to be an iterator.
 
-The fixture observes the live attempt from a separate SQLite reader after the
-complete batch has been buffered: no receipt, outbox event, or installed CAS
-object yet. After the exception, reopening the store finds one failed receipt
-and its outcome event, no bundle, materialization, check or CAS object, and
-native admission still denies the required-success follower. Duplicate yield,
-one byte over the aggregate ceiling, and incomplete normal exhaustion also fail
-without acceptance of any outputs. Normal exhaustion with the same complete
-batch at the ceiling gives one native success receipt for both exact outputs,
-one event and the verified CAS bytes; the native dependency then admits the
-ordinary follower. This is check-free materialization evidence, not a test of
-yielded check authoring, process loss, or rollback of user effects.
+The worker accepts exact `(str, bytes)` tuple records. Slot membership and
+uniqueness bound the count at declaration size; one 2 KiB aggregate budget
+applies across the whole iteration. Duplicate, unknown, missing, mistyped
+or over-budget records fail the task. Uncaught ordinary exceptions discard the
+entire in-memory batch even after its last required record. The generator's
+return value is not a record. Only complete normal exhaustion produces the
+existing terminal outputs frame. The coordinator independently validates it
+before installing bytes and calling `complete_local_materializations`. The
+SQLite receipt, bundle, materializations and outbox outcome are accepted
+together; CAS installation is not part of that transaction.
 
-**Production decision still required.** Bind synchronous semantic generation
-explicitly to a validated semantic output declaration in supported authoring
-and carry that choice with the reviewed executable to the ordinary worker.
-The worker, not a user wrapper or the native store, must own iteration,
-validation against the admitted slots, the aggregate staging budget, and
-discard on task exception. Hand off only after normal exhaustion and final
-validation. Use the same terminal batch path for this bounded byte case; broader
-semantic records (including exact-version checks) need an agreed typed adapter
-to the existing bundle contract. Do not infer semantic generation from an
-arbitrary ordinary return or turn yields into checkpoint commits. Until those
-authoring and worker changes are agreed and tested, keep the public refusal.
+`semantic_yield_materialization` uses the source SDK planner, actual source-built
+`flow-local`, supervised Python worker and native SQLite acceptance. The producer
+reads from a separate SQLite connection after both yields and sees only the
+in-flight attempt, with no receipt, event or CAS objects. Yield then raise
+leaves one failed receipt and event, no bundle, materializations, checks or CAS
+objects, and native claim still refuses the follower. Normal exhaustion at the
+limit publishes both exact CAS payloads in one accepted batch; an ordinary
+follower then starts with producer acceptance already visible. Additional
+controls exercise malformed records, declaration/slot substitution, default and
+PostgreSQL refusal, and generators without the decorator opt-in.
+
+No installed or public activation follows from this evidence. Review the
+public authoring and deployment enablement contract and qualify the exact
+installed journey before exposing it. Broader semantic records (including
+exact-version checks), other materialization modes and PostgreSQL are outside
+this candidate and require separate decisions and evidence. Yields are not
+checkpoint commits, and a failed batch is not rollback of user effects.
 
 Run from the repository root with an offline dependency cache and a fresh
 private directory on a CAS-supported filesystem (not tmpfs):
@@ -307,8 +313,12 @@ python3 -m venv --without-pip "$scratch/python"
 CARGO_TARGET_DIR="$scratch/target" CARGO_INCREMENTAL=0 \
   CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
   P07_PYTHON="$scratch/python/bin/python" P07_ROOT="$scratch" \
-  cargo test --offline --locked -j1 -p flow-cli --bin flow-local provisional_yield_fixture -- --ignored
+  cargo test --offline --locked -j1 -p flow-cli --features sqlite-semantic-yield-candidate \
+    --test semantic_yield_materialization -- --ignored --test-threads=1
 ```
+
+Repeat without `--features sqlite-semantic-yield-candidate` for the stock
+engine refusal control.
 
 ### Required materializations with native checks
 

@@ -29,6 +29,14 @@ use std::{
 };
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
+    #[cfg(feature = "sqlite-semantic-yield-candidate")]
+    let (args, semantic_yield) = {
+        let mut args = args.peekable();
+        let opted_in = args
+            .next_if(|arg| arg == "--semantic-yield-candidate")
+            .is_some();
+        (args, opted_in)
+    };
     let Args::Execute {
         mode: Mode::Run,
         backend,
@@ -43,6 +51,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
     let plan = Plan::read_materialization(io::stdin().lock())?;
     let (prerequisites, task, followers) = materialization_order(&plan)?;
+    #[cfg(feature = "sqlite-semantic-yield-candidate")]
+    validate_semantic_yield(&backend, &plan, task, &prerequisites, semantic_yield)?;
     if plan.completed_empty {
         if artifact_root.is_some() {
             return Err(Error::Contract);
@@ -276,6 +286,36 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         })?;
     }
     Ok(u8::from(!complete))
+}
+
+#[cfg(feature = "sqlite-semantic-yield-candidate")]
+fn validate_semantic_yield(
+    backend: &Backend,
+    plan: &Plan,
+    producer: &Task,
+    prerequisites: &[&Task],
+    opted_in: bool,
+) -> Result<()> {
+    let declared = plan
+        .tasks
+        .iter()
+        .filter(|task| task.semantic_yield.is_some());
+    if opted_in {
+        if !matches!(backend, Backend::Sqlite(_))
+            || !plan.artifacts
+            || plan.completed_empty
+            || plan.empty_asset.is_some()
+            || selected_assets(plan).is_some()
+            || !prerequisites.is_empty()
+            || !(2..=4).contains(&producer.assets.len())
+            || !declared.map(|task| &task.name).eq([&producer.name])
+        {
+            return Err(Error::Contract);
+        }
+    } else if declared.count() != 0 {
+        return Err(Error::Contract);
+    }
+    Ok(())
 }
 
 type MaterializationOrder<'a> = (Vec<&'a Task>, &'a Task, Vec<&'a Task>);
@@ -939,12 +979,44 @@ fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializat
 }
 
 #[cfg(test)]
-#[path = "materialize/provisional_yield_fixture.rs"]
-mod provisional_yield_fixture;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "sqlite-semantic-yield-candidate")]
+    #[test]
+    fn semantic_yield_opt_in_pins_plan_and_output_bindings() {
+        let parse =
+            |value: &serde_json::Value| Plan::read_materialization(value.to_string().as_bytes());
+        let mut raw = serde_json::json!({
+            "version": 1, "source": "same exact source in both plans", "artifacts": true,
+            "tasks": [{"name": "producer", "inputs": {}, "assets": ["ns:b", "ns:a"]}],
+        });
+        let ordinary = parse(&raw).unwrap();
+        raw["tasks"][0]["semantic_yield"] = serde_json::json!("bytes_v1");
+        let opted_in = parse(&raw).unwrap();
+        assert!(Plan::read(raw.to_string().as_bytes()).is_err());
+        let publication = |plan: &Plan| {
+            PreviewMaterialization::new_batch(
+                "producer",
+                &plan.digest().unwrap(),
+                &plan.tasks[0].assets,
+            )
+            .unwrap()
+        };
+        let original = publication(&ordinary).invocation;
+        let candidate = publication(&opted_in).invocation;
+        assert_ne!(original.id, candidate.id);
+        assert_eq!(candidate.definition, opted_in.digest().unwrap());
+        assert_ne!(original.output_contract, candidate.output_contract);
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(true),
+            serde_json::json!("other"),
+        ] {
+            raw["tasks"][0]["semantic_yield"] = invalid;
+            assert!(parse(&raw).is_err());
+        }
+    }
 
     #[test]
     fn artifact_prerequisite_success_contains_metadata_not_a_scalar_value() {
