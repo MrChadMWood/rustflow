@@ -112,14 +112,14 @@ is only prepared content, not evidence of publication or a reader
 registration. The reader must pin the exact bytes of a root it actually
 observed, or obtain publication evidence from an authoritative writer.
 
-## Proposed local root registration contract (R32-M5-03 / M5-04)
+## Local root registration contract (R32-M5-03 / M5-04)
 
 Use one trusted publisher/recovery owner for a provisioned pairing of a native
 coordination namespace, an archive root and a dedicated static destination.
 Bind registrations to that pairing independently of paths in catalog JSON.
 Only the current deployment incarnation may initiate new publication. Older
 roots and reservations keep their original identity across inactive restore.
-The proposed SQLite integration below leaves the catalog, archive and native
+The private SQLite integration below leaves the catalog, archive and native
 task database formats unchanged.
 
 1. **Register the in-flight work before relying on it.** The catalog publisher
@@ -164,7 +164,7 @@ task database formats unchanged.
    are errors. Append-only retention gives every registered or possibly
    served generation indefinite protection in this slice.
 
-## SQLite integration decision — private enrollment and guard only
+## SQLite integration decision — private enrollment, export and catalog switch
 
 ### Owning seams
 
@@ -172,7 +172,7 @@ task database formats unchanged.
 | --- | --- |
 | `flow_store::native_task::outbox` | `reserve_history` and `acknowledge_history` use `SqliteTaskStore::write` (`BEGIN IMMEDIATE`, active namespace/incarnation check, WAL with `synchronous=FULL`). The committed `history_batch` row and assigned outbox rows are the exact reservation. ACK adds the immutable manifest hash/size. `history_batch` checks the loaded namespace/incarnation, not `active`, and reconstructs the stored reservation incarnation. SQL does not bind an archive directory. |
 | `flow_store::native_history` | `HistoryArchive` holds an open archive directory. `publish` returns `DurableBatch` after file/directory sync and exact typed-row verification. `check_ack` compares batch identity, source, events and any previous pin. The proof carries no archive-root identity. `read_acknowledged_manifest` verifies manifest and Parquet bytes, not typed rows or SQL authority by itself. |
-| `flow_store::native_task::catalog_read` and `flow-cli`'s `commands/catalog.rs` | `read_accepted_catalog_run_with_batches` requires active on the first read in one native snapshot. Explicit ACKed batches must match the selected receipts, with no overlapping events. `execute` passes the committed read to `export_selected`; `selected-native-sha256` hashes the selection, not a database LSN, watermark or completeness proof. `prepare_root` seals generation members; `switch_root` revalidates archive bytes, renames, then syncs the destination. It has neither a predecessor comparison nor durable intent. |
+| `flow_store::native_task::catalog_read` and `flow-cli`'s `commands/catalog.rs` | `read_accepted_catalog_run_with_batches` requires active on the first read in one native snapshot. Explicit ACKed batches must match the selected receipts, with no overlapping events. Both publishers reuse the same catalog projection; `selected-native-sha256` hashes the selection, not a database LSN, watermark or completeness proof. Legacy `prepare_root`/`switch_root` refuse managed destinations. Managed preparation, predecessor comparison, durable intent and rename are owned by `history_scope`. |
 | `flow_store::native_task::restore` | `deactivate` fences native writes to that file, not another copy or a publisher past its read transaction. `restore_inactive` validates and copies an inactive SQL snapshot to a fresh file; `activate_restored` validates and commits a fresh incarnation. None binds an archive/destination or proves which copy is eligible to take over. Installed preview recovery has separate restrictions and is not this entry point. |
 
 ### Scope and serialization
@@ -221,7 +221,7 @@ guard. Arbitrary filesystem/SQL writes by the operator, older binaries,
 and independent writable copies are outside the supported perimeter; a
 SQLite transaction does not fence them.
 
-#### Implemented private SQLite enrollment and archive exporter
+#### Private SQLite enrollment and archive exporter
 
 On Linux, `flow_store::native_task::history_scope` is a hidden Rust owner
 interface. No installed command enrolls or opens a managed scope. Trusted
@@ -244,7 +244,10 @@ committing the binding: a native sibling named
 `.rustflow-history-<sha256 of native basename>.managed` and
 `.rustflow-history.managed` in both the destination and the archive.
 `history-scope.sqlite` in the control directory is private sidecar format
-version 1 (application ID `0x52464853`). Its singleton commit uses an
+version 2 (application ID `0x52464853`). Version 2 adds the private catalog
+capture, binding, intent and completion tables at fresh enrollment; private
+version 1 sidecars refuse reopen, with no migration or re-enrollment path.
+The enrollment commit uses an
 immediate transaction, rollback journal and FULL sync; provisioning then
 syncs the control directory. The binding includes all four absolute locators
 and their device/inode identities, the lock, marker and sidecar identities,
@@ -303,24 +306,10 @@ still verify retained bytes; unscoped `publish`/`export_next` refuse a
 marked archive. The only file cleanup in an export is of its own private
 temporary staging name, never of a final data or manifest name.
 
-Still outside this slice:
-
-- **Managed catalog capture and switch:** acquire before the native read and
-  keep the same guard through capture recording, preparation, intent, switch
-  and completion. Add narrow scoped read/prepare operations; do not lend open
-  writer handles.
-  Prepare relative to the pinned destination and
-  return the sealed locator, exact root pin, cut/coverage and references
-  needed for intent; do not pass `root.tmp` to the legacy `switch_root`.
-  Managed switch needs the separate expected-head and exact intent/reopen
-  protocol below, including a fresh active and identity check before rename.
-- **Restore:** the active guard intentionally refuses inactive files and
-  stale deployments. Lifecycle recovery will need an internal guard path
-  that opens the same locked sidecar without assuming active, then validates
-  the exact retained handoff before binding any new native file. Do not
-  re-enroll a restored copy, substitute its pathname, or call raw
-  `activate_restored` as a managed fallback. There is no scoped lifecycle
-  mutation or activation in this slice.
+The active guard intentionally refuses inactive files and stale deployments.
+There is no scoped lifecycle mutation or activation in this slice. Do not
+re-enroll a restored copy, substitute its pathname, or call raw
+`activate_restored` as a managed fallback.
 
 Focused local unit tests:
 
@@ -328,12 +317,48 @@ Focused local unit tests:
 cargo test --offline --locked -j1 -p flow-store --lib native_task::history_scope::tests::
 ```
 
-These tests use independent locks and native SQLite connections, exact
+The archive tests use independent locks and native SQLite connections, exact
 scope/file/inode checks, incomplete enrollment, and real Parquet/manifest
 publication with a lost pre-ACK result. They exercise a lifecycle writer
 contending at the live link boundary and an incarnation change between
 Parquet and manifest links. They do not simulate power loss or prove
-managed catalog switching, inactive-copy handoff, or reclamation.
+inactive-copy handoff, or reclamation.
+
+#### Private managed catalog publication
+
+`ScopeGuard::publish_catalog` takes a retained `CatalogRequest`: a fresh
+generation ID, the expected prior root pin (or `None` on first publication),
+one run, and explicit sorted selection keys including at least one ACKed
+batch. The expected pin must also match the last completed sidecar switch.
+Keep the full request across an uncertain result. The trusted formatter
+receives just the committed native selection and verified manifest bytes; it
+supplies the static root and pages using the existing catalog projection.
+There is no independent observation join, no installed managed command, and
+no raw writer handle. This private path publishes the data root and members,
+not the bundled browser asset files.
+
+The same guard stays held from capture start through completion. The scope
+stages and verifies all supplied page pins, archive copies and the exact
+sealed root relative to its destination descriptor. The intent refers to an
+append-only capture binding, which retains the cut/coverage and archive
+identities; its own payload records the sealed root and page pins. Sync the
+control directory before staging a root switch. A short native immediate
+transaction fences the final head comparison and rename against lifecycle
+writes to the bound native file. Sync the destination before recording
+completion. The public unregistered route continues to use its own guard
+and never enters this protocol.
+
+Retry with the exact original request under a freshly acquired guard. If an
+intent exists, the formatter is not called again. If already complete, the
+scope verifies the retained candidate and returns the original root pin
+without reading or changing the head, including after a successor. If
+pending, exact candidate bytes already at the head are synced and completed
+without another rename; an exact predecessor permits retry of only the
+registered candidate. Any other head, stale scope, changed request, or
+invalid registered object refuses. Refusal on reopen is not proof of
+nonpublication. A capture-only interruption consumes its generation ID but
+does not block a new generation; it grants no switch authority. No recovery
+in this slice removes registered roots or orphan files.
 
 ### Durable facts and handoff
 
@@ -354,9 +379,8 @@ definitively missing directory entry matches `absent`.
    capture to the active capture incarnation, actual cut, coverage,
    explicit batch IDs, original batch incarnations and SQL ACK pins.
    Seal the generation and verify its members and selected archive bytes.
-   An interrupted capture with no switch intent can be marked abandoned
-   and retried with a fresh ID;
-   retain its records and files.
+   An interrupted capture with no switch intent is not resumed; retry with
+   a fresh ID and retain the original records and files.
 2. **Register and switch.** Compare the expected head; durably bind the
    candidate root pin and sealed locator, predecessor pin, capture, and
    exact SQL/manifest/Parquet/catalog references in the intent. Hand
@@ -385,7 +409,7 @@ definitively missing directory entry matches `absent`.
    state, not evidence that no bytes were written. Catalog capture accepts
    only ACKed pins, not a pre-ACK recovery read.
 
-**Inactive restore and activation.** Under the guard, reconcile unfinished
+**Future inactive restore and activation.** Under the guard, reconcile unfinished
 switches against the same destination and archive before deactivation, or
 refuse the handoff. Verify the resulting head against the registered head.
 Deactivate the bound file, then use `restore_inactive` on that file only,
@@ -425,49 +449,33 @@ original batch and root identities survive.
    A trusted offline reader verifies sealed `G1` against its retained pin,
    matches the manifest copy by digest and size to `B1`'s SQL pin, and
    decodes it to find the original Parquet pin.
-3. Reserve `B3`, publish its manifest and lose the process before ACK.
+3. **Future handoff:** Reserve `B3`, publish its manifest and lose the process before ACK.
    After controlled inactive copy and activation to `I2`, reopen the same
    scope and archive. The outstanding SQL reservation is still
    `(I1, B3, exact members)`. Verify the existing bytes and typed rows,
    ACK `B3` under `I2` and leave both generations unchanged. A subsequent
    catalog publication uses `I2` and the registered predecessor `G2`.
 
-### Smallest native slice and its verification
-
-For a future managed-catalog slice, extend the owner-private SQLite scope
-adapter to the existing catalog helpers: one same-host pairing, explicit
-same-run ACKed batches and no independent observation join. Acquire scope authority before the
-read in `execute`, pass exact sealed pins and references from `prepare_root`
-to registration, and replace the managed `switch_root` with guarded
-completion/reopen. Wire controlled inactive-copy handoff before allowing
-managed activation. No shared SQL schema change, new public route,
-PostgreSQL registration, reader leases, compaction or deletion. Even
-staging/orphan files remain append-only; neither this inventory nor age
-proves reclamation eligibility.
-
-Extend the local composition fixture below with the actual SQLite commits,
-archive and sealed catalog files, and focused fault points:
-
-- Reopen capture-only, intent-before-rename, rename-before-sync and
-  sync-before-completion cases with fresh handles. Exercise predecessor and
-  candidate recovery, stale proposals, a third head, changed replay
-  inputs, and completed replay after a successor. Verify `G1`'s exact
-  pages, manifest copy and Parquet pin after `G2` is served.
-- Contend with independently opened guards while a writer is between
-  comparison and rename. The loser cannot switch, publish another archive
-  batch or deactivate. Refuse the unregistered command at the managed
-  destination and same-namespace copies or mismatched directory handles.
-- Cross inactive copy and fresh-incarnation activation with committed
-  root history and pre-ACK `B3`; inject loss before native activation
-  and after its commit but before sidecar completion. Reopen the same
-  handoff without a second activation, reject stale handles and an older
-  SQL copy, and ACK exactly `B3`. Invalid acknowledged bytes or missing
-  registered members must block recovery/switch, not become empty coverage.
-
-These are proposed checks, not evidence that the registration seam exists
-or that R32-M5-03/M5-04 are complete.
-
 ## Focused verification
+
+```sh
+cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib --bins -- \
+  native_task::history_scope::tests:: commands::catalog::composition:: \
+  commands::catalog::managed::
+```
+
+The private tests use real SQLite enrollment, outbox ACKs, archive and sealed
+catalog files. Fault points exercise capture-only interruption, durable
+intent before rename, rename before destination sync, sync before
+completion and loss after completion. Reopen checks both predecessor and
+candidate, changed requests/pins, stale or inactive authority, a third head
+and completed replay after a successor. The contention fixture checks an
+independent guard and the raw native lifecycle write at the rename
+boundary. The composition fixture verifies the original run pages,
+manifest copy and Parquet pin after a successor, and rejects a different
+run's batch. Legacy composition also checks unregistered success and
+refusal. These tests do not simulate physical power loss or prove inactive
+handoff, HTTP deployment, reclamation or the full R32-M5-03/M5-04 exits.
 
 ```sh
 cargo test --offline --locked -j2 -p flow-store --lib native_history::tests::
@@ -475,8 +483,8 @@ cargo test --offline --locked -j2 -p flow-cli --bin flow \
   successor_catalog_preserves_exact_reader_and_export_recovery_references
 ```
 
-These commands exercise the existing local primitives, not the enrolled
-exporter or planned guarded restore. The SQLite fixture exercises reopen
+These two commands exercise the unregistered primitives, not managed
+publication or planned guarded restore. The SQLite fixture exercises reopen
 before publication, a durable data file
 without a manifest, concurrent manifest publication, reopen before ACK,
 idempotent ACK, a corrupt final file that leaves the batch reserved,

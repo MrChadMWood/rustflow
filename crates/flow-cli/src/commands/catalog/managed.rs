@@ -1,0 +1,188 @@
+//! Private composition: no argument parser or installed caller.
+
+use super::*;
+use flow_model::native_history::ObjectPin;
+use flow_store::native_task::{
+    CommandError,
+    history_scope::{CatalogCandidate, CatalogPublicationError, CatalogRequest, ScopeGuard},
+};
+
+#[allow(dead_code)] // Reserved for the trusted owner; not an installed command.
+fn publish(
+    guard: &mut ScopeGuard,
+    request: &CatalogRequest,
+) -> Result<ObjectPin, CatalogPublicationError> {
+    guard.publish_catalog(request, |read, manifests| {
+        let projection = project(
+            NativeBackend::Sqlite,
+            &request.generation,
+            &request.run,
+            &read,
+            manifests.to_vec(),
+            None,
+        )
+        .map_err(|_| CommandError::Format)?;
+        let pages = projection
+            .pages
+            .into_iter()
+            .map(|(_, bytes, reference)| {
+                let path = catalog::member_path(&request.generation, MemberKind::Page, &reference)
+                    .map_err(|_| CommandError::Format)?;
+                Ok((path.to_owned(), bytes))
+            })
+            .collect::<Result<_, CommandError>>()?;
+        Ok(CatalogCandidate {
+            root: projection.root,
+            pages,
+        })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn private_managed_catalog_formats_and_preserves_exact_same_run_generations() {
+    use flow_model::{
+        native_history::BatchManifest,
+        native_task::{
+            Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+        },
+    };
+    use flow_store::{
+        native_history::HistoryOutbox,
+        native_task::history_scope::{Locators, enroll},
+    };
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut nonce = [0; 16];
+    File::open("/dev/urandom")
+        .unwrap()
+        .read_exact(&mut nonce)
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("flow-catalog-managed-{}", identity::hex(&nonce)));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let paths = Locators {
+        native: root.join("native.sqlite"),
+        archive: root.join("archive"),
+        destination: root.join("output"),
+        control: root.join("control"),
+    };
+    for dir in [&paths.archive, &paths.destination, &paths.control] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let mut writer = SqliteTaskStore::initialize(&paths.native, "catalog-managed").unwrap();
+    let deployment = writer.deployment().clone();
+    let scope = enroll(paths.clone(), &deployment).unwrap();
+    let acquire = || ScopeGuard::acquire(paths.clone(), &scope, &deployment).unwrap();
+    let worker = writer.register_worker("worker").unwrap();
+    let mut accept = |run: &str, task: &str| {
+        let invocation = Invocation {
+            id: InvocationId {
+                run: run.into(),
+                revision: "rev".into(),
+                task: task.into(),
+            },
+            definition: identity::blob_digest(b"definition"),
+            inputs: identity::blob_digest(b"inputs"),
+            output_contract: identity::blob_digest(b"contract"),
+            loss_policy: LossPolicy::Hold,
+        };
+        writer.submit(&invocation).unwrap();
+        let fence = writer
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        writer
+            .complete(&Completion {
+                fence,
+                commit: task.into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: identity::blob_digest(task.as_bytes()),
+            })
+            .unwrap();
+        let pin = acquire().export_next(1).unwrap().unwrap();
+        let bytes = fs::read(paths.archive.join(&pin.path)).unwrap();
+        BatchManifest::decode_pinned(&pin, &bytes).unwrap()
+    };
+    let first = accept("run", "first");
+    let other = accept("other", "unrelated");
+    let req = CatalogRequest {
+        generation: "first".into(),
+        expected: None,
+        run: "run".into(),
+        assets: vec![],
+        batches: vec![first.batch_id.clone()],
+    };
+    assert!(
+        publish(
+            &mut acquire(),
+            &CatalogRequest {
+                generation: "wrong-run".into(),
+                batches: vec![other.batch_id],
+                ..req.clone()
+            }
+        )
+        .is_err()
+    );
+    let head = paths.destination.join("catalog-v1.json");
+    assert!(!head.exists());
+    let pin = publish(&mut acquire(), &req).unwrap();
+    let original = fs::read(&head).unwrap();
+    assert_eq!(identity::blob_digest(&original), pin.sha256);
+    let next = accept("run", "second");
+    let next_pin = publish(
+        &mut acquire(),
+        &CatalogRequest {
+            generation: "second".into(),
+            expected: Some(pin.clone()),
+            batches: vec![next.batch_id],
+            ..req.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(publish(&mut acquire(), &req).unwrap(), pin);
+    assert_eq!(
+        identity::blob_digest(&fs::read(&head).unwrap()),
+        next_pin.sha256
+    );
+    assert_eq!(
+        fs::read(paths.destination.join(&pin.path)).unwrap(),
+        original
+    );
+    let view: Value = serde_json::from_slice(&original).unwrap();
+    let read_page = |kind, reference| {
+        let path = catalog::member_path("first", MemberKind::Page, reference).unwrap();
+        catalog::read_page(
+            File::open(paths.destination.join(path)).unwrap(),
+            "first",
+            kind,
+            reference,
+        )
+        .unwrap()
+    };
+    let index = read_page(PageKind::RunIndex, &view["indexes"]["run"][0]["ref"]);
+    let detail = read_page(PageKind::RunDetail, &index[0]["detail"]);
+    assert_eq!(detail["attempts"].as_array().unwrap().len(), 1);
+    assert!(
+        detail["attempts"][0]["status"]
+            .as_str()
+            .unwrap()
+            .ends_with("(task first)")
+    );
+    let reference = &view["archives"][0];
+    let copy = catalog::member_path("first", MemberKind::ArchiveManifest, reference).unwrap();
+    let original_batch = writer.history_batch(&first.batch_id).unwrap().unwrap();
+    let manifest = BatchManifest::decode_pinned(
+        original_batch.manifest.as_ref().unwrap(),
+        &fs::read(paths.destination.join(copy)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest, first);
+    assert_eq!(
+        identity::blob_digest(&fs::read(paths.archive.join(&manifest.parquet.path)).unwrap()),
+        first.parquet.sha256
+    );
+    drop(writer);
+    fs::remove_dir_all(root).unwrap();
+}

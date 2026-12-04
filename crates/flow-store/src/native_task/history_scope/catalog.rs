@@ -1,0 +1,573 @@
+//! Private catalog capture, registration and expected-head switch.
+
+use super::*;
+use crate::native_task::{CatalogAcceptedRun, MAX_CATALOG_BATCHES, TransactionBehavior, require};
+use flow_model::{
+    native_history::{BatchManifest, OutcomeBatch},
+    native_task::valid_digest,
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE catalog_capture (
+    generation TEXT PRIMARY KEY,
+    request BLOB NOT NULL
+) STRICT;
+CREATE TABLE catalog_capture_binding (
+    generation TEXT PRIMARY KEY REFERENCES catalog_capture,
+    binding BLOB NOT NULL
+) STRICT;
+CREATE TABLE catalog_intent (
+    generation TEXT PRIMARY KEY REFERENCES catalog_capture_binding,
+    candidate BLOB NOT NULL
+) STRICT;
+CREATE TABLE catalog_completion (
+    sequence INTEGER PRIMARY KEY,
+    generation TEXT NOT NULL UNIQUE REFERENCES catalog_intent
+) STRICT;";
+
+const HEAD: &str = "catalog-v1.json";
+const MAX_BYTES: usize = 65_536;
+const MAX_PAGES: usize = 16;
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// Retain this request before making the call. An exact retry uses the
+/// original generation, predecessor pin and selection, not the served head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogRequest {
+    pub generation: String,
+    pub expected: Option<ObjectPin>,
+    pub run: String,
+    pub assets: Vec<String>,
+    pub batches: Vec<String>,
+}
+
+/// Output of the trusted catalog formatter. The scope owns all disk writes,
+/// including the archive manifest copies (which are not supplied by callers).
+pub struct CatalogCandidate {
+    pub root: Value,
+    pub pages: Vec<(String, Vec<u8>)>,
+}
+
+#[derive(Debug)]
+pub enum CatalogPublicationError {
+    /// This call refused. An earlier call may still have exposed the root.
+    Refused(CommandError),
+    /// The rename may have occurred. Reopen the original request.
+    Unknown(CommandError),
+}
+
+impl From<CommandError> for CatalogPublicationError {
+    fn from(error: CommandError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct Archive {
+    batch_id: String,
+    source: Deployment,
+    manifest: ObjectPin,
+    parquet: ObjectPin,
+    copy: ObjectPin,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct Capture {
+    deployment: Deployment,
+    captured_at: u64,
+    cut: String,
+    coverage: Value,
+    archives: Vec<Archive>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Candidate {
+    root: ObjectPin,
+    pages: Vec<ObjectPin>,
+}
+
+type Publication = std::result::Result<ObjectPin, CatalogPublicationError>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Boundary {
+    Captured,
+    Intent,
+    Renaming,
+    Renamed,
+    Synced,
+    Completed,
+}
+
+impl ScopeGuard {
+    /// Render one exact accepted, same-run archive selection, or reopen the
+    /// already registered generation. The trusted formatter receives the
+    /// read cut and exact ACKed manifest bytes, never a store or directory.
+    pub fn publish_catalog(
+        &mut self,
+        request: &CatalogRequest,
+        render: impl FnOnce(CatalogAcceptedRun, &[Vec<u8>]) -> Result<CatalogCandidate>,
+    ) -> Publication {
+        self.catalog(request, render, |_| Ok(()))
+    }
+
+    pub(super) fn catalog(
+        &self,
+        request: &CatalogRequest,
+        render: impl FnOnce(CatalogAcceptedRun, &[Vec<u8>]) -> Result<CatalogCandidate>,
+        mut boundary: impl FnMut(Boundary) -> Result<()>,
+    ) -> Publication {
+        request.validate()?;
+        let reader = self.open_active_native(true)?;
+        let mut sidecar = self
+            .opened
+            .sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(CatalogPublicationError::from)?;
+        self.verify()?;
+        let dst = &self.opened.guard.dir;
+        let id = &request.generation;
+        let intent = retained_intent(&sidecar, id)?;
+        let (capture, candidate, complete, new_intent) =
+            if let Some((original, capture, candidate, complete)) = intent {
+                require(&original == request)?;
+                (capture, candidate, complete, false)
+            } else {
+                require(!pending(&sidecar)? && head_matches(dst, request.expected.as_ref())?)?;
+                require(last_head(&sidecar)? == request.expected)?;
+                // A capture-only interruption is not a switch grant. Retain its
+                // records and files; a successor capture must pick a fresh ID.
+                record(
+                    &mut sidecar,
+                    "INSERT INTO catalog_capture VALUES (?1, ?2)",
+                    id,
+                    request,
+                )?;
+                self.opened.control.sync_all().map_err(io_error)?;
+                let read = reader.read_accepted_catalog_run_with_batches(
+                    &request.run,
+                    &request.assets,
+                    &request.batches,
+                )?;
+                let (archives, manifests) = self.catalog_archives(id, &read.archives)?;
+                let deployment = read.deployment.clone();
+                let captured_at = read.captured_at;
+                let rendered = render(read, &manifests)?;
+                let capture = Capture {
+                    deployment,
+                    captured_at,
+                    cut: rendered.root["native"]["read_cut"]
+                        .as_str()
+                        .ok_or(CommandError::Format)?
+                        .into(),
+                    coverage: rendered.root["coverage"].clone(),
+                    archives,
+                };
+                verify_root(id, &capture, &rendered.root)?;
+                record(
+                    &mut sidecar,
+                    "INSERT INTO catalog_capture_binding VALUES (?1, ?2)",
+                    id,
+                    &capture,
+                )?;
+                self.opened.control.sync_all().map_err(io_error)?;
+                boundary(Boundary::Captured)?;
+                let candidate = prepare(dst, id, rendered, &capture, &manifests)?;
+                self.open_active_native(true)?;
+                require(head_matches(dst, request.expected.as_ref())?)?;
+                record(
+                    &mut sidecar,
+                    "INSERT INTO catalog_intent VALUES (?1, ?2)",
+                    id,
+                    &candidate,
+                )?;
+                (capture, candidate, false, true)
+            };
+        // Includes reopening an intent whose SQLite/directory ACK was lost.
+        // Do not touch the serving head until the control dir is durable.
+        self.opened.control.sync_all().map_err(io_error)?;
+        if new_intent {
+            boundary(Boundary::Intent)?;
+        }
+
+        let batches = request
+            .batches
+            .iter()
+            .map(|id| reader.history_batch(id)?.ok_or(CommandError::Format))
+            .collect::<Result<Vec<_>>>()?;
+        let (archives, _) = self.catalog_archives(id, &batches)?;
+        require(capture.deployment == self.deployment && capture.archives == archives)?;
+        let generation = verify_candidate(dst, id, &capture, &candidate)?;
+        if complete {
+            return Ok(candidate.root);
+        }
+        require(last_head(&sidecar)? == request.expected)?;
+        let mut writer = self.open_active_native(false)?;
+        let mut visible = false;
+        let switched = writer.write(|_, _| {
+            self.verify()?;
+            if head_matches(dst, Some(&candidate.root))? {
+                visible = true;
+                return Ok(());
+            }
+            require(head_matches(dst, request.expected.as_ref())?)?;
+            boundary(Boundary::Renaming)?;
+            stage_and_rename(dst, &generation)?;
+            visible = true;
+            boundary(Boundary::Renamed)
+        });
+        if let Err(error) = switched {
+            return Err(if visible {
+                CatalogPublicationError::Unknown(error)
+            } else {
+                error.into()
+            });
+        }
+        // Once the candidate has been observed at the head, neither a sync
+        // failure nor a completion failure can establish nonpublication.
+        (|| {
+            dst.sync_all()?;
+            boundary(Boundary::Synced)?;
+            writer.write(|_, _| {
+                self.verify()?;
+                require(head_matches(dst, Some(&candidate.root))?)?;
+                let tx = sidecar.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "INSERT INTO catalog_completion (generation) VALUES (?1)",
+                    [id],
+                )?;
+                tx.commit()?;
+                Ok(())
+            })?;
+            self.opened.control.sync_all()?;
+            boundary(Boundary::Completed)?;
+            Ok(())
+        })()
+        .map_err(CatalogPublicationError::Unknown)?;
+        Ok(candidate.root)
+    }
+
+    fn catalog_archives(
+        &self,
+        generation: &str,
+        batches: &[OutcomeBatch],
+    ) -> Result<(Vec<Archive>, Vec<Vec<u8>>)> {
+        let mut archives = Vec::new();
+        let mut manifests = Vec::new();
+        for batch in batches {
+            let bytes = self.archive.read_acknowledged_manifest(batch)?;
+            let manifest = batch.manifest.clone().ok_or(CommandError::Format)?;
+            let parquet = BatchManifest::decode_pinned(&manifest, &bytes)
+                .ok_or(CommandError::Format)?
+                .parquet;
+            let path = member_path(generation, "manifests", &manifest.sha256)?;
+            archives.push(Archive {
+                batch_id: batch.batch_id.clone(),
+                source: batch.source.clone(),
+                copy: pin(path, &bytes),
+                manifest,
+                parquet,
+            });
+            manifests.push(bytes);
+        }
+        Ok((archives, manifests))
+    }
+}
+
+impl CatalogRequest {
+    fn validate(&self) -> Result<()> {
+        require(
+            valid_generation(&self.generation)
+                && valid_key(&self.run)
+                && self.assets.len() <= 4
+                && self
+                    .assets
+                    .iter()
+                    .all(|asset| super::super::local_preview::valid_preview_asset_key(asset))
+                && self.assets.windows(2).all(|p| p[0] < p[1])
+                && !self.batches.is_empty()
+                && self.batches.len() <= MAX_CATALOG_BATCHES
+                && self.batches.iter().all(|id| valid_digest(id))
+                && self.batches.windows(2).all(|p| p[0] < p[1]),
+        )?;
+        if let Some(pin) = &self.expected {
+            let generation = pin
+                .path
+                .strip_prefix("generations/")
+                .and_then(|suffix| suffix.strip_suffix("/root.json"))
+                .ok_or(CommandError::Format)?;
+            require(
+                valid_generation(generation) && generation != self.generation && valid_pin(pin),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn valid_generation(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn valid_pin(pin: &ObjectPin) -> bool {
+    valid_digest(&pin.sha256) && (1..=MAX_BYTES as u64).contains(&pin.size)
+}
+
+fn pin(path: String, bytes: &[u8]) -> ObjectPin {
+    ObjectPin {
+        path,
+        sha256: blob_digest(bytes),
+        size: bytes.len() as u64,
+    }
+}
+
+fn root_path(id: &str) -> String {
+    format!("generations/{id}/root.json")
+}
+
+fn member_path(id: &str, dir: &str, digest: &str) -> Result<String> {
+    require(valid_digest(digest))?;
+    Ok(format!(
+        "generations/{id}/{dir}/{}.json",
+        &digest["sha256:".len()..]
+    ))
+}
+
+fn record(conn: &mut Connection, sql: &str, id: &str, data: &impl Serialize) -> Result<()> {
+    let raw = serde_json::to_vec(data).map_err(|_| CommandError::Format)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(sql, params![id, raw])?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T> {
+    serde_json::from_slice(raw).map_err(|_| CommandError::Format)
+}
+
+type Intent = (CatalogRequest, Capture, Candidate, bool);
+
+fn retained_intent(conn: &Connection, id: &str) -> Result<Option<Intent>> {
+    conn.query_row(
+        "SELECT request, binding, candidate, c.generation IS NOT NULL
+         FROM catalog_intent AS i
+         JOIN catalog_capture USING (generation)
+         JOIN catalog_capture_binding USING (generation)
+         LEFT JOIN catalog_completion AS c USING (generation)
+         WHERE i.generation = ?1",
+        [id],
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        },
+    )
+    .optional()?
+    .map(|(r, b, i, c)| Ok((decode(&r)?, decode(&b)?, decode(&i)?, c)))
+    .transpose()
+}
+
+fn pending(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM catalog_intent AS i
+         LEFT JOIN catalog_completion AS c USING (generation) WHERE c.generation IS NULL)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn last_head(conn: &Connection) -> Result<Option<ObjectPin>> {
+    let last: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT candidate FROM catalog_completion JOIN catalog_intent USING (generation)
+         ORDER BY sequence DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    last.map(|raw| Ok(decode::<Candidate>(&raw)?.root))
+        .transpose()
+}
+
+fn open_subdir(parent: &File, name: &str) -> Result<File> {
+    let dir = fs::openat(parent, name, DIR_FLAGS, Mode::empty())
+        .map_err(io_error)?
+        .into();
+    dir_stat(&dir)?;
+    Ok(dir)
+}
+
+fn make_subdir(parent: &File, name: &str, existing_ok: bool) -> Result<File> {
+    match fs::mkdirat(parent, name, Mode::from_bits_truncate(0o755)) {
+        Ok(()) => (),
+        Err(Errno::EXIST) if existing_ok => (),
+        Err(err) => return Err(io_error(err)),
+    }
+    open_subdir(parent, name)
+}
+
+fn read_bytes(dir: &File, name: &str) -> Result<Option<Vec<u8>>> {
+    let file = match fs::openat(dir, name, FILE_FLAGS | OFlags::RDONLY, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) if absent(dir, name)? => return Ok(None),
+        Err(err) => return Err(io_error(err)),
+    };
+    let stat = fs::fstat(&file).map_err(io_error)?;
+    // Sealed and served roots can legitimately have several hard links.
+    require(
+        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+            && stat.st_uid == rustix::process::geteuid().as_raw()
+            && stat.st_mode & 0o022 == 0
+            && (1..=MAX_BYTES as i64).contains(&stat.st_size),
+    )?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    require(bytes.len() == stat.st_size as usize)?;
+    Ok(Some(bytes))
+}
+
+fn read_pin(dir: &File, name: &str, expected: &ObjectPin) -> Result<Vec<u8>> {
+    let bytes = read_bytes(dir, name)?.ok_or(CommandError::Format)?;
+    require(pin(expected.path.clone(), &bytes) == *expected)?;
+    Ok(bytes)
+}
+
+fn head_matches(dir: &File, expected: Option<&ObjectPin>) -> Result<bool> {
+    Ok(match (read_bytes(dir, HEAD)?, expected) {
+        (None, None) => true,
+        (Some(bytes), Some(expected)) => pin(expected.path.clone(), &bytes) == *expected,
+        _ => false,
+    })
+}
+
+fn file_name(path: &str) -> Result<&str> {
+    path.rsplit_once('/')
+        .map(|(_, name)| name)
+        .ok_or(CommandError::Format)
+}
+
+fn write_file(dir: &File, name: &str, bytes: &[u8]) -> Result<()> {
+    let mut file = File::from(
+        fs::openat(
+            dir,
+            name,
+            FILE_FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+            Mode::from_bits_truncate(0o644),
+        )
+        .map_err(io_error)?,
+    );
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn verify_root(id: &str, capture: &Capture, root: &Value) -> Result<()> {
+    require(
+        root["format"] == "rustflow.static-catalog/1"
+            && root["mode"] == "export"
+            && root["generation"] == id
+            && root["native"]
+                == json!({"workspace": capture.deployment.namespace,
+            "incarnation":capture.deployment.incarnation, "read_cut":capture.cut,
+            "cut_kind":"selected-native-sha256"})
+            && valid_digest(&format!("sha256:{}", capture.cut))
+            && root["freshness"]["captured_at"] == capture.captured_at
+            && root["coverage"] == capture.coverage
+            && root["coverage"]["archive"] == "partial"
+            && root["coverage"]["archive_watermark"].is_null()
+            && root["observation"].is_null()
+            && root["archives"]
+                == json!(capture.archives.iter().map(|a| json!({
+            "path":a.copy.path, "sha256":a.copy.sha256.strip_prefix("sha256:"), "size":a.copy.size
+        })).collect::<Vec<_>>()),
+    )
+}
+
+fn prepare(
+    dst: &File,
+    id: &str,
+    rendered: CatalogCandidate,
+    capture: &Capture,
+    manifests: &[Vec<u8>],
+) -> Result<Candidate> {
+    require(rendered.pages.len() <= MAX_PAGES)?;
+    let root = serde_json::to_vec(&rendered.root).map_err(|_| CommandError::Format)?;
+    require(root.len() <= MAX_BYTES)?;
+    let generations = make_subdir(dst, "generations", true)?;
+    let generation = make_subdir(&generations, id, false)?;
+    let pages = make_subdir(&generation, "pages", false)?;
+    let copies = make_subdir(&generation, "manifests", false)?;
+    let mut pins = Vec::new();
+    for (path, bytes) in rendered.pages {
+        let pin = pin(path, &bytes);
+        require(valid_pin(&pin) && pin.path == member_path(id, "pages", &pin.sha256)?)?;
+        write_file(&pages, file_name(&pin.path)?, &bytes)?;
+        pins.push(pin);
+    }
+    for (archive, bytes) in capture.archives.iter().zip(manifests) {
+        write_file(&copies, file_name(&archive.copy.path)?, bytes)?;
+    }
+    write_file(&generation, "root.json", &root)?;
+    for dir in [&pages, &copies, &generation, &generations, dst] {
+        dir.sync_all()?;
+    }
+    let candidate = Candidate {
+        root: pin(root_path(id), &root),
+        pages: pins,
+    };
+    verify_candidate(dst, id, capture, &candidate)?;
+    Ok(candidate)
+}
+
+fn verify_candidate(
+    dst: &File,
+    id: &str,
+    capture: &Capture,
+    candidate: &Candidate,
+) -> Result<File> {
+    require(
+        candidate.root.path == root_path(id)
+            && valid_pin(&candidate.root)
+            && candidate.pages.len() <= MAX_PAGES,
+    )?;
+    let generation = open_subdir(&open_subdir(dst, "generations")?, id)?;
+    let root = read_pin(&generation, "root.json", &candidate.root)?;
+    verify_root(id, capture, &decode(&root)?)?;
+    let pages = open_subdir(&generation, "pages")?;
+    for pin in &candidate.pages {
+        require(valid_pin(pin) && pin.path == member_path(id, "pages", &pin.sha256)?)?;
+        read_pin(&pages, file_name(&pin.path)?, pin)?;
+    }
+    let copies = open_subdir(&generation, "manifests")?;
+    for archive in &capture.archives {
+        require(
+            valid_pin(&archive.copy)
+                && archive.copy.path == member_path(id, "manifests", &archive.copy.sha256)?,
+        )?;
+        read_pin(&copies, file_name(&archive.copy.path)?, &archive.copy)?;
+    }
+    Ok(generation)
+}
+
+fn stage_and_rename(dst: &File, generation: &File) -> Result<()> {
+    let mut nonce = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    let stage = format!(
+        ".rustflow-catalog-{}.tmp",
+        flow_model::identity::hex(&nonce)
+    );
+    fs::linkat(generation, "root.json", dst, &stage, AtFlags::empty()).map_err(io_error)?;
+    fs::renameat(dst, stage, dst, HEAD).map_err(io_error)?;
+    Ok(())
+}
