@@ -81,7 +81,24 @@ class CallLocations:
             return result
 
         def definition(graph, context):
-            result = original_definition(graph, context)
+            try:
+                result = original_definition(graph, context)
+            except sdk._DuplicateAssetProducer as error:
+                primary = self.first(graph, error.path)
+                first = self.first(graph, error.first_path)
+                if primary is not None and first is not None:
+                    self.rejection = (
+                        error,
+                        {
+                            "kind": "DUPLICATE_ASSET_PRODUCER",
+                            "asset_key": error.key.as_dict(),
+                            "task_path": error.path,
+                            "related_task_path": error.first_path,
+                            "primary": primary,
+                            "first": first,
+                        },
+                    )
+                raise
             self.selected = (result, self.calls.get(graph, {}))
             return result
 

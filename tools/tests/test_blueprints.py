@@ -133,7 +133,6 @@ class NativeBlueprints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build_journey_cli(cls)
-        cls.task_driver = build_current_example(ROOT, "flow-runtime", "task_context")
 
     def argv(self, operation="run", intent=None, trust=True, interpreter=None):
         args = source_argv(self, operation, intent, trust, interpreter)
@@ -449,16 +448,27 @@ class NativeBlueprints(unittest.TestCase):
         self.assertEqual(raw[first["start_byte"] : first["end_byte"]], b"inc(value)")
 
     def test_generated_producer_key_collision_refuses_before_task_admission(self):
+        self.check_generated_producer_collision(asset_conflict=False)
+
+    def test_distinct_generated_task_paths_cannot_produce_same_asset(self):
+        self.check_generated_producer_collision(asset_conflict=True)
+
+    def check_generated_producer_collision(self, *, asset_conflict):
+        paths = {
+            "left": "shared/publish",
+            "right": "factory/publish" if asset_conflict else "shared/publish",
+        }
         modules, sources = [], {}
         for name, seed, task_id in (
             ("left", 11, "publish"),
-            ("right", 22, "shared/publish"),
+            ("right", 22, paths["right"]),
         ):
             path = self.root / f"{name}.py"
+            asset_name = "left" if asset_conflict else name
             text = (
                 "from flow_sdk import AssetKey, asset\n"
                 "from pathlib import Path\n"
-                f"@asset(key=AssetKey('demo', ['{name}']), task_id='{task_id}')\n"
+                f"@asset(key=AssetKey('demo', ['{asset_name}']), task_id='{task_id}')\n"
                 f"def {name}_value(value):\n"
                 f"    with Path({str(self.marker)!r}).open('a') as stream:\n"
                 f"        stream.write('{name}\\n')\n"
@@ -514,7 +524,7 @@ class NativeBlueprints(unittest.TestCase):
                 )
 
         for number, name in enumerate(("left", "right"), start=1):
-            # Each generated input is accepted alone at the exact contested path.
+            # Each input is valid alone with its original path and asset key.
             prepare_merge([name])
             compiled = self.call("compile", intent=intent(number))
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
@@ -531,26 +541,38 @@ class NativeBlueprints(unittest.TestCase):
                     (asset["key"]["path"], asset["task_path"])
                     for asset in definition["assets"]
                 ],
-                [([name], "shared/publish")],
+                [(["left" if asset_conflict else name], paths[name])],
             )
             instances = definition.get("blueprint_provenance", {}).get("instances", [])
             self.assertEqual(len(instances), int(name == "left"))
 
         before = published_counts()
         self.assertEqual(before, (2, 2, 0))
-        for number, (first, later) in enumerate(
-            (("left", "right"), ("right", "left")), start=3
-        ):
+        cases = [("run", "left", "right"), ("run", "right", "left")]
+        if asset_conflict:
+            cases.append(("compile", "left", "right"))
+        for number, (operation, first, later) in enumerate(cases, start=3):
             prepare_merge([first, later])
-            refused = self.call("run", intent=intent(number))
+            refused = self.call(operation, intent=intent(number))
             self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
             result = json.loads(refused.stdout)
             self.assertIsNone(result["data"])
             error = result["error"]
-            self.assertEqual(error["code"], "INVALID_AUTHORING_DEFINITION")
             self.assertEqual(
-                error.get("details", {}).get("task_path"), "shared/publish", error
+                error["code"],
+                "DUPLICATE_ASSET_DECLARATION"
+                if asset_conflict
+                else "INVALID_AUTHORING_DEFINITION",
             )
+            self.assertEqual(
+                error.get("details", {}).get("task_path"), paths[later], error
+            )
+            if asset_conflict:
+                self.assertEqual(error["details"]["related_task_path"], paths[first])
+                self.assertEqual(
+                    error["details"]["asset_key"],
+                    {"namespace": "demo", "path": ["left"]},
+                )
             self.assertEqual(len(error["source_spans"]), 2)
             for span, name, role in zip(
                 error["source_spans"], (later, first), ("ERROR", "FIRST_DEFINITION")
@@ -567,18 +589,28 @@ class NativeBlueprints(unittest.TestCase):
                 self.assertEqual((span["start_byte"], span["end_byte"]), (start, end))
                 self.assertEqual(span["line"], prefix.count("\n") + 1)
                 self.assertEqual(span["column"], len(prefix.rsplit("\n", 1)[1]) + 1)
+            if asset_conflict:
+                self.source.unlink()
+                replay = self.call("inspect", intent=intent(number))
+                self.assertEqual(json.loads(replay.stdout)["error"], error)
             self.assertEqual(published_counts(), before)
             self.assertFalse(self.marker.exists())
 
-        # Renaming only the blueprint instance makes both producers usable.
-        prepare_merge(["left", "right"], instance="other")
-        accepted = self.call("run", intent=intent(5))
+        if asset_conflict:
+            # Change only the factory's asset key; keep both resolved paths.
+            right = self.root / "right.py"
+            right.write_bytes(sources["right"][0].replace(b"['left']", b"['right']", 1))
+            prepare_merge(["left", "right"])
+        else:
+            prepare_merge(["left", "right"], instance="other")
+            paths["left"] = "other/publish"
+        accepted = self.call("run", intent=intent(6))
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
         tasks = json.loads(accepted.stdout)["data"]["workflow"]["tasks"]
-        self.assertEqual(set(tasks), {"shared/publish", "other/publish"})
-        for path, value in (("other/publish", "11"), ("shared/publish", "22")):
+        self.assertEqual(set(tasks), set(paths.values()))
+        for name, value in (("left", "11"), ("right", "22")):
             self.assertEqual(
-                tasks[path]["outputs"]["result"]["result"]["payload"]["value"],
+                tasks[paths[name]]["outputs"]["result"]["result"]["payload"]["value"],
                 {"tag": "int", "decimal": value},
             )
         self.assertCountEqual(self.marker.read_text().splitlines(), ["left", "right"])
@@ -779,7 +811,7 @@ class NativeBlueprints(unittest.TestCase):
         self.tasks.unlink()
         result = subprocess.run(
             [
-                str(self.task_driver),
+                str(build_current_example(ROOT, "flow-runtime", "task_context")),
                 "review",
                 str(self.workspace),
                 str(self.profile),

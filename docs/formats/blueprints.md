@@ -146,8 +146,19 @@ refuse before task dispatch or Definition publication. With captured call
 locations for both, `flow compile` and `flow run` report the conflicting
 resolved path and `ERROR` and `FIRST_DEFINITION` ranges with each module's label
 and digest. Renaming the blueprint instance gives the producers distinct paths.
-This check covers the resolved producer task key, not asset-key, partition, or
-mapping conflicts between distinct task paths.
+
+Distinct task paths do not permit duplicate logical asset keys. If an installed
+blueprint expansion and a Python factory both produce the same `AssetKey`, the
+combined Definition refuses with `DUPLICATE_ASSET_DECLARATION` before Definition
+commit or task admission. When both captured call ranges are available, the
+diagnostic reports `asset_key`, the later producer's `task_path` and the first
+producer's `related_task_path`, with the corresponding `ERROR` and
+`FIRST_DEFINITION` call ranges. These are producer calls, not decorator or
+instantiation ranges. Passive inspection can recover the same report from
+retained captures; missing call geometry does not produce guessed ranges.
+Giving the producers distinct asset keys permits the composition without
+changing their task paths. This diagnostic does not cover partition or mapping
+conflicts.
 
 Changed implementation bytes under unchanged coordinates refuse with
 `BLUEPRINT_LOCK_MISMATCH`. Required validation failure refuses with

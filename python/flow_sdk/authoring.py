@@ -18,6 +18,7 @@ _INVALID = "INVALID_AUTHORING_DEFINITION"
 _CALLABLE = "UNSUPPORTED_PYTHON_CALLABLE"
 _CODEC = "UNSUPPORTED_AUTHORING_CODEC"
 _LIMIT = "AUTHORING_RESOURCE_LIMIT"
+_DUPLICATE_ASSET = "DUPLICATE_ASSET_DECLARATION"
 ABSENT = Ellipsis
 ERROR_CODES = frozenset(
     {
@@ -25,6 +26,7 @@ ERROR_CODES = frozenset(
         _CALLABLE,
         _CODEC,
         _LIMIT,
+        _DUPLICATE_ASSET,
         "INVALID_BLUEPRINT",
         "INVALID_BLUEPRINT_CALLABLE",
         "INVALID_BLUEPRINT_LOCK",
@@ -63,6 +65,14 @@ class _DuplicateTaskPath(AuthoringError):
     def __init__(self, graph, path):
         super().__init__(_INVALID)
         self.graph, self.path = graph, path
+
+
+class _DuplicateAssetProducer(AuthoringError):
+    """Two distinct construction calls declare the same logical asset."""
+
+    def __init__(self, key, path, first_path):
+        super().__init__(_DUPLICATE_ASSET)
+        self.key, self.path, self.first_path = key, path, first_path
 
 
 def _require(condition, code=_INVALID):
@@ -2232,6 +2242,7 @@ class DAG:
             keyed_expansions, _ = self._prepare_keyed_expansions(self._keyed_expansions)
         tasks = []
         assets = []
+        asset_producers = {}
         for path, declaration, bindings in self._calls:
             trigger_rule = _trigger_rule(declaration.trigger_rule)
             bindings = (
@@ -2243,6 +2254,9 @@ class DAG:
                 else bindings
             )
             for output_name, key in getattr(declaration, "asset_keys", {}).items():
+                first_path = asset_producers.setdefault(key, path)
+                if first_path != path:
+                    raise _DuplicateAssetProducer(key, path, first_path)
                 assets.append(
                     dict(
                         key=key.as_dict(),
