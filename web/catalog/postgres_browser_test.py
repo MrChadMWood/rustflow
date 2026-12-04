@@ -3,14 +3,15 @@
 import json
 import os
 import sys
+from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from browser_test import server
 from playwright.sync_api import expect, sync_playwright
 
 
-def main():
-    host, fixture_log = (Path(arg).resolve() for arg in sys.argv[1:])
+def check_materialization(host, fixture_log):
     expected = json.loads(fixture_log.read_text().split("CATALOG_PG_EXPECT ", 1)[1].splitlines()[0])
     root = json.loads((host / "catalog" / "catalog-v1.json").read_bytes())
     assert root["native"] == expected["native"] and root["native"]["cut_kind"] == "selected-native-sha256"
@@ -47,6 +48,114 @@ def main():
             assert sum(target == url + "catalog-v1.json" for _, target in requests) == 1
             assert all(method == "GET" and (target in fixed or target.startswith(prefix)) for method, target in requests)
     print("PostgreSQL native static catalog: accepted run and materialization, GET-only")
+
+
+def check_invocations(host, fixture_log):
+    expected = json.loads(fixture_log.read_text().split("CATALOG_PG_INVOCATIONS ", 1)[1].splitlines()[0])
+    docroot = host / "catalog"
+    pointer = docroot / "catalog-v1.json"
+    successor = pointer.read_bytes()
+    assert json.loads(successor) == expected["released"]
+    assert expected["held"]["generation"] != expected["released"]["generation"]
+    assert expected["held"]["native"]["read_cut"] != expected["released"]["native"]["read_cut"]
+
+    def checked_pages(root, held):
+        assert root["coverage"]["native"] == "partial"
+        assert root["coverage"]["archive"] == root["coverage"]["observed"] == "unknown"
+        assert root["coverage"]["archive_watermark"] is root["coverage"]["observed_watermark"] is None
+        assert root["observation"] is None and root["archives"] == []
+        assert root["native"]["cut_kind"] == "selected-native-sha256"
+
+        def read(ref):
+            raw = (docroot / ref["path"]).read_bytes()
+            assert len(raw) == ref["size"] and sha256(raw).hexdigest() == ref["sha256"]
+            page = json.loads(raw)
+            assert page["generation"] == root["generation"]
+            return page["data"]
+
+        [index] = root["indexes"]["run"]
+        [row] = read(index["ref"])
+        detail = read(row["detail"])
+        assert detail["attempts"] == [dict(id=expected["attempt"], status="accepted failure (task publish)")]
+        receipt = dict(commit="failed-commit", status="failed", outcome_digest=expected["outcome"],
+                       namespace="catalog-static-holds", attempt_incarnation="fixture-incarnation",
+                       attempt=expected["attempt"], epoch=expected["epoch"])
+        hold = dict(kind="scoped", attempt=expected["attempt"], epoch=expected["epoch"],
+                    namespace="catalog-static-holds", reservation_generation=expected["reservation_generation"],
+                    reason=dict(kind="accepted_failure", commit="failed-commit"),
+                    declared_write_scopes=[dict(kind="resource", name="sink")])
+        points = [
+            dict(invocation=dict(run="held-run", revision="rev", task="publish"), found=True,
+                 captured_at=root["freshness"]["captured_at"], accepted=receipt, recovery_hold=hold if held else None),
+            dict(invocation=dict(run="held-run", revision="rev-missing", task="publish"), found=False,
+                 captured_at=None, accepted=None, recovery_hold=None),
+        ]
+        assert detail["invocation_evidence"] == dict(format="rustflow.catalog-invocation-evidence/1", points=points)
+        return [index["ref"]["path"], row["detail"]["path"]]
+
+    def install_pointer(body):
+        # Replay only the two already captured roots; no database or exporter
+        # is active while Chromium lazily fetches either generation's pages.
+        with NamedTemporaryFile(dir=host.parent, delete=False) as temp:
+            temp.write(body)
+        os.replace(temp.name, pointer)
+
+    with server(host) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")) as browser:
+            def open_view(root):
+                page = browser.new_page()
+                requests = []
+                page.on("request", lambda request: requests.append((request.method, request.url)))
+                page.goto(url)
+                expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
+                assert all("/pages/" not in target for _, target in requests)
+                return page, requests
+
+            try:
+                install_pointer(json.dumps(expected["held"]).encode())
+                old = open_view(expected["held"])
+            finally:
+                install_pointer(successor)
+            fresh = open_view(expected["released"])
+            for held, (page, requests), root in (
+                (True, old, expected["held"]), (False, fresh, expected["released"]),
+            ):
+                paths = checked_pages(root, held)
+                page.get_by_label("Collection").select_option("run")
+                page.get_by_label("Exact ID").fill("held-run")
+                page.get_by_role("button", name="Find").click()
+                expect(page.locator("#status")).to_have_text("Exact match in this snapshot")
+                page.get_by_role("button", name="held-run — held-run", exact=True).click()
+                expect(page.locator("#status")).to_contain_text(root["generation"])
+                detail = page.locator("#detail")
+                expect(detail).to_contain_text("Unlisted invocations are unknown.")
+                expect(detail).to_contain_text("rev-missing / publish — No exact invocation at capture")
+                scoped = detail.locator("details").filter(has_text="rev / publish")
+                summary = scoped.locator("summary")
+                hold_status = "scoped recovery hold" if held else "none visible at capture"
+                expect(summary).to_have_text(f"rev / publish — Receipt: accepted failed; Hold: {hold_status}")
+                summary.click()
+                expect(scoped).to_contain_text("failed-commit")
+                expect(scoped).to_contain_text(expected["outcome"])
+                if held:
+                    expect(scoped.get_by_role("listitem")).to_have_text(["Resource: sink"])
+                else:
+                    expect(scoped).to_contain_text("No unresolved hold visible at capture.")
+                allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths)}
+                assert requests.count(("GET", url + "catalog-v1.json")) == 1
+                assert [target for _, target in requests if "/pages/" in target] == [url + path for path in paths]
+                assert all(method == "GET" and target in allowed for method, target in requests)
+    print("PostgreSQL native static catalog: old hold and hold-free successor with exact receipt, GET-only")
+
+
+def main():
+    host, fixture_log = (Path(arg).resolve() for arg in sys.argv[1:3])
+    if sys.argv[3:] == ["--invocations"]:
+        check_invocations(host, fixture_log)
+    elif not sys.argv[3:]:
+        check_materialization(host, fixture_log)
+    else:
+        raise SystemExit("usage: postgres_browser_test.py HTTP_ROOT FIXTURE_LOG [--invocations]")
 
 
 if __name__ == "__main__":

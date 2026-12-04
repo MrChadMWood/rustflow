@@ -2,7 +2,8 @@
 use super::*;
 use flow_model::{native_hold::HoldReason, protected_admission::MAX_WRITE_SCOPES};
 use flow_store::native_task::{
-    CatalogAcceptedRun, CatalogAcceptedTask, local_preview::valid_preview_asset_key,
+    CatalogAcceptedRun, CatalogAcceptedTask, MAX_CATALOG_INVOCATIONS,
+    local_preview::valid_preview_asset_key,
 };
 
 mod checked;
@@ -40,20 +41,67 @@ impl PostgresTasks {
         run: &str,
         assets: &[String],
     ) -> Result<CatalogAcceptedRun, Error> {
+        Self::read_catalog_export(client, deployment, run, assets, &[]).map(|(read, _)| read)
+    }
+
+    /// Internal static-catalog capture, not a public export or authority to
+    /// publish. Select exact, strictly sorted same-run invocation IDs (up
+    /// to 64) alongside the bounded accepted run. Named preview assets can
+    /// still be read, but the preview materialization run has no point route.
+    /// Returned points follow input order; `None` is an exact miss. Refuse
+    /// the whole cut on inconsistent evidence. No archive or observation join.
+    #[doc(hidden)]
+    pub fn read_catalog_export(
+        client: &mut Client,
+        deployment: &Deployment,
+        run: &str,
+        assets: &[String],
+        invocations: &[InvocationId],
+    ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>), Error> {
         validate(
             valid_deployment(deployment)
                 && valid_key(run)
                 && assets.len() <= 4
                 && (assets.is_empty()
                     || run == flow_store::native_task::preview_materialization::RUN)
-                && assets.iter().all(|asset| valid_preview_asset_key(asset)),
+                && assets.iter().all(|asset| valid_preview_asset_key(asset))
+                && invocations.len() <= MAX_CATALOG_INVOCATIONS
+                && invocations.iter().all(|id| {
+                    id.is_valid() && id.run == run && id.run != preview_materialization::RUN
+                })
+                && invocations.windows(2).all(|ids| ids[0] < ids[1]),
         )?;
         let mut tx = read_transaction(client)?;
         let captured_at = pin(&mut tx, deployment)?;
         let result = read_at(&mut tx, deployment, run, assets, captured_at)?;
+        let points = export_points_at(&mut tx, &result, invocations)?;
         tx.commit()?;
-        Ok(result)
+        Ok((result, points))
     }
+}
+
+fn export_points_at(
+    tx: &mut Transaction<'_>,
+    read: &CatalogAcceptedRun,
+    invocations: &[InvocationId],
+) -> Result<Vec<Option<CatalogInvocationEvidence>>, Error> {
+    invocations
+        .iter()
+        .map(|id| {
+            // Use the independently checked current-epoch/hold point read,
+            // then require full receipt parity with the accepted-run read.
+            let point = invocation_at(tx, &read.deployment, id, read.captured_at)?;
+            let accepted = read
+                .tasks
+                .iter()
+                .map(|task| &task.receipt)
+                .find(|receipt| &receipt.completion.fence.invocation == id);
+            if accepted != point.as_ref().and_then(|point| point.accepted.as_ref()) {
+                return Err(Error::Invariant);
+            }
+            Ok(point)
+        })
+        .collect()
 }
 
 fn invocation_at(
@@ -387,7 +435,7 @@ mod tests {
             .unwrap();
         assert!(pinned.accepted.is_none() && pinned.recovery_hold.is_none());
         tx.commit().unwrap();
-        let read = |reader: &mut Client, id| {
+        let read = |reader: &mut Client, id: &InvocationId| {
             PostgresTasks::read_catalog_invocation(reader, &deployment, id)
         };
         let actual = read(&mut reader, &scoped).unwrap().unwrap();
@@ -419,12 +467,43 @@ mod tests {
             ..scoped.clone()
         };
         assert!(read(&mut reader, &miss).unwrap().is_none());
+        let ids = [miss, scoped.clone(), unscoped.clone()];
+        let export = |reader: &mut Client, ids: &[InvocationId]| {
+            PostgresTasks::read_catalog_export(reader, &deployment, &scoped.run, &[], ids)
+        };
+        for bad in [
+            vec![InvocationId {
+                task: "*".into(),
+                ..scoped.clone()
+            }],
+            vec![InvocationId {
+                run: "another-run".into(),
+                ..scoped.clone()
+            }],
+            vec![scoped.clone(), scoped.clone()],
+            vec![unscoped.clone(), scoped.clone()],
+            (0..=MAX_CATALOG_INVOCATIONS)
+                .map(|i| InvocationId {
+                    task: format!("task-{i:02}"),
+                    ..scoped.clone()
+                })
+                .collect(),
+        ] {
+            assert!(matches!(
+                export(&mut reader, &bad),
+                Err(Error::Rejected(Rejection::Invalid))
+            ));
+        }
         let wrong = Deployment {
             incarnation: "wrong".into(),
             ..deployment.clone()
         };
         assert!(matches!(
             PostgresTasks::read_catalog_invocation(&mut reader, &wrong, &scoped),
+            Err(Error::Rejected(Rejection::Inactive))
+        ));
+        assert!(matches!(
+            PostgresTasks::read_catalog_export(&mut reader, &wrong, &scoped.run, &[], &ids),
             Err(Error::Rejected(Rejection::Inactive))
         ));
         // A release bit without any native resolution is inconsistent, not a miss.
@@ -439,6 +518,7 @@ mod tests {
             1
         );
         assert!(matches!(read(&mut reader, &scoped), Err(Error::Invariant)));
+        assert!(matches!(export(&mut reader, &ids), Err(Error::Invariant)));
         setup
             .execute(
                 "UPDATE flow_native_v1.write_reservation SET released = false
@@ -446,11 +526,18 @@ mod tests {
                 &params(&scoped),
             )
             .unwrap();
+        // Hold the accepted-run half of the cut open on a SELECT-only
+        // connection while the audited native release commits independently.
+        let mut tx = read_transaction(&mut reader).unwrap();
+        let at = pin(&mut tx, &deployment).unwrap();
+        let mut accepted_cut = read_at(&mut tx, &deployment, &scoped.run, &[], at).unwrap();
+        assert_eq!(accepted_cut.tasks.len(), 1);
+        assert_eq!(accepted_cut.tasks[0].receipt, receipt);
         writer
             .release_stopped_and_assessed(
                 &StoppedAndAssessed {
                     deployment: deployment.clone(),
-                    hold: expected,
+                    hold: expected.clone(),
                     actor: StableKey::new("fixture-operator").unwrap(),
                     reason: StableKey::new("fixture-assessed").unwrap(),
                     evidence: blob_digest(b"fixture-evidence"),
@@ -458,9 +545,34 @@ mod tests {
                 |_| true,
             )
             .unwrap();
-        let released = read(&mut reader, &scoped).unwrap().unwrap();
-        assert_eq!(released.accepted, Some(receipt));
-        assert!(released.recovery_hold.is_none());
+        let prior = export_points_at(&mut tx, &accepted_cut, &ids).unwrap();
+        let [None, Some(held), Some(other_held)] = prior.as_slice() else {
+            panic!("expected exact miss and two exact holds");
+        };
+        assert_eq!(held.captured_at, at);
+        assert_eq!(held.accepted.as_ref(), Some(&receipt));
+        assert_eq!(
+            held.recovery_hold,
+            Some(CatalogRecoveryHold::Scoped(expected))
+        );
+        assert_eq!(other_held.recovery_hold, other.recovery_hold);
+        // Exercise the independent agreement check even when both halves
+        // would be well-formed in isolation.
+        accepted_cut.tasks[0].receipt.completion.outcome = blob_digest(b"wrong result");
+        assert!(matches!(
+            export_points_at(&mut tx, &accepted_cut, &ids),
+            Err(Error::Invariant)
+        ));
+        tx.commit().unwrap();
+        let (fresh, released) = export(&mut reader, &ids).unwrap();
+        let [None, Some(point), Some(other_point)] = released.as_slice() else {
+            panic!("expected same exact selection after release");
+        };
+        assert_eq!(fresh.tasks[0].receipt, receipt);
+        assert_eq!(point.captured_at, fresh.captured_at);
+        assert_eq!(point.accepted, held.accepted);
+        assert!(point.recovery_hold.is_none());
+        assert_eq!(other_point.recovery_hold, other.recovery_hold);
     }
 
     #[test]
