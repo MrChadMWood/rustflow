@@ -1,6 +1,7 @@
 use super::*;
 use crate::native_history::compaction_fixture::layout_path;
-use catalog::packed::{ROOT_FORMAT, read_head, static_fixture};
+use crate::native_task::{history_scope::restore_handoff, restore};
+use catalog::packed::{ROOT_FORMAT, inactive_fixture, read_head, static_fixture};
 use std::{io::Read, os::unix::fs::MetadataExt};
 
 fn copies(generation: &str, manifests: &[Vec<u8>]) -> serde_json::Value {
@@ -600,6 +601,301 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
     );
     assert_eq!(load(), batches);
     assert_eq!(observed_head(&f, "packed"), sealed);
+}
+
+#[test]
+fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
+    let f = Fixture::new_format(SidecarFormat::PackedCatalogFixture);
+    let scope = f.enroll().unwrap();
+    let mut ids = Vec::new();
+    for tasks in [["first-b", "first-a"], ["second-b", "second-a"]] {
+        for task in tasks {
+            f.accept(task);
+        }
+        let ack = f.acquire(&scope).unwrap().export_next(2).unwrap().unwrap();
+        let bytes = assert_pin(&f.paths.archive, &ack);
+        ids.push(BatchManifest::decode_pinned(&ack, &bytes).unwrap().batch_id);
+    }
+    ids.sort();
+    let pending = stop_before_ack(&f, &scope);
+    let head = f.paths.destination.join("catalog-v1.json");
+    let mut guard = f.acquire(&scope).unwrap();
+    let mut req = request("original", &ids[0], None);
+    req.batches.clone_from(&ids);
+    let old = guard
+        .publish_catalog(&req, |read, bytes| render_generation(&req, read, bytes))
+        .unwrap();
+    let mut reader = File::open(&head).unwrap();
+
+    let live = guard.open_active_native(true).unwrap();
+    let batches: [OutcomeBatch; 2] =
+        std::array::from_fn(|i| live.history_batch(&ids[i]).unwrap().unwrap());
+    let mut writer = guard.open_active_native(false).unwrap();
+    let layout = guard
+        .archive
+        .pack_two::<CommandError>(&batches, |link| {
+            writer.write(|_, _| {
+                guard.verify_authority()?;
+                link()?;
+                Ok(())
+            })
+        })
+        .unwrap();
+    let layout_bytes = assert_pin(&f.paths.archive, &layout);
+    let descriptor: serde_json::Value = serde_json::from_slice(&layout_bytes).unwrap();
+    let data: ObjectPin = serde_json::from_value(descriptor["data"].clone()).unwrap();
+    let original_refs = batches
+        .each_ref()
+        .map(|batch| guard.archive.read_batch_references(batch).unwrap().unwrap());
+    let pending_refs = guard
+        .archive
+        .read_batch_references(&pending)
+        .unwrap()
+        .unwrap();
+
+    req.generation = "packed".into();
+    req.expected = Some(old.clone());
+    req.packed_layout = Some(layout.clone());
+    let lost = guard.catalog(
+        &req,
+        |read, bytes| static_fixture::project(&guard.archive, &req, read, bytes),
+        |at| {
+            if at == Boundary::Renamed {
+                Err(CommandError::Format)
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(matches!(lost, Err(CatalogPublicationError::Unknown(_))));
+    let renamed = observed_head(&f, "packed");
+
+    let scratch = Scratch::in_dir(f.root.path(), "inactive-packed-copy");
+    let stage = scratch.path().join("source-snapshot.sqlite");
+    let target = scratch.path().join("inactive.sqlite");
+    let destination = scratch.path().join("catalog");
+    let archive = scratch.path().join("archive");
+    fs::create_dir(&archive).unwrap();
+    let archive_pins = [&layout, &data]
+        .into_iter()
+        .chain(
+            original_refs
+                .iter()
+                .chain([&pending_refs])
+                .flat_map(|r| [&r.manifest, &r.parquet]),
+        )
+        .collect::<Vec<_>>();
+    for pin in &archive_pins {
+        fs::write(archive.join(&pin.path), assert_pin(&f.paths.archive, pin)).unwrap();
+    }
+    for root in [&old, &renamed] {
+        // Transport just the two known immutable fixture generations. No
+        // copied mutable head, scope enrollment or sidecar goes to the target.
+        let generation = Path::new(&root.path).parent().unwrap();
+        fs::create_dir_all(destination.join(generation)).unwrap();
+        fs::write(
+            destination.join(&root.path),
+            assert_pin(&f.paths.destination, root),
+        )
+        .unwrap();
+        for dir in ["pages", "manifests"] {
+            let rel = generation.join(dir);
+            fs::create_dir(destination.join(&rel)).unwrap();
+            for file in fs::read_dir(f.paths.destination.join(&rel)).unwrap() {
+                let file = file.unwrap();
+                fs::copy(file.path(), destination.join(&rel).join(file.file_name())).unwrap();
+            }
+        }
+    }
+    let live_wal = f.paths.native.with_file_name("native.sqlite-wal");
+    let live_bytes = || (fs::read(&f.paths.native).unwrap(), fs::read(&live_wal).ok());
+    let before = live_bytes();
+    // The only deactivation is on an unpublished detached snapshot inside
+    // the backup callback. The real inactive restore then copies that file.
+    restore::copy_snapshot(
+        live.conn.unchecked_transaction().unwrap(),
+        &stage,
+        |detached| {
+            assert_eq!(
+                detached.execute(
+                    "UPDATE deployment SET active = 0 WHERE singleton = 1 AND active = 1",
+                    []
+                )?,
+                1
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    drop(SqliteTaskStore::restore_inactive(&stage, &target).unwrap());
+    let check = |pin: &ObjectPin, run: &str| {
+        inactive_fixture::check_copy(&guard, &target, &destination, &archive, pin, run)
+    };
+    assert_eq!(live_bytes(), before);
+    assert!(
+        check(&renamed, &req.run).is_err(),
+        "renamed is not completed"
+    );
+
+    let complete = guard
+        .catalog(
+            &req,
+            |_, _| panic!("exact replay must not render"),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(complete, renamed);
+    let sidecar = f.paths.control.join(SIDECAR);
+    let facts = fs::read(&sidecar).unwrap();
+    let served = fs::read(&head).unwrap();
+    let before = live_bytes();
+    let rows = batches.clone().map(|batch| batch.events);
+    assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 4);
+    assert_eq!(check(&complete, &req.run).unwrap(), rows);
+    assert!(
+        check(&old, &req.run).is_err(),
+        "never substitute the predecessor"
+    );
+    assert!(check(&complete, "another-run").is_err());
+    assert!(
+        check(
+            &ObjectPin {
+                sha256: blob_digest(b"wrong completed root"),
+                ..complete.clone()
+            },
+            &req.run
+        )
+        .is_err()
+    );
+    assert!(
+        inactive_fixture::check_copy(
+            &guard,
+            &f.paths.native,
+            &destination,
+            &archive,
+            &complete,
+            &req.run,
+        )
+        .is_err(),
+        "active native state is not an inactive copy"
+    );
+    let copy = SqliteTaskStore::open_read_only(&target).unwrap();
+    assert!(
+        guard.check_restore_catalog(&live, &copy).is_err(),
+        "existing restore preflight still refuses packed pins"
+    );
+    assert!(!restore_handoff::active(&copy).unwrap());
+    assert_eq!(copy.deployment(), &f.deployment);
+    assert_eq!(
+        restore_handoff::pending(&copy).unwrap().as_ref(),
+        Some(&pending)
+    );
+    drop(copy);
+
+    // Substitute a structurally valid ACK in only the candidate database,
+    // leaving the exact source SQL and all objects readable.
+    let ack = batches[0].manifest.as_ref().unwrap();
+    let set_ack = |hash: &str| {
+        let detached = SqliteTaskStore::open(&target).unwrap();
+        assert_eq!(
+            detached
+                .conn
+                .execute(
+                    "UPDATE history_batch SET manifest_hash = ?2 WHERE id = ?1",
+                    [&batches[0].batch_id, hash],
+                )
+                .unwrap(),
+            1
+        );
+        restore::validate_history(&detached.conn).unwrap();
+        assert_eq!(
+            detached
+                .history_batch(&batches[0].batch_id)
+                .unwrap()
+                .unwrap()
+                .manifest
+                .unwrap()
+                .sha256,
+            hash
+        );
+    };
+    set_ack(&blob_digest(b"not the original ACK"));
+    assert!(
+        check(&complete, &req.run).is_err(),
+        "candidate must supply its original ACK"
+    );
+    set_ack(&ack.sha256);
+
+    // The origin still has every pin; refusing each omission proves there
+    // is no fallback to it (or to the standalone static projection).
+    let root: serde_json::Value = serde_json::from_slice(&served).unwrap();
+    let index_path = root["indexes"]["run"][0]["ref"]["path"].as_str().unwrap();
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(destination.join(index_path)).unwrap()).unwrap();
+    let detail_path = index["data"][0]["detail"]["path"].as_str().unwrap();
+    let ack_copy = root["archives"][0]["path"].as_str().unwrap();
+    for path in [
+        &layout,
+        &data,
+        &pending_refs.manifest,
+        &pending_refs.parquet,
+        &original_refs[0].manifest,
+        &original_refs[0].parquet,
+    ]
+    .map(|pin| archive.join(&pin.path))
+    .into_iter()
+    .chain([&old.path, index_path, detail_path, ack_copy].map(|path| destination.join(path)))
+    {
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(
+            check(&complete, &req.run).is_err(),
+            "missing {}",
+            path.display()
+        );
+        fs::write(&path, bytes).unwrap();
+    }
+    let packed_file = archive.join(&data.path);
+    let exact_data = assert_pin(&archive, &data);
+    let mut corrupt = exact_data.clone();
+    corrupt[0] ^= 1;
+    fs::write(&packed_file, corrupt).unwrap();
+    assert!(
+        check(&complete, &req.run).is_err(),
+        "same-length packed corruption"
+    );
+    fs::write(&packed_file, exact_data).unwrap();
+    assert_eq!(check(&complete, &req.run).unwrap(), rows);
+
+    // Reopen the exact run as a static-only consumer without the candidate
+    // DB or archive, and without any catalog head or sidecar in that copy.
+    fs::remove_file(&target).unwrap();
+    fs::remove_dir_all(&archive).unwrap();
+    assert!(!destination.join("catalog-v1.json").exists());
+    assert_eq!(
+        static_fixture::read_run(&destination, &complete, &req.run).unwrap(),
+        (
+            layout.clone(),
+            original_refs.each_ref().map(|r| r.manifest.clone()),
+            rows
+        )
+    );
+
+    assert_eq!(fs::read(&sidecar).unwrap(), facts);
+    assert_eq!(fs::read(&head).unwrap(), served);
+    assert_eq!(live_bytes(), before);
+    assert!(restore_handoff::active(&live).unwrap());
+    assert_eq!(live.deployment(), &f.deployment);
+    assert_eq!(
+        restore_handoff::pending(&live).unwrap().as_ref(),
+        Some(&pending)
+    );
+    let mut held_root = Vec::new();
+    reader.read_to_end(&mut held_root).unwrap();
+    assert_eq!(held_root, assert_pin(&f.paths.destination, &old));
+    for pin in archive_pins {
+        assert_pin(&f.paths.archive, pin);
+    }
 }
 
 #[test]
