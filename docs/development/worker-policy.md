@@ -133,9 +133,27 @@ Each database is its own placement authority; activation is never synchronized
 across independent SQLite and PostgreSQL databases. The installed ordinary
 runner derives support from the exact local DAG and diagnoses configured coverage
 against the proposed local cohort, not a distributed liveness service. The
-prebound commands still do not implement
-cross-run protected admission; denial is verified against native dispatch and
-epoch state only.
+public prebound submission command does not attach protected admission.
+
+### SQLite policy edits while a write is held (P39)
+
+The native SQLite test `regrouping_held_write_preserves_exact_once_recovery_authority`
+uses the internal submission seam to bind placement to a gated write-once
+task, then expires an authorized attempt into a native hold. An actual policy
+update moves the task to another group and pool. The newly compatible worker
+can claim and complete unrelated ordinary work, but neither ordinary claim
+nor gated reservation can claim the held invocation or another invocation
+with the same write-once identity.
+
+Only the existing exact operator audit and its one-time reservation transfer
+the write exclusion to the named replacement. A mismatched request or a worker
+denied by current placement does not spend the audit or change the hold. The
+replacement still requires a fresh gate grant; the original attempt retains
+its admission guard and original placement revision even after the replacement
+finishes. This fixture exercises a deliberate repeat with recorded possible
+overlap and duplicate effects, not proof of non-start or safe redispatch.
+It does not enable installed or public protected dispatch, or cover PostgreSQL
+or optional task-domain ownership.
 
 ## Retained pair inspection and runtime pin authority (WP06)
 
