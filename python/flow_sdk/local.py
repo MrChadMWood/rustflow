@@ -34,6 +34,7 @@ __all__ = [
     "explain",
     "inspect",
     "inspect_materialization",
+    "list_tasks",
     "materialize",
     "plan",
     "preview_materialization",
@@ -1242,6 +1243,29 @@ def plan(source, *, yaml=None):
     return {
         "version": 1,
         "tasks": sorted(entries, key=lambda entry: entry["name"]),
+    }
+
+
+def list_tasks(source, *, yaml=None):
+    """List task names and direct dependencies from the validated static plan.
+
+    Tasks, input parameters and ``after`` predecessors are in lexical order,
+    not execution order. Each row names the trigger rule, defaulting to
+    ``all_success``. No source code is run and no store is needed. The listing
+    is for discovery, not a run request or a check of worker eligibility.
+    """
+    report = plan(source, yaml=yaml)
+    return {
+        "version": 1,
+        "tasks": [
+            {
+                "name": entry["name"],
+                "inputs": dict(sorted(entry["inputs"].items())),
+                "after": entry.get("after", []),
+                "trigger_rule": entry.get("trigger_rule", "all_success"),
+            }
+            for entry in report["tasks"]
+        ],
     }
 
 

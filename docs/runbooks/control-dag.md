@@ -4,7 +4,7 @@ Use the composed Linux CPython preview wheel with control-edge support. This
 walkthrough uses a fresh SQLite file. For a dedicated local PostgreSQL database
 over a Unix socket, follow the [connection setup](postgres-preview.md#install-run-and-inspect)
 and replace `--db run.sqlite` with `--postgres` on `run`, `resume`, and `inspect`.
-`plan` needs neither backend.
+`list` and `plan` need neither backend.
 
 ## Define the diamond
 
@@ -52,6 +52,27 @@ both `after` and `inputs`; only `inputs` supplies an argument. `independent` has
 no dependency on the diamond.
 
 ## Inspect the source before running it
+
+```sh
+flow list dag.py
+flow list dag.py --json
+```
+
+Use `list` to find exact task names and their direct dependencies. The text
+summary shows input bindings as `parameter <- task.result`, ordering edges as
+`after`, and any non-default trigger such as `all_done`. JSON and
+`flow_sdk.local.list_tasks("dag.py")` return the same version-1 structure:
+`{"version": 1, "tasks": [...]}`. Each row contains `name`, `inputs` (a mapping
+from parameter to upstream task), `after` (a list), and `trigger_rule`
+(`all_success` by default). Empty inputs and `after` are explicit. Tasks,
+input parameters, and `after` predecessors are sorted lexically, not by run
+order. These names can be used with `rerun --task` where that route supports
+the original run and plan.
+
+Listing uses the same static validation as `plan`. It does not import or run
+the source, start a worker, or open or create a store. The listing is not a
+run request, a worker eligibility check, or a listing of stored runs. For the
+full static declarations, including retry settings, use:
 
 ```sh
 flow plan dag.py

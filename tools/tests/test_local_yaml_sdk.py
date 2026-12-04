@@ -182,6 +182,38 @@ class LocalYamlSDK(unittest.TestCase):
             self.assertEqual(_local_cli.main(args[:2]), 0)
         self.assertEqual(json.loads(output.getvalue()), {"version": 1, "tasks": [_TASKS[2]]})
 
+    def test_task_listing_uses_the_same_passive_projection_and_refusals(self):
+        self.source.write_text(_PYTHON.replace(
+            "def join(", "from math import nonexistent_flow_preview_member\ndef join(",
+        ), encoding="utf-8")
+        expected = {"version": 1, "tasks": [
+            {"name": "gate", "inputs": {}, "after": [], "trigger_rule": "all_success"},
+            {
+                "name": "join", "inputs": {"value": "root"}, "after": ["gate"],
+                "trigger_rule": "all_success",
+            },
+            {"name": "root", "inputs": {}, "after": [], "trigger_rule": "all_success"},
+        ]}
+        args = ["list", str(self.source), "--yaml", str(self.yaml)]
+        with patch.object(local, "_backend_args", side_effect=AssertionError("backend selected")):
+            self.assertEqual(local.list_tasks(self.source, yaml=self.yaml), expected)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(_local_cli.main(args + ["--json"]), 0)
+            self.assertEqual(output.getvalue(), json.dumps(expected, separators=(",", ":")) + "\n")
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(_local_cli.main(args), 0)
+            self.assertIn("join: value <- root.result; after gate", output.getvalue())
+        self.assertEqual(self.native.call_count, 3)
+
+        self.source.write_text(_PYTHON.replace("def gate(", "def wrong("), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"YAML line 9, column 3: task needs") as original:
+            local.plan(self.source, yaml=self.yaml)
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(_local_cli.main(args + ["--json"]), 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(error.getvalue(), f"flow: {original.exception}\n")
+        self.assertFalse(self.db.exists())
+
     def test_native_error_keeps_only_safe_code_and_coordinates(self):
         self.native.side_effect = None
         for status, stderr, message in (

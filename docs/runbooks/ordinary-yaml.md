@@ -32,10 +32,18 @@ producers:
 ```
 
 ```sh
+flow list tasks.py --yaml dag.yaml
+flow list tasks.py --yaml dag.yaml --json
 flow plan tasks.py --yaml dag.yaml --json
 flow run tasks.py --yaml dag.yaml --db run.sqlite
 flow inspect --db run.sqlite
 ```
+
+`flow_sdk.local.list_tasks("tasks.py", yaml="dag.yaml")` returns the same task
+list as `flow list ... --json`: names, direct input bindings, `after` edges and
+the default `all_success` trigger. Listing validates both files through the
+same passive YAML plan path, without importing `tasks.py`, dispatching work, or
+opening a store. It does not enable YAML rerun or other execution routes.
 
 For an ordering dependency that passes no value, use `after: [read_flag]`
 instead of an input binding. Both kinds of dependency require a successful
