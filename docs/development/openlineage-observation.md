@@ -59,12 +59,15 @@ tools.tests.test_standard_observation_journey` after building `flow`.
   are conflicts, not cursor restarts. This route does not watch or repair live
   file tails; use a corrected source generation when immutable source claims
   cannot be honored.
-- Out-of-order event times do not move the ingest cursor. START and OTHER do
-  not erase a terminal assertion; contradictory terminal assertions are shown
+- The ingest cursor is manifest publication sequence and segment progress,
+  not a maximum `eventTime`. A newly published immutable segment can contain
+  events dated before any event already accepted. START and OTHER do not
+  erase a terminal assertion; contradictory terminal assertions are shown
   as conflicts. Job and dataset declarations do not fabricate a run. Before
   and after datasets can share a name without sharing their input/output facet
-  context. Where a trusted producer ordinal is supplied, a later comparable
-  facet replaces the whole earlier facet in its scope; no JSON deep merge.
+  context. Where a trusted producer ordinal is supplied, a higher comparable
+  ordinal replaces the whole earlier facet in its scope even if the higher
+  ordinal's event has an older timestamp; no JSON deep merge.
   Without comparable order, the inspection retains alternatives instead of
   inventing a latest facet. Historical captures remain inspectable either way.
 - Input/output membership does not imply edges. The event-local lineage view
@@ -74,6 +77,21 @@ tools.tests.test_standard_observation_journey` after building `flow`.
   explicit facet, legacy precedence is unknown rather than assumed. The view
   does not join distinct events into a synthetic edge or resolve an omitted
   job identity beyond the declaring event context.
+
+The local CLI regression for the late-arrival slice of R32-P20 publishes a
+second JSONL segment with older-dated START and OTHER records after accepting
+COMPLETE. After a fresh step sees the head unchanged, it removes access to the
+producer directory. A fresh `indexed-inspect` still reports COMPLETE as an
+observation, and `indexed-lineage-snapshot` shows the late OTHER's edge with
+its original `eventTime` and a single occurrence ID. That ID hashes the
+registered source ID, immutable segment version and exact JSONL byte offset
+from the applied receipt, not the run ID or timestamp. Replaying both step
+intents offline returns the original receipts and does not multiply the
+occurrence. The ordered-envelope case verifies whole-facet replacement by a
+later ordinal with an older timestamp, while `intent` still returns the
+superseded facet in its original event bytes. These checks are for the local
+observation CLI and retained SQLite receipts, not Parquet export or installed
+provider qualification.
 
 ## Coverage and limits
 
