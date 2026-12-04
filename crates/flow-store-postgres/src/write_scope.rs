@@ -11,6 +11,20 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         self.submit_bound(invocation, None, &[], Some(writes), None, None)
     }
+
+    /// Pin ordinary task placement and the complete write set atomically.
+    /// Placement governs eligibility, independently of write exclusion.
+    /// The same namespace, hold-on-loss and exact replay rules as
+    /// [`Self::submit_scoped`] apply.
+    pub fn submit_scoped_placed(
+        &mut self,
+        invocation: &Invocation,
+        writes: &WriteSet,
+        placement: &TaskPlacement,
+    ) -> Result<(), Error> {
+        let bytes = placement.encode_for_submit()?;
+        self.submit_bound(invocation, Some(&bytes), &[], Some(writes), None, None)
+    }
 }
 
 fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
