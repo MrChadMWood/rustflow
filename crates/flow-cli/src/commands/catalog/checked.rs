@@ -1,8 +1,15 @@
 //! Native check point read. The caller supplies both exact commit keys.
 use super::{Error, Success, catalog, command};
-use flow_model::native_task::{TaskCommands, valid_digest, valid_key};
+use flow_model::{
+    native_task::{Receipt, TaskCommands, valid_digest, valid_key},
+    result_bundle::{NativeMaterialization, ProposedCheck},
+};
 use flow_store::native_task::SqliteTaskStore;
+use serde_json::Value;
 use std::{ffi::OsString, path::Path};
+
+#[cfg(all(test, target_os = "linux"))]
+mod static_fixture;
 
 const SOURCE_FAILED: Error = Error("CATALOG_SOURCE_FAILED");
 const INVALID: Error = Error("INVALID_ARGUMENTS");
@@ -24,6 +31,39 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         .filter(|s| s.strip_prefix("materialization:").is_some_and(valid_digest))
         .ok_or(INVALID)?;
     let store = SqliteTaskStore::open_read_only(Path::new(db)).map_err(|_| SOURCE_FAILED)?;
+    let point = read_point(&store, subject_commit, version, evaluation_commit)?;
+    Ok(Success {
+        data: point.detail()?,
+        outcomes: command::no_domain_outcomes(),
+    })
+}
+
+struct Point<'a> {
+    materialization: NativeMaterialization,
+    evaluation_commit: &'a str,
+    evaluation: Option<(Receipt, Vec<ProposedCheck>)>,
+}
+
+impl Point<'_> {
+    fn detail(&self) -> Result<Value, Error> {
+        catalog::version_check_detail(
+            &self.materialization,
+            self.evaluation_commit,
+            self.evaluation
+                .as_ref()
+                .map(|(receipt, checks)| (receipt, checks.as_slice())),
+        )
+    }
+}
+
+// Exact point reads of accepted evidence, not a transaction shared with the
+// live catalog exporter. Never use this to augment a live export's read cut.
+fn read_point<'a>(
+    store: &SqliteTaskStore,
+    subject_commit: &str,
+    version: &str,
+    evaluation_commit: &'a str,
+) -> Result<Point<'a>, Error> {
     let materialization = store
         .materializations(subject_commit)
         .map_err(|_| SOURCE_FAILED)?
@@ -34,19 +74,18 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     // Accepted rows are immutable. Only load the bundle after observing the
     // selected receipt, so concurrent acceptance cannot turn an absent receipt
     // into a partly present evaluation. No other commit is searched for a verdict.
-    let receipt = store.lookup(evaluation_commit).map_err(|_| SOURCE_FAILED)?;
-    let checks = if receipt.is_some() {
-        store.checks(evaluation_commit).map_err(|_| SOURCE_FAILED)?
-    } else {
-        Vec::new()
-    };
-    Ok(Success {
-        data: catalog::version_check_detail(
-            &materialization,
-            evaluation_commit,
-            receipt.as_ref().map(|receipt| (receipt, checks.as_slice())),
-        )?,
-        outcomes: command::no_domain_outcomes(),
+    let evaluation = store
+        .lookup(evaluation_commit)
+        .map_err(|_| SOURCE_FAILED)?
+        .map(|receipt| -> Result<_, Error> {
+            let checks = store.checks(evaluation_commit).map_err(|_| SOURCE_FAILED)?;
+            Ok((receipt, checks))
+        })
+        .transpose()?;
+    Ok(Point {
+        materialization,
+        evaluation_commit,
+        evaluation,
     })
 }
 
