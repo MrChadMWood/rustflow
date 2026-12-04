@@ -1,4 +1,4 @@
-"""Opt-in private installed named orchestration with exact wheel provenance."""
+"""Private installed named orchestration and passive status with wheel provenance."""
 
 import os
 import unittest
@@ -15,3 +15,8 @@ class NamedInstalledOperator(unittest.TestCase):
         fixture = construction.NamedPlanConstruction()
         fixture.setUpClass()
         fixture.check_wheel_installed_named_operator()
+
+    def test_wheel_installed_named_status_reads_original_partial_and_complete(self):
+        fixture = construction.NamedPlanConstruction()
+        fixture.setUpClass()
+        fixture.check_wheel_installed_named_operator(inspect_status=True)

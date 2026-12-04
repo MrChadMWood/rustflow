@@ -21,10 +21,11 @@ fn main() -> std::process::ExitCode {
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("__daily_schedule_operator") => schedule_operator::execute,
         Some("__named_sqlite_operator") => named_operator::execute,
+        Some("__named_sqlite_status") => named_operator::status,
         _ => return runner::main(),
     };
-    // Preserve one excess operand for validation; the longest request has four.
-    let result = call(&args.take(5).collect::<Vec<_>>());
+    // Preserve one excess operand for validation; the longest request has seven.
+    let result = call(&args.take(8).collect::<Vec<_>>());
     match result {
         Ok(data) => {
             std::process::ExitCode::from(if writeln!(std::io::stdout().lock(), "{data}").is_ok() {
