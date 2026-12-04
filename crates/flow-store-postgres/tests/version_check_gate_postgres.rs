@@ -18,7 +18,7 @@ use flow_model::{
 };
 use flow_store::artifact_verification::{S3VersionRead, S3VersionReadError, S3VersionReader};
 use flow_store_postgres::{Error, PostgresTasks};
-use postgres::{Client, Config, NoTls};
+use postgres::{Config, NoTls};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const BUCKET: &str = "native-fixture";
