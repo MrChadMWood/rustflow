@@ -17,13 +17,14 @@ runtime admission is committed for rejected construction.
 
 ## Producer and native boundary
 
-The builder reuses the captured-call observer. It associates a rejection with
-the actual SDK `_call` traceback frame's resolved path and previously observed
-successful call, rather than recomputing an ID from function names. Metadata is
-associated with the specific exception object: catching one duplicate cannot
-attach its origins to a later unrelated error. Missing instruction ranges or a
-dynamic first call do not produce guessed related locations. A loop can truthfully
-have identical source ranges for both construction occurrences.
+The captured-call observer uses the graph and resolved path supplied by the
+SDK's duplicate-task-path rejection, not traceback locals or function names.
+It looks up the previously observed successful call, including calls installed
+by blueprint expansion. Metadata is associated with the specific exception
+object: catching one duplicate cannot attach its origins to a later unrelated
+error. Missing instruction ranges or a dynamic first call do not produce
+guessed related locations. A loop can truthfully have identical source ranges
+for both construction occurrences.
 
 The private AUTHORING_REJECTED frame carries an optional diagnostic and explicit
 boolean omission flag. The same source/environment/launch binding checks remain

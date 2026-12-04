@@ -214,7 +214,8 @@ class NativeBlueprints(unittest.TestCase):
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(
-            prefix="blueprint-", dir=native.ROOT / "target"
+            prefix="blueprint-",
+            dir=os.environ.get("FLOW_NATIVE_TEST_FIXTURE_ROOT", native.ROOT / "target"),
         )
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -446,6 +447,141 @@ class NativeBlueprints(unittest.TestCase):
         (first,) = [span for span in spans if span["role"] == "FIRST_DEFINITION"]
         raw = self.tasks.read_bytes()
         self.assertEqual(raw[first["start_byte"] : first["end_byte"]], b"inc(value)")
+
+    def test_generated_producer_key_collision_refuses_before_task_admission(self):
+        modules, sources = [], {}
+        for name, seed, task_id in (
+            ("left", 11, "publish"),
+            ("right", 22, "shared/publish"),
+        ):
+            path = self.root / f"{name}.py"
+            text = (
+                "from flow_sdk import AssetKey, asset\n"
+                "from pathlib import Path\n"
+                f"@asset(key=AssetKey('demo', ['{name}']), task_id='{task_id}')\n"
+                f"def {name}_value(value):\n"
+                f"    with Path({str(self.marker)!r}).open('a') as stream:\n"
+                f"        stream.write('{name}\\n')\n"
+                "    return value\n"
+                "def build(config, inputs, construction_inputs):\n"
+                f"    label = 'é'; return {{'result': {name}_value({seed})}}\n"
+            )
+            raw = text.replace("\n", "\r\n").encode()
+            path.write_bytes(raw)
+            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            modules.append((name, path))
+            sources[name] = raw, digest, f"{name}_value({seed})".encode()
+        manifest = manifests(sources["left"][1])[1]
+        manifest.update(name="left", validators=[])
+        manifest["builder"]["implementation"]["module"] = "left"
+        self.registry.write_text(json.dumps([manifest]))
+
+        def prepare_merge(order, instance="shared"):
+            entry = self.root / "entry.py"
+            generators = {
+                "left": (
+                    "        registry.instantiate('local.left@v1', "
+                    f"instance_id='{instance}', config={{'seed': 1}}, "
+                    "inputs={}, construction_inputs={})\n"
+                ),
+                "right": "        build_right({}, {}, {})\n",
+            }
+            entry.write_text(
+                "from flow_sdk import DAG\nfrom flow_sdk.blueprint import Registry\n"
+                "from right import build as build_right\n"
+                "def build_definition(context):\n"
+                "    registry = Registry.captured()\n"
+                "    with DAG('generated_merge') as workflow:\n"
+                + "".join(generators[name] for name in order)
+                + "    return workflow.definition(context)\n"
+            )
+            self.source.unlink(missing_ok=True)
+            prepare(entry, modules, [], self.source, blueprint_registry=self.registry)
+
+        def intent(number):
+            return "command:r128:" + str(number) * 32
+
+        def published_counts():
+            with database(self.workspace / "metadata.sqlite") as db:
+                return (
+                    db.execute(
+                        "SELECT count(*) FROM records WHERE domain='definition'"
+                    ).fetchone()[0],
+                    db.execute(
+                        "SELECT count(*) FROM constructions WHERE state='COMMITTED'"
+                    ).fetchone()[0],
+                    db.execute("SELECT count(*) FROM runtime_admissions").fetchone()[0],
+                )
+
+        for number, name in enumerate(("left", "right"), start=1):
+            # Each generated input is accepted alone at the exact contested path.
+            prepare_merge([name])
+            compiled = self.call("compile", intent=intent(number))
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            reference = json.loads(compiled.stdout)["data"]["definition_ref"]
+            with database(self.workspace / "metadata.sqlite") as db:
+                definition = json.loads(
+                    db.execute(
+                        "SELECT canonical_body FROM records WHERE record_id=?",
+                        (reference["definition_id"],),
+                    ).fetchone()[0]
+                )
+            self.assertEqual(
+                [
+                    (asset["key"]["path"], asset["task_path"])
+                    for asset in definition["assets"]
+                ],
+                [([name], "shared/publish")],
+            )
+            instances = definition.get("blueprint_provenance", {}).get("instances", [])
+            self.assertEqual(len(instances), int(name == "left"))
+
+        before = published_counts()
+        self.assertEqual(before, (2, 2, 0))
+        for number, (first, later) in enumerate(
+            (("left", "right"), ("right", "left")), start=3
+        ):
+            prepare_merge([first, later])
+            refused = self.call("run", intent=intent(number))
+            self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+            result = json.loads(refused.stdout)
+            self.assertIsNone(result["data"])
+            error = result["error"]
+            self.assertEqual(error["code"], "INVALID_AUTHORING_DEFINITION")
+            self.assertEqual(
+                error.get("details", {}).get("task_path"), "shared/publish", error
+            )
+            self.assertEqual(len(error["source_spans"]), 2)
+            for span, name, role in zip(
+                error["source_spans"], (later, first), ("ERROR", "FIRST_DEFINITION")
+            ):
+                raw, digest, lexeme = sources[name]
+                start = raw.index(lexeme)
+                end = start + len(lexeme)
+                prefix = raw[:start].decode()
+                origin = span["source_origin"]
+                self.assertEqual(origin["module_paths"], [f"{name}.py"])
+                self.assertEqual(origin["source_sha256"], digest)
+                self.assertEqual(span["role"], role)
+                self.assertEqual(span["coverage"], "CANDIDATE_RANGE")
+                self.assertEqual((span["start_byte"], span["end_byte"]), (start, end))
+                self.assertEqual(span["line"], prefix.count("\n") + 1)
+                self.assertEqual(span["column"], len(prefix.rsplit("\n", 1)[1]) + 1)
+            self.assertEqual(published_counts(), before)
+            self.assertFalse(self.marker.exists())
+
+        # Renaming only the blueprint instance makes both producers usable.
+        prepare_merge(["left", "right"], instance="other")
+        accepted = self.call("run", intent=intent(5))
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        tasks = json.loads(accepted.stdout)["data"]["workflow"]["tasks"]
+        self.assertEqual(set(tasks), {"shared/publish", "other/publish"})
+        for path, value in (("other/publish", "11"), ("shared/publish", "22")):
+            self.assertEqual(
+                tasks[path]["outputs"]["result"]["result"]["payload"]["value"],
+                {"tag": "int", "decimal": value},
+            )
+        self.assertCountEqual(self.marker.read_text().splitlines(), ["left", "right"])
 
     def test_python_builder_from_python_and_declarative_from_yaml(self):
         for index, (form, yaml) in enumerate((("python_four", False), ("four", True))):

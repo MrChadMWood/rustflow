@@ -62,31 +62,18 @@ class CallLocations:
                 # several draft graphs consume this one construction budget.
                 sdk._require(self.count < call_limit, sdk._LIMIT)
                 result = original_call(task, *args, **kwargs)
-            except sdk.AuthoringError as error:
-                traceback = error.__traceback__
-                for _ in range(32):
-                    if traceback is None:
-                        break
-                    if traceback.tb_frame.f_code is sdk.DAG._call.__code__:
-                        local = traceback.tb_frame.f_locals
-                        path, graph = local.get("path"), local.get("self")
-                        first = self.first(graph, path)
-                        if (
-                            error.code == sdk._INVALID
-                            and span is not None
-                            and first is not None
-                        ):
-                            self.rejection = (
-                                error,
-                                {
-                                    "kind": "DUPLICATE_TASK_PATH",
-                                    "task_path": path,
-                                    "primary": span,
-                                    "first": first,
-                                },
-                            )
-                        break
-                    traceback = traceback.tb_next
+            except sdk._DuplicateTaskPath as error:
+                first = self.first(error.graph, error.path)
+                if span is not None and first is not None:
+                    self.rejection = (
+                        error,
+                        {
+                            "kind": "DUPLICATE_TASK_PATH",
+                            "task_path": error.path,
+                            "primary": span,
+                            "first": first,
+                        },
+                    )
                 raise
             self.count += 1
             if span is not None:

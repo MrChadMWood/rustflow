@@ -138,6 +138,17 @@ instantiation chain. YAML call-site spans require preparation with
 `source_locations=True`. Native readers regenerate the diagnostic from captured
 bytes; inspection does not import the project or rerun validators.
 
+Generated producers share the enclosing DAG's task-path namespace. For example,
+a Python blueprint instantiated as `shared` with a producer declared as
+`publish` conflicts with a retained factory that declares `shared/publish`,
+even if the two producers write different asset keys. Both composition orders
+refuse before task dispatch or Definition publication. With captured call
+locations for both, `flow compile` and `flow run` report the conflicting
+resolved path and `ERROR` and `FIRST_DEFINITION` ranges with each module's label
+and digest. Renaming the blueprint instance gives the producers distinct paths.
+This check covers the resolved producer task key, not asset-key, partition, or
+mapping conflicts between distinct task paths.
+
 Changed implementation bytes under unchanged coordinates refuse with
 `BLUEPRINT_LOCK_MISMATCH`. Required validation failure refuses with
 `BLUEPRINT_REQUIRED_VALIDATION_BLOCKED`; expired generation authorization refuses
