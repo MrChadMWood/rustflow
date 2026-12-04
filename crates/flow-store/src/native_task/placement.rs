@@ -7,6 +7,9 @@ pub(super) enum CompletionPin<'a> {
     NamedConsumer,
     NamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
     LateReport,
+    #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+    #[allow(dead_code, reason = "only the private fixture submits mapped work")]
+    MappedAdmission,
     #[cfg(target_os = "linux")]
     PreviewRetry(RetryPolicy),
     #[cfg(target_os = "linux")]
@@ -181,6 +184,27 @@ impl SqliteTaskStore {
                     .run
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
         )?;
+        #[cfg(not(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate")))]
+        let origin_required = false;
+        #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+        let origin_required = {
+            let mapped = matches!(pin, Some(CompletionPin::MappedAdmission));
+            require(
+                invocation
+                    .id
+                    .run
+                    .starts_with(super::mapped_admission::RUN_PREFIX)
+                    == mapped,
+            )?;
+            require(
+                !mapped
+                    || (placement.is_none()
+                        && predecessors.is_empty()
+                        && writes.is_some()
+                        && output_contract.is_none()),
+            )?;
+            mapped
+        };
         let late = matches!(pin, Some(CompletionPin::LateReport));
         require(late == super::late_report::is_pin(&invocation.output_contract))?;
         if late {
@@ -270,6 +294,8 @@ impl SqliteTaskStore {
                 gated_recipe,
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
+            #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+            Some(CompletionPin::MappedAdmission) => (None, None, None, None, false, None),
             #[cfg(target_os = "linux")]
             Some(
                 CompletionPin::PreviewRetry(_)
@@ -342,12 +368,12 @@ impl SqliteTaskStore {
                 )?;
                 require(found == predecessors.len() as i64)?;
             }
-            if tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan, retry_delay_ms, retry_max, retry_exponential, named_returns, named_only)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)", params![id.run, id.revision, id.task, invocation.definition,
+            if tx.execute("INSERT INTO invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, gated_recipe, once_only, combined_plan, retry_delay_ms, retry_max, retry_exponential, named_returns, named_only, origin_required)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)", params![id.run, id.revision, id.task, invocation.definition,
                  invocation.inputs, invocation.output_contract, invocation.loss_policy == LossPolicy::RetrySafe, placement, keys,
                  writes.map_or(0, |w| w.scopes().len() as i64), output_contract, capture_contract, consumption_contract, protected_binding, consumption_intent, gated_dispatch, gated_recipe, once_only, combined_plan,
                  retry.map(|policy| policy.delay_ms), retry.map(|policy| policy.max_retries),
-                 retry.map(|policy| policy.backoff == RetryBackoff::Exponential), named, named.is_some()])? != 1 {
+                 retry.map(|policy| policy.backoff == RetryBackoff::Exponential), named, named.is_some(), origin_required])? != 1 {
                 return Err(CommandError::Format);
             }
             if let Some(writes) = writes {

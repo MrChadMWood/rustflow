@@ -1,5 +1,11 @@
 //! Format-70 boundary proof; no fake cooperative continuation is installed.
-#![cfg(all(target_os = "linux", not(feature = "sqlite-deferral-candidate")))]
+#![cfg(all(
+    target_os = "linux",
+    not(any(
+        feature = "sqlite-deferral-candidate",
+        feature = "sqlite-mapped-admission-candidate"
+    )),
+))]
 
 use flow_model::{
     identity::blob_digest,

@@ -1,5 +1,16 @@
 //! SQLite implementation of the native task command contract. No workspace owner.
 
+#[cfg(all(
+    feature = "sqlite-deferral-candidate",
+    feature = "sqlite-mapped-admission-candidate"
+))]
+compile_error!("SQLite formats 72 and 73 are mutually exclusive");
+#[cfg(all(
+    not(target_os = "linux"),
+    feature = "sqlite-mapped-admission-candidate"
+))]
+compile_error!("SQLite format 73 is a Linux-only candidate");
+
 use flow_model::native_task::{
     Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
@@ -103,6 +114,8 @@ mod reconciliation;
 mod repeat;
 mod retention_gap;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
+#[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+mod mapped_admission;
 #[cfg(target_os = "linux")]
 mod restore;
 mod trigger;
@@ -118,16 +131,30 @@ pub use trigger::{
 };
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-#[cfg(not(all(target_os = "linux", feature = "sqlite-deferral-candidate")))]
+#[cfg(not(any(
+    all(target_os = "linux", feature = "sqlite-deferral-candidate"),
+    all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"),
+)))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
 const FORMAT_VERSION: i32 = 72;
+#[cfg(all(
+    target_os = "linux",
+    feature = "sqlite-mapped-admission-candidate",
+    not(feature = "sqlite-deferral-candidate")
+))]
+const FORMAT_VERSION: i32 = 73;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 fn install_schema(conn: &Connection) -> Result<()> {
     #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
     conn.execute_batch(&ordinary_deferral::schema()?)?;
-    #[cfg(not(all(target_os = "linux", feature = "sqlite-deferral-candidate")))]
+    #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+    conn.execute_batch(&mapped_admission::schema()?)?;
+    #[cfg(not(any(
+        all(target_os = "linux", feature = "sqlite-deferral-candidate"),
+        all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"),
+    )))]
     conn.execute_batch(SCHEMA)?;
     Ok(())
 }
@@ -723,6 +750,10 @@ fn cancel_in_transaction(
     _deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Cancellation> {
+    #[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
+    if id.run.starts_with(mapped_admission::RUN_PREFIX) {
+        return Err(Rejection::Conflict.into());
+    }
     if named_returns::private_task(tx, id)? {
         return Err(Rejection::Conflict.into());
     }

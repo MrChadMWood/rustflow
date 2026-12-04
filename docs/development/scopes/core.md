@@ -415,11 +415,10 @@ and destination in the configured native coordination namespace. The
 accepted reference includes downstream port, upstream port, slice,
 materialization/commit pin, asset binding, receipt digest, output result ID
 and value digest. The consumer can reproduce these bytes or refuse a
-proposed invocation. A future writer must bind a real deployment/run and
-authenticated producer and launcher input, revalidate the complete destination
-scope and authoritative input references, and compare the stable operation
-key and exact input before atomically checking overlap and inserting the one
-intent/reservation in the common exclusion path.
+proposed invocation. The private format-73 fixture passes the exact output of
+this authenticated producer/loader check to a typed SQLite binding. The
+fixture file handoff is trusted test transport, not an admission request
+decoder or a substitute for reauthentication in a future deployment caller.
 
 `mapped_native_storage_checks_guard_and_request_run_rollback` consumes those
 original checked bytes with SQLite's existing `prepare_bound_submission` and
@@ -429,7 +428,7 @@ transaction. A short, diagnostic-only marker and the configured
 invocation and reopened at epoch zero. Ordinary discovery, claim and submit
 cannot adopt that row. The marker is not accepted input evidence.
 
-The current native format cannot use that binding for a request-derived run:
+Format 70 cannot use that binding for a request-derived run:
 `invocation.executable_origin` requires `run = 'local-preview-v1'`,
 `definition = revision`, `epoch <= 1` and a blob of at most 8192 bytes.
 The checked sparse fixture is already 9871 bytes before binding a native
@@ -444,17 +443,13 @@ invocation; generic trigger delivery is not private admission. `protected_key`
 uniqueness belongs to a recorded attempt, too late for request replay. A
 digest-only `invocation.inputs` cannot replace the exact bytes or the guard.
 
-The probe also distinguishes the queued-scope gap from the storage failure:
+The format-70 probe distinguishes the queued-scope gap from the storage failure:
 the existing claim exclusion check sees an overlapping active reservation and
 the same writer's recovery hold, but does not see its queued declaration.
-The next native increment needs an owner-approved exact request-to-invocation
-storage binding with dispatch still closed, and a queued overlap predicate
-joined to the existing claim-side exclusions in that same writer transaction.
-Reserve the mapped run identity from ordinary submission, and retain a unique
-stable request key independently of the checked input so changed loader or
-origin facts cannot create a second invocation for that key.
-No schema or shared API changed. Mapped replay, exclusion, races, public
-dispatch and S11/S15 completion are not demonstrated.
+The [opt-in format-73 binding](store.md#private-sqlite-mapped-admission-format-73)
+adds the queued declaration check at mapped admission, alongside the common
+reservation check, and records the request and guarded invocation atomically.
+It is still not a runtime input decoder, dispatch path, or S11/S15 completion.
 
 Focused example (from the checkout; set `RF_MAPPED_ORIGIN_PYTHON` and
 `RF_MAPPED_ORIGIN_WRONG_PYTHON` to different absolute CPython paths, e.g.
@@ -472,6 +467,8 @@ cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
   mapped_native_loader_checks_retained_origin_and_exact_accepted_input -- --ignored
 cargo test --offline --locked -j1 -p flow-store --lib \
   mapped_native_storage_checks_guard_and_request_run_rollback -- --ignored
+cargo test --offline --locked -j1 -p flow-store \
+  --features sqlite-mapped-admission-candidate --lib mapped_admission -- --include-ignored
 ```
 
 ### Stable partition write scope
