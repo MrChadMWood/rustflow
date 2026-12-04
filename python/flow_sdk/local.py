@@ -892,7 +892,7 @@ def _yaml_projection(report, raw, digest):
         if (
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
-                "name", "inputs", "after", "retry", "deadline_at_ms",
+                "name", "inputs", "after", "retry", "deadline_at_ms", "trigger_rule",
             }
         ):
             raise invalid
@@ -919,6 +919,16 @@ def _yaml_projection(report, raw, digest):
             if not _positive_i64(deadline):
                 raise invalid
             tasks[name]["deadline_at_ms"] = deadline
+        if "trigger_rule" in entry:
+            if (
+                entry["trigger_rule"] != "all_done" or inputs or not after or "retry" in entry
+            ):
+                raise invalid
+            tasks[name]["trigger_rule"] = "all_done"
+    if any("trigger_rule" in task for task in tasks.values()) and any(
+        "deadline_at_ms" in task for task in tasks.values()
+    ):
+        raise invalid
     for task in tasks.values():
         if not (set(task["inputs"].values()) | set(task.get("after", ()))) <= tasks.keys():
             raise invalid
@@ -1052,11 +1062,14 @@ def _yaml_execution_plan(source, yaml):
                 inserts.extend((f"# RustFlow YAML source {digest}", "from flow_sdk.local import task"))
             options = by_line[number]
             arguments = []
-            # Control-only tasks already include inputs={} in retained plans.
-            if options["inputs"] or "after" in options:
+            # Preserve established after-only lowering. The Python all_done
+            # declaration forbids even an explicit empty inputs argument.
+            if options["inputs"] or ("after" in options and "trigger_rule" not in options):
                 arguments.append(f"inputs={options['inputs']!r}")
             if "after" in options:
                 arguments.append(f"after={options['after']!r}")
+            if "trigger_rule" in options:
+                arguments.append('trigger_rule="all_done"')
             if "retry" in options:
                 arguments.append(f"retry={options['retry']!r}")
             if "deadline_at_ms" in options:
@@ -1400,11 +1413,10 @@ def _execution_request(
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source) if yaml is None else _yaml_execution_plan(source, yaml)
-    if (
-        yaml is not None and command not in ("run", "resume")
-        and any("retry" in entry for entry in plan["tasks"])
-    ):
-        raise ValueError("YAML retry policy requires ordinary run or resume")
+    if yaml is not None and command not in ("run", "resume"):
+        _reject_all_done(plan["tasks"])
+        if any("retry" in entry for entry in plan["tasks"]):
+            raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
     if objects:
         if command in ("rerun", "rerun-postgres", "resume-linked"):

@@ -114,6 +114,42 @@ class LocalYamlSDK(unittest.TestCase):
         frame = json.loads(data)
         self.assertIn("@task(inputs={}, after=['root'])\ndef gate", frame["source"])
 
+    def test_all_done_uses_existing_control_only_python_declaration(self):
+        raw = _YAML.replace(
+            b"gate: {callable: tasks.gate}",
+            b"gate: {callable: tasks.gate, after: [root], trigger_rule: all_done}",
+        )
+        self.yaml.write_bytes(raw)
+        report = _report(raw)
+        join = report["tasks"][0]
+        join.update(after=["root"], trigger_rule="all_done")
+        self.native.side_effect = None
+        self.native.return_value = subprocess.CompletedProcess([], 0, stdout=local._encode(report))
+        with patch.object(local, "environment", return_value={}), patch.object(
+            local, "_valid_environment", return_value=True,
+        ):
+            _, run = local._run_request(self.source, self.db, 1, yaml=self.yaml)
+        _, resume = local._run_request(self.source, self.db, 1, yaml=self.yaml, command="resume")
+        self.assertEqual(run, resume)
+        frame = json.loads(resume)
+        self.assertEqual(frame["tasks"][-1], join)
+        self.assertIn("@task(after=['root'], trigger_rule=\"all_done\")\ndef gate", frame["source"])
+        self.assertEqual(local.plan(self.source, yaml=self.yaml)["tasks"][0], join)
+        self.assertEqual(local.list_tasks(self.source, yaml=self.yaml)["tasks"][0], join)
+
+        self.native.reset_mock()
+        for postgres in (False, True):
+            db = None if postgres else self.db
+            with self.assertRaisesRegex(ValueError, "all_done execution requires"):
+                local.resume_linked(self.source, db, yaml=self.yaml, postgres=postgres)
+            with self.assertRaisesRegex(ValueError, "all_done execution requires"):
+                local.rerun(self.source, db, ["gate"], dry_run=True, yaml=self.yaml, postgres=postgres)
+        for execute in (local.run, local.resume):
+            with self.assertRaisesRegex(ValueError, "all_done execution requires"):
+                execute(self.source, yaml=self.yaml, postgres=True)
+        self.assertEqual([call.args[0][0] for call in self.native.call_args_list], [["authoring-yaml"]] * 6)
+        self.assertFalse(self.db.exists())
+
     def test_resume_reuses_run_frame_and_native_report_contract(self):
         run_args, run_frame = local._run_request(
             self.source, None, 2, postgres=True, yaml=self.yaml,
@@ -299,6 +335,14 @@ class LocalYamlSDK(unittest.TestCase):
             (lambda r: r["tasks"][0].update(retry={"delay_ms": 1, "class": "secret"}), "invalid local YAML"),
             *((lambda r, value=value: r["tasks"][0].update(deadline_at_ms=value), "invalid local YAML")
               for value in (0, -1, 2**63, True, "1", 1.0, None)),
+            *((lambda r, value=value: r["tasks"][0].update(after=["root"], trigger_rule=value), "invalid local YAML")
+              for value in ("all_success", "one_done", True, None, ["secret"])),
+            (lambda r: r["tasks"][0].update(trigger_rule="all_done"), "invalid local YAML"),
+            (lambda r: r["tasks"][1].update(trigger_rule="all_done"), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(after=["root"], trigger_rule="all_done", retry={"delay_ms": 1}),
+             "invalid local YAML"),
+            (lambda r: r["tasks"][1].update(deadline_at_ms=1) or
+             r["tasks"][0].update(after=["root"], trigger_rule="all_done"), "invalid local YAML"),
             (lambda r: r["tasks"][1].update(after=["gate", "gate"]), "invalid local YAML"),
             (lambda r: r["tasks"][1].update(inputs={"value": "unknown"}), "invalid local YAML"),
             (lambda r: r["tasks"][1].update(inputs={"value": "root\nshadow"}), "invalid local YAML"),

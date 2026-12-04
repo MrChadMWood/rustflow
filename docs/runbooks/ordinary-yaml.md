@@ -41,13 +41,13 @@ flow inspect --db run.sqlite
 
 `flow_sdk.local.list_tasks("tasks.py", yaml="dag.yaml")` returns the same task
 list as `flow list ... --json`: names, direct input bindings, `after` edges and
-the default `all_success` trigger. Listing validates both files through the
-same passive YAML plan path, without importing `tasks.py`, dispatching work, or
-opening a store.
+trigger rules (`all_success` by default). Listing validates both files through
+the same passive YAML plan path, without importing `tasks.py`, dispatching
+work, or opening a store.
 
 For an ordering dependency that passes no value, use `after: [read_flag]`
 instead of an input binding. Both kinds of dependency require a successful
-parent. To run on the supported local PostgreSQL path, use the
+parent by default. To run a required-success DAG on local PostgreSQL, use the
 [Unix-socket setup](postgres-preview.md) and replace `--db run.sqlite` with
 `--postgres`. Inspection does not need either authoring file.
 
@@ -62,6 +62,31 @@ The SDK equivalent is `flow_sdk.local.resume("tasks.py", yaml="dag.yaml", db="ru
 The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
+
+### Run a control-only join after a definitive failure
+
+On unconfigured scalar SQLite `run` and exact `resume`, opt into `all_done`
+on a producer with a nonempty `after` list:
+
+```yaml
+  cleanup:
+    callable: tasks.cleanup
+    after: [read_flag, summarize]
+    trigger_rule: all_done
+```
+
+Define `def cleanup():` without decorators or parameters in `tasks.py`.
+The join receives no inputs and waits for an accepted success or definitive
+failure from **every** parent. Waiting retries and held, cancelled or blocked
+parents do not satisfy the rule. A successful join does not turn a failed
+run into a successful one. Ordinary `after` and data dependencies elsewhere
+still require success.
+
+Omit `inputs` (even `inputs: {}`) and `retry` on the join itself. Parents may
+retry, but no task in the DAG may declare `deadline_at_ms`. PostgreSQL and
+linked rerun/resume do not support `all_done`. Other non-default trigger
+rules are not supported. `flow plan --json` and `flow list --json` show
+`all_done` without running the implementation.
 
 ### Opt in to ordinary retry
 
@@ -122,8 +147,8 @@ are not supported on PostgreSQL or on linked routes.
 ### Select tasks in a separate run
 
 To create a separate [selected revision](ordinary-rerun.md) rather than
-continue the original, use the same two files from a run **without any retry
-or deadline declarations**:
+continue the original, use the same two files from a run **without any retry,
+deadline or `all_done` declarations**:
 
 ```sh
 flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --dry-run
