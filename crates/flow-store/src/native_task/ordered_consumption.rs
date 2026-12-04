@@ -1,5 +1,6 @@
 //! SQLite-only, immutable deployment scope and strict gated consumption.
 use super::*;
+use capture_order::{CompletedEmptyOrder, EmptyPredecessorCondition};
 use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
 };
@@ -10,11 +11,15 @@ use flow_model::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Only the declared first capture may start without a predecessor. For every
-/// other unit supply the exact previous nonempty capture and the exact unit.
+/// Exact predecessor convention for an immutable ordered invocation.
 pub enum OrderedCaptureBoundary<'a> {
     Initial,
     After(capture_order::CaptureOrderSuffix<'a>),
+    /// Start a scope anchored at explicit completed-empty source coverage.
+    AfterCompletedEmpty {
+        order: &'a CompletedEmptyOrder,
+        next: InitialBoundary<'a>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,6 +45,8 @@ impl From<InitialBoundary<'_>> for Pin {
 struct Recipe {
     exact: String,
     edge: Option<(Pin, Pin)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_empty: Option<(CompletedEmptyOrder, Pin)>,
 }
 
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
@@ -49,8 +56,14 @@ impl Recipe {
         Self {
             exact: exact.canonical_json(),
             edge: match boundary {
-                OrderedCaptureBoundary::Initial => None,
                 OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
+                _ => None,
+            },
+            after_empty: match boundary {
+                OrderedCaptureBoundary::AfterCompletedEmpty { order, next } => {
+                    Some((order.clone(), next.into()))
+                }
+                _ => None,
             },
         }
     }
@@ -65,7 +78,10 @@ impl Recipe {
         }
         let (format, recipe): (&str, Self) =
             serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
-        if format != FORMAT || recipe.encode()? != raw {
+        if format != FORMAT
+            || recipe.edge.is_some() && recipe.after_empty.is_some()
+            || recipe.encode()? != raw
+        {
             return Err(CommandError::Format);
         }
         Ok(recipe)
@@ -148,6 +164,32 @@ impl SqliteTaskStore {
         policy: &str,
         initial: InitialBoundary<'_>,
     ) -> Result<()> {
+        self.bind_ordered_scope(authority, scope, source, policy, initial, None)
+    }
+
+    /// Bind an exact source-window policy to a verified empty origin. This
+    /// does not permit skipping any earlier nonempty work in the scope.
+    pub fn bind_ordered_scope_after_completed_empty(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        prior: InitialBoundary<'_>,
+        order: &CompletedEmptyOrder,
+    ) -> Result<()> {
+        let policy = order.policy_digest().ok_or(Rejection::Invalid)?;
+        self.bind_ordered_scope(authority, scope, source, &policy, prior, Some(order))
+    }
+
+    fn bind_ordered_scope(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        policy: &str,
+        initial: InitialBoundary<'_>,
+        empty: Option<&CompletedEmptyOrder>,
+    ) -> Result<()> {
         require(
             valid_key(source)
                 && valid_digest(policy)
@@ -157,6 +199,11 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             if deployment != authority { return Err(Rejection::Stale.into()); }
+            if let Some(empty) = empty
+                && capture_order::completed_empty(tx, &deployment.namespace, source, initial, &empty.prior_window)?.is_none()
+            {
+                return Err(Rejection::Conflict.into());
+            }
             if let Some(current) = binding(tx, scope)? {
                 return if current.source == source && current.policy == policy && current.initial.borrowed() == initial {
                     Ok(())
@@ -168,8 +215,13 @@ impl SqliteTaskStore {
                 return Err(Rejection::Conflict.into());
             }
             let page = checkpoint::capture_batches(tx, &deployment.namespace, source, initial.revision, 0, 1)?;
-            if !matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
-                && first.commit == initial.commit && first.materializations.len() == 1) {
+            let valid_origin = if empty.is_some() {
+                page.batches.is_empty()
+            } else {
+                matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
+                    && first.commit == initial.commit && first.materializations.len() == 1)
+            };
+            if !valid_origin {
                 return Err(Rejection::Conflict.into());
             }
             let order = AuthorizedOrder { namespace: &deployment.namespace, scope, source, policy,
@@ -348,13 +400,31 @@ fn check(
     {
         return Err(Rejection::Conflict.into());
     }
+    let initial = if let Some((empty, next)) = &recipe.after_empty {
+        if empty.policy_digest().as_deref() != Some(&active.policy)
+            || active.initial.0.checked_add(1) != Some(next.0)
+            || capture_order::completed_empty(
+                conn,
+                namespace,
+                &active.source,
+                active.initial.borrowed(),
+                &empty.prior_window,
+            )?
+            .is_none()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        next.borrowed()
+    } else {
+        active.initial.borrowed()
+    };
     let order = AuthorizedOrder {
         namespace,
         scope: intent.scope(),
         source: &active.source,
         policy: &active.policy,
         cut: request.cut,
-        initial: Some(active.initial.borrowed()),
+        initial: Some(initial),
         acceptance: AcceptancePolicy::StrictPerBatch,
         on_unsatisfied: UnsatisfiedAction::WaitForRepair,
     };
@@ -382,6 +452,19 @@ fn check(
         }
     {
         return Err(Rejection::Conflict.into());
+    }
+    if let Some((empty, _)) = &recipe.after_empty {
+        let [next] = unit.apply_in_order.as_slice() else {
+            return Err(Rejection::Conflict.into());
+        };
+        if next.capture.window != empty.next_window {
+            return Err(Rejection::Conflict.into());
+        }
+        // The exact preceding source coordinate succeeded. It emitted no
+        // materializations, so a required-materialization policy still waits.
+        if empty.condition == EmptyPredecessorCondition::Materialization {
+            return Ok(false);
+        }
     }
     Ok(unit.decision == Decision::PredecessorSatisfied)
 }

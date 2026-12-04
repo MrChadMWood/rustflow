@@ -797,6 +797,321 @@ fn destination_evidence(confirmation: &ConsumptionConfirmation) -> DestinationEv
 }
 
 #[test]
+fn exact_completed_empty_day_satisfies_only_task_success_at_next_admission() {
+    use crate::destination_inbox::Inbox;
+    use flow_model::native_consumption::{ProtectedConsumptionIntent, protected_admission};
+
+    let scratch = Scratch::new("ordered-completed-empty");
+    let path = scratch.path().join("coord");
+    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let authority = store.deployment().clone();
+    let worker = store.register_worker("capture-worker").unwrap();
+    // Trusted fixture schedule: explicit half-open UTC windows pinned to the
+    // source schedule revision. Source sequence alone does not identify a day.
+    let window = |range| blob_digest(format!("orders-utc-v1:{range}").as_bytes());
+    let success = CompletedEmptyOrder {
+        prior_window: window("2026-12-02/2026-12-03"),
+        next_window: window("2026-12-03/2026-12-04"),
+        condition: EmptyPredecessorCondition::TaskSuccess,
+    };
+    let required_output = CompletedEmptyOrder {
+        condition: EmptyPredecessorCondition::Materialization,
+        ..success.clone()
+    };
+    let scope =
+        |consumer| ConsumptionScope::new(WS, consumer, "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let task_scope = scope("task-success");
+    let materialization_scope = scope("needs-output");
+    let poll = |expected_revision, window| EmptyCapture {
+        source: "orders".into(),
+        expected_revision,
+        next_cursor: blob_digest(format!("offset-{expected_revision}").as_bytes()),
+        window,
+        schema: blob_digest(b"orders-schema"),
+    };
+    let tuesday = poll(0, window("2026-12-01/2026-12-02"));
+    let wednesday = poll(1, success.prior_window.clone());
+    let thursday = poll(2, success.next_window.clone());
+    let accept_empty = |store: &mut SqliteTaskStore, run, capture: &EmptyCapture| {
+        let inv = invocation(run, capture.contract_digest().unwrap());
+        store.submit(&inv).unwrap();
+        let completion = claim(store, &inv, &worker, capture.outcome_digest().unwrap());
+        store.complete_empty_capture(&completion, capture).unwrap()
+    };
+    let wrong_day = accept_empty(&mut store, "tuesday-empty", &tuesday);
+    let wrong_anchor = InitialBoundary {
+        revision: 1,
+        commit: &wrong_day.completion.commit,
+    };
+    // Even a successful ordinary receipt carrying the exact outcome digest
+    // does not establish source acceptance at the required coordinate.
+    let ordinary = invocation("no-capture-evidence", blob_digest(b"ordinary"));
+    store.submit(&ordinary).unwrap();
+    let plain = claim(
+        &mut store,
+        &ordinary,
+        &worker,
+        wednesday.outcome_digest().unwrap(),
+    );
+    let plain_receipt = store.complete(&plain).unwrap();
+    let plain_anchor = InitialBoundary {
+        revision: 2,
+        commit: &plain.commit,
+    };
+    let anchor = InitialBoundary {
+        revision: 2,
+        commit: "wednesday-empty",
+    };
+    assert_eq!(
+        store
+            .read_completed_empty_capture("orders", wrong_anchor, &tuesday.window)
+            .unwrap(),
+        Some(wrong_day.clone()),
+    );
+    for missing in [wrong_anchor, plain_anchor, anchor] {
+        assert_eq!(
+            store
+                .read_completed_empty_capture("orders", missing, &success.prior_window)
+                .unwrap(),
+            None,
+        );
+        assert!(matches!(
+            store.bind_ordered_scope_after_completed_empty(
+                &authority,
+                &task_scope,
+                "orders",
+                missing,
+                &success,
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict)),
+        ));
+    }
+    assert_eq!(store.checkpoint("orders").unwrap().revision, 1);
+    let empty = accept_empty(&mut store, anchor.commit, &wednesday);
+
+    let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let slot = EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:{}", thursday.window),
+        binding: format!("asset_binding:{}", blob_digest(b"landing-orders-v1")),
+        asset: "orders".into(),
+    };
+    let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+    let bundle = ResultBundle::new(
+        WS,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(
+                    artifacts.install(&b"x"[..], 1, deadline()).unwrap(),
+                ),
+            }],
+        },
+    )
+    .unwrap();
+    let batch = invocation("thursday-capture", contract.digest());
+    store
+        .submit_capture_batch(&batch, &contract, "orders", 2)
+        .unwrap();
+    let completion = claim(
+        &mut store,
+        &batch,
+        &worker,
+        thursday
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .unwrap(),
+    );
+    let captured = store
+        .complete_local_capture_batch(&completion, &bundle, &thursday, &artifacts, 1, deadline())
+        .unwrap();
+    let next = InitialBoundary {
+        revision: 3,
+        commit: &completion.commit,
+    };
+    // Revisit the controls with real successor data available. The source
+    // head and task-success receipt cannot substitute for its exact prior day.
+    for invalid in [wrong_anchor, plain_anchor] {
+        assert!(matches!(
+            store.bind_ordered_scope_after_completed_empty(
+                &authority,
+                &task_scope,
+                "orders",
+                invalid,
+                &success,
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict)),
+        ));
+    }
+    for (scope, order) in [
+        (&task_scope, &success),
+        (&materialization_scope, &required_output),
+    ] {
+        store
+            .bind_ordered_scope_after_completed_empty(&authority, scope, "orders", anchor, order)
+            .unwrap();
+    }
+    let input = [store.materializations(next.commit).unwrap().remove(0).id];
+    let readers = BTreeMap::from([(thursday.schema.clone(), blob_digest(b"reader"))]);
+    let key = |s| StableKey::new(s).unwrap();
+    let writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("thursday-inbox"))]).unwrap();
+    let definition = blob_digest(b"delivery-definition");
+    let policy = success.policy_digest().unwrap();
+    let materialization_policy = required_output.policy_digest().unwrap();
+    let request = |consumer, policy| CaptureSelectionRequest {
+        consumer,
+        target: "warehouse",
+        target_incarnation: "v1",
+        generation: NonZeroU64::MIN,
+        source: "orders",
+        cut: 3,
+        policy,
+        after: 2,
+        limit: 1,
+        readers: &readers,
+        exact_inputs: Some(&input),
+    };
+    let allowed_request = request("task-success", &policy);
+    let blocked_request = request("needs-output", &materialization_policy);
+    let mut declare = |run, scope: &ConsumptionScope, request: &CaptureSelectionRequest, order| {
+        let exact = ExactCaptureRequest::from_request(request).unwrap();
+        let selection = store.plan_capture_inputs(request).unwrap();
+        let operation = scope.application_digest(&input[0]).unwrap();
+        let id = invocation(run, blob_digest(b"unused")).id;
+        // The ordinary initial shortcut cannot bypass the bound empty origin.
+        assert!(
+            store
+                .submit_ordered_gated_consumption(
+                    id.clone(),
+                    definition.clone(),
+                    scope,
+                    &exact,
+                    OrderedCaptureBoundary::Initial,
+                    &writes,
+                )
+                .is_err()
+        );
+        store
+            .submit_ordered_gated_consumption(
+                id.clone(),
+                definition.clone(),
+                scope,
+                &exact,
+                OrderedCaptureBoundary::AfterCompletedEmpty { order, next },
+                &writes,
+            )
+            .unwrap();
+        (
+            id,
+            protected_admission(&selection, &operation, writes.clone()).unwrap(),
+            ProtectedConsumptionIntent::for_selection(&selection, &operation).unwrap(),
+        )
+    };
+    let (id, admission, intent) =
+        declare("thursday-delivery", &task_scope, &allowed_request, &success);
+    let (blocked, blocked_admission, blocked_intent) = declare(
+        "thursday-needs-output",
+        &materialization_scope,
+        &blocked_request,
+        &required_output,
+    );
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("delivery-worker").unwrap();
+    assert!(
+        store
+            .reserve_ordered_gated_consumption(
+                &blocked,
+                &worker,
+                60_000,
+                &blocked_admission,
+                &blocked_intent
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        read_invocation(&store.conn, &blocked)
+            .unwrap()
+            .unwrap()
+            .epoch,
+        0
+    );
+    let fence = store
+        .reserve_ordered_gated_consumption(&id, &worker, 60_000, &admission, &intent)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fence.epoch, 1);
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+    let mut inbox =
+        Inbox::initialize(&scratch.path().join("inbox"), &task_scope.digest(), &writes).unwrap();
+    let delivered = inbox.apply(&intent, &writes).unwrap();
+    let accepted = Completion {
+        fence,
+        commit: "thursday-confirmed".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: delivered.outcome_digest(),
+    };
+    let receipt = store
+        .complete_consumption(
+            &accepted,
+            &allowed_request,
+            &destination_evidence(&delivered),
+            |candidate| {
+                (inbox.lookup(&intent).unwrap().as_ref() == Some(candidate))
+                    .then_some(())
+                    .ok_or(flow_model::Error("UNCONFIRMED"))
+            },
+        )
+        .unwrap();
+    assert_eq!(inbox.effect_count().unwrap(), 1);
+    drop(inbox);
+    drop(store);
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    for original in [&wrong_day, &plain_receipt, &empty, &captured, &receipt] {
+        assert_eq!(
+            reader.lookup(&original.completion.commit).unwrap().as_ref(),
+            Some(original)
+        );
+    }
+    assert_eq!(
+        reader
+            .read_completed_empty_capture("orders", anchor, &success.prior_window)
+            .unwrap(),
+        Some(empty)
+    );
+    assert_eq!(
+        reader
+            .read_completed_empty_capture("orders", wrong_anchor, &success.prior_window)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        reader
+            .read_completed_empty_capture("orders", next, &success.next_window)
+            .unwrap(),
+        None
+    );
+    for commit in [anchor.commit, wrong_anchor.commit, plain_anchor.commit] {
+        assert!(reader.materializations(commit).unwrap().is_empty());
+    }
+    assert_eq!(
+        reader.consumed_input(&task_scope, &input[0]).unwrap(),
+        Some(accepted.commit)
+    );
+    assert_eq!(
+        reader
+            .consumed_input(&materialization_scope, &input[0])
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn origin_read_joins_verified_positive_progress_at_fixed_cut() {
     let scratch = Scratch::new("capture-order");
     let path = scratch.path().join("coord");
