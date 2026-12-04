@@ -54,7 +54,7 @@ big-endian UTC settlement or due instant. The next day is the first day plus
 the explicit record count. Native accepted evaluations keep previous pages.
 
 Preparation does not publish a catalog cut or create work. There is no cron,
-coalescing, shift-on-gap, alternative fold policy, timer, or public entry point.
+coalescing, shift-on-gap, alternative fold policy, or clock in the planner.
 With no incoming wake, no new occurrences are prepared. No retained
 fixed-interval runtime path is activated.
 
@@ -356,6 +356,171 @@ read-back after a discarded reply to a later explicit wake. View the maintained
 R32-E, R32-S16, R32-P10 and R32-P11 bindings with
 `python3 -B tools/project.py task R32-M4-05 --tests`. These register the focused
 public check; catalog lookup doesn't execute it or qualify the source cut.
+
+#### Private designated one-shot timer handoff
+
+Use the adopted [schedule semantics](../architecture/r3.2/SEMANTIC-DETAILS.md#7-sensors-schedules-and-declarative-automation)
+and [durable discovery semantics](../architecture/r3.2/PROTOCOLS.md#46-discovery-cancellation-and-fair-progress):
+the timer provides an opportunity, not an occurrence, a delivery receipt, or
+authority to execute a task. For this slice, designate **one trusted local
+deployment UID on one Linux host**, for one one-shot wake on an already active,
+provisioned SQLite trigger. The provisioner publishes the exact target cut and
+calls `register_daily_schedule` before designating the wake. Give this owner
+exclusive wake custody for that trigger during the handoff, including against
+manual writers. This is trusted local provisioning, not a new ACL, DB lease,
+multi-host election, or an exemption from native active-incarnation checks.
+
+**Clock and durable owner seam.** `tools/schedule_timer_owner.py` is a
+development/private owner adapter, not a packaged timer service. Before arming
+an external one-shot timer, provision a unique mode-0700 owner directory and
+a separate fresh mode-0700 `commands_dir` under trusted absolute paths. In the
+owner directory, durably provision the mode-0600 `designation.json` with
+`flow` (the exact absolute executable), `not_before_utc`, `not_after_utc`
+(inclusive epoch seconds), and `profile` (the v1 manual profile with its exact
+database, incarnation, registration, calendar, target and `commands_dir`).
+Omit `profile.wake.observed_utc`; include `expected_cursor_revision` from the
+trigger at designation time in addition to the usual bounded allowances.
+Keep this binding and both paths fixed. Every delivery of that timer targets
+the original directory; do not route an old notification to a new designation.
+
+On delivery, the trusted owner invokes `wake_on_notification(owner_dir,
+sample_utc_ns)`. The callback must sample the deployment's trusted synchronized
+UTC wall clock and return fresh integer epoch nanoseconds, or `None` if health
+or continuity cannot be established. There is no default clock nor input from
+the timer payload; for example a Linux `timerfd` expiration is only a signal
+to call the adapter, not the clock sample. The owner takes one cut (floors to
+epoch seconds). An unhealthy or early sample does not launch, and a late
+sample durably expires the designation. Never backdate, resample a dispatched
+wake, or clamp to the last native cursor cut. Native preparation also refuses
+a regressed cut; it cannot detect a falsely advanced trusted clock.
+
+The adapter takes a nonblocking exclusive lock on the owner directory.
+`revoke(owner_dir)` serializes under that lock and durably marks an unused
+designation. A `busy` or `spent` refusal is not successful revocation and does
+not stop an admitted launch. The window limits **taking** the wake at the
+clock read under this lock, not when Linux schedules the child or when SQLite
+commits. The owner lock is held through the native command. Before launch the
+adapter exclusively creates and syncs `wake.json.pending`, links it without
+replacement as `wake.json`, syncs the directory, then verifies the profile's
+file identity and exact bytes. Either name stops another launcher. The synced
+profile consumes this designation even with no native command files or no
+reply. A crash after publication but before launch can lose the opportunity.
+No deletion, reuse, replacement, or reconstruction of those paths is allowed.
+
+**Native serialization.** The existing `schedule_operator` takes a
+nonblocking exclusive `flock` on the **handoff directory** during wake
+and a shared lock during resolve. This does not serialize different
+directories or consume timer opportunities. The adapter reads the live
+cursor, calls `schedule_wake::prepare_wake` and `CallerCommandFiles::wake`,
+which durably retain `wake.command` before the SQLite write for a page.
+`accept_daily_wake` checks the registered schedule and exact published cut
+under `BEGIN IMMEDIATE`; a fresh write compares the original cursor revision
+**and bytes**, then retains the evaluation, next cursor and request links
+together. A revision-pinned wake refuses if the live cursor has already
+advanced; the native transaction still fences any later race. An exact
+evaluation replay stops before discovery. A pinned no-page wake stops too:
+there is no compare-and-accept for it, so it may not select pending work on the
+strength of an advisory cursor read. An unpinned manual wake behaves as before.
+At most one bounded discovery page and one pending pair can be selected.
+`CallerCommandFiles::admit` retains `occurrence.command` before
+the separate admission transaction. That transaction rechecks the exact
+registration, request and evaluation link and serializes against the trigger's
+latest-request slot; no other unclosed occurrence may overlap. A new admission
+commits the run, root, admission evidence, slot and ACK together. Neither
+transaction creates a worker registration, claim, execution attempt or result.
+
+**Dated positive example (expected trace).** Use a disposable namespace
+`timer-example`, its actual initialized incarnation, and a fresh trigger
+`daily`. Publish the same `task` / digests of `def`, `in`, `out` catalog cut
+as in the manual example, then register the following schedule. This
+illustrative two-offset calendar deliberately puts both transitions close
+together so one small page exercises the gap and the fold; it is not a
+host zone or a claim about a real jurisdiction. Exact version-1 TZif bytes
+for the profile's `tzif` array and the provisioner's `PinnedCalendar` are:
+
+```python
+from struct import pack
+
+tzif = (
+    b"TZif" + bytes(16)
+    + pack(">6I", 0, 0, 0, 4, 2, 8)
+    + pack(">4i", 1795996800, 1796090400, 1796263200, 1796428800)
+    + bytes([0, 1, 0, 0])
+    + pack(">iBBiBB", 0, 0, 0, 3600, 1, 4)
+    + b"STD\0DST\0"
+)
+# Use list(tzif) for the JSON byte array.
+```
+
+Pin `horizon_start_utc=1795996800` and `horizon_end_utc=1796428800` (Nov 30
+00:00Z through Dec 5 00:00Z, exclusive). Set `first_day=20788`,
+`last_day=20790` (Dec 1–3, 2026), `second_of_day=9000` (02:30 local), and
+`max_lateness_seconds=3600`. There were no earlier wakes. At
+**2026-12-03T02:30:00Z** the designated clock releases its sole handoff, with
+this `wake` object in the designation's profile and the window set to
+`[1796265000, 1796265000]` inclusive:
+
+```json
+{"expected_cursor_revision":0,"page_days":3,"after_revision":0,"evaluation_limit":2}
+```
+
+The owner's one `flow schedule wake-once /absolute/owner/wake.json` accepts
+revision 1 and links exactly one request:
+
+| Local label (2026) | Decision at this cut |
+| --- | --- |
+| Dec 1 02:30 | Proven gap (`00:00` offset to `+01:00` at 02:00Z); settle at 02:30Z, with no shifted request. |
+| Dec 2 02:30 | Missed wake: due 01:30Z that day, deadline 02:30Z that day. Explicit miss, no request. |
+| Dec 3 02:30 | Fold: choose 01:30Z (`1796261400`); ignore 02:30Z as a second due instant. The observation is exactly at the inclusive deadline, so catch up `schedule-tick-v1:1796265000`. The number in the key is the local label encoded as epoch seconds; its equality to the observation cut here is incidental. |
+
+Discovery starts at zero and returns that request. With an empty overlap
+slot, expect `status: "admitted"`, the accepted evaluation ID in both
+`evaluation.id` and `selected.evaluation_id`, the key above, one ordinary
+invocation for `task`, and `next: null`. `flow schedule inspect` with the
+same profile and the exact selected pair returns the original cut
+`1796265000` and exact target pins, not a worker grant. The later fold
+instant neither opens another occurrence nor renews the deadline; a cut one
+second later on an untouched trigger would record a miss instead.
+
+**Duplicate, reopen and uncertainty.** Do not recycle either directory or
+launch again from a spent designation, even if the response was lost, the
+handoff is empty, the CLI timed out, or a slot later opens. On reopening use
+the original profile and `flow schedule resolve /absolute/owner/wake.json`
+only. For the example, if the reply was lost after both commits, expect both
+`acceptance` and `admission` to be `retained`, with the same cut, exact pair
+and invocation. If only evaluation committed, its request is durable and
+still pending; a missing admission is `inconclusive`, not rollback or
+permission to repeat. A busy lock, interrupted install, mismatched binding
+(including a changed incarnation), failed read or even two inconclusive
+lookups must not trigger a replacement wake. If the original may still be
+running, leave it alone; read-back does not fence it. Never make a new
+selection just to resolve an old one. `waiting`, `next` and a missing reply
+do not arm another wake. A different, deliberately authorized future wake
+after owner reconciliation is separate work: it uses the live native cursor
+and bounded pending discovery, not a replay from a fresh directory. If no
+owner wake is supplied, missed hints alone produce no scheduling progress.
+
+**Focused development checks.** Use a private target and scratch space and
+provide the absolute path of CPython 3.13+ on Linux:
+
+```sh
+python3.13 -B -m unittest -v tools.tests.test_schedule_timer_owner
+RF_M405_TIMER_PYTHON="$(command -v python3.13)" \
+  cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+  private_timer_wakes_sqlite_once_and_refuses_stale_designations -- --ignored --exact
+cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator
+```
+
+The owner tests use a barrier to hold the clock callback while a second
+notification and a revocation race for the lock. The SQLite fixture uses a
+real Linux one-shot `timerfd` with a controlled UTC clock and a small UTC
+calendar, invoking the source-built native command via a test shim. It checks
+one retained evaluation and root, refuses a consumed, revoked, expired, and
+stale-cursor designation after the overlap slot is freed, and uses passive
+inspect and resolve on the original handoff. This is not wheel, deployment
+clock, restore, PostgreSQL, or multi-host qualification. There is no public
+timer entry point, reconnect loop, automatic backlog drain, failover, or
+runtime task authority.
 
 #### Exact-wheel checks for the schedule and ordered inbox operators
 
