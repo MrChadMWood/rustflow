@@ -902,6 +902,27 @@ pending flag. After a dispatcher stops between the two writes, the next pending
 scan still finds the request and creation replay returns the existing run. Later
 evaluations reusing the same intent do not requeue acknowledged delivery.
 
+The native SQLite journey
+`catalog_trigger_recovers_after_accept_and_run_commit_without_reply` exercises
+**R32-P10/P11** at two distinct process exits. In separate children, a
+connection-local test hook exits after SQLite commits evaluation acceptance
+and after it commits logical run creation, respectively, before either native
+command returns. Startup scans the durable pending intents without a hint or
+saved scan position. Recovery looks up the original run before replaying
+creation, plans its exact catalog-pinned root, acknowledges delivery, and
+claims and completes the root through native task commands. A different
+payload under the same key conflicts; exact reuse after completion does not
+requeue the request or make any root claimable again.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-store --lib catalog_trigger_recovers_after_accept_and_run_commit_without_reply
+```
+
+This is native process-loss evidence, not installed CLI/SDK evidence. It uses
+one catalog-pinned request and a fixture completion, not a deployed sensor or
+task body. It does not qualify host or power loss, PostgreSQL, or general
+automation dispatch.
+
 These delivery primitives do not run a sensor or dispatcher, establish execution
 or external-effect success, or implement reset or retention. They do not activate the legacy
 workspace route. PostgreSQL locks only the individual intent for creation and

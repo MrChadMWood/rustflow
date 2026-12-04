@@ -8,6 +8,7 @@ use flow_model::{
     },
     native_trigger::CatalogTaskCut,
 };
+use std::process::{self, Command};
 
 // Use the same name for the sensor and source: the two revisions are still
 // independent. The fixture is a trusted in-process evaluator, not a runner.
@@ -246,4 +247,190 @@ fn resumed_evaluator_keeps_pending_request_and_source_progress_independent() {
     );
     assert_eq!(store.trigger_cursor(ORDERS).unwrap(), head);
     assert_eq!(store.checkpoint(ORDERS).unwrap(), source_head);
+}
+
+const RESTART_DB: &str = "RUSTFLOW_TEST_TRIGGER_RESTART_DB";
+const RESTART_STAGE: &str = "RUSTFLOW_TEST_TRIGGER_RESTART_STAGE";
+const EXIT_AT_WAL_COMMIT: i32 = 87;
+const RESTART_TRIGGER: &str = "restart-sensor";
+const RESTART_EVALUATION: &str = "poll-1";
+
+fn restart_cut() -> CatalogTaskCut {
+    CatalogTaskCut {
+        task: "process-item".into(),
+        definition: blob_digest(b"process-item"),
+        inputs: blob_digest(b"item-1"),
+        output_contract: blob_digest(b"processed-item"),
+    }
+}
+
+fn restart_evaluation() -> TriggerEvaluation {
+    TriggerEvaluation {
+        trigger: RESTART_TRIGGER.into(),
+        id: RESTART_EVALUATION.into(),
+        expected_revision: 0,
+        next_cursor: b"seen-item-1".to_vec(),
+        requests: vec![TriggerRequest::for_catalog_task("item-1", &restart_cut()).unwrap()],
+    }
+}
+
+#[test]
+fn subprocess_loses_reply_at_trigger_wal_commit() {
+    let Some(path) = std::env::var_os(RESTART_DB) else {
+        return;
+    };
+    let mut store = SqliteTaskStore::open(std::path::Path::new(&path)).unwrap();
+    // On this child connection only: SQLite invokes the hook after committing
+    // the WAL write but before COMMIT returns to the native command. Exit
+    // without closing SQLite, returning a reply, or doing another write.
+    store.conn.wal_hook(Some(|_, pages| {
+        if pages > 0 {
+            process::exit(EXIT_AT_WAL_COMMIT);
+        }
+        Ok(())
+    }));
+    match std::env::var(RESTART_STAGE).unwrap().as_str() {
+        "accept" => {
+            store
+                .accept_trigger_evaluation(&restart_evaluation())
+                .unwrap();
+        }
+        "create" => {
+            let pending = store.pending_trigger_requests(8).unwrap();
+            let [intent] = pending.as_slice() else {
+                panic!("expected one accepted request on startup");
+            };
+            store
+                .create_or_get_trigger_run(&intent.trigger, &intent.request)
+                .unwrap();
+        }
+        other => panic!("unexpected trigger restart stage: {other}"),
+    }
+    panic!("native command returned before fault injection");
+}
+
+#[test]
+fn catalog_trigger_recovers_after_accept_and_run_commit_without_reply() {
+    let scratch = Scratch::new("trigger-wal-restart");
+    let path = scratch.path().join("tasks.db");
+    let cut = restart_cut();
+    let alternate = CatalogTaskCut {
+        inputs: blob_digest(b"different-item"),
+        ..cut.clone()
+    };
+    let mut store = SqliteTaskStore::initialize(&path, "deployment").unwrap();
+    store.publish_catalog_task_cut(&cut).unwrap();
+    store.publish_catalog_task_cut(&alternate).unwrap();
+    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
+    drop(store);
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let lose_reply = |stage: &str| {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::subprocess_loses_reply_at_trigger_wal_commit"),
+            ])
+            .env(RESTART_DB, &path)
+            .env(RESTART_STAGE, stage)
+            .output()
+            .unwrap();
+        assert_eq!(
+            child.status.code(),
+            Some(EXIT_AT_WAL_COMMIT),
+            "{stage}: {child:?}"
+        );
+    };
+    lose_reply("accept");
+
+    let store = SqliteTaskStore::open(&path).unwrap();
+    let accepted = store
+        .lookup_trigger_evaluation(RESTART_TRIGGER, RESTART_EVALUATION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted, restart_evaluation());
+    let pending = store.pending_trigger_requests(8).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].trigger, RESTART_TRIGGER);
+    assert_eq!(pending[0].request, accepted.requests[0]);
+    let key = &pending[0].request.key;
+    assert_eq!(
+        store.lookup_trigger_run(RESTART_TRIGGER, key).unwrap(),
+        None
+    );
+    drop(store);
+    // Only the database path and stage are passed. The new dispatcher has
+    // neither a wake hint nor a request or run ID from the accept process.
+    lose_reply("create");
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let recovered_page = store.pending_trigger_requests(8).unwrap();
+    assert_eq!(recovered_page, pending);
+    let intent = &recovered_page[0];
+    let run = store
+        .lookup_trigger_run(&intent.trigger, &intent.request.key)
+        .unwrap()
+        .expect("run must already exist, before replaying creation");
+    assert_eq!(run.request, intent.request);
+    assert_eq!(run.trigger, intent.trigger);
+    assert_eq!(
+        store
+            .create_or_get_trigger_run(&intent.trigger, &intent.request)
+            .unwrap(),
+        run
+    );
+
+    let changed = TriggerRequest::for_catalog_task(key, &alternate).unwrap();
+    assert!(matches!(
+        store.create_or_get_trigger_run(RESTART_TRIGGER, &changed),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let root = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
+    assert_eq!(root, cut.invocation(&run.id).unwrap());
+    store.acknowledge_trigger_request(&run).unwrap();
+    let worker = store.register_worker("restarted-worker").unwrap();
+    assert_eq!(store.ready(None, 8).unwrap().ready, vec![root.id.clone()]);
+    let admission = store.claim(&root.id, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(admission.invocation, root);
+    let receipt = store
+        .complete(&Completion {
+            fence: admission.fence,
+            commit: "processed-item-1".into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"item-1-result"),
+        })
+        .unwrap();
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    // A new evaluation may reuse the accepted bytes but cannot requeue
+    // delivery or make the completed invocation claimable again.
+    store
+        .accept_trigger_evaluation(&TriggerEvaluation {
+            id: "poll-2".into(),
+            expected_revision: 1,
+            ..accepted
+        })
+        .unwrap();
+    assert!(matches!(
+        store.create_or_get_trigger_run(RESTART_TRIGGER, &changed),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
+    assert_eq!(store.discover_trigger_requests(0, 8).unwrap(), pending);
+    assert_eq!(
+        store
+            .create_or_get_trigger_run(RESTART_TRIGGER, &intent.request)
+            .unwrap(),
+        run
+    );
+    assert_eq!(
+        store.plan_catalog_trigger_task(&run).unwrap(),
+        Some(root.clone())
+    );
+    store.acknowledge_trigger_request(&run).unwrap();
+    assert!(store.pending_trigger_requests(8).unwrap().is_empty());
+    assert!(store.ready(None, 8).unwrap().ready.is_empty());
+    assert!(store.claim(&root.id, &worker, 60_000).unwrap().is_none());
+    assert_eq!(store.lookup("processed-item-1").unwrap(), Some(receipt));
 }
