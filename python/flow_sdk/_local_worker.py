@@ -523,6 +523,7 @@ def _execute(
     admitted_outputs=None,
     *,
     deferral=None,
+    cooperative_return=None,
 ):
     if object_io is not None:
         try:
@@ -577,6 +578,10 @@ def _execute(
         if checkpoint is not None:
             raise SystemExit(2)
         return value.reply()
+    if cooperative_return is not None:
+        reply = cooperative_return(value)
+        if reply is not None:
+            return reply
     if admitted_outputs is not None:
         if type(value) is not dict or value.keys() != admitted_outputs.keys():
             return {"version": 1, "status": "failed"}
@@ -656,7 +661,7 @@ def _execute(
     return {"version": 1, "status": "failed"}
 
 
-def main():
+def main(*, private_decoder=None):
     stages = _Stages()
     try:
         # os.dup is close-on-exec; application output and its subprocesses see
@@ -671,6 +676,8 @@ def main():
         descriptor_mode = args in ([_STAGE_ARG], [_STAGE_ARG, _ADMITTED_FIXTURE_ARG])
         admitted_fixture = args in ([_ADMITTED_FIXTURE_ARG], [_STAGE_ARG, _ADMITTED_FIXTURE_ARG])
         deferral_fixture = args == [_DEFERRAL_FIXTURE_ARG]
+        if private_decoder is not None and args:
+            raise ValueError("invalid private worker arguments")
         if descriptor_mode:
             with socket.socket(fileno=0) as endpoint:
                 raw = stages.read(endpoint)
@@ -687,13 +694,18 @@ def main():
                 os.dup2(null, 0)
             finally:
                 os.close(null)
-        if deferral_fixture:
+        if private_decoder is not None:
+            run = private_decoder(raw)
+        elif deferral_fixture:
             request, deferral = _deferral_request(raw, stages)
         else:
             request = _request(
                 raw, stages, admitted_fixture=admitted_fixture, descriptor_mode=descriptor_mode,
             )
             deferral = None
+        if private_decoder is None:
+            def run():
+                return _execute(*request, deferral=deferral)
     except BaseException:
         # No user code ran. An invalid/missing protocol response is not a task
         # outcome; the native side decides how to record an ambiguous attempt.
@@ -702,7 +714,7 @@ def main():
 
     try:
         try:
-            response = _execute(*request, deferral=deferral)
+            response = run()
         finally:
             stages.close()
     except Exception:

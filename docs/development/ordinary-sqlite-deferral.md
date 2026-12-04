@@ -171,6 +171,102 @@ TMPDIR="$scratch" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
 python3 -B tools/project.py test-tools --module test_ordinary_deferral_worker.py
 ```
 
+## Authored launch candidate: tested callsite, not enabled
+
+The private source planner lowers literal `@task(deferral="checkpoint_v1")`
+into the **ordinary** task plan and executable revision. Exactly one scalar
+root opts in. It takes `*, checkpoint` with no default. The first dispatch
+gets `None` and may return `defer(delay_ms=..., checkpoint=...)` from
+`flow_sdk._local_deferral`. A continuation receives the exact immutable
+checkpoint bytes. Only a positively classified ordinary retry **before**
+any deferral may receive `None` on a later epoch; it cannot defer. Every
+known retry **after** deferral must carry the original checkpoint. Other
+tasks in the graph retain ordinary scalar bodies, data/control inputs and
+success requirements. No assets, all_done, objects, placement, retained
+rerun or protected routes are included.
+
+Supply bytes for one canonical JSON object (native structural bounds above,
+with a smaller 2,048-byte transport cap). The delay is 1–60,000 ms; the
+reader never substitutes a relative delay or releases the task before
+SQLite's persisted wake. The original `deadline_at_ms`, if declared, still
+bounds all segments and retries. No checkpoint decoding or re-encoding
+occurs in transit. No task-chosen fence/epoch/deadline is accepted. The
+different private worker module uses the existing bounded, supervised child
+exchange without a fixture argument. It distinguishes first, classified
+retry, continuation and ordinary phases; missing checkpoint, repeated
+defer, bad framing and unclean exchange never manufacture a success,
+classified failure or cold start. The candidate uses short exchanges only.
+
+The `authored_deferral` harness uses the SDK source planner, ordinary Rust
+`Plan` and `Graph`, native submit/claim/accept, and runner receipt checks.
+It runs fresh controller, SDK planner and worker processes against one
+format-72 DB. In the first controller, the same single slot defers `poll`
+and accepts an independent `False`, with no receipt for `poll` and no
+dependent claim. In a fresh process a changed source cannot claim the
+retained continuation. The exact process then classifies a retry from
+checkpoint; a further process receives the same bytes and accepts `42`
+at epoch three. Only then does the dependent accept `43` from the exact
+receipt. The harness observes the durable deferral record and separately
+the retry wake. It explicitly demonstrates that the current legacy
+snapshot, `has_work` and exact plan verification refuse this database.
+The scripted callsites are not a replacement scheduler or proof of ordinary
+CLI/SDK run/resume or inspect. They do not bypass that refusal in a command.
+
+### Smallest native composition to review
+
+No format change is needed. Do **not** remove `refuse_present` wholesale or
+teach legacy callers to interpret raw `ready` as deferral.
+
+1. Under an explicit format-72 candidate scope, let
+   `local_preview::read_local_preview` reuse its existing bounded graph
+   projection in the same read transaction. Check the single exact deferral
+   via `ordinary_deferral::read` against the active deployment and reject
+   unmatched or additional witnesses. Grant the extra epoch only for
+   that validated ID. Keep the ordinary `preview_retry::validate_history`
+   checks for all other IDs; for the validated ID use `read`/`closed_prefix`
+   to validate the deferred prefix and retry ordinal, and retain existing
+   head/receipt/deadline checks. Add candidate-only `Deferred { eligible_at_ms }`
+   for `ready` with the exact deferred epoch-one head. Later retry heads remain
+   `RetryWaiting` using the native current wake; cutoff, cancellation, holds
+   and acceptance keep their separate states. Never join an ack and a wake
+   from separate reads to infer current status. Leave legacy snapshot,
+   catalog, restore, and rerun refusal in place. Reuse this mode in
+   `verify_local_preview_plan_with_deadlines` **before** registration or claim
+   on resume, followed by the existing full retained-pin comparisons.
+2. In `runner::work`, retain the ordinary ready scan and add at most one
+   candidate point lookup (the opted-in ID from the verified graph). Include
+   an advisory continuation candidate only if due and before cutoff, using
+   the same bounded candidate projection and SQLite clock. The idle check
+   must include due continuation work and live attempts; return incomplete
+   for future waits like ordinary delayed retry, rather than occupying a
+   slot or waiting for external notification. The projection is **not** a
+   grant: only `claim_deferred_ordinary_preview` can deliver native admission
+   and checkpoint together. A no-claim or error never falls back. Feed the
+   approved phase and use the existing scalar publication and retry branches
+   with one additional quiesced-defer branch. On ambiguous defer/claim,
+   stop this path and inspect; never cancel another fence by invocation ID.
+3. Route the candidate projection to `report` and the corresponding opt-in
+   SDK report reader as `{"status":"deferred","eligible_at_ms":...}`; include
+   no checkpoint in status. Wire only the private Linux SQLite entry and
+   reject unsupported plans before writes. Keep default format 70 and
+   ordinary report parsing unchanged. Rerun the source journey using real
+   `run`, `inspect` and `resume`, including idle cutoff during defer, restart
+   after a retry, plan mismatch and malformed/missing checkpoint. Public
+   API naming, trusted interpreter binding, package registration, and exact
+   installed qualification are separate decisions; no wheel was built.
+
+Run the authored process test using the private interpreter above:
+
+```sh
+TMPDIR="$scratch" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$scratch/target" \
+  RF_DEFERRAL_FIXTURE_PYTHON="$scratch/venv/bin/python" \
+  cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
+  --features sqlite-deferral-worker-test -- authored_deferral \
+  --include-ignored --skip controller_process
+python3 -B tools/project.py test-tools --module test_authored_deferral.py
+```
+
 ## Native verification
 
 `ordinary_deferral_candidate` runs a small trusted segment outside SQL that
