@@ -1157,24 +1157,54 @@ evaluations reusing the same intent do not requeue acknowledged delivery.
 
 The native SQLite journey
 `catalog_trigger_recovers_after_accept_and_run_commit_without_reply` exercises
-**R32-P10/P11** at two distinct process exits. In separate children, a
-connection-local test hook exits after SQLite commits evaluation acceptance
-and after it commits logical run creation, respectively, before either native
-command returns. Startup scans the durable pending intents without a hint or
-saved scan position. Recovery looks up the original run before replaying
-creation, plans its exact catalog-pinned root, acknowledges delivery, and
-claims and completes the root through native task commands. A different
-payload under the same key conflicts; exact reuse after completion does not
-requeue the request or make any root claimable again.
+the bounded native **R32-E/P10/P11 and S14 replay/conflict** paths. One
+ordinary evaluator claims a task over a fixed two-item input and accepts its
+last observed offset as an ordinary inline integer result. A separate
+read-only connection reads the original completion and verified result bundle
+before the fixture turns that offset and the original cursor into a
+`TriggerEvaluation` with two ordered, catalog-pinned requests. Until trigger
+acceptance, the ordinary receipt has not advanced the cursor or queued work.
+
+In separate children, a connection-local test hook exits after SQLite commits
+evaluation acceptance and after it commits the second logical run's creation,
+respectively, before either native command returns. The first reopened
+consumer uses a one-entry pending scan to admit, acknowledge and complete the
+first root. After its connection closes, the second consumer receives no
+request key, wake hint or scan token; it discovers only the remaining pending
+request. After the second exit, recovery finds the original run before
+replaying creation, then uses the same catalog planning, acknowledgement,
+ordinary claim and inline completion path as for the first root.
+
+Reopen preserves the evaluator result, cursor revision and bytes, both
+request payloads and both task receipts. Exact evaluation and task completion
+replay return the original replies. A different valid catalog payload with
+the same request key conflicts on evaluation replay, on a new evaluation at
+the live revision, and on run creation. Neither request is queued again and
+neither root can claim again. The database retains one trigger evaluation,
+two logical runs and exactly three ordinary attempts and acceptances (the
+evaluator and two roots).
 
 ```sh
 cargo test --offline --locked -j 1 -p flow-store --lib catalog_trigger_recovers_after_accept_and_run_commit_without_reply
 ```
 
-This is native process-loss evidence, not installed CLI/SDK evidence. It uses
-one catalog-pinned request and a fixture completion, not a deployed sensor or
-task body. It does not qualify host or power loss, PostgreSQL, or general
-automation dispatch.
+This is native process-loss evidence with trusted in-process fixture bodies,
+not an installed sensor, a runtime supervisor, host or power-loss evidence,
+or PostgreSQL qualification. The scalar adapter is only valid for the
+fixture's fixed input. Its separate ordinary completion and trigger commit
+do not prove atomicity between the two or recovery from a stop between them.
+
+A general sensor producer still needs a reviewed, bounded result contract:
+bind the evaluator's native invocation and accepted result to the authorized
+deployment, trigger, stable occurrence ID and exact prior cursor revision,
+and validate the structured cursor, ordered intents and any catalog changes.
+Use the native acceptance boundary to retain that binding with the evaluation
+and requests. An ambiguous reply must be resolved by the original occurrence
+and exact result, not by rerunning user code or reading the current cursor.
+Once acceptance is durable, the checked consumer handoff is
+`pending_trigger_requests` → `create_or_get_trigger_run` →
+`plan_catalog_trigger_task` → `acknowledge_trigger_request` → ordinary work.
+No second evaluator or task engine is needed.
 
 These delivery primitives do not run a sensor or dispatcher, establish execution
 or external-effect success, or implement reset or retention. They do not activate the legacy
