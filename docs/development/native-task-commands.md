@@ -67,6 +67,15 @@ short window ends this sweep. Start another sweep from the beginning to discover
 changes behind the token. Each page is a new snapshot, not a durable cursor or
 a consistent whole-run view. Claim still rechecks admission.
 
+The SQLite `ready_sweep_claims_past_a_held_frontier_and_revisits_without_hint`
+regression claims and completes independent tasks after two fully blocked
+pages, including a mixed page whose cursor ends on a blocked candidate. A
+predecessor commits behind that cursor; the next pass from the beginning after
+reopen claims the newly eligible child using its accepted predecessor evidence,
+without consuming a wake hint or releasing the unrelated hold. This checks
+bounded native command progress, not scheduling latency or cross-workload
+resource fairness.
+
 `cancel` is task-scoped. When it wins over completion it fences late publication
 and renewal, but it does not stop the body or prove anything about its external
 effects. Even explicitly retry-safe work with a prior dispatch is held rather
