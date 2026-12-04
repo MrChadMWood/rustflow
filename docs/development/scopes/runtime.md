@@ -535,14 +535,14 @@ not a power-loss test or an adapter for arbitrary writes.
 
 This is a bounded example for R32-M4-03/M4-04 (notably W04, W09, W10, W23
 and P25), not the full exits. The [native PostgreSQL fixture](store.md#postgresql-ordered-capture-native-reservation)
-already exercises accepted PostgreSQL/S3 captures, SQLite inbox evidence
-through direct library calls, wrong origin/grouping refusal, scoped waits,
-and a successor reservation at epoch 1. It cancels that successor before
-dispatch; it does not verify a packaged PostgreSQL consumer accepting and
-resolving it. Parity still needs a supported shared caller and an independent
-real PostgreSQL/versioned-storage journey proving exact accepted and held
-replay with no new admission. Neither the SQLite example nor the PostgreSQL
-native test establishes that installed route, grouped acceptance, or restore.
+contains assertions for the original accepted successor receipt and for a
+separate held successor with verified inbox evidence but no native acceptance.
+Neither case grants a new attempt. The fixture uses direct PostgreSQL native
+commands and shared runtime inbox adapters; it is not a packaged PostgreSQL
+consumer. Installed parity still needs an exact retained ordered-invocation
+read on PostgreSQL and a trusted shared caller joining configured versioned
+reads, ordered reservation, and passive accepted/held replay. It then needs a
+live installed check. Neither fixture establishes grouped acceptance or restore.
 
 #### Inbox recovery and stop
 
