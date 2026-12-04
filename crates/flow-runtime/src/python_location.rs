@@ -11,6 +11,7 @@ use std::{
 };
 
 const MISMATCH: Error = Error("INTERPRETER_LOCATION_MISMATCH");
+const RELOCATED_CLASS: &str = "INTERNAL_CPYTHON_313_LINUX_X86_64_GNU_RELOCATION_V1";
 const EXE: &str = "bin/python3.13";
 const PATHS: &[&str] = &[
     "lib/python313.zip",
@@ -35,6 +36,20 @@ pub(crate) fn interpreter_digest() -> Result<Value, Error> {
 pub(crate) struct Location {
     pub(crate) executable: PathBuf,
     relocated_root: Option<PathBuf>,
+}
+
+/// The measured tree component of a worker-host observation. It is not image
+/// evidence or a lease on the tree; pair it with the measured image digest
+/// from the same selected interpreter, and still verify again at launch.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ObservedRelocatedTree(String);
+
+impl ObservedRelocatedTree {
+    // The launcher-to-registration binding is not wired yet.
+    #[allow(dead_code)]
+    pub(crate) fn into_pin_parts(self) -> (&'static str, String) {
+        (RELOCATED_CLASS, self.0)
+    }
 }
 
 impl Location {
@@ -112,15 +127,16 @@ impl Location {
         Ok(json!({"prefix":root,"exec_prefix":root,"paths":search_paths(root)}))
     }
 
-    pub(crate) fn verify_import_tree(&self) -> Result<(), Error> {
+    /// Fixed-location success does not inspect the tree and returns no evidence.
+    pub(crate) fn verify_import_tree(&self) -> Result<Option<ObservedRelocatedTree>, Error> {
         let Some(root) = &self.relocated_root else {
-            return Ok(());
+            return Ok(None);
         };
         let policy: Value = serde_json::from_str(include_str!(
             "../../../contracts/python-relocated-runtime.json"
         ))
         .map_err(|_| Error("INVALID_BOOTSTRAP"))?;
-        if policy["scope"] != "INTERNAL_CPYTHON_313_LINUX_X86_64_GNU_RELOCATION_V1"
+        if policy["scope"] != RELOCATED_CLASS
             || policy["interpreter_digest"] != interpreter_digest()?
         {
             return Err(Error("INVALID_BOOTSTRAP"));
@@ -133,13 +149,14 @@ impl Location {
         let mut tree = Tree::default();
         tree.digest.update(b"rustflow-python-runtime-lib-v1\0")?;
         tree.visit(&root.join("lib"), Path::new("lib"), 0)?;
+        let (measured_digest, _) = tree.digest.finish();
         if policy["entries"] != tree.entries
             || policy["file_bytes"] != tree.bytes
-            || policy["tree_digest"] != tree.digest.finish().0
+            || policy["tree_digest"] != measured_digest
         {
             return Err(MISMATCH);
         }
-        Ok(())
+        Ok(Some(ObservedRelocatedTree(measured_digest)))
     }
 }
 
