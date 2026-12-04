@@ -39,10 +39,7 @@ from the installed CLI/SDK.
   Use the same pairwise check when listing tasks for a worker or workers for a
   task. A route or allow-list match does not prove support; an empty reason list
   means hard-compatible, not live or ready. Rank or fall back only within the
-  hard-compatible set. Compare against configured profiles to diagnose an
-  impossible configuration, and against live accepted registrations to diagnose
-  temporarily offline capacity; liveness and coverage across profiles are not
-  implemented by this slice.
+  hard-compatible set.
 
 Plain tasks without assets, checks, sensor/schedule evaluations, and executable
 reconciliation/control tasks use shared mode by default, subject to their own
@@ -52,6 +49,35 @@ are no selectors for its outputs. Consumers take their own route regardless of
 which worker produced their inputs. Routing recovery work never authorizes
 repeating the protected business operation. Non-execution control commands and
 task readiness/recovery remain separate from these predicates.
+
+### Read-only coverage for one proposed owned domain (WP07)
+
+`flow_core::worker_policy::explain_domain_coverage` takes one pinned view of
+the catalog, groups and hard routes, an explicit task/group selection for the
+domain, and the exact definition and capability requirements for its members.
+Use all relevant pins, including multiple revisions when applicable. Group
+expansion deduplicates membership; empty domains, missing member pins, and pins
+outside the selection are input errors. Strict route validation still applies
+to the whole pinned catalog. A missing strict route or contradictory inherited
+routes return the existing typed policy error, not a capacity diagnosis. An
+explicit task route can resolve conflicting inherited routes as usual.
+
+Supply the complete configured cohort for this proposed assignment, including
+offline candidates and a known online/offline observation for each exact
+candidate. Do not pass a live-only registry view or treat unknown availability
+as offline. The report lists the hard reasons for each profile and task pin.
+`Impossible` means no supplied profile can cover the whole domain: different
+profiles covering the members individually is insufficient. `QualifiedOffline`
+means at least one profile covers the whole domain but all such profiles are
+reported offline. `QualifiedOnline` means one or more common profiles are
+reported online. Changing only availability cannot change any hard reason.
+
+This pure report does not resolve live registrations, set queue state, select
+an owner, or authorize dispatch. The existing ordinary local preflight still
+refuses rather than durably queues offline work. To complete WP07, a future
+owned-domain path must obtain the complete candidate cohort and availability
+from trusted deployment inputs and demonstrate durable queueing while common
+capacity is offline, followed by admission under current owner and task fences.
 
 ## Prebound SQLite and PostgreSQL commands
 
