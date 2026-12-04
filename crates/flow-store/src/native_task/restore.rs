@@ -75,7 +75,7 @@ impl SqliteTaskStore {
         verify_target: impl Fn() -> Result<()>,
     ) -> Result<Deployment> {
         #[cfg(all(test, target_os = "linux"))]
-        if matches!(self.schema, NativeSchema::FreshnessFixture) {
+        if !matches!(self.schema, NativeSchema::Configured) {
             return Err(Rejection::Conflict.into());
         }
         let tx = self

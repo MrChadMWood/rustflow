@@ -17,10 +17,14 @@ use rusqlite::{OptionalExtension, params};
 use super::freshness_fixture::{self, Evidence as FreshnessEvidence};
 #[cfg(not(all(test, target_os = "linux")))]
 type FreshnessEvidence<'a> = &'a std::convert::Infallible;
+#[cfg(all(test, target_os = "linux"))]
+use super::trigger::sensor_fixture::{self, Evidence as SensorEvidence};
 
 pub(super) struct LocalEvidence<'a> {
     verified: bool,
     freshness: Option<FreshnessEvidence<'a>>,
+    #[cfg(all(test, target_os = "linux"))]
+    sensor: Option<SensorEvidence<'a>>,
 }
 
 impl From<bool> for LocalEvidence<'_> {
@@ -28,6 +32,8 @@ impl From<bool> for LocalEvidence<'_> {
         Self {
             verified,
             freshness: None,
+            #[cfg(all(test, target_os = "linux"))]
+            sensor: None,
         }
     }
 }
@@ -38,6 +44,18 @@ impl<'a> From<FreshnessEvidence<'a>> for LocalEvidence<'a> {
         Self {
             verified: true,
             freshness: Some(freshness),
+            sensor: None,
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl<'a> From<SensorEvidence<'a>> for LocalEvidence<'a> {
+    fn from(sensor: SensorEvidence<'a>) -> Self {
+        Self {
+            verified: true,
+            freshness: None,
+            sensor: Some(sensor),
         }
     }
 }
@@ -330,6 +348,8 @@ impl SqliteTaskStore {
         let LocalEvidence {
             verified: local_artifact,
             freshness,
+            #[cfg(all(test, target_os = "linux"))]
+            sensor,
         } = local.into();
         require(
             freshness.is_none()
@@ -340,9 +360,20 @@ impl SqliteTaskStore {
                     && private.is_none()),
         )?;
         #[cfg(all(test, target_os = "linux"))]
-        let fixture = matches!(self.schema, super::NativeSchema::FreshnessFixture);
+        let freshness_fixture = matches!(self.schema, super::NativeSchema::FreshnessFixture);
         #[cfg(all(test, target_os = "linux"))]
-        require(fixture || freshness.is_none())?;
+        let sensor_fixture = matches!(self.schema, super::NativeSchema::SensorFixture);
+        #[cfg(all(test, target_os = "linux"))]
+        require(
+            (freshness_fixture || freshness.is_none())
+                && (sensor.is_none()
+                    || (sensor_fixture
+                        && bundle.is_some()
+                        && capture.is_none()
+                        && confirmation.is_none()
+                        && named.is_none()
+                        && private.is_none())),
+        )?;
         require(
             valid_fence(&completion.fence)
                 && valid_key(&completion.commit)
@@ -403,11 +434,15 @@ impl SqliteTaskStore {
                     return Err(Rejection::Conflict.into());
                 }
                 #[cfg(all(test, target_os = "linux"))]
-                if fixture {
+                if freshness_fixture {
                     if let Some(evidence) = &freshness {
                         freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?)?;
                     }
                     freshness_fixture::compare_replay(tx, completion, freshness.as_ref())?;
+                }
+                #[cfg(all(test, target_os = "linux"))]
+                if sensor_fixture {
+                    sensor_fixture::compare_replay(tx, deployment, completion, bundle, sensor.as_ref())?;
                 }
                 let (stored, captured, prior, reconciled): (Option<Vec<u8>>, bool, Option<String>, bool) = tx.query_row(
                     "SELECT bundle, captured, consumption, reconciled FROM accepted WHERE commit_id = ?1",
@@ -442,6 +477,10 @@ impl SqliteTaskStore {
                 return Err(Rejection::Conflict.into());
             }
             let lease = active_deadline(tx, deployment, fence, now(tx)?)?;
+            #[cfg(all(test, target_os = "linux"))]
+            if sensor_fixture && sensor.is_none() {
+                sensor_fixture::require_attachment(tx, completion)?;
+            }
             match (&named_contract, &named) {
                 (Some(contract), Some(named)) => named.check_verified(contract).map_err(CommandError::Artifact)?,
                 (Some(_), None) if super::named_returns::matches_failure(&fence.invocation, &completion.outcome)
@@ -552,6 +591,11 @@ impl SqliteTaskStore {
                 freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?)?;
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(evidence) = &sensor {
+                evidence.stage_fresh(tx, deployment, completion, bundle.ok_or(Rejection::Invalid)?)?;
+                active_deadline(tx, deployment, fence, now(tx)?)?;
+            }
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             macro_rules! insert_accepted {
@@ -577,6 +621,10 @@ impl SqliteTaskStore {
             #[cfg(not(all(test, target_os = "linux")))]
             let inserted = insert_accepted!("", "");
             inserted?;
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(evidence) = &sensor {
+                evidence.bind(tx, completion)?;
+            }
             // The private mapped format cannot release with no terminal row.
             // Keep both operations (and their structural joins) in this same
             // native acceptance transaction; all other routes keep their order.
