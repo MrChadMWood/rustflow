@@ -2,15 +2,21 @@ use super::*;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     native_consumption::{
-        ConsumptionScope, DestinationEvidence, ProtectedConsumptionIntent, protected_admission,
+        ConsumptionConfirmation, ConsumptionScope, DestinationEvidence, ProtectedConsumptionIntent,
+        protected_admission,
     },
     native_dispatch_gate::SealDispatchGate,
     native_non_start::NonStartEligibilityRequest,
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
-    native_task::EmptyCapture,
+    native_task::{EmptyCapture, Fence, OutcomeStatus, Receipt, Recovery},
     protected_admission::{WriteScope, WriteSet},
     result_bundle::EmptyOutputSlot,
 };
+use flow_runtime::{
+    destination_inbox::{InboxRecovery, InboxWriter},
+    protected_consumption::{DestinationLookup, HeldLookup, ProtectedDestination, lookup_held},
+};
+use flow_store::artifact_verification::read_configured_s3_version_into;
 use flow_store::{destination_inbox::Inbox, native_task::capture_order::CaptureOrderSuffix};
 use flow_store_postgres::OrderedCaptureBoundary;
 use std::{collections::BTreeMap, num::NonZeroU64};
@@ -26,6 +32,27 @@ fn invocation(run: &str, output_contract: String) -> Invocation {
         inputs: blob_digest(b"inputs"),
         output_contract,
         loss_policy: LossPolicy::Hold,
+    }
+}
+
+fn attempts(admin: &mut Client, id: &InvocationId) -> i64 {
+    admin
+        .query_one(
+            "SELECT count(*) FROM flow_native_v1.attempt WHERE (run, revision, task) = ($1, $2, $3)",
+            &[&id.run, &id.revision, &id.task],
+        )
+        .unwrap()
+        .get(0)
+}
+
+fn evidence(confirmation: &ConsumptionConfirmation) -> DestinationEvidence<'_> {
+    DestinationEvidence {
+        scope: confirmation.scope(),
+        operation: confirmation.operation(),
+        selection_digest: confirmation.selection_digest(),
+        receipt_digest: confirmation.receipt_digest(),
+        applied: confirmation.applied(),
+        changed_rows: confirmation.changed_rows(),
     }
 }
 
@@ -94,14 +121,14 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
             .unwrap()
             .fence,
         commit: inv.id.run.clone(),
-        status: flow_model::native_task::OutcomeStatus::Succeeded,
+        status: OutcomeStatus::Succeeded,
         outcome,
     };
-    for revision in 1..=3 {
+    for revision in 1..=4 {
         let cap = EmptyCapture {
             source: "orders".into(),
             expected_revision: revision - 1,
-            next_cursor: blob_digest(b"cursor"),
+            next_cursor: blob_digest(format!("cursor-{revision}").as_bytes()),
             window: blob_digest(b"window"),
             schema: schema.clone(),
         };
@@ -133,8 +160,14 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
                 .unwrap();
         }
     }
+    let checkpoint = store.checkpoint("orders").unwrap();
+    assert_eq!(checkpoint.revision, 4);
+    assert!(store.materializations("capture-2").unwrap().is_empty());
     let first_ids = [store.materializations("capture-1").unwrap().remove(0).id];
     let later_ids = [store.materializations("capture-3").unwrap().remove(0).id];
+    let last_ids = [store.materializations("capture-4").unwrap().remove(0).id];
+    assert_ne!(first_ids, later_ids); // same object, distinct accepted materializations
+    assert_ne!(later_ids, last_ids);
     let policy = blob_digest(b"policy");
     let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
     let request = |consumer, ids, after| CaptureSelectionRequest {
@@ -144,13 +177,15 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         generation: NonZeroU64::MIN,
         policy: &policy,
         source: "orders",
-        cut: 3,
+        cut: 4,
         after,
         limit: 2,
         readers: &readers,
         exact_inputs: Some(ids),
     };
     let scope = ConsumptionScope::new(WS, "ordered", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let seal_scope =
+        ConsumptionScope::new(WS, "seal-probe", "warehouse", "v1", NonZeroU64::MIN).unwrap();
     let key = |value| StableKey::new(value).unwrap();
     let writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("inbox"))]).unwrap();
     let initial = InitialBoundary {
@@ -189,13 +224,16 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
     store
         .bind_ordered_capture_scope(&authority, &scope, "orders", &policy, initial)
         .unwrap();
+    store
+        .bind_ordered_capture_scope(&authority, &seal_scope, "orders", &policy, initial)
+        .unwrap();
 
     let earlier = request("ordered", &first_ids, 0);
     let later = request("ordered", &later_ids, 2);
     let other = request("independent", &first_ids, 0);
     let id = |run| invocation(run, blob_digest(b"placeholder")).id;
     let definition = blob_digest(b"definition");
-    let pins = |store: &PostgresTasks, req: &CaptureSelectionRequest| {
+    let pins = |store: &PostgresTasks, req: &CaptureSelectionRequest, writes: &WriteSet| {
         let selection = store.plan_capture_inputs(req).unwrap();
         let op = selection
             .scope()
@@ -243,23 +281,14 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
             &writes,
         )
         .unwrap();
-    let (intent, admission) = pins(&store, &later);
+    let (intent, admission) = pins(&store, &later, &writes);
     let reserve = |store: &mut PostgresTasks| {
         store
             .reserve_ordered_gated_consumption(&later_id, &worker, 60_000, &admission, &intent)
             .unwrap()
     };
     assert!(reserve(&mut store).is_none());
-    assert_eq!(
-        admin
-            .query_one(
-                "SELECT count(*) FROM flow_native_v1.attempt WHERE run = 'later-run'",
-                &[]
-            )
-            .unwrap()
-            .get::<_, i64>(0),
-        0
-    );
+    assert_eq!(attempts(&mut admin, &later_id), 0);
     assert!(store.claim(&later_id, &worker, 60_000).unwrap().is_none());
     let alternate = Invocation {
         id: id("alternate"),
@@ -298,46 +327,39 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         Err(Error::Rejected(Rejection::Conflict))
     ));
 
-    let folder =
+    let scratch =
         std::env::var_os("RUSTFLOW_TEST_ORDERED_SCRATCH").expect("private disposable directory");
-    let consume = |store: &mut PostgresTasks,
-                   request: &CaptureSelectionRequest,
-                   intent: &ProtectedConsumptionIntent,
-                   fence,
-                   name: &str| {
-        assert!(store.authorize_gated_dispatch(&fence).unwrap());
-        let path = std::path::Path::new(&folder).join(name);
-        let mut inbox = Inbox::initialize(&path, &intent.scope_digest(), &writes).unwrap();
-        let confirmation = inbox.apply(intent, &writes).unwrap();
-        let evidence = DestinationEvidence {
-            scope: intent.scope(),
-            operation: intent.operation(),
-            selection_digest: intent.selection_digest(),
-            receipt_digest: confirmation.receipt_digest(),
-            applied: intent.inputs(),
-            changed_rows: confirmation.changed_rows(),
-        };
-        store
-            .complete_consumption(
-                &Completion {
-                    fence,
-                    commit: name.into(),
-                    status: flow_model::native_task::OutcomeStatus::Succeeded,
-                    outcome: confirmation.outcome_digest(),
-                },
-                request,
-                &evidence,
-                |expected| {
-                    if inbox.lookup(intent).unwrap().as_ref() == Some(expected) {
-                        Ok(())
-                    } else {
-                        Err(ArtifactError("UNVERIFIED_INBOX"))
-                    }
-                },
-            )
-            .unwrap();
+    let ordered_path = std::path::Path::new(&scratch).join("ordered");
+    let other_path = std::path::Path::new(&scratch).join("independent");
+    let other_scope =
+        ConsumptionScope::new(WS, "independent", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    Inbox::initialize(&ordered_path, &scope.digest(), &writes).unwrap();
+    Inbox::initialize(&other_path, &other_scope.digest(), &writes).unwrap();
+    let effect_count = || {
+        Inbox::open_reader(&ordered_path, &scope.digest(), &writes)
+            .unwrap()
+            .effect_count()
+            .unwrap()
     };
-    let (other_intent, other_admission) = pins(&store, &other);
+    let stage = |store: &PostgresTasks, request: &CaptureSelectionRequest| {
+        let selected = store.plan_capture_inputs(request).unwrap();
+        let [batch] = selected.batches() else {
+            panic!("expected exact singleton batch");
+        };
+        let [input] = batch.batch.materializations.as_slice() else {
+            panic!("expected exact singleton input");
+        };
+        read_configured_s3_version_into(
+            &minio,
+            &input.artifact,
+            CONTENT.len() as u64,
+            Instant::now() + Duration::from_secs(5),
+            std::io::sink(),
+        )
+        .unwrap();
+        selected
+    };
+    let (other_intent, other_admission) = pins(&store, &other, &writes);
     let independent = Invocation {
         id: id("independent"),
         inputs: other_intent.selection_digest().into(),
@@ -347,6 +369,7 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
     store
         .submit_gated_consumption(&independent, &other, other_intent.operation(), &writes)
         .unwrap();
+    let selected = stage(&store, &other);
     let fence = store
         .reserve_gated_consumption(
             &independent.id,
@@ -357,26 +380,38 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         )
         .unwrap()
         .unwrap();
-    consume(
+    apply(
+        &mut store,
+        &selected,
+        &other_intent,
+        &writes,
+        &fence,
+        &other_path,
+    );
+    accept(
         &mut store,
         &other,
-        &other_intent,
         fence,
         "other-confirmation",
+        &other_intent,
+        &writes,
+        &other_path,
     );
     assert!(reserve(&mut store).is_none());
+    assert_eq!(effect_count(), 0);
     let earlier_id = id("earlier-run");
     store
         .submit_ordered_gated_consumption(
             earlier_id.clone(),
-            definition,
+            definition.clone(),
             &scope,
             &ExactCaptureRequest::from_request(&earlier).unwrap(),
             OrderedCaptureBoundary::Initial,
             &writes,
         )
         .unwrap();
-    let (first_intent, first_admission) = pins(&store, &earlier);
+    let (first_intent, first_admission) = pins(&store, &earlier, &writes);
+    let selected = stage(&store, &earlier);
     let fence = store
         .reserve_ordered_gated_consumption(
             &earlier_id,
@@ -387,12 +422,22 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         )
         .unwrap()
         .unwrap();
-    consume(
+    apply(
+        &mut store,
+        &selected,
+        &first_intent,
+        &writes,
+        &fence,
+        &ordered_path,
+    );
+    accept(
         &mut store,
         &earlier,
-        &first_intent,
         fence,
         "first-confirmation",
+        &first_intent,
+        &writes,
+        &ordered_path,
     );
     let blocker = invocation("write-blocker", blob_digest(b"out"));
     store.submit_scoped(&blocker, &writes).unwrap();
@@ -405,10 +450,192 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
             .unwrap()
             .is_none()
     );
+    let selected = stage(&store, &later);
     let fence = reserve(&mut store).unwrap();
     assert_eq!(fence.epoch, 1);
-    store.cancel(&later_id).unwrap();
-    let hold = store.inspect_hold(&later_id).unwrap().unwrap();
+    let delivered = apply(
+        &mut store,
+        &selected,
+        &intent,
+        &writes,
+        &fence,
+        &ordered_path,
+    );
+    let receipt = accept(
+        &mut store,
+        &later,
+        fence.clone(),
+        "later-confirmation",
+        &intent,
+        &writes,
+        &ordered_path,
+    );
+    assert_eq!(effect_count(), 2);
+    drop(store);
+    let mut store = PostgresTasks::attach(client(), authority.clone()).unwrap();
+    // Restart and read the original receipt using only exact native progress.
+    let commit = store
+        .consumed_input(&scope, &later_ids[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(commit, receipt.completion.commit);
+    assert_eq!(store.lookup(&commit).unwrap(), Some(receipt.clone()));
+    assert_eq!(receipt.completion.fence, fence);
+    // Exact acceptance replay must not reopen the destination or reverify it.
+    assert_eq!(
+        store
+            .complete_consumption(&receipt.completion, &later, &evidence(&delivered), |_| {
+                panic!("accepted replay must not verify the destination")
+            })
+            .unwrap(),
+        receipt
+    );
+    assert!(reserve(&mut store).is_none());
+    assert_eq!(attempts(&mut admin, &later_id), 1);
+    assert_eq!(effect_count(), 2);
+
+    let lost = request("ordered", &last_ids, 3);
+    let lost_exact = ExactCaptureRequest::from_request(&lost).unwrap();
+    let lost_id = id("lost-run");
+    let duplicate_id = id("lost-alternate-run");
+    let last = InitialBoundary {
+        revision: 4,
+        commit: "capture-4",
+    };
+    assert!(
+        store
+            .submit_ordered_gated_consumption(
+                lost_id.clone(),
+                definition.clone(),
+                &scope,
+                &lost_exact,
+                OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                    prior: initial,
+                    first: last
+                }),
+                &writes,
+            )
+            .is_err() // real but non-adjacent predecessor
+    );
+    for id in [&lost_id, &duplicate_id] {
+        store
+            .submit_ordered_gated_consumption(
+                id.clone(),
+                definition.clone(),
+                &scope,
+                &lost_exact,
+                OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                    prior: edge.first,
+                    first: last,
+                }),
+                &writes,
+            )
+            .unwrap();
+    }
+    let (lost_intent, lost_admission) = pins(&store, &lost, &writes);
+    let reserve_lost = |store: &mut PostgresTasks, id: &InvocationId| {
+        store
+            .reserve_ordered_gated_consumption(id, &worker, 60_000, &lost_admission, &lost_intent)
+            .unwrap()
+    };
+    let selected = stage(&store, &lost);
+    let fence = reserve_lost(&mut store, &lost_id).unwrap();
+    assert_eq!(fence.epoch, 1);
+    let delivered = apply(
+        &mut store,
+        &selected,
+        &lost_intent,
+        &writes,
+        &fence,
+        &ordered_path,
+    );
+    assert_eq!(effect_count(), 3);
+    // Lose the worker after the destination commits, before native acceptance.
+    // Move the disposable fixture lease only; let native recovery create the hold.
+    drop(store);
+    assert_eq!(
+        admin
+            .execute(
+                "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
+                &[&fence.attempt]
+            )
+            .unwrap(),
+        1
+    );
+    let mut store = PostgresTasks::attach(client(), authority.clone()).unwrap();
+    assert_eq!(store.recover_expired(&lost_id).unwrap(), Recovery::Held);
+    let hold = store.inspect_hold(&lost_id).unwrap().unwrap();
+    assert_eq!(hold.summary.attempt, fence.attempt);
+    assert_eq!(hold.summary.epoch, fence.epoch);
+    let mut recovery = InboxRecovery::open(&ordered_path, &scope.digest(), writes.clone()).unwrap();
+    assert!(
+        store
+            .consumed_input(&scope, &last_ids[0])
+            .unwrap()
+            .is_none()
+    );
+    let observed = lookup_held(&store, &mut recovery, &lost_id).unwrap();
+    assert!(matches!(&observed,
+        HeldLookup::Confirmed { held, confirmation }
+            if held.hold == hold && held.intent == lost_intent && **confirmation == delivered
+    ));
+    let mut recovery = InboxRecovery::open(&ordered_path, &scope.digest(), writes.clone()).unwrap();
+    assert_eq!(
+        lookup_held(&store, &mut recovery, &lost_id).unwrap(),
+        observed
+    );
+    assert!(reserve_lost(&mut store, &lost_id).is_none());
+    assert!(reserve_lost(&mut store, &duplicate_id).is_none());
+    assert_eq!(attempts(&mut admin, &lost_id), 1);
+    assert_eq!(attempts(&mut admin, &duplicate_id), 0);
+    assert_eq!(
+        store.cancel(&duplicate_id).unwrap(),
+        Cancellation::CancelledBeforeDispatch
+    );
+    assert!(
+        store
+            .consumed_input(&scope, &last_ids[0])
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.inspect_hold(&lost_id).unwrap(), Some(hold));
+    assert_eq!(store.checkpoint("orders").unwrap(), checkpoint);
+    assert_eq!(effect_count(), 3);
+
+    // Keep the original sealed non-start transfer refusal on an independent
+    // ordered scope and write anchor; the live loss hold must remain intact.
+    let seal_writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("seal-probe"))]).unwrap();
+    let seal_request = request("seal-probe", &first_ids, 0);
+    let seal_exact = ExactCaptureRequest::from_request(&seal_request).unwrap();
+    let sealed_id = id("sealed");
+    let replacement_id = id("sealed-replacement");
+    for id in [&sealed_id, &replacement_id] {
+        store
+            .submit_ordered_gated_consumption(
+                id.clone(),
+                definition.clone(),
+                &seal_scope,
+                &seal_exact,
+                OrderedCaptureBoundary::Initial,
+                &seal_writes,
+            )
+            .unwrap();
+    }
+    let (seal_intent, seal_admission) = pins(&store, &seal_request, &seal_writes);
+    assert!(
+        store
+            .reserve_ordered_gated_consumption(
+                &sealed_id,
+                &worker,
+                60_000,
+                &seal_admission,
+                &seal_intent
+            )
+            .unwrap()
+            .is_some()
+    );
+    store.cancel(&sealed_id).unwrap();
+    let hold = store.inspect_hold(&sealed_id).unwrap().unwrap();
     store
         .seal_dispatch_without_authorization(&SealDispatchGate {
             authority: authority.clone(),
@@ -419,8 +646,8 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         .unwrap();
     let transfer = NonStartEligibilityRequest {
         authority: authority.clone(),
-        original: later_id.clone(),
-        replacement: alternate.id,
+        original: sealed_id,
+        replacement: replacement_id,
         attempt: key(&hold.summary.attempt),
         hold_generation: hold.summary.generation,
         actor: key("operator"),
@@ -434,4 +661,46 @@ fn strict_order_checks_scoped_confirmation_and_native_write_anchors() {
         PostgresTasks::stage_restore(&mut admin, &authority),
         Err(Error::UnsupportedFormat)
     ));
+}
+
+// The shared ordered reservation is public on the native store, but the
+// runtime's reservation-injecting ordered dispatch is crate-private. Join
+// the already-tested pieces here without using the unordered/replacement routes.
+fn apply(
+    store: &mut PostgresTasks,
+    selection: &flow_model::native_selection::CaptureSelection,
+    intent: &ProtectedConsumptionIntent,
+    writes: &WriteSet,
+    fence: &Fence,
+    path: &std::path::Path,
+) -> ConsumptionConfirmation {
+    assert!(store.authorize_gated_dispatch(fence).unwrap());
+    let mut writer = InboxWriter::open(path, &intent.scope_digest(), writes.clone()).unwrap();
+    writer.apply_once(intent, selection, writes).unwrap()
+}
+
+fn accept(
+    store: &mut PostgresTasks,
+    request: &CaptureSelectionRequest<'_>,
+    fence: Fence,
+    commit: &str,
+    intent: &ProtectedConsumptionIntent,
+    writes: &WriteSet,
+    path: &std::path::Path,
+) -> Receipt {
+    let mut reader = InboxRecovery::open(path, &intent.scope_digest(), writes.clone()).unwrap();
+    let confirmation = reader.lookup_original(intent, writes).unwrap();
+    store
+        .complete_consumption(
+            &Completion {
+                fence,
+                commit: commit.into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: confirmation.outcome_digest(),
+            },
+            request,
+            &evidence(&confirmation),
+            |expected| reader.verify_confirmation(expected),
+        )
+        .unwrap()
 }

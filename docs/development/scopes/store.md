@@ -208,7 +208,39 @@ Focused real fixture (when capacity is available): point the following at a
 on loopback (fixture credentials `fixture-user` / `fixture-password`), and a
 private scratch directory for the actual SQLite inboxes. Do not use a shared
 database or existing bucket. The test creates `native-fixture` and enables its
-versioning; it uses real native claims, MinIO object versions, and inbox receipts.
+versioning. It joins exact-version MinIO reads, ordered native reservation and
+gate authorization, the runtime SQLite inbox adapter, and native consumption
+acceptance. The fixture checks two different restart cases:
+
+- A successor across an empty capture poll waits for the predecessor in its own
+  scope and for the write anchor, then accepts at epoch 1. A fresh connection
+  reads the original scoped receipt; exact completion replay returns that same
+  receipt without calling the destination verifier. A new reservation is
+  refused; attempt and inbox effect counts do not change.
+- The next successor writes to the inbox but loses the worker before native
+  acceptance. Fixture-only lease expiry lets native recovery create a hold.
+  Repeated read-only `lookup_held` verifies the original destination confirmation
+  without accepting it. Neither the original invocation nor a different ID
+  with the same pins can reserve. The hold, consumer progress, source checkpoint
+  and effect count stay unchanged.
+
+This is a native test, not an installed caller. PostgreSQL has passive order
+reads, but no equivalent to SQLite's `matches_ordered_gated_consumption` read
+that authenticates the exact retained invocation, definition, scope, selector,
+edge and write set together before replay. Also, the runtime's generic
+`dispatch_with_reservation` is crate-private and today's `InboxDelivery`
+ordered join takes `SqliteTaskStore` and `LocalArtifacts`. The fixture uses
+native ordered reserve/authorize/accept directly and the shared inbox and
+held-read adapters; it does not implement either missing caller join.
+
+Compile only (no service connections):
+
+```sh
+cargo test --locked --offline -p flow-store-postgres --test s3_bundle_postgres --no-run
+```
+
+Live focused check (requires both disposable services and the private scratch
+directory above):
 
 ```sh
 RUSTFLOW_TEST_POSTGRES="$disposable_pg_url" \
