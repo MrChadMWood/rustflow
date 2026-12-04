@@ -112,32 +112,85 @@ is only prepared content, not evidence of publication or a reader
 registration. The reader must pin the exact bytes of a root it actually
 observed, or obtain publication evidence from an authoritative writer.
 
-The next integration input is a registry cut, scoped to one archive, for a
-conditional generation switch: the expected current generation and its exact
-successor pins; each retained catalog generation's exact root bytes (or an
-immutable locator, digest and size), native cut and archive pins; and the
-retained SQL batch identities and pins needed by replay and supported
-restores. Protect a catalog export's archive selection across the read-cut
-handoff to file publication and retain its registration through the
-supported reader-retention window. The writer must record the exact
-candidate before replacement can expose it and keep that candidate
-protected while the result is unknown. Fence new registrations and
-in-flight exports against the same switch decision, including reservations
-where no manifest is visible. Compare proposed retirements by archive scope and
-complete object pin against the union of those inputs. The SQL read still
-commits before filesystem preparation, and root replacement is unconditional.
-The local check relies on append-only writers: it cannot exclude removal
-between verification and rename, identify a superseded but possibly served
-candidate after an ambiguous result, or enforce a reader-retention window.
-Workspace `RetentionRoot` covers blobs,
-acceptances, candidates and workflows; it does not supply these archive
-references. The adapter provides positive references for supplied records,
-with no complete inventory or unreferenced verdict.
+## Proposed local root registration contract (R32-M5-03 / M5-04)
 
-Retention stays append-only. Do not remove staging, orphan or superseded
-objects by age or directory glob. Compaction and reclamation require the
-registry and coverage above. Object-store publication, scheduled export and
-public catalog wiring are outside this path.
+Use one trusted publisher/recovery owner for a provisioned pairing of a native
+coordination namespace, an archive root and a dedicated static destination.
+Bind registrations to that pairing independently of paths in catalog JSON.
+Only the current deployment incarnation may initiate new publication. Older
+roots and reservations keep their original identity across inactive restore.
+This is a behavioral contract for a local filesystem publisher, with no new
+record encoding or storage format selected.
+
+1. **Register the in-flight work before relying on it.** The catalog publisher
+   obtains a durable protection for the archive scope before opening the native
+   read cut. It binds the protection to the exact native cut and selected SQL
+   ACK records before narrowing it to those objects. The native export's
+   committed SQL reservation is its recovery root from reservation through
+   ACK; it protects possible file writes even before any manifest is visible.
+   A recovery owner resolves that root by exact source incarnation, batch ID
+   and membership, then replays the original publish/ACK. ACK adds the exact
+   manifest pin without forgetting the batch. Inactive restore must preserve
+   the pairing to the matching archive and its batch/candidate registrations;
+   an older SQL copy cannot replace a newer inventory of possibly served roots.
+2. **Register then switch.** After sealing and verifying the new generation,
+   take the scope's exclusive publication guard and compare the current
+   root to the expected pin; refuse stale proposals before creating an
+   intent. Durably record the switch intent *before* rename. Bind the expected
+   current root (exact pin or absent for the first publication), the candidate's
+   generation and sealed root locator, SHA-256 and size, its native cut and
+   coverage, and the exact selected batch IDs, SQL manifest pins, Parquet pins
+   and generation-local manifest references. The sealed root transitively
+   names the catalog pages. Hand off protection from the in-flight export to
+   this registration without a gap. Under the same guard recheck the active
+   incarnation, candidate and archive references, rename, sync the destination
+   directory, then record completion. Exact replay looks up the same intent
+   before comparing the current head; changed inputs under the same generation
+   conflict. A check followed by an unguarded rename does not implement this
+   comparison.
+3. **Reopen through the original authority.** An unfinished switch intent
+   blocks other switches, including after restart. If the head matches the
+   candidate, verify the registered bytes, sync the destination and finish
+   the same intent. If it matches the predecessor, the owner may retry only that
+   candidate after verification; the predecessor being current does not
+   prove the candidate was never served. A different or unreadable head
+   requires reconciliation and does not drop either root. Historical reopen
+   checks the exact sealed root against the pin from the retained publication
+   record or the root bytes actually observed through the trusted static
+   origin. A prepared file alone proves neither publication nor observation.
+   Static clients remain GET-only: the publisher registers the whole
+   generation on their behalf before exposing it. Each view uses only the
+   paths from its pinned root, even after turnover; corrupt/missing members
+   are errors. Append-only retention gives every registered or possibly
+   served generation indefinite protection in this slice.
+
+**Producer/consumer example.** The SQLite catalog exporter captures cut `C1`
+with acknowledged batch `B1`, seals `G1`, registers `absent → G1`, and publishes
+it. A static view opens `G1`. The producer then registers and publishes
+`G1 → G2` with cut `C2` and acknowledged batch `B2`. The view can still resolve
+`G1`'s manifest copy and pages; a fresh view sees only `G2`. A trusted offline
+reader given `G1`'s registered root pin and `B1`'s SQL pin verifies the sealed
+root, matches the copy by digest and size, and decodes it to obtain the original
+Parquet pin. Independently, the recovery owner reopens reserved `B3` after
+manifest publication but before SQL ACK, validates the existing manifest and
+typed rows, and acknowledges that same `B3`, regardless of the catalog head.
+The fixture below demonstrates these concrete file and SQL inputs; it has no
+authoritative registration step.
+
+**Integration boundary.** The native/storage owner must supply the durable
+scope identity and protection/serialization seam shared by catalog capture,
+`HistoryOutbox` reservation/ACK and restore/activation. In particular,
+activation must fence the old publisher and reconcile unresolved intents
+against the matching destination before taking new ones. `export_selected`
+currently receives a committed read result; acquire scope protection before
+that read and hand the verified pins from `prepare_root` to the retained
+intent before `switch_root`. The current rename has no conditional authority,
+and neither a directory handle nor workspace `RetentionRoot` supplies this
+inventory. Until that seam exists, the current adapter supplies positive
+references for known records only. Keep retention append-only, including
+staging and orphan files. Compaction needs the additional event-coverage and
+conditional replacement proof; there is no reclamation, object-store
+publisher or new public route here.
 
 ## Focused verification
 
