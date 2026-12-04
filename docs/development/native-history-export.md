@@ -413,7 +413,7 @@ installed reporting route. No report state permits deletion: production
 retention remains append-only, and restore/rebind and shared backends are
 outside this check.
 
-#### Private two-batch compaction probe (R32-P19)
+#### Private two-batch compaction and layout reopen probe (R32-P19)
 
 The Linux SQLite fixture now packs two SQL-ACKed batches from the same
 archive into a new immutable Parquet object. It verifies the original
@@ -422,12 +422,11 @@ chunks. Each original batch remains one row group in the new file, ordered
 by batch ID, not by an event cursor. The fixture bounds the inputs to two
 nonempty v1 batches (at most 256 rows and 1 MiB of Parquet each) and refuses
 output above 1 MiB. It reuses the archive's no-replace installer and the
-scope and native writer fences, and syncs the data before returning.
-Discarding that return and retrying uses the same content pin and inode.
-A fresh reader opens only the packed file for the scan and validates both
-groups against the independently retained SQL batch records, including
-every event ID and typed value. A swapped group binding or changed typed
-value fails the read.
+scope and native writer fences for both file links. It verifies and syncs
+the packed object and its directory entry before publishing the separate
+layout, then verifies and syncs the layout and directory before returning
+its exact pin. Discarding that return and retrying preserves both pins
+and inodes.
 
 The ordinary managed publisher first serves a root selecting both original
 ACKs and recovers a lost response after rename. That root, its generation
@@ -437,7 +436,7 @@ rewrite and later ACKed by the ordinary exporter from its original
 manifest and Parquet bytes. The wrong expected-head control refuses before
 capture. With the right head, substituting v1 manifest copies that name
 the packed object refuses before staging a generation or switching the
-head. The positive packed read uses an in-memory descriptor only.
+head. The positive packed read does not consult the catalog.
 
 **Manifest decision:** Keep `BatchManifest` v1 and native ACK unchanged.
 The v1 path is derived from the batch ID, the SQL ACK and catalog copy pin
@@ -450,20 +449,33 @@ The existing managed `archives` entries cannot represent either change:
 the owner derives and verifies them from exact SQL ACKs, not from writer
 proposals or a directory listing.
 
-A future versioned **history layout reference** needs to be separate from
-the ACK list. For this bounded layout it must pin the packed object (path,
-SHA-256 and length) and map each exact original batch identity
-(namespace, reservation incarnation, batch ID, membership, original
-ACKed manifest and Parquet pins) to its packed row group and row count.
-Before registration, verify that the mapping covers the selected events
-exactly once, with typed rows matching the retained evidence. The
-generation and guarded expected-head intent must bind that reference,
-including on exact replay. A reader must select the packed layout *instead
-of* scanning the originals for the same events; the originals remain
-independent evidence for earlier readers and export/restore recovery. No
-such reference is registered or served by this fixture. There is no
-production selector, schema change, reclamation claim or layout
-performance claim.
+The test-only **history layout reference** is separate from the ACK list.
+It pins `layout-<sha256>.json` by exact path, SHA-256 and length. The
+layout is bounded to 256 KiB and versioned as
+`rustflow.native-history-layout-fixture.v1`. It pins the single packed
+Parquet object and maps each of two original ACKed manifest pins to its
+row group and row count. Each mapping carries the exact original manifest
+bytes, which bind the namespace, reservation incarnation, batch ID,
+member IDs and original Parquet pin without requiring the original files
+for the packed scan.
+
+Before publishing the layout, the writer verifies that both groups cover
+the selected events exactly once and that every typed row matches the SQL
+evidence. A fresh reader takes the previously checked layout pin and the
+independently reloaded SQL batches. It checks the layout and data pins,
+the original ACKed bytes and membership, and the exact schema, row groups,
+counts and typed rows. The fixture repeats this with only the two pinned
+files available. Changed layout or packed bytes fail under the original
+pin; a different content pin does not make a duplicate group, swapped
+batch binding or incorrect row count valid.
+
+Future managed serving would need the generation and guarded expected-head
+intent to bind the checked layout reference, including on exact replay,
+and the reader to choose the packed layout *instead of* scanning the
+originals for the same events. This fixture does not register or serve a
+layout. The old root and the original ACKs and files remain pinned for
+earlier readers and export/restore recovery. There is no production
+selector, schema change, reclamation claim or layout performance claim.
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \

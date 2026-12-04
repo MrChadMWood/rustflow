@@ -1,14 +1,48 @@
-//! Test-only two-file packing, with no batch ACK or generation authority.
+//! Test-only two-file packing and pinned layout reopen, with no batch ACK or
+//! generation authority.
 
 use super::*;
-use flow_model::{native_history::OutcomeEvent, native_task::InvocationId};
+use flow_model::{
+    native_history::OutcomeEvent,
+    native_task::{InvocationId, valid_digest},
+};
 use parquet::column::writer::ColumnCloseResult;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Rewrite {
-    pub(crate) data: ObjectPin,
-    // Ordered by row-group index, not by a watermark or a row's event time.
-    pub(crate) originals: [BatchArchiveReferences; 2],
+const LAYOUT_FORMAT: &str = "rustflow.native-history-layout-fixture.v1";
+const MAX_LAYOUT_BYTES: u64 = 256 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    format: String,
+    data: ObjectPin,
+    groups: [PackedGroup; 2],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackedGroup {
+    row_group: usize,
+    row_count: usize,
+    manifest: ObjectPin,
+    // Keep the exact ACKed bytes (not a reserialization). They bind the
+    // namespace, reservation incarnation, batch ID, IDs and original data
+    // pin without requiring the scan to open any of the original files.
+    manifest_bytes: String,
+}
+
+pub(crate) fn layout_path(digest: &str) -> Option<String> {
+    valid_digest(digest).then(|| format!("layout-{}.json", &digest[7..]))
+}
+
+fn check_pin(expected: &ObjectPin, max: u64, path: fn(&str) -> Option<String>) -> io::Result<()> {
+    if !(1..=max).contains(&expected.size)
+        || path(&expected.sha256).as_ref() != Some(&expected.path)
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn valid_inputs([first, second]: &[OutcomeBatch; 2]) -> bool {
@@ -31,7 +65,7 @@ impl HistoryArchive {
         &self,
         batches: &[OutcomeBatch; 2],
         mut finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<(), E>,
-    ) -> Result<Rewrite, E> {
+    ) -> Result<ObjectPin, E> {
         if !valid_inputs(batches) {
             return Err(invalid().into());
         }
@@ -44,8 +78,8 @@ impl HistoryArchive {
                 Arc::new(WriterProperties::builder().build()),
             )
             .map_err(|_| invalid())?;
-            let first = self.pack_group(&mut writer, &batches[0])?;
-            let second = self.pack_group(&mut writer, &batches[1])?;
+            let first = self.pack_group(&mut writer, 0, &batches[0])?;
+            let second = self.pack_group(&mut writer, 1, &batches[1])?;
             writer.close().map_err(|_| invalid())?;
             Ok((first, second))
         })()?;
@@ -53,22 +87,33 @@ impl HistoryArchive {
             return Err(invalid().into());
         }
         let path = BatchManifest::parquet_path(&blob_digest(&bytes)).ok_or_else(invalid)?;
-        let rewrite = Rewrite {
+        let layout = Layout {
+            format: LAYOUT_FORMAT.into(),
             data: pin(&path, &bytes),
-            originals: [first, second],
+            groups: [first, second],
         };
         self.install_checked(&path, &bytes, &mut finalize)?;
-        self.verify_file(&rewrite.data)?;
+        self.verify_file(&layout.data)?;
+        // Durably name the packed object before installing a reference to it.
         self.0.sync_all()?;
-        Ok(rewrite)
+        self.read_layout_rows(&layout, batches)?;
+        let bytes = serde_json::to_vec(&layout).map_err(|_| invalid())?;
+        let path = layout_path(&blob_digest(&bytes)).ok_or_else(invalid)?;
+        let reference = pin(&path, &bytes);
+        check_pin(&reference, MAX_LAYOUT_BYTES, layout_path)?;
+        self.install_checked(&path, &bytes, &mut finalize)?;
+        self.verify_file(&reference)?;
+        self.0.sync_all()?;
+        Ok(reference)
     }
 
     fn pack_group(
         &self,
         writer: &mut SerializedFileWriter<&mut Vec<u8>>,
+        row_group: usize,
         batch: &OutcomeBatch,
-    ) -> io::Result<BatchArchiveReferences> {
-        let original = self.read_batch_references(batch)?.ok_or_else(invalid)?;
+    ) -> io::Result<PackedGroup> {
+        let (manifest_bytes, original) = self.read_batch_objects(batch)?.ok_or_else(invalid)?;
         let file = self.verify_file(&original.parquet)?;
         // Use the exporter’s full v1 schema and row check before copying any
         // column chunks. A matching file hash alone is insufficient.
@@ -92,44 +137,79 @@ impl HistoryArchive {
                 .map_err(|_| invalid())?;
         }
         group.close().map_err(|_| invalid())?;
-        Ok(original)
+        Ok(PackedGroup {
+            row_group,
+            row_count: batch.events.len(),
+            manifest: original.manifest,
+            manifest_bytes: String::from_utf8(manifest_bytes).map_err(|_| invalid())?,
+        })
     }
 
-    /// Reopen only the packed object. The caller independently supplies the
-    /// original trusted batch evidence; this descriptor is not a manifest.
+    /// Reopen exactly the checked publication pin supplied by the caller.
+    /// The original trusted SQL batches are independent of the layout; no
+    /// original Parquet, original manifest file or catalog lookup is needed.
     pub(crate) fn read_packed(
         &self,
-        rewrite: &Rewrite,
+        reference: &ObjectPin,
         batches: &[OutcomeBatch; 2],
     ) -> io::Result<[Vec<OutcomeEvent>; 2]> {
-        if !valid_inputs(batches)
-            || !(1..=MAX_PARQUET_BYTES).contains(&rewrite.data.size)
-            || BatchManifest::parquet_path(&rewrite.data.sha256).as_ref()
-                != Some(&rewrite.data.path)
-        {
-            return Err(invalid());
-        }
+        check_pin(reference, MAX_LAYOUT_BYTES, layout_path)?;
+        let (_, bytes) = self.read_pinned(reference)?;
+        let layout = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        self.read_layout_rows(&layout, batches)
+    }
+
+    fn read_pinned(&self, expected: &ObjectPin) -> io::Result<(File, Vec<u8>)> {
         let (file, bytes) = self
-            .read_file(&rewrite.data.path, rewrite.data.size)?
+            .read_file(&expected.path, expected.size)?
             .ok_or_else(invalid)?;
-        if pin(&rewrite.data.path, &bytes) != rewrite.data {
+        if pin(&expected.path, &bytes) != *expected {
             return Err(invalid());
         }
+        Ok((file, bytes))
+    }
+
+    fn read_layout_rows(
+        &self,
+        layout: &Layout,
+        batches: &[OutcomeBatch; 2],
+    ) -> io::Result<[Vec<OutcomeEvent>; 2]> {
+        if layout.format != LAYOUT_FORMAT || !valid_inputs(batches) {
+            return Err(invalid());
+        }
+        // V1 assigns groups by batch ID order. Require both one-to-one
+        // bindings before scanning, with the exact ACK and its membership.
+        for (index, (mapping, batch)) in layout.groups.iter().zip(batches).enumerate() {
+            if mapping.row_group != index
+                || mapping.row_count != batch.events.len()
+                || batch.manifest.as_ref() != Some(&mapping.manifest)
+                || !BatchManifest::decode_pinned(
+                    &mapping.manifest,
+                    mapping.manifest_bytes.as_bytes(),
+                )
+                .is_some_and(|manifest| manifest.matches(batch))
+            {
+                return Err(invalid());
+            }
+        }
+        check_pin(&layout.data, MAX_PARQUET_BYTES, BatchManifest::parquet_path)?;
+        let (file, _) = self.read_pinned(&layout.data)?;
         let reader = SerializedFileReader::new(file).map_err(|_| invalid())?;
-        if reader.num_row_groups() != 2
+        if reader.num_row_groups() != layout.groups.len()
             || reader.metadata().file_metadata().schema()
                 != &parse_message_type(SCHEMA).map_err(|_| invalid())?
+            || reader.metadata().file_metadata().num_rows()
+                != batches.iter().map(|b| b.events.len() as i64).sum::<i64>()
         {
             return Err(invalid());
         }
 
         let mut result = [Vec::new(), Vec::new()];
-        for (index, (batch, events)) in batches.iter().zip(&mut result).enumerate() {
-            if batch.manifest.as_ref() != Some(&rewrite.originals[index].manifest) {
-                return Err(invalid());
-            }
-            let group = reader.get_row_group(index).map_err(|_| invalid())?;
-            if group.metadata().num_rows() != batch.events.len() as i64 {
+        for ((mapping, batch), events) in layout.groups.iter().zip(batches).zip(&mut result) {
+            let group = reader
+                .get_row_group(mapping.row_group)
+                .map_err(|_| invalid())?;
+            if group.metadata().num_rows() != mapping.row_count as i64 {
                 return Err(invalid());
             }
             let mut rows = group.get_row_iter(None).map_err(|_| invalid())?;
