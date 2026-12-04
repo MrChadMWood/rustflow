@@ -55,7 +55,7 @@ fn hold_source(source: &Path, held: &Path) -> Result<()> {
     let guard = ContentGuard::shared(&root, false)?;
     root.validate_database_files()?;
     let connection = sqlite::connect(&root.sqlite_path()?, &p, false, false)?;
-    let page_size: u64 = connection
+    let page_size: u32 = connection
         .pragma_query_value(None, "page_size", |row| row.get(0))
         .map_err(db_error)?;
     if page_size != 4096 {
@@ -69,7 +69,7 @@ fn hold_source(source: &Path, held: &Path) -> Result<()> {
             let engine = rusqlite::backup::Backup::new(&connection, &mut copy).map_err(db_error)?;
             loop {
                 remaining = remaining
-                    .checked_sub(page_size)
+                    .checked_sub(u64::from(page_size))
                     .ok_or(Error("RESOURCE_LIMIT"))?;
                 match engine.step(1).map_err(db_error)? {
                     rusqlite::backup::StepResult::Done => break,
