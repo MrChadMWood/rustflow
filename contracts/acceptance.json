@@ -1581,7 +1581,12 @@
         "R32-M2-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres",
+        "covers": "Ordinary configured placement on SQLite and local PostgreSQL uses direct and recursive group selectors, deduplicated allow unions, explicit exclusions, and existing routing and capability intersections. Prospective explain agrees with actual claims. A group-only revision changes queued admissions without altering an active claim or accepted receipt; malformed selectors and conflicting routes refuse before writes.",
+        "limitations": "Local ordinary configured worker profiles; no independently provisioned shared-host workers, public YAML placement, or protected dispatch.",
+        "inputs": "An exact source-built preview wheel and a cached disposable PostgreSQL 16 image for the Unix-socket lane."
+      }
     },
     {
       "acceptance_id": "R32-WP18",
@@ -1733,9 +1738,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --extended && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl",
-        "covers": "The one-retry default and a three-retry exponential SQLite policy retain each original eligibility time and budget across runner shutdown, early reopen and exact-source resume. A pinned absolute task deadline prevents a waiting retry from dispatching past the cutoff without resetting its schedule. Exhaustion is definitive; accepted scalar inputs stay fixed and uncertain worker loss stays held.",
-        "limitations": "Installed Linux CPython preview; extended policies and deadlines are exercised on ordinary unconfigured scalar SQLite only. PostgreSQL over a local Unix socket qualifies only the one-retry default. No jitter, run-wide or remote deadline, mutable asset input references or cross-host qualification.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --extended && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl --postgres",
+        "covers": "The one-retry default and a three-retry exponential SQLite policy retain each original eligibility time and budget across runner shutdown, early reopen and exact-source resume. A pinned absolute task deadline prevents a waiting retry from dispatching past the cutoff without resetting its schedule. Exhaustion is definitive; accepted scalar inputs stay fixed and uncertain worker loss stays held. Scalar YAML run/resume uses the same native retry schedule on SQLite and local PostgreSQL; independent Python and manifest edits refuse before mutation.",
+        "limitations": "Installed Linux CPython preview; extended scalar retry is exercised on unconfigured SQLite only. Absolute deadlines here use Python-authored SQLite. PostgreSQL over a local Unix socket exercises only the one-retry default. No linked YAML retry, jitter, run-wide or remote deadline, mutable asset input references or cross-host qualification.",
         "inputs": "An exact source-built preview wheel; the PostgreSQL fixture requires a cached PostgreSQL 16 image and a disposable Unix-socket server."
       }
     },
