@@ -44,6 +44,9 @@ _HEX_DIGITS = frozenset("0123456789abcdef")
 _NO_OBJECT_IO = object()
 _STAGE_ARG = "--attempt-descriptors"
 _ADMITTED_FIXTURE_ARG = "--admitted-scalar-fixture"
+_DEFERRAL_FIXTURE_ARG = "--ordinary-deferral-fixture"
+# Hex plus the envelope must fit the existing 5120-byte reply bound.
+_DEFERRAL_FIXTURE_BYTES = 2048
 _MAX_STAGE_FDS = _INPUT_LIMIT + 1
 _INT_BYTES = array.array("i").itemsize
 
@@ -310,7 +313,12 @@ def _admitted_request(message, stages, *, descriptor_mode):
 
 
 def _request(raw, stages=None, *, admitted_fixture=False, descriptor_mode=False):
-    message = _decode(raw)
+    return _request_message(
+        _decode(raw), stages, admitted_fixture=admitted_fixture, descriptor_mode=descriptor_mode,
+    )
+
+
+def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode=False):
     if not _version_one(message):
         raise ValueError("invalid worker request")
     if stages is None:
@@ -445,6 +453,60 @@ def _request(raw, stages=None, *, admitted_fixture=False, descriptor_mode=False)
     return code, name, inputs, "retry" in options, artifacts, materialization_assets
 
 
+class _FixtureDefer:
+    """Private cooperative return, recognized only on an opted-in first segment."""
+
+    def __init__(self, delay_ms, checkpoint):
+        self.delay_ms = delay_ms
+        self.checkpoint = checkpoint
+
+    def reply(self):
+        if (
+            type(self.delay_ms) is not int
+            or not 1 <= self.delay_ms <= 60_000
+            or type(self.checkpoint) is not bytes
+            or not 1 <= len(self.checkpoint) <= _DEFERRAL_FIXTURE_BYTES
+        ):
+            # An invalid cooperative end is not an ordinary failure or retry.
+            raise SystemExit(2)
+        return {
+            "version": 1,
+            "status": "deferred",
+            "delay_ms": self.delay_ms,
+            "checkpoint_hex": self.checkpoint.hex(),
+        }
+
+
+def _deferral_request(raw, stages):
+    message = _decode(raw)
+    if not _version_one(message):
+        raise ValueError("invalid deferral fixture")
+    segment = message.get("segment")
+    keys = {"version", "segment", "request"}
+    if segment == "first" and message.keys() == keys:
+        checkpoint = None
+    elif segment == "continuation" and message.keys() == keys | {"checkpoint_hex"}:
+        text = message["checkpoint_hex"]
+        if (
+            type(text) is not str
+            or not 2 <= len(text) <= 2 * _DEFERRAL_FIXTURE_BYTES
+            or any(char not in _HEX_DIGITS for char in text)
+        ):
+            raise ValueError("invalid checkpoint encoding")
+        checkpoint = bytes.fromhex(text)
+    else:
+        raise ValueError("invalid deferral segment")
+    request = message["request"]
+    if (
+        not _version_one(request)
+        or request.keys() != {"version", "source", "task", "inputs"}
+        or request["inputs"] != {}
+    ):
+        raise ValueError("expected a scalar root fixture request")
+    args = _request_message(request, stages)
+    return args, (checkpoint,)
+
+
 def _execute(
     code,
     name,
@@ -459,6 +521,8 @@ def _execute(
     stages=None,
     admitted_module=None,
     admitted_outputs=None,
+    *,
+    deferral=None,
 ):
     if object_io is not None:
         try:
@@ -481,6 +545,11 @@ def _execute(
     namespace = {"__name__": admitted_module or "_flow_local_source"}
     if admitted_module is not None:
         namespace["__builtins__"] = {}
+    if deferral is not None:
+        (checkpoint,) = deferral
+        namespace["_fixture_checkpoint"] = checkpoint
+        if checkpoint is None:
+            namespace["_fixture_defer"] = _FixtureDefer
     # Module initialization and import errors are not task classifications.
     exec(code, namespace)
     function = namespace[name]
@@ -504,6 +573,10 @@ def _execute(
         if materialization_assets is None and retry_enabled and type(exc) is RetryTask:
             return {"version": 1, "status": "retryable"}
         raise
+    if deferral is not None and type(value) is _FixtureDefer:
+        if checkpoint is not None:
+            raise SystemExit(2)
+        return value.reply()
     if admitted_outputs is not None:
         if type(value) is not dict or value.keys() != admitted_outputs.keys():
             return {"version": 1, "status": "failed"}
@@ -597,10 +670,11 @@ def main():
         args = sys.argv[1:]
         descriptor_mode = args in ([_STAGE_ARG], [_STAGE_ARG, _ADMITTED_FIXTURE_ARG])
         admitted_fixture = args in ([_ADMITTED_FIXTURE_ARG], [_STAGE_ARG, _ADMITTED_FIXTURE_ARG])
+        deferral_fixture = args == [_DEFERRAL_FIXTURE_ARG]
         if descriptor_mode:
             with socket.socket(fileno=0) as endpoint:
                 raw = stages.read(endpoint)
-        elif not args or admitted_fixture:
+        elif not args or admitted_fixture or deferral_fixture:
             raw = sys.stdin.buffer.read(_WIRE_LIMIT + 1)
         else:
             raise ValueError("invalid worker argument")
@@ -613,9 +687,13 @@ def main():
                 os.dup2(null, 0)
             finally:
                 os.close(null)
-        request = _request(
-            raw, stages, admitted_fixture=admitted_fixture, descriptor_mode=descriptor_mode,
-        )
+        if deferral_fixture:
+            request, deferral = _deferral_request(raw, stages)
+        else:
+            request = _request(
+                raw, stages, admitted_fixture=admitted_fixture, descriptor_mode=descriptor_mode,
+            )
+            deferral = None
     except BaseException:
         # No user code ran. An invalid/missing protocol response is not a task
         # outcome; the native side decides how to record an ambiguous attempt.
@@ -624,7 +702,7 @@ def main():
 
     try:
         try:
-            response = _execute(*request)
+            response = _execute(*request, deferral=deferral)
         finally:
             stages.close()
     except Exception:

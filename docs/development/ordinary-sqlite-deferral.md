@@ -13,7 +13,7 @@ its first segment. Dependencies and the optional existing retry policy and
 absolute cutoff stay pinned to the invocation. Exclude placement, linked
 rerun, artifact/object and named routes, all_done on the deferring task,
 assets/capture/consumption, protected gates, write scopes and restore. No new
-queue, public command, Python wire, PostgreSQL, or installed activation.
+queue, public command, standard Python wire, PostgreSQL, or installed activation.
 
 A private trusted adapter consumes the worker's explicit cooperative end
 only after it has returned and stopped work for this segment, including
@@ -115,6 +115,61 @@ even a missing row **and** absent first-attempt marker do not imply readiness.
 Do not relax the normal format gate or alias the new schema under 70. Missing
 wake/bytes/attempt state fails closed; neither old readers nor raw
 `invocation.state = 'ready'` qualify the invocation for a new segment.
+
+## Private supervised Python fixture
+
+The `flow-local` **test harness only** can opt in with
+`flow-cli/sqlite-deferral-worker-test`. Its trusted adapter pins the
+[fixture source](../../crates/flow-cli/src/bin/local_preview/ordinary_deferral_worker.py)
+to its native invocation and supplies the reviewed local interpreter. It uses the
+ordinary worker subprocess, AST validation and body execution. No public CLI
+selector, decorator, SDK export or standard worker frame changes.
+
+- The adapter launches the existing worker with `--ordinary-deferral-fixture`
+  and a private envelope around the ordinary no-input scalar request. It selects
+  `first` only after a fresh epoch-one claim. The trusted body computes a
+  checkpoint and returns `_fixture_defer(delay_ms, bytes)`. This is a return
+  value recognized in that mode only; it is not an exception, a yield, or a
+  native acknowledgement.
+- One EOF-delimited reply on the existing bounded exchange contains the delay
+  and exact lowercase checkpoint hex, but no fence, worker identifier, or
+  absolute wake. The fixture caps the raw bytes at 2,048 so hex and the
+  envelope fit the unchanged 5,120-byte reply budget. Native format 72 still
+  owns canonical object validation and the wake and cutoff calculation.
+  The trusted adapter submits the native defer on its own fence only after
+  both reply EOF and clean child exit while live. A missing, invalid, late or
+  unclean reply never grants deferral or retry. The live attempt is left to
+  expire and recover as held; an uncertain mutation is not resent.
+- A new controller opens the same database and uses only the private
+  continuation claim, not an ordinary claim. No checkpoint means no child;
+  the continuation envelope requires the hex field. Its fresh Python child
+  sees the exact bytes as `_fixture_checkpoint`; it cannot request another
+  deferral in that mode. The adapter uses the claim's lease capped at the
+  original absolute deadline and ordinary scalar completion. The original
+  writer did not satisfy the success edge; the accepted continuation does.
+
+The fixture is a short-segment, trusted-code example. It does not attest to
+detached external work, exercise classified retries over the worker transport,
+or set a production task-duration or framing policy. A future public route
+must separately choose a reviewed authoring contract, trusted launch binding
+and private-claim scheduling integration. Do not expose this test argument as a
+coordinator feature or add `deferred` to the default worker parser.
+
+Run against a private, source-only interpreter (no package build or install):
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/r32-deferral-worker.XXXXXX)
+python3 -m venv --without-pip "$scratch/venv"
+site=$("$scratch/venv/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+printf '%s/python\n' "$PWD" > "$site/source-fixture.pth"
+TMPDIR="$scratch" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$scratch/target" \
+  RF_DEFERRAL_FIXTURE_PYTHON="$scratch/venv/bin/python" \
+  cargo test --offline --locked -j 2 -p flow-cli --bin flow-local \
+  --features sqlite-deferral-worker-test -- ordinary_deferral_worker \
+  --include-ignored --skip controller_process
+python3 -B tools/project.py test-tools --module test_ordinary_deferral_worker.py
+```
 
 ## Native verification
 

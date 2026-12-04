@@ -47,6 +47,8 @@ tokio-postgres = "=0.7.18"
 [features]
 # Enables an explicit disposable transport fixture, not a shipped selector.
 remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
+# Compiles the private Linux flow-local worker fixture only in a test harness.
+sqlite-deferral-worker-test = ["flow-store/sqlite-deferral-candidate"]
 operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
 operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
 operator-observation-reader = ["flow-runtime/operator-observation-reader"]

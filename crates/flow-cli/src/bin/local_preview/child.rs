@@ -35,6 +35,10 @@ pub(super) const MAX_STAGE_INPUTS: usize = 64;
 const MAX_STAGE_FDS: usize = MAX_STAGE_INPUTS + 1;
 const STAGE_ARG: &str = "--attempt-descriptors";
 
+#[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+#[path = "ordinary_deferral_worker.rs"]
+mod ordinary_deferral_worker;
+
 #[path = "trusted_launch.rs"]
 mod trusted_launch;
 pub(super) use trusted_launch::TrustedLaunch;
