@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_history::compaction_fixture::layout_path;
-use catalog::packed::{ROOT_FORMAT, read_head};
+use catalog::packed::{ROOT_FORMAT, read_head, static_fixture};
 use std::{io::Read, os::unix::fs::MetadataExt};
 
 fn copies(generation: &str, manifests: &[Vec<u8>]) -> serde_json::Value {
@@ -363,7 +363,7 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
     req.generation = "packed".into();
     let result = f.acquire(&scope).unwrap().catalog(
         &req,
-        |read, manifests| render_generation(&req, read, manifests),
+        |read, manifests| static_fixture::project(&archive, &req, read, manifests),
         |at| {
             if at == Boundary::Intent {
                 return Err(CommandError::Format);
@@ -469,10 +469,14 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
     assert!(matches!(result, Err(CatalogPublicationError::Unknown(_))));
     assert_eq!(generations("catalog_completion"), ["original", "packed"]);
     assert_eq!(read().unwrap(), (sealed.clone(), exact_rows.clone()));
-    let replayed = f.acquire(&scope).unwrap().catalog(&req, no_render, |_| {
-        panic!("completed replay does not write or rename")
-    });
-    assert_eq!(replayed.unwrap(), sealed);
+    let completed = f
+        .acquire(&scope)
+        .unwrap()
+        .catalog(&req, no_render, |_| {
+            panic!("completed replay does not write or rename")
+        })
+        .unwrap();
+    assert_eq!(completed, sealed);
     assert_eq!(fs::metadata(&head).unwrap().ino(), packed_inode);
     assert_eq!(inodes(), before);
 
@@ -503,7 +507,7 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
             parked_originals.push((parked, path));
         }
     }
-    assert_eq!(read().unwrap(), (sealed.clone(), exact_rows));
+    assert_eq!(read().unwrap(), (sealed.clone(), exact_rows.clone()));
     assert!(
         publish(&req).is_err(),
         "writer replay still verifies originals"
@@ -511,6 +515,38 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
     for (parked, path) in parked_originals {
         fs::rename(parked, path).unwrap();
     }
+
+    // The static consumer starts from the completed immutable root pin,
+    // not the native reader or the mutable serving pointer. Unmount all
+    // sources by parking their paths after closing our handles. Even the
+    // packed descriptor/Parquet are now unreachable.
+    drop(sidecar);
+    drop(archive);
+    let parked = Scratch::in_dir(f.root.path(), "offline-sources");
+    let sources = [&f.paths.native, &f.paths.archive, &f.paths.control];
+    for source in sources {
+        fs::rename(source, parked.path().join(source.file_name().unwrap())).unwrap();
+        assert!(!source.exists());
+    }
+    fs::rename(&head, &parked_head).unwrap();
+    fs::write(&head, &old_root).unwrap();
+    let read_static = |pin, run| static_fixture::read_run(&f.paths.destination, pin, run);
+    assert_eq!(
+        read_static(&completed, &req.run).unwrap(),
+        (
+            reference,
+            [originals[0].manifest.clone(), originals[1].manifest.clone()],
+            exact_rows,
+        )
+    );
+    assert!(read_static(&old, &req.run).is_err());
+    assert!(read_static(&completed, "other-run").is_err());
+    static_fixture::check_refusals(&f.paths.destination, &completed, &req.run, f.root.path());
+    fs::rename(&parked_head, &head).unwrap();
+    for source in sources {
+        fs::rename(parked.path().join(source.file_name().unwrap()), source).unwrap();
+    }
+    let archive = HistoryArchive::open(&f.paths.archive).unwrap();
 
     let mut still_pinned = Vec::new();
     old_reader.read_to_end(&mut still_pinned).unwrap();

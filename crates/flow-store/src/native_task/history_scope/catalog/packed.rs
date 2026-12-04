@@ -5,6 +5,8 @@ use super::*;
 use crate::native_task::require_active;
 use flow_model::native_history::OutcomeEvent;
 
+pub(in crate::native_task::history_scope) mod static_fixture;
+
 pub(in crate::native_task::history_scope) const ROOT_FORMAT: &str =
     "rustflow.packed-catalog-fixture/1";
 
