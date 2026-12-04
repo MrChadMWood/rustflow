@@ -721,19 +721,16 @@ cluster, database OID/name, role and active native deployment/format on
 that session before writes. Service generation and peer-path ownership
 remain pins from the deployment operator.
 
-The next real integration input is a private DB-host native adapter on that
-session for the decision now shown by
-`attempt_fenced_fixture::provision_installed_shared_worker_plan`: reuse the
-native `submit_shared_object_plan_with_deadlines` and `register_worker`
-decisions on the deadline-owned `Exchange`, returning the selected invocation
-and worker incarnation only after acknowledged commits. Those commands
-currently take the synchronous `PostgresTasks` path; handing that a second
-client, using `connect_via`, or copying the SQL into a new Python driver does
-not implement the join. `fixture_transaction` has guarded peer transport but
-does not supply these native commands. Provision the exact peer role and
-identity-query grants for that adapter before live validation. There is no
-production Python-to-native importer in this slice; `connect_once` in the
-offline example connects to a local Unix canary, not PostgreSQL.
+The private native adapter is scoped to a fresh ordinary shared-object plan
+and one selected worker. Its test-only importer verifies the launch digest
+and lowers the ordinary plan with the runner's existing parser/graph. It
+passes one allowance and the original cutoff to the native owner. The
+native decision installs the graph, selected task cutoff and worker in
+**one** transaction on the guarded `Exchange`, with an ACK only after the
+final commit response and `ReadyForQuery`. The existing synchronous commands
+and this adapter share the same `TransactionSql` submission and worker
+registration decisions; the adapter does not open a second client. There
+is no installed or production Python-to-native importer in this slice.
 
 Return `RegistrationAck(pins, acknowledged_worker)` from the connector.
 Only that live assignment can feed the ACK's invocation, digest and worker
@@ -753,6 +750,39 @@ This checks one real local Unix canary connect and the exact private
 checks a physical connect failure, insufficiency, old epoch/expired
 cutoff, lost debit, scope/record mismatch and lost/late/wrong ACK. It does
 not run native provisioning SQL, install a worker, or enable shared dispatch.
+
+The native composition tests opt in with the absolute path of a `flow-local`
+**Rust test executable** built from this checkout (not the installed binary):
+
+```sh
+CARGO_TARGET_DIR="$PWD/target/db-host-native-registration" \
+  CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
+  cargo test --offline --locked -j 1 -p flow-cli --bin flow-local --no-run
+TMPDIR=/tmp/opencode RF_DB_HOST_REGISTRATION_TEST=/absolute/path/to/test/executable \
+  python3 -B -m unittest -v tools.tests.test_db_host_registration
+```
+
+The startup fault test passed with a private Unix listener: it received a native
+StartupMessage and sent AuthenticationOk but withheld ReadyForQuery. Its
+oracles observed EOF without SQL, no second dial, no worker selection, and
+the original durable debit still present and non-replaceable after cutoff.
+
+For the live case also set `RF_DB_HOST_REGISTRATION_PG=1`. It requires an
+authorized local Docker daemon, already cached `postgres:16.4`, a nonroot
+host UID visible unchanged to the disposable container's Unix peer
+authentication, and a short checkout path for its socket (107 bytes max).
+It starts a new socket-only cluster (`--pull=never`, `--network=none`); no
+existing fixture, external service, S3, or Python worker is needed. Bootstrap
+and observation clients are separate harness connections, not part of the
+debited registration. On PostgreSQL 16.4 the fixture observed one real
+peer-authenticated connection, with the invocation, object plan and worker
+inserts and the commit on its backend PID. An independent observer matched
+the retained rows and exact task cutoff to the worker frame and saw no
+task attempt. An unmapped peer login and an authenticated wrong database
+OID both refused without writes or a worker frame; neither returned a slot.
+The fixture's peer mapping and grants are not production role provisioning.
+Neither case qualifies deployment fencing, task execution, installed
+dispatch, backend cleanup, or capacity recovery.
 
 **Positive provisioner-to-worker example.** Assume the operator has confirmed
 the exact retained `produce` → `consume` plan and both worker registrations

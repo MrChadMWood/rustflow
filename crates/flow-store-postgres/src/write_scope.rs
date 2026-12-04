@@ -71,7 +71,7 @@ pub(super) fn matches_declaration(
 }
 
 pub(super) fn declare(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
     writes: &WriteSet,
 ) -> Result<(), Error> {

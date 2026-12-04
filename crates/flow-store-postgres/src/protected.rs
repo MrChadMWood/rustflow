@@ -38,7 +38,7 @@ fn keys(raw: &str, namespace: &str) -> Result<(String, Vec<String>), Error> {
 }
 
 pub(super) fn read_binding(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<Option<String>, Error> {
     Ok(tx.query_one(
