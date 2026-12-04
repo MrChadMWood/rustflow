@@ -4,6 +4,8 @@ use super::*;
 use std::collections::BTreeSet;
 
 pub const STANDARD_SCHEMA: &str = "https://openlineage.io/spec/2-0-2/OpenLineage.json";
+const LIFECYCLE_SCHEMA: &str =
+    "https://openlineage.io/spec/facets/1-0-0/LifecycleStateChangeDatasetFacet.json";
 
 #[derive(Clone, Copy)]
 pub(super) enum Family {
@@ -127,6 +129,7 @@ pub(super) fn summary(
             n,
             ("job", "facets", None),
             &object!([job, run]),
+            family,
             &mut facets,
             b,
         )?;
@@ -137,6 +140,7 @@ pub(super) fn summary(
             n,
             ("run", "facets", None),
             &object!([job, run]),
+            family,
             &mut facets,
             b,
         )?;
@@ -147,6 +151,7 @@ pub(super) fn summary(
             n,
             ("dataset", "facets", None),
             &object!(dataset),
+            family,
             &mut facets,
             b,
         )?;
@@ -171,6 +176,7 @@ pub(super) fn summary(
                     n,
                     (side, "facets", Some(index)),
                     &context,
+                    family,
                     &mut facets,
                     b,
                 )?;
@@ -179,6 +185,7 @@ pub(super) fn summary(
                     n,
                     (side, group, Some(index)),
                     &context,
+                    family,
                     &mut facets,
                     b,
                 )?;
@@ -199,6 +206,7 @@ fn collect(
     node: &Node,
     scope: (&str, &str, Option<usize>),
     context: &Value,
+    family: Family,
     out: &mut Vec<Value>,
     b: &mut Budget,
 ) -> Result<(), Error> {
@@ -219,12 +227,41 @@ fn collect(
             let producer = field(fields, "_producer")?.text()?;
             let raw = std::str::from_utf8(&bytes[span.clone()])
                 .map_err(|_| Error("INVALID_OBSERVATION_EVENT"))?;
-            let normalized = normalize(role, group, key, schema, raw);
+            let normalized = if matches!(family, Family::Run)
+                && (role, group, key.as_str()) == ("outputs", "facets", "lifecycleStateChange")
+                && matches!(
+                    schema.strip_prefix(LIFECYCLE_SCHEMA),
+                    Some("" | "#/$defs/LifecycleStateChangeDatasetFacet")
+                ) {
+                lifecycle_change(fields)?
+            } else {
+                normalize(role, group, key, schema, raw)
+            };
             out.push(object!({"context":["openlineage",role,context],"group":group,"name":key,"schema_url":schema,
                 "producer":producer,"position":position.map(|i|i.to_string()),"raw":raw,"support":if normalized.is_some(){"NORMALIZED"}else{"UNKNOWN"},"normalized":normalized}));
         }
     }
     Ok(())
+}
+
+fn lifecycle_change(fields: &BTreeMap<String, Node>) -> Result<Option<Value>, Error> {
+    const KIND: &str = "dataset_lifecycle";
+    match fields.get("_deleted") {
+        Some(Node::Bool(true)) => return Ok(Some(object!({"kind":KIND,"deleted":true}))),
+        None | Some(Node::Bool(false)) => {}
+        Some(_) => return Err(Error("INVALID_OBSERVATION_EVENT")),
+    }
+    let change = field(fields, "lifecycleStateChange")?.text()?;
+    let previous = fields
+        .get("previousIdentifier")
+        .map(|node| name(node.object()?))
+        .transpose()?;
+    match (change, previous) {
+        ("RENAME", Some([namespace, name])) => Ok(Some(object!({"kind":KIND,
+            "body":{"lifecycleStateChange":change,"previousIdentifier":{"namespace":namespace,"name":name}}}))),
+        ("RENAME" | "ALTER" | "CREATE" | "DROP" | "OVERWRITE" | "TRUNCATE", _) => Ok(None),
+        _ => Err(Error("INVALID_OBSERVATION_EVENT")),
+    }
 }
 
 fn normalize(role: &str, group: &str, key: &str, schema: &str, raw: &str) -> Option<Value> {

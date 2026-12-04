@@ -15,6 +15,7 @@ FLOW = os.environ.get("FLOW_BINARY")
 PINNED_READER = os.environ.get("FLOW_PINNED_OBSERVATION_TEST_BINARY")
 SCHEMA = "https://openlineage.io/spec/2-0-2/OpenLineage.json"
 FACET = "https://openlineage.io/spec/facets/"
+LIFECYCLE = FACET + "1-0-0/LifecycleStateChangeDatasetFacet.json"
 RUN = {"runId": "00000000-0000-0000-0000-000000000001"}
 
 
@@ -29,6 +30,13 @@ def event(family, **fields):
 
 def named(name, **fields):
     return dict(namespace="warehouse", name=name, **fields)
+
+
+def lifecycle_event(change, *, phase="OTHER", schema=LIFECYCLE):
+    facet = dict(_producer="urn:test:lifecycle", _schemaURL=schema, **change)
+    raw = event("RunEvent", eventType=phase, run=RUN, job=named("build"),
+                outputs=[named("renamed", facets={"lifecycleStateChange": facet})])
+    return raw, json.dumps(facet, separators=(",", ":")).encode()
 
 
 def intent(number):
@@ -93,6 +101,13 @@ class StandardObservationJourney(unittest.TestCase):
 
     def lineage_snapshot(self):
         return self.call("indexed-lineage-snapshot", catalog=intent(3), source_intent=intent(2))
+
+    def assert_same_inspection(self, before):
+        after = self.inspect()
+        # The indexed-step writer can append administrative facts on open.
+        # Require identical observation evidence and receipts, not a fixed db cut.
+        self.assertGreaterEqual(int(after.pop("as_of_cut")), int(before["as_of_cut"]))
+        self.assertEqual(after, {key: value for key, value in before.items() if key != "as_of_cut"})
 
     def snapshot_fixture(self, target, date="2026-11-01"):
         lineage = dict(_producer="urn:test:facet", _schemaURL=FACET+"1-0-0/LineageFacet.json#/$defs/LineageJobFacet",
@@ -284,6 +299,140 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertNotIn("removed", json.loads(context["alternatives"][0]["payload"]["raw"]))
         historical = self.call("intent", intent=intent(4))["record"]["payload"]["data"]
         self.assertIn(b"old only", historical["capture_bytes"].encode("latin1"))
+
+    def test_run_output_rename_and_ordered_tombstone_replay(self):
+        reg = self.register("envelope")
+        previous = {"namespace": "old-warehouse", "name": "original"}
+        rename, facet = lifecycle_event(
+            {"lifecycleStateChange": "RENAME", "previousIdentifier": previous, "ext": "opaque"},
+            phase="COMPLETE",
+        )
+        # Unknown extension data does not participate in typed normalization.
+        rename, facet = (raw.replace(b'"opaque"', b"1e999") for raw in (rename, facet))
+        start = event("RunEvent", eventType="START", run=RUN, job=named("build"))
+        start = start.replace(b"2026-11-01", b"2026-10-31")
+        first = publish_indexed_segment(self.source, reg, [(start, "start", 0), (rename, "rename", 1)],
+                                        locator="renamed", maximum_bytes=16384)
+        applied = self.step(4)
+        accepted = applied["turn"]["record"]["payload"]["data"]
+        self.assertEqual(accepted["status"], "APPLIED")
+        manifest_path = self.source / (first["manifest_digest"][7:] + ".manifest.json")
+        version = json.loads(manifest_path.read_bytes())["segments"][0]["immutable_version"]
+        _, occurrence = accepted["occurrences"]
+        self.assertEqual(occurrence["physical"], ["source", version, "1"])
+        self.assertEqual(occurrence["payload_digest"], digest(rename))
+        capture = accepted["capture_bytes"].encode("latin1")
+        offset = int(occurrence["event_offset"])
+        self.assertEqual(capture[offset:offset + int(occurrence["event_length"])], rename)
+        rename_view = self.inspect()
+        renamed, = [row for row in rename_view["projection"] if row["context"][-1] == "lifecycleStateChange"]
+        self.assertEqual(renamed["context"], [["openlineage", "outputs",
+                                              [["warehouse", "build"], RUN["runId"], ["warehouse", "renamed"]]],
+                                             "facets", "lifecycleStateChange"])
+        alternative, = renamed["alternatives"]
+        self.assertEqual(alternative["physical"], occurrence["physical"])
+        self.assertEqual(alternative["qualifier"], ["registered-publisher", "publisher", "generation",
+                                                    "rf-generation-u64-order/1"])
+        self.assertEqual(alternative["payload"], dict(raw=facet.decode(), schema_url=LIFECYCLE,
+                         producer="urn:test:lifecycle", position="0", support="NORMALIZED",
+                         normalized={"kind": "dataset_lifecycle", "body": {
+                             "lifecycleStateChange": "RENAME", "previousIdentifier": previous}}))
+        offline = self.root / "offline"
+        self.source.rename(offline)
+        replay = self.step(4)
+        self.assertEqual(replay["source_access"], "NOT_REQUIRED")
+        self.assertEqual(replay["turn"], applied["turn"])
+        self.assert_same_inspection(rename_view)
+        offline.rename(self.source)
+
+        fragment = LIFECYCLE + "#/$defs/LifecycleStateChangeDatasetFacet"
+        tombstone, raw_tombstone = lifecycle_event({"_deleted": True}, schema=fragment)
+        tombstone = tombstone.replace(b"2026-11-01", b"2025-11-01")
+        publish_indexed_segment(self.source, reg, [(tombstone, "tombstone", 2)], locator="corrected",
+                                previous_head=first)
+        removed = self.step(5)
+        removal = removed["turn"]["record"]["payload"]["data"]
+        self.assertEqual(removal["status"], "APPLIED")
+        view = self.inspect()
+        current = next(row for row in view["projection"] if row["context"] == renamed["context"])
+        alternative, = current["alternatives"]
+        self.assertEqual(alternative["physical"], removal["occurrences"][0]["physical"])
+        self.assertEqual(alternative["payload"]["schema_url"], fragment)
+        self.assertEqual(alternative["payload"]["raw"], raw_tombstone.decode())
+        self.assertEqual(alternative["payload"]["normalized"], {"kind": "dataset_lifecycle", "deleted": True})
+        run_state, = [row for row in view["diagnostics"]["contexts"] if row["context"][0] == "openlineage-run-state"]
+        self.assertEqual(run_state["state"], "COMPLETE")
+        self.assertFalse(run_state["missing_start"])
+        self.assertEqual(self.lineage_snapshot()["edge_claims"], [])
+
+        self.source.rename(self.root / "offline")
+        for n, original in [(4, applied), (5, removed)]:
+            replay = self.step(n)
+            self.assertEqual(replay["source_access"], "NOT_REQUIRED")
+            self.assertEqual(replay["turn"], original["turn"])
+        self.assert_same_inspection(view)
+
+    def test_unsupported_lifecycle_claims_remain_raw(self):
+        reg = self.register("json")
+        inputs = [
+            ({"lifecycleStateChange": "RENAME"}, LIFECYCLE),
+            ({"lifecycleStateChange": "DROP"}, LIFECYCLE),
+            ({"lifecycleStateChange": "RENAME", "previousIdentifier": named("old")},
+             LIFECYCLE.replace("1-0-0", "99-0-0")),
+        ]
+        head = None
+        for i, (claim, schema) in enumerate(inputs):
+            raw, _ = lifecycle_event(claim, schema=schema)
+            head = publish_openlineage_segment(self.source, reg, raw, locator=f"raw-{i}", previous_head=head)
+            self.assertEqual(self.step(4 + i)["turn"]["record"]["payload"]["data"]["status"], "APPLIED")
+        row, = [row for row in self.inspect()["projection"] if row["context"][-1] == "lifecycleStateChange"]
+        self.assertCountEqual(
+            [(alt["payload"]["support"], alt["payload"]["normalized"], alt["payload"]["schema_url"],
+              json.loads(alt["payload"]["raw"])["lifecycleStateChange"]) for alt in row["alternatives"]],
+            [("UNKNOWN", None, schema, claim["lifecycleStateChange"]) for claim, schema in inputs],
+        )
+
+    def assert_rejected_lifecycle(self, *, immutable_conflict):
+        reg = self.register("jsonl")
+        rename, _ = lifecycle_event({"lifecycleStateChange": "RENAME", "previousIdentifier": named("original")})
+        first = publish_openlineage_segment(self.source, reg, rename + b"\n", locator="original.jsonl")
+        applied = self.step(4)
+        self.assertEqual(applied["turn"]["record"]["payload"]["data"]["status"], "APPLIED")
+        before = self.inspect()["projection"]
+        progress = self.lineage_snapshot()["applied_progress"]
+        self.assertEqual(progress["receipt"]["intent_id"], intent(4))
+
+        deletion, _ = lifecycle_event({"_deleted": True})
+        if immutable_conflict:
+            locator = "original.jsonl"
+            (self.source / locator).unlink()  # deliberately violate immutable publication
+            replacement = deletion + b"\n"
+            expected = "OBSERVATION_IMMUTABILITY_CONFLICT"
+        else:
+            locator = "malformed.jsonl"
+            invalid, _ = lifecycle_event({"lifecycleStateChange": "RENAME", "previousIdentifier": named(12)})
+            replacement = deletion + b"\n" + invalid + b"\n"
+            expected = "INVALID_OBSERVATION_EVENT"
+        publish_openlineage_segment(self.source, reg, replacement, locator=locator, previous_head=first,
+                                    maximum_bytes=16384)
+        rejected = self.step(5)
+        failure = rejected["turn"]["record"]["payload"]["data"]
+        self.assertEqual(failure["status"], "POISON")
+        self.assertEqual(failure["retry_key"]["outcome"], expected)
+        self.assertEqual(failure["occurrences"], [])
+        self.assertEqual(self.inspect()["projection"], before)
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], progress)
+        self.source.rename(self.root / "offline")
+        for n, original in [(4, applied), (5, rejected)]:
+            replay = self.step(n)
+            self.assertEqual(replay["source_access"], "NOT_REQUIRED")
+            self.assertEqual(replay["turn"], original["turn"])
+
+    def test_malformed_rename_never_applies_valid_prefix(self):
+        self.assert_rejected_lifecycle(immutable_conflict=False)
+
+    def test_conflicting_rename_locator_never_advances_progress(self):
+        self.assert_rejected_lifecycle(immutable_conflict=True)
 
 
 if __name__ == "__main__":
