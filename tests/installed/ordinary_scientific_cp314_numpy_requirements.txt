@@ -1,0 +1,3 @@
+# Opt-in NumPy journey only. Stock PyPI wheel for glibc Linux x86_64.
+# numpy-2.5.2-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+numpy==2.5.2 --hash=sha256:318b9a4c845dbea06708a29c84ee429cc3065048db34cdb799047643492050ee
