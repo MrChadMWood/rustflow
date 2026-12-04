@@ -8,6 +8,8 @@ use flow_model::{
 };
 use std::{collections::BTreeMap, sync::mpsc, thread, time::Instant};
 
+mod process_loss;
+
 fn plan(max_bytes: u64) -> ObjectPlan {
     ObjectPlan {
         outputs: BTreeMap::from([(
