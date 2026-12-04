@@ -1255,6 +1255,7 @@ enum PortOriginFixture {
 enum PartitionPlannerFixture {
     Weekly,
     SparseRegions { executable: bool },
+    MappedNativeOrigin,
 }
 
 fn port_origin_fixture(fixture: PortOriginFixture) {
@@ -1706,11 +1707,19 @@ fn genuine_fixture_mode(
         declared_expansion_controls::configure(&mut store);
         let mut assignments = None;
         let mut relations = None;
+        let native_mapped = matches!(
+            partition_planner,
+            Some(PartitionPlannerFixture::MappedNativeOrigin)
+        );
+        let native_environment = native_mapped.then(sparse_port_planner_tests::observe_interpreter);
         let weekly = matches!(partition_planner, Some(PartitionPlannerFixture::Weekly))
             .then(|| weekly_planner_tests::register(&mut store, &owner));
         let sparse = match partition_planner {
             Some(PartitionPlannerFixture::SparseRegions { executable }) => Some(
                 sparse_port_planner_tests::register(&mut store, &owner, executable),
+            ),
+            Some(PartitionPlannerFixture::MappedNativeOrigin) => Some(
+                sparse_port_planner_tests::register(&mut store, &owner, true),
             ),
             _ => None,
         };
@@ -1766,6 +1775,7 @@ fn genuine_fixture_mode(
 def up(): return {"left": False, "right": 20}
 def down(payload): return payload + 22
 "#,
+                None if native_mapped => sparse_port_planner_tests::NATIVE_SOURCE.as_bytes(),
                 None => b"def up(context): return None\ndef down(context): return None\n",
             },
             "python",
@@ -1790,11 +1800,24 @@ def down(payload): return payload + 22
         capture.commit().unwrap();
         let interpreter = identity::content_id(
             "fingerprint",
-            &object!({"fixture":"native interpreter observation"}),
+            &native_environment
+                .clone()
+                .unwrap_or_else(|| object!({"fixture":"native interpreter observation"})),
             p.limits,
         )
         .unwrap();
-        let interpreter_digest = identity::blob_digest(b"native fixture interpreter");
+        let interpreter_digest = native_environment.as_ref().map_or_else(
+            || identity::blob_digest(b"native fixture interpreter"),
+            |observed| observed["image"].as_str().unwrap().to_owned(),
+        );
+        let abi = native_environment.as_ref().map_or(
+            if port_origin {
+                "cpython-313-fixture"
+            } else {
+                "fixture-abi"
+            },
+            |observed| observed["abi"].as_str().unwrap(),
+        );
         let bootstrap = include_bytes!("../../../python/rustflow_worker/bootstrap.py");
         let executor = [
             include_bytes!("../../../python/rustflow_worker/values.py").as_slice(),
@@ -1803,15 +1826,18 @@ def down(payload): return payload + 22
         ]
         .concat();
         let sdk = b"native fixture SDK observation";
-        let environment = record(
-            "environment",
-            object!({"interpreter_identity":interpreter,"interpreter_digest":interpreter_digest,"abi":if port_origin { "cpython-313-fixture" } else { "fixture-abi" },"platform_profile_id":p.profile_id,
+        let mut environment_payload = object!({"interpreter_identity":interpreter,"interpreter_digest":interpreter_digest,"abi":abi,"platform_profile_id":p.profile_id,
             "dependency_files":[{"path":"builtin:flow_sdk/bundle-v1","digest":identity::blob_digest(sdk),"size_bytes":sdk.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
             {"path":"builtin:rustflow_worker/bootstrap.py","digest":identity::blob_digest(bootstrap),"size_bytes":bootstrap.len().to_string(),"role":"TRUSTED_BOOTSTRAP"},
             {"path":"builtin:rustflow_worker/task.py","digest":identity::blob_digest(&executor),"size_bytes":executor.len().to_string(),"role":"TRUSTED_TASK_EXECUTOR"}],
-            "editable_source_ids":[],"relevant_context_fields":[],"preparation":{"tag":"map","entries":{}},"closure_status":"OPAQUE_NONCACHEABLE"}),
-            &p,
-        );
+            "editable_source_ids":[],"relevant_context_fields":[],"preparation":{"tag":"map","entries":{}},"closure_status":"OPAQUE_NONCACHEABLE"});
+        if native_mapped {
+            let authoring = include_bytes!("../../../python/flow_sdk/authoring.py");
+            environment_payload["dependency_files"].as_array_mut().unwrap().push(
+                object!({"path":"builtin:flow_sdk/authoring.py","digest":identity::blob_digest(authoring),
+                    "size_bytes":authoring.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}));
+        }
+        let environment = record("environment", environment_payload, &p);
         store
             .register_environment(&owner, &event("command", 4), &environment)
             .unwrap();
@@ -2555,11 +2581,7 @@ def down(payload): return payload + 22
                     selection: Selection {
                         interpreter_identity: &interpreter,
                         interpreter_digest: &interpreter_digest,
-                        abi: if port_origin {
-                            "cpython-313-fixture"
-                        } else {
-                            "fixture-abi"
-                        },
+                        abi,
                         profile_id: &p.profile_id,
                     },
                     binding: &binding,
@@ -3125,9 +3147,19 @@ def down(payload): return payload + 22
                     &path,
                     &workflow_id,
                     &completed,
-                    &binding,
-                    &active,
+                    (&binding, &active),
+                    native_environment.as_ref(),
                 );
+                if native_mapped {
+                    drop(active);
+                    drop(prior_completion);
+                    drop(store);
+                    let destination = std::path::PathBuf::from(
+                        std::env::var_os("RF_MAPPED_ORIGIN_FIXTURE").unwrap(),
+                    );
+                    assert!(!destination.exists());
+                    fs::rename(&path, destination).unwrap();
+                }
                 return;
             }
             if let Some(weekly) = &weekly {

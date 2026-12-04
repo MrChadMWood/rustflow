@@ -69,7 +69,36 @@ fn sparse_port_planner_prepares_exact_mapped_execution() {
     exercise_sparse(true);
 }
 
+pub(super) const NATIVE_SOURCE: &str =
+    "@task\ndef up(): return None\n@task\ndef down(x, y, *, context: 'TaskContext'): return None\n";
+
+pub(super) fn observe_interpreter() -> Value {
+    let output = std::process::Command::new(std::env::var_os("RF_MAPPED_ORIGIN_PYTHON").unwrap())
+        .env_clear()
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            include_str!("../../../tests/fixtures/partitions/mapped_loader_probe.py"),
+            "observe",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "exports the private fixture using RF_MAPPED_ORIGIN_FIXTURE and RF_MAPPED_ORIGIN_PYTHON"]
+fn sparse_port_planner_exports_native_origin_fixture() {
+    exercise(PartitionPlannerFixture::MappedNativeOrigin);
+}
+
 fn exercise_sparse(executable: bool) {
+    exercise(PartitionPlannerFixture::SparseRegions { executable });
+}
+
+fn exercise(fixture: PartitionPlannerFixture) {
     genuine_fixture_mode(
         FixtureSettings {
             pure: false,
@@ -87,7 +116,7 @@ fn exercise_sparse(executable: bool) {
         },
         TASK_CANDIDATE_PROFILE,
         None,
-        Some(PartitionPlannerFixture::SparseRegions { executable }),
+        Some(fixture),
     );
 }
 
@@ -220,8 +249,8 @@ impl Sparse {
         path: &std::path::Path,
         workflow: &str,
         completed: &Value,
-        binding: &str,
-        active: &Snapshot<'_>,
+        (binding, active): (&str, &Snapshot<'_>),
+        native_environment: Option<&Value>,
     ) {
         let owner = store.stamp();
         let profile = store.profile;
@@ -246,6 +275,7 @@ impl Sparse {
                 workflow,
                 binding,
                 id,
+                native_environment.map(|observation| (path, observation)),
             );
             return;
         }
