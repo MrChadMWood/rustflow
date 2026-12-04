@@ -101,7 +101,10 @@ mod restore;
 mod trigger;
 mod worker_checkpoint;
 mod write_scope;
-pub use placement::{PlacementDenial, PolicySnapshot, TaskPlacement};
+pub use placement::{
+    PlacementDenial, PolicySnapshot, RetainedPlacementExplanation, RetainedPlacementStatus,
+    RuntimeCompatibility, TaskPlacement,
+};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
     MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest, TriggerRun,
