@@ -249,6 +249,67 @@ change. Restore validates metadata without copying or verifying object bytes.
 This check-free contract has no cross-commit catalog index, optional coverage, or
 destination consumption. Ordinary materialization does not advance a checkpoint.
 
+### Private provisional-yield handoff (R32-P07)
+
+The local source planner and the general Python SDK reject generator task
+declarations. The local subprocess executes a synchronous task and, for a
+required materialization batch, accepts only a terminal dict with the exact
+declared asset keys and byte values. The coordinator independently checks the
+bounded terminal frame before installing artifacts and calling
+`complete_local_materializations`. The captured SDK worker also runs a callable
+once and validates declared return slots; its separate `TASK_COMPLETION` frame
+is not a semantic-yield consumer or the local native materialization path.
+Neither supplies an iterator consumer or per-yield message.
+
+The private Linux/SQLite `provisional_yield_fixture` exercises the earliest
+reusable seam: a synchronous `@task(assets=...)` calls a real, trusted Python
+generator through a test-only collector. Each `(asset key, bytes)` record is
+buffered in the child, not sent to the coordinator. The collector rejects
+duplicate keys before a dict could overwrite them and enforces the existing
+four-output/2 KiB aggregate preview ceilings without refreshing either budget.
+On normal exhaustion it returns the dict to the unmodified worker, which still
+enforces the exact required set. A later exception never hands off that dict,
+even if the generator yielded every required record.
+
+The fixture observes the live attempt from a separate SQLite reader after the
+complete batch has been buffered: no receipt, outbox event, or installed CAS
+object yet. After the exception, reopening the store finds one failed receipt
+and its outcome event, no bundle, materialization, check or CAS object, and
+native admission still denies the required-success follower. Duplicate yield,
+one byte over the aggregate ceiling, and incomplete normal exhaustion also fail
+without acceptance of any outputs. Normal exhaustion with the same complete
+batch at the ceiling gives one native success receipt for both exact outputs,
+one event and the verified CAS bytes; the native dependency then admits the
+ordinary follower. This is check-free materialization evidence, not a test of
+yielded check authoring, process loss, or rollback of user effects.
+
+**Production decision still required.** Bind synchronous semantic generation
+explicitly to a validated semantic output declaration in supported authoring
+and carry that choice with the reviewed executable to the ordinary worker.
+The worker, not a user wrapper or the native store, must own iteration,
+validation against the admitted slots, the aggregate staging budget, and
+discard on task exception. Hand off only after normal exhaustion and final
+validation. Use the same terminal batch path for this bounded byte case; broader
+semantic records (including exact-version checks) need an agreed typed adapter
+to the existing bundle contract. Do not infer semantic generation from an
+arbitrary ordinary return or turn yields into checkpoint commits. Until those
+authoring and worker changes are agreed and tested, keep the public refusal.
+
+Run from the repository root with an offline dependency cache and a fresh
+private directory on a CAS-supported filesystem (not tmpfs):
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/r32-p07.XXXXXX)
+python3 -m venv --without-pip "$scratch/python"
+"$scratch/python/bin/python" -I -B -c \
+  'import pathlib, sys, sysconfig; pathlib.Path(sysconfig.get_path("purelib"), "rustflow-src.pth").write_text("import sys; sys.dont_write_bytecode = True\n" + sys.argv[1] + "\n")' \
+  "$PWD/python"
+CARGO_TARGET_DIR="$scratch/target" CARGO_INCREMENTAL=0 \
+  CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
+  P07_PYTHON="$scratch/python/bin/python" P07_ROOT="$scratch" \
+  cargo test --offline --locked -j1 -p flow-cli --bin flow-local provisional_yield_fixture -- --ignored
+```
+
 ### Required materializations with native checks
 
 `CheckedOutputContract` pairs the same required materialized output slots with
