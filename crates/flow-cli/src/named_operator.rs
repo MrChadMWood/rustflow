@@ -1,0 +1,189 @@
+//! Owner-provisioned installed caller for one exact retained SDK pair.
+
+use crate::private_operator_config::{
+    read_private_config, read_private_file, validate_private_database,
+};
+use flow_model::{
+    Error,
+    native_task::{Deployment, TaskCommands},
+    profile,
+    result_bundle::{ProposedOutcome, ReturnValue},
+    workflow::partitions::ports::{TaskOwner, TaskPort},
+};
+use flow_runtime::{
+    operator_recovery::unix_inbox::trusted_parents,
+    task_worker::sdk_named::PreparedSdkNamedProducer,
+};
+use flow_store::{
+    Snapshot,
+    native_artifacts::LocalArtifacts,
+    native_task::{SdkNamedOrigin, SqliteTaskStore, local_preview},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const CONFIG: Error = Error("INVALID_NAMED_OPERATOR_CONFIG");
+const NATIVE: Error = Error("NAMED_OPERATOR_NATIVE_REFUSED");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    version: u8,
+    workspace: PathBuf,
+    profile: PathBuf,
+    interpreter: PathBuf,
+    native_db: PathBuf,
+    artifact_root: PathBuf,
+    incarnation: String,
+    construction_id: String,
+    request_digest: String,
+    cut: i64,
+    definition_id: String,
+    producer: String,
+    slot: String,
+    consumer: String,
+    parameter: String,
+}
+
+fn private_directory(path: &Path, uid: u32) -> Result<(), Error> {
+    trusted_parents(path, uid).map_err(|_| CONFIG)?;
+    let metadata = fs::symlink_metadata(path).map_err(|_| CONFIG)?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+        return Err(CONFIG);
+    }
+    Ok(())
+}
+
+pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    let [path] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let uid = rustix::process::geteuid().as_raw();
+    let config: Config =
+        read_private_config(Path::new(path), uid, 16 * 1024).map_err(|_| CONFIG)?;
+    if config.version != 1 || !config.interpreter.is_absolute() {
+        return Err(CONFIG);
+    }
+    private_directory(&config.workspace, uid)?;
+    private_directory(&config.artifact_root, uid)?;
+    validate_private_database(&config.native_db, uid).map_err(|_| CONFIG)?;
+    let cwd = config.native_db.parent().ok_or(CONFIG)?;
+    private_directory(cwd, uid)?;
+    let profile = profile::parse(&read_private_file(&config.profile, uid, 64 * 1024)?, true)?;
+    let producer = TaskOwner::new(&config.definition_id, &config.producer, profile.limits)?;
+    let consumer = TaskOwner::new(&config.definition_id, &config.consumer, profile.limits)?;
+    let slot = TaskPort::named_output(&producer, &config.slot, profile.limits)?;
+    let input = TaskPort::input(&consumer, &config.parameter, profile.limits)?;
+    let proof = Snapshot::open(&config.workspace, &profile)?.read_constructed_named_plan(
+        &config.construction_id,
+        &config.request_digest,
+        config.cut,
+        &slot,
+        &input,
+    )?;
+    let plan = proof.plan(&profile)?;
+    let origin = SdkNamedOrigin::new(&proof, &profile).map_err(|_| NATIVE)?;
+    // The installed native binary owns the embedded bootstrap and decorator
+    // bundle. Use only the exact wheel-installed JSON codec beside it.
+    let executable = std::env::current_exe().map_err(|_| CONFIG)?;
+    if !executable.ends_with("flow_sdk/_bin/flow-local") {
+        return Err(CONFIG);
+    }
+    let installed = executable.ancestors().nth(3).ok_or(CONFIG)?;
+    let preparation = || {
+        PreparedSdkNamedProducer::prepare_installed(
+            &proof,
+            &profile,
+            &config.interpreter,
+            installed,
+        )
+    };
+    let producer = preparation()?;
+    let consumer = preparation()?;
+    let expected = Deployment {
+        namespace: local_preview::NAMESPACE.into(),
+        incarnation: config.incarnation,
+    };
+    let mut native = SqliteTaskStore::open(&config.native_db).map_err(|_| NATIVE)?;
+    if native.deployment() != &expected {
+        return Err(NATIVE);
+    }
+    native
+        .submit_sdk_named_origin(&expected, &origin)
+        .map_err(|_| NATIVE)?;
+    let cas = LocalArtifacts::initialize(&config.artifact_root, &expected.namespace)?;
+    let worker = native
+        .register_worker("installed-named-operator")
+        .map_err(|_| NATIVE)?;
+    let attempt = native
+        .claim_sdk_named_producer(&expected, &origin, &worker, 15_000)
+        .map_err(|_| NATIVE)?
+        .ok_or(NATIVE)?;
+    let producer_deadline = Instant::now() + Duration::from_secs(10);
+    let staged = producer.bind(&native, attempt)?.run_producer_fixture(
+        &native,
+        &config.interpreter,
+        cwd,
+        &profile,
+        &cas,
+        producer_deadline,
+    )?;
+    let producer_receipt = native
+        .complete_sdk_named_producer(&staged, &cas, producer_deadline)
+        .map_err(|_| NATIVE)?;
+    let attempt = native
+        .claim_sdk_named_consumer(&expected, &origin, &producer_receipt, &worker, 15_000)
+        .map_err(|_| NATIVE)?
+        .ok_or(NATIVE)?;
+    let consumer_deadline = Instant::now() + Duration::from_secs(10);
+    let staged = consumer.run_consumer_fixture(
+        &native,
+        attempt,
+        &config.interpreter,
+        cwd,
+        &profile,
+        &cas,
+        consumer_deadline,
+    )?;
+    let consumer_receipt = native
+        .complete_sdk_named_consumer(&staged, &cas, consumer_deadline)
+        .map_err(|_| NATIVE)?;
+    let (_, named) = native
+        .lookup_named_bundle(&producer_receipt.completion.commit)
+        .map_err(|_| NATIVE)?
+        .ok_or(NATIVE)?;
+    let (_, result) = native
+        .lookup_sdk_named_consumer(&expected, &origin, &consumer_receipt.completion.commit)
+        .map_err(|_| NATIVE)?
+        .ok_or(NATIVE)?;
+    let ProposedOutcome::Succeeded {
+        returned: Some(ReturnValue::Artifact(result)),
+        ..
+    } = result.proposal()
+    else {
+        return Err(NATIVE);
+    };
+    let outputs = named
+        .proposal()
+        .slots()
+        .iter()
+        .map(|(slot, artifact)| {
+            (
+                slot.clone(),
+                json!({"codec": plan.slots[slot.as_str()], "reference": artifact.to_value()}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    Ok(json!({
+        "producer": producer_receipt, "consumer": consumer_receipt,
+        "outputs": outputs, "edge": {"slot": plan.selected_slot, "parameter": plan.parameter},
+        "result": {"codec": plan.consumer_result, "reference": result.to_value()},
+    }))
+}

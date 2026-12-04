@@ -15,6 +15,14 @@ pub(crate) fn read_private_config<T: serde::de::DeserializeOwned>(
     uid: u32,
     limit: u64,
 ) -> Result<T, Error> {
+    let raw = read_private_file(path, uid, limit)?;
+    if raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(CONFIG);
+    }
+    serde_json::from_slice(&raw).map_err(|_| CONFIG)
+}
+
+pub(crate) fn read_private_file(path: &Path, uid: u32, limit: u64) -> Result<Vec<u8>, Error> {
     trusted_parents(path, uid).map_err(|_| CONFIG)?;
     private_metadata(&fs::symlink_metadata(path).map_err(|_| CONFIG)?, uid)?;
     let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
@@ -28,10 +36,10 @@ pub(crate) fn read_private_config<T: serde::de::DeserializeOwned>(
     file.take(limit + 1)
         .read_to_end(&mut raw)
         .map_err(|_| CONFIG)?;
-    if raw.len() as u64 > limit || raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+    if raw.len() as u64 > limit {
         return Err(CONFIG);
     }
-    serde_json::from_slice(&raw).map_err(|_| CONFIG)
+    Ok(raw)
 }
 
 pub(crate) fn validate_private_database(path: &Path, uid: u32) -> Result<(), Error> {
