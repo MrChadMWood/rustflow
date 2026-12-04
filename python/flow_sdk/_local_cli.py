@@ -261,6 +261,7 @@ def main(argv=None):
     resume_linked.add_argument(
         "source", metavar="ORIGINAL", help="exact original complete UTF-8 Python file"
     )
+    _add_yaml(resume_linked)
     _add_backend(resume_linked, db_help="existing linked SQLite target")
     resume_linked.add_argument(
         "--repair-source",
@@ -278,6 +279,7 @@ def main(argv=None):
     rerun.add_argument(
         "source", metavar="SOURCE", help="exact original complete UTF-8 Python file"
     )
+    _add_yaml(rerun)
     parent = rerun.add_mutually_exclusive_group(required=True)
     parent.add_argument("--from-db", metavar="PATH", help="parent SQLite database")
     parent.add_argument(
@@ -615,6 +617,7 @@ def main(argv=None):
                 options.db,
                 options.workers,
                 postgres=options.postgres,
+                yaml=options.yaml,
                 repair_source=options.repair_source,
                 artifact_root=options.artifact_root,
             )
@@ -628,6 +631,7 @@ def main(argv=None):
                 options.from_db,
                 options.task,
                 options.db,
+                yaml=options.yaml,
                 assets=options.asset,
                 postgres=options.postgres,
                 target_database=options.target_database,

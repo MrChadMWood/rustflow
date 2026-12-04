@@ -294,9 +294,11 @@ def check_preflight(journey, postgres):
             f"{flag}: executed a body or left local state",
         )
 
-    for action in ("resume-linked", "rerun", "materialize"):
+    for action in ("resume-linked", "rerun"):
         help_text = case.cli(f"{action} help", action, "--help")
-        require("--yaml" not in help_text, f"{action} advertises YAML")
+        require("--yaml" in help_text, f"{action} does not advertise scalar YAML")
+    help_text = case.cli("materialize help", "materialize", "--help")
+    require("--yaml" not in help_text, "materialize advertises YAML")
 
 
 def check_python_substitute_refusal(case, retained):

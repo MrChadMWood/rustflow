@@ -1344,10 +1344,12 @@ def _execution_request(
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
     if yaml is not None and (
-        command not in ("run", "resume") or artifact_root is not None or placement is not None
+        command not in ("run", "resume", "rerun", "rerun-postgres", "resume-linked")
+        or artifact_root is not None
+        or placement is not None
         or repair_source is not None
     ):
-        raise ValueError("YAML execution supports only ordinary run and resume without placement or artifacts")
+        raise ValueError("YAML execution does not support repair, placement, or artifacts")
     artifact_args = []
     if artifact_root is not None:
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
@@ -1443,13 +1445,14 @@ def _run_request(
 
 
 def _resume_linked_request(
-    source, db, workers, *, postgres=False, repair_source=None, artifact_root=None
+    source, db, workers, *, postgres=False, yaml=None, repair_source=None, artifact_root=None
 ):
     return _execution_request(
         "resume-linked",
         source,
         _backend_args(db, postgres),
         workers,
+        yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
         linked_object_sqlite=not postgres and artifact_root is not None,
@@ -1489,6 +1492,7 @@ def _rerun_request(
     tasks,
     db,
     *,
+    yaml=None,
     assets=None,
     postgres=False,
     target_database=None,
@@ -1540,6 +1544,8 @@ def _rerun_request(
     keys = _bounded_list(assets, _ASSET_LIMIT)
     if keys is None or not _asset_selection(keys):
         raise ValueError("assets must be an iterable of up to 64 distinct asset keys")
+    if yaml is not None and keys:
+        raise ValueError("YAML rerun supports task selection only, not asset seeds")
     if not names and not keys:
         raise ValueError(
             "rerun requires at least one task or asset seed (--task or --asset)"
@@ -1580,6 +1586,7 @@ def _rerun_request(
         source,
         arguments,
         workers,
+        yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
         linked_object_sqlite=not postgres and artifact_root is not None and not keys,
@@ -3022,7 +3029,8 @@ def resume(
 
 
 def resume_linked(
-    source, db=None, *, postgres=False, repair_source=None, workers=1, artifact_root=None
+    source, db=None, *, postgres=False, yaml=None, repair_source=None, workers=1,
+    artifact_root=None,
 ):
     """Continue eligible work in an existing linked rerun target.
 
@@ -3033,6 +3041,8 @@ def resume_linked(
     target, the exact repair source used to create it. The target pins the
     selection, any repair, and retained inputs; the parent database is not
     needed. Accepted work is preserved, and holds and cancellations are not reset.
+    For a scalar YAML target, pass its exact original manifest as yaml as well
+    as the exact Python implementation. YAML does not support repair or artifacts.
     If artifacts were enabled, pass the same private artifact root used for
     the rerun. Only SQLite plans with built-in JSON codecs support this
     managed object reuse, including body-only repairs that preserve all codec
@@ -3048,6 +3058,7 @@ def resume_linked(
         db,
         workers,
         postgres=postgres,
+        yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
     )
@@ -3066,6 +3077,7 @@ def rerun(
     tasks=None,
     db=None,
     *,
+    yaml=None,
     assets=None,
     postgres=False,
     target_database=None,
@@ -3080,6 +3092,10 @@ def rerun(
     max_attempts=None,
 ):
     """Select tasks by name or asset key using an ordinary run's exact original source.
+
+    For a scalar YAML parent, pass its exact original manifest as yaml as well
+    as the exact Python implementation, including for dry runs. Select by task
+    name only; YAML cannot be combined with asset seeds, repair or artifacts.
 
     With postgres=True, the native engine reads RUSTFLOW_POSTGRES_DSN for the
     parent. Pass dry_run=True or name a separate precreated, empty database on
@@ -3140,6 +3156,7 @@ def rerun(
         from_db,
         tasks,
         db,
+        yaml=yaml,
         assets=assets,
         postgres=postgres,
         target_database=target_database,

@@ -100,6 +100,13 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
+For an [ordinary scalar YAML DAG](ordinary-yaml.md), add `--yaml dag.yaml`
+(`yaml="dag.yaml"` in the SDK) to dry-run, execution and linked continuation.
+Pass the exact original manifest and Python implementation; editing either
+file is refused before the target is created or tasks are dispatched. Task
+selection and expansion work as above, but YAML cannot be combined with repair,
+asset seeds, artifacts, configured placement or deferral.
+
 ## Reuse managed JSON on SQLite
 
 For an unconfigured SQLite parent using only built-in JSON codecs and inline
