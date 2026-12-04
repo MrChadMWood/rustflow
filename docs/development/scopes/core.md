@@ -242,6 +242,22 @@ week. The fixture also checks a declared empty week, missing evidence for a
 selected slice, and refusal rather than partial selection. This is not
 full R32-S09 or R32-D qualification.
 
+The workspace test `weekly_planner_joins_exact_workspace_materialization_at_the_original_cut`
+exercises the trusted caller for one input. It reads the authenticated workflow
+selection and Definition edge, verifies both registered TIME bindings/spaces,
+and compares the retained relation to the explicit Sunday-start sparse rule.
+At the original planning snapshot, it joins the named producer's registered
+asset binding and materialization to the completion command's exact TIME
+selection (space, member and axis binding). The materialization coordinate
+alone does not carry that TIME binding. Task success before materialization
+registration still gives `Missing`; an explicitly selected empty week gives
+`NoDependencies`. A missing TIME pin, another mapping revision, or a
+replacement space is refused. The test uses the workspace completion command
+ID as its fixture-only commit reference and controller-synthetic worker
+observations with real workspace validation. It introduces no native
+`SqliteTaskStore`/PostgreSQL acceptance lookup, persisted weekly rule,
+or dispatch/launch authority.
+
 ### Stable partition write scope
 
 `partition::stable_write::bind_partition_write` derives a stable write scope

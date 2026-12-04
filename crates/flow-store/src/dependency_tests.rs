@@ -1190,6 +1190,9 @@ mod collection_controls;
 #[path = "declared_expansion_controls.rs"]
 mod declared_expansion_controls;
 
+#[path = "weekly_planner_tests.rs"]
+mod weekly_planner_tests;
+
 #[test]
 fn genuine_unstarted_cancellation_reaches_resource_and_rollback_gates() {
     genuine_fixture_configured(FixtureSettings {
@@ -1221,7 +1224,7 @@ fn genuine_fixture_configured(settings: FixtureSettings) {
 }
 
 fn genuine_fixture_with_profile(settings: FixtureSettings, profile_bytes: &[u8]) {
-    genuine_fixture_mode(settings, profile_bytes, None);
+    genuine_fixture_mode(settings, profile_bytes, None, false);
 }
 
 #[test]
@@ -1264,6 +1267,7 @@ fn port_origin_fixture(fixture: PortOriginFixture) {
         },
         TASK_CANDIDATE_PROFILE,
         Some(fixture),
+        false,
     );
 }
 
@@ -1622,6 +1626,7 @@ fn genuine_fixture_mode(
     settings: FixtureSettings,
     profile_bytes: &[u8],
     origin_fixture: Option<PortOriginFixture>,
+    weekly_planner: bool,
 ) {
     let port_origin = origin_fixture.is_some();
     let origin_pair = matches!(
@@ -1693,7 +1698,11 @@ fn genuine_fixture_mode(
         declared_expansion_controls::configure(&mut store);
         let mut assignments = None;
         let mut relations = None;
-        if mapped {
+        let weekly = weekly_planner.then(|| weekly_planner_tests::register(&mut store, &owner));
+        if let Some(weekly) = &weekly {
+            assignments = Some(weekly.assignments());
+            relations = Some((weekly.mapping.clone(), weekly.excluded.clone()));
+        } else if mapped {
             let hours = asset_record(
                 &mut store,
                 &owner,
@@ -1917,10 +1926,13 @@ def down(payload): return payload + 22
             data_bindings["y"]["mapping_relation_id"] = relation.clone().into();
             data_bindings["y"]["task_path"] = "unused".into();
         }
+        if weekly_planner {
+            data_bindings["x"]["output_name"] = "other".into();
+        }
         let mut definition = record(
             "definition",
             object!({"dag_id":"native-dependency-fixture","tasks":[task("down",data_bindings),task("unused",object!({})),task("up",object!({}))],
-            "edges":[{"from_task":"up","to_task":"down","kind":"DATA","output_name":"result","input_name":"x"},{"from_task":if mapped {"unused"} else {"up"},"to_task":"down","kind":"DATA","output_name":"result","input_name":"y"}],"component_lock_ids":[],"construction_observation_ids":[],"parameters":{"tag":"map","entries":if discovery.is_some() {object!({"seed":{"tag":"int","decimal":"3"}})} else {object!({})}},"schedule_id":null,"partition_policy_ids":[],"required_outputs":[],"operational_policy_id":execution["record_id"]}),
+            "edges":[{"from_task":"up","to_task":"down","kind":"DATA","output_name":if weekly_planner {"other"} else {"result"},"input_name":"x"},{"from_task":if mapped {"unused"} else {"up"},"to_task":"down","kind":"DATA","output_name":"result","input_name":"y"}],"component_lock_ids":[],"construction_observation_ids":[],"parameters":{"tag":"map","entries":if discovery.is_some() {object!({"seed":{"tag":"int","decimal":"3"}})} else {object!({})}},"schedule_id":null,"partition_policy_ids":[],"required_outputs":[],"operational_policy_id":execution["record_id"]}),
             &p,
         );
         if origin_pair {
@@ -3060,6 +3072,18 @@ def down(payload): return payload + 22
             let completed = store
                 .commit_task_completion(&admitted, &proposal, &exit)
                 .unwrap();
+            if let Some(weekly) = &weekly {
+                assert_eq!(name, "up");
+                weekly.check(
+                    &mut store,
+                    &path,
+                    &workflow_id,
+                    &completed,
+                    &definition,
+                    &environment,
+                );
+                return;
+            }
             if let Some(prior) = prior_completion {
                 let before = cancellation_controls::image(&prior.connection);
                 assert_eq!(
