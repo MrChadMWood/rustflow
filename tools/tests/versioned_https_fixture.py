@@ -9,6 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 
 MINIO = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
+OBSERVATION_MINIO_ID = "sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1"
 BUCKET = "provider-read-fixture"
 PRODUCED = b'{"count":41}'
 CONSUMED = b'{"count":42}'
@@ -16,6 +17,17 @@ CONSUMED = b'{"count":42}'
 
 def key(workspace, value):
     return f"rustflow/artifacts/{workspace.removeprefix('workspace:r128:')}/blob-{sha256(value).hexdigest()}"
+
+def observation_policies(workspace, payload):
+    resource = f"arn:aws:s3:::{BUCKET}/{key(workspace, payload)}"
+    return {
+        principal: {"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": [action], "Resource": resource},
+        ]}
+        for principal, action in (("fixture-provider", "s3:PutObject"),
+                                  ("fixture-reader", "s3:GetObjectVersion"))
+    }
+
 
 
 @contextmanager
@@ -53,12 +65,10 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
          "Resource": f"arn:aws:s3:::{BUCKET}/{prefix}/*"},
     ]
     if standalone:
-        resource = f"arn:aws:s3:::{BUCKET}/{key(workspace, observation_payload)}"
-        statements = [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": resource}]
-        (directory / "reader.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": [
-            {"Effect": "Allow", "Action": ["s3:GetObjectVersion"], "Resource": resource},
-        ]}))
-    (directory / "provider.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": statements}))
+        for principal, policy in observation_policies(workspace, observation_payload).items():
+            (directory / f"{principal.removeprefix('fixture-')}.json").write_text(json.dumps(policy))
+    else:
+        (directory / "provider.json").write_text(json.dumps({"Version": "2012-10-17", "Statement": statements}))
     cidfile = directory / "cid"
     try:
         network = (["--publish", "127.0.0.1::9000"] if standalone
@@ -67,7 +77,8 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
         journey.command("start disposable versioned HTTPS object store", [*journey.docker, "run", "-d",
             "--pull=never", "--cidfile", cidfile, *network,
             "--cpus=1", "--memory=256m", "--tmpfs", "/fixture-data", "--mount",
-            f"type=bind,src={directory},dst=/fixture,readonly", "--entrypoint", "sh", MINIO, "-ec", f'''
+            f"type=bind,src={directory},dst=/fixture,readonly", "--entrypoint", "sh",
+            OBSERVATION_MINIO_ID if standalone else MINIO, "-ec", f'''
             export MINIO_ROOT_USER=fixture-admin MINIO_ROOT_PASSWORD="$(cat /fixture/root.secret)"
             exec minio server --address {listen} --console-address 127.0.0.1:9001 \
                 --certs-dir /fixture/certs /fixture-data

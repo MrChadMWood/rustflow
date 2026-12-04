@@ -17,7 +17,7 @@ from botocore.awsrequest import AWSResponse
 from tools.s3_provider import StorageBinding
 from tools.tests import installed_observation_reader as fixture
 from tools.tests.s3_provider_offline import Body
-from tools.tests.versioned_https_fixture import BUCKET, client
+from tools.tests.versioned_https_fixture import BUCKET, client, observation_policies
 
 ENDPOINT = "https://retained-provider.example.invalid"
 VERSION = "retained~v/1+="
@@ -48,58 +48,72 @@ def provider(ready, deadline):
     fixture.provider(ready, deadline, prepare)
 
 
+def retained_journey(scratch, raw):
+    assert __debug__ and botocore_version == "1.44.10"
+    with subprocess.Popen(
+        ["unshare", "--user", "--map-root-user", "--map-auto", "--net",
+         sys.executable, "-I", "-S", "-B", "-c",
+         "import sys; sys.path[:0] = ['.', 'deps']; "
+         "from tools.tests.installed_observation_reader import mapped; mapped(sys.argv[1])",
+         MODULE],
+        cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=fixture.ENV,
+    ) as process:
+        try:
+            assert select.select([process.stdout], [], [], 8)[0], "workspace initialization timed out"
+            line = process.stdout.readline(128).decode().strip()
+            assert line.startswith("WORKSPACE workspace:r128:"), line
+            workspace = line.removeprefix("WORKSPACE ")
+            managed = f"{BUCKET}/rustflow/artifacts/{workspace.removeprefix('workspace:r128:')}/blob-{fixture.DIGEST}"
+            assert observation_policies(workspace, raw) == {
+                principal: {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Action": [action], "Resource": f"arn:aws:s3:::{managed}"},
+                ]}
+                for principal, action in (("fixture-provider", "s3:PutObject"),
+                                          ("fixture-reader", "s3:GetObjectVersion"))
+            }
+            binding = StorageBinding(workspace, BUCKET, fixture.OWNER, "us-west-2", "aws", len(raw))
+            producer = client(ENDPOINT, Path("/unused/ca"), "fixture-provider", "offline-producer-only")
+            try:
+                producer._endpoint.http_session.send = no_http
+                puts = []
+
+                def acknowledge(request, **_):
+                    endpoint = urlsplit(request.url)
+                    assert request.method == "PUT"
+                    assert (endpoint.path, endpoint.query) == (f"/{managed}", "")
+                    assert b"Credential=fixture-provider/" in request.headers["Authorization"]
+                    assert request.headers["x-amz-expected-bucket-owner"] == fixture.OWNER.encode()
+                    assert request.body.read() == raw
+                    puts.append(request)
+                    return AWSResponse(request.url, 200, {"x-amz-version-id": VERSION}, Body(b""))
+
+                producer.meta.events.register("before-send.s3.PutObject", acknowledge)
+                artifact = fixture.enroll_upload(producer, binding, raw)
+                assert len(puts) == 1
+            finally:
+                producer.close()
+            supplied = dict(artifact=asdict(artifact), newer_version=NEWER, ca="unused",
+                            reader=dict(endpoint=ENDPOINT, secret="offline-reader-only"))
+            stdout, _ = process.communicate(json.dumps(supplied).encode() + b"\n", timeout=25)
+            assert process.returncode == 0, stdout.decode()
+        finally:
+            if process.returncode is None:
+                process.kill()
+                process.wait(timeout=3)
+    prefix = "PASS sealed observation public inspection "
+    lines = stdout.decode().splitlines()
+    assert len(lines) == 1 and lines[0].startswith(prefix), lines
+    evidence = json.loads(lines[0].removeprefix(prefix))
+    assert (evidence["version"], evidence["newer_version"]) == (VERSION, NEWER)
+    assert evidence["exact_gets"] == 1 and evidence["offline_replay"] is True
+    print(lines[0], flush=True)
+
+
 class RetainedProviderConsumer(unittest.TestCase):
     def test_enrolled_producer_to_public_passive_replay(self):
-        assert botocore_version == "1.44.10"
         deps = Path(os.environ["NATIVE_PROVIDER_FIXTURE_DEPS"]).resolve(strict=True)
         raw = (fixture.ROOT / "crates/flow-runtime/tests/fixtures/sealed-openlineage.jsonl").read_bytes()
         with TemporaryDirectory(prefix="m501-offline-", dir="/tmp/opencode") as name:
             scratch = Path(name)
-            fixture.stage_inputs(scratch, deps, raw, offline_modules=(
-                "tests/observation_retained_provider_offline.py", "tests/s3_provider_offline.py",
-            ))
-            with subprocess.Popen(
-                ["unshare", "--user", "--map-root-user", "--map-auto", "--net",
-                 sys.executable, "-I", "-S", "-B", "-c",
-                 "import sys; sys.path[:0] = ['.', 'deps']; "
-                 "from tools.tests.installed_observation_reader import mapped; mapped(sys.argv[1])",
-                 MODULE],
-                cwd=scratch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=fixture.ENV,
-            ) as process:
-                try:
-                    self.assertTrue(select.select([process.stdout], [], [], 8)[0])
-                    line = process.stdout.readline(128).decode().strip()
-                    self.assertTrue(line.startswith("WORKSPACE workspace:r128:"), line)
-                    workspace = line.removeprefix("WORKSPACE ")
-                    binding = StorageBinding(workspace, BUCKET, fixture.OWNER, "us-west-2", "aws", len(raw))
-                    producer = client(ENDPOINT, Path("/unused/ca"), "fixture-provider", "offline-only")
-                    self.addCleanup(producer.close)
-                    producer._endpoint.http_session.send = no_http
-                    puts = []
-
-                    def acknowledge(request, **_):
-                        self.assertEqual(request.method, "PUT")
-                        self.assertEqual(request.body.read(), raw)
-                        puts.append(request)
-                        return AWSResponse(request.url, 200, {"x-amz-version-id": VERSION}, Body(b""))
-
-                    producer.meta.events.register("before-send.s3.PutObject", acknowledge)
-                    artifact = fixture.enroll_upload(producer, binding, raw)
-                    self.assertEqual(len(puts), 1)
-                    supplied = dict(artifact=asdict(artifact), newer_version=NEWER, ca="unused",
-                                    reader=dict(endpoint=ENDPOINT, secret="offline-reader-only"))
-                    stdout, _ = process.communicate(json.dumps(supplied).encode() + b"\n", timeout=25)
-                    self.assertEqual(process.returncode, 0, stdout.decode())
-                finally:
-                    if process.returncode is None:
-                        process.kill()
-                        process.wait(timeout=3)
-        prefix = "PASS sealed observation public inspection "
-        lines = stdout.decode().splitlines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertTrue(lines[0].startswith(prefix), lines)
-        evidence = json.loads(lines[0].removeprefix(prefix))
-        self.assertEqual((evidence["version"], evidence["newer_version"]), (VERSION, NEWER))
-        self.assertEqual(evidence["exact_gets"], 1)
-        self.assertTrue(evidence["offline_replay"])
-        print(lines[0])
+            fixture.stage_inputs(scratch, deps, raw)
+            retained_journey(scratch, raw)
