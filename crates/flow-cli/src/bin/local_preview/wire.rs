@@ -87,7 +87,10 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub deadline_at_ms: Option<i64>,
-    #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+    #[cfg(any(
+        feature = "sqlite-deferral-ordinary-candidate",
+        all(test, feature = "sqlite-deferral-worker-test")
+    ))]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -100,14 +103,20 @@ pub struct Task {
     pub subsettable: bool,
 }
 
-#[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+#[cfg(any(
+    feature = "sqlite-deferral-ordinary-candidate",
+    all(test, feature = "sqlite-deferral-worker-test")
+))]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeferralContract {
     CheckpointV1,
 }
 
-#[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+#[cfg(any(
+    feature = "sqlite-deferral-ordinary-candidate",
+    all(test, feature = "sqlite-deferral-worker-test")
+))]
 fn present_deferral<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<DeferralContract>, D::Error> {
@@ -309,7 +318,10 @@ impl Plan {
         Self::read_inner(stdin, true, false, false)
     }
 
-    #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+    #[cfg(any(
+        feature = "sqlite-deferral-ordinary-candidate",
+        all(test, feature = "sqlite-deferral-worker-test")
+    ))]
     pub(super) fn read_deferral_candidate(stdin: impl Read) -> Result<Self> {
         Self::read_inner(stdin, false, false, true)
     }
@@ -331,7 +343,10 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
-        #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+        #[cfg(any(
+            feature = "sqlite-deferral-ordinary-candidate",
+            all(test, feature = "sqlite-deferral-worker-test")
+        ))]
         plan.validate_deferral(_deferral_candidate)?;
         if plan.version != 1
             || plan.source.is_empty()
@@ -393,7 +408,10 @@ impl Plan {
         Ok(plan)
     }
 
-    #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
+    #[cfg(any(
+        feature = "sqlite-deferral-ordinary-candidate",
+        all(test, feature = "sqlite-deferral-worker-test")
+    ))]
     fn validate_deferral(&self, candidate: bool) -> Result<()> {
         let mut opted_in = self.tasks.iter().filter(|task| task.deferral.is_some());
         let first = opted_in.next();

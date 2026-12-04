@@ -34,6 +34,14 @@ use std::{
 pub(super) trait PreviewStore: TaskCommands {
     const ORDINARY_RENEWAL: bool;
 
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    fn deferral_store(&self) -> Result<&SqliteTaskStore> {
+        Err(Error::Contract)
+    }
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    fn deferral_store_mut(&mut self) -> Result<&mut SqliteTaskStore> {
+        Err(Error::Contract)
+    }
     fn configure_local_preview(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -80,9 +88,11 @@ pub(super) trait PreviewStore: TaskCommands {
 }
 
 macro_rules! impl_preview_store {
-    ($store:ty, $submit:ident, $verify:ident, $renewal:literal, $object_error:path) => {
+    ($store:ty, $submit:ident, $verify:ident, $renewal:literal, $object_error:path $(, $extra:item)*) => {
         impl PreviewStore for $store {
             const ORDINARY_RENEWAL: bool = $renewal;
+
+            $($extra)*
 
             fn configure_local_preview(
                 &mut self,
@@ -256,7 +266,15 @@ impl_preview_store!(
     submit_sqlite,
     verify_sqlite,
     true,
-    Error::from
+    Error::from,
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    fn deferral_store(&self) -> Result<&SqliteTaskStore> {
+        Ok(self)
+    },
+    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
+    fn deferral_store_mut(&mut self) -> Result<&mut SqliteTaskStore> {
+        Ok(self)
+    }
 );
 impl_preview_store!(
     PostgresTasks,

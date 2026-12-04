@@ -24,6 +24,39 @@ pub(super) struct Retained {
     pub(super) next_wake: Option<i64>,
 }
 
+/// Enumerate at most two distinct witnesses, including a marker with no row
+/// or an orphaned row. The authored route admits at most one exact binding.
+pub(super) fn single_binding(
+    tx: &Connection,
+    deployment: &Deployment,
+    expected: Option<&InvocationId>,
+) -> Result<Option<(InvocationId, Retained)>> {
+    let mut stmt = tx.prepare(
+        "SELECT run, revision, task FROM ordinary_deferral
+         UNION ALL SELECT a.run, a.revision, a.task FROM attempt a
+             WHERE a.state = 'deferred' AND NOT EXISTS (
+                 SELECT 1 FROM ordinary_deferral d WHERE
+                     (d.run,d.revision,d.task,d.epoch) = (a.run,a.revision,a.task,a.epoch)
+             )
+         LIMIT 2",
+    )?;
+    let mut rows = stmt.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let id = read_id(row)?;
+    if !id.is_valid() || expected.is_some_and(|expected| expected != &id) || rows.next()?.is_some()
+    {
+        return Err(CommandError::Format);
+    }
+    let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
+    let retained = read(tx, deployment, &stored)?.ok_or(CommandError::Format)?;
+    if retained.checkpoint.len() > preview::MAX_AUTHORED_CHECKPOINT_BYTES {
+        return Err(CommandError::Format);
+    }
+    Ok(Some((id, retained)))
+}
+
 // Keep the default format-70 schema byte-for-byte unchanged. Refuse candidate
 // initialization and attach if the exact reviewed baseline seams move.
 pub(super) fn schema() -> Result<String> {

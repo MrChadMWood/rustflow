@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from flow_sdk import _local_deferral, local
@@ -32,6 +33,27 @@ def _worker(message, module=_CANDIDATE, *args):
 
 
 class AuthoredDeferral(unittest.TestCase):
+    def test_deferred_report_is_exact_and_opt_in(self):
+        status = {"status": "deferred", "eligible_at_ms": 7}
+
+        def report(tasks, *, opt_in):
+            result = SimpleNamespace(
+                returncode=0, stdout=local._encode({"version": 1, "tasks": tasks}),
+            )
+            return local._report(result, running=False, _allow_deferral=opt_in)["tasks"]
+
+        self.assertEqual(report({"poll": status}, opt_in=True), {"poll": status})
+        with self.assertRaises(local.LocalCommandError):
+            report({"poll": status}, opt_in=False)
+        for tasks in (
+            {"poll": {"status": "deferred"}},
+            {"poll": status | {"eligible_at_ms": True}},
+            {"poll": status | {"checkpoint_hex": "7b7d"}},
+            {"poll": status, "other": status},
+        ):
+            with self.subTest(tasks=tasks), self.assertRaises(local.LocalCommandError):
+                report(tasks, opt_in=True)
+
     def test_opt_in_is_literal_and_private(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "tasks.py"

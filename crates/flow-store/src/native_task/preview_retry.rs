@@ -27,6 +27,37 @@ impl SqliteTaskStore {
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<()> {
+        self.verify_projected_plan(tasks, all_done, deadlines, None)
+    }
+
+    #[cfg(feature = "sqlite-deferral-candidate")]
+    #[doc(hidden)]
+    pub fn verify_local_preview_deferral_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        deadlines: &BTreeMap<String, i64>,
+        expected: &InvocationId,
+    ) -> Result<()> {
+        require(
+            tasks
+                .iter()
+                .any(|task| task.invocation.id == *expected && task.predecessors.is_empty()),
+        )?;
+        self.verify_projected_plan(
+            tasks,
+            &[],
+            deadlines,
+            Some((&self.deployment, Some(expected))),
+        )
+    }
+
+    fn verify_projected_plan(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        all_done: &[String],
+        deadlines: &BTreeMap<String, i64>,
+        deferral_scope: DeferralScope<'_>,
+    ) -> Result<()> {
         let joins = validate_control_plan(&self.deployment, tasks, all_done)?;
         validate_deadline_plan(tasks, all_done, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
@@ -37,7 +68,7 @@ impl SqliteTaskStore {
             })?;
         if placed
             || super::preview_rerun_target::read_link(&tx)?.is_some()
-            || Self::read_local_preview(&tx)?.1.len() != tasks.len()
+            || Self::read_preview(&tx, deferral_scope, now(&tx)?)?.1.len() != tasks.len()
         {
             return Err(Rejection::Conflict.into());
         }
@@ -417,9 +448,28 @@ pub(super) fn validate_history(
     namespace: &str,
     objects: Option<&RetainedPlan>,
 ) -> Result<()> {
+    validate_projected_history(conn, namespace, objects, None)
+}
+
+/// An extra epoch is legal only for the exact invocation whose deferred
+/// writer and contiguous closed prefix have already been independently read.
+pub(super) fn validate_projected_history(
+    conn: &Connection,
+    namespace: &str,
+    objects: Option<&RetainedPlan>,
+    deferred: Option<&InvocationId>,
+) -> Result<()> {
+    let binding = params![
+        deferred.map(|id| id.run.as_str()),
+        deferred.map(|id| id.revision.as_str()),
+        deferred.map(|id| id.task.as_str()),
+    ];
     let invalid: bool = conn.query_row(
-        "SELECT EXISTS (
-             SELECT 1 FROM attempt a JOIN invocation i USING (run, revision, task)
+        "WITH invocation_projection AS (
+              SELECT i.*, (i.run IS ?1 AND i.revision IS ?2 AND i.task IS ?3) AS deferred
+              FROM invocation i
+         ) SELECT EXISTS (
+             SELECT 1 FROM attempt a JOIN invocation_projection i USING (run, revision, task)
              LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
              WHERE (a.state = 'retry_failed') != (f.epoch IS NOT NULL)
                OR (f.epoch IS NOT NULL AND (
@@ -427,18 +477,26 @@ pub(super) fn validate_history(
                    OR a.dispatch_gate IS NOT NULL
                    OR (a.placement_revision IS NOT NULL) != (i.placement IS NOT NULL)
                    OR (i.placement IS NOT NULL AND NOT EXISTS (SELECT 1 FROM preview_placement))
+                   OR (i.deferred AND NOT EXISTS (
+                     SELECT 1 FROM attempt first JOIN worker w ON w.incarnation = a.worker
+                     WHERE (first.run,first.revision,first.task,first.epoch) =
+                           (a.run,a.revision,a.task,1)
+                       AND first.deployment = a.deployment AND w.deployment = a.deployment))
                    OR EXISTS (SELECT 1 FROM accepted c WHERE
                        (c.run, c.revision, c.task, c.epoch) = (a.run, a.revision, a.task, a.epoch))
-                   OR f.epoch > i.retry_max
-                   OR (f.epoch = i.epoch AND i.state NOT IN ('ready', 'cancel_held'))))
-             UNION ALL SELECT 1 FROM invocation i LEFT JOIN attempt a USING (run, revision, task, epoch)
+                   OR f.epoch > i.retry_max + i.deferred
+                   OR (f.epoch = i.epoch AND i.state NOT IN ('ready', 'cancel_held')
+                       AND NOT (i.deferred AND i.state = 'cancelled'))))
+             UNION ALL SELECT 1 FROM invocation_projection i LEFT JOIN attempt a USING (run, revision, task, epoch)
              WHERE i.retry_delay_ms IS NOT NULL AND (
                  (SELECT count(*) FROM preview_retry_failure p
                   WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task) AND p.epoch < i.epoch)
-                    != max(i.epoch - 1, 0)
+                    != max(i.epoch - 1 - i.deferred, 0)
                  OR (i.epoch > 0 AND NOT coalesce(
                      CASE i.state
-                         WHEN 'ready' THEN a.state = 'retry_failed'
+                         WHEN 'ready' THEN a.state = CASE WHEN i.deferred AND i.epoch = 1
+                             THEN 'deferred' ELSE 'retry_failed' END
+                         WHEN 'cancelled' THEN i.deferred AND a.state IN ('deferred', 'retry_failed')
                          WHEN 'claimed' THEN a.state = 'dispatch'
                          WHEN 'accepted' THEN a.state = 'accepted'
                          WHEN 'held' THEN a.state = 'held'
@@ -452,7 +510,7 @@ pub(super) fn validate_history(
                          AND (p.placement_revision IS NOT NULL OR p.dispatch_gate IS NOT NULL)))
              )
          )",
-        [],
+        binding,
         |r| r.get(0),
     )?;
     if invalid {
@@ -502,8 +560,9 @@ pub(super) fn validate_history(
                     incarnation: row.get(15)?,
                 },
             };
+            let ordinal = epoch - i64::from(deferred == Some(&fence.invocation));
             if !valid_fence(&fence)
-                || policy.eligible_for_retry(row.get(11)?, epoch) != Some(row.get(12)?)
+                || policy.eligible_for_retry(row.get(11)?, ordinal) != Some(row.get(12)?)
             {
                 return Err(CommandError::Format);
             }

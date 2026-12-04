@@ -1549,12 +1549,12 @@ def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root):
     ], None
 
 
-def _native(request, *, capture, diagnostic=False):
+def _native(request, *, capture, diagnostic=False, _engine=None):
     args, frame = request
     stderr = subprocess.PIPE if diagnostic else subprocess.DEVNULL if capture else None
     try:
         return subprocess.run(
-            [_NATIVE, *args],
+            [_NATIVE if _engine is None else _engine, *args],
             input=frame,
             stdin=subprocess.DEVNULL if frame is None else None,
             stdout=subprocess.PIPE if capture else None,
@@ -1863,6 +1863,7 @@ def _report(
     allow_placement=False,
     allow_objects=False,
     json_objects_only=False,
+    _allow_deferral=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -1909,6 +1910,7 @@ def _report(
             task_fields.update(("object", "stage"))
         if linked_codecs:
             task_fields.discard("artifact")
+        deferred = False
         for name, info in tasks.items():
             if (
                 not _identifier(name)
@@ -1917,6 +1919,15 @@ def _report(
             ):
                 raise ValueError
             status = info.get("status")
+            if _allow_deferral and status == "deferred":
+                if (
+                    deferred
+                    or info.keys() != {"status", "eligible_at_ms"}
+                    or not _positive_i64(info["eligible_at_ms"])
+                ):
+                    raise ValueError
+                deferred = True
+                continue
             if type(status) is not str or status not in _STATUSES:
                 raise ValueError
             if status == "cancelled" and info.keys() != {"status"}:

@@ -1,23 +1,30 @@
-//! Private callsite experiment; no ordinary CLI selectors.
+//! Source-only authored worker transport; the ordinary loop owns transitions.
 use super::{
     super::{
-        Entry, Publication, check_claim, finish, predecessor_bundle, verify_predecessor,
+        AttemptResult, Entry, check_claim, predecessor_bundle,
+        store::PreviewStore,
+        verify_predecessor,
         wire::{AttemptReply, Object, Plan, Scalar, WireValue, parse_reply},
     },
     Deadline, Error, LEASE_MS, Launch, PIPE_LIMIT, Result, exchange,
 };
-use flow_model::{identity::hex, native_task::TaskCommands, release::decode_hex};
-use flow_store::native_task::SqliteTaskStore;
-use serde::{Deserialize, Serialize};
+use flow_model::{
+    identity::hex,
+    native_task::{Admission, TaskCommands},
+    release::decode_hex,
+};
+use flow_store::native_task::{
+    SqliteTaskStore, local_preview::MAX_AUTHORED_CHECKPOINT_BYTES as CHECKPOINT_LIMIT,
+};
+use serde::Deserialize;
 use serde_json::json;
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
 const MODULE: &str = "flow_sdk._local_deferral_worker";
-const CHECKPOINT_LIMIT: usize = 2048;
 
 /// Re-parse with the actual child interpreter before creating or matching a
 /// plan. The source/opt-in pairing cannot be asserted solely by the client.
-fn verify(python: &Path, plan: &Plan) -> Result<()> {
+pub(in super::super) fn verify(python: &Path, plan: &Plan) -> Result<()> {
     let frame = json!({
         "version": 1, "phase": "validate", "source": plan.source, "tasks": plan.tasks,
     });
@@ -51,11 +58,12 @@ fn send(python: &Path, frame: &serde_json::Value, lease_until_ms: i64) -> Result
 }
 
 #[derive(Clone, Copy)]
-enum Route {
+pub(in super::super) enum Route {
     OrdinaryReady,
     Continuation,
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum Transition {
     NoClaim,
@@ -92,19 +100,17 @@ enum ValidatedStatus {
     Validated,
 }
 
-/// The pass through scheduler custody for one ready ID. Does not discover
-/// work, spin on a wake, cancel by invocation, or retry an uncertain mutation.
-fn step(
+/// The claim, not the readiness hint, determines the phase and gives custody
+/// of the checkpoint. No ordinary claim may substitute for a lost private one.
+pub(in super::super) fn claim(
     store: &mut SqliteTaskStore,
-    python: &Path,
     worker: &str,
     entry: &Entry<'_>,
     route: Route,
-) -> Result<Transition> {
+) -> Result<Option<(Admission, Phase)>> {
     let id = &entry.invocation.id;
     let opted_in = entry.task.deferral.is_some();
-    let started = Instant::now();
-    let (claim, phase, checkpoint) = match route {
+    let claimed = match route {
         Route::Continuation => {
             if !opted_in {
                 return Err(Error::Contract);
@@ -112,30 +118,50 @@ fn step(
             let Some((claim, bytes)) =
                 store.claim_deferred_ordinary_preview(id, worker, LEASE_MS)?
             else {
-                return Ok(Transition::NoClaim);
+                return Ok(None);
             };
             if claim.fence.epoch <= 1 || !(1..=CHECKPOINT_LIMIT).contains(&bytes.len()) {
                 return Err(Error::Native);
             }
-            (claim, "continuation", Some(bytes))
+            (claim, Phase::Continuation(bytes))
         }
         Route::OrdinaryReady => {
             let Some(claim) = store.claim(id, worker, LEASE_MS)? else {
-                return Ok(Transition::NoClaim);
+                return Ok(None);
             };
             let phase = if !opted_in {
-                "ordinary"
+                Phase::Ordinary
             } else if claim.fence.epoch == 1 {
-                "first"
+                Phase::First
             } else {
                 // Native ordinary claim positively checked a classified retry
                 // prefix without deferral. This is not a continuation fallback.
-                "classified_retry"
+                Phase::ClassifiedRetry
             };
-            (claim, phase, None)
+            (claim, phase)
         }
     };
-    check_claim(entry, &claim)?;
+    Ok(Some(claimed))
+}
+
+pub(in super::super) enum Phase {
+    Ordinary,
+    First,
+    ClassifiedRetry,
+    Continuation(Vec<u8>),
+}
+
+pub(in super::super) fn execute<S: PreviewStore>(
+    store: &S,
+    python: &Path,
+    entry: &Entry<'_>,
+    claim: &Admission,
+    phase: &Phase,
+) -> Result<AttemptResult>
+where
+    Error: From<S::Error>,
+{
+    check_claim(entry, claim)?;
     if entry
         .task
         .deadline_at_ms
@@ -145,7 +171,7 @@ fn step(
     }
     let mut inputs = BTreeMap::new();
     for predecessor in &claim.predecessors {
-        verify_predecessor(store, &claim, predecessor, false)?;
+        verify_predecessor(store, claim, predecessor, false)?;
         for (name, upstream) in &entry.task.inputs {
             if upstream == &predecessor.task {
                 let bundle = predecessor_bundle(store, predecessor)?;
@@ -154,11 +180,16 @@ fn step(
         }
     }
     let mut frame = json!({
-        "version": 1, "phase": phase, "source": entry.source,
+        "version": 1, "phase": match phase {
+            Phase::Ordinary => "ordinary",
+            Phase::First => "first",
+            Phase::ClassifiedRetry => "classified_retry",
+            Phase::Continuation(_) => "continuation",
+        }, "source": entry.source,
         "task": entry.task.name, "inputs": inputs,
     });
-    if let Some(bytes) = checkpoint {
-        frame["checkpoint_hex"] = json!(hex(&bytes));
+    if let Phase::Continuation(bytes) = phase {
+        frame["checkpoint_hex"] = json!(hex(bytes));
     }
     let raw = send(python, &frame, claim.lease_until_ms)?;
     if let Ok(Object(DeferredReply {
@@ -168,21 +199,49 @@ fn step(
         checkpoint_hex,
     })) = serde_json::from_slice(&raw)
     {
-        if phase != "first" || !(2..=2 * CHECKPOINT_LIMIT).contains(&checkpoint_hex.len()) {
+        if !matches!(phase, Phase::First)
+            || !(2..=2 * CHECKPOINT_LIMIT).contains(&checkpoint_hex.len())
+        {
             return Err(Error::Child);
         }
         let bytes = decode_hex(checkpoint_hex).map_err(|_| Error::Child)?;
         // EOF plus successful child exit is required by exchange. SQLite owns
         // the canonical bytes check, wake time, absolute cutoff and fence.
-        store
-            .defer_ordinary_preview(&claim.fence, delay_ms, &bytes)
-            .map_err(|_| Error::CompletionUnknown)?;
-        return Ok(Transition::Deferred);
+        return Ok(AttemptResult::Deferred { delay_ms, bytes });
     }
-    let value = match parse_reply(&raw)? {
-        AttemptReply::Succeeded(WireValue::Scalar(scalar)) => Some(scalar.into_return()),
-        AttemptReply::Failed => None,
-        AttemptReply::Retryable if entry.task.retry.is_some() => {
+    Ok(match parse_reply(&raw)? {
+        AttemptReply::Succeeded(WireValue::Scalar(scalar)) => {
+            AttemptResult::Finished(scalar.into_return(), None)
+        }
+        AttemptReply::Failed => AttemptResult::Failed(None),
+        AttemptReply::Retryable if entry.task.retry.is_some() => AttemptResult::Retryable,
+        _ => return Err(Error::Child),
+    })
+}
+
+#[cfg(test)]
+fn step(
+    store: &mut SqliteTaskStore,
+    python: &Path,
+    worker: &str,
+    entry: &Entry<'_>,
+    route: Route,
+) -> Result<Transition> {
+    use super::super::{Publication, finish};
+    let started = Instant::now();
+    let Some((claim, phase)) = claim(store, worker, entry, route)? else {
+        return Ok(Transition::NoClaim);
+    };
+    let value = match execute(store, python, entry, &claim, &phase)? {
+        AttemptResult::Deferred { delay_ms, bytes } => {
+            store
+                .defer_ordinary_preview(&claim.fence, delay_ms, &bytes)
+                .map_err(|_| Error::CompletionUnknown)?;
+            return Ok(Transition::Deferred);
+        }
+        AttemptResult::Finished(value, None) => Some(value),
+        AttemptResult::Failed(None) => None,
+        AttemptResult::Retryable => {
             if store
                 .record_preview_retry(&claim.fence)
                 .map_err(|_| Error::CompletionUnknown)?
@@ -208,11 +267,13 @@ fn step(
 /// Proposed CLI status payload, constructible only from a *coherent native
 /// projection* of a waiting epoch-one deferral. A historical ack alone is
 /// insufficient, and a later classified retry must retain RetryWaiting.
-#[derive(Serialize)]
+#[cfg(test)]
+#[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum WaitStatus {
     Deferred { eligible_at_ms: i64 },
 }
 
+#[cfg(test)]
 #[path = "authored_deferral_tests.rs"]
 mod tests;

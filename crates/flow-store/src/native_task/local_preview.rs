@@ -22,6 +22,11 @@ pub const RUN: &str = "local-preview-v1";
 pub const MAX_TASKS: u32 = 64;
 /// Maximum size of a returned byte value (not its encoded reference).
 pub const MAX_ARTIFACT_BYTES: u64 = 2048;
+/// The authored transport encodes its checkpoint as hex in a bounded reply.
+/// Larger native-only checkpoints cannot enter the ordinary authored route.
+#[cfg(feature = "sqlite-deferral-candidate")]
+#[doc(hidden)]
+pub const MAX_AUTHORED_CHECKPOINT_BYTES: usize = 2048;
 
 pub fn output_contract() -> String {
     flow_model::identity::blob_digest(b"rustflow/local-preview/v1/inline-scalar")
@@ -87,6 +92,10 @@ pub enum TaskState {
     RetryWaiting {
         eligible_at_ms: i64,
     },
+    /// Only emitted by the private format-72 projection.
+    Deferred {
+        eligible_at_ms: i64,
+    },
     /// Unclaimed work lost admission at its absolute cutoff. No receipt exists.
     DeadlineExpired {
         deadline_at_ms: i64,
@@ -115,7 +124,70 @@ pub enum TaskState {
     },
 }
 
+// None is the legacy projection. In the private projection, inspect can
+// discover the binding; work and exact-plan verification must pin its ID.
+pub(super) type DeferralScope<'a> = Option<(&'a Deployment, Option<&'a InvocationId>)>;
+
+#[cfg(feature = "sqlite-deferral-candidate")]
+#[doc(hidden)]
+pub struct DeferralWork {
+    pub ordinary: Vec<InvocationId>,
+    pub continuation_due: bool,
+    pub has_work: bool,
+}
+
 impl SqliteTaskStore {
+    /// Coherent passive view, not a grant and not a history-only defer ack.
+    #[cfg(feature = "sqlite-deferral-candidate")]
+    #[doc(hidden)]
+    pub fn local_preview_deferral_snapshot(
+        &self,
+        expected: Option<&InvocationId>,
+    ) -> Result<Vec<TaskSnapshot>> {
+        require(self.deployment.namespace == NAMESPACE)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let (_, tasks, _) = Self::read_preview(&tx, Some((&self.deployment, expected)), now(&tx)?)?;
+        if tasks.is_empty() {
+            return Err(CommandError::Format);
+        }
+        tx.commit()?;
+        Ok(tasks)
+    }
+
+    /// One advisory continuation point for the verified authored root. Both
+    /// readiness paths and the idle decision see the same native read cut.
+    #[cfg(feature = "sqlite-deferral-candidate")]
+    #[doc(hidden)]
+    pub fn local_preview_deferral_work(&self, expected: &InvocationId) -> Result<DeferralWork> {
+        require(self.deployment.namespace == NAMESPACE && expected.is_valid())?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let at = now(&tx)?;
+        let (_, tasks, bound) =
+            Self::read_preview(&tx, Some((&self.deployment, Some(expected))), at)?;
+        let root = tasks
+            .iter()
+            .find(|row| row.name == expected.task)
+            .ok_or(CommandError::Format)?;
+        let continuation_due = match root.state {
+            TaskState::Deferred { eligible_at_ms } | TaskState::RetryWaiting { eligible_at_ms }
+                if bound =>
+            {
+                eligible_at_ms <= at
+            }
+            _ => false,
+        };
+        let ordinary = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, None)?.ready;
+        let has_work = continuation_due || !ordinary.is_empty() || has_dispatch(&tx)?;
+        tx.commit()?;
+        Ok(DeferralWork {
+            ordinary,
+            continuation_due,
+            has_work,
+        })
+    }
+
     /// Ready work (including a due retry), or a dispatch
     /// that may finish or still needs expiry recovery, in one read snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool> {
@@ -144,14 +216,7 @@ impl SqliteTaskStore {
         require_active(&tx, &self.deployment)?;
         Self::read_local_preview(&tx)?;
         let page = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, private_revision)?;
-        let active = !page.ready.is_empty()
-            || tx.query_row(
-                // A claim can expire between the runner's expiry scan and
-                // this exit check. Keep it alive to persist the hold.
-                "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch')",
-                [],
-                |r| r.get::<_, bool>(0),
-            )?;
+        let active = !page.ready.is_empty() || has_dispatch(&tx)?;
         tx.commit()?;
         Ok(active)
     }
@@ -191,9 +256,29 @@ impl SqliteTaskStore {
     pub(super) fn read_local_preview(
         tx: &Connection,
     ) -> Result<(Option<String>, Vec<TaskSnapshot>)> {
+        let (revision, tasks, _) = Self::read_preview(tx, None, now(tx)?)?;
+        Ok((revision, tasks))
+    }
+
+    pub(super) fn read_preview(
+        tx: &Connection,
+        _deferral_scope: DeferralScope<'_>,
+        at: i64,
+    ) -> Result<(Option<String>, Vec<TaskSnapshot>, bool)> {
         #[cfg(feature = "sqlite-deferral-candidate")]
-        super::ordinary_deferral::refuse_present(tx)?;
-        let at = now(tx)?;
+        let (candidate, expected, binding) = match _deferral_scope {
+            None => {
+                super::ordinary_deferral::refuse_present(tx)?;
+                (false, None, None)
+            }
+            Some((deployment, expected)) => (
+                true,
+                expected,
+                super::ordinary_deferral::single_binding(tx, deployment, expected)?,
+            ),
+        };
+        #[cfg(not(feature = "sqlite-deferral-candidate"))]
+        let (candidate, expected) = (false, None::<&InvocationId>);
         let contract = output_contract();
         let artifact_contract = artifact_output_contract();
         let configured = super::preview_placement::mode(tx)?.map(|(installed, _)| installed);
@@ -201,6 +286,21 @@ impl SqliteTaskStore {
         let deadlines = predecessors::deadline_graph(tx)?;
         let objects = ordinary_object::read(tx)?;
         let named_graph = super::named_returns::local_graph(tx)?;
+        if candidate
+            && (control
+                || configured.is_some()
+                || objects.is_some()
+                || named_graph
+                || super::preview_rerun_target::read_link(tx)?.is_some()
+                || tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM placement_policy)
+                         OR EXISTS (SELECT 1 FROM preview_environment)",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )?)
+        {
+            return Err(CommandError::Format);
+        }
         if named_graph
             && (objects.is_some()
                 || configured.is_some()
@@ -230,7 +330,6 @@ impl SqliteTaskStore {
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
                         i.definition = i.revision AND (i.output_contract IN (?2, ?3) OR i.named_only = 1) AND
                         i.scope_count = 0 AND i.retry_safe = 0 AND
-                        i.epoch <= coalesce(i.retry_max, 0) + 1 AND
                         (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
                         t.dispatch_gate IS NULL AND
                         NOT EXISTS (SELECT 1 FROM attempt x WHERE
@@ -267,8 +366,25 @@ impl SqliteTaskStore {
                     .map_or(artifact_contract.as_str(), |plan| plan.digest.as_str()),
                 configured.is_some()
             ])?;
+            let mut matched_expected = expected.is_none();
+            #[cfg(feature = "sqlite-deferral-candidate")]
+            let mut matched_binding = binding.is_none();
             while let Some(row) = rows.next()? {
                 let id = read_id(row)?;
+                #[cfg(feature = "sqlite-deferral-candidate")]
+                let retained = binding
+                    .as_ref()
+                    .filter(|(bound, _)| bound == &id)
+                    .map(|(_, r)| r);
+                #[cfg(feature = "sqlite-deferral-candidate")]
+                let (deferred, wake) = (retained.is_some(), retained.and_then(|r| r.next_wake));
+                #[cfg(not(feature = "sqlite-deferral-candidate"))]
+                let (deferred, wake) = (false, None);
+                #[cfg(feature = "sqlite-deferral-candidate")]
+                {
+                    matched_binding |= deferred;
+                }
+                matched_expected |= expected == Some(&id);
                 if tasks.len() >= MAX_TASKS as usize
                     || !id.is_valid()
                     || id.run != RUN
@@ -346,6 +462,21 @@ impl SqliteTaskStore {
                 let commit: Option<String> = row.get(7)?;
                 let bytes: Option<Vec<u8>> = row.get(8)?;
                 let epoch: i64 = row.get(10)?;
+                if epoch > i64::from(retry.map_or(0, |p| p.max_retries)) + 1 + i64::from(deferred)
+                    || (candidate
+                        && (artifacts
+                            || !row.get::<_, bool>(20)?
+                            || ((deferred || expected == Some(&id)) && !predecessors.is_empty())
+                            || super::executable_origin::guarded(tx, &id)?
+                            || tx.query_row(
+                                "SELECT EXISTS (SELECT 1 FROM attempt
+                                  WHERE (run,revision,task) = (?1,?2,?3) AND epoch > ?4)",
+                                params![id.run, id.revision, id.task, epoch],
+                                |r| r.get::<_, bool>(0),
+                            )?))
+                {
+                    return Err(CommandError::Format);
+                }
                 let codec = objects
                     .as_ref()
                     .and_then(|plan| plan.objects.outputs.get(&id.task));
@@ -366,9 +497,20 @@ impl SqliteTaskStore {
                             TaskState::DeadlineExpired { deadline_at_ms }
                         }),
                     ("cancelled", None, None, None) if epoch == 0 => TaskState::Cancelled,
+                    ("cancelled", Some("deferred" | "retry_failed"), None, None) if deferred => {
+                        TaskState::Cancelled
+                    }
+                    ("ready", Some("deferred"), None, None) if deferred && epoch == 1 => expired
+                        .map_or(
+                            TaskState::Deferred {
+                                eligible_at_ms: wake.ok_or(CommandError::Format)?,
+                            },
+                            |deadline_at_ms| TaskState::DeadlineExpired { deadline_at_ms },
+                        ),
                     ("ready", Some("retry_failed"), None, None) => expired.map_or(
                         TaskState::RetryWaiting {
-                            eligible_at_ms: eligible_at.ok_or(CommandError::Format)?,
+                            eligible_at_ms: (if deferred { wake } else { eligible_at })
+                                .ok_or(CommandError::Format)?,
                         },
                         |deadline_at_ms| TaskState::DeadlineExpired { deadline_at_ms },
                     ),
@@ -471,6 +613,13 @@ impl SqliteTaskStore {
                     state,
                 });
             }
+            if !matched_expected {
+                return Err(CommandError::Format);
+            }
+            #[cfg(feature = "sqlite-deferral-candidate")]
+            if !matched_binding {
+                return Err(CommandError::Format);
+            }
         }
         if named_graph {
             let roots: Vec<_> = tasks
@@ -532,10 +681,31 @@ impl SqliteTaskStore {
                 return Err(CommandError::Format);
             }
         }
+        #[cfg(feature = "sqlite-deferral-candidate")]
+        super::preview_retry::validate_projected_history(
+            tx,
+            NAMESPACE,
+            objects.as_ref(),
+            binding.as_ref().map(|(id, _)| id),
+        )?;
+        #[cfg(not(feature = "sqlite-deferral-candidate"))]
         super::preview_retry::validate_history(tx, NAMESPACE, objects.as_ref())?;
         validate_closed_graph(&tasks)?;
-        Ok((revision, tasks))
+        #[cfg(feature = "sqlite-deferral-candidate")]
+        let bound = binding.is_some();
+        #[cfg(not(feature = "sqlite-deferral-candidate"))]
+        let bound = false;
+        Ok((revision, tasks, bound))
     }
+}
+
+fn has_dispatch(tx: &Connection) -> Result<bool> {
+    // Even a claim which expired after the scan still needs hold recovery.
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch')",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 fn validate_closed_graph(tasks: &[TaskSnapshot]) -> Result<()> {
