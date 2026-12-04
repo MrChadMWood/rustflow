@@ -510,8 +510,36 @@ mod tests {
         });
         let exact = BTreeMap::from([("producer".into(), i64::MAX), ("scalar".into(), 1)]);
         assert!(validate_request(&deployment, &tasks, &objects, &exact, Storage::SharedS3).is_ok());
+        let local_invocations = invocations.clone().map(|mut invocation| {
+            invocation.output_contract = PostgresTasks::local_json_output_contract(&objects);
+            invocation
+        });
+        let local_tasks = local_invocations
+            .each_ref()
+            .map(|invocation| PreviewSubmission {
+                invocation,
+                predecessors: &[],
+                retry: None,
+            });
         assert!(
-            validate_request(&deployment, &tasks, &objects, &exact, Storage::LocalCas).is_err()
+            validate_request(
+                &deployment,
+                &local_tasks,
+                &objects,
+                &BTreeMap::new(),
+                Storage::LocalCas,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_request(
+                &deployment,
+                &local_tasks,
+                &objects,
+                &exact,
+                Storage::LocalCas
+            )
+            .is_err()
         );
         for invalid in [
             BTreeMap::from([("unknown".into(), 1)]),
