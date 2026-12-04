@@ -1,5 +1,8 @@
 use std::{
+    io::{BufRead, BufReader, Write},
     num::NonZeroU64,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
@@ -10,8 +13,8 @@ use flow_model::{
         HoldPage, HoldReason, HoldReleaseReceipt, HoldReleaseRecord, StoppedAndAssessed,
     },
     native_task::{
-        Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
-        MAX_DISCOVERY_PAGE, OutcomeStatus, Recovery, Rejection, TaskCommands,
+        Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId,
+        LossPolicy, MAX_DISCOVERY_PAGE, OutcomeStatus, Recovery, Rejection, TaskCommands,
     },
     protected_admission::{
         ApplicationBinding, ExactInputVersion, InputVersionKind, OperationBinding,
@@ -117,6 +120,239 @@ fn complete(store: &mut PostgresTasks, admission: Admission) {
             outcome: blob_digest(b"result"),
         })
         .unwrap();
+}
+
+const RESOURCE_WORKER: &str = "RUSTFLOW_TEST_POSTGRES_RESOURCE_WORKER";
+const RESOURCE_EVENT: &str = "rustflow-resource-worker:";
+const WORKER_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn original_resource_work() -> (Invocation, ProtectedAdmission) {
+    (
+        invocation("original-run", "publish"),
+        binding("publish-orders", &["B1"], &["warehouse"]),
+    )
+}
+
+fn resource_worker_event(value: &impl serde::Serialize) {
+    println!("{RESOURCE_EVENT}{}", serde_json::to_string(value).unwrap());
+    std::io::stdout().flush().unwrap();
+}
+
+#[test]
+#[ignore = "subprocess entry used by resource_hold_survives_live_worker_lease_loss"]
+fn old_resource_worker_process() {
+    if std::env::var_os(RESOURCE_WORKER).is_none() {
+        return;
+    }
+    let mut session = client();
+    let backend = pid(&mut session);
+    let mut store = PostgresTasks::attach(session, deployment()).unwrap();
+    let worker = store.register_worker("old-worker").unwrap();
+    let (original, pin) = original_resource_work();
+    let admitted = store
+        .claim_protected(&original.id, &worker, 60_000, &pin)
+        .unwrap()
+        .unwrap();
+    resource_worker_event(&(backend, &admitted.fence));
+
+    // Stand in for unresolved task execution without keeping a transaction
+    // open. Only this client submits the late completion.
+    let mut gate = String::new();
+    std::io::stdin().read_line(&mut gate).unwrap();
+    assert_eq!(gate, "finish\n");
+    let completion = Completion {
+        fence: admitted.fence,
+        commit: "late-success".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: blob_digest(b"late result"),
+    };
+    assert!(matches!(
+        store.complete(&completion),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    resource_worker_event(&completion);
+}
+
+struct ResourceWorker {
+    child: Child,
+    events: Receiver<String>,
+}
+
+impl ResourceWorker {
+    fn start() -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "old_resource_worker_process",
+                "--nocapture",
+            ])
+            .env(RESOURCE_WORKER, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, events) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.unwrap();
+                if let Some(event) = line.strip_prefix(RESOURCE_EVENT)
+                    && tx.send(event.to_owned()).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self { child, events }
+    }
+
+    fn receive<T: serde::de::DeserializeOwned>(&self) -> T {
+        serde_json::from_str(
+            &self
+                .events
+                .recv_timeout(WORKER_TIMEOUT)
+                .expect("old worker did not report its native command result"),
+        )
+        .unwrap()
+    }
+
+    fn finish(mut self) -> Completion {
+        self.child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"finish\n")
+            .unwrap();
+        let late = self.receive();
+        let deadline = Instant::now() + WORKER_TIMEOUT;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                return late;
+            }
+            assert!(Instant::now() < deadline, "old worker did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for ResourceWorker {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a dedicated empty PostgreSQL database; see native-task-postgres.md"]
+fn resource_hold_survives_live_worker_lease_loss() {
+    let dep = deployment();
+    let mut admin = client();
+    PostgresTasks::initialize(&mut admin, &dep).unwrap();
+    let mut coordinator = PostgresTasks::attach(client(), dep.clone()).unwrap();
+    let (original, pin) = original_resource_work();
+    coordinator.submit_protected(&original, &pin).unwrap();
+    let mut old = ResourceWorker::start();
+    let (backend, fence): (i32, Fence) = old.receive();
+    assert_eq!(fence.invocation, original.id);
+    assert_eq!(fence.deployment, dep);
+    assert_ne!(backend, pid(&mut admin));
+    assert!(
+        admin
+            .query_one(
+                "SELECT state = 'idle' AND xact_start IS NULL FROM pg_stat_activity WHERE pid = $1",
+                &[&backend],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+
+    let overlap = invocation("new-run", "same-resource");
+    let unrelated = invocation("new-run", "other-resource");
+    coordinator.submit_scoped(&overlap, pin.writes()).unwrap();
+    coordinator
+        .submit_scoped(
+            &unrelated,
+            binding("independent-op", &[], &["other-warehouse"]).writes(),
+        )
+        .unwrap();
+    let replacement = coordinator.register_worker("replacement").unwrap();
+    assert_ne!(replacement, fence.worker_incarnation);
+    let assert_blocked = |store: &mut PostgresTasks| {
+        assert!(
+            store
+                .claim(&overlap.id, &replacement, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .claim_protected(&original.id, &replacement, 60_000, &pin)
+                .unwrap()
+                .is_none()
+        );
+    };
+    assert_blocked(&mut coordinator);
+
+    // Force only the exact attempt's lease deadline; native recovery must
+    // retain the reservation. Do not kill or disconnect the original client.
+    assert_eq!(
+        admin
+            .execute(
+                "UPDATE flow_native_v1.attempt SET deadline_ms = 0 WHERE id = $1",
+                &[&fence.attempt],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        coordinator.expired(1).unwrap().as_slice(),
+        std::slice::from_ref(&original.id)
+    );
+    assert_eq!(
+        coordinator.recover_expired(&original.id).unwrap(),
+        Recovery::Held
+    );
+    let hold = coordinator.inspect_hold(&original.id).unwrap().unwrap();
+    assert_eq!(hold.summary.invocation, original.id);
+    assert_eq!(hold.summary.attempt, fence.attempt);
+    assert_eq!(hold.summary.epoch, fence.epoch);
+    assert!(hold.summary.generation > 0);
+    assert_eq!(hold.summary.reason, HoldReason::PriorDispatchUnresolved);
+    assert_eq!(&hold.writes, pin.writes());
+    assert_blocked(&mut coordinator);
+    let permit = coordinator
+        .claim(&unrelated.id, &replacement, 60_000)
+        .unwrap()
+        .unwrap();
+    complete(&mut coordinator, permit);
+    assert!(old.child.try_wait().unwrap().is_none());
+
+    // The original process can still return from its body and report. Its
+    // own native command was stale; exit is not a resolution of the hold.
+    let late = old.finish();
+    assert_eq!(late.fence, fence);
+    drop(coordinator);
+    let mut reopened = PostgresTasks::attach(client(), dep).unwrap();
+    assert_eq!(reopened.lookup(&late.commit).unwrap(), None);
+    assert_eq!(
+        reopened.pending_outcomes(10).unwrap().as_slice(),
+        std::slice::from_ref(&unrelated.id.task)
+    );
+    assert_eq!(
+        reopened
+            .lookup(&unrelated.id.task)
+            .unwrap()
+            .unwrap()
+            .completion
+            .status,
+        OutcomeStatus::Succeeded
+    );
+    assert_eq!(reopened.inspect_hold(&original.id).unwrap(), Some(hold));
+    assert_blocked(&mut reopened);
 }
 
 #[test]
