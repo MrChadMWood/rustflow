@@ -123,3 +123,48 @@ assessed and refresh is not selected by this command. Use `flow inspect` with an
 explicit source intent to examine a selected refresh, independently of this
 read. Inactive restores do not assess a grant. No provider, second scheduler,
 historical wall-clock cut lookup or rolling multi-source policy is introduced.
+
+## R32-M4-02: ordinary SQLite point-read fixture
+
+The workspace candidate above and the ordinary native SQLite task store have
+different evidence contracts. `catalog check-sqlite` takes an exact subject
+commit and materialization ID plus an explicit evaluation commit. It reads
+immutable accepted bundle metadata and filters retained checks by the full
+materialization/result subject. It exposes neither an authorized source-prefix
+watermark nor a pinned policy. A PASS is a quality verdict only; native
+acceptance and catalog observation time are not source event time.
+
+The private `native_point_freshness_needs_bound_source_testimony_even_with_pass`
+fixture accepts a standalone materialization through a real native SQLite
+claim, local CAS verification and fenced completion. The checked evaluator
+commits an unmodified PASS about that exact version. The read-only fixture uses
+the same exact store primitives as the catalog point read and the fixed-horizon
+decision above. Testimony comes separately from a fixture producer reading an
+explicit declaration in an immutable source snapshot; the independent policy
+pins its digest, deployment, producer and output. The fixture joins the
+testimony to the accepted completion and full materialization/result subject.
+This in-memory handoff is trusted fixture input, not a native record.
+
+At explicit Unix second 110 the declaration observed at 110 and complete
+strictly before 100 reaches the required boundary of 100 (`FRESH`). A
+requirement of 101 is `SHORT`; second 120 is `EXPIRED`, even when the horizon
+was reached. A future observation, wrong source/version, missing testimony
+with PASS, and a freshly observed acceptance alone all produce `UNKNOWN`.
+After an equal-byte successor on the same coordinate and binding, the old
+point still returns its original check and assessment at the same evaluation
+clock. The new point cannot borrow either. Reopen uses neither the writer nor
+the CAS; this does not attest to current artifact availability.
+
+**Missing retained input:** to enable this for native reads, retain an
+authenticated source-prefix observation (source snapshot ID, coordinate,
+inclusive observation second and exclusive complete-before second) bound to
+the exact accepted producer fence, subject commit, materialization and result.
+Authorize the observation against an independently retained policy revision
+covering the producer/output and source plus the horizon, expiry, clock and
+prefix semantics. Retain or explicitly pin that policy revision and the
+evaluation second with any reproducible assessment. The point reader must
+authenticate both operands rather than accepting loose task metadata or
+fetching a current policy by name. Missing or inapplicable evidence stays
+`UNKNOWN`; no verdict, readiness, repair or acceptance changes. This fixture
+does not decide how either operand is stored, add a format or public API, or
+demonstrate installed support.
