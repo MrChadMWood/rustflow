@@ -195,8 +195,9 @@ def main():
     review = json.load(sys.stdin)
     native = review["manifest"]
     assert native["launch_owner"] == "native-db-host-fixture-v1"
+    # Registration, worker readiness, three issuer and three worker starts.
     assert (native["slots"], native["sql_starts_per_slot"], native["stage_bytes_per_slot"],
-            native["fds_per_slot"]) == (1, 7, 4096, 32)
+            native["fds_per_slot"]) == (1, 8, 4096, 32)
     assert native["server_run"] != "fixture-offline-python"
     assert Path(review["root"]) == base / "postgres"
     for case in ("interrupted", "checked"):

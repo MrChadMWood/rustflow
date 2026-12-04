@@ -8,6 +8,10 @@ use flow_model::{
     native_task::{Deployment, InvocationId, valid_digest, valid_key},
     preview_submission::validate_preview_plan,
 };
+use flow_store_postgres::{
+    Error as SqlError,
+    owned_control::{FixtureMode, PeerStartup, fixture_transaction},
+};
 use rustix::{
     fd::OwnedFd,
     fs::{self, FlockOperation, Mode, OFlags},
@@ -29,6 +33,9 @@ const MAX_RECORD: usize = 4096;
 const ASSIGNMENTS: &str = "assignments-0";
 const FORMAT: &str = "rustflow-launch-assignments-v1";
 const OWNER: &str = "native-db-host-fixture-v1";
+// Disjoint starts: registration + worker readiness + 3 issuer + 3 worker.
+// The remaining six are charged but not used by this fixture.
+const JOINED_STARTS: u16 = 1 + 1 + 3 + 3;
 const OPEN_READ: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW)
@@ -76,6 +83,26 @@ struct Registration {
     plan_sha256: String,
     invocation: InvocationId,
     task_cutoff_ms: i64,
+}
+
+const WORKER_READINESS: &str = "worker-readiness-v1";
+
+// Private fixture operand, not a grant or wire format. The owner compares
+// these fields against its own pins before touching the epoch or importing
+// either start. The fresh worker incarnation is joined from registration ACK.
+#[derive(Clone, Copy)]
+struct Downstream<'a> {
+    purpose: &'a str,
+    service_instance: &'a str,
+    target: &'a Registration,
+    decoder_sha256: &'a str,
+    cutoff_ns: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AckPhase {
+    Registration,
+    Downstream,
 }
 
 struct Handoff<'a> {
@@ -193,30 +220,48 @@ impl Owner {
     fn launch<'a, T>(
         &self,
         intent: &Registration,
+        downstream: Downstream<'_>,
         bytes: &'a [u8],
         ends: WorkerEnds,
-        // Test fault point only; no injected connector. Can discard the live
+        // Test fault points only; no injected connector. Can discard a live
         // result before any selection or endpoint is released.
-        after_ack: impl FnOnce(&RegistrationSelection) -> Result<()>,
+        mut after_ack: impl FnMut(AckPhase, &RegistrationSelection) -> Result<()>,
         sink: impl FnOnce(Handoff<'a>) -> T,
     ) -> Result<T> {
         let r = &self.approved;
         let b = &self.bounds;
         if intent != r
-            || ![&self.service_instance, &r.server_run, &r.deployment.namespace,
-                 &r.deployment.incarnation].into_iter().all(|s| valid_key(s))
+            || downstream.purpose != WORKER_READINESS
+            || downstream.service_instance != self.service_instance
+            || downstream.target != r
+            || downstream.decoder_sha256 != self.decoder_sha256
+            || downstream.cutoff_ns != self.cutoff_ns
+            || ![
+                &self.service_instance,
+                &r.server_run,
+                &r.deployment.namespace,
+                &r.deployment.incarnation,
+            ]
+            .into_iter()
+            .all(|s| valid_key(s))
             || !r.invocation.is_valid()
             || r.deployment.namespace != NAMESPACE
-            || r.system_identifier == 0 || r.database_oid == 0
-            || ![&r.role, &r.database].into_iter().all(|s| s.len() <= 63 && valid_key(s))
+            || r.system_identifier == 0
+            || r.database_oid == 0
+            || ![&r.role, &r.database]
+                .into_iter()
+                .all(|s| s.len() <= 63 && valid_key(s))
             || !valid_socket(&r.socket)
             || r.task_cutoff_ms <= 0
-            || !(1..=1024).contains(&b.slots) || r.slot >= b.slots
-            || b.sql_starts_per_slot < 7 // registration + 3 issuer + 3 worker
+            || !(1..=1024).contains(&b.slots)
+            || r.slot >= b.slots
+            || b.sql_starts_per_slot != JOINED_STARTS
             || !(1..=1 << 40).contains(&b.stage_bytes_per_slot)
             || b.fds_per_slot == 0
             || !valid_digest(&self.decoder_sha256)
-            || bytes.is_empty() || bytes.len() > MAX_LAUNCH || blob_digest(bytes) != r.plan_sha256
+            || bytes.is_empty()
+            || bytes.len() > MAX_LAUNCH
+            || blob_digest(bytes) != r.plan_sha256
         {
             return Err(Stop::Refused);
         }
@@ -275,7 +320,26 @@ impl Owner {
         if ack.invocation != r.invocation || !valid_key(&ack.worker) {
             return Err(Stop::Unconfirmed);
         }
-        after_ack(&ack)?;
+        after_ack(AckPhase::Registration, &ack)?;
+        self.check_epoch(&root)?;
+        let dir = self.assignment_dir(&root)?;
+        exact(&dir, &slot, &debit, false)?;
+        live(self.cutoff_ns)?;
+
+        // Only this locked owner may import the distinct readiness start after
+        // the same durable debit and the live registration ACK. A registration
+        // ACK alone no longer reaches the sink, and there is no alternate dial.
+        let ready = worker_ready_once(
+            StartupAllowance::provisioned_once(),
+            downstream.target,
+            &ack,
+            &task.invocation.output_contract,
+            until,
+        )?;
+        if ready != ack {
+            return Err(Stop::Unconfirmed);
+        }
+        after_ack(AckPhase::Downstream, &ready)?;
         self.check_epoch(&root)?;
         let dir = self.assignment_dir(&root)?;
         exact(&dir, &slot, &debit, false)?;
@@ -300,6 +364,68 @@ impl Owner {
             ends,
         }))
     }
+}
+
+fn worker_ready_once(
+    mut start: StartupAllowance,
+    target: &Registration,
+    registration: &RegistrationSelection,
+    output_contract: &str,
+    until: Instant,
+) -> Result<RegistrationSelection> {
+    let mut config = tokio_postgres::Config::new();
+    config
+        .user(&target.role)
+        .dbname(&target.database)
+        .ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let ack = fixture_transaction(
+        PeerStartup::guarded(&target.socket, &config, &mut start).into(),
+        FixtureMode::Discover,
+        until,
+        "SET LOCAL search_path TO pg_catalog",
+        |tx| -> std::result::Result<_, SqlError> {
+            let id = &target.invocation;
+            // Use the existing fixture role's reads. This observes the exact
+            // registered worker and ready invocation before admitting the
+            // handoff; it does not attach a reusable owner or claim the task.
+            let row = tx.query_one(
+                "SELECT i.run, i.revision, i.task, w.incarnation
+                 FROM pg_catalog.pg_control_system() c
+                 JOIN pg_catalog.pg_database p ON p.datname = current_database()
+                 CROSS JOIN flow_native_v1.deployment d
+                 JOIN flow_native_v1.worker w ON w.deployment = d.incarnation
+                 JOIN flow_native_v1.invocation i ON i.task = w.logical_id
+                 JOIN flow_native_v1.preview_object_plan op ON op.revision = i.revision
+                 WHERE c.system_identifier::text = $1 AND p.oid = $2 AND p.datname::text = $3
+                   AND SESSION_USER::text = $4 AND CURRENT_USER::text = $4
+                   AND extract(epoch FROM pg_postmaster_start_time())::text = $5
+                   AND d.singleton AND d.active AND d.namespace = $6 AND d.incarnation = $7
+                   AND i.run = $8 AND i.revision = $9 AND i.task = $10
+                   AND i.deadline_at_ms = $11 AND i.deadline_at_ms > extract(epoch FROM clock_timestamp()) * 1000
+                   AND i.state = 'ready' AND i.epoch = 0 AND w.incarnation = $12
+                   AND op.singleton AND op.digest = $13 AND i.output_contract = $13",
+                &[
+                    &target.system_identifier.to_string(), &target.database_oid, &target.database,
+                    &target.role, &target.server_run, &target.deployment.namespace,
+                    &target.deployment.incarnation, &id.run, &id.revision, &id.task,
+                    &target.task_cutoff_ms, &registration.worker, &output_contract,
+                ],
+            )?;
+            Ok(RegistrationSelection {
+                invocation: InvocationId {
+                    run: row.try_get(0)?,
+                    revision: row.try_get(1)?,
+                    task: row.try_get(2)?,
+                },
+                worker: row.try_get(3)?,
+            })
+        },
+    )
+    .map_err(|_| Stop::Unconfirmed)?;
+    if !start.is_spent() {
+        return Err(Stop::Unconfirmed);
+    }
+    Ok(ack)
 }
 
 fn valid_socket(path: &Path) -> bool {
