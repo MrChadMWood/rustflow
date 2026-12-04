@@ -90,7 +90,7 @@ def main(argv=None):
         description=(
             "Plan, explain placement, run, resume, rerun, or inspect a local Python DAG, "
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
-            "or recover a local deployment."
+            "recover a local deployment, or operate a provisioned SQLite schedule."
         ),
         allow_abbrev=False,
     )
@@ -377,6 +377,22 @@ def main(argv=None):
                 metavar="ABS",
                 help="absolute path to the retained artifact store",
             )
+    schedule = commands.add_parser(
+        "schedule", help="operate a provisioned SQLite schedule", allow_abbrev=False
+    )
+    schedule_commands = schedule.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("wake-once", "evaluate one bounded page and attempt at most one admission"),
+        ("inspect", "read an exact retained evaluation/request and its target"),
+        ("resolve", "read exact results from the original handoff"),
+    ):
+        operation = schedule_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument(
+            "profile", metavar="PROFILE", help="absolute owner-private profile path"
+        )
+        if verb == "inspect":
+            operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
+            operation.add_argument("request_key", metavar="REQUEST_KEY")
     options = parser.parse_args(argv)
     if options.command == "plan" and options.yaml is None and options.json:
         plan.error("--json requires --yaml")
@@ -554,6 +570,11 @@ def main(argv=None):
             )
         elif options.command == "inspect":
             request = local._inspect_request(options.db, postgres=options.postgres)
+        elif options.command == "schedule":
+            args = ["__daily_schedule_operator", options.operation, options.profile]
+            if options.operation == "inspect":
+                args.extend((options.evaluation_id, options.request_key))
+            request = args, None
         else:  # cancel
             request = local._cancel_request(
                 options.task, options.db, postgres=options.postgres

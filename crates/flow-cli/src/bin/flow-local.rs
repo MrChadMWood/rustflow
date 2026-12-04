@@ -15,8 +15,8 @@ fn main() -> std::process::ExitCode {
     use std::io::Write;
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("__daily_schedule_operator")) {
-        // A private native entry, separate from the public Python shim and
-        // ordinary runner. No stdout other than the bounded terminal result.
+        // The native operator entry behind the public Python CLI, separate
+        // from the ordinary runner. Stdout carries only the terminal result.
         // The longest private request has four arguments. Preserve one extra
         // argument so the handler can reject excess operands.
         let result = schedule_operator::execute(&args.take(5).collect::<Vec<_>>());

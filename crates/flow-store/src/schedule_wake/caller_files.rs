@@ -22,6 +22,19 @@ const USED: Error = Error("DAILY_CALLER_COMMAND_ALREADY_RETAINED");
 /// Existing command slots are recovery-only; this API does not recycle them.
 pub struct CallerCommandFiles(Root);
 
+/// Identity of an evaluation confirmed by exact read-back of its native record.
+pub struct RetainedWakeEvaluation {
+    pub id: String,
+    pub observed_utc: i64,
+}
+
+/// Identity of an admission confirmed by its original evaluation and request.
+pub struct RetainedWakeAdmission {
+    pub evaluation_id: String,
+    pub request_key: String,
+    pub invocation: InvocationId,
+}
+
 impl CallerCommandFiles {
     pub fn open(directory: &Path) -> Result<Self, Error> {
         Root::open(directory, false).map(Self)
@@ -131,13 +144,20 @@ impl CallerCommandFiles {
         schedule: &DailyCivilSchedule<'_>,
         store: &S,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
-    ) -> Result<bool, WakeError<S::Error>> {
+    ) -> Result<Option<RetainedWakeEvaluation>, WakeError<S::Error>> {
         let Some(bytes) = self.0.read(WAKE, MAX_BYTES).map_err(WakeError::Retention)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        decode_wake(&bytes, deployment, schedule, charge)
-            .map_err(WakeError::Retention)?
-            .resolve_acceptance(store, schedule)
+        let wake =
+            decode_wake(&bytes, deployment, schedule, charge).map_err(WakeError::Retention)?;
+        if !wake.resolve_acceptance(store, schedule)? {
+            return Ok(None);
+        }
+        let evaluation = wake.evaluation().ok_or(WakeError::Retention(INVALID))?;
+        Ok(Some(RetainedWakeEvaluation {
+            id: evaluation.id.clone(),
+            observed_utc: wake.observed_utc,
+        }))
     }
 
     /// A missing file or a missing native record is inconclusive. No retry,
@@ -148,7 +168,7 @@ impl CallerCommandFiles {
         schedule: &DailyCivilSchedule<'_>,
         store: &S,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
-    ) -> Result<Option<InvocationId>, WakeError<S::Error>> {
+    ) -> Result<Option<RetainedWakeAdmission>, WakeError<S::Error>> {
         let Some(bytes) = self
             .0
             .read(OCCURRENCE, MAX_BYTES)
@@ -156,9 +176,16 @@ impl CallerCommandFiles {
         else {
             return Ok(None);
         };
-        decode_occurrence(&bytes, deployment, schedule, charge)
-            .map_err(WakeError::Retention)?
-            .resolve_admission(store, schedule)
+        let command = decode_occurrence(&bytes, deployment, schedule, charge)
+            .map_err(WakeError::Retention)?;
+        let occurrence = command.occurrence();
+        Ok(command
+            .resolve_admission(store, schedule)?
+            .map(|invocation| RetainedWakeAdmission {
+                evaluation_id: occurrence.evaluation_id.clone(),
+                request_key: occurrence.request.key.clone(),
+                invocation,
+            }))
     }
 }
 

@@ -190,8 +190,8 @@ limit without acknowledging them; retained evaluation lookup and discovery
 still include them. Rewriting an envelope or calling ordinary submission
 with a reserved trigger run ID does not bypass this rule. Installed preview
 stores do not expose this path. Use only binaries that enforce this route in
-the same deployment; mixed-version writers are unsupported. No installed
-scheduler, timer, or public activation is added.
+the same deployment; mixed-version writers are unsupported. The public operator
+commands below use the same native path for explicitly provisioned deployments.
 
 ### Private operator entry
 
@@ -204,13 +204,11 @@ __daily_schedule_operator resolve CONFIG
 __daily_schedule_operator inspect CONFIG EVALUATION_ID REQUEST_KEY
 ```
 
-Invoke that file directly, not the Python `flow` console script. Success is
-one JSON object on stdout; failure is a nonzero status with a diagnostic on
-stderr. This is for a trusted deployment UID, not a service for untrusted
-requests. Provision the original native database and, for wake or resolve,
-a separate private handoff directory. An existing registration and published
-cut are required; this entry cannot install either. No timer, SDK, or public
-command advertises the route.
+Use the public `flow schedule` commands below for normal manual operation.
+Both entries use the same adapter and JSON responses. The operator runs as a
+trusted deployment UID. Provision the original native database and, for wake
+or resolve, a separate mode-0700 handoff directory. The commands require an
+existing registration and published cut.
 
 The owner-private, bounded version-1 JSON profile supplies absolute `native_db`
 and `commands_dir` paths, `namespace`, `incarnation`, and `trigger`; the
@@ -256,16 +254,13 @@ cargo test --locked --offline -p flow-cli --test schedule_operator \
   operator_inspects_exact_pending_occurrence_without_admitting_it -- --exact
 ```
 
-### Public manual wake handoff (proposed, SQLite)
+### Public manual wake handoff (Linux SQLite)
 
-The public `flow` entry in `python/flow_sdk/_local_cli.py:main` has no schedule
-commands, and the SDK has no matching methods. The installed private selector
-in `crates/flow-cli/src/bin/flow-local.rs:main` and the private dispatch in
-`crates/flow-cli/src/commands/mod.rs:execute_inner` both call
-`crates/flow-cli/src/schedule_operator.rs:execute`. The private wake and
-resolution modes emit status-only JSON (and `next` on discovery); private
-inspection takes exact native keys. The following commands and response fields
-describe the public handoff to implement.
+`flow schedule` forwards the owner-private profile and optional exact inspection
+selector to the bundled native adapter. The database, profile and handoff are
+owned by a trusted local operator. Use an absolute profile path. An existing
+native registration and its exact catalog cut authorize the bounded route;
+the profile supplies reconstruction inputs only. No clock is sampled by the CLI.
 
 **Producer.** For a disposable example, a trusted deployment writer provisions
 the active native namespace `operator-test`, publishes the full `CatalogTaskCut`
@@ -288,7 +283,7 @@ flow schedule resolve FIRST_PROFILE
 
 **Consumer.** On an untouched trigger, the first command accepts revision 1
 with the immutable evaluation cut `86400` (1970-01-02T00:00:00Z) and admits
-one root. The following proposed JSON shows the handoff; angle brackets stand
+one root. The following JSON shows the handoff; angle brackets stand
 for native values returned by the command:
 
 ```json
@@ -327,6 +322,9 @@ A `retained` acceptance result has the same shape as `evaluation` above;
 a `retained` admission result has the same shape as `selected` with a non-null
 invocation. `inconclusive` has `result: null`. With both commits retained the
 consumer can inspect using the pair recovered from `admission.result`.
+Resolution reports retained evidence for the exact command. A `waiting`
+handoff remains inconclusive when the slot merely opens, but may later find
+the exact admission made by a separate wake.
 Successful commands emit one JSON object on stdout. Invalid input, lookup
 failure, or binding mismatch exits nonzero with a diagnostic and no success
 object. Resolution never discovers new work, resubmits, acknowledges, or
@@ -340,31 +338,21 @@ changes command files.
 | Run a fresh handoff after revision 1 with no `wake.observed_utc`, or with `86399`. | Missing cut is an invalid request; a cut before the last accepted `86400` is `SCHEDULE_WAKE_REGRESSED`. Neither changes native progress. An inspect selector pairing the first evaluation with `schedule-tick-v1:172800` also fails; that request is not linked to that evaluation. |
 | Use a second fresh handoff with cut `172800` while the first root is still queued. Then cancel the first root before dispatch and resolve the second handoff. | The wake reports `waiting` and keeps the day-two request pending. Resolution returns retained acceptance and inconclusive admission, including after the slot opens; it never creates the day-two root. After an ambiguous reply, retrying a used handoff is refused. Neither a miss nor a newly opened slot authorizes retry of the original command; a later intentional wake is separate. |
 
-**Implementation and check owner.** R32-M4-05 owns the public composition
-with the CLI and native store owners. The deployment provisioner retains the
-only writer path for the profile and uses
+**Native boundary.** The deployment provisioner retains the only writer path
+for the profile and uses
 `SqliteTaskStore::{publish_catalog_task_cut, register_daily_schedule}` in
-`crates/flow-store/src/native_task/trigger/catalog.rs`. Bind the public CLI to
-the existing trusted operator adapter and its handoff, retaining the mutation
-path through `prepare_wake` and `CallerCommandFiles::{wake, admit}`. The same
-files and `resolve_acceptance`/`resolve_admission` supply read-only recovery;
-return bounded identity summaries from the checked reads in
-`crates/flow-store/src/schedule_wake/caller_files.rs`, without exposing writable
-decoded commands. Reuse the private point inspection for the exact retained
-evaluation/request and target; `lookup_trigger_run` alone cannot prove the
-evaluation link. Preserve native bounds and the
-distinction between an unconfirmed write and a pre-write validation failure.
-The public layer needs no new engine, timer, or generic submission route.
+`crates/flow-store/src/native_task/trigger/catalog.rs`. `wake-once` uses
+`prepare_wake` and `CallerCommandFiles::{wake, admit}`. `resolve` reconstructs
+the original commands privately and returns bounded identity summaries from
+exact native read-back. `inspect` proves the evaluation/request link and exact
+target; a logical run lookup alone cannot prove that link.
 
-For the first public check, extend `operator_journey` in
-`crates/flow-cli/tests/schedule_operator.rs` to call the installed **public**
-CLI and consume its returned selector. Reuse the native fixture and
-independent SQLite oracle to compare the exact evaluation/request, cut and
-root after reopen. Exercise the refusal table, including a lost response and
-a second resolve after cancellation frees the slot. Compare native progress
-and retained command bytes before and after the reads. This is a focused
-manual-wake slice of R32-E, R32-S16, R32-P10 and R32-P11; their broader
-automation and backend exits remain separate.
+`wheel_installed_public_manual_schedule_handoff` calls the installed console
+script and consumes its returned selector. It compares the exact evaluation,
+request, cut, and root against an independently reopened SQLite store and checks
+duplicate and conflicting requests and resolution after cancellation frees the
+slot. This covers a focused manual-wake slice of R32-E, R32-S16, R32-P10 and
+R32-P11.
 
 #### Exact-wheel checks for the schedule and ordered inbox operators
 
@@ -414,11 +402,15 @@ print(binary)
 PY
 )
 sha256sum -- "$1" "$FLOW_LOCAL"
-mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/inspection-tmp" "$SCRATCH/ordered-tmp"
+mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/public-tmp" "$SCRATCH/inspection-tmp" "$SCRATCH/ordered-tmp"
 RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/schedule-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
   wheel_installed_operator_wake_and_read_only_resolution -- --ignored --exact
+RF_M405_INSTALLED_FLOW="$SCRATCH/venv/bin/flow" \
+  TMPDIR="$SCRATCH/public-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
+  cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
+  wheel_installed_public_manual_schedule_handoff -- --ignored --exact
 RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/inspection-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
@@ -453,7 +445,7 @@ can fall back to a source-built executable; the Rust test binary is only the
 fixture provisioner and oracle. Run the commands serially; report their
 results separately with the source, wheel and executable digests. These are
 focused SQLite operator controls and do not stand in for the maintained
-matrix, PostgreSQL, public activation, or restore qualification.
+matrix, PostgreSQL, scheduler/timer integration, or restore qualification.
 
 ### Inactive restore
 

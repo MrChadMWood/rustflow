@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 mod caller_files;
 #[cfg(target_os = "linux")]
-pub use caller_files::CallerCommandFiles;
+pub use caller_files::{CallerCommandFiles, RetainedWakeAdmission, RetainedWakeEvaluation};
 
 use flow_core::schedule::{
     DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,

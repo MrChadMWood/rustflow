@@ -35,9 +35,9 @@ impl Drop for Scratch {
     }
 }
 
-fn run(binary: &Path, mode: &str, path: &Path, selector: &[&str], ok: bool) -> Value {
+fn run(binary: &Path, group: &str, mode: &str, path: &Path, selector: &[&str], ok: bool) -> Value {
     let output = Command::new(binary)
-        .args(["__daily_schedule_operator", mode])
+        .args([group, mode])
         .arg(path)
         .args(selector)
         .current_dir(path.parent().unwrap())
@@ -62,13 +62,28 @@ fn run(binary: &Path, mode: &str, path: &Path, selector: &[&str], ok: bool) -> V
 
 #[test]
 fn provisioned_operator_wake_and_read_only_resolution() {
-    operator_journey(Path::new(env!("CARGO_BIN_EXE_flow-local")));
+    operator_journey(
+        Path::new(env!("CARGO_BIN_EXE_flow-local")),
+        "__daily_schedule_operator",
+    );
 }
 
 #[test]
 #[ignore = "requires the independently verified wheel-installed flow-local executable"]
 fn wheel_installed_operator_wake_and_read_only_resolution() {
-    operator_journey(&installed_binary());
+    operator_journey(&installed_binary(), "__daily_schedule_operator");
+}
+
+#[test]
+#[ignore = "requires the wheel-installed public flow console script"]
+fn wheel_installed_public_manual_schedule_handoff() {
+    let script = PathBuf::from(
+        std::env::var_os("RF_M405_INSTALLED_FLOW")
+            .expect("wheel-installed console script required"),
+    );
+    assert!(script.is_absolute() && script.ends_with("bin/flow"));
+    assert!(fs::symlink_metadata(&script).unwrap().is_file());
+    operator_journey(&script, "schedule");
 }
 
 fn installed_binary() -> PathBuf {
@@ -179,13 +194,19 @@ impl Fixture {
     }
 }
 
-fn operator_journey(binary: &Path) {
-    let run = |mode, path: &Path, ok| run(binary, mode, path, &[], ok);
+fn operator_journey(binary: &Path, group: &str) {
+    let invoke = |mode, path: &Path, ok| run(binary, group, mode, path, &[], ok);
+    let inspect = |path: &Path, evaluation: &str, request: &str, ok| {
+        run(binary, group, "inspect", path, &[evaluation, request], ok)
+    };
     let mut fixture = fixture(SPEC);
     let write = |name, dir, day| fixture.write_profile(name, dir, day * DAY);
     let (config, dir) = write("wake.json", "handoff", 1);
     let (wrong, wrong_dir) = write("wrong.json", "wrong-handoff", 2);
-    let (next, _) = write("next.json", "next-handoff", 2);
+    let (next, next_dir) = write("next.json", "next-handoff", 2);
+    let (duplicate, duplicate_dir) = write("duplicate.json", "duplicate-handoff", 1);
+    let (invalid, _) = write("invalid.json", "invalid-handoff", 2);
+    let (lost_reply, _) = write("lost-reply.json", "lost-reply-handoff", 2);
     let Fixture {
         db,
         store,
@@ -197,21 +218,23 @@ fn operator_journey(binary: &Path) {
     let mut charge = |_| Ok(());
     let schedule =
         DailyCivilSchedule::new("daily", SPEC, calendar, cut, LIMITS, &mut charge).unwrap();
-    let miss = run("resolve", &config, true);
+    let inconclusive = json!({"status": "inconclusive", "result": null});
+    let retained = |result: &Value| json!({"status": "retained", "result": result});
+    let miss = invoke("resolve", &config, true);
     assert_eq!(
         miss,
-        json!({"acceptance":"inconclusive","admission":"inconclusive"})
+        json!({"acceptance": inconclusive, "admission": inconclusive})
     );
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 0);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
-        run("wake-once", &config, false),
+        invoke("wake-once", &config, false),
         "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
     );
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 0);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(run("wake-once", &config, true)["status"], "admitted");
+    let wake = invoke("wake-once", &config, true);
     let ScheduleWake::Prepared(expected) = schedule
         .prepare(&TriggerCursor::default(), DAY, 1, &mut charge)
         .unwrap()
@@ -245,27 +268,99 @@ fn operator_journey(binary: &Path) {
         .unwrap();
     assert_eq!(&run_binding.request, request);
     let root = cut.invocation(&run_binding.id).unwrap();
-    assert_eq!(reopened.ready(None, 8).unwrap().ready, [root.id]);
+    assert_eq!(reopened.ready(None, 8).unwrap().ready, [root.id.clone()]);
+    assert_eq!(
+        wake,
+        json!({
+            "status": "admitted", "evaluation": {"id": evaluation.id, "observed_utc": DAY},
+            "selected": {
+                "evaluation_id": evaluation.id, "request_key": request.key,
+                "invocation": {"run": root.id.run, "revision": root.id.revision, "task": root.id.task},
+            },
+            "next": null,
+        })
+    );
+    let observed = inspect(
+        &config,
+        wake["selected"]["evaluation_id"].as_str().unwrap(),
+        wake["selected"]["request_key"].as_str().unwrap(),
+        true,
+    );
+    assert_eq!(
+        observed,
+        json!({
+            "evaluation_id": evaluation.id, "request_key": request.key,
+            "observed_utc": DAY, "catalog_cut_digest": cut.digest().unwrap(),
+            "target": {
+                "task": cut.task, "definition": cut.definition, "inputs": cut.inputs,
+                "output_contract": cut.output_contract,
+            },
+        })
+    );
     drop(reopened);
     let before = store.ready(None, 8).unwrap().ready;
     assert_eq!(before.len(), 1);
     let commands =
         || ["wake.command", "occurrence.command"].map(|name| fs::read(dir.join(name)).unwrap());
-    let retained = commands();
+    let command_bytes = commands();
     assert_eq!(
-        run("wake-once", &config, false),
+        invoke("wake-once", &config, false),
         "flow-local: DAILY_CALLER_COMMAND_ALREADY_RETAINED"
     );
     assert_eq!(
-        run("resolve", &config, true),
-        json!({"acceptance":"retained","admission":"retained"})
+        invoke("wake-once", &duplicate, true),
+        json!({"status":"no_candidate","evaluation":null,"selected":null,"next":null})
     );
-    assert_eq!(commands(), retained);
+    assert_eq!(fs::read_dir(duplicate_dir).unwrap().count(), 0);
+    // An operator can reopen with just the original binding and handoff path.
+    let mut resolve_profile: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    resolve_profile.as_object_mut().unwrap().remove("wake");
+    fs::write(&config, serde_json::to_vec(&resolve_profile).unwrap()).unwrap();
+    let resolved = invoke("resolve", &config, true);
+    assert_eq!(
+        resolved,
+        json!({"acceptance":retained(&wake["evaluation"]),"admission":retained(&wake["selected"])})
+    );
+    let recovered = &resolved["admission"]["result"];
+    assert_eq!(
+        inspect(
+            &config,
+            recovered["evaluation_id"].as_str().unwrap(),
+            recovered["request_key"].as_str().unwrap(),
+            true
+        ),
+        observed
+    );
+    assert_eq!(commands(), command_bytes);
+    let mut rejected: Value = serde_json::from_slice(&fs::read(&invalid).unwrap()).unwrap();
+    rejected["trigger"] = json!("daily-typo");
+    fs::write(&invalid, serde_json::to_vec(&rejected).unwrap()).unwrap();
+    assert_eq!(
+        invoke("wake-once", &invalid, false),
+        "flow-local: DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED"
+    );
+    assert_eq!(
+        store.trigger_cursor("daily-typo").unwrap(),
+        TriggerCursor::default()
+    );
+    rejected["trigger"] = json!("daily");
+    rejected["wake"] = json!({"page_days":1,"after_revision":0,"evaluation_limit":2});
+    fs::write(&invalid, serde_json::to_vec(&rejected).unwrap()).unwrap();
+    assert_eq!(
+        invoke("wake-once", &invalid, false),
+        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+    );
+    rejected["wake"]["observed_utc"] = json!(DAY - 1);
+    fs::write(&invalid, serde_json::to_vec(&rejected).unwrap()).unwrap();
+    assert_eq!(
+        invoke("wake-once", &invalid, false),
+        "flow-local: SCHEDULE_WAKE_REGRESSED"
+    );
     let mut mismatched: Value = serde_json::from_slice(&fs::read(&wrong).unwrap()).unwrap();
     mismatched["incarnation"] = json!("different-incarnation");
     fs::write(&wrong, serde_json::to_vec(&mismatched).unwrap()).unwrap();
     assert_eq!(
-        run("wake-once", &wrong, false),
+        invoke("wake-once", &wrong, false),
         "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
     );
     assert_eq!(fs::read_dir(wrong_dir).unwrap().count(), 0);
@@ -274,23 +369,39 @@ fn operator_journey(binary: &Path) {
     mismatched["max_lateness_seconds"] = json!(1);
     fs::write(&wrong, serde_json::to_vec(&mismatched).unwrap()).unwrap();
     assert_eq!(
-        run("wake-once", &wrong, false),
+        invoke("wake-once", &wrong, false),
         "flow-local: SCHEDULE_PIN_MISMATCH"
     );
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 1);
     assert_eq!(store.ready(None, 8).unwrap().ready, before);
-    assert_eq!(run("wake-once", &next, true)["status"], "waiting");
+    let waiting = invoke("wake-once", &next, true);
+    assert_eq!(waiting["status"], "waiting");
+    assert_eq!(waiting["evaluation"]["observed_utc"], 2 * DAY);
     assert_eq!(
-        run("resolve", &next, true),
-        json!({"acceptance":"retained","admission":"inconclusive"})
+        waiting["selected"]["evaluation_id"],
+        waiting["evaluation"]["id"]
     );
+    assert_eq!(
+        waiting["selected"]["request_key"],
+        "schedule-tick-v1:172800"
+    );
+    assert!(waiting["selected"]["invocation"].is_null());
+    assert_eq!(
+        inspect(&config, &evaluation.id, "schedule-tick-v1:172800", false),
+        "flow-local: DAILY_OPERATOR_INSPECTION_FAILED"
+    );
+    let next_commands = || {
+        ["wake.command", "occurrence.command"].map(|name| fs::read(next_dir.join(name)).unwrap())
+    };
+    let next_command_bytes = next_commands();
+    let waiting_resolution =
+        json!({"acceptance":retained(&waiting["evaluation"]),"admission":inconclusive});
+    assert_eq!(invoke("resolve", &next, true), waiting_resolution);
     assert_eq!(store.trigger_cursor("daily").unwrap().revision, 2);
     assert_eq!(store.ready(None, 8).unwrap().ready, before);
     store.cancel(&before[0]).unwrap();
-    assert_eq!(
-        run("resolve", &next, true),
-        json!({"acceptance":"retained","admission":"inconclusive"})
-    );
+    assert_eq!(invoke("resolve", &next, true), waiting_resolution);
+    assert_eq!(next_commands(), next_command_bytes);
     assert!(
         store
             .lookup_trigger_run("daily", "schedule-tick-v1:172800")
@@ -298,6 +409,33 @@ fn operator_journey(binary: &Path) {
             .is_none()
     );
     assert_eq!(store.ready(None, 8).unwrap().scanned, 0);
+    // A later intentional wake with a new handoff can select the original
+    // pending occurrence. Discard the reply before reading either result.
+    let lost = Command::new(binary)
+        .args([group, "wake-once"])
+        .arg(&lost_reply)
+        .current_dir(lost_reply.parent().unwrap())
+        .env_remove("PYTHONPATH")
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(lost.success());
+    let reopened = SqliteTaskStore::open_read_only(db).unwrap();
+    let second_run = reopened
+        .lookup_trigger_run("daily", "schedule-tick-v1:172800")
+        .unwrap()
+        .unwrap();
+    let second_root = cut.invocation(&second_run.id).unwrap();
+    let mut second_selection = waiting["selected"].clone();
+    second_selection["invocation"] = json!({
+        "run": second_root.id.run, "revision": second_root.id.revision, "task": second_root.id.task,
+    });
+    assert_eq!(
+        invoke("resolve", &lost_reply, true),
+        json!({"acceptance":inconclusive,"admission":retained(&second_selection)})
+    );
+    assert_eq!(reopened.trigger_cursor("daily").unwrap().revision, 2);
+    assert_eq!(reopened.ready(None, 8).unwrap().ready, [second_root.id]);
 }
 
 #[test]
@@ -312,6 +450,16 @@ fn wheel_installed_operator_inspects_exact_pending_occurrence_without_admitting_
 }
 
 fn inspect_occurrence_journey(binary: &Path) {
+    let run = |mode, profile: &Path, selector: &[&str], ok| {
+        run(
+            binary,
+            "__daily_schedule_operator",
+            mode,
+            profile,
+            selector,
+            ok,
+        )
+    };
     let spec = DailyCivilSpec {
         max_lateness_seconds: 120,
         ..SPEC
@@ -354,15 +502,9 @@ fn inspect_occurrence_journey(binary: &Path) {
         page.evaluation
     };
     let first_evaluation = prepare(&TriggerCursor::default(), DAY);
-    assert_eq!(
-        run(binary, "wake-once", &first, &[], true)["status"],
-        "admitted"
-    );
+    assert_eq!(run("wake-once", &first, &[], true)["status"], "admitted");
     let second_evaluation = prepare(&store.trigger_cursor("daily").unwrap(), second_observed_utc);
-    assert_eq!(
-        run(binary, "wake-once", &second, &[], true)["status"],
-        "waiting"
-    );
+    assert_eq!(run("wake-once", &second, &[], true)["status"], "waiting");
     let ready = store.ready(None, 8).unwrap().ready;
     assert_eq!(ready.len(), 1);
     store.cancel(&ready[0]).unwrap();
@@ -405,9 +547,8 @@ fn inspect_occurrence_journey(binary: &Path) {
     let before_db = database_bytes();
     let before_commands = command_bytes();
 
-    let inspect = |evaluation: &str, request: &str, ok| {
-        run(binary, "inspect", &profile, &[evaluation, request], ok)
-    };
+    let inspect =
+        |evaluation: &str, request: &str, ok| run("inspect", &profile, &[evaluation, request], ok);
     let expected = |evaluation_id: &str, request_key: &str, observed_utc| {
         json!({
             "evaluation_id": evaluation_id,
@@ -436,7 +577,7 @@ fn inspect_occurrence_journey(binary: &Path) {
     assert_eq!(inspect(&first_evaluation.id, key, false), failed);
     assert_eq!(inspect(&second_evaluation.id, first_key, false), failed);
     assert_eq!(
-        run(binary, "inspect", &profile, &[&second_evaluation.id], false),
+        run("inspect", &profile, &[&second_evaluation.id], false),
         "flow-local: INVALID_ARGUMENTS"
     );
 
