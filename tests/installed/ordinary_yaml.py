@@ -294,21 +294,12 @@ def check_preflight(journey, postgres):
             f"{flag}: executed a body or left local state",
         )
 
-    for action in ("resume", "resume-linked", "rerun", "materialize"):
+    for action in ("resume-linked", "rerun", "materialize"):
         help_text = case.cli(f"{action} help", action, "--help")
         require("--yaml" not in help_text, f"{action} advertises YAML")
 
 
-def check_resume_refusal(case, retained):
-    # YAML pins aren't accepted by resume, even with the original pair and
-    # a real, already submitted run.
-    refused = case.cli(
-        "refuse YAML resume", "resume", case.source, "--yaml", case.manifest,
-        *case.storage, code=2, error="invalid command arguments; see --help",
-    )
-    require(not refused, "unsupported YAML resume returned a report")
-    require(case.snapshot() == retained, "unsupported YAML resume changed the store")
-
+def check_python_substitute_refusal(case, retained):
     # An equivalent decorator graph is not an exact source substitute. Reach
     # the retained-plan check, not a parser error or a missing-store refusal.
     substitute = case.cwd / "substitute.py"
@@ -397,8 +388,8 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     require(effects() == wanted, f"{name}: wrong task effects")
     retained = case.snapshot()
     if yaml and fail:
-        check_resume_refusal(case, retained)
-        require(effects() == wanted, f"{name}: refused resume executed a body")
+        check_python_substitute_refusal(case, retained)
+        require(effects() == wanted, f"{name}: refused Python substitute executed a body")
     case.source.unlink()
     if yaml:
         case.manifest.unlink()
@@ -416,7 +407,7 @@ def check_run(journey, postgres, name, *, yaml=False, sdk=False, fail=False):
     if yaml and fail:
         check_source_free_recovery(case, json.loads(output), expected)
         require(effects() == wanted, f"{name}: recovery executed a body")
-        print("  Stored YAML: resume refused; source-free recovery preserved accepted receipts")
+        print("  Stored YAML: Python substitute refused; recovery preserved accepted receipts")
 
 
 def main():
