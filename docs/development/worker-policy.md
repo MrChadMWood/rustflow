@@ -151,12 +151,13 @@ an admission rule for existing unpinned routes.
   [`ObservedInterpreter::capture`](../../crates/flow-runtime/src/python_worker.rs)
   and the relocated tree walk in
   [`Location::verify_import_tree`](../../crates/flow-runtime/src/python_location.rs).
-  The first
-  computes and checks the opened image digest; the second computes and checks
-  the tree but currently returns only success, and the fixed-path branch does
-  not check the tree. A registration producer must require the relocated lane
-  and retain the measured values, not copy the approved manifest into a worker
-  row or use a fixed-path success as evidence. The deployment controller binds
+  The first computes and checks the opened image digest; the second measures
+  the tree and returns an observation only for matching relocated bytes.
+  `ObservedInterpreter::into_relocated_observation` carries both measured
+  digests from that capture; fixed-path verification supplies no pair.
+  A registration producer must require and retain the measured pair rather
+  than copy the approved manifest into a worker row or use a fixed-path
+  success as evidence. The deployment controller binds
   this observation to the fresh registration for the launch it controls, before
   accepting that incarnation in placement. Bind immutably to the deployment
   and exact worker incarnation; changing the runtime requires a new
