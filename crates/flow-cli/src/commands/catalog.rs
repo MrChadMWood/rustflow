@@ -4,7 +4,9 @@ use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
 use flow_model::{Error, command, identity, native_history::OutcomeBatch};
 use flow_store::{
     native_history::HistoryArchive,
-    native_task::{CatalogAcceptedRun, MAX_CATALOG_BATCHES, SqliteTaskStore},
+    native_task::{
+        CatalogAcceptedRun, MAX_CATALOG_BATCHES, SqliteTaskStore, history_scope::UnregisteredGuard,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -259,10 +261,9 @@ fn export_selected(
                     "observed_watermark":null,"note":note},
         "observation":observation_cut,
         "archives":manifests.iter().map(|(_, r)| r).collect::<Vec<_>>(),"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
-    let generation_dir = prepare_root(destination, &generation, &pages, &manifests, &root)?;
+    let prepared = prepare_root(destination, &generation, &pages, &manifests, &root)?;
     switch_root(
-        destination,
-        &generation_dir,
+        &prepared,
         archive
             .as_ref()
             .map(|archive| (archive, read.archives.as_slice())),
@@ -312,18 +313,28 @@ fn sync_dir(path: &Path) -> Result<(), Error> {
     File::open(path).and_then(|f| f.sync_all()).map_err(|_| IO)
 }
 
+struct PreparedRoot {
+    destination: PathBuf,
+    generation_dir: PathBuf,
+    guard: UnregisteredGuard,
+}
+
 fn prepare_root(
     destination: &Path,
     generation: &str,
     pages: &Pages,
     manifests: &[(Vec<u8>, Value)],
     root: &Value,
-) -> Result<PathBuf, Error> {
+) -> Result<PreparedRoot, Error> {
     // Destination must be an existing trusted dedicated directory. No writers
     // outside the exporter may modify paths served by the static host.
     if !fs::symlink_metadata(destination).map_err(|_| IO)?.is_dir() {
         return Err(IO);
     }
+    // The shared lock takes an exact absolute locator. Keep accepting ordinary
+    // relative paths, but do not accept a symlink at the destination itself.
+    let destination = fs::canonicalize(destination).map_err(|_| IO)?;
+    let guard = UnregisteredGuard::acquire(&destination).map_err(|_| IO)?;
     let dir = destination.join("generations");
     match fs::create_dir(&dir) {
         Ok(()) => (),
@@ -402,15 +413,18 @@ fn prepare_root(
     let sealed = generation_dir.join("root.json");
     create_file(&sealed, &bytes)?;
     fs::hard_link(sealed, generation_dir.join("root.tmp")).map_err(|_| IO)?;
-    for path in [&page_dir, &generation_dir, &dir, destination] {
+    for path in [&page_dir, &generation_dir, &dir, &destination] {
         sync_dir(path)?;
     }
-    Ok(generation_dir)
+    Ok(PreparedRoot {
+        destination,
+        generation_dir,
+        guard,
+    })
 }
 
 fn switch_root(
-    destination: &Path,
-    generation_dir: &Path,
+    prepared: &PreparedRoot,
     selection: Option<(&HistoryArchive, &[OutcomeBatch])>,
     sync_destination: impl FnOnce(&Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -423,12 +437,13 @@ fn switch_root(
                 .map_err(|_| ARCHIVE_UNAVAILABLE)?;
         }
     }
+    prepared.guard.verify().map_err(|_| IO)?;
     fs::rename(
-        generation_dir.join("root.tmp"),
-        destination.join("catalog-v1.json"),
+        prepared.generation_dir.join("root.tmp"),
+        prepared.destination.join("catalog-v1.json"),
     )
     .map_err(|_| IO)?;
     // The new root may already have been served, even if the rename is not
     // durable. Never infer rejection or clean up on a lost final sync.
-    sync_destination(destination).map_err(|_| PUBLICATION_UNKNOWN)
+    sync_destination(&prepared.destination).map_err(|_| PUBLICATION_UNKNOWN)
 }
