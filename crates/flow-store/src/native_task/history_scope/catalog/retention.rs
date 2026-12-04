@@ -233,13 +233,6 @@ fn read_report(
     })
 }
 
-fn completed_intent(facts: &Connection, id: &str) -> Result<Intent> {
-    let intent = retained_intent(facts, id)?.ok_or(CommandError::Format)?;
-    require(intent.3 && intent.0.generation == id)?;
-    intent.0.validate()?;
-    Ok(intent)
-}
-
 fn verify_published(
     dst: &File,
     archive: &HistoryArchive,
@@ -247,6 +240,10 @@ fn verify_published(
     deployment: &Deployment,
     (request, capture, candidate, _): Intent,
 ) -> Result<PublishedRoot> {
+    // This report describes only original-archive selections. There is no
+    // packed retention/restore inventory in the alternate test format.
+    #[cfg(test)]
+    require(request.packed_layout.is_none() && capture.packed_layout.is_none())?;
     require(capture.deployment == *deployment && request.batches.len() == capture.archives.len())?;
     let mut archives = Vec::with_capacity(request.batches.len());
     for (id, retained) in request.batches.iter().zip(&capture.archives) {
