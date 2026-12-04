@@ -1,4 +1,4 @@
-"""Verify absolute task deadlines against an installed Linux SQLite wheel."""
+"""Verify Python and scalar YAML task deadlines on an installed Linux SQLite wheel."""
 
 import argparse
 import json
@@ -71,30 +71,49 @@ def grandchild():
 )
 
 LIVE = """\
-@task(deadline_at_ms={cutoff})
-def timely():
+{timely}def timely():
     record("timely")
     return False
 
 
-@task(inputs={{"value": "timely"}}, deadline_at_ms={cutoff},
-      retry={{"delay_ms": {earlier}}})
-def earlier(value):
+{earlier}def earlier(value):
     record("earlier")
     if value is not False:
         raise AssertionError("wrong pinned input")
+    if Path("retry-ready").exists():
+        return 99
     raise RetryTask()
 
 
-@task(after=["timely"], deadline_at_ms={cutoff}, retry={{"delay_ms": {later}}})
-def later():
+{later}def later():
     record("later")
     raise RetryTask()
 
 
-@task(after=["earlier", "later"])
-def child():
+{child}def child():
     record("child")
+"""
+
+LIVE_YAML = """\
+schema_version: 1
+dag_id: deadline
+producers:
+  timely:
+    callable: tasks.timely
+    deadline_at_ms: {cutoff}
+  earlier:
+    callable: tasks.earlier
+    inputs: {{value: {{task: timely, output: result}}}}
+    deadline_at_ms: {cutoff}
+    retry: {{delay_ms: {earlier}}}
+  later:
+    callable: tasks.later
+    after: [timely]
+    deadline_at_ms: {cutoff}
+    retry: {{delay_ms: {later}}}
+  child:
+    callable: tasks.child
+    after: [earlier, later]
 """
 
 INTERRUPTED = """\
@@ -157,7 +176,8 @@ def facts(db):
         return tuple(
             conn.execute(query).fetchall()
             for query in (
-                "SELECT run, revision, task, definition, inputs, predecessors "
+                "SELECT run, revision, task, definition, inputs, predecessors, "
+                "deadline_at_ms, retry_delay_ms, retry_max, epoch "
                 "FROM invocation ORDER BY task",
                 "SELECT task, epoch, state, id FROM attempt ORDER BY task, epoch",
                 "SELECT task, epoch, commit_id, digest, succeeded, bundle "
@@ -169,19 +189,30 @@ def facts(db):
 
 
 class Run:
-    def __init__(self, journey, name, dag, *, probe=False):
+    def __init__(self, journey, name, dag, *, probe=False, manifest=None):
         self.journey = journey
         self.cwd, self.source = case(journey, name)
         self.storage, self.env, self.snapshot = storage_for(journey, self.cwd, False)
         self.db = self.storage[1]
-        source = PREAMBLE + dag
+        # YAML lowering inserts its own task import.
+        preamble = PREAMBLE
+        if manifest is not None:
+            preamble = preamble.replace("import RetryTask, task", "import RetryTask")
+        source = preamble + dag
         self.exact = (with_import_probe(source) if probe else source).encode()
         self.source.write_bytes(self.exact)
+        self.sources = {self.source: self.exact}
+        self.authoring = [self.source]
+        if manifest is not None:
+            self.manifest = self.cwd / "dag.yaml"
+            self.sources[self.manifest] = manifest.encode()
+            self.manifest.write_bytes(self.sources[self.manifest])
+            self.authoring.extend(("--yaml", self.manifest))
 
     def invoke(self, verb, *options, code=0, error=None):
         return self.journey.command(
             f"{self.cwd.name}: {verb} {options}",
-            [self.journey.flow, verb, self.source, *self.storage, *options],
+            [self.journey.flow, verb, *self.authoring, *self.storage, *options],
             cwd=self.cwd,
             env=self.env,
             code=code,
@@ -190,7 +221,8 @@ class Run:
 
     def inspect(self):
         before = self.snapshot()
-        self.source.unlink()
+        for path in self.sources:
+            path.unlink()
         try:
             stdout = self.journey.command(
                 f"{self.cwd.name}: source-free inspect",
@@ -199,7 +231,8 @@ class Run:
             require(self.snapshot() == before, "inspect changed durable SQLite state")
             return stdout
         finally:
-            self.source.write_bytes(self.exact)
+            for path, content in self.sources.items():
+                path.write_bytes(content)
 
 
 def check_past(journey, site_packages):
@@ -235,16 +268,57 @@ def check_past(journey, site_packages):
     return run
 
 
-def check_live(journey):
+def check_live(journey, *, yaml=False):
     cutoff = now_ms() + LIVE_MS
-    run = Run(
-        journey,
-        "retry",
-        LIVE.format(cutoff=cutoff, earlier=EARLIER_DELAY_MS, later=LATER_DELAY_MS),
+    policy = dict(cutoff=cutoff, earlier=EARLIER_DELAY_MS, later=LATER_DELAY_MS)
+    declarations = (
+        dict.fromkeys(("timely", "earlier", "later", "child"), "") if yaml else {
+            "timely": f"@task(deadline_at_ms={cutoff})\n",
+            "earlier": (
+                f'@task(inputs={{"value": "timely"}}, deadline_at_ms={cutoff}, '
+                f'retry={{"delay_ms": {EARLIER_DELAY_MS}}})\n'
+            ),
+            "later": (
+                f'@task(after=["timely"], deadline_at_ms={cutoff}, '
+                f'retry={{"delay_ms": {LATER_DELAY_MS}}})\n'
+            ),
+            "child": '@task(after=["earlier", "later"])\n',
+        }
     )
+    run = Run(
+        journey, "yaml_retry" if yaml else "retry", LIVE.format(**declarations),
+        manifest=LIVE_YAML.format(**policy) if yaml else None,
+    )
+    if yaml:
+        # Prove planning is passive even when importing the Python would execute code.
+        run.source.write_text(with_import_probe(run.exact.decode()), encoding="utf-8")
+        static = json.loads(journey.command(
+            "YAML deadline plan", [journey.flow, "plan", *run.authoring, "--json"], cwd=run.cwd,
+        ))
+        earlier = next(task for task in static["tasks"] if task["name"] == "earlier")
+        require(
+            earlier == {"name": "earlier", "inputs": {"value": "timely"},
+                        "deadline_at_ms": cutoff, "retry": {"delay_ms": EARLIER_DELAY_MS}}
+            and type(earlier["deadline_at_ms"]) is int,
+            "static YAML plan changed the literal cutoff or retry",
+        )
+        require(run.snapshot() is None, "YAML planning initialized SQLite")
+        check_effects(run.cwd, {})
+        run.source.write_bytes(run.exact)
+
     first = run.invoke("run", "--workers", "2", code=1)
     retained = facts(run.db)
-    _, attempts, receipts, failures = retained
+    pins, attempts, receipts, failures = retained
+    require(
+        [(row[2], *row[6:]) for row in pins]
+        == [
+            ("child", None, None, None, 0),
+            ("earlier", cutoff, EARLIER_DELAY_MS, 1, 1),
+            ("later", cutoff, LATER_DELAY_MS, 1, 1),
+            ("timely", cutoff, None, None, 1),
+        ],
+        "original cutoff, retry policy or invocation epochs were not retained",
+    )
     require(
         [(task, epoch, state) for task, epoch, state, _ in attempts]
         == [
@@ -291,6 +365,8 @@ def check_live(journey):
     # The other retry still has not reached its original eligibility.
     wait_until_eligible(cutoff, max_delay_ms=LIVE_MS)
     require(now_ms() < later, "fixture missed the precedence window after cutoff")
+    # Had the now-eligible retry dispatched, its body would return success.
+    (run.cwd / "retry-ready").touch()
     timed = dict.fromkeys(("earlier", "later"), expired(cutoff))
     expected["child"] = BLOCKED
     after = report(run.inspect(), expected, timed=timed)
@@ -298,21 +374,26 @@ def check_live(journey):
         after["timely"] == initial["timely"], "cutoff changed timely accepted result"
     )
 
-    # Both edits are valid static source: one keeps the declaration intact,
-    # the other attempts to renew the cutoff. Neither may reopen the run.
+    # Valid drift must refuse before writes, even when the accepted input and
+    # task declarations match, or the changed cutoff would allow a late retry.
     before = run.snapshot()
-    for edited in (
-        run.exact.replace(b'record("earlier")', b'record("edited")'),
-        run.exact.replace(str(cutoff).encode(), str(2**63 - 1).encode()),
-    ):
-        require(edited != run.exact, "source mutation did not apply")
-        run.source.write_bytes(edited)
+    cutoff_path = run.manifest if yaml else run.source
+    edits = [
+        (run.source, run.exact.replace(b'record("earlier")', b'record("edited")')),
+        (cutoff_path, run.sources[cutoff_path].replace(str(cutoff).encode(), str(2**63 - 1).encode())),
+    ]
+    if yaml:
+        edits.append((run.manifest, run.sources[run.manifest] + b"# comment-only edit\n"))
+    for path, edited in edits:
+        original = run.sources[path]
+        require(edited != original, "source mutation did not apply")
+        path.write_bytes(edited)
         stdout = run.invoke("resume", code=2, error="does not match")
         require(not stdout.strip(), "drift refusal returned a report")
         require(run.snapshot() == before, "drift refusal changed the store")
         check_effects(run.cwd, effects)
+        path.write_bytes(original)
 
-    run.source.write_bytes(run.exact)
     resumed = report(
         run.invoke("resume", "--workers", "2", code=1), expected, timed=timed
     )
@@ -495,6 +576,7 @@ def main():
             site_packages = install_import_probe(journey)
             parent = check_past(journey, site_packages)
             check_live(journey)
+            check_live(journey, yaml=True)
             check_interrupted(journey)
             check_preflight(journey, site_packages, parent)
     except (

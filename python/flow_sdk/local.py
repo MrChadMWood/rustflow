@@ -891,7 +891,9 @@ def _yaml_projection(report, raw, digest):
     for entry in entries:
         if (
             type(entry) is not dict
-            or not {"name", "inputs"} <= entry.keys() <= {"name", "inputs", "after", "retry"}
+            or not {"name", "inputs"} <= entry.keys() <= {
+                "name", "inputs", "after", "retry", "deadline_at_ms",
+            }
         ):
             raise invalid
         name, inputs, after = entry["name"], entry["inputs"], entry.get("after", [])
@@ -912,6 +914,11 @@ def _yaml_projection(report, raw, digest):
             if retry is None or retry != entry["retry"]:
                 raise invalid
             tasks[name]["retry"] = retry
+        if "deadline_at_ms" in entry:
+            deadline = entry["deadline_at_ms"]
+            if not _positive_i64(deadline):
+                raise invalid
+            tasks[name]["deadline_at_ms"] = deadline
     for task in tasks.values():
         if not (set(task["inputs"].values()) | set(task.get("after", ()))) <= tasks.keys():
             raise invalid
@@ -1052,6 +1059,8 @@ def _yaml_execution_plan(source, yaml):
                 arguments.append(f"after={options['after']!r}")
             if "retry" in options:
                 arguments.append(f"retry={options['retry']!r}")
+            if "deadline_at_ms" in options:
+                arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
             generated.extend(text + eol for text in inserts)
             original_lines.extend([number] * len(inserts))
@@ -2127,7 +2136,8 @@ def run(
     native engine's process environment. Select exactly one backend.
     Pass ``yaml=PATH`` to use a scalar YAML DAG over unadorned functions.
     YAML uses the same ordinary worker as decorator authoring, without
-    artifacts or placement. To resume, keep both original files.
+    artifacts or placement. A YAML ``deadline_at_ms`` requires SQLite.
+    To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful
     task's report contains a local ArtifactRef in "artifact" instead of a
