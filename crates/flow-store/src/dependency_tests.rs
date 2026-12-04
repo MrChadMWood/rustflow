@@ -910,8 +910,6 @@ fn mapped_passive_operation_controls(
     assert_eq!(state(&reader.connection).unwrap(), before);
     assert_eq!(reader.connection.total_changes(), 0);
     drop(reader);
-    let mut probe = Snapshot::open(path, p).unwrap();
-    probe.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
     for (sql, entity) in [
         (
             "UPDATE intents SET receipt_digest=?1 WHERE intent_id=?2",
@@ -928,6 +926,12 @@ fn mapped_passive_operation_controls(
                 .unwrap(),
         ),
     ] {
+        // Each tamper trial has its own opening-anchored lifetime. Keep the
+        // refusal, rollback, and accepted replay on that *same* reader and
+        // connection so neither the historical cut nor a latched error can
+        // be hidden by reopening between the assertions.
+        let mut probe = Snapshot::open(path, p).unwrap();
+        probe.connection = Connection::open(path.join("metadata.sqlite")).unwrap();
         probe
             .connection
             .execute_batch("SAVEPOINT readonly_source_replay")
@@ -950,13 +954,13 @@ fn mapped_passive_operation_controls(
         assert_eq!(
             probe
                 .replay_source_command(source_command)
-                .unwrap()
+                .expect("exact mapped replay after corruption rollback")
                 .as_ref(),
             Some(expected_source)
         );
         assert_eq!(state(&probe.connection).unwrap(), before);
+        assert_eq!(probe.connection.total_changes(), changes);
     }
-    drop(probe);
     let reader = Snapshot::open(path, p).unwrap();
     assert_eq!(
         reader

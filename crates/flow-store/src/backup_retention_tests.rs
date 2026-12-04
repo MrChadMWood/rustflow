@@ -18,7 +18,7 @@ pub(super) fn destination(source: &Path, label: &str) -> PathBuf {
 
 fn roundtrip(source: &Path, p: &OperationalProfile, digest: &str, available: bool) -> PathBuf {
     let bundle = destination(source, "bundle");
-    backup::backup(source, &bundle, p).unwrap();
+    backup::backup(source, &bundle, p).expect("back up the expected retention state");
     let restored = destination(source, "restore");
     restore::restore(&bundle, &restored, p).unwrap();
     let snapshot = Snapshot::open(&restored, p).unwrap();
@@ -317,7 +317,18 @@ fn backup_retention_authenticates_superseded_and_current_native_versions() {
 #[test]
 fn backup_retention_requires_current_installed_inode_and_available_bytes() {
     use std::os::unix::fs::PermissionsExt;
-    let p = profile();
+    // The oracle here is inventory/physical identity, not how much of the
+    // reader lifetime the preceding SQLite page copy consumes. Use a private,
+    // finite candidate with only that lifetime changed, and bind a fresh
+    // workspace to its own profile identity. Copy time/bytes and proof work
+    // still have their original limits.
+    let storage = profile();
+    let mut candidate = storage.payload;
+    candidate["limits"]["reader_lifetime_ms"] = "8192".into();
+    candidate["profile_id"] = identity::content_id("profile", &candidate, storage.limits)
+        .unwrap()
+        .into();
+    let p = flow_model::profile::parse(&serde_json::to_vec(&candidate).unwrap(), true).unwrap();
     let source = fresh(&p, true);
     let bytes = b"equal digest does not authorize a stale installation inode";
     let digest = install(&source, &p, bytes);
@@ -343,4 +354,38 @@ fn backup_retention_requires_current_installed_inode_and_available_bytes() {
     assert!(!output.exists());
     assert_eq!(install(&source, &p, bytes), digest);
     roundtrip(&source, &p, &digest, true);
+}
+
+#[test]
+fn backup_retention_copied_cut_inherits_reader_deadline() {
+    use std::time::Duration;
+
+    let p = profile();
+    let source = fresh(&p, true);
+    let digest = install(&source, &p, b"valid managed payload before deadline");
+    let before = image(&source, &p);
+    let expired = destination(&source, "expired-copy");
+    let lifetime = Duration::from_millis(p.limit("reader_lifetime_ms").unwrap() as u64);
+    let mut paused_during_copy = false;
+    assert_eq!(
+        backup::backup_with_step(&source, &expired, &p, |round, remaining| {
+            if round == 1 {
+                // Expire the reader during page copy, before the copied-cut
+                // proof begins. Do not inject the error or change either clock.
+                assert!(remaining > 0);
+                std::thread::sleep(lifetime);
+                paused_during_copy = true;
+            }
+            Ok(())
+        }),
+        Err(Error("ARTIFACT_DEADLINE"))
+    );
+    assert!(paused_during_copy);
+    assert!(!expired.exists());
+    assert_eq!(image(&source, &p), before);
+    let name = artifacts::object_name(&digest).unwrap();
+    assert_eq!(
+        identity::blob_digest(&std::fs::read(source.join(name)).unwrap()),
+        digest
+    );
 }
