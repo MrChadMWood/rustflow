@@ -15,6 +15,10 @@ mod catalog;
 pub(super) use catalog::validate_schedule_history;
 mod dispatch;
 pub use dispatch::TriggerRun;
+#[cfg(target_os = "linux")]
+mod sensor;
+#[cfg(target_os = "linux")]
+pub use sensor::{SensorEvaluationOrigin, sensor_output_contract};
 
 #[cfg(test)]
 mod journey;

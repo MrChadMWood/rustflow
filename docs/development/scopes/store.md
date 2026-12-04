@@ -1158,12 +1158,18 @@ evaluations reusing the same intent do not requeue acknowledged delivery.
 The native SQLite journey
 `catalog_trigger_recovers_after_accept_and_run_commit_without_reply` exercises
 the bounded native **R32-E/P10/P11 and S14 replay/conflict** paths. One
-ordinary evaluator claims a task over a fixed two-item input and accepts its
-last observed offset as an ordinary inline integer result. A separate
-read-only connection reads the original completion and verified result bundle
-before the fixture turns that offset and the original cursor into a
-`TriggerEvaluation` with two ordered, catalog-pinned requests. Until trigger
-acceptance, the ordinary receipt has not advanced the cursor or queued work.
+ordinary evaluator claims a task over a fixed two-item input and returns
+structured JSON through the ordinary local CAS `ResultBundle` artifact path.
+After the producer closes SQLite, a read-only connection checks the original
+invocation, fenced receipt, retained bundle and exact object before deriving
+the `TriggerEvaluation`. The object itself supplies the next cursor and two
+ordered, catalog-pinned requests; no scalar offset is expanded by the reader.
+Valid but substituted same-length result bytes, a changed occurrence, changed
+cursor bytes or revision, a different deployment incarnation, definition or
+attempt all refuse before any request exists. The exact original receipt
+reopens without rerunning the evaluator, both before and after trigger
+acceptance. Until trigger acceptance, the ordinary receipt has not advanced
+the cursor or queued work.
 
 In separate children, a connection-local test hook exits after SQLite commits
 evaluation acceptance and after it commits the second logical run's creation,
@@ -1190,18 +1196,63 @@ cargo test --offline --locked -j 1 -p flow-store --lib catalog_trigger_recovers_
 
 This is native process-loss evidence with trusted in-process fixture bodies,
 not an installed sensor, a runtime supervisor, host or power-loss evidence,
-or PostgreSQL qualification. The scalar adapter is only valid for the
-fixture's fixed input. Its separate ordinary completion and trigger commit
-do not prove atomicity between the two or recovery from a stop between them.
+or PostgreSQL qualification. The fixture demonstrates that a caller with the
+original inputs and receipt can resume the handoff across a close/reopen
+between ordinary completion and the trigger commit. It does not make the
+two commits atomic or provide a production scan for interrupted producers.
 
-A general sensor producer still needs a reviewed, bounded result contract:
-bind the evaluator's native invocation and accepted result to the authorized
-deployment, trigger, stable occurrence ID and exact prior cursor revision,
-and validate the structured cursor, ordered intents and any catalog changes.
-Use the native acceptance boundary to retain that binding with the evaluation
-and requests. An ambiguous reply must be resolved by the original occurrence
-and exact result, not by rerunning user code or reading the current cursor.
-Once acceptance is durable, the checked consumer handoff is
+#### Native SQLite evaluator contract and production seam
+
+The bounded Linux shape is a success `ResultBundle` with one local CAS
+return and no outputs or checks. The invocation reserves
+`sensor_output_contract()`; the trusted planner supplies
+`SensorEvaluationOrigin`, not the result producer. Its `input_digest` pins
+the namespace and incarnation, exact invocation `(run, revision, task)`,
+trigger, stable occurrence, source-input digest, and original cursor revision
+and bytes. `read_sensor_evaluation` verifies the supplied full invocation
+against the stored invocation, verifies the supplied receipt by its original
+commit (including fence, status and result digest), and compares the cursor
+with immutable trigger history at that revision. It does not substitute the
+live cursor for the original. A receipt from a different incarnation does not
+authorize this handoff.
+
+The CAS object is strict JSON with exactly `format: "sensor-evaluation-v1"`,
+`next_cursor` (an array of 0–255 integers, up to 4,096 bytes), and `requests`
+(up to 64 ordered `{key, catalog_cut}` records). The object limit is 32 KiB.
+Request keys must be distinct native keys; cuts are exact lowercase SHA-256
+pins and there are no opaque requests, schedule markers, catalog mutations,
+or extra fields. The result cannot select its trigger, occurrence, invocation,
+or prior cursor. The bounded verified read occurs outside SQL. It produces a
+proposal, not authorization to dispatch or to select arbitrary catalog cuts.
+The fixture separately calls existing trigger acceptance; it does not install
+a sensor route.
+
+For production, the SQLite native acceptance/schema owner must attach the
+prepared sensor evidence to `bundle::complete_with`. Prepare and verify the
+bounded artifact outside the write lock, binding the exact bundle bytes to the
+original fenced command. In the fresh branch under that same `BEGIN IMMEDIATE`,
+recheck active deployment and live fence, the retained invocation/pins, sensor
+and cut authority, and the full prior cursor (revision and bytes). Refuse a
+registered schedule trigger. Alongside the `accepted` insert (and its
+outbox event), insert the trigger evaluation and its ordered request links
+using the existing trigger SQL; persist an immutable binding keyed by
+`(trigger_key, evaluation_id)` and uniquely linked to the evaluator commit.
+The binding must retain the original input commitment and exact result
+reference through the accepted bundle, and join the accepted evaluation,
+including its cursor and request payloads. A pre-existing unbound evaluation
+is not a successful sensor replay. Any conflict rolls back receipt, outbox
+and trigger writes together. The bound evaluator path must not admit an
+ordinary success that omits its trigger attachment.
+
+In the original-commit replay branch of `complete_with`, compare that retained
+binding, full fenced command and canonical bundle; changed, absent or added
+attachments must conflict even if normalized request payloads are equal.
+Recover the original receipt and evaluation/acknowledged cursor through the
+binding after an uncertain reply, without requiring a live lease, rereading a
+new cursor, making another occurrence or rerunning user code. Do not infer
+atomic success from a bare evaluator receipt. Production insertion, replay,
+and installed activation remain unwired. Once trigger acceptance is durable,
+the checked consumer handoff is
 `pending_trigger_requests` → `create_or_get_trigger_run` →
 `plan_catalog_trigger_task` → `acknowledge_trigger_request` → ordinary work.
 No second evaluator or task engine is needed.

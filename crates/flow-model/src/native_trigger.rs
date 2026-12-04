@@ -58,11 +58,17 @@ impl CatalogTaskCut {
 impl TriggerRequest {
     /// Typed intent for exactly one immutable cut; no fallback to "latest".
     pub fn for_catalog_task(key: &str, cut: &CatalogTaskCut) -> Option<Self> {
-        if !valid_key(key) {
+        Self::for_catalog_cut(key, &cut.digest()?)
+    }
+
+    /// Build an intent from an already pinned cut digest. Does not prove that
+    /// the cut has been published or authorize it for execution.
+    pub fn for_catalog_cut(key: &str, digest: &str) -> Option<Self> {
+        if !valid_key(key) || !crate::native_task::valid_digest(digest) {
             return None;
         }
         let mut payload = CATALOG_REQUEST_PREFIX.to_vec();
-        payload.extend_from_slice(cut.digest()?.as_bytes());
+        payload.extend_from_slice(digest.as_bytes());
         Some(Self {
             key: key.into(),
             payload,
