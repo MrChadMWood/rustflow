@@ -124,8 +124,10 @@ from an active policy is denied. With a valid registration, an absent invocation
 returns `None`. The query separates `Unconfigured`, declared `Compatible`, and
 `Denied` using the same policy evaluation as claim; its runtime result is
 always `Unknown`. This is a native inspection seam, not an installed API.
-PostgreSQL parity remains a follow-on; the staged `d9b1d368` change is not
-current PostgreSQL evidence.
+`PostgresTasks::explain_retained_placement` uses the same result types and claim
+policy predicate in a read-only `REPEATABLE READ` transaction. It also requires
+the exact invocation and registered worker incarnation. The focused parity
+fixture compiled offline; its live assertions have not run on this change.
 
 ### Decision: retain the requirement and observation separately
 
@@ -234,4 +236,12 @@ Focused behavioral tests:
 
 ```sh
 cargo test --offline --locked -p flow-store --lib native_task::tests::placement
+```
+
+For PostgreSQL, use a fresh disposable database:
+
+```sh
+RUSTFLOW_TEST_POSTGRES='<fresh disposable PostgreSQL URL>' \
+  cargo test --offline --locked -p flow-store-postgres --test placement_postgres \
+  accepted_placement_and_policy_edit_races -- --ignored --exact
 ```
