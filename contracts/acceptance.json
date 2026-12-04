@@ -1648,7 +1648,12 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "RUSTFLOW_TEST_P03_FLOW_LOCAL=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}/debug/flow-local\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib --test local_preview_native native_task::ordinary_object::tests::process_loss::native_managed_completion_survives_process_loss_at_wal_commit -- --exact",
+        "inputs": "Linux, cached locked Cargo inputs and writable private local SQLite/CAS scratch space. Export an absolute private CARGO_TARGET_DIR and private TMPDIR. The integration-test target builds the source flow-local used by the native fixture; see docs/development/native-worker.md.",
+        "covers": "At the live SQLite pre-commit gate, lookup is inconclusive and passive CLI inspection reports pending. The fixture process exits at the WAL hook after commit without receiving its receipt. A fresh lookup verifies the exact receipt, bundle and local CAS bytes; passive CLI inspection shows the accepted artifact and codec without changing durable database bytes. Exact envelope replay leaves one body execution, attempt and outbox entry.",
+        "limitations": "One ordinary managed JSON return through a native fixture on SQLite, with source-built inspection. No stock Python worker crash, installed journey, PostgreSQL, grouped rollback or cleanup, or power-loss evidence. A missing receipt does not authorize redispatch."
+      },
       "adjustments": [
         "Distinguish known commit, known rollback and unknown outcome around actual acceptance and acknowledgement boundaries. A missing receipt alone cannot authorize another attempt/body execution while the original transaction may still commit; resolve/retry atomically under the same stable operation identity and retained exact completion envelope. Preserve per-item envelopes through grouped metadata rollback/uncertainty without rerunning unrelated completed bodies; independently established configured retry-safe contracts remain valid. Artifact cleanup must follow reachability, in-flight and retention rules, not absence of an acknowledgement."
       ]
@@ -1951,7 +1956,12 @@
         "R32-M5-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "RUSTFLOW_TEST_POSTGRES_HISTORY_ACK=\"${RUSTFLOW_TEST_POSTGRES_HISTORY_ACK:?set the disposable PostgreSQL Unix socket DSN}\" CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store-postgres --test outbox_postgres history_ack::history_ack_replays_after_commit_reply_loss -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a short private TMPDIR for the Unix relay socket and local archive. Provision a fresh disposable PostgreSQL 16.4 database on a single private Unix socket with fsync, full_page_writes and synchronous_commit enabled. Set RUSTFLOW_TEST_POSTGRES_HISTORY_ACK to its DSN with explicit user and database and sslmode=disable; see docs/development/native-task-postgres-outbox.md for fixture setup.",
+        "covers": "Publish real Parquet and a manifest for two exact reserved events, then drop the caller connection after the server commits the ACK but before the reply is delivered. A fresh native session and archive handle recover the same logical batch and verify both pins and typed rows. Exact ACK replay leaves the sole ACK row unchanged; altered membership or manifest proof cannot replace it.",
+        "limitations": "Native PostgreSQL client reconnect with a local archive after a committed ACK only. No publication-only crash or pre-commit ACK loss in this binding, server restart, power loss, independent-host archive access, compaction, reclamation or installed exporter."
+      }
     },
     {
       "acceptance_id": "R32-P19",
@@ -1988,7 +1998,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "PYTHONPATH=python FLOW_BINARY=\"${FLOW_BINARY:?set the exact source-built flow binary}\" python3 -B tools/project.py test-tools --case test_standard_observation_journey.StandardObservationJourney.test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths --case test_standard_observation_journey.StandardObservationJourney.test_ordered_replacement_is_whole_and_history_remains",
+        "inputs": "Run from the repository root with the source SDK, Python 3, private TMPDIR and an absolute FLOW_BINARY pointing to the matching source-built flow CLI, not a wheel. See docs/development/openlineage-observation.md. These selectors do not require the separate pinned reader binary.",
+        "covers": "Accept a newly published segment with older event times after a COMPLETE record, using publication progress rather than an event-time watermark. With the producer removed, fresh SQLite inspection retains COMPLETE and exposes the late edge with its original timestamp and one exact occurrence ID; offline intent replay returns the original receipts without duplication. A higher ordinal at an older event time replaces a whole facet while the superseded raw event remains readable.",
+        "limitations": "Bounded local indexed OpenLineage ingestion and retained SQLite observation history only. Does not verify late-event Parquet export, compaction, static catalog export, remote providers or an installed observation route."
+      }
     },
     {
       "acceptance_id": "R32-P21",
@@ -2076,7 +2091,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "( export CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE=\"${RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE:?set the exact wheel-installed flow-local}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 && env -u RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox installed_entry_uses_existing_pins_and_metadata_only_resolution -- --exact && cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox wheel_installed_ordered_capture_and_read_only_resolution -- --ignored --exact )",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and private TMPDIR. Export RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE as the absolute flow_sdk/_bin/flow-local from a fresh offline install of an independently verified wheel matching the fixture source. See docs/development/scopes/runtime.md and the installed-engine setup in docs/development/schedule-preparation.md.",
+        "covers": "After SQLite reopen, the retained cut and the new head after a completed-empty poll both discover the same older pending inputs. The empty poll adds no materialization. Ordered inbox delivery pins an exact input; after native and destination reopen, metadata-only resolution verifies the original receipt and exact replay does not apply the input twice. The same fixture exercises the source-built and matching wheel-installed flow-local operators.",
+        "limitations": "The installed slice covers only the bounded SQLite operator; the fixture seeds captures and performs backlog discovery natively. No installed producer or autonomous backlog scan, public dispatch, PostgreSQL, arbitrary destination or power-loss claim."
+      }
     },
     {
       "acceptance_id": "R32-P26",
@@ -2110,7 +2130,12 @@
         "R32-M4-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::capture_order::tests::required_capture_day_waits_after_failed_acceptance_until_exact_reconciliation -- --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a private TMPDIR for the SQLite and inbox files. See docs/development/scopes/store.md.",
+        "covers": "For two day-labelled nonempty captures, a committed inbox write with rejected native acceptance leaves a hold. The next day stays at epoch zero across a different run, worker and write scope. Neither the external receipt alone nor rejected reconciliation unblocks it; exact audited reconciliation enables its first admission. Read-only reopen preserves both accepted receipts and exact consumed-input links.",
+        "limitations": "Native SQLite strict wait-for-repair only. No dense-calendar gate, repair of terminal AcceptedFailure, skip or fail-before-execution policies, PostgreSQL or installed operator."
+      }
     },
     {
       "acceptance_id": "R32-P28",
@@ -2322,7 +2347,12 @@
         "R32-M6-01"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:?set an absolute private Cargo target}\" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --offline --locked -j1 -p flow-store --lib native_task::tests::placement::regrouping_held_write_preserves_exact_once_recovery_authority -- --exact",
+        "inputs": "Linux, cached locked Cargo inputs, an absolute private CARGO_TARGET_DIR and a private TMPDIR for SQLite scratch files. The fixture binds protected placement through the internal native submission seam; see docs/development/worker-policy.md.",
+        "covers": "A real group and pool policy edit leaves the old admission guard and hold intact. An eligible replacement can complete unrelated work but cannot claim the held invocation or bypass its write-once identity. Only the exact one-time recovery audit transfers the reservation, and the replacement still needs a fresh grant; rejected recovery does not spend the audit.",
+        "limitations": "Native SQLite deliberate repeat with possible overlap and duplicate effects, not evidence of non-start or safe automatic retry. No installed or public protected dispatch, PostgreSQL or task-domain ownership coverage."
+      }
     }
   ]
 }
