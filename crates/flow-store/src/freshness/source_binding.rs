@@ -4,6 +4,9 @@ use super::*;
 use crate::workspace::Snapshot;
 use std::path::Path;
 
+#[path = "closure.rs"]
+mod closure;
+
 // Consumer configuration, not copied from the producer's marker or the
 // generated selection file. The rule uses whole Unix seconds on both sides.
 const COORDINATE: &str =
@@ -48,6 +51,8 @@ fn policy_revision(policy: &PrefixPolicy<'_>) -> String {
 #[derive(Debug)]
 struct SourcePrefix {
     value: Value,
+    publication_root: String,
+    producer_binding: String,
 }
 
 impl SourcePrefix {
@@ -91,7 +96,11 @@ impl SourcePrefix {
             "snapshot":witness["source_snapshot_id"],"coordinate":witness["coordinate_id"],
             "observed_at":witness["observation_inclusive"],"complete_before":witness["complete_before_exclusive"],
         });
-        Ok(Some(Self { value }))
+        Ok(Some(Self {
+            value,
+            publication_root: coverage["publication_root_id"].as_str().ok_or(bad)?.into(),
+            producer_binding: witness["producer_binding_id"].as_str().ok_or(bad)?.into(),
+        }))
     }
 
     fn claim(&self) -> Option<Claim<'_>> {
