@@ -35,14 +35,20 @@ struct Recipe {
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
 impl Recipe {
-    fn new(exact: &ExactCaptureRequest, boundary: OrderedCaptureBoundary<'_>) -> Self {
-        Self {
+    fn new(
+        exact: &ExactCaptureRequest,
+        boundary: OrderedCaptureBoundary<'_>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
             exact: exact.canonical_json(),
             edge: match boundary {
                 OrderedCaptureBoundary::Initial => None,
                 OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
+                OrderedCaptureBoundary::AfterCompletedEmpty { .. } => {
+                    return Err(Rejection::Invalid.into());
+                }
             },
-        }
+        })
     }
 
     fn encode(&self) -> Result<String, Error> {
@@ -176,7 +182,7 @@ impl PostgresTasks {
             flow_store::native_task::capture_order::coverage_after(request.cut, Some(*edge))
                 .map_err(Error::Selection)?;
         }
-        let recipe = Recipe::new(exact, boundary);
+        let recipe = Recipe::new(exact, boundary)?;
         let raw = recipe.encode()?;
         validate(
             raw.len() <= ExactCaptureRequest::MAX_BYTES
@@ -283,7 +289,7 @@ impl PostgresTasks {
         {
             return Err(Rejection::Conflict.into());
         }
-        let recipe = Recipe::new(exact, boundary);
+        let recipe = Recipe::new(exact, boundary)?;
         let expected = recipe.encode()?;
         validate(expected.len() <= ExactCaptureRequest::MAX_BYTES)?;
         self.inspect(|tx| {
