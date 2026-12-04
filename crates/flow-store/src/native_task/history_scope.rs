@@ -1,4 +1,4 @@
-//! Owner-private Linux SQLite archive authority. No installed command uses it.
+//! Owner-private Linux SQLite archive and managed catalog authority.
 
 use std::{
     fs::File,
@@ -20,8 +20,11 @@ use flow_model::{identity::blob_digest, native_history::ObjectPin};
 const LOCK: &str = ".rustflow-history.lock";
 const SIDECAR: &str = "history-scope.sqlite";
 const APPLICATION_ID: i32 = 0x5246_4853;
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 const MAX_BINDING_BYTES: usize = 32 * 1024;
+
+mod catalog;
+pub use catalog::{CatalogCandidate, CatalogPublicationError, CatalogRequest};
 
 fn io_error(value: impl Into<io::Error>) -> CommandError {
     CommandError::Io(value.into())
@@ -362,7 +365,9 @@ impl OpenScope {
         )?;
         conn.busy_timeout(std::time::Duration::ZERO)?;
         conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 64 * 1024)?;
-        conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+        conn.execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+        )?;
         let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if mode != "delete" {
             return Err(CommandError::Format);
@@ -445,6 +450,7 @@ pub fn enroll(paths: Locators, deployment: &Deployment) -> Result<String> {
              binding BLOB NOT NULL
          ) STRICT;",
     )?;
+    tx.execute_batch(catalog::SCHEMA)?;
     tx.execute("INSERT INTO enrollment VALUES (1, ?1)", [&binding])?;
     tx.commit()?;
     conn.close().map_err(|(_, err)| err)?;
@@ -458,8 +464,8 @@ pub fn enroll(paths: Locators, deployment: &Deployment) -> Result<String> {
     Ok(scope)
 }
 
-/// Non-cloneable lock lifetime. All future scoped effects must be inside it;
-/// this type does not authorize a root switch or restored activation.
+/// Non-cloneable lock lifetime. No borrowed publisher or writer handles and
+/// no restored activation.
 pub struct ScopeGuard {
     opened: OpenScope,
     scope: String,
@@ -483,7 +489,9 @@ impl ScopeGuard {
         }
         let opened = OpenScope::open(paths, false)?;
         let binding = opened.binding(scope, deployment)?;
-        let conn = opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        // The scoped owner may need SQLite to recover a hot sidecar journal
+        // before it can verify the enrollment or reopen a pending intent.
+        let conn = opened.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if (app, version) != (APPLICATION_ID, VERSION) {

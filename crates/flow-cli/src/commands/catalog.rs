@@ -22,6 +22,8 @@ const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
 mod checked;
 #[cfg(test)]
 mod composition;
+#[cfg(target_os = "linux")]
+mod managed;
 mod observed;
 #[cfg(test)]
 mod postgres_fixture;
@@ -159,30 +161,78 @@ fn export_selected(
         .and_then(|mut f| f.read_exact(&mut nonce))
         .map_err(|_| Error("ENTROPY_FAILED"))?;
     let generation = format!("native-{}", identity::hex(&nonce));
-    let mut manifests = Vec::new();
     let archive = archive_root
         .map(HistoryArchive::open)
         .transpose()
         .map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    let mut manifest_bytes = Vec::new();
     if let Some(archive) = &archive {
         for batch in &read.archives {
-            let bytes = archive
-                .read_acknowledged_manifest(batch)
-                .map_err(|_| ARCHIVE_UNAVAILABLE)?;
-            let reference =
-                catalog::member_reference(&generation, MemberKind::ArchiveManifest, &bytes)?;
-            manifests.push((bytes, reference));
+            manifest_bytes.push(
+                archive
+                    .read_acknowledged_manifest(batch)
+                    .map_err(|_| ARCHIVE_UNAVAILABLE)?,
+            );
         }
     }
+    let Projection {
+        pages,
+        manifests,
+        root,
+    } = project(
+        backend,
+        &generation,
+        run,
+        &read,
+        manifest_bytes,
+        observation,
+    )?;
+    let prepared = prepare_root(destination, &generation, &pages, &manifests, &root)?;
+    switch_root(
+        &prepared,
+        archive
+            .as_ref()
+            .map(|archive| (archive, read.archives.as_slice())),
+        sync_dir,
+    )?;
+    Ok(Success {
+        data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
+            "coverage":root["coverage"]}),
+        outcomes: command::no_domain_outcomes(),
+    })
+}
+
+struct Projection {
+    pages: Pages,
+    manifests: Vec<(Vec<u8>, Value)>,
+    root: Value,
+}
+
+fn project(
+    backend: NativeBackend,
+    generation: &str,
+    run: &str,
+    read: &CatalogAcceptedRun,
+    manifest_bytes: Vec<Vec<u8>>,
+    observation: Option<observed::Capture>,
+) -> Result<Projection, Error> {
+    let manifests = manifest_bytes
+        .into_iter()
+        .map(|bytes| {
+            let reference =
+                catalog::member_reference(generation, MemberKind::ArchiveManifest, &bytes)?;
+            Ok((bytes, reference))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
     let member_count: usize = read.archives.iter().map(|batch| batch.events.len()).sum();
     let mut pages = Vec::new();
     let mut asset_rows = Vec::new();
     let mut attempts = Vec::new();
     let mut receipts = Vec::new();
-    for task in read.tasks {
-        let completion = task.receipt.completion;
+    for task in &read.tasks {
+        let completion = &task.receipt.completion;
         let invocation = &completion.fence.invocation;
-        for (id, status) in task.attempts {
+        for (id, status) in &task.attempts {
             attempts
                 .push(json!({"id":id, "status": format!("{status} (task {})", invocation.task)}));
         }
@@ -211,10 +261,10 @@ fn export_selected(
     .map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
     let digest = identity::blob_digest(&selected);
     let cut = &digest["sha256:".len()..];
-    for (asset, version) in read.assets {
+    for (asset, version) in &read.assets {
         let detail = seal(
             &mut pages,
-            &generation,
+            generation,
             PageKind::AssetDetail,
             json!({
                 "id":asset,"label":asset,"status":"Accepted native materialization (metadata only)",
@@ -223,16 +273,16 @@ fn export_selected(
         )?;
         asset_rows.push(json!({"id":asset, "label":asset, "detail":detail}));
     }
-    let asset_ranges = ranges(&mut pages, &generation, PageKind::AssetIndex, asset_rows)?;
-    let detail = seal(&mut pages, &generation, PageKind::RunDetail, run_detail)?;
+    let asset_ranges = ranges(&mut pages, generation, PageKind::AssetIndex, asset_rows)?;
+    let detail = seal(&mut pages, generation, PageKind::RunDetail, run_detail)?;
     let run_ranges = ranges(
         &mut pages,
-        &generation,
+        generation,
         PageKind::RunIndex,
         vec![json!({"id":run,"label":run,"detail":detail})],
     )?;
     let (observation_cut, observed_ranges) = match observation {
-        Some(capture) => capture.seal(&mut pages, &generation)?,
+        Some(capture) => capture.seal(&mut pages, generation)?,
         None => (Value::Null, Vec::new()),
     };
     let combined = !observation_cut.is_null();
@@ -261,18 +311,10 @@ fn export_selected(
                     "observed_watermark":null,"note":note},
         "observation":observation_cut,
         "archives":manifests.iter().map(|(_, r)| r).collect::<Vec<_>>(),"indexes":{"asset":asset_ranges,"run":run_ranges,"observed":observed_ranges}});
-    let prepared = prepare_root(destination, &generation, &pages, &manifests, &root)?;
-    switch_root(
-        &prepared,
-        archive
-            .as_ref()
-            .map(|archive| (archive, read.archives.as_slice())),
-        sync_dir,
-    )?;
-    Ok(Success {
-        data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
-            "coverage":root["coverage"]}),
-        outcomes: command::no_domain_outcomes(),
+    Ok(Projection {
+        pages,
+        manifests,
+        root,
     })
 }
 

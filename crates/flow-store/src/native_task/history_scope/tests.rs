@@ -13,6 +13,8 @@ use flow_model::{
 use super::*;
 use crate::test_scratch::Scratch;
 
+mod managed_catalog;
+
 struct Fixture {
     root: Scratch,
     paths: Locators,
