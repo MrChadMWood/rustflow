@@ -24,7 +24,7 @@ pub(crate) fn at_key(entry: &crate::document::Entry, code: &'static str) -> Erro
     }
 }
 
-fn fields<'a>(
+pub(crate) fn fields<'a>(
     node: &'a Node,
     allowed: &[&str],
     required: &[&str],
@@ -415,7 +415,7 @@ pub(crate) fn render(
             if named {
                 &["callable", "inputs", "outputs", "trigger_rule"]
             } else if ordinary {
-                &["callable", "inputs", "after", "trigger_rule"]
+                &["callable", "inputs", "after", "trigger_rule", "retry"]
             } else {
                 &[
                     "callable",
@@ -684,6 +684,9 @@ pub(crate) fn render(
         }
         if let Some(rule) = trigger_rule {
             producer["trigger_rule"] = rule.into();
+        }
+        if let Some(retry) = properties.get("retry") {
+            producer["retry"] = crate::ordinary_yaml::retry_policy(&retry.node)?;
         }
         if let Some(branch) = properties.get("branch") {
             let Kind::Scalar(Scalar::Bool(value)) = &branch.node.kind else {

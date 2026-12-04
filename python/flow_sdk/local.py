@@ -516,15 +516,24 @@ def _task_retry(mapping):
             raise _declaration_error(mapping, diagnostic)
         fields[key.value] = value.value
 
+    policy = _literal_retry_policy(fields)
+    if policy is None:
+        raise _declaration_error(mapping, diagnostic)
+    return policy
+
+
+def _literal_retry_policy(fields):
+    if type(fields) is not dict or fields.keys() - {"delay_ms", "max_retries", "backoff"}:
+        return None
     delay = fields.get("delay_ms")
     count = fields.get("max_retries", 1)
     backoff = fields.get("backoff", "fixed")
     if (
         type(delay) is not int or not 1 <= delay <= 60_000
         or type(count) is not int or not 1 <= count <= 3
-        or backoff not in ("fixed", "exponential")
+        or type(backoff) is not str or backoff not in ("fixed", "exponential")
     ):
-        raise _declaration_error(mapping, diagnostic)
+        return None
 
     policy = {"delay_ms": delay}
     if count != 1:
@@ -880,8 +889,9 @@ def _yaml_projection(report, raw, digest):
 
     tasks = {}
     for entry in entries:
-        if type(entry) is not dict or entry.keys() not in (
-            {"name", "inputs"}, {"name", "inputs", "after"}
+        if (
+            type(entry) is not dict
+            or not {"name", "inputs"} <= entry.keys() <= {"name", "inputs", "after", "retry"}
         ):
             raise invalid
         name, inputs, after = entry["name"], entry["inputs"], entry.get("after", [])
@@ -897,6 +907,11 @@ def _yaml_projection(report, raw, digest):
         tasks[name] = {"inputs": dict(sorted(inputs.items()))}
         if after:
             tasks[name]["after"] = sorted(after)
+        if "retry" in entry:
+            retry = _literal_retry_policy(entry["retry"])
+            if retry is None or retry != entry["retry"]:
+                raise invalid
+            tasks[name]["retry"] = retry
     for task in tasks.values():
         if not (set(task["inputs"].values()) | set(task.get("after", ()))) <= tasks.keys():
             raise invalid
@@ -1029,14 +1044,11 @@ def _yaml_execution_plan(source, yaml):
             if number == first:
                 inserts.extend((f"# RustFlow YAML source {digest}", "from flow_sdk.local import task"))
             options = by_line[number]
-            inputs = options["inputs"]
-            after = options.get("after", [])
-            if after:
-                inserts.append(f"@task(inputs={inputs!r}, after={after!r})")
-            elif inputs:
-                inserts.append(f"@task(inputs={inputs!r})")
-            else:
-                inserts.append("@task")
+            arguments = ", ".join(
+                f"{key}={options[key]!r}" for key in ("inputs", "after", "retry")
+                if options.get(key)
+            )
+            inserts.append(f"@task({arguments})" if arguments else "@task")
             generated.extend(text + eol for text in inserts)
             original_lines.extend([number] * len(inserts))
         generated.append(line)
@@ -1355,6 +1367,11 @@ def _execution_request(
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(source) if yaml is None else _yaml_execution_plan(source, yaml)
+    if (
+        yaml is not None and command not in ("run", "resume")
+        and any("retry" in entry for entry in plan["tasks"])
+    ):
+        raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
     if objects:
         if command in ("rerun", "rerun-postgres", "resume-linked"):

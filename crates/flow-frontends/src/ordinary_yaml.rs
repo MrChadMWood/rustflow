@@ -2,7 +2,7 @@
 use crate::{
     Failure, Limits, asset_authoring,
     document::{self, Error, Kind, Node},
-    typed_scalar::Budget,
+    typed_scalar::{Budget, Scalar},
 };
 use flow_model::identity::blob_digest;
 use serde_json::{Map, Value, json};
@@ -121,6 +121,45 @@ pub(crate) fn named_python(name: &str) -> bool {
         )
 }
 
+/// Project only the literal retry fields in the ordinary task declaration.
+/// Omit defaults just as the Python declaration parser does.
+pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {
+    let fields =
+        asset_authoring::fields(node, &["delay_ms", "max_retries", "backoff"], &["delay_ms"])?;
+    let bounded_integer = |value: &Node, max: u32| {
+        if let Kind::Scalar(Scalar::Int(integer)) = &value.kind
+            && let Ok(number) = integer.parse::<u32>()
+            && (1..=max).contains(&number)
+        {
+            return Ok(number);
+        }
+        Err(asset_authoring::fail(value, "YAML_INVALID_RETRY_POLICY"))
+    };
+    let delay = bounded_integer(&fields["delay_ms"].node, 60_000)?;
+    let mut policy = json!({"delay_ms": delay});
+    if let Some(count) = fields.get("max_retries") {
+        let count = bounded_integer(&count.node, 3)?;
+        if count != 1 {
+            policy["max_retries"] = json!(count);
+        }
+    }
+    if let Some(backoff) = fields.get("backoff") {
+        match &backoff.node.kind {
+            Kind::Scalar(Scalar::Text(value)) if value == "fixed" => (),
+            Kind::Scalar(Scalar::Text(value)) if value == "exponential" => {
+                policy["backoff"] = json!("exponential");
+            }
+            _ => {
+                return Err(asset_authoring::fail(
+                    &backoff.node,
+                    "YAML_INVALID_RETRY_POLICY",
+                ));
+            }
+        }
+    }
+    Ok(policy)
+}
+
 pub(crate) fn project(
     producers: &Node,
     dag: &str,
@@ -146,6 +185,9 @@ pub(crate) fn project(
             incoming.insert(upstream);
         }
         let mut task = json!({"name":name,"inputs":inputs});
+        if let Some(retry) = producer.get("retry") {
+            task["retry"] = retry.clone();
+        }
         let after = producer["after"].as_array().ok_or_else(invalid)?;
         if !after.is_empty() {
             let mut names = BTreeSet::new();

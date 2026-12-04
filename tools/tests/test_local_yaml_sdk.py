@@ -123,6 +123,54 @@ class LocalYamlSDK(unittest.TestCase):
             "--workers", "2",
         ]), 1)
 
+    def project_retry(self, policy):
+        report = _report(self.yaml.read_bytes())
+        report["tasks"][1]["retry"] = policy
+        self.native.side_effect = None
+        self.native.return_value = subprocess.CompletedProcess([], 0, stdout=local._encode(report))
+        return report["tasks"]
+
+    def test_retry_plan_and_list_remain_passive(self):
+        self.source.write_bytes(_PYTHON.replace(
+            "def join(", "from math import nonexistent_flow_preview_member\r\ndef join(",
+        ).encode())
+        tasks = self.project_retry({"delay_ms": 100, "max_retries": 2, "backoff": "exponential"})
+        with patch.object(local, "_backend_args", side_effect=AssertionError("backend selected")):
+            self.assertEqual(local.plan(self.source, yaml=self.yaml)["tasks"], tasks)
+            self.assertEqual(local.list_tasks(self.source, yaml=self.yaml)["tasks"][1], {
+                "name": "join", "inputs": {"value": "root"}, "after": ["gate"],
+                "trigger_rule": "all_success",
+            })
+        self.assertFalse(self.db.exists())
+
+    def test_retry_lowering_and_route_bounds(self):
+        policy = {"delay_ms": 100, "max_retries": 2, "backoff": "exponential"}
+        self.project_retry(policy)
+        with patch.object(local, "environment", return_value={}), patch.object(
+            local, "_valid_environment", return_value=True,
+        ):
+            _, run = local._run_request(self.source, self.db, 1, yaml=self.yaml)
+        _, resume = local._run_request(self.source, self.db, 1, yaml=self.yaml, command="resume")
+        self.assertEqual(run, resume)
+        frame = json.loads(resume)
+        self.assertEqual(frame["tasks"][0]["retry"], policy)
+        self.assertIn(
+            "@task(inputs={'value': 'root'}, after=['gate'], "
+            f"retry={policy!r})\r\ndef join",
+            frame["source"],
+        )
+        for verb in ("run", "resume"):
+            with self.assertRaisesRegex(ValueError, "extended retry requires unconfigured scalar SQLite"):
+                local._run_request(self.source, None, 1, postgres=True, yaml=self.yaml, command=verb)
+        self.project_retry({"delay_ms": 100})
+        for postgres in (False, True):
+            database = None if postgres else self.db
+            with self.assertRaisesRegex(ValueError, "YAML retry policy requires ordinary run or resume"):
+                local.resume_linked(self.source, database, yaml=self.yaml, postgres=postgres)
+            with self.assertRaisesRegex(ValueError, "YAML retry policy requires ordinary run or resume"):
+                local.rerun(self.source, database, ["join"], dry_run=True, yaml=self.yaml, postgres=postgres)
+        self.assertFalse(self.db.exists())
+
     def test_selected_and_linked_commands_reuse_exact_run_frame(self):
         for postgres, rerun_command in ((False, "rerun"), (True, "rerun-postgres")):
             with self.subTest(postgres=postgres):
@@ -173,6 +221,12 @@ class LocalYamlSDK(unittest.TestCase):
             (lambda r: r.update(version=True), "invalid local YAML"),
             (lambda r: r.update(dag_id="bad\nsecret"), "invalid local YAML"),
             (lambda r: r["tasks"][0].update(retry={}), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(retry={"delay_ms": True}), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(retry={"delay_ms": 1.0}), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(retry={"delay_ms": 1, "max_retries": 1}), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(retry={"delay_ms": 1, "backoff": "fixed"}), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(retry={"delay_ms": 1, "backoff": ["secret"]}), "invalid local YAML"),
+            (lambda r: r["tasks"][0].update(retry={"delay_ms": 1, "class": "secret"}), "invalid local YAML"),
             (lambda r: r["tasks"][1].update(after=["gate", "gate"]), "invalid local YAML"),
             (lambda r: r["tasks"][1].update(inputs={"value": "unknown"}), "invalid local YAML"),
             (lambda r: r["tasks"][1].update(inputs={"value": "root\nshadow"}), "invalid local YAML"),

@@ -63,8 +63,41 @@ The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
 
+### Opt in to ordinary retry
+
+On `flow run` / `flow resume`, add a literal policy under the producer that can
+be safely repeated:
+
+```yaml
+  summarize:
+    callable: tasks.summarize
+    inputs:
+      flag: {task: read_flag, output: result}
+    retry: {delay_ms: 250}
+```
+
+Keep `summarize` undecorated. Its Python body may import and raise the exact
+`flow_sdk.local.RetryTask` exception to request a retry. Other exceptions
+(including subclasses) and `RetryTask` without a policy fail without a retry.
+This is not permission to repeat uncertain effects.
+
+Use an integer `delay_ms` of 1–60,000. The defaults are one retry after the
+initial attempt and `fixed` backoff. Ordinary scalar SQLite also supports
+`max_retries` of 1–3 and `backoff: exponential` (double the delay on each
+successive retry, capped at 60 seconds). Local PostgreSQL supports only the
+one-retry fixed policy. `flow plan --json` includes the normalized policy;
+`flow list` still lists names and direct dependencies. Neither executes Python.
+
+The run exits while the retry is waiting. Inspect `eligible_at_ms` and resume
+using the exact same manifest and Python bytes. Reopening early does not
+consume a retry or reset eligibility. The retry receives the original accepted
+predecessor value, not a fresh execution. See the
+[ordinary retry walkthrough](ordinary-retry.md) for exit statuses and timing.
+
+### Select tasks in a separate run
+
 To create a separate [selected revision](ordinary-rerun.md) rather than
-continue the original, use the same two files:
+continue the original, use the same two files **without any retry declarations**:
 
 ```sh
 flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --dry-run
@@ -81,6 +114,6 @@ scalar path works on [local PostgreSQL](postgres-preview.md#rerun-named-tasks-in
 Each producer names a matching top-level function without decorators. The
 supported output is `result`, with an ordinary `None`, Boolean, or signed
 64-bit integer value. This route does not support repair, materialization,
-artifacts, assets (including selection seeds), retries, deadlines, deferral,
+artifacts, assets (including selection seeds), retries on linked routes, deadlines, deferral,
 placement, groups, mapped inputs, or prepared projects. Existing
 Python-authored routes are unchanged.

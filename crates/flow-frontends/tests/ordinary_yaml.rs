@@ -1,4 +1,6 @@
-use flow_frontends::{Admission, Limits, Mode, validate, validate_ordinary_yaml};
+use flow_frontends::{
+    Admission, Limits, Mode, validate, validate_named_yaml, validate_ordinary_yaml,
+};
 use flow_model::identity::blob_digest;
 use serde_json::{Value, json};
 
@@ -58,6 +60,83 @@ fn assert_rejected(source: &str, code: &str, pointer: &str, token: &str) {
     let start = location["start_byte"].as_u64().unwrap() as usize;
     let end = location["end_byte"].as_u64().unwrap() as usize;
     assert_eq!(&source[start..end], token);
+}
+
+#[test]
+fn projects_retry_only_on_the_ordinary_scalar_profile() {
+    let source = format!(
+        "{HEADER}{SEED}{}",
+        concat!(
+            "  fixed: {callable: tasks.fixed, retry: {delay_ms: 1, max_retries: 1, backoff: fixed}}\n",
+            "  extended: {callable: tasks.extended, retry: {delay_ms: 60000, max_retries: 3, backoff: exponential}}\n",
+        )
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name": "extended", "inputs": {}, "retry": {"delay_ms": 60000, "max_retries": 3, "backoff": "exponential"}},
+            {"name": "fixed", "inputs": {}, "retry": {"delay_ms": 1}},
+            {"name": "seed", "inputs": {}}
+        ])
+    );
+    let named = format!(
+        "{HEADER}  seed: {{callable: tasks.seed, outputs: {{result: {{codec: json}}}}, retry: {{delay_ms: 1}}}}\n"
+    );
+    assert_eq!(
+        validate_named_yaml(&named).unwrap_err().code,
+        "YAML_UNKNOWN_FIELD"
+    );
+}
+
+#[test]
+fn rejects_malformed_retry_at_the_policy_field() {
+    for (policy, code, suffix, token) in [
+        ("false", "YAML_EXPECTED_MAPPING", "", "false"),
+        ("{backoff: fixed}", "YAML_REQUIRED_FIELD", "", "retry"),
+        (
+            "{delay_ms: 1, jitter: true}",
+            "YAML_UNKNOWN_FIELD",
+            "/jitter",
+            "jitter",
+        ),
+    ] {
+        assert_rejected(
+            &format!("{HEADER}  seed: {{callable: tasks.seed, retry: {policy}}}\n"),
+            code,
+            &format!("/producers/seed/retry{suffix}"),
+            token,
+        );
+    }
+    for (field, tokens) in [
+        ("delay_ms", &["0", "-1", "60001", "'5'", "5.0", "true"][..]),
+        ("max_retries", &["0", "4"][..]),
+        ("backoff", &["linear"][..]),
+    ] {
+        for token in tokens {
+            let base = if field == "delay_ms" {
+                ""
+            } else {
+                "delay_ms: 1, "
+            };
+            assert_rejected(
+                &format!(
+                    "{HEADER}  seed: {{callable: tasks.seed, retry: {{{base}{field}: {token}}}}}\n"
+                ),
+                "YAML_INVALID_RETRY_POLICY",
+                &format!("/producers/seed/retry/{field}"),
+                token,
+            );
+        }
+    }
+    assert_eq!(
+        validate_ordinary_yaml(&format!(
+            "{HEADER}  seed: {{callable: tasks.seed, retry: {{delay_ms: 1, delay_ms: 2}}}}\n"
+        ))
+        .unwrap_err()
+        .code,
+        "YAML_DUPLICATE_KEY"
+    );
 }
 
 #[test]
