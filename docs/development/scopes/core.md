@@ -267,11 +267,11 @@ relations: select registered hourly tuples in each pinned civil-day window
 and match the raw region, then apply a registered static rename from raw
 day/region tuples to business day/region tuples. The fixture compares the
 composed edges to the existing `partition_mapping` revision named by the
-authenticated Definition. The spring-forward boundary is `342000` UTC;
-that instant belongs to the second day, not the first.
+authenticated Definition. The first day crosses a spring-forward transition
+and ends at `342000` UTC, which belongs to the second day, not the first.
 
-At the original cut, `x` anchors `(first day, east)` and `(second day, west)`.
-Its exact ordered upstream requirements are `(259200, a-east)` (accepted),
+At the original cut, `x` supplies `(second day, west)` before `(first day, east)`.
+Its canonical upstream order is `(259200, a-east)` (accepted),
 `(270000, a-east)` (missing), and `(345600, b-west)` (missing). The other
 registered regions/dates do not create an implicit Cartesian selection.
 `y` anchors `(first day, north)`: its rename is defined, but no registered
