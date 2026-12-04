@@ -4,15 +4,26 @@ use super::*;
 use flow_model::native_hold::StoppedAndAssessed;
 use std::sync::Barrier;
 
+#[path = "launch_fixture.rs"]
+mod launch_fixture;
+
 struct LiveMappedClaim(Admission);
 
 impl VerifiedMappedBinding<'_> {
     fn claim(&self, store: &mut SqliteTaskStore) -> Result<Option<LiveMappedClaim>> {
+        self.claim_for(store, 60_000)
+    }
+
+    fn claim_for(
+        &self,
+        store: &mut SqliteTaskStore,
+        lease_ms: u32,
+    ) -> Result<Option<LiveMappedClaim>> {
         store
             .claim_inner(
                 &self.invocation.id,
                 self.worker,
-                60_000,
+                lease_ms,
                 None,
                 None,
                 protected::ClaimRoute::MappedFixture(self),
