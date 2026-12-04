@@ -500,27 +500,64 @@ after owner reconciliation is separate work: it uses the live native cursor
 and bounded pending discovery, not a replay from a fresh directory. If no
 owner wake is supplied, missed hints alone produce no scheduling progress.
 
+**Restart with an overlap backlog.** A later pinned timer still needs a
+new page to discover pending work, even if the overlap slot is now free.
+When there is no due page, an independently authorized **unpinned manual
+wake** on a fresh handoff can discover existing work. It can also accept a
+new page while looking for pending work in an older bounded discovery window.
+Once an occurrence is accepted, its preparation deadline does not expire
+the pending request. Overlap still blocks admission until the earlier root
+settles; none of restart, reading the handoff, or slot release on its own
+drains the backlog. If a later handoff admits the same evaluation/request
+pair, resolving the original pair can then find that admission. This is
+native identity evidence, not evidence that the original caller did the write.
+
 **Focused development checks.** Use a private target and scratch space and
 provide the absolute path of CPython 3.13+ on Linux:
 
 ```sh
+SCRATCH=$(mktemp -d /tmp/opencode/rf-schedule-restart.XXXXXXXX)
+export TMPDIR="$SCRATCH/tmp" CARGO_TARGET_DIR="$SCRATCH/target"
+mkdir -m 700 "$TMPDIR"
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+export RF_M405_TIMER_PYTHON="$(command -v python3.13)"
 python3.13 -B -m unittest -v tools.tests.test_schedule_timer_owner
-RF_M405_TIMER_PYTHON="$(command -v python3.13)" \
-  cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
   private_timer_wakes_sqlite_once_and_refuses_stale_designations -- --ignored --exact
+cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+  timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending -- --ignored --exact
 cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator
 ```
 
 The owner tests use a barrier to hold the clock callback while a second
-notification and a revocation race for the lock. The SQLite fixture uses a
+notification and a revocation race for the lock. The first SQLite fixture uses a
 real Linux one-shot `timerfd` with a controlled UTC clock and a small UTC
 calendar, invoking the source-built native command via a test shim. It checks
 one retained evaluation and root, refuses a consumed, revoked, expired, and
 stale-cursor designation after the overlap slot is freed, and uses passive
-inspect and resolve on the original handoff. This is not wheel, deployment
-clock, restore, PostgreSQL, or multi-host qualification. There is no public
-timer entry point, reconnect loop, automatic backlog drain, failover, or
-runtime task authority.
+inspect and resolve on the original handoff.
+
+The restart fixture also uses the real owner, native command and SQLite, with
+separate owner/CLI processes, closed/reopened connections, and a pinned
+two-offset calendar. Day 1's manual wake occupies the overlap slot. With no
+wake supplied on days 2–3, neither day advances the durable cursor. The
+day-4 notification arrives at the later fold instant, exactly the deadline
+for the earlier instant. It records day 2's gap, day 3's deadline miss and
+day 4's one earlier-fold request, which waits without a root. After the first
+root's native pre-dispatch cancellation, passive resolve still cannot admit
+the waiting request; spent, stale and pinned no-page notifications do not
+admit it either. A separate day-5 manual wake leaves day 5 pending and
+admits day 4 under its **original evaluation, request and catalog pins**.
+Discard that wake's reply and resolve from the retained files. A fixture
+worker claims the exact root, runs a finite pinned task and commits one native
+receipt. Reopen to verify that root cannot be claimed again and that the
+previous, missed, and deferred history remains intact.
+
+These checks do not qualify power-loss recovery, deployed clock health,
+wheel-installed timer operation, Python task launching from a timer, restore,
+PostgreSQL, or multi-host behavior. There is no public timer entry point,
+reconnect loop, automatic backlog drain, failover, or worker authority in
+the timer adapter.
 
 #### Exact-wheel checks for the schedule and ordered inbox operators
 
