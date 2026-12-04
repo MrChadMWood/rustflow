@@ -50,6 +50,27 @@ pub fn lower_definition<'a>(
     record: &'a Value,
     profile: &OperationalProfile,
 ) -> Result<NamedPlan<'a>, Error> {
+    lower(record, profile, None)
+}
+
+/// Private construction candidate: project one independently reviewed
+/// Definition whose selected producer slot declares built-in pickle v1.
+/// The ceilings are fixed for this candidate, not supplied by the caller:
+/// JSON producer slot 8 bytes, pickle producer slot 32 bytes. Neither this
+/// metadata nor a matching content ID authorizes loading an object.
+pub fn lower_reviewed_mixed_definition<'a>(
+    record: &'a Value,
+    reviewed_id: &str,
+    profile: &OperationalProfile,
+) -> Result<NamedPlan<'a>, Error> {
+    lower(record, profile, Some(reviewed_id))
+}
+
+fn lower<'a>(
+    record: &'a Value,
+    profile: &OperationalProfile,
+    reviewed_id: Option<&str>,
+) -> Result<NamedPlan<'a>, Error> {
     let payload = &record["payload"];
     value::exact_fields(
         payload.as_object().ok_or(UNSUPPORTED)?,
@@ -93,16 +114,36 @@ pub fn lower_definition<'a>(
     if identity::content_id("definition", payload, profile.limits)? != definition_id {
         return Err(Error("NAMED_PLAN_DEFINITION_MISMATCH"));
     }
-    // Reuse the Definition's graph join, including existence of the output,
-    // exact correspondence between the DATA edge and parameter binding, and
-    // whole-schema validation of both tasks and their declared output sets.
-    workflow::validate_definition(record, profile)?;
-
     let (producer, consumer) = if first["path"] == edge["from_task"] {
         (first, second)
     } else {
         (second, first)
     };
+    if let Some(reviewed_id) = reviewed_id {
+        if definition_id != reviewed_id {
+            return Err(Error("NAMED_CODEC_DEFINITION_NOT_REVIEWED"));
+        }
+        // Validate the actual Definition and edge. To reuse the existing
+        // runtime's other task predicates without teaching it about pickle,
+        // validate a scratch view differing only at the reviewed codec field.
+        // The view is never returned, committed or used as a port owner.
+        flow_model::definition::validate_graph(record, profile)?;
+        let mut witness = record.clone();
+        let task_index = usize::from(first["path"] != edge["from_task"]);
+        let port = witness["payload"]["tasks"][task_index]["outputs"]
+            .as_array_mut()
+            .ok_or(UNSUPPORTED)?
+            .iter_mut()
+            .find(|port| port["name"] == edge["output_name"])
+            .filter(|port| port["codec"] == "pickle" && port["codec_version"] == "1")
+            .ok_or(UNSUPPORTED)?;
+        port["codec"] = json!("json");
+        witness["record_id"] =
+            identity::content_id("definition", &witness["payload"], profile.limits)?.into();
+        workflow::validate_definition(&witness, profile)?;
+    } else {
+        workflow::validate_definition(record, profile)?;
+    }
     for task in [producer, consumer] {
         let implementation = &task["implementation"];
         if implementation["kind"] != "python"
@@ -159,19 +200,33 @@ pub fn lower_definition<'a>(
     if required_json_name(result)? != RESULT_PORT {
         return Err(UNSUPPORTED);
     }
-    let json_v1 = ObjectCodec {
+    let mut selected_codec = ObjectCodec {
         id: CodecId::Json,
         version: 1,
         max_bytes: DEFAULT_OBJECT_BYTES,
         module: None,
     };
+    let consumer_result = selected_codec.clone();
     let mut slots = BTreeMap::new();
     for output in [first_output, second_output] {
-        let name = required_json_name(output)?;
-        if name == RESULT_PORT {
+        let name = flat_name(&output["name"])?;
+        if output["optional"] != false || name == RESULT_PORT {
             return Err(UNSUPPORTED);
         }
-        slots.insert(name, json_v1.clone());
+        let (id, max_bytes) = match (reviewed_id, output["codec"].as_str()) {
+            (Some(_), Some("pickle")) if output["name"] == edge["output_name"] => {
+                (CodecId::Pickle, 32)
+            }
+            (Some(_), Some("json")) => (CodecId::Json, 8),
+            (None, Some("json")) => (CodecId::Json, DEFAULT_OBJECT_BYTES),
+            _ => return Err(UNSUPPORTED),
+        };
+        selected_codec.id = id;
+        selected_codec.max_bytes = max_bytes;
+        if !selected_codec.is_valid() {
+            return Err(UNSUPPORTED);
+        }
+        slots.insert(name, selected_codec.clone());
     }
     Ok(NamedPlan {
         definition_id,
@@ -183,7 +238,7 @@ pub fn lower_definition<'a>(
         consumer: named_task(consumer)?,
         parameter,
         selected_slot: edge["output_name"].as_str().ok_or(UNSUPPORTED)?,
-        consumer_result: json_v1,
+        consumer_result,
     })
 }
 

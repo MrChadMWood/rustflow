@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "record_type": "definition",
+  "record_id": "definition:sha256:b5e63bc2ab16c9acba4d428a7ecea79f31b68e103b3a13d1bc5642ffdbbcc9d5",
+  "payload": {
+    "dag_id": "reviewed_mixed",
+    "tasks": [
+      {
+        "path": "consumer",
+        "implementation": {
+          "kind": "python",
+          "module": "rustflow_captured",
+          "qualname": "consumer.__wrapped__",
+          "source_identity": "fingerprint:sha256:62b382d65684ea6f96beb3f8285dd62f69dae4cf00e99acb899fb9138cb1b369",
+          "environment_id": "environment:sha256:e38cc7ad6a645e7a29066de31ba77bec78a447fd11d97cb9ed54360622eb90a5"
+        },
+        "bindings": {"payload": {"kind": "output", "task_path": "producer", "output_name": "right"}},
+        "outputs": [{"name": "result", "optional": false, "codec": "json", "codec_version": "1", "schema_id": null, "managed": true}],
+        "control_rule": "all_success",
+        "effect_contract": {"kind": "OPAQUE", "adapter_id": null, "scope_id": null, "dedup_contract_id": null},
+        "dependency_contract": {
+          "mode": "OPAQUE_NONCACHEABLE",
+          "code_ids": ["fingerprint:sha256:62b382d65684ea6f96beb3f8285dd62f69dae4cf00e99acb899fb9138cb1b369"],
+          "environment_id": "environment:sha256:e38cc7ad6a645e7a29066de31ba77bec78a447fd11d97cb9ed54360622eb90a5",
+          "context_fields": [],
+          "scope_observation_ids": []
+        },
+        "configuration": {"tag": "map", "entries": {}},
+        "execution_policy_id": "policy:sha256:3824872ff76cca524cb23180f38b0aa894138ec9950f5598d2b99a47370ea704",
+        "resources": {"workers": "1", "cpu_units": "1", "memory_bytes": "67108864", "staging_bytes": "0", "log_bytes": "65536", "external": {}},
+        "mapping_id": null,
+        "partition_policy_id": null,
+        "branch_contract_id": null,
+        "continuation_contract_id": null,
+        "required_validator_ids": []
+      },
+      {
+        "path": "producer",
+        "implementation": {
+          "kind": "python",
+          "module": "rustflow_captured",
+          "qualname": "producer.__wrapped__",
+          "source_identity": "fingerprint:sha256:62b382d65684ea6f96beb3f8285dd62f69dae4cf00e99acb899fb9138cb1b369",
+          "environment_id": "environment:sha256:e38cc7ad6a645e7a29066de31ba77bec78a447fd11d97cb9ed54360622eb90a5"
+        },
+        "bindings": {},
+        "outputs": [
+          {"name": "left", "optional": false, "codec": "json", "codec_version": "1", "schema_id": null, "managed": true},
+          {"name": "right", "optional": false, "codec": "pickle", "codec_version": "1", "schema_id": null, "managed": true}
+        ],
+        "control_rule": "all_success",
+        "effect_contract": {"kind": "OPAQUE", "adapter_id": null, "scope_id": null, "dedup_contract_id": null},
+        "dependency_contract": {
+          "mode": "OPAQUE_NONCACHEABLE",
+          "code_ids": ["fingerprint:sha256:62b382d65684ea6f96beb3f8285dd62f69dae4cf00e99acb899fb9138cb1b369"],
+          "environment_id": "environment:sha256:e38cc7ad6a645e7a29066de31ba77bec78a447fd11d97cb9ed54360622eb90a5",
+          "context_fields": [],
+          "scope_observation_ids": []
+        },
+        "configuration": {"tag": "map", "entries": {}},
+        "execution_policy_id": "policy:sha256:3824872ff76cca524cb23180f38b0aa894138ec9950f5598d2b99a47370ea704",
+        "resources": {"workers": "1", "cpu_units": "1", "memory_bytes": "67108864", "staging_bytes": "0", "log_bytes": "65536", "external": {}},
+        "mapping_id": null,
+        "partition_policy_id": null,
+        "branch_contract_id": null,
+        "continuation_contract_id": null,
+        "required_validator_ids": []
+      }
+    ],
+    "edges": [{"kind": "DATA", "from_task": "producer", "output_name": "right", "to_task": "consumer", "input_name": "payload"}],
+    "parameters": {"tag": "map", "entries": {}},
+    "component_lock_ids": [],
+    "construction_observation_ids": [],
+    "schedule_id": null,
+    "partition_policy_ids": [],
+    "required_outputs": [],
+    "operational_policy_id": "policy:sha256:3824872ff76cca524cb23180f38b0aa894138ec9950f5598d2b99a47370ea704"
+  }
+}
