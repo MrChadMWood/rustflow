@@ -665,8 +665,9 @@ that projection. The fixture reads three independent schema observations:
 | Target | The independently provisioned SQLite snapshot's byte version and `PRAGMA table_xinfo` column metadata, read with a separate read-only connection. The target describes `order_id`, `units`, and `warehouse_note`, not the source or landing field names. |
 
 The pinned fixture policy converts `A-17` to integer `order_id = 17` and
-copies `quantity = 2` to `units`. The selection policy pins the exact bytes
-of the checked-in original OpenLineage `JobEvent`. The parsed declaration and
+copies `quantity = 2` to `units`. The fixture supplies a selection policy
+digest and checks the exact bytes of its checked-in OpenLineage `JobEvent`.
+Neither is read from a retained declaration record. The parsed declaration and
 in-memory preview do not report that a native run wrote the observed target
 version. A valid later event with identical lineage does not match the
 original event bytes. A real cut-3 correction and a mixed source snapshot
@@ -675,6 +676,32 @@ cut-2 request with the **same** materialization and receipt as cut 1.
 An unavailable target keeps the original source and landing evidence but
 leaves the target schema, target version and attached transform Unknown.
 No consumer confirmation is recorded.
+
+The reopened fixture also verifies why durable declaration recovery is not
+possible for this occurrence. The exact producer is
+[`inbox_capture::accept`](../../../crates/flow-cli/src/bin/local_preview/inbox_capture.rs):
+the retained invocation's definition identifies the inbox capture implementation,
+and the exact receipt's outcome binds the capture and landing-only bundle.
+The consumer is this stopped inspection fixture calling
+[`read_catalog_export_with_capture`](../../../crates/flow-store/src/native_task/catalog_read/exact_consumption.rs),
+not an admitted normalization attempt. Changing just the caller's policy digest
+to one derived from a later valid declaration resolves the **same** native
+producer, cut and landing batch, under a different selection digest. The
+fixture refuses that unbound selection before projection. Neither native read
+authenticates a declaration, and a CAS object digest alone would not supply
+the missing association.
+
+The missing input is a trusted retained link from the exact consumer
+definition or attempt and its selection (deployment, producer receipt,
+capture cut and materialization) to an immutable declaration object reference.
+[Transform lineage](../../architecture/r3.2/WORKFLOW-CASE-STUDY.md#9-transform-lineage-with-existing-metadata)
+owns the definition-to-execution evidence contract. For an admitted ordered
+consumer, the existing [native ordered recipe](#sqlite-materialization-inbox-destination)
+already retains its definition digest and exact capture recipe; inspection
+still needs that definition's authenticated declaration object reference.
+There is no such consumer record for this stopped read. Do not substitute
+latest Definition metadata, a free-standing JobEvent, or the capture
+writer's implementation digest.
 
 With a private absolute Cargo target and TMPDIR and an explicit absolute
 path to `sqlite3` (with JSON CLI output), run the Linux source-built fixture:
@@ -694,13 +721,12 @@ the cut-1 projection cannot switch the published root.
 
 This is bounded R32-J/R32-W07 evidence, not an installed path, a supported catalog
 selector or a target receipt. The test owns its disposable target file and grants
-no DDL authority. The fixture provisions its own sealed source and target
-and pins its declaration; the handoff digest is not issuer authentication.
-A deployed path still needs authorized historical source and target readers
-for exact retained versions and durable custody of the binding to the original
-transform; native acceptance alone does not provide them. Applying a preview and
-recording consumption would separately need destination authority and an exact
-effect receipt; neither follows from this inspection.
+no DDL authority. The fixture provisions its own sealed source and target.
+The handoff digest is not issuer authentication. A deployed path still needs
+independently authorized historical source and target readers for exact
+retained versions, even if it can recover the original transform declaration.
+Applying a preview and recording consumption would separately need destination
+authority and an exact effect receipt; neither follows from this inspection.
 
 #### Private timer-admitted empty capture (R32-J)
 
