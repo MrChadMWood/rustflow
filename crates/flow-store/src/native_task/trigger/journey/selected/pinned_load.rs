@@ -381,6 +381,17 @@ fn sensor_pinned_load_checks_original_pass_held_lookup() {
     exercise_sensor_load(Exercise::PassHeldLookup, None);
 }
 
+#[test]
+#[ignore = "run in the mapped orders_merge_split_roles launcher with --sensor-fresh-writer"]
+fn sensor_pinned_load_recovers_fresh_original_zero_row_receipt() {
+    assert_eq!(
+        fs::read_to_string("/merge-fixture").unwrap(),
+        "sensor fresh writer\n"
+    );
+    assert_eq!(rustix::process::geteuid().as_raw(), 0);
+    exercise_sensor_load(Exercise::FreshWriter, None);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exercise {
     Ordinary,
@@ -390,6 +401,7 @@ enum Exercise {
     OwnerRoleAssociation,
     VersionCheck,
     PassHeldLookup,
+    FreshWriter,
 }
 
 fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
@@ -398,7 +410,11 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
         exercise,
         Exercise::GatedWorker | Exercise::OwnerRoleAssociation | Exercise::PassHeldLookup
     );
-    let atomic = executes || matches!(exercise, Exercise::AtomicGated | Exercise::VersionCheck);
+    let atomic = executes
+        || matches!(
+            exercise,
+            Exercise::AtomicGated | Exercise::VersionCheck | Exercise::FreshWriter
+        );
     // Unlike the older format-specific cases, a skipped run must not be
     // mistaken for positive evidence here.
     assert_eq!(FORMAT_VERSION, 70);
@@ -481,8 +497,11 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
     let recipe = ExactCaptureRequest::from_request(&exact).unwrap();
     let original_record = recipe.canonical_json();
     let deployment = store.deployment().clone();
-    let required_check = matches!(exercise, Exercise::VersionCheck | Exercise::PassHeldLookup)
-        .then(|| atomic_handoff::required_check(materialization));
+    let required_check = matches!(
+        exercise,
+        Exercise::VersionCheck | Exercise::PassHeldLookup | Exercise::FreshWriter
+    )
+    .then(|| atomic_handoff::required_check(materialization));
     let key = if atomic {
         atomic_handoff::provision(
             &deployment,
@@ -664,6 +683,7 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
                 exercise,
                 Exercise::OwnerRoleAssociation | Exercise::PassHeldLookup
             ),
+            fresh_writer: exercise == Exercise::FreshWriter,
         });
         return;
     }

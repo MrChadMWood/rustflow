@@ -116,11 +116,22 @@ impl Writer {
         Ok(Self(target, prior))
     }
 
-    pub(super) fn apply(&mut self, binding: &Binding, payload: &[u8]) -> Result<(), Error> {
-        self.commit(binding, payload).map_err(|_| UNCONFIRMED)
+    pub(super) fn apply(
+        &mut self,
+        binding: &Binding,
+        payload: &[u8],
+        may_start: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
+        self.commit(binding, payload, may_start)
+            .map_err(|_| UNCONFIRMED)
     }
 
-    fn commit(&mut self, binding: &Binding, payload: &[u8]) -> rusqlite::Result<()> {
+    fn commit(
+        &mut self,
+        binding: &Binding,
+        payload: &[u8],
+        may_start: impl FnOnce() -> bool,
+    ) -> rusqlite::Result<()> {
         let tx = self
             .0
             .conn
@@ -139,6 +150,11 @@ impl Writer {
             .is_some()
         {
             return Ok(());
+        }
+        // A bounded handoff may have expired while acquiring the write lock
+        // or checking the exact target. Do not start its mutation in that case.
+        if !may_start() {
+            return Err(rusqlite::Error::InvalidQuery);
         }
         let changed = tx.execute(
             "INSERT INTO orders VALUES (1, ?1)

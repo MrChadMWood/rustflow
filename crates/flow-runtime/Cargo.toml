@@ -20,11 +20,18 @@ operator-observation-reader = ["rustix/time"]
 named-decoder-fixture = ["flow-store/named-decoder-fixture"]
 # Only for the separate local held-lookup proof; never enabled by default.
 sensor-held-lookup-fixture = ["flow-store/sqlite-sensor-held-reader-fixture"]
+# Separate disposable mapped writer executable; does not select a native format.
+sensor-fresh-writer-fixture = []
 
 [[example]]
 name = "sensor_held_lookup"
 path = "private/sensor_held_lookup/main.rs"
 required-features = ["sensor-held-lookup-fixture"]
+
+[[example]]
+name = "sensor_fresh_writer"
+path = "private/sensor_fresh_writer/main.rs"
+required-features = ["sensor-fresh-writer-fixture"]
 
 [lints]
 workspace = true
