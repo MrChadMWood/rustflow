@@ -295,7 +295,7 @@ impl Sparse {
         path: &std::path::Path,
         workflow: &str,
         completed: &Value,
-        (binding, active): (&str, &Snapshot<'_>),
+        (binding, active_cut): (&str, i64),
         native_environment: Option<&Value>,
     ) {
         let owner = store.stamp();
@@ -312,8 +312,8 @@ impl Sparse {
             )
             .unwrap();
         let id = materialized["record"]["record_id"].as_str().unwrap();
-        let original = Snapshot::open(path, profile).unwrap();
         if self.executable {
+            let original = Snapshot::open(path, profile).unwrap();
             mapped_execution::check(
                 self,
                 store,
@@ -325,20 +325,50 @@ impl Sparse {
             );
             return;
         }
-        let plan = |snapshot| {
+        let plan = |snapshot: &Snapshot<'_>| {
             self.with_plan(snapshot, workflow, binding, id, |plan, _, _| {
                 Ok(ports::pins::SubmissionPins::prepare(plan, profile.limits)?
                     .canonical_bytes()
                     .to_vec())
             })
         };
-        let retained = plan(&original).unwrap();
-        let readback = flow_model::json::parse(&retained, profile.limits).unwrap();
-        assert_eq!(readback["cut"], original.cut.to_string());
-        assert_eq!(
-            readback["namespace"],
-            original.summary_fields().unwrap()["workspace_id"]
+        let before_cut = before_acceptance.cut;
+        let before =
+            flow_model::json::parse(&plan(&before_acceptance).unwrap(), profile.limits).unwrap();
+        assert!(
+            before_acceptance
+                .task_completion(command)
+                .unwrap()
+                .is_some()
         );
+        assert_eq!(
+            before["invocations"][0]["asset_inputs"][0]["selection"]["slices"][0]["evidence"],
+            object!({"state":"missing"})
+        );
+        drop(before_acceptance);
+
+        let original = Snapshot::open(path, profile).unwrap();
+        let retained = plan(&original).unwrap();
+        let original_cut = original.cut;
+        let namespace = original.summary_fields().unwrap();
+
+        // Keep this actual reader open across discovery. The candidate would
+        // populate y's previously empty day, but it cannot change this cut.
+        let (successor, new_space, new_time) = self.discover_north(store);
+        assert_eq!(
+            original.asset_record(&successor),
+            Err(Error("CONTEXT_NOT_AT_CUT"))
+        );
+        assert_eq!(
+            day_window(&original, &new_time, 259200),
+            Err(Error("CONTEXT_NOT_AT_CUT"))
+        );
+        assert_eq!(plan(&original).unwrap(), retained);
+        drop(original);
+
+        let readback = flow_model::json::parse(&retained, profile.limits).unwrap();
+        assert_eq!(readback["cut"], original_cut.to_string());
+        assert_eq!(readback["namespace"], namespace["workspace_id"]);
         let inputs = &readback["invocations"][0]["asset_inputs"];
         assert_eq!(inputs.as_array().unwrap().len(), 2);
         let asset = materialized["record"]["payload"]["asset_key_id"]
@@ -380,31 +410,8 @@ impl Sparse {
             object!([selection(&self.days, &self.days_time, 1)])
         );
         assert_eq!(inputs[1]["selection"], object!({"state":"no_dependencies"}));
-        let before =
-            flow_model::json::parse(&plan(&before_acceptance).unwrap(), profile.limits).unwrap();
-        assert!(
-            before_acceptance
-                .task_completion(command)
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(
-            before["invocations"][0]["asset_inputs"][0]["selection"]["slices"][0]["evidence"],
-            object!({"state":"missing"})
-        );
-
-        // Commit discovery after capturing the cut, while the read handle
-        // stays open. The candidate would populate y's previously empty day.
-        let (successor, new_space, new_time) = self.discover_north(store);
-        assert_eq!(
-            original.asset_record(&successor),
-            Err(Error("CONTEXT_NOT_AT_CUT"))
-        );
-        assert_eq!(
-            day_window(&original, &new_time, 259200),
-            Err(Error("CONTEXT_NOT_AT_CUT"))
-        );
         let fresh = Snapshot::open(path, profile).unwrap();
+        let fresh_cut = fresh.cut;
         let fresh_window = day_window(&fresh, &new_time, 259200).unwrap();
         assert_eq!(
             fresh_window["subset"]["member_indices"],
@@ -415,25 +422,27 @@ impl Sparse {
             fresh_space["record"]["payload"]["members"][3],
             coordinate((273600, "c-north"))
         );
-        assert_eq!(plan(&original).unwrap(), retained);
         let at_new_cut = flow_model::json::parse(&plan(&fresh).unwrap(), profile.limits).unwrap();
         assert_eq!(at_new_cut["cut"], fresh.cut.to_string());
         // Even a fresh evidence cut doesn't substitute new membership for
         // the explicitly retained workflow and mapping endpoints.
         assert_eq!(at_new_cut["invocations"], readback["invocations"]);
-        // Exercise the existing condition reads before the independent replay
-        // trial so the trial does not consume these readers' finite lifetime.
+        drop(fresh);
+
         self.check_condition(
-            [active, &before_acceptance, &original, &fresh],
+            path,
+            profile,
+            [active_cut, before_cut, original_cut, fresh_cut],
             workflow,
             binding,
             id,
         );
-        let namespace = original.summary_fields().unwrap();
         let expected_cut = PortCut {
             namespace: namespace["workspace_id"].as_str().unwrap(),
-            sequence: original.cut.try_into().unwrap(),
+            sequence: original_cut.try_into().unwrap(),
         };
+        let fresh = Snapshot::open(path, profile).unwrap();
+        assert_eq!(fresh.cut, fresh_cut);
         self.with_plan(&fresh, workflow, binding, id, |plan, _, fresh_cut| {
             assert_eq!(
                 RetainedMappedInputs::verify(plan, expected_cut, &retained, profile.limits)
@@ -448,7 +457,7 @@ impl Sparse {
             Ok(())
         })
         .unwrap();
-        drop(original);
+        drop(fresh);
         // Use a new read-only connection at the original historical sequence,
         // not a transaction held across discovery. Selecting this cut is
         // fixture-only; Snapshot::open itself always opens the current cut.
@@ -533,11 +542,7 @@ impl Sparse {
             }),
             Err(Error("MAPPED_HISTORY_ANCHOR_MISMATCH"))
         );
-        for sequence in [
-            before_acceptance.cut as u64,
-            reader.cut as u64,
-            reader.cut as u64 + 1,
-        ] {
+        for sequence in [before_cut as u64, reader.cut as u64, reader.cut as u64 + 1] {
             assert_eq!(
                 reader.read_workflow_mapped_pair(MappedPairQuery {
                     at: MappedHistoryCut {
@@ -775,21 +780,31 @@ impl Sparse {
 
     fn check_condition(
         &self,
-        [active, before, accepted, fresh]: [&Snapshot<'_>; 4],
+        path: &std::path::Path,
+        profile: &OperationalProfile,
+        [active, before, accepted, fresh]: [i64; 4],
         workflow: &str,
         binding: &str,
         materialization: &str,
     ) {
         use Decision::*;
         let mut expected_slices = None;
-        for (reader, lower, expected_first) in [
-            (active, active.cut, FalseInFlight),
-            (before, active.cut, Eligible),
-            (accepted, before.cut, Eligible),
-            (fresh, accepted.cut, FalseCurrent),
+        assert!(active < before && before < accepted && accepted < fresh);
+        for (cut, lower, expected_first) in [
+            (active, active, FalseInFlight),
+            (before, active, Eligible),
+            (accepted, before, Eligible),
+            (fresh, accepted, FalseCurrent),
             // Re-read the original active cut after later writes.
-            (active, active.cut, FalseInFlight),
+            (active, active, FalseInFlight),
         ] {
+            // Condition explanations are independent of the live discovery
+            // guard. Replay the captured cut on a fresh fixture-only reader:
+            // a new operation on an old reader still expires at its opened_at
+            // plus the profile lifetime, including time spent on other cuts.
+            let mut reader = Snapshot::open(path, profile).unwrap();
+            assert_eq!(reader.cut, fresh);
+            reader.cut = cut;
             // The registered bindings specify the coverage scope. Validate the
             // full finite inventory: a point miss on member 4, which has no
             // such binding, cannot prove absence within a covered scope.
@@ -819,14 +834,14 @@ impl Sparse {
                 .collect::<Vec<_>>();
             assert_eq!(
                 visible,
-                if reader.cut >= accepted.cut {
+                if reader.cut >= accepted {
                     vec![materialization]
                 } else {
                     vec![]
                 }
             );
             self.with_plan(
-                reader,
+                &reader,
                 workflow,
                 binding,
                 materialization,
@@ -927,7 +942,7 @@ impl Sparse {
                                 }
                             );
                         }
-                        Eligible if reader.cut == accepted.cut => {
+                        Eligible if reader.cut == accepted => {
                             assert!(matches!(first.coverage, Coverage::NewlyAccepted { pin, at }
                             if pin.materialization_id() == materialization
                                 && since.sequence < at && at <= cut.sequence));
