@@ -12,6 +12,7 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from time import monotonic
 
 from local_preview import FIXTURES, ROOT, command, db_snapshot, require
 from ordinary_rerun import check_effects, install
@@ -19,6 +20,61 @@ from postgres_preview import Journey
 
 ASSET = "namespace:key"
 PAYLOAD = bytes(range(256)) * 8  # Every octet, exactly at the 2048-byte limit.
+
+
+def postgres_expected_failure(pg, label, argv, cwd, db):
+    """Capture the original attempt's frontier only on the known no-report exit."""
+    markers = {
+        "cli-bytes-root": (
+            "a_left.effect", "a_left_checked.effect", "z_right.effect",
+            "z_right_checked.effect", "producer.effect", "follower.effect",
+        ),
+        "cli-mapping": ("requested-assets",),
+    }[label]
+    started = monotonic()
+    try:
+        return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=1)
+    except AssertionError as error:
+        if str(error).startswith(
+            f"{label}: expected exit 1, got 2\nstdout: \n"
+            "stderr: flow: local engine exited with status 2; "
+            "no usable materialization report; outcome unknown,"
+        ):
+            elapsed_ms = round((monotonic() - started) * 1000)
+            # The same disposable DB is still online. Query only fixed fixture
+            # task names, states, epochs and receipt/outbox/reservation flags.
+            # Never log raw DB errors, IDs, result data, or marker contents.
+            evidence = {"command_elapsed_ms": elapsed_ms, "db": "unavailable"}
+            try:
+                evidence["markers"] = {
+                    name: (cwd / name).is_file() for name in ("source-imports", *markers)
+                }
+                evidence["db"] = json.loads(pg.admin(
+                    db, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                    "-c", "BEGIN READ ONLY",
+                    "-c", """
+                    SELECT COALESCE(json_agg(json_build_object(
+                        'task', i.task, 'epoch', i.epoch,
+                        'invocation', i.state, 'attempt', t.state,
+                        'accepted_success', a.succeeded, 'outbox_pending', o.pending,
+                        'reservation_released', r.released
+                    ) ORDER BY i.task), '[]'::json)
+                    FROM flow_native_v1.invocation i
+                    LEFT JOIN flow_native_v1.attempt t USING (run, revision, task, epoch)
+                    LEFT JOIN flow_native_v1.acceptance a
+                        ON (a.run, a.revision, a.task, a.attempt) =
+                           (i.run, i.revision, i.task, t.id)
+                    LEFT JOIN flow_native_v1.outcome_outbox o USING (commit_id)
+                    LEFT JOIN flow_native_v1.write_reservation r
+                        ON (r.run, r.revision, r.task, r.epoch) =
+                           (i.run, i.revision, i.task, i.epoch)
+                    WHERE i.task IN ('a_left', 'z_right', 'producer', 'follower')
+                    """,
+                ))
+            except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError):
+                pass  # Keep the original assertion and unknown disposition.
+            print(f"{label}: no-report evidence {json.dumps(evidence)}", file=sys.stderr)
+        raise
 
 
 def check_artifact(ref, cas):
