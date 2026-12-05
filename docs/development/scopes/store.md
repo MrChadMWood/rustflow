@@ -1147,14 +1147,94 @@ authority and finality verification.
 cargo test --offline --locked -j 1 -p flow-runtime --test protected_consumption_sqlite destination_no_change:: -- --nocapture
 ```
 
-This is a checked input/reader contract in the private fixture, not an
-installed parser, inbox delivery, or enabled merge route. The installed
-R32-J seam still needs a deployment-approved adapter and authenticated
-configuration/endpoint binding for the existing protected runner and recovery
-route. The writer must apply the installed consumer's exact pinned inputs and
-atomically retain the original receipt with its effects. The authorized
-recovery reader must verify the original result against that same authority
-without applying again. No new receipt type or repeat authority is implied.
+This is a checked input/reader contract in the private fixture, not inbox
+delivery or public dispatch. The private deployment binding below consumes
+the same selector and receipt contract.
+
+#### Private installed merge deployment binding
+
+The Linux `orders_merge_operator` sidecar is built explicitly as a
+`flow-runtime` example binary and installed separately into a disposable
+private service environment. It is not built into the stock wheel and has
+no public CLI or SDK route. It supports one exact,
+already accepted capture batch with one local artifact (at most 1 MiB), one
+pre-provisioned SQLite orders database, and an independently started
+read-only original-receipt endpoint. It does not scan for inputs or schedule
+work. The target order is the fixed singleton `id=1`; this is not a
+general-purpose merge adapter.
+
+The deployment owner invokes this entry under its service UID and supplies
+an absolute path to an owner-only regular JSON config through the existing
+private operator file boundary. **Do not delegate that config path or
+execute the binary under the service UID on an untrusted caller's behalf.**
+Only this owner provisions the config, destination identity and endpoint.
+The protected intent names the exact stable application key, scope (including
+the target incarnation), fixed input selection and materialization. Its merge
+selector is the strict JSON string shown above; the adapter, scope and complete
+singleton resource declaration must match the deployment binding. A distinct
+binding digest is SHA-256 over the JSON tuple `(adapter, deployment,
+invocation, canonical intent string, resource)` and is pinned in the
+destination. A similar-looking table or matching business row is not evidence.
+
+The three owner-controlled config shapes are concrete in
+`crates/flow-runtime/tests/local_merge_binding.rs`:
+
+- `submit` and `run` take the same `binding`, `native_db`, `merge_db`,
+  `receipt_socket`, `artifact_root`, and `exact_selection` pins. Submission
+  checks the accepted capture history. The runner rematches the native
+  planned recipe and uses the existing gated reservation and authorization.
+  The writer verifies the original input bytes before dispatch; its FULL
+  synchronous rollback-journal transaction stores the result with its
+  conditional update. Once the original receipt exists, the same operation
+  cannot execute the upsert again.
+- `serve-receipt` takes only `binding`, `merge_db` and `receipt_socket`. It
+  opens the pre-provisioned destination with SQLite `READ_ONLY`. The socket
+  lives in a `0700` service-owned directory; the server and client check the
+  same service UID using kernel peer credentials. The one-shot request
+  identifies only the configured binding; the service verifies and returns
+  only its original receipt. The protocol supplies no path, actor, proof,
+  arbitrary query or apply mode, and cannot use the inbox.
+- `reconcile` takes `binding`, `native_db`, `receipt_socket`, an exact held
+  attempt and generation, and deployment-owned `actor` and `reason`. It
+  requires the full native intent and write set before looking up the
+  receipt. There is no writer DB or artifact path in this config. Native
+  audited reconciliation atomically records consumption on the original
+  attempt, releases the hold, and emits no target materialization.
+
+For this disposable deployment, the synchronous writer is the only actor
+allowed to change the destination; neither delayed requests nor edits to
+committed receipts are supported. Keep config, DB and any journal private,
+and do not replace or roll back the DB, copy its identity to another authority,
+or transfer the socket under the same destination incarnation. The reader is
+isolated by process and API, not by a distinct OS account; neither endpoint
+provisioning by an untrusted caller nor production credentials are qualified.
+An unavailable receipt is uncertainty, not permission to repeat. Inspect
+native passive history after ambiguity, rather than repeating a resolution.
+
+Build the sidecar with `cargo build --offline --locked -j1 -p flow-runtime
+--example orders_merge_operator`. Install the sidecar outside the checkout
+and independently verify the installed executable against that exact build.
+Use a matching stock wheel built from the same committed cut and installed in
+a fresh offline Python environment (see the [installed engine
+setup](../schedule-preparation.md)). With the installed paths and a private
+absolute `TMPDIR`, run the focused subprocess fixture:
+
+```sh
+RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE=/absolute/private/orders_merge_operator \
+RUSTFLOW_TEST_STOCK_LOCAL_ENGINE=/absolute/venv/site/flow_sdk/_bin/flow-local \
+cargo test --offline --locked -j1 -p flow-runtime --test local_merge_binding -- \
+  --ignored --exact configured_merge_recovers_original_zero_row_receipt_after_lost_reply --nocapture
+```
+
+The stock wheel accepts the exact producer batch and the subsequent
+completed-empty poll but refuses an attempted merge selector.
+The private consumer applies once against a matching target with no receipt,
+loses access to the original receipt until after reopen, and reconciles the
+original zero-row receipt after the artifact store has been removed.
+The fixture checks held no-repeat, endpoint and identity refusal, no inbox
+fallback, and an unchanged destination during read-only recovery. Broader
+R32-J composition (including installed backlog discovery, ordered dispatch,
+multi-host roles, and public activation) is separate.
 
 ### Native trigger acceptance
 
