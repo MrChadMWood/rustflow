@@ -96,12 +96,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--wheel-sha256", required=True, help="from a trusted build record, not the input wheel")
-    for name in ("wheel", "source-archive", "export-dir", "out"):
+    for name in ("wheel", "source-archive"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--verify-source-only", action="store_true",
+                        help="verify the wheel/archive pair before extracting source; write nothing")
+    parser.add_argument("--export-dir", type=Path)
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.verify_source_only:
+        if args.export_dir is not None or args.out is not None:
+            parser.error("--verify-source-only does not take --export-dir or --out")
+    elif args.export_dir is None or args.out is None:
+        parser.error("installation requires --export-dir and --out")
     try:
         frontend, _ = matching_frontend(args.wheel, args.source_archive, args.commit, args.wheel_sha256)
-        install_frontend(frontend, args.export_dir, args.out)
+        if not args.verify_source_only:
+            install_frontend(frontend, args.export_dir, args.out)
     except (OSError, ValueError, EOFError, tarfile.TarError, zipfile.BadZipFile) as exc:
         parser.exit(2, f"static frontend installation refused: {exc}\n")
 

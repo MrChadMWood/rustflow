@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,15 @@ def digest(path):
 
 def artifact_hashes(paths):
     return {str(path): digest(path) for path in paths}
+
+
+def check_native_artifact(path, expected, label):
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError(f"expected trusted lowercase {label} SHA-256")
+    if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"{label} must be a regular executable file")
+    if digest(path) != expected:
+        raise ValueError(f"{label} SHA-256 mismatch")
 
 
 def check_stock(wheel, provenance, work, env):
@@ -57,14 +67,21 @@ def check_stock(wheel, provenance, work, env):
     print("Stock wheel: matching installed native member; console script refused catalog with no effects.", flush=True)
 
 
-def inspect(root, flow, helper, wheel, archive, commit, wheel_sha256):
+def inspect(root, flow, helper, wheel, archive, commit, wheel_sha256, operator_sha256, helper_sha256):
+    # Authenticate all inputs before making any output, invoking any supplied
+    # executable, or installing the wheel. A matching frontend cannot identify
+    # a native operator (it may be unchanged across many source cuts).
+    _, provenance = matching_frontend(wheel, archive, commit, wheel_sha256)
+    check_native_artifact(flow, operator_sha256, "native operator")
+    check_native_artifact(helper, helper_sha256, "native fixture helper")
+    if flow.name != "flow" or operator_sha256 in (helper_sha256, provenance["native_sha256"]):
+        raise ValueError("expected a separate installed native catalog operator")
     paths = [flow, helper, wheel, archive]
     hashes = artifact_hashes(paths)
+    root.mkdir(mode=0o700)
     (root / "artifact-sha256.json").write_text(json.dumps(hashes, indent=2) + "\n")
-    assert flow.name == "flow" and hashes[str(flow)] != hashes[str(helper)]
+    print(f"Verified source/wheel and pinned native operator/helper: {commit}", flush=True)
     try:
-        _, provenance = matching_frontend(wheel, archive, commit, wheel_sha256)
-        assert hashes[str(flow)] != provenance["native_sha256"]
         with tempfile.TemporaryDirectory(prefix="native-", dir=root) as temporary:
             work = Path(temporary)
             home = work / "home"
@@ -123,8 +140,10 @@ def inspect(root, flow, helper, wheel, archive, commit, wheel_sha256):
             shutil.copytree(seed / "http/confirmed/catalog", substituted)
             script = substituted / "source.js"
             script.write_bytes(b"x" * script.stat().st_size)
-            refused = install(archive, substituted, existing)
-            assert refused.returncode == 2 and "native export frontend mismatch: source.js" in refused.stderr, refused
+            for output in (absent, existing):
+                refused = install(archive, substituted, output)
+                assert refused.returncode == 2 and "native export frontend mismatch: source.js" in refused.stderr, refused
+            assert not absent.exists()
             assert artifact_hashes(sorted(p for p in existing.rglob("*") if p.is_file())) == prior
             print("Frontend installer: exact assets installed; wrong archive or native reader left prior output intact.")
         # Seed, native DB/CAS/inbox, pin file and wheel venv are now gone.
@@ -156,14 +175,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--wheel-sha256", required=True)
+    parser.add_argument("--operator-sha256", required=True, help="from the trusted exact-source Cargo install record")
+    parser.add_argument("--helper-sha256", required=True, help="from the same trusted fixture build")
     for name in ("wheel", "source-archive", "operator-flow", "helper", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
-    root = args.out.resolve()
-    root.mkdir(mode=0o700)
-    inspect(root, *(p.resolve(strict=True) for p in (
-        args.operator_flow, args.helper, args.wheel, args.source_archive,
-    )), args.commit, args.wheel_sha256)
+    try:
+        inspect(args.out.absolute(), *(p.absolute() for p in (
+            args.operator_flow, args.helper, args.wheel, args.source_archive,
+        )), args.commit, args.wheel_sha256, args.operator_sha256, args.helper_sha256)
+    except (OSError, ValueError) as exc:
+        parser.exit(2, f"offline catalog install refused: {exc}\n")
 
 
 if __name__ == "__main__":
