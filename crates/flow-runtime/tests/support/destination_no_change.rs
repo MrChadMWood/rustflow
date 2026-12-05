@@ -3,9 +3,15 @@
 use super::*;
 use flow_model::native_consumption::ConsumptionReconciliationHistory;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
 use std::path::Path;
 
+const ADAPTER: &str = "rustflow/private-orders-merge/v1";
+const CONFIG_REFUSED: Error = Error("MERGE_FIXTURE_CONFIG_REFUSED");
+const READER_UNAVAILABLE: Error = Error("MERGE_FIXTURE_READER_UNAVAILABLE");
 const NOT_CONFIRMED: Error = Error("MERGE_FIXTURE_UNCONFIRMED");
+const READ_RECEIPT: &str = "SELECT confirmation FROM receipts WHERE operation = ?1";
+const CONFIG: &str = r#"{"adapter":"rustflow/private-orders-merge/v1","destination_scope":"sha256:14a6c2aa171516105f1f84bb3958301b3c91c246fdb29d7ebae55a0cc39402b4","resource":"warehouse"}"#;
 
 fn target(path: &Path, body: &[u8]) -> Connection {
     let db = Connection::open(path).unwrap();
@@ -31,13 +37,8 @@ fn receipt_count(db: &Connection) -> u32 {
 }
 
 fn confirmation(intent: &ProtectedConsumptionIntent, changed: u64) -> ConsumptionConfirmation {
-    let digest = blob_digest(
-        format!(
-            "rustflow/private-orders-merge/v1\0{}\0{changed}",
-            intent.canonical_json()
-        )
-        .as_bytes(),
-    );
+    let digest =
+        blob_digest(format!("{ADAPTER}\0{}\0{changed}", intent.canonical_json()).as_bytes());
     ConsumptionConfirmation::for_intent(intent, &digest, changed).unwrap()
 }
 
@@ -118,6 +119,40 @@ impl DestinationLookup for DisconnectedWriter<'_> {
     }
 }
 
+// Enabling example for an installed recovery configuration, not a public
+// config parser or dispatcher. The caller cannot use this document to supply
+// a database path, an intent, a confirmation, or a choice to reapply.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptSelection {
+    adapter: String,
+    destination_scope: String,
+    resource: String,
+}
+
+fn select_receipt_reader<'a>(
+    config: &[u8],
+    provisioned_path: &Path,
+    intent: &'a ProtectedConsumptionIntent,
+    writes: &'a WriteSet,
+) -> Result<OriginalReader<'a>, Error> {
+    if config.len() > 1024 {
+        return Err(CONFIG_REFUSED);
+    }
+    let selection: ReceiptSelection = serde_json::from_slice(config).map_err(|_| CONFIG_REFUSED)?;
+    let [WriteScope::Resource(resource)] = writes.scopes() else {
+        return Err(CONFIG_REFUSED);
+    };
+    if selection.adapter != ADAPTER
+        || selection.destination_scope != intent.scope_digest()
+        || selection.resource != resource.as_str()
+        || !intent.scope().is_in_namespace(writes.namespace().as_str())
+    {
+        return Err(CONFIG_REFUSED);
+    }
+    OriginalReader::open(provisioned_path, intent, writes)
+}
+
 // The path and complete pins are provisioned by the private fixture, not by
 // the recovery caller. The reopened handle cannot apply or repair target data.
 struct OriginalReader<'a> {
@@ -127,25 +162,27 @@ struct OriginalReader<'a> {
 }
 
 impl<'a> OriginalReader<'a> {
-    fn open(path: &Path, intent: &'a ProtectedConsumptionIntent, writes: &'a WriteSet) -> Self {
-        Self {
-            db: Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap(),
-            intent,
-            writes,
-        }
+    fn open(
+        path: &Path,
+        intent: &'a ProtectedConsumptionIntent,
+        writes: &'a WriteSet,
+    ) -> Result<Self, Error> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| READER_UNAVAILABLE)?;
+        // Refuse an incompatible database, including an append-only inbox.
+        // Schema is only a compatibility check, not authority to trust a file.
+        db.prepare(READ_RECEIPT).map_err(|_| READER_UNAVAILABLE)?;
+        Ok(Self { db, intent, writes })
     }
 
     fn read(&self) -> Option<ConsumptionConfirmation> {
         let raw: String = self
             .db
-            .query_row(
-                "SELECT confirmation FROM receipts WHERE operation = ?1",
-                [self.intent.operation()],
-                |r| r.get(0),
-            )
+            .query_row(READ_RECEIPT, [self.intent.operation()], |r| r.get(0))
             .optional()
             .ok()??;
-        let recorded = ConsumptionConfirmation::parse_retained(&raw, WS).ok()?;
+        let recorded =
+            ConsumptionConfirmation::parse_retained(&raw, self.writes.namespace().as_str()).ok()?;
         (self.intent.matches_confirmation(&recorded)
             && recorded == confirmation(self.intent, recorded.changed_rows()))
         .then_some(recorded)
@@ -187,6 +224,8 @@ fn first_noop_merge_survives_reply_loss_and_reconciles_after_restart() {
     let load = fixture.submit(&mut store);
     let selected = store.plan_capture_inputs(&fixture.request()).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&selected, OPERATION).unwrap();
+    let reader_for =
+        |path: &Path| select_receipt_reader(CONFIG.as_bytes(), path, &intent, &fixture.writes);
     let path = fixture.root.join("orders.sqlite");
     let db = target(&path, BATCH); // Target matches before any load has run.
     assert_eq!(receipt_count(&db), 0);
@@ -213,7 +252,7 @@ fn first_noop_merge_survives_reply_loss_and_reconciles_after_restart() {
     // receipt under the same operation key may resolve the native hold.
     let other = fixture.root.join("wrong-evidence.sqlite");
     let other_db = target(&other, BATCH);
-    let mut reader = OriginalReader::open(&other, &intent, &fixture.writes);
+    let mut reader = reader_for(&other).unwrap();
     let assert_held = |store: &SqliteTaskStore| {
         assert_eq!(store.inspect_hold(&load).unwrap().as_ref(), Some(&hold));
         assert_eq!(
@@ -268,7 +307,7 @@ fn first_noop_merge_survives_reply_loss_and_reconciles_after_restart() {
             .join(fixture.artifact.local_blob_name().unwrap()),
     )
     .unwrap();
-    let mut reader = OriginalReader::open(&path, &intent, &fixture.writes);
+    let mut reader = reader_for(&path).unwrap();
     assert!(
         reader
             .lookup_original(&intent, &writes("different-target"))
@@ -308,7 +347,7 @@ fn first_noop_merge_survives_reply_loss_and_reconciles_after_restart() {
     drop(reader);
     drop(store);
     let mut store = fixture.reopen();
-    let mut reader = OriginalReader::open(&path, &intent, &fixture.writes);
+    let mut reader = reader_for(&path).unwrap();
     let completion = &accepted.receipt.completion;
     assert_eq!(completion.status, OutcomeStatus::Succeeded);
     assert_eq!(completion.outcome, request.confirmation.outcome_digest());
@@ -345,6 +384,68 @@ fn first_noop_merge_survives_reply_loss_and_reconciles_after_restart() {
     );
     assert_eq!(receipt_count(&reader.db), 1);
     assert_eq!(body(&reader.db), BATCH);
+    eprintln!(
+        "configured={CONFIG} operation={} changed_rows=0 applied={:?} \
+         destination_receipts=1 reconciled={} output_materializations=0",
+        intent.operation(),
+        intent.inputs(),
+        completion.commit,
+    );
+}
+
+#[test]
+fn receipt_selection_refuses_bad_configuration_and_append_only_inbox() {
+    use flow_store::destination_inbox::Inbox;
+
+    let (fixture, store) = Fixture::new();
+    let selected = store.plan_capture_inputs(&fixture.request()).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&selected, OPERATION).unwrap();
+    let config: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+    let missing = fixture.root.join("never-created.sqlite");
+    let select_error = |raw: &[u8], path: &Path| {
+        select_receipt_reader(raw, path, &intent, &fixture.writes)
+            .err()
+            .expect("no reader may be returned")
+    };
+    for (field, value) in [
+        ("adapter", "rustflow/destination-inbox/receipt/v1"),
+        ("destination_scope", &blob_digest(b"other target")),
+        ("resource", "other-resource"),
+        ("path", "untrusted.sqlite"),
+        ("operation", OPERATION),
+        ("mode", "apply"),
+    ] {
+        let mut refused = config.clone();
+        refused[field] = value.into();
+        assert_eq!(
+            select_error(refused.to_string().as_bytes(), &missing),
+            CONFIG_REFUSED,
+            "{field}",
+        );
+    }
+    let duplicate = CONFIG.replacen('{', &format!(r#"{{"adapter":"{ADAPTER}","#), 1);
+    for raw in [duplicate.as_bytes(), b"{}", b"{", &[b' '; 1025]] {
+        assert_eq!(select_error(raw, &missing), CONFIG_REFUSED);
+    }
+    // A correct config reaches a distinct open/compatibility check. No
+    // database is created or silently retried via the inbox code.
+    assert_eq!(
+        select_error(CONFIG.as_bytes(), &missing),
+        READER_UNAVAILABLE
+    );
+    assert!(!missing.exists());
+    let inbox_path = fixture.root.join("append-only.sqlite");
+    let inbox = Inbox::initialize(&inbox_path, &intent.scope_digest(), &fixture.writes).unwrap();
+    assert_eq!(
+        select_error(CONFIG.as_bytes(), &inbox_path),
+        READER_UNAVAILABLE
+    );
+    assert!(inbox.lookup(&intent).unwrap().is_none());
+    eprintln!(
+        "refused before open: inbox adapter, wrong scope/resource, path/operation/mode \
+         override, duplicate/missing/malformed/oversized config; valid config with \
+         absent file or append-only inbox: reader unavailable; no inbox receipt"
+    );
 }
 
 #[test]
@@ -372,7 +473,8 @@ fn changed_merge_rolls_back_without_receipt_and_lookup_retains_original_count() 
     assert_eq!(accepted.changed_rows(), 1);
     drop(db);
 
-    let mut reader = OriginalReader::open(&path, &intent, &fixture.writes);
+    let mut reader =
+        select_receipt_reader(CONFIG.as_bytes(), &path, &intent, &fixture.writes).unwrap();
     assert_eq!(body(&reader.db), BATCH);
     // The target now matches, but replay returns the original one-row count
     // rather than reevaluating the merge and reporting a zero.
