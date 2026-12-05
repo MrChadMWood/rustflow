@@ -248,6 +248,18 @@ impl SqliteTaskStore {
         request: &CaptureSelectionRequest<'_>,
         include_gaps: bool,
     ) -> Result<PendingCapturePage> {
+        let tx = self.conn.unchecked_transaction()?;
+        let page = self.read_pending_capture_page_at(&tx, request, include_gaps)?;
+        tx.commit()?;
+        Ok(page)
+    }
+
+    pub(super) fn read_pending_capture_page_at(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        request: &CaptureSelectionRequest<'_>,
+        include_gaps: bool,
+    ) -> Result<PendingCapturePage> {
         require(request.is_valid() && request.exact_inputs.is_none())?;
         let namespace = &self.deployment.namespace;
         let scope = ConsumptionScope::new(
@@ -258,10 +270,14 @@ impl SqliteTaskStore {
             request.generation,
         )
         .map_err(CommandError::Selection)?;
-        let tx = self.conn.unchecked_transaction()?;
-        // capture_batches uses this same connection and read transaction.
-        let page =
-            self.capture_batches(request.source, request.cut, request.after, request.limit)?;
+        let page = checkpoint::capture_batches(
+            tx,
+            namespace,
+            request.source,
+            request.cut,
+            request.after,
+            request.limit,
+        )?;
         let ids: Vec<_> = page
             .batches
             .iter()
@@ -283,11 +299,10 @@ impl SqliteTaskStore {
         )
         .map_err(CommandError::Selection)?;
         let gaps = if include_gaps {
-            retention_gap::read_pending(&tx, &selection)?
+            retention_gap::read_pending(tx, &selection)?
         } else {
             Vec::new()
         };
-        tx.commit()?;
         Ok(PendingCapturePage { selection, gaps })
     }
 

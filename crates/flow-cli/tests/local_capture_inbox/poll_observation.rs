@@ -1,4 +1,6 @@
 //! A fixture-local source reader, not a stock worker completion attachment.
+#[path = "poll_observation/capture_window.rs"]
+mod capture_window;
 #[path = "poll_observation/ordinary_binding.rs"]
 mod ordinary_binding;
 #[path = "../fixtures/sample_orders.rs"]
@@ -245,14 +247,14 @@ fn journey(engine: &Path, inspect_schema_with: Option<&Path>) {
         (
             &batches[0],
             &first,
-            first_receipt,
+            &first_receipt,
             &reader1,
             br#"[{"seq":1,"order":"A-17","quantity":2}]"#.as_slice(),
         ),
         (
             &batches[1],
             &corrected,
-            corrected_receipt,
+            &corrected_receipt,
             &reader2,
             br#"[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]"#.as_slice(),
         ),
@@ -285,6 +287,15 @@ fn journey(engine: &Path, inspect_schema_with: Option<&Path>) {
     }
     assert_eq!(page["batches"].as_array().unwrap().len(), 2);
     assert_eq!(page["next_after"], Value::Null);
+    let unchanged = durable_database_bytes(&db);
+    capture_window::check(
+        &store,
+        (&first, &first_receipt, &reader1),
+        (&gap, &gap_receipt),
+        (&corrected, &corrected_receipt, &reader2),
+        &cut2,
+    );
+    assert_eq!(durable_database_bytes(&db), unchanged);
     if let Some(lineage) = lineage {
         let unchanged = durable_database_bytes(&db);
         lineage.check(&store, &artifacts, &corrected, &reader2);

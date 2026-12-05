@@ -6,6 +6,8 @@ use flow_model::{
     protected_admission::MAX_WRITE_SCOPES,
 };
 
+mod capture_window;
+pub use capture_window::{CatalogCaptureWindow, CatalogCaptureWindowSelection};
 mod exact_check;
 pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
 mod exact_consumption;
