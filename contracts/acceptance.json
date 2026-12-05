@@ -951,7 +951,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" --sensor-reconcile \"$CARGO_TARGET_DIR/debug/examples/sensor_fresh_writer\"",
+        "covers": "An authenticated fresh PASS-gated sensor dispatch performs one SQLite destination application and commits the original receipt atomically. The writer exits without replying. An independent read-only peer recovers the exact receipt; a separately authenticated operator reconciles the original hold. Exact replay does not contact the destination, altered requests are refused, and cancellation during verification makes the in-flight request stale.",
+        "limitations": "Disposable local Linux test-only format-77 fixture with mapped roles and a sealed, stopped writer path. Does not qualify an installed sensor route, independent-host recovery, or general destination finality.",
+        "inputs": "Use the locked Rust test executable in $fixture and the separately built sensor_fresh_writer example with sensor-fresh-writer-fixture in an isolated CARGO_TARGET_DIR. See docs/development/scopes/store.md#disposable-fresh-first-apply-for-the-checked-root for build and mapped-namespace setup."
+      }
     },
     {
       "acceptance_id": "R32-W11",
@@ -970,7 +975,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" --sensor-reconcile \"$CARGO_TARGET_DIR/debug/examples/sensor_fresh_writer\"",
+        "covers": "The destination starts with matching rows and no receipt. Its first application changes zero rows and stores one genuine original receipt in the same SQLite transaction. After reply loss, independent receipt verification and original native reconciliation advance consumption once and append one outbox entry, without a target materialization or second apply.",
+        "limitations": "Disposable local Linux test-only format-77 and single-input SQLite merge fixture. Does not qualify grouped consumption, an installed sensor route, or arbitrary destination adapters.",
+        "inputs": "Use the locked Rust test executable in $fixture and the separately built sensor_fresh_writer example with sensor-fresh-writer-fixture in an isolated CARGO_TARGET_DIR. See docs/development/scopes/store.md#disposable-fresh-first-apply-for-the-checked-root for build and mapped-namespace setup."
+      }
     },
     {
       "acceptance_id": "R32-W12",
