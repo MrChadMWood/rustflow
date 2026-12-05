@@ -1,5 +1,9 @@
 # Local typed config: private SQLite run
 
+For explicitly nonsecret literals on the stock installed route, see the
+[ordinary typed-config example](ordinary-typed-config.md). It does not use
+this worker-provisioned mechanism.
+
 This is a source-only slice of [r3.2 §8.6](../architecture/r3.2/REVISED-PLAN.md#86-resources-io-configuration-and-integrations)
 (R32-M4-02), not public SDK syntax, a shipped launch route, or full S17
 acceptance. The private `flow-local` test harness runs one ordinary synchronous
