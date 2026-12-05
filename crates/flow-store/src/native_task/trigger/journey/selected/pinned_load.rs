@@ -369,6 +369,18 @@ fn sensor_pinned_load_checks_owner_role_association() {
     exercise_sensor_load(Exercise::OwnerRoleAssociation, None);
 }
 
+#[test]
+#[ignore = "run with the mapped orders_merge_split_roles launcher in sensor-pass-runtime mode"]
+fn sensor_pinned_load_checks_original_pass_held_lookup() {
+    assert_eq!(
+        fs::read_to_string("/merge-fixture").unwrap(),
+        "sensor association\n"
+    );
+    assert_eq!(rustix::process::geteuid().as_raw(), 0);
+    assert!(std::env::var_os("RUSTFLOW_TEST_SENSOR_HELD_LOOKUP").is_some());
+    exercise_sensor_load(Exercise::PassHeldLookup, None);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exercise {
     Ordinary,
@@ -377,13 +389,14 @@ enum Exercise {
     GatedWorker,
     OwnerRoleAssociation,
     VersionCheck,
+    PassHeldLookup,
 }
 
 fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
     let protected = exercise != Exercise::Ordinary;
     let executes = matches!(
         exercise,
-        Exercise::GatedWorker | Exercise::OwnerRoleAssociation
+        Exercise::GatedWorker | Exercise::OwnerRoleAssociation | Exercise::PassHeldLookup
     );
     let atomic = executes || matches!(exercise, Exercise::AtomicGated | Exercise::VersionCheck);
     // Unlike the older format-specific cases, a skipped run must not be
@@ -468,7 +481,7 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
     let recipe = ExactCaptureRequest::from_request(&exact).unwrap();
     let original_record = recipe.canonical_json();
     let deployment = store.deployment().clone();
-    let required_check = (exercise == Exercise::VersionCheck)
+    let required_check = matches!(exercise, Exercise::VersionCheck | Exercise::PassHeldLookup)
         .then(|| atomic_handoff::required_check(materialization));
     let key = if atomic {
         atomic_handoff::provision(
@@ -647,7 +660,10 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
             worker_cas: executes.then_some(&cas),
             version_check: required_check.as_ref().map(|slot| (slot, &cas)),
             merge_sidecar,
-            owner_role_association: exercise == Exercise::OwnerRoleAssociation,
+            owner_role_association: matches!(
+                exercise,
+                Exercise::OwnerRoleAssociation | Exercise::PassHeldLookup
+            ),
         });
         return;
     }

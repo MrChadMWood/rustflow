@@ -78,6 +78,37 @@ pub(in crate::native_task) fn valid_slot(slot: &CheckSlot) -> bool {
         && slot.subject.validate().is_ok()
 }
 
+#[cfg(all(
+    target_os = "linux",
+    any(test, feature = "sqlite-sensor-held-reader-fixture")
+))]
+pub(in crate::native_task) fn require_capture_pass(
+    tx: &Connection,
+    deployment: &Deployment,
+    selection: &flow_model::native_selection::CaptureSelection,
+    slot: &CheckSlot,
+    evaluation_commit: &str,
+) -> Result<()> {
+    require(valid_slot(slot) && valid_key(evaluation_commit))?;
+    let [selected] = selection.batches() else {
+        return Err(Rejection::Conflict.into());
+    };
+    let [materialization] = selected.batch.materializations.as_slice() else {
+        return Err(Rejection::Conflict.into());
+    };
+    if slot.subject_commit != selected.batch.commit
+        || slot.subject != materialization.check_subject()
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    let receipt =
+        lookup(tx, &deployment.namespace, evaluation_commit)?.ok_or(Rejection::Conflict)?;
+    if !passes(tx, &deployment.namespace, slot, &receipt)? {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
 /// The shared evidence predicate, not a submission or dispatch policy.
 /// The caller selects the scope and supplies a native receipt from this snapshot.
 pub(in crate::native_task) fn passes(

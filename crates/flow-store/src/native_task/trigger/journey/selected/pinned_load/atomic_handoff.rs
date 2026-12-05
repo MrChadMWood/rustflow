@@ -297,9 +297,6 @@ pub(super) fn check(fixture: Fixture<'_>) {
         recipe.as_request().cut,
     );
     drop(replay);
-    if version_check.is_some() {
-        exact_version::reserve(path, &root.id, key, load);
-    }
     if let Some(cas) = worker_cas {
         gated_worker::check(
             path,
@@ -310,6 +307,8 @@ pub(super) fn check(fixture: Fixture<'_>) {
             &wrong_destination,
             &wrong_writes,
         );
+    } else if version_check.is_some() {
+        exact_version::reserve(path, &root.id, key, load);
     }
     if let Some(binary) = merge_sidecar {
         split_role_entry::check(binary, path, root, load);

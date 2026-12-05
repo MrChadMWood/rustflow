@@ -8,10 +8,10 @@ use flow_model::{
 };
 
 pub(super) const PASS: &str = "original-pass";
-const OTHER_PASS: &str = "original-other-pass";
-const FAIL: &str = "original-fail";
-const WRONG_CONTRACT: &str = "original-pass-wrong-contract";
-const CORRECTED_PASS: &str = "corrected-pass";
+pub(super) const OTHER_PASS: &str = "original-other-pass";
+pub(super) const FAIL: &str = "original-fail";
+pub(super) const WRONG_CONTRACT: &str = "original-pass-wrong-contract";
+pub(super) const CORRECTED_PASS: &str = "corrected-pass";
 
 pub(in crate::native_task::trigger::journey::selected::pinned_load) fn required_check(
     materialization: &NativeMaterialization,

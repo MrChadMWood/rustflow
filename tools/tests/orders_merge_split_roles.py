@@ -47,14 +47,15 @@ def stage(root, source, name):
 
 
 def main():
-    runtime = len(sys.argv) == 5 and sys.argv[2] == "--sensor-runtime"
+    checked = len(sys.argv) == 5 and sys.argv[2] == "--sensor-pass-runtime"
+    runtime = checked or (len(sys.argv) == 5 and sys.argv[2] == "--sensor-runtime")
     sparse = len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
     check(
         len(sys.argv) == 3 or sparse or runtime,
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated], "
         "or the built flow_store unit test and --sensor-association "
-        "or --sensor-runtime SIDECAR HELD_LOOKUP",
+        "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP",
     )
     association = runtime or sys.argv[2] == "--sensor-association"
     check(not (association and sparse), "sensor association and sparse are separate modes")
@@ -102,7 +103,11 @@ def main():
         if association:
             test = (
                 "native_task::trigger::journey::selected::pinned_load::"
-                "sensor_pinned_load_checks_owner_role_association"
+                + (
+                    "sensor_pinned_load_checks_original_pass_held_lookup"
+                    if checked
+                    else "sensor_pinned_load_checks_owner_role_association"
+                )
             )
         elif sparse and sys.argv[3] == "--sparse-associated":
             test = "sparse_same_target_exact_owner_association"

@@ -1,7 +1,7 @@
 //! Private admission evidence for the selected capture, never a worker grant.
 
 use super::*;
-use crate::native_task::{InvocationId, lookup, materialization::version_check_gate};
+use crate::native_task::{InvocationId, materialization::version_check_gate};
 use flow_model::{native_selection::CaptureSelection, result_bundle::CheckSlot};
 
 pub(in crate::native_task::trigger) struct ExactPass<'a> {
@@ -17,26 +17,13 @@ impl<'a> ExactPass<'a> {
         slot: &'a CheckSlot,
         evaluation_commit: &'a str,
     ) -> Result<Self> {
-        require(
-            version_check_gate::valid_slot(slot)
-                && flow_model::native_task::valid_key(evaluation_commit),
+        version_check_gate::require_capture_pass(
+            tx,
+            deployment,
+            selection,
+            slot,
+            evaluation_commit,
         )?;
-        let [selected] = selection.batches() else {
-            return Err(Rejection::Conflict.into());
-        };
-        let [materialization] = selected.batch.materializations.as_slice() else {
-            return Err(Rejection::Conflict.into());
-        };
-        if slot.subject_commit != selected.batch.commit
-            || slot.subject != materialization.check_subject()
-        {
-            return Err(Rejection::Conflict.into());
-        }
-        let receipt =
-            lookup(tx, &deployment.namespace, evaluation_commit)?.ok_or(Rejection::Conflict)?;
-        if !version_check_gate::passes(tx, &deployment.namespace, slot, &receipt)? {
-            return Err(Rejection::Conflict.into());
-        }
         Ok(Self {
             slot,
             evaluation_commit,
