@@ -8,6 +8,8 @@ use flow_model::{
 
 mod exact_check;
 pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
+#[cfg(test)]
+mod daily_predecessor_fixture;
 mod exact_consumption;
 pub use exact_consumption::{
     CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
