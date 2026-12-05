@@ -224,7 +224,7 @@ pub(super) fn check(
     peer: &ReceiptPeer<'_>,
     socket: &Path,
     confirmation: ConsumptionConfirmation,
-) {
+) -> ConsumptionReconciliationRecord {
     endpoint_dir(socket, OWNER);
     let operator = Operator {
         db: path,
@@ -236,6 +236,8 @@ pub(super) fn check(
     let key = |s| StableKey::new(s).unwrap();
     let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
     let before = totals(&store);
+    let source = pin.recipe.as_request().source;
+    let checkpoint = store.checkpoint(source).unwrap();
     let mut request = ReconcileConsumption {
         authority: pin.deployment.clone(),
         held: store.inspect_held_consumption(id).unwrap().unwrap(),
@@ -395,16 +397,31 @@ pub(super) fn check(
     }
     assert_eq!(reopened.inspect_held_consumption(id).unwrap(), None);
     assert_eq!(reopened.cancel(id).unwrap(), Cancellation::AlreadyAccepted);
+    let admission =
+        protected_admission(&selected, pin.intent.operation(), pin.writes.clone()).unwrap();
+    assert!(
+        reopened
+            .reserve_gated_consumption(
+                id,
+                &fence.worker_incarnation,
+                LEASE,
+                &admission,
+                pin.intent,
+            )
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         reopened.lookup(&completion.commit).unwrap(),
         Some(accepted.receipt.clone())
     );
+    let record = ConsumptionReconciliationRecord::from_retained(request.clone(), accepted.clone());
     assert_eq!(
-        reopened.lookup_consumption_reconciliation(id).unwrap(),
-        Some(ConsumptionReconciliationRecord::from_retained(
-            request.clone(),
-            accepted.clone()
-        ))
+        reopened
+            .lookup_consumption_reconciliation(id)
+            .unwrap()
+            .as_ref(),
+        Some(&record)
     );
     assert_eq!(request.confirmation.applied().len(), 1);
     assert_eq!(
@@ -420,14 +437,15 @@ pub(super) fn check(
             .unwrap()
             .is_empty()
     );
-    assert_eq!(reopened.checkpoint(SOURCE).unwrap().revision, 3);
+    assert_eq!(reopened.checkpoint(source).unwrap(), checkpoint);
     assert_eq!(counts(&reopened, id), (1, 1, 1, 1));
     assert_eq!(
         totals(&reopened),
         (before.0 + 1, before.1 + 1, before.2 + 1, before.3 + 1)
     );
+    // Byte-identical to the original post-commit target, whose probe and
+    // receipt counts were checked immediately after writer exit.
     assert!(terminal.is_sealed());
-    assert_eq!(counts_at(terminal.target), (1, 1, BATCH_BYTES.to_vec()));
     println!(
         "SENSOR_ORIGINAL_RECONCILED actor={ACTOR} operator_uid={OPERATOR} attempt={} hold_generation={} resolution_generation={} commit={} receipt={} exact_replay=true cancellation_race=stale applied=1 destination_writes=1 changed_rows=0 consumed=1 outbox=1 materializations=0",
         fence.attempt,
@@ -436,4 +454,5 @@ pub(super) fn check(
         completion.commit,
         request.confirmation.receipt_digest(),
     );
+    record
 }

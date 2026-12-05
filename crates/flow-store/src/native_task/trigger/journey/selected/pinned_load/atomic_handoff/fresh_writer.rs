@@ -7,8 +7,8 @@ use crate::native_task::{
 };
 use flow_model::{
     native_consumption::{
-        ConsumptionConfirmation, DestinationEvidence, GatedConsumptionCommands,
-        ProtectedConsumptionCommands, ProtectedConsumptionIntent,
+        ConsumptionConfirmation, ConsumptionReconciliationRecord, DestinationEvidence,
+        GatedConsumptionCommands, ProtectedConsumptionCommands, ProtectedConsumptionIntent,
     },
     native_task::{Admission, Cancellation, ReadyPage, Recovery},
     protected_admission::ProtectedAdmission,
@@ -305,6 +305,7 @@ fn refuse_expired(
     root: &Invocation,
     deployment: &Deployment,
     worker: &str,
+    payload: &[u8],
 ) {
     let writer = child(WRITER, "writer", config)
         .stderr(Stdio::piped())
@@ -325,7 +326,7 @@ fn refuse_expired(
             attempt: "expired-fixture".into(),
         },
         expires_at_ms: 0,
-        payload: BATCH_BYTES.to_vec(),
+        payload: payload.to_vec(),
     };
     stream
         .write_all(&serde_json::to_vec(&expired).unwrap())
@@ -386,13 +387,14 @@ impl ReceiptPeer<'_> {
     }
 }
 
-pub(super) fn check(
+pub(in crate::native_task::trigger) fn check(
     path: &Path,
     root: &Invocation,
     key: &str,
     load: Load<'_>,
     cas: &LocalArtifacts,
-) {
+    target_baseline: &[u8],
+) -> Option<ConsumptionReconciliationRecord> {
     let reconcile = std::env::var_os("RUSTFLOW_TEST_SENSOR_RECONCILE").is_some();
     let lease_ms = if reconcile { RACE_LEASE } else { LEASE };
     let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
@@ -407,6 +409,16 @@ pub(super) fn check(
         .plan_protected_inputs(&load.recipe.as_request())
         .unwrap();
     let materialization = &selected.batches()[0].batch.materializations[0];
+    // Dispatch the bytes verified from the exact selected CAS reference, not
+    // the known fixture bytes that provision an equal existing target row.
+    let payload = cas
+        .read_verified(
+            &materialization.artifact,
+            target_baseline.len() as u64,
+            deadline(),
+        )
+        .unwrap();
+    assert_eq!(payload, target_baseline);
     let slot = load.required_check.unwrap();
     let worker = store.register_worker("checked-destination-worker").unwrap();
     let scratch = Scratch::new("fresh-writer");
@@ -468,7 +480,7 @@ pub(super) fn check(
         ).unwrap();
         conn.execute("INSERT INTO merge_binding VALUES (1, ?1)", [&identity])
             .unwrap();
-        conn.execute("INSERT INTO orders VALUES (1, ?1)", [BATCH_BYTES])
+        conn.execute("INSERT INTO orders VALUES (1, ?1)", [target_baseline])
             .unwrap();
         conn.execute("UPDATE apply_probe SET n = 0", []).unwrap();
     }
@@ -483,7 +495,7 @@ pub(super) fn check(
         "target_inode": target_pin.ino(), "owner_socket": owner_socket,
     });
     let commitment = write_config(&config, &provision, WRITER);
-    assert_eq!(counts_at(&target), (0, 0, BATCH_BYTES.to_vec()));
+    assert_eq!(counts_at(&target), (0, 0, target_baseline.to_vec()));
 
     // A substituted but applicable PASS pin is not the owner's provision.
     // This authenticated writer gets no grant, no payload, and no target call.
@@ -495,7 +507,7 @@ pub(super) fn check(
     drop(crossed);
     assert!(!rejected.wait().unwrap().success());
     assert_eq!(counts(&store, &root.id), (1, 1, 1, 0));
-    assert_eq!(counts_at(&target), (0, 0, BATCH_BYTES.to_vec()));
+    assert_eq!(counts_at(&target), (0, 0, target_baseline.to_vec()));
     assert!(!receipt_socket.exists());
 
     provision["evaluation_commit"] = json!(exact_version::PASS);
@@ -507,8 +519,9 @@ pub(super) fn check(
         root,
         load.deployment,
         &worker,
+        &payload,
     );
-    assert_eq!(counts_at(&target), (0, 0, BATCH_BYTES.to_vec()));
+    assert_eq!(counts_at(&target), (0, 0, target_baseline.to_vec()));
     assert!(!receipt_socket.exists());
     let mut writer = child(WRITER, "writer", &config).spawn().unwrap();
     let mut stream = accept(&listener);
@@ -521,13 +534,7 @@ pub(super) fn check(
         acknowledged: &acknowledged,
         load,
         selected: &selected,
-        payload: cas
-            .read_verified(
-                &materialization.artifact,
-                BATCH_BYTES.len() as u64,
-                deadline(),
-            )
-            .unwrap(),
+        payload,
         spent: None,
         saw_eof: false,
     };
@@ -563,7 +570,7 @@ pub(super) fn check(
     );
     assert!(session.saw_eof && session.stream.is_none() && acknowledged.take().is_none());
     let fence = session.spent.unwrap();
-    assert_eq!(counts_at(&target), (1, 1, BATCH_BYTES.to_vec()));
+    assert_eq!(counts_at(&target), (1, 1, target_baseline.to_vec()));
     assert_eq!(counts(&store, &root.id), (1, 1, 1, 1));
     assert!(!GatedConsumptionCommands::authorize_gated_dispatch(&mut store, &fence).unwrap());
     let terminal = if reconcile {
@@ -623,7 +630,7 @@ pub(super) fn check(
     assert!(load.intent.matches_confirmation(&confirmation));
     assert_eq!(confirmation.applied(), load.intent.inputs());
     assert_eq!(confirmation.changed_rows(), 0);
-    assert_eq!(counts_at(&target), (1, 1, BATCH_BYTES.to_vec()));
+    assert_eq!(counts_at(&target), (1, 1, target_baseline.to_vec()));
     assert_eq!(
         reader.inspect_held_consumption(&root.id).unwrap(),
         Some(held)
@@ -648,7 +655,7 @@ pub(super) fn check(
         confirmation.receipt_digest(),
     );
     drop(reader);
-    if let Some(terminal) = &terminal {
+    terminal.as_ref().map(|terminal| {
         reconcile::check(
             path,
             &pin,
@@ -657,8 +664,8 @@ pub(super) fn check(
             &receipt_peer,
             &scratch.path().join("a/s"),
             confirmation,
-        );
-    }
+        )
+    })
 }
 
 #[derive(Serialize)]

@@ -12,13 +12,13 @@ use flow_model::{
     result_bundle::{CheckedOutputContract, NativeMaterialization, ProposedCheck},
 };
 
-pub(super) const PASS: &str = "original-pass";
+pub(in crate::native_task::trigger) const PASS: &str = "original-pass";
 pub(super) const OTHER_PASS: &str = "original-other-pass";
 pub(super) const FAIL: &str = "original-fail";
 pub(super) const WRONG_CONTRACT: &str = "original-pass-wrong-contract";
 pub(super) const CORRECTED_PASS: &str = "corrected-pass";
 
-pub(in crate::native_task::trigger::journey::selected::pinned_load) fn required_check(
+pub(in crate::native_task::trigger) fn required_check(
     materialization: &NativeMaterialization,
 ) -> CheckSlot {
     CheckSlot {
@@ -37,7 +37,7 @@ pub(super) fn attachments(store: &SqliteTaskStore) -> i64 {
         .unwrap()
 }
 
-pub(super) fn prepare(
+pub(in crate::native_task::trigger) fn prepare(
     store: &mut SqliteTaskStore,
     cas: &LocalArtifacts,
     id: &InvocationId,
@@ -138,8 +138,8 @@ fn evaluate(
     let contract = CheckedOutputContract::new(outputs, vec![slot.clone()]).unwrap();
     let evaluator = Invocation {
         id: InvocationId {
-            // Evaluate in the already existing capture run; no synthetic
-            // predecessor or second sensor load/run.
+            // Give the evaluator a stable run identity without changing the
+            // capture receipt's invocation or creating a second load root.
             run: slot.subject_commit.clone(),
             revision: "v1".into(),
             task: commit.into(),
@@ -163,7 +163,7 @@ fn evaluate(
         verdict,
     };
     let bundle = ResultBundle::new(
-        RESTART_WORKSPACE,
+        &store.deployment().namespace,
         ProposedOutcome::Succeeded {
             returned: None,
             outputs: vec![OutputEvidence {

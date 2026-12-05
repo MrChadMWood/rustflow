@@ -7,7 +7,7 @@ use crate::native_task::{
 };
 
 mod installed_capture;
-mod pinned_load;
+pub(in crate::native_task::trigger) mod pinned_load;
 
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)

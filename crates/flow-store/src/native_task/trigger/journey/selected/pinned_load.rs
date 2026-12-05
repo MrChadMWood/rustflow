@@ -12,7 +12,7 @@ use flow_model::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU64, os::unix::fs::PermissionsExt};
 
-mod atomic_handoff;
+pub(in crate::native_task::trigger) mod atomic_handoff;
 mod protected_handoff;
 
 const SOURCE: &str = "orders";
