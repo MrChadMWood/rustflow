@@ -56,6 +56,14 @@ cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
   --bin flow --root "$OPERATOR_INSTALL"
 ```
 
+Use a fresh prefix. For a local archive rather than a trusted checkout, follow
+the [offline install transcript](installed-consumption-fixture.md#reproduce-offline):
+authenticate the matching archive before extracting it; record the installed
+operator SHA-256 from that controlled build and check it before export.
+The wheel hash authenticates the companion source, not a prebuilt catalog
+operator. Refuse a mismatched binary; do not fall back to the stock wheel's
+`flow` or replace a working prefix.
+
 Keep the two prefixes distinct and invoke the native executable by absolute
 path. This is a source-based local install, not a published Cargo crate or
 portable native release package. The native CLI embeds the four exact
@@ -69,6 +77,8 @@ diagnostic and does not exercise this catalog route.
 Use the installed exporter with a local operator-provisioned selection:
 
 ```sh
+printf '%s  bin/flow\n' "$TRUSTED_OPERATOR_SHA256" |
+  (cd "$OPERATOR_INSTALL" && sha256sum --strict --check -) || exit 1
 mkdir snapshot
 "$OPERATOR_INSTALL/bin/flow" catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
   --exact-consumption selection.json --json
@@ -156,6 +166,9 @@ provenance and exact source archive identity, then reads only the four
 allowlisted frontend files without extracting the source tree. It checks their
 bytes against the regular files in the native export. A mismatch refuses
 before creating output; an existing destination is never reused or replaced.
+Before a separate native source build, use the same command with
+`--verify-source-only` in place of `--export-dir` and `--out` to check the
+artifact pair without reading an export or writing anything.
 Keep staging offline until it is complete; discard an incomplete fresh
 directory after a local interruption.
 

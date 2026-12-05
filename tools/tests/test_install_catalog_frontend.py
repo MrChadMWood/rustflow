@@ -59,13 +59,31 @@ class InstallCatalogFrontend(unittest.TestCase):
             package.writestr("flow_sdk/_bin/flow-local", b"not an executable")
         return sha(self.wheel)
 
-    def run_installer(self, pin=None):
+    def run_installer(self, pin=None, options=None):
+        if options is None:
+            options = ["--export-dir", self.export, "--out", self.out]
         return subprocess.run(
             [sys.executable, "-I", self.script, "--commit", COMMIT, "--wheel", self.wheel,
-             "--wheel-sha256", self.pin if pin is None else pin, "--source-archive", self.archive,
-             "--export-dir", self.export, "--out", self.out],
+             "--wheel-sha256", self.pin if pin is None else pin, "--source-archive", self.archive, *options],
             cwd=self.root, capture_output=True, text=True, timeout=10,
         )
+
+    def test_source_preflight_needs_no_export_and_writes_nothing(self):
+        shutil.rmtree(self.export)
+        before = set(self.root.iterdir())
+        options = ["--verify-source-only"]
+        result = self.run_installer(options=options)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(set(self.root.iterdir()), before)
+        result = self.run_installer(options=[*options, "--out", self.out])
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn("does not take", result.stderr)
+        with self.archive.open("ab") as stream:
+            stream.write(b"substituted archive")
+        result = self.run_installer(options=options)
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn("source archive SHA-256 mismatch", result.stderr)
+        self.assertEqual(set(self.root.iterdir()), before)
 
     def expect_refusal(self, text, *, pin=None):
         result = self.run_installer(pin)
