@@ -345,6 +345,11 @@ fn sensor_pinned_load_authorizes_only_original_gated_attempt() {
 }
 
 #[test]
+fn sensor_pinned_load_requires_exact_capture_pass_before_reservation() {
+    exercise_sensor_load(Exercise::VersionCheck, None);
+}
+
+#[test]
 #[ignore = "requires an exact-built orders_merge_operator and a private TMPDIR under a non-root UID"]
 fn sensor_pinned_load_refuses_split_role_stock_entry() {
     let binary = std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap();
@@ -359,11 +364,15 @@ enum Exercise {
     Lookalike,
     AtomicGated,
     GatedWorker,
+    VersionCheck,
 }
 
 fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
     let protected = exercise != Exercise::Ordinary;
-    let atomic = matches!(exercise, Exercise::AtomicGated | Exercise::GatedWorker);
+    let atomic = matches!(
+        exercise,
+        Exercise::AtomicGated | Exercise::GatedWorker | Exercise::VersionCheck
+    );
     // Unlike the older format-specific cases, a skipped run must not be
     // mistaken for positive evidence here.
     assert_eq!(FORMAT_VERSION, 70);
@@ -446,10 +455,17 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
     let recipe = ExactCaptureRequest::from_request(&exact).unwrap();
     let original_record = recipe.canonical_json();
     let deployment = store.deployment().clone();
+    let required_check = (exercise == Exercise::VersionCheck)
+        .then(|| atomic_handoff::required_check(materialization));
     let key = if atomic {
-        atomic_handoff::provision(&deployment, &recipe, destination.as_ref().unwrap())
-            .request_key(&cut.digest().unwrap())
-            .unwrap()
+        atomic_handoff::provision(
+            &deployment,
+            &recipe,
+            destination.as_ref().unwrap(),
+            required_check.as_ref(),
+        )
+        .request_key(&cut.digest().unwrap())
+        .unwrap()
     } else {
         LOAD_KEY.into()
     };
@@ -616,6 +632,7 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
             destination: destination.as_ref().unwrap(),
             correction: &corrected_exact,
             worker_cas: (exercise == Exercise::GatedWorker).then_some(&cas),
+            version_check: required_check.as_ref().map(|slot| (slot, &cas)),
             merge_sidecar,
         });
         return;

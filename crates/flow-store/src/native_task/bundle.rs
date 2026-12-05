@@ -236,8 +236,15 @@ impl SqliteTaskStore {
         conn: &rusqlite::Connection,
         commit: &str,
     ) -> Result<Option<ResultBundle>> {
-        if super::named_returns::read_accepted(conn, commit, &self.deployment.namespace)?.is_some()
-        {
+        Self::read_bundle_at(conn, &self.deployment.namespace, commit)
+    }
+
+    pub(super) fn read_bundle_at(
+        conn: &rusqlite::Connection,
+        namespace: &str,
+        commit: &str,
+    ) -> Result<Option<ResultBundle>> {
+        if super::named_returns::read_accepted(conn, commit, namespace)?.is_some() {
             return Ok(None);
         }
         let stored = conn
@@ -257,7 +264,6 @@ impl SqliteTaskStore {
         else {
             return Ok(None);
         };
-        let namespace = &self.deployment.namespace;
         if super::late_report::is_pin(&pin) {
             if !succeeded
                 || !uncaptured
