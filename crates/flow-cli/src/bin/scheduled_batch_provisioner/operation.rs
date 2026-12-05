@@ -281,7 +281,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         || config
             .wake
             .as_ref()
-            .is_some_and(|wake| wake.observed_utc != DAY)
+            .is_some_and(|wake| !wake.is_valid() || wake.observed_utc != DAY)
         || !std::fs::symlink_metadata(directory).is_ok_and(|meta| meta.mode() & 0o777 == 0o700)
     {
         return Err(CONFIG);

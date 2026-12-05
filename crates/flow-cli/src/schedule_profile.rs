@@ -1,11 +1,11 @@
 //! Shared parser for the unchanged owner-private v1 schedule profile.
-use super::private_operator_config::{read_private_config, validate_private_database};
-use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec};
+use crate::private_operator_config::{read_private_config, validate_private_database};
+use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS};
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
     native_task::{Deployment, valid_key},
-    native_trigger::CatalogTaskCut,
+    native_trigger::{CatalogTaskCut, MAX_TRIGGER_REQUESTS},
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,17 @@ pub(super) struct Wake {
     // Optional for manual callers; a one-shot owner pins the revision at
     // designation time. This narrows the manual command, not its authority.
     pub(super) expected_cursor_revision: Option<i64>,
+}
+
+impl Wake {
+    pub(super) fn is_valid(&self) -> bool {
+        (1..=MAX_TRIGGER_REQUESTS).contains(&self.page_days)
+            && self.after_revision >= 0
+            && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&self.evaluation_limit)
+            && self
+                .expected_cursor_revision
+                .is_none_or(|revision| revision >= 0)
+    }
 }
 
 impl Config {

@@ -1,13 +1,10 @@
 //! One trusted operator invocation, no clock discovery, scheduler or worker.
 #[path = "schedule_profile.rs"]
 mod schedule_profile;
-use flow_core::schedule::{
-    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, ScheduleAdmission, ScheduleWake,
-};
+use flow_core::schedule::{DailyCivilSchedule, ScheduleAdmission, ScheduleWake};
 use flow_model::{
     Error,
     native_task::{InvocationId, TaskCommands, valid_key},
-    native_trigger::MAX_TRIGGER_REQUESTS,
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
@@ -17,7 +14,7 @@ use flow_store::{
     },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
-use schedule_profile::{Config, INVALID};
+use schedule_profile::{Config, INVALID, Wake};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
@@ -79,16 +76,7 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     let wake = matches!(operation, Operation::Wake);
     let uid = rustix::process::geteuid().as_raw();
     let config = Config::read(path, uid)?;
-    if wake
-        && !config.wake.as_ref().is_some_and(|wake| {
-            (1..=MAX_TRIGGER_REQUESTS).contains(&wake.page_days)
-                && wake.after_revision >= 0
-                && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&wake.evaluation_limit)
-                && wake
-                    .expected_cursor_revision
-                    .is_none_or(|revision| revision >= 0)
-        })
-    {
+    if wake && !config.wake.as_ref().is_some_and(Wake::is_valid) {
         return Err(INVALID);
     }
     let deployment = config.deployment();
@@ -176,7 +164,7 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
             })),
         })
     } else {
-        let input = config.wake.ok_or(INVALID)?;
+        let input = config.wake.as_ref().ok_or(INVALID)?;
         let cursor = store
             .trigger_cursor(schedule.trigger())
             .map_err(|_| Error("DAILY_OPERATOR_CURSOR_READ"))?;
