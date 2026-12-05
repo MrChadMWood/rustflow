@@ -371,7 +371,10 @@ impl Rules {
                         "requested":rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
                         "campaign_execution":"not_started","campaign_checks":"not_evaluated",
                     });
-                    if expected_cut["sequence"] != cut.sequence.to_string()
+                    if expected_cut["sequence"]
+                        .as_str()
+                        .and_then(|sequence| sequence.parse::<u64>().ok())
+                        != Some(cut.sequence)
                         || expected_cut["namespace"] != cut.namespace
                     {
                         return Err(Error("BACKFILL_CUT_MISMATCH"));
