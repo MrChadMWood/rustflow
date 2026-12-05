@@ -71,6 +71,9 @@ mod recovery;
 #[path = "store.rs"]
 mod store;
 #[cfg(test)]
+#[path = "trigger_launch.rs"]
+mod trigger_launch;
+#[cfg(test)]
 #[path = "typed_config.rs"]
 mod typed_config;
 #[path = "wire.rs"]
