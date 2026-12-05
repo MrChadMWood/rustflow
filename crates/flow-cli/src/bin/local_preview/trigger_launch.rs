@@ -1,6 +1,6 @@
 //! Private SQLite composition: one admitted daily root, no submission path.
 
-pub(crate) use super::Scalar;
+pub(crate) use super::wire::Scalar;
 use super::{
     AttemptResult, Entry, Error, Graph, Plan, Preparation, Result, WireValue, child, execute,
     failed_outcome, output_contract,

@@ -83,7 +83,7 @@ use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
 use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 
 #[derive(Debug)]
-enum Error {
+pub(crate) enum Error {
     Usage,
     #[cfg(feature = "sqlite-deferral-package-candidate")]
     DeferralPackage,
