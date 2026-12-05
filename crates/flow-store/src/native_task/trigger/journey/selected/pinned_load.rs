@@ -355,7 +355,7 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         allowed: &allowed,
     })
     .unwrap();
-    let fence = claim(&mut store, &worker, &selection);
+    let fence = claim(&mut store, &worker, selection.invocation());
     let (completion, bundle) = offer(&cas, &fence, EVALUATOR_COMMIT, &allowed);
     selection
         .complete(
