@@ -1,5 +1,8 @@
 //! Installed development fixture, not a launcher for caller-supplied code.
 
+#[path = "trigger_launch_wheel/empty_capture.rs"]
+mod empty_capture;
+
 use crate::private_operator_config::{read_private_config, read_private_file};
 use crate::runner::trigger_launch::{MAX_RETAINED_BYTES, PreparedRoot, Scalar};
 use crate::schedule_operator::with_retained_admission;
@@ -67,6 +70,10 @@ impl Binding {
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
         [mode, path] if mode == "cut" => cut(Path::new(path)),
+        [mode, path] if mode == "cut-empty" => empty_capture::cut(Path::new(path)),
+        [mode, path] if mode == "launch-empty" || mode == "resolve-empty" => {
+            empty_capture::execute(Path::new(path), mode == "launch-empty")
+        }
         [mode, path] if mode == "launch" || mode == "resolve" => {
             let binding = Binding::read(Path::new(path))?;
             with_retained_admission(

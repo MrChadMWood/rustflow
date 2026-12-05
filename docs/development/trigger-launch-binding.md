@@ -2,8 +2,10 @@
 
 This Linux SQLite bridge connects one admitted daily occurrence to the
 ordinary Python task worker. The source fixture and the fixed private wheel
-fixture below use the same bridge. Neither adds public timer behavior, a
-store format, or dispatch permission to schedule inspection or resolution.
+fixture below use the same scalar bridge. The wheel fixture also has a separate
+fixed [completed-empty handoff](#matching-wheel-completed-empty-handoff).
+Neither adds public timer behavior, a store format, or dispatch permission to
+schedule inspection or resolution.
 
 ## Checked handoff
 
@@ -81,7 +83,7 @@ evaluation independently of the wake reply, and pins the binding before the
 notification. A subsequent **separately invoked** native fixture takes the
 original private handoff and claims only its admitted root.
 
-The hidden native `__daily_root_wheel_fixture` has three bounded actions:
+The hidden native `__daily_root_wheel_fixture` has three scalar actions:
 `cut` on an owner-private retained scalar map, and `launch` / `resolve` on
 an owner-private v1 binding (`schedule_profile`, `retained_inputs`,
 `evaluation_id`, `request_key`). It supports only the compiled synthetic
@@ -135,3 +137,67 @@ durable commits, not an injected storage/commit failure. It does not qualify a
 crash between dispatch and commit, process termination or worker handoff,
 production clock/identity provisioning, deployed scheduling, PostgreSQL,
 restore, or the capture workflow.
+
+## Matching-wheel completed-empty handoff
+
+The same hidden wheel fixture has separate `cut-empty`, `launch-empty` and
+`resolve-empty` actions for **one** fixed `sample-orders-v1` poll: the initial
+source checkpoint and sealed interval `(0, 1]` for the same `daily` tick
+`86400` and fixture namespace. It does not execute the scalar worker, accept
+caller code or turn any Python return value into capture. The compiled native
+reader supports only the fixed v1 columns and an explicit empty changes array.
+
+The owner provisions a private v1 poll file (`version`, `snapshot_digest`)
+and installs the corresponding regular owner-private `sample-orders.json`
+next to the disposable database. `cut-empty` reads only the poll file. Its
+catalog cut pins the compiled reader policy, deterministic original run and
+task, exact snapshot digest, predecessor revision, expected cursor/window/schema,
+and explicit-empty output contract. The owner separately provisions a private
+v1 binding (`schedule_profile`, `poll`, `evaluation_id`, `request_key`).
+The timer calls the existing installed schedule command; it does not invoke
+the launch action. A separate `launch-empty` process checks the retained
+admission under the active deployment and compares the full cut before
+registering a worker. No supplied descriptor, ready-list entry, or timer
+response is a claim or completion grant.
+
+On that epoch-one native claim, the reader opens and checks the actual source
+file (at most 4 KiB, no symlink or non-regular file), outside the SQLite write
+transaction. The verified snapshot is required before `complete_empty_capture`;
+this atomic command checks the live fence and source revision. An unsupported
+schema, changed seal, nonempty array, missing file or mismatched digest leaves
+no accepted outcome. The native hold-on-loss policy applies; the fixture has no
+retry, recovery sweep or scalar fallback. This byte bound is not a hard I/O
+deadline.
+
+`resolve-empty` does not open the source or claim. It joins the receipt selected
+by the original invocation to the pinned source revision, window and exact
+capture outcome digest, and checks the original deployment, epoch and attempt
+commit. An ordinary receipt, even on the exact raw catalog root, is not capture.
+The raw cut still lacks a store-level scalar prohibition against a separate
+trusted native writer; the fixture's dispatch and resolver enforce the
+disjoint contracts, not a new shared writer policy. A missing receipt is
+inconclusive, not permission to poll again.
+
+With the same independently verified wheel and three `RF_M405_*` variables
+as above, run the matching-wheel case:
+
+```sh
+cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+  installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll \
+  -- --ignored --exact --test-threads=1
+```
+
+The test discards timer and completion replies, then removes the source and
+resolves the original durable receipt in a fresh process. It checks stable
+admission and one task/attempt, one source advance, no landing materialization,
+and no changes on passive reopen. Separate disposable controls cover an
+alternate snapshot and re-pin, a changed seal/window, nonempty input, raw
+scalar success, a digest-only success without a capture record, and a
+cancelled attempt fence. A source-built enabling check
+(`installed_empty_capture::native_timer_checks_private_empty_handoff`) uses a
+source shim instead; it is not evidence that a wheel accepted capture.
+
+This is an owner-provisioned SQLite fixture, not public capture or an installed
+timer service. It does not cover arbitrary source windows, nonempty output,
+Python worker-output authority, production provisioning, loss during commit,
+or destination/consumption effects.

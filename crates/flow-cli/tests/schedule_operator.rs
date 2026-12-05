@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+#[path = "schedule_operator/installed_empty_capture.rs"]
+mod installed_empty_capture;
 #[path = "schedule_operator/scheduled_capture.rs"]
 mod scheduled_capture;
 
