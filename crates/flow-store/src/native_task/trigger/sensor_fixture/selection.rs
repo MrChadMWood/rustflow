@@ -49,6 +49,7 @@ pub(in crate::native_task::trigger) struct EvaluatorSelection<'a> {
     invocation: Invocation,
     max_requests: usize,
     allowed: BTreeMap<&'a str, &'a str>,
+    issued: bool,
 }
 
 impl<'a> EvaluatorSelection<'a> {
@@ -122,6 +123,7 @@ impl<'a> EvaluatorSelection<'a> {
             },
             max_requests: input.max_requests,
             allowed,
+            issued: generation.is_some(),
         };
         selection.invocation.inputs = selection.origin().input_digest(input.evaluator.id)?;
         Ok(selection)
@@ -154,7 +156,7 @@ impl<'a> EvaluatorSelection<'a> {
             return Err(Rejection::Conflict.into());
         }
         let origin = self.origin();
-        let evidence =
+        let mut evidence =
             store.prepare_sensor_result(&origin, offered, completion, bundle, cas, deadline)?;
         let proposal = evidence.prepared.as_ref().ok_or(Rejection::Invalid)?;
         if proposal.requests.len() > self.max_requests {
@@ -166,6 +168,7 @@ impl<'a> EvaluatorSelection<'a> {
                 return Err(Rejection::Conflict.into());
             }
         }
+        evidence.issued_selection = self.issued;
         store.complete_with(completion, Some(bundle), None, None, evidence, None, None)
     }
 

@@ -1687,19 +1687,55 @@ second run is staged. There is no attempt, reservation, hold, reconciliation
 or consumption receipt, and the trigger delivery and capture backlog stay
 pending.
 
-The missing writer boundary is a trusted trigger-root admission that
-atomically inserts the native typed gated declaration (including the
-original exact recipe and write set) on the reserved root and prevents
-ordinary planning of that protected target. An ordinary row cannot be
-promoted by matching digests or by attaching the declaration after the
-root becomes ready. Durable authenticated owner provisioning is also still
-required. The installed merge opener rejects format 77. This fixture uses
-no destination adapter or receipt endpoint and proves no destination effect,
-installed activation or public dispatch.
+An ordinary row cannot be promoted by matching digests or by attaching a
+declaration after the root becomes ready. This lookalike remains a refusal
+case alongside the separate private admission below.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
   native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_checks_typed_same_root_protected_admission_prerequisite \
+  -- --exact --test-threads=1
+```
+
+#### Private atomic gated sensor admission
+
+The Linux format-77 successor uses the same fenced evaluator authority and
+catalog-cut envelope, with a reserved request key that commits to the
+original deployment, occurrence, cut, exact recipe, protected intent,
+application binding and declared write set. The trusted owner provisions
+these operands before evaluation; the evaluator can only return the allowed
+key and cut. The key authenticates nobody. Detached or unissued acceptance and ordinary
+run creation, planning and ACK refuse the private request. Ordinary pending
+discovery excludes it; historical discovery still lists it.
+
+After verifying the owner's exact recipe outside SQL, one active SQLite
+writer checks the original fenced evaluation, replans its exact capture at
+the fixed cut, and compares the full declaration. In the same transaction it
+inserts the deterministic logical run and its one native gated invocation,
+stores the standard protected consumption pins, recipe and writes, and
+acknowledges native admission. Replay checks the original row and all pins;
+it cannot fill in a missing declaration. The generic submitters still
+refuse trigger-prefixed IDs.
+
+The focused test aborts the admission ACK after the gated row and write
+declaration are staged. Reopen finds neither row and the request is still
+pending. After a successful retry whose reply is discarded, a reopened
+reader without owner-CAS access finds exactly one gated candidate on the
+original root and recovers the original recipe (source `orders`, cut 2,
+one exact materialization; head is 3). A same-byte correction, an
+equal-selection alternate recipe, another destination incarnation, and
+another write set refuse before admission; gated recovery also refuses a
+different operation, scope or writes. No ordinary claim, protected
+reservation, dispatch, destination application or consumption follows.
+
+No schema or stock format changes. Durable authenticated provisioning,
+installed/public activation (the stock opener rejects format 77),
+PostgreSQL, restore, destination authorization/application and full R32-E/J
+qualification remain unverified here.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_atomically_admits_original_gated_root \
   -- --exact --test-threads=1
 ```
 

@@ -183,12 +183,61 @@ impl SqliteTaskStore {
         output_contract: Option<&'a str>,
         pin: Option<CompletionPin<'a>>,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
+        Self::prepare_submission(
+            invocation,
+            placement,
+            predecessors,
+            writes,
+            output_contract,
+            pin,
+            false,
+        )
+    }
+
+    /// Format-77 transaction only, after the caller has checked fenced sensor
+    /// acceptance and linked the exact original logical run in this writer.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn prepare_sensor_root_submission<'a>(
+        invocation: &'a Invocation,
+        placement: &'a [u8],
+        writes: &'a flow_model::protected_admission::WriteSet,
+        pin: CompletionPin<'a>,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
+        require(matches!(
+            &pin,
+            CompletionPin::ProtectedConsumption {
+                gated_dispatch: true,
+                gated_recipe: Some(_),
+                ..
+            }
+        ))?;
+        Self::prepare_submission(
+            invocation,
+            Some(placement),
+            &[],
+            Some(writes),
+            None,
+            Some(pin),
+            true,
+        )
+    }
+
+    fn prepare_submission<'a>(
+        invocation: &'a Invocation,
+        placement: Option<&'a [u8]>,
+        predecessors: &[String],
+        writes: Option<&'a flow_model::protected_admission::WriteSet>,
+        output_contract: Option<&'a str>,
+        pin: Option<CompletionPin<'a>>,
+        sensor_root: bool,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
         require(
             invocation.is_valid()
-                && !invocation
+                && invocation
                     .id
                     .run
-                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
+                    .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
+                    == sensor_root,
         )?;
         #[cfg(not(all(
             target_os = "linux",

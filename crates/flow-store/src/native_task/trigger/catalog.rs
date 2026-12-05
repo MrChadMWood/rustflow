@@ -515,6 +515,13 @@ pub(super) fn require_generic_delivery(
     trigger: &str,
     request: &TriggerRequest,
 ) -> Result<()> {
+    #[cfg(all(test, target_os = "linux"))]
+    if super::sensor_fixture::gated_root::reserves(request)
+        && Some(tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?)
+            == super::super::NativeSchema::SensorFixture.version().ok()
+    {
+        return Err(Rejection::Conflict.into());
+    }
     if reserves_schedule_delivery(request) || read_registration(tx, trigger)?.is_some() {
         return Err(Rejection::Conflict.into());
     }
@@ -726,7 +733,7 @@ fn pinned_task(
     Ok(Some(catalog_root(&cut, &run.id)?))
 }
 
-fn catalog_root(cut: &CatalogTaskCut, run: &str) -> Result<(Invocation, Vec<u8>)> {
+pub(super) fn catalog_root(cut: &CatalogTaskCut, run: &str) -> Result<(Invocation, Vec<u8>)> {
     let invocation = cut.invocation(run).ok_or(CommandError::Format)?;
     let placement = TaskPlacement {
         task: cut.task.clone(),
@@ -736,7 +743,7 @@ fn catalog_root(cut: &CatalogTaskCut, run: &str) -> Result<(Invocation, Vec<u8>)
     Ok((invocation, placement))
 }
 
-fn check_planned(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<()> {
+pub(super) fn check_planned(tx: &Connection, task: &Invocation, placement: &[u8]) -> Result<()> {
     let rows: i64 = tx.query_row(
         "SELECT count(*) FROM (SELECT 1 FROM invocation WHERE run = ?1 LIMIT 2)",
         [&task.id.run],
