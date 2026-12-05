@@ -1,8 +1,9 @@
 # Development status
 
-Revision 3.2 of the 29 November 2026 architecture review is the adopted target for
-the initial release. The scope and development assets have been realigned; this
-does not implement or qualify the new runtime behavior.
+Revision 3.2 of the 29 November 2026 architecture review is the adopted target
+for the initial beta. Alpha previews precede that milestone. The scope and
+development assets have been realigned; this does not implement or qualify the
+new runtime behavior.
 
 | Area | Source snapshot | Adopted target |
 | --- | --- | --- |

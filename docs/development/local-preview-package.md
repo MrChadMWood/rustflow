@@ -109,7 +109,7 @@ It is not a PEP 517 setting, an ordinary install option or approval to build or
 publish that candidate. Omitting the selector keeps the ordinary payload and
 version above.
 
-## Alpha release artifacts
+## Alpha Preview artifacts
 
 Use the direct builder's `--release` option from a clean, committed release
 candidate. For `v0.0.1-alpha.1`, the native CLI reports `0.0.1-alpha.1` and the
@@ -118,6 +118,10 @@ installed `flow --version` reports the Python package version `0.0.1a1`.
 `rustflow-source-0.0.1-alpha.1.tar.gz`. It cannot be combined with a private
 candidate selector. This builds artifacts locally; it does not create a tag or
 publish anything.
+
+These versions identify the current Alpha Preview. The
+[initial-release scope](../architecture/initial-release.md) targets the
+initial beta.
 
 Use `tools/qualify_local_preview.py --release` with the usual exact-cut arguments
 to build and exercise the release-named artifacts. Keep the wheel, source

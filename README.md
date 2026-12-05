@@ -5,7 +5,7 @@ defined in Python and are coordinated by a native Rust engine. You can run
 Python workflows locally with SQLite, retain task results, and inspect runs
 after execution stops.
 
-The initial-release goal is lightweight orchestration for data platforms:
+The initial beta aims to provide lightweight orchestration for data platforms:
 durable execution, asset materialization, partition-aware scheduling,
 distributed workers, incremental processing, and explainable recovery.
 Local workflows do not require an always-running orchestration service.
@@ -26,7 +26,7 @@ RustFlow is under active development and is intended for evaluation only. It is
 not recommended for production use. Features may be incomplete or experimental.
 APIs, configuration, execution semantics, and storage formats may change
 without notice. The [initial-release scope](docs/architecture/initial-release.md)
-describes the target; [implementation status](STATUS.md) and the
+describes the initial beta target; [implementation status](STATUS.md) and the
 [current implementation reference](docs/reference/current-implementation.md)
 provide context on what exists today.
 

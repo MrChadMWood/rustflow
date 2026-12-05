@@ -6,6 +6,10 @@ scope correction before the first release, not a compatibility or migration
 program. M0's documentation/authority correction is completed by this update;
 normal implementation resumes with the M1 foundation.
 
+The **initial release** in the adopted scope is the **initial beta**. The
+Alpha Preview is the current development stage; alpha validation does not
+qualify the beta scope.
+
 ## Authority and reading order
 
 1. The user's current instructions, including no backward compatibility or

@@ -1,6 +1,6 @@
 # RustFlow documentation
 
-RustFlow is being corrected toward its initial release. Revision 3.2 of the
+RustFlow is being developed toward its initial beta. Revision 3.2 of the
 29 November 2026 review is adopted; the runtime still contains older candidate
 restrictions. Read [the scope](architecture/initial-release.md) and
 [current implementation](reference/current-implementation.md) together.
