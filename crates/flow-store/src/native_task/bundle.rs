@@ -351,21 +351,20 @@ impl SqliteTaskStore {
             #[cfg(all(test, target_os = "linux"))]
             sensor,
         } = local.into();
-        require(
-            freshness.is_none()
-                || (bundle.is_some()
-                    && capture.is_none()
-                    && confirmation.is_none()
-                    && named.is_none()
-                    && private.is_none()),
-        )?;
         #[cfg(all(test, target_os = "linux"))]
         let freshness_fixture = matches!(self.schema, super::NativeSchema::FreshnessFixture);
         #[cfg(all(test, target_os = "linux"))]
         let sensor_fixture = matches!(self.schema, super::NativeSchema::SensorFixture);
+        #[cfg(not(all(test, target_os = "linux")))]
+        let _ = freshness;
         #[cfg(all(test, target_os = "linux"))]
         require(
-            (freshness_fixture || freshness.is_none())
+            (freshness.is_none()
+                || (freshness_fixture
+                    && bundle.is_some()
+                    && confirmation.is_none()
+                    && named.is_none()
+                    && private.is_none()))
                 && (sensor.is_none()
                     || (sensor_fixture
                         && bundle.is_some()
@@ -436,7 +435,7 @@ impl SqliteTaskStore {
                 #[cfg(all(test, target_os = "linux"))]
                 if freshness_fixture {
                     if let Some(evidence) = &freshness {
-                        freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?)?;
+                        freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?, capture)?;
                     }
                     freshness_fixture::compare_replay(tx, completion, freshness.as_ref())?;
                 }
@@ -588,7 +587,7 @@ impl SqliteTaskStore {
             }
             #[cfg(all(test, target_os = "linux"))]
             if let Some(evidence) = &freshness {
-                freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?)?;
+                freshness_fixture::check_target(evidence.attachment(), completion, bundle.ok_or(Rejection::Invalid)?, capture)?;
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
             #[cfg(all(test, target_os = "linux"))]

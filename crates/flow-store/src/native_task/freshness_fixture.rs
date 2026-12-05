@@ -6,7 +6,10 @@ use crate::{
     native_artifacts::LocalArtifacts,
     workspace::freshness::{Attachment, Prepared},
 };
-use flow_model::result_bundle::{NativeMaterialization, ResultBundle};
+use flow_model::{
+    native_task::EmptyCapture,
+    result_bundle::{NativeMaterialization, ResultBundle},
+};
 use std::time::Instant;
 
 pub(super) enum Evidence<'a> {
@@ -67,7 +70,7 @@ impl SqliteTaskStore {
         let receipt = self.complete_with(
             completion,
             Some(bundle),
-            None,
+            prepared.attachment().capture(),
             None,
             Evidence::Prepared(prepared),
             None,
@@ -88,7 +91,7 @@ impl SqliteTaskStore {
         let receipt = self.complete_with(
             completion,
             Some(bundle),
-            None,
+            attachment.capture(),
             None,
             Evidence::Replay(attachment),
             None,
@@ -109,7 +112,7 @@ impl SqliteTaskStore {
                 && valid_key(&completion.commit)
                 && bundle.workspace() == self.deployment.namespace,
         )?;
-        check_target(attachment, completion, bundle).map(|_| ())
+        check_target(attachment, completion, bundle, attachment.capture()).map(|_| ())
     }
 
     /// Read a versioned attachment at the original commit in a single snapshot.
@@ -123,8 +126,17 @@ impl SqliteTaskStore {
         let Some(attachment) = read_attachment(&tx, commit)? else {
             return Ok(None);
         };
+        let capture = super::checkpoint::lookup_capture(&tx, commit)?;
+        let captured: bool = tx.query_row(
+            "SELECT captured FROM accepted WHERE commit_id = ?1",
+            [commit],
+            |r| r.get(0),
+        )?;
+        if capture.is_some() != captured {
+            return Err(CommandError::Format);
+        }
         let bundle = self.read_bundle(&tx, commit)?.ok_or(CommandError::Format)?;
-        let output = check_target(&attachment, &receipt.completion, &bundle)
+        let output = check_target(&attachment, &receipt.completion, &bundle, capture.as_ref())
             .map_err(|_| CommandError::Format)?;
         tx.commit()?;
         Ok(Some(AttachedReceipt {
@@ -136,8 +148,8 @@ impl SqliteTaskStore {
 
     pub(crate) fn inject_freshness_rollback(&self) -> Result<()> {
         require(matches!(self.schema, NativeSchema::FreshnessFixture))?;
-        // The write_scope finish and accepted INSERT (with its outbox trigger)
-        // have already run when this fires. TEMP never changes the owned DDL.
+        // The write-scope finish, accepted/outbox insert and any checkpoint
+        // insert have already run. TEMP never changes the owned DDL.
         self.conn.execute_batch(
             "CREATE TEMP TRIGGER abort_freshness_fixture BEFORE UPDATE OF state ON main.attempt
              WHEN NEW.state = 'accepted' BEGIN
@@ -159,18 +171,26 @@ pub(super) fn check_target(
     attachment: &Attachment,
     completion: &Completion,
     bundle: &ResultBundle,
+    capture: Option<&EmptyCapture>,
 ) -> Result<NativeMaterialization> {
+    let batch = bundle.outcome_digest();
+    let outcome = match capture {
+        Some(capture) => capture
+            .batch_outcome_digest(&batch)
+            .ok_or(Rejection::Invalid)?,
+        None => batch,
+    };
     require(
         bundle.workspace() == completion.fence.deployment.namespace
             && bundle.status() == completion.status
-            && bundle.outcome_digest() == completion.outcome
+            && outcome == completion.outcome
             && materialization::local_outputs(bundle).is_some_and(|outputs| outputs.len() == 1),
     )?;
     let [output] = NativeMaterialization::from_accepted_bundle(&completion.commit, bundle)
         .try_into()
         .map_err(|_| Rejection::Invalid)?;
     attachment
-        .check(completion, &output)
+        .check(completion, &output, capture)
         .map_err(|_| Rejection::Conflict)?;
     Ok(output)
 }

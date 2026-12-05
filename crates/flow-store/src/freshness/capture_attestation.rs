@@ -1,13 +1,14 @@
 //! One timestamped capture source, under the same trusted local fixture UID
-//! as the format-76 custody test. Not a source registry or native attachment.
+//! as the format-76 custody test. Not a public source or policy registry.
 use super::*;
 use crate::{path::Root, protected_publication::directory::directory};
-use flow_model::native_task::{Checkpoint, EmptyCapture};
+use flow_model::native_task::{Checkpoint, EmptyCapture, Rejection};
 use std::{io::Write, os::unix::fs::OpenOptionsExt};
 
 const STREAM: &str = "timestamped-sample-orders-v1";
 const READER: &[u8] = b"fixture-timestamped-source-reader-v1";
 const ATTESTATION: &str = "fixture-owner-event-time-prefix-unix-seconds-v1";
+const CAPTURE_REFERENCE: &str = "rustflow.native-capture-source-evidence.v1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,49 +95,84 @@ impl Held<'_> {
     }
 }
 
-struct Original<'a> {
-    cut: i64,
-    completion: &'a Completion,
-    subject: &'a CheckSubject,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CaptureReference {
+    format: String,
+    pub(super) accepted: Completion,
+    #[serde(with = "CaptureWindow")]
+    pub(super) capture: EmptyCapture,
+    coordinate: String,
+    binding: String,
+    subject: CheckSubject,
+    attestation_digest: String,
+    policy_digest: String,
 }
 
-impl Original<'_> {
-    fn assess(
-        &self,
-        reader: &SqliteTaskStore,
-        source: Held<'_>,
-        policy: Held<'_>,
-    ) -> Result<Value> {
-        let attestation: Attestation = decode(&source.read("prefix.json", source.pin)?)?;
-        let policy: Policy = decode(&policy.read("policy.json", policy.pin)?)?;
-        // This one proof is for the first nonempty window (0, 1] only.
-        if self.cut != 1 || attestation.cut != self.cut || attestation.kind != ATTESTATION {
-            return Err(NOT_BOUND);
+// Keep this encoding private rather than giving the native command a new wire form.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "EmptyCapture", deny_unknown_fields)]
+struct CaptureWindow {
+    source: String,
+    expected_revision: i64,
+    next_cursor: String,
+    window: String,
+    schema: String,
+}
+
+impl CaptureReference {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.format != CAPTURE_REFERENCE
+            || self.capture.source != STREAM
+            || self.capture.revision() != Some(1)
+            || !valid_digest(&self.attestation_digest)
+            || !valid_digest(&self.policy_digest)
+        {
+            return Err(INVALID);
         }
-        let page = reader
-            .capture_batches(STREAM, self.cut, 0, 1)
-            .map_err(|_| NOT_BOUND)?;
-        let [batch] = page.batches.as_slice() else {
-            return Err(NOT_BOUND);
-        };
-        let [output] = batch.materializations.as_slice() else {
-            return Err(NOT_BOUND);
-        };
-        if page.cut_revision != self.cut
-            || batch.commit != self.completion.commit
-            || output.check_subject() != *self.subject
-            || reader
-                .lookup(&batch.commit)
-                .map_err(|_| NOT_BOUND)?
-                .is_none_or(|receipt| receipt.completion != *self.completion)
+        self.subject.validate()
+    }
+
+    pub(super) fn check_target(
+        &self,
+        completion: &Completion,
+        output: &NativeMaterialization,
+        capture: &EmptyCapture,
+    ) -> Result<()> {
+        if self.accepted != *completion
+            || completion.status != OutcomeStatus::Succeeded
+            || output.commit != completion.commit
+            || self.capture != *capture
+            || self.coordinate != output.coordinate
+            || self.binding != output.binding
+            || self.subject != output.check_subject()
+            || completion.fence.invocation.revision != capture.window
         {
             return Err(NOT_BOUND);
         }
-        policy.check_target(self.completion, output)?;
+        Ok(())
+    }
+
+    fn assess(
+        &self,
+        output: &NativeMaterialization,
+        source: Held<'_>,
+        policy: Held<'_>,
+    ) -> Result<Value> {
+        self.validate()?;
+        self.check_target(&self.accepted, output, &self.capture)?;
+        if self.attestation_digest != source.pin || self.policy_digest != policy.pin {
+            return Err(NOT_BOUND);
+        }
+        let attestation: Attestation = decode(&source.read("prefix.json", source.pin)?)?;
+        let policy: Policy = decode(&policy.read("policy.json", policy.pin)?)?;
+        if self.capture.revision() != Some(attestation.cut) || attestation.kind != ATTESTATION {
+            return Err(NOT_BOUND);
+        }
+        policy.check_target(&self.accepted, output)?;
         let snapshot: Snapshot = decode(&source.read("snapshot.json", &attestation.snapshot)?)?;
         let (capture, rows) = snapshot.observe(&attestation.snapshot, &Checkpoint::default())?;
-        if batch.capture != capture
-            || self.completion.fence.invocation.revision != capture.window
+        if self.capture != capture
             || output.artifact.blob_digest() != blob_digest(&rows)
             || output.artifact.byte_count() != rows.len() as u64
             || snapshot.row.event_at >= attestation.complete_before
@@ -151,21 +187,38 @@ impl Original<'_> {
         })
     }
 
-    fn custody(&self, reader: &SqliteTaskStore) -> Result<custody::Disposition> {
-        if reader.deployment() != &self.completion.fence.deployment {
-            return Err(NOT_BOUND);
-        }
-        // Same missing-attachment rule as reconcile_native. Any present
-        // attachment would need authentication of these particular operands,
-        // which the workspace-only format-76 preparation cannot provide.
-        match reader
-            .lookup_freshness(&self.completion.commit)
-            .map_err(|_| NOT_BOUND)?
-        {
-            None => Ok(custody::Disposition::Retain),
-            Some(_) => Err(NOT_BOUND),
-        }
+    fn prepare(
+        &self,
+        output: &NativeMaterialization,
+        source: Held<'_>,
+        policy: Held<'_>,
+    ) -> Result<Prepared> {
+        self.assess(output, source, policy)?;
+        Ok(Prepared(Attachment::parse(encode(self)?)?))
     }
+}
+
+/// Resolve from the stable original key and independently provisioned holds,
+/// not from a possibly lost reply. Transfer is not release of either hold.
+fn recover(
+    reader: &SqliteTaskStore,
+    deployment: &Deployment,
+    commit: &str,
+    source: Held<'_>,
+    policy: Held<'_>,
+) -> Result<(custody::Disposition, Option<Value>)> {
+    if reader.deployment() != deployment {
+        return Err(NOT_BOUND);
+    }
+    let Some(accepted) = reader.lookup_freshness(commit).map_err(|_| NOT_BOUND)? else {
+        return Ok((custody::Disposition::Retain, None));
+    };
+    if accepted.receipt.completion.fence.deployment != *deployment {
+        return Err(NOT_BOUND);
+    }
+    let reference = accepted.attachment.capture_reference().ok_or(NOT_BOUND)?;
+    let assessment = reference.assess(&accepted.output, source, policy)?;
+    Ok((custody::Disposition::Transfer, Some(assessment)))
 }
 
 fn now() -> u64 {
@@ -212,7 +265,7 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
     let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
     let read = || SqliteTaskStore::open_freshness_fixture(&db, true).unwrap();
     let deadline = || Instant::now() + Duration::from_secs(5);
-    let accept = |writer: &mut SqliteTaskStore, pin: &str, task: &str| {
+    let propose = |writer: &mut SqliteTaskStore, pin: &str, task: &str| {
         let snapshot: Snapshot =
             decode(&Held { root: &live, pin }.read("source.json", pin).unwrap()).unwrap();
         let head = writer.checkpoint(STREAM).unwrap();
@@ -260,22 +313,8 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
                 .batch_outcome_digest(&bundle.outcome_digest())
                 .unwrap(),
         };
-        // A standalone format-76 attachment requires the bare bundle digest.
-        // Substituting it here would no longer be this capture's completion.
         assert_ne!(completion.outcome, bundle.outcome_digest());
-        let output =
-            NativeMaterialization::from_accepted_bundle(&completion.commit, &bundle).remove(0);
-        writer
-            .complete_local_capture_batch(
-                &completion,
-                &bundle,
-                &capture,
-                &cas,
-                LIMIT as u64,
-                deadline(),
-            )
-            .unwrap(); // retain the submitted identity, not the reply
-        (completion, output)
+        (completion, bundle, capture)
     };
     let append = |seq, order: &str| {
         let event_at = now();
@@ -371,18 +410,119 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
     };
     let expected = object!({"status":"FRESH","reaches_horizon":true});
 
-    let (completion, output) = accept(&mut writer, &policy.snapshot, "first");
+    let (completion, bundle, capture) = propose(&mut writer, &policy.snapshot, "first");
+    let output = NativeMaterialization::from_accepted_bundle(&completion.commit, &bundle).remove(0);
     let subject = output.check_subject();
-    let original = Original {
-        cut: 1,
-        completion: &completion,
-        subject: &subject,
+    let original = CaptureReference {
+        format: CAPTURE_REFERENCE.into(),
+        accepted: completion.clone(),
+        capture: capture.clone(),
+        coordinate: output.coordinate.clone(),
+        binding: output.binding.clone(),
+        subject: subject.clone(),
+        attestation_digest: prefix_pin.clone(),
+        policy_digest: policy_pin.clone(),
     };
-    assert_eq!(
-        original.assess(&read(), source, held_policy),
-        Ok(expected.clone())
+    let reopen = |reader: &SqliteTaskStore| {
+        recover(reader, &policy.deployment, "first", source, held_policy)
+    };
+    let prepared = original.prepare(&output, source, held_policy).unwrap();
+    let commitment = prepared.attachment().commitment().to_owned();
+    let complete = |writer: &mut SqliteTaskStore, cmd: &Completion, evidence: &Prepared| {
+        writer.complete_freshness(cmd, &bundle, evidence, &cas, LIMIT as u64, deadline())
+    };
+    assert_eq!(reopen(&read()), Ok((custody::Disposition::Retain, None)));
+    assert!(matches!(
+        writer.replay_freshness(&completion, &bundle, prepared.attachment()),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let mut wrong_capture = capture.clone();
+    wrong_capture.schema = blob_digest(b"another schema");
+    let wrong = CaptureReference {
+        capture: wrong_capture,
+        ..original.clone()
+    };
+    assert!(matches!(
+        wrong.prepare(&output, source, held_policy),
+        Err(NOT_BOUND)
+    ));
+    let mut wrong_completion = completion.clone();
+    wrong_completion.outcome = bundle.outcome_digest();
+    assert!(matches!(
+        complete(&mut writer, &wrong_completion, &prepared),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    let mut wrong_completion = completion.clone();
+    wrong_completion.fence.worker_incarnation = writer.register_worker("other-reader").unwrap();
+    let wrong = CaptureReference {
+        accepted: wrong_completion.clone(),
+        ..original.clone()
+    };
+    // Even valid operand custody bound to the wrong fence cannot accept.
+    let wrong_prepared = wrong.prepare(&output, source, held_policy).unwrap();
+    assert!(matches!(
+        complete(&mut writer, &wrong_completion, &wrong_prepared),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    writer.inject_freshness_rollback().unwrap();
+    assert!(matches!(
+        complete(&mut writer, &completion, &prepared),
+        Err(CommandError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(ref message))))
+            if message == "freshness fixture: after accepted insert"
+    ));
+    drop(writer);
+    let reader = read();
+    assert!(reader.lookup(&completion.commit).unwrap().is_none());
+    assert!(
+        reader
+            .lookup_freshness(&completion.commit)
+            .unwrap()
+            .is_none()
     );
-    assert_eq!(original.custody(&read()), Ok(custody::Disposition::Retain));
+    assert_eq!(reader.checkpoint(STREAM).unwrap(), Checkpoint::default());
+    assert!(reader.pending_outcomes(1).unwrap().is_empty());
+    assert_eq!(reopen(&reader), Ok((custody::Disposition::Retain, None)));
+    drop(reader);
+    let mut writer = SqliteTaskStore::open_freshness_fixture(&db, false).unwrap();
+    assert!(writer.reserve_history(1).unwrap().is_none());
+    writer.renew(&completion.fence, 60_000).unwrap();
+    // Withhold the entire completion reply, not just its attachment fields.
+    drop(complete(&mut writer, &completion, &prepared).unwrap());
+    drop(prepared);
+    drop(writer);
+    let reader = read();
+    let accepted = reader.lookup_freshness("first").unwrap().unwrap();
+    assert_eq!(accepted.receipt.completion, completion);
+    assert_eq!(accepted.output, output);
+    assert_eq!(accepted.attachment.commitment(), commitment);
+    assert_eq!(
+        reader.checkpoint(STREAM).unwrap(),
+        Checkpoint {
+            revision: 1,
+            cursor: Some(capture.next_cursor.clone())
+        }
+    );
+    assert_eq!(
+        reopen(&reader),
+        Ok((custody::Disposition::Transfer, Some(expected.clone())))
+    );
+    drop(reader);
+    let mut writer = SqliteTaskStore::open_freshness_fixture(&db, false).unwrap();
+    assert!(matches!(
+        writer.renew(&completion.fence, 60_000),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        writer.complete_local_capture_batch(
+            &completion,
+            &bundle,
+            &capture,
+            &cas,
+            LIMIT as u64,
+            deadline()
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     let batch = writer.reserve_history(1).unwrap().unwrap();
     let [event] = batch.events.as_slice() else {
         panic!("expected the single original outcome");
@@ -401,7 +541,20 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
     // capture window and materialization version.
     let (later_at, later_pin) = append(2, "fresh-B");
     assert!(later_at >= attestation.complete_before);
-    let (later, later_output) = accept(&mut writer, &later_pin, "second");
+    let (later, later_bundle, later_capture) = propose(&mut writer, &later_pin, "second");
+    let later_receipt = writer
+        .complete_local_capture_batch(
+            &later,
+            &later_bundle,
+            &later_capture,
+            &cas,
+            LIMIT as u64,
+            deadline(),
+        )
+        .unwrap();
+    assert_eq!(later_receipt.completion, later);
+    let later_output =
+        NativeMaterialization::from_accepted_bundle(&later.commit, &later_bundle).remove(0);
     assert_eq!(output.coordinate, later_output.coordinate);
     assert_ne!(subject, later_output.check_subject());
     drop(writer);
@@ -421,39 +574,55 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
             .unwrap()
             .is_some()
     );
-    assert_eq!(original.assess(&reader, source, held_policy), Ok(expected));
-    assert_eq!(original.custody(&reader), Ok(custody::Disposition::Retain));
-
-    let wrong_cut = Original { cut: 2, ..original };
-    let later_subject = later_output.check_subject();
-    let wrong_version = Original {
-        completion: &later,
-        subject: &later_subject,
-        ..original
+    assert_eq!(
+        reopen(&reader),
+        Ok((custody::Disposition::Transfer, Some(expected.clone())))
+    );
+    assert_eq!(
+        recover(&reader, &policy.deployment, "second", source, held_policy),
+        Ok((custody::Disposition::Retain, None))
+    );
+    let page = reader.capture_batches(STREAM, 1, 0, 1).unwrap();
+    assert_eq!(page.cut_revision, 1);
+    let [batch] = page.batches.as_slice() else {
+        panic!("expected original batch")
     };
-    let crossed_subject = Original {
-        subject: &later_subject,
-        ..original
-    };
-    for wrong in [wrong_cut, wrong_version, crossed_subject] {
-        assert_eq!(wrong.assess(&reader, source, held_policy), Err(NOT_BOUND));
-    }
+    assert_eq!(batch.commit, completion.commit);
+    assert_eq!(batch.capture, capture);
+    assert_eq!(batch.materializations, std::slice::from_ref(&output));
+    assert_eq!(
+        original.assess(&later_output, source, held_policy),
+        Err(NOT_BOUND)
+    );
+    assert_eq!(
+        original.check_target(&later, &output, &capture),
+        Err(NOT_BOUND)
+    );
+    assert_eq!(
+        original.check_target(&completion, &output, &later_capture),
+        Err(NOT_BOUND)
+    );
     let wrong_policy = policy_owner.join("wrong-revision");
-    let mut revised = policy;
-    revised.producer.revision = later.fence.invocation.revision;
+    let mut revised: Policy = decode(&policy_bytes).unwrap();
+    revised.producer.revision = later.fence.invocation.revision.clone();
     let bytes = encode(&revised).unwrap();
     directory(&wrong_policy, &policy_dir, 1, |stage| {
         stage.write("policy.json", &bytes)
     })
     .unwrap();
-    // Even an independently supplied pin cannot make the wrong revision fit.
+    // Even a platform-supplied pin cannot make the wrong revision fit.
+    let wrong_policy_pin = blob_digest(&bytes);
+    let wrong_reference = CaptureReference {
+        policy_digest: wrong_policy_pin.clone(),
+        ..original.clone()
+    };
     assert_eq!(
-        original.assess(
-            &reader,
+        wrong_reference.assess(
+            &output,
             source,
             Held {
                 root: &wrong_policy,
-                pin: &blob_digest(&bytes)
+                pin: &wrong_policy_pin
             }
         ),
         Err(NOT_BOUND)
@@ -465,9 +634,13 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
         stage.write("prefix.json", &snapshot)
     })
     .unwrap();
+    let sequence_reference = CaptureReference {
+        attestation_digest: attestation.snapshot.clone(),
+        ..original.clone()
+    };
     assert_eq!(
-        original.assess(
-            &reader,
+        sequence_reference.assess(
+            &output,
             Held {
                 root: &sequence_only,
                 pin: &attestation.snapshot
@@ -477,8 +650,10 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
         Err(INVALID)
     );
     assert_eq!(
-        original.assess(
+        recover(
             &reader,
+            &policy.deployment,
+            "first",
             Held {
                 pin: &attestation.snapshot,
                 ..source
@@ -488,8 +663,10 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
         Err(NOT_BOUND)
     );
     assert_eq!(
-        original.assess(
+        recover(
             &reader,
+            &policy.deployment,
+            "first",
             source,
             Held {
                 pin: &prefix_pin,
@@ -498,20 +675,56 @@ fn owner_attested_capture_keeps_original_event_time_cut_and_custody() {
         ),
         Err(NOT_BOUND)
     );
-    // ACK cannot replace either original hold or turn loss into release.
+    // A distinct authenticated policy remains a different attachment, even
+    // if the completion, checkpoint and output are unchanged.
+    let alternate_policy = policy_owner.join("alternate");
+    let mut revised: Policy = decode(&policy_bytes).unwrap();
+    revised.evaluated_at = revised.expires_at;
+    let bytes = encode(&revised).unwrap();
+    directory(&alternate_policy, &policy_dir, 1, |stage| {
+        stage.write("policy.json", &bytes)
+    })
+    .unwrap();
+    let pin = blob_digest(&bytes);
+    let alternative = CaptureReference {
+        policy_digest: pin.clone(),
+        ..original.clone()
+    };
+    let alternative = alternative
+        .prepare(
+            &output,
+            source,
+            Held {
+                root: &alternate_policy,
+                pin: &pin,
+            },
+        )
+        .unwrap();
+    let mut writer = SqliteTaskStore::open_freshness_fixture(&db, false).unwrap();
+    assert!(matches!(
+        writer.replay_freshness(&completion, &bundle, alternative.attachment()),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    // ACK cannot replace either hold or turn loss into release. Metadata
+    // replay requires no CAS or owner operands, but grants no custody.
     for hold in [&original_hold, &policy_dir] {
         let offline = root.join("temporarily-offline");
         fs::rename(hold, &offline).unwrap();
-        assert!(original.assess(&reader, source, held_policy).is_err());
-        assert_eq!(original.custody(&reader), Ok(custody::Disposition::Retain));
+        assert!(reopen(&reader).is_err());
+        let replay = writer
+            .replay_freshness(&completion, &bundle, &accepted.attachment)
+            .unwrap();
+        assert_eq!(replay.receipt, accepted.receipt);
+        assert_eq!(replay.commitment, commitment);
         fs::rename(&offline, hold).unwrap();
     }
     assert_eq!(
-        original.assess(&reader, source, held_policy).unwrap()["status"],
-        "FRESH"
+        reopen(&reader),
+        Ok((custody::Disposition::Transfer, Some(expected)))
     );
+    assert_eq!(reader.pending_outcomes(3).unwrap(), ["first", "second"]);
     println!(
-        "source={STREAM} cut=1 window={} commit={} version={} event_at={event_at} observed_at={observed_at} required_before={required_before} evaluated_at={evaluated_at} policy={policy_pin} prefix={prefix_pin}; archive ACK retained both holds; no native attachment",
+        "source={STREAM} cut=1 window={} commit={} version={} event_at={event_at} observed_at={observed_at} required_before={required_before} evaluated_at={evaluated_at} policy={policy_pin} prefix={prefix_pin} closure={commitment}; atomic attachment recovered; archive ACK retained both holds",
         completion.fence.invocation.revision, completion.commit, subject.materialization_id,
     );
     if std::env::var_os("FRESHNESS_KEEP_CAPTURE_ATTESTATION").is_some() {

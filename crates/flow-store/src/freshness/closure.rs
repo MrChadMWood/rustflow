@@ -19,7 +19,6 @@ use std::io::Read;
 mod capture_attestation;
 #[path = "custody.rs"]
 mod custody;
-pub(crate) use custody::Prepared;
 #[path = "native_acceptance.rs"]
 mod native_acceptance;
 
@@ -105,20 +104,44 @@ struct AcceptedClosure<'a> {
 #[derive(Debug)]
 pub(crate) struct Attachment {
     bytes: Vec<u8>,
-    reference: Reference,
+    reference: AttachmentReference,
     commitment: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum AttachmentReference {
+    Workspace(Box<Reference>),
+    Capture(Box<capture_attestation::CaptureReference>),
+}
+
+/// Only the two checked custody preparations can create first-acceptance authority.
+pub(crate) struct Prepared(Attachment);
+
+impl Prepared {
+    pub(crate) fn attachment(&self) -> &Attachment {
+        &self.0
+    }
 }
 
 impl Attachment {
     pub(crate) fn parse(bytes: Vec<u8>) -> Result<Self> {
-        let reference: Reference = decode(&bytes)?;
-        if reference.format != REFERENCE || !valid_digest(&reference.policy_digest) {
-            return Err(INVALID);
-        }
-        reference.subject.validate()?;
-        reference.source.validate()?;
-        let commitment =
-            AcceptedClosure::new(&reference.accepted, Some(&blob_digest(&bytes))).commitment()?;
+        let reference = decode(&bytes)?;
+        let accepted = match &reference {
+            AttachmentReference::Workspace(reference) => {
+                if reference.format != REFERENCE || !valid_digest(&reference.policy_digest) {
+                    return Err(INVALID);
+                }
+                reference.subject.validate()?;
+                reference.source.validate()?;
+                &reference.accepted
+            }
+            AttachmentReference::Capture(reference) => {
+                reference.validate()?;
+                &reference.accepted
+            }
+        };
+        let commitment = AcceptedClosure::new(accepted, Some(&blob_digest(&bytes))).commitment()?;
         Ok(Self {
             bytes,
             reference,
@@ -142,8 +165,28 @@ impl Attachment {
         &self,
         accepted: &Completion,
         output: &NativeMaterialization,
+        capture: Option<&flow_model::native_task::EmptyCapture>,
     ) -> Result<()> {
-        self.reference.check_target(accepted, output)
+        match (&self.reference, capture) {
+            (AttachmentReference::Workspace(reference), None) => {
+                reference.check_target(accepted, output)
+            }
+            (AttachmentReference::Capture(reference), Some(capture)) => {
+                reference.check_target(accepted, output, capture)
+            }
+            _ => Err(NOT_BOUND),
+        }
+    }
+
+    pub(crate) fn capture(&self) -> Option<&flow_model::native_task::EmptyCapture> {
+        self.capture_reference().map(|reference| &reference.capture)
+    }
+
+    fn capture_reference(&self) -> Option<&capture_attestation::CaptureReference> {
+        match &self.reference {
+            AttachmentReference::Capture(reference) => Some(reference),
+            AttachmentReference::Workspace(_) => None,
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 ALTER TABLE accepted ADD COLUMN freshness_v1_reference BLOB
     CHECK (freshness_v1_reference IS NULL OR
         (length(freshness_v1_reference) BETWEEN 1 AND 4096
-         AND succeeded = 1 AND bundled = 1 AND captured = 0
+         AND succeeded = 1 AND bundled = 1
          AND named_bundle = 0 AND named_input IS NULL
          AND consumption IS NULL AND reconciled = 0));
 
