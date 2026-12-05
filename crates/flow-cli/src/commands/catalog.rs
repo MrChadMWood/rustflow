@@ -100,6 +100,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-capture-window-check") {
+        #[cfg(target_os = "linux")]
+        return capture_window::execute(Path::new(db), Path::new(destination), run, rest);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
     if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-consumption") {
         #[cfg(target_os = "linux")]
         return exact_consumption::execute(Path::new(db), Path::new(destination), run, rest);
@@ -423,7 +429,9 @@ fn project_with_invocations(
         } else {
             ""
         },
-        if exact_check {
+        if exact_check && exact_capture_window {
+            "One exact source capture window, independently scoped pending page, and exact materialization and evaluation selection from the same SQLite snapshot. Only verdicts for that version are shown; otherwise Unknown. General native lineage, checks and schemas not evaluated."
+        } else if exact_check {
             "One exact materialization and evaluation selection, shown by native binding and coordinate. Only verdicts for that version are shown; otherwise Unknown. Native lineage and schema not evaluated."
         } else if exact_capture_window {
             "One exact source capture window and independently scoped pending page. General native lineage, checks and schemas not evaluated."

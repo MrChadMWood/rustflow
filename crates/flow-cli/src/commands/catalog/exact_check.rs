@@ -76,7 +76,7 @@ pub(super) struct Projection {
     pub(super) evidence: Value,
 }
 
-fn project(
+pub(super) fn project(
     run: &str,
     read: &CatalogAcceptedRun,
     selection: &CatalogExactCheckSelection,

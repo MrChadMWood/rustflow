@@ -1,14 +1,17 @@
 use super::{Batch, CompletedEmpty, Gap, Original, Pending, Projection, Scope};
 use crate::commands::{
     Success,
-    catalog::{Details, NativeBackend, export_selected_with_invocations},
+    catalog::{Details, NativeBackend, exact_check, export_selected_with_invocations},
 };
 use flow_model::{
     Error,
     native_consumption::ConsumptionScope,
     native_selection::{CaptureSelectionRequest, SelectedCapture},
 };
-use flow_store::native_task::{CatalogCaptureWindowSelection, SqliteTaskStore};
+use flow_store::native_task::{
+    CatalogAcceptedRun, CatalogCaptureWindow, CatalogCaptureWindowCheckSelection,
+    CatalogCaptureWindowSelection, CatalogExactCheckSelection, SqliteTaskStore,
+};
 use std::path::Path;
 
 const UNAVAILABLE: Error = Error("CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
@@ -40,13 +43,70 @@ fn export(
     pins: &CatalogCaptureWindowSelection<'_>,
     pending: &CaptureSelectionRequest<'_>,
     expected: Expected<'_>,
+    check: Option<CheckPins>,
 ) -> Result<Success, Error> {
     let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
-    let (read, point) = store
-        .read_catalog_export_with_capture_window(run, pins, pending)
-        .map_err(|_| UNAVAILABLE)?;
-    drop(store);
+    let (read, point, check) = if let Some(CheckPins {
+        selection,
+        result_id,
+    }) = check
+    {
+        let (read, point) = store
+            .read_catalog_export_with_capture_window_check(
+                run,
+                pins,
+                pending,
+                &CatalogCaptureWindowCheckSelection {
+                    check: &selection,
+                    result_id: &result_id,
+                    original_selection_digest: expected.original,
+                    pending_selection_digest: expected.pending,
+                },
+            )
+            .map_err(|_| UNAVAILABLE)?;
+        drop(store);
+        let (subject, _) = &point.check;
+        let check = exact_check::project(
+            run,
+            &read,
+            &CatalogExactCheckSelection {
+                evaluation_commit: point.evaluation_commit,
+                ..selection
+            },
+            &subject.binding,
+            &subject.coordinate,
+            &point.check,
+        )?;
+        (read, point.capture, Some(check))
+    } else {
+        let (read, point) = store
+            .read_catalog_export_with_capture_window(run, pins, pending)
+            .map_err(|_| UNAVAILABLE)?;
+        drop(store);
+        (read, point, None)
+    };
+    let projection = project(&read, point, pending, expected)?;
+    export_selected_with_invocations(
+        NativeBackend::Sqlite,
+        destination,
+        run,
+        read,
+        None,
+        None,
+        Details {
+            capture_window: Some(projection),
+            exact_check: check,
+            ..Details::default()
+        },
+    )
+}
 
+fn project(
+    read: &CatalogAcceptedRun,
+    point: CatalogCaptureWindow,
+    pending: &CaptureSelectionRequest<'_>,
+    expected: Expected<'_>,
+) -> Result<Projection, Error> {
     let [original] = point.original.batches() else {
         return Err(UNAVAILABLE);
     };
@@ -72,7 +132,7 @@ fn export(
         return Err(UNAVAILABLE);
     }
     let empty = point.completed_empty;
-    let projection = Projection {
+    Ok(Projection {
         source: empty.source.clone(),
         source_revision_cut: empty.revision().ok_or(UNAVAILABLE)?.to_string(),
         original: Original {
@@ -114,19 +174,12 @@ fn export(
                 })
                 .collect(),
         },
-    };
-    export_selected_with_invocations(
-        NativeBackend::Sqlite,
-        destination,
-        run,
-        read,
-        None,
-        None,
-        Details {
-            capture_window: Some(projection),
-            ..Details::default()
-        },
-    )
+    })
+}
+
+struct CheckPins {
+    selection: CatalogExactCheckSelection,
+    result_id: String,
 }
 
 struct Expected<'a> {
