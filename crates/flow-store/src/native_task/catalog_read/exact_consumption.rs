@@ -1,7 +1,8 @@
 //! Exact scoped confirmation in the native catalog export transaction.
 use super::*;
 use flow_model::{
-    native_consumption::ConsumptionConfirmation, native_selection::ExactCaptureRequest,
+    native_consumption::ConsumptionConfirmation,
+    native_selection::{CaptureSelection, ExactCaptureRequest},
     result_bundle::NativeMaterialization,
 };
 
@@ -46,6 +47,27 @@ pub type CatalogExportConsumption = (
 );
 
 impl SqliteTaskStore {
+    /// Read one exact accepted capture with its producing run in the existing
+    /// catalog transaction. This does not read or infer consumption.
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_capture(
+        &self,
+        run: &str,
+        deployment: &Deployment,
+        capture: &ExactCaptureRequest,
+        commit: &str,
+    ) -> Result<(CatalogAcceptedRun, CaptureSelection, Receipt)> {
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        let (read, _, (plan, receipt)) =
+            self.read_catalog_run_selection(run, &[], &[], &[], |tx| {
+                self.read_catalog_capture_at(tx, deployment, capture, commit)
+            })?;
+        if !read.tasks.iter().any(|task| task.receipt == receipt) {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok((read, plan, receipt))
+    }
+
     /// Internal native composition seam, not a catalog route or a stable wire format.
     /// The accepted run and the exact producer/consumer point may span runs,
     /// but all reads use one read-only, deployment-checked SQLite transaction.
@@ -70,41 +92,24 @@ impl SqliteTaskStore {
         tx: &rusqlite::Transaction<'_>,
         selection: &CatalogConsumptionSelection,
     ) -> Result<CatalogConsumptionPoint> {
-        require(
-            valid_key(&selection.producer_commit)
-                && selection.consumer_invocation.is_valid()
-                && valid_key(&selection.operation),
+        require(selection.consumer_invocation.is_valid() && valid_key(&selection.operation))?;
+        let (plan, producer_receipt) = self.read_catalog_capture_at(
+            tx,
+            &selection.deployment,
+            &selection.capture,
+            &selection.producer_commit,
         )?;
-        if selection.deployment != self.deployment {
-            return Err(Rejection::Stale.into());
-        }
         let request = selection.capture.as_request();
         let Some(inputs @ [input]) = request.exact_inputs else {
-            return Err(Rejection::Invalid.into());
+            return Err(CommandError::Format);
         };
-        let namespace = &self.deployment.namespace;
-        let plan = checkpoint::plan_capture_inputs(tx, namespace, &request)?;
         let [source] = plan.batches() else {
             return Err(CommandError::Format);
         };
-        if source.batch.commit != selection.producer_commit {
-            return Err(Rejection::Conflict.into());
-        }
         let [materialization] = source.batch.materializations.as_slice() else {
             return Err(CommandError::Format);
         };
-        let producer_receipt =
-            lookup(tx, namespace, &source.batch.commit)?.ok_or(CommandError::Format)?;
-        let producer = &producer_receipt.completion;
-        if producer.fence.deployment != self.deployment {
-            return Err(Rejection::Stale.into());
-        }
-        if producer.status != OutcomeStatus::Succeeded
-            || checkpoint::read_contract(tx, &producer.fence.invocation)?
-                != source.batch.capture.contract_digest()
-        {
-            return Err(CommandError::Format);
-        }
+        let namespace = &self.deployment.namespace;
 
         let evidence = match consumption::lookup_input(tx, &plan.scope().digest(), input)? {
             None => CatalogConsumptionEvidence::Unknown,
@@ -140,6 +145,40 @@ impl SqliteTaskStore {
             materialization: materialization.clone(),
             evidence,
         })
+    }
+
+    fn read_catalog_capture_at(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        deployment: &Deployment,
+        capture: &ExactCaptureRequest,
+        commit: &str,
+    ) -> Result<(CaptureSelection, Receipt)> {
+        let request = capture.as_request();
+        require(valid_key(commit) && matches!(request.exact_inputs, Some([_])))?;
+        if deployment != &self.deployment {
+            return Err(Rejection::Stale.into());
+        }
+        let namespace = &deployment.namespace;
+        let plan = checkpoint::plan_capture_inputs(tx, namespace, &request)?;
+        let [source] = plan.batches() else {
+            return Err(CommandError::Format);
+        };
+        if source.batch.commit != commit {
+            return Err(Rejection::Conflict.into());
+        }
+        let receipt = lookup(tx, namespace, commit)?.ok_or(CommandError::Format)?;
+        let producer = &receipt.completion;
+        if producer.fence.deployment != self.deployment {
+            return Err(Rejection::Stale.into());
+        }
+        if producer.status != OutcomeStatus::Succeeded
+            || checkpoint::read_contract(tx, &producer.fence.invocation)?
+                != source.batch.capture.contract_digest()
+        {
+            return Err(CommandError::Format);
+        }
+        Ok((plan, receipt))
     }
 }
 

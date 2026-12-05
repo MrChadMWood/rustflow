@@ -652,24 +652,26 @@ or independent source/landing/target schema evidence.
 
 The [schema-lineage fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/schema_lineage.rs)
 reuses the observed source journey. Before the empty poll and correction it
-retains the exact cut-1 capture request and selection digest from the original
-receipt. After native reopen at head 3 its read-only consumer checks three
-different schema identities:
+pins the cut-1 request and producing receipt in a native catalog read. After
+reopen at head 3 it resolves that same deployment, accepted producer run and
+singleton capture selection in one read-only catalog transaction. It never
+uses the head as the requested cut or reads a consumption report as part of
+that projection. The fixture reads three independent schema observations:
 
 | Boundary | Consumed evidence |
 | --- | --- |
-| Source | Column declaration from the sealed snapshot read in `(0, 1]`, with its exact snapshot digest and accepted capture window. |
-| Landing | The original accepted commit, materialization and verified CAS reference. The stored JSON row has an observed string and two integer fields; its encoding does not declare the source's integer widths. |
+| Source | The retained sealed export is reopened for `(0, 1]`; its byte digest, schema and capture window must agree with the original native selection. |
+| Landing | The original accepted commit and materialization supply the CAS pin. Verified bytes must also match the source reader's encoded rows. The JSON observation has a string and two integer fields; its encoding does not declare the source's integer widths. |
 | Target | The independently provisioned SQLite snapshot's byte version and `PRAGMA table_xinfo` column metadata, read with a separate read-only connection. The target describes `order_id`, `units`, and `warehouse_note`, not the source or landing field names. |
 
 The pinned fixture policy converts `A-17` to integer `order_id = 17` and
-copies `quantity = 2` to `units`. It produces only an in-memory preview and
-passive OpenLineage `JobEvent` column lineage declaring the transformation
-and the identity mapping. It does not report that a native run wrote the
-observed target version. The accepted correction for `A-17` has its own
-materialization, capture schema and reader. Neither its real cut-3 selection
-nor its observation substituted into the original selection can borrow the
-old evidence. A different target snapshot with the same schema refuses.
+copies `quantity = 2` to `units`. The selection policy pins the exact bytes
+of the checked-in original OpenLineage `JobEvent`. The parsed declaration and
+in-memory preview do not report that a native run wrote the observed target
+version. A valid later event with identical lineage does not match the
+original event bytes. A real cut-3 correction and a mixed source snapshot
+both refuse. So do a different target snapshot with the same schema and a
+cut-2 request with the **same** materialization and receipt as cut 1.
 An unavailable target keeps the original source and landing evidence but
 leaves the target schema, target version and attached transform Unknown.
 No consumer confirmation is recorded.
@@ -686,15 +688,17 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
 
 The test-only handoff also feeds the
 [stopped static transform fixture](../../../web/catalog/README.md#private-stopped-schema-and-transform-fixture).
-It binds both static views to the original selection and materialization
-before handing off the allowlisted asset details. Neither a wrong materialization
-at the original cut nor the valid correction at cut 3 can use that handoff.
+The publisher test verifies the digest over the native cut and its allowlisted
+asset details before writing a generation. Substituting the cut-2 digest into
+the cut-1 projection cannot switch the published root.
 
 This is bounded R32-J/R32-W07 evidence, not an installed path, a supported catalog
 selector or a target receipt. The test owns its disposable target file and grants
-no DDL authority. A deployed path still needs an authenticated exact target
-incarnation/version reader and a durable trusted binding of independent schema
-and transform evidence to the accepted materialization. Applying a preview and
+no DDL authority. The fixture provisions its own sealed source and target
+and pins its declaration; the handoff digest is not issuer authentication.
+A deployed path still needs authorized historical source and target readers
+for exact retained versions and durable custody of the binding to the original
+transform; native acceptance alone does not provide them. Applying a preview and
 recording consumption would separately need destination authority and an exact
 effect receipt; neither follows from this inspection.
 

@@ -1,53 +1,31 @@
 //! Allowlisted fixture handoff into the existing static asset and lineage pages.
-use super::{INCARNATION, LANDING_DATASET, NORMALIZATION, Refusal, STREAM, TARGET, TARGET_DATASET};
-use flow_model::{identity::blob_digest, native_selection::CaptureSelection};
+use super::{
+    Checked, INCARNATION, LANDING_DATASET, Refusal, STREAM, TARGET, TARGET_DATASET, schema_id,
+};
+use flow_model::identity::blob_digest;
 use serde_json::{Value, json};
 
 pub(super) fn project(
-    selection: &CaptureSelection,
     requested_materialization: &str,
-    evidence: &Value,
-) -> Result<[Value; 3], Refusal> {
+    evidence: &Checked<'_>,
+) -> Result<Value, Refusal> {
+    let selection = &evidence.native.plan;
     let [selected] = selection.batches() else {
         return Err(Refusal::WrongSelection);
     };
     let [landing] = selected.batch.materializations.as_slice() else {
         return Err(Refusal::WrongSelection);
     };
-    let source = &evidence["source"];
-    let observed_landing = &evidence["landing"];
-    if requested_materialization != landing.id
-        || evidence["selection"] != selection.digest()
-        || observed_landing["materialization"] != landing.id
-        || observed_landing["commit"] != selected.batch.commit
-    {
+    if requested_materialization != landing.id {
         return Err(Refusal::WrongSelection);
     }
-    if source["window"] != selected.batch.capture.window
-        || source["schema"] != selected.batch.capture.schema
-        || observed_landing["artifact"] != landing.artifact.to_value()
-        || evidence["reader"] != selected.reader
-        || evidence["normalization"] != NORMALIZATION
-    {
-        return Err(Refusal::WrongObservation);
-    }
+    let source = &evidence.source;
     // The target point is named by the exact selection, not a native target
     // asset/materialization ID. Even the positive carries no effect receipt.
-    let source_id = format!("source-snapshot:{}", source["snapshot"].as_str().unwrap());
+    let source_id = format!("source-snapshot:{}", source.snapshot_pin);
     let point_id = format!("target-schema-point:{}", selection.digest());
-    let target = &evidence["target_observation"];
-    let declaration = &evidence["declared_lineage"];
-    let transform = if target.is_null() && declaration.is_null() {
-        Value::Null
-    } else {
-        if target["dataset"] != json!(TARGET_DATASET)
-            || target["target"] != TARGET
-            || target["incarnation"] != INCARNATION
-            || declaration["kind"] != "declared"
-        {
-            return Err(Refusal::WrongObservation);
-        }
-        let [columns] = declaration["legacy_columns"]
+    let (version, schema, transform) = if let Some((target, declaration)) = &evidence.target {
+        let [columns] = declaration.lineage["legacy_columns"]
             .as_array()
             .map(Vec::as_slice)
             .ok_or(Refusal::WrongObservation)?
@@ -74,37 +52,59 @@ pub(super) fn project(
                 Ok(format!("{name} → {output} ({subtype})"))
             })
             .collect::<Result<_, _>>()?;
-        json!([{
-            "kind":"declared",
-            "source":format!("OpenLineage JobEvent (normalization declaration): {}", mappings.join("; ")),
-            "evidence_id":blob_digest(NORMALIZATION.as_bytes()), "at":null,
-            "confidence":"reported", "mapping":null, "target":landing.id
-        }])
+        (
+            json!(target.version),
+            json!(schema_id("sqlite-table-xinfo-v1", &target.columns)),
+            json!([{
+                "kind":"declared",
+                "source":format!("OpenLineage JobEvent (normalization declaration): {}", mappings.join("; ")),
+                "evidence_id":declaration.digest, "at":null,
+                "confidence":"reported", "mapping":null, "target":landing.id
+            }]),
+        )
+    } else {
+        (Value::Null, Value::Null, Value::Null)
     };
-    Ok([
+    let details = [
         json!({
             "id":source_id, "label":"Source snapshot",
             "status":"Verified sealed source observation", "source_url":null, "lineage":null,
             "partitions":[{"key":format!("{STREAM} window {}", selected.batch.capture.window),
-                "version":source["snapshot"], "schema":source["schema"], "checks":null}]
+                "version":source.snapshot_pin, "schema":source.capture.schema, "checks":null}]
         }),
         json!({
             "id":landing.id, "label":"Accepted landing batch",
             "status":format!("Verified landing representation; reader {}", selected.reader),
             "source_url":null,
             "partitions":[{"key":selected.batch.commit, "version":landing.id,
-                "schema":observed_landing["schema"], "checks":null}],
+                "schema":evidence.landing_schema, "checks":null}],
             "lineage":[{"kind":"supplied", "source":"Exact accepted capture window",
-                "evidence_id":source["window"], "at":null, "confidence":"reported",
+                "evidence_id":source.capture.window, "at":null, "confidence":"reported",
                 "mapping":null, "target":source_id}]
         }),
         json!({
             "id":point_id, "label":"Target schema point",
             "status":"Read-only snapshot metadata; target materialization and consumption finality not evaluated",
             "source_url":null,
-            "partitions":[{"key":format!("{TARGET} / {INCARNATION}"), "version":target["version"],
-                "schema":target["schema"], "checks":null}],
+            "partitions":[{"key":format!("{TARGET} / {INCARNATION}"), "version":version,
+                "schema":schema, "checks":null}],
             "lineage":transform
         }),
-    ])
+    ];
+    let native = evidence.native;
+    let payload = json!({
+        "native": {
+            "workspace": native.deployment.namespace,
+            "incarnation": native.deployment.incarnation,
+            "read_cut": native.digest().strip_prefix("sha256:").unwrap(),
+            "cut_kind": "selected-native-sha256",
+        },
+        "source_revision_cut": native.cut.to_string(),
+        "selection": selection.digest(),
+        "details": details,
+    })
+    .to_string();
+    // Bind the allowlisted projection to the native selection across the
+    // private subprocess handoff. This is integrity, not issuer authentication.
+    Ok(json!({"sha256":blob_digest(payload.as_bytes()),"payload":payload}))
 }

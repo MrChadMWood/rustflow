@@ -2,24 +2,25 @@
 #[path = "schema_lineage/catalog.rs"]
 mod catalog;
 
-use super::{Completed, LIMIT, STREAM, durable_database_bytes, journey, schema, window};
+use super::{Completed, LIMIT, STREAM, durable_database_bytes, journey, observe, schema, window};
 use flow_model::{
     identity::blob_digest,
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
-    native_task::TaskCommands,
-    observation::{
-        Budget,
-        event::{STANDARD_SCHEMA, parse_standard},
-    },
+    native_task::{Checkpoint, Deployment, Receipt, Rejection, TaskCommands},
+    observation::{Budget, event::parse_standard},
     profile,
 };
-use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{CommandError, SqliteTaskStore},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, OpenOptions},
     num::NonZeroU64,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     time::{Duration, Instant},
@@ -31,6 +32,7 @@ const LANDING_DATASET: [&str; 2] = ["fixture-landing", "orders"];
 const TARGET_DATASET: [&str; 2] = ["fixture-target", "orders"];
 const NORMALIZATION: &str =
     "sample-orders/v1: order A-<canonical positive decimal i64> to order_id; quantity u32 to units";
+const TRANSFORM: &[u8] = include_bytes!("schema_lineage/original_transform.json");
 const LANDING_SHAPE: [[&str; 2]; 3] = [
     ["order", "string"],
     ["quantity", "integer"],
@@ -48,17 +50,57 @@ fn exact_observed_schema_lineage_and_refusal() {
 }
 
 pub(super) struct Original {
-    request: String,
-    selection: String,
+    request: ExactCaptureRequest,
+    native: NativePoint,
+    source: PathBuf,
+    source_version: String,
     sqlite: PathBuf,
     target: PathBuf,
     target_version: String,
+}
+
+#[derive(PartialEq, Eq)]
+struct NativePoint {
+    deployment: Deployment,
+    cut: i64,
+    plan: CaptureSelection,
+    receipt: Receipt,
+}
+
+impl NativePoint {
+    fn digest(&self) -> String {
+        schema_id(
+            "rustflow.fixture-catalog-capture-cut/1",
+            &(
+                &self.deployment,
+                self.cut,
+                self.plan.digest(),
+                &self.receipt,
+            ),
+        )
+    }
+}
+
+// Only the exact read path below can make this evidence. In particular the
+// projector no longer accepts a caller-provided JSON observation/declaration.
+struct Checked<'a> {
+    native: &'a NativePoint,
+    source: Completed,
+    landing_schema: String,
+    target: Option<(TargetObservation, DeclaredTransform)>,
+    preview: Option<(i64, u32)>,
+}
+
+struct DeclaredTransform {
+    digest: String,
+    lineage: Value,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Refusal {
     WrongSelection,
     WrongObservation,
+    WrongTransform,
     UnavailableLanding,
     IncompatibleLanding,
     UnavailableTarget,
@@ -98,13 +140,22 @@ fn schema_id<T: Serialize>(encoding: &str, description: &T) -> String {
     blob_digest(&serde_json::to_vec(&(encoding, description)).unwrap())
 }
 
-fn request(cut: i64, after: i64, ids: &[String], schema_pin: &str, reader: &str) -> String {
+fn request(
+    cut: i64,
+    after: i64,
+    ids: &[String],
+    schema_pin: &str,
+    reader: &str,
+) -> ExactCaptureRequest {
     ExactCaptureRequest::from_request(&CaptureSelectionRequest {
         consumer: "inspect-normalization",
         target: TARGET,
         target_incarnation: INCARNATION,
         generation: NonZeroU64::MIN,
-        policy: &blob_digest(NORMALIZATION.as_bytes()),
+        policy: &schema_id(
+            "sample-orders-normalization-policy-v1",
+            &(NORMALIZATION, blob_digest(TRANSFORM)),
+        ),
         source: STREAM,
         cut,
         after,
@@ -113,26 +164,67 @@ fn request(cut: i64, after: i64, ids: &[String], schema_pin: &str, reader: &str)
         exact_inputs: Some(ids),
     })
     .unwrap()
-    .canonical_json()
 }
 
-fn select(store: &SqliteTaskStore, retained: &str) -> CaptureSelection {
-    let request = ExactCaptureRequest::parse_retained(retained).unwrap();
-    store.plan_capture_inputs(&request.as_request()).unwrap()
+fn select(store: &SqliteTaskStore, request: &ExactCaptureRequest, commit: &str) -> NativePoint {
+    let retained = store.lookup(commit).unwrap().unwrap();
+    let (read, plan, receipt) = store
+        .read_catalog_export_with_capture(
+            &retained.completion.fence.invocation.run,
+            store.deployment(),
+            request,
+            commit,
+        )
+        .unwrap();
+    assert_eq!(receipt, retained);
+    NativePoint {
+        deployment: read.deployment,
+        cut: request.as_request().cut,
+        plan,
+        receipt,
+    }
+}
+
+fn target_version(path: &Path) -> Result<String, Refusal> {
+    let unavailable = |_| Refusal::UnavailableTarget;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+        .map_err(unavailable)?;
+    if !file.metadata().map_err(unavailable)?.is_file() {
+        return Err(Refusal::IncompatibleTarget);
+    }
+    let bytes = flow_inspect::header::read_bounded(file, 64 * 1024)
+        .map_err(|_| Refusal::IncompatibleTarget)?;
+    Ok(blob_digest(&bytes))
 }
 
 impl Original {
-    pub(super) fn retain(
-        sqlite3: &Path,
-        root: &Path,
-        store: &SqliteTaskStore,
-        receipt: &Value,
-        reader: &str,
-    ) -> Self {
-        let ids: Vec<String> = serde_json::from_value(receipt["materializations"].clone()).unwrap();
-        let request = request(1, 0, &ids, receipt["schema"].as_str().unwrap(), reader);
-        let selection = select(store, &request);
-        assert_eq!(selection.batches()[0].batch.commit, receipt["commit"]);
+    pub(super) fn retain(sqlite3: &Path, root: &Path, db: &Path, reader: &str) -> Self {
+        let store = SqliteTaskStore::open_read_only(db).unwrap();
+        // Discovery just nominates keys. The checked catalog transaction
+        // resolves them against the exact accepted producer and cut.
+        let page = store.capture_batches(STREAM, 1, 0, 1).unwrap();
+        let [batch] = page.batches.as_slice() else {
+            panic!("expected one original capture");
+        };
+        let [landing] = batch.materializations.as_slice() else {
+            panic!("expected one original landing materialization");
+        };
+        let request = request(
+            1,
+            0,
+            std::slice::from_ref(&landing.id),
+            &batch.capture.schema,
+            reader,
+        );
+        let native = select(&store, &request, &batch.commit);
+        // Fixture-local immutable source export, independent of moving source
+        // metadata. At inspection this still has to match the native window.
+        let source = root.join("original-source.json");
+        fs::copy(root.join("source.json"), &source).unwrap();
+        let source_version = blob_digest(super::ORIGINAL);
 
         // Independent fixture provisioning. The warehouse declares its own
         // shape (including an unpopulated field), without seeing source bytes
@@ -147,10 +239,12 @@ impl Original {
              ) STRICT;",
         );
         assert!(result.status.success(), "{:?}", result.stderr);
-        let target_version = blob_digest(&fs::read(&target).unwrap());
+        let target_version = target_version(&target).unwrap();
         Self {
             request,
-            selection: selection.digest().into(),
+            native,
+            source,
+            source_version,
             sqlite: sqlite3.into(),
             target,
             target_version,
@@ -158,12 +252,10 @@ impl Original {
     }
 
     fn observe_target(&self, path: &Path) -> Result<TargetObservation, Refusal> {
-        let read_version = || {
-            fs::read(path)
-                .map(|bytes| blob_digest(&bytes))
-                .map_err(|_| Refusal::UnavailableTarget)
-        };
-        let version = read_version()?;
+        let version = target_version(path)?;
+        if version != self.target_version {
+            return Err(Refusal::WrongTargetVersion);
+        }
         // This is a sealed, single-owner disposable file, not a moving
         // deployment database. No writers or WAL participate in the read.
         let result = sqlite(
@@ -175,7 +267,7 @@ impl Original {
         if !result.status.success() {
             return Err(Refusal::UnavailableTarget);
         }
-        if read_version()? != version {
+        if target_version(path)? != version {
             return Err(Refusal::WrongTargetVersion);
         }
         let columns =
@@ -183,24 +275,33 @@ impl Original {
         Ok(TargetObservation { version, columns })
     }
 
-    fn inspect(
+    fn inspect<'a>(
         &self,
-        selection: &CaptureSelection,
-        source: &Completed,
+        native: &'a NativePoint,
+        source_path: &Path,
         artifacts: &LocalArtifacts,
-        read_target: impl FnOnce() -> Result<TargetObservation, Refusal>,
-    ) -> Result<Value, Refusal> {
+        target_path: &Path,
+        transform: &[u8],
+    ) -> Result<Checked<'a>, Refusal> {
         // This local handoff deliberately covers only the original accepted
         // occurrence. Reader compatibility alone cannot attest another one.
-        if selection.digest() != self.selection {
+        if native != &self.native {
             return Err(Refusal::WrongSelection);
         }
-        let [selected] = selection.batches() else {
+        let [selected] = native.plan.batches() else {
             return Err(Refusal::WrongSelection);
         };
         let [landing] = selected.batch.materializations.as_slice() else {
             return Err(Refusal::WrongSelection);
         };
+        let source = observe(
+            source_path,
+            &self.source_version,
+            &Checkpoint::default(),
+            0,
+            1,
+        )
+        .map_err(|_| Refusal::WrongObservation)?;
         if selected.batch.capture != source.capture
             || selected.batch.capture.schema != schema(&source.columns)
             || selected.batch.capture.window != window(0, 1, &source.snapshot_pin)
@@ -214,6 +315,9 @@ impl Original {
                 Instant::now() + Duration::from_secs(10),
             )
             .map_err(|_| Refusal::UnavailableLanding)?;
+        if source.rows.as_deref().map(str::as_bytes) != Some(bytes.as_slice()) {
+            return Err(Refusal::WrongObservation);
+        }
         let rows: [BTreeMap<String, Value>; 1] =
             serde_json::from_slice(&bytes).map_err(|_| Refusal::IncompatibleLanding)?;
         let [row] = rows;
@@ -250,27 +354,21 @@ impl Original {
             .and_then(|v| u32::try_from(v).ok())
             .ok_or(Refusal::IncompatibleLanding)?;
 
-        let mut evidence = json!({
-            "selection":selection.digest(),
-            "source":{"window":source.capture.window, "snapshot":source.snapshot_pin,
-                "schema":source.capture.schema, "columns":source.columns},
-            "landing":{"dataset":LANDING_DATASET, "commit":selected.batch.commit,
-                "materialization":landing.id,
-                "artifact":landing.artifact.to_value(),
-                "schema":schema_id("json-row-shape-v1", &shape), "columns":shape},
-            "reader":selected.reader, "normalization":NORMALIZATION,
-            "target_observation":null, "preview_row":null, "declared_lineage":null
-        });
-        let TargetObservation { version, columns } = match read_target() {
+        let mut evidence = Checked {
+            native,
+            source,
+            landing_schema: schema_id("json-row-shape-v1", &shape),
+            target: None,
+            preview: None,
+        };
+        let lineage = checked_transform(transform)?;
+        let target = match self.observe_target(target_path) {
             Ok(observation) => observation,
             // The original source and landing have been verified independently.
             // There is no exact target point to attach the declaration to.
             Err(Refusal::UnavailableTarget) => return Ok(evidence),
             Err(refusal) => return Err(refusal),
         };
-        if version != self.target_version {
-            return Err(Refusal::WrongTargetVersion);
-        }
         // Match an adapter-specific declaration, not inferred compatibility
         // based on matching names or the existence of a digest.
         let declared = [
@@ -287,15 +385,11 @@ impl Original {
             pk,
             hidden: 0,
         });
-        if columns != declared {
+        if target.columns != declared {
             return Err(Refusal::IncompatibleTarget);
         }
-        evidence["target_observation"] = json!({
-            "dataset":TARGET_DATASET, "target":TARGET, "incarnation":INCARNATION,
-            "version":version, "columns":columns, "schema":schema_id("sqlite-table-xinfo-v1", &columns)
-        });
-        evidence["preview_row"] = json!({"order_id":order_id,"units":units});
-        evidence["declared_lineage"] = declared_lineage();
+        evidence.target = Some((target, lineage));
+        evidence.preview = Some((order_id, units));
         Ok(evidence)
     }
 
@@ -303,87 +397,102 @@ impl Original {
         &self,
         store: &SqliteTaskStore,
         artifacts: &LocalArtifacts,
-        original: &Completed,
         corrected: &Completed,
         corrected_reader: &str,
     ) {
         let unchanged_target = durable_database_bytes(&self.target);
-        let selected = select(store, &self.request);
-        let positive = self
-            .inspect(&selected, original, artifacts, || {
-                self.observe_target(&self.target)
-            })
-            .unwrap();
-        let source = &positive["source"]["schema"];
-        let landing = &positive["landing"]["schema"];
-        let target = &positive["target_observation"]["schema"];
+        let commit = &self.native.receipt.completion.commit;
+        let selected = select(store, &self.request, commit);
+        let inspect = |point, source, target, transform| {
+            self.inspect(point, source, artifacts, target, transform)
+        };
+        let positive = inspect(&selected, &self.source, &self.target, TRANSFORM).unwrap();
+        let source = &positive.source.capture.schema;
+        let landing = &positive.landing_schema;
+        let (target, transform) = positive.target.as_ref().unwrap();
+        let target_schema = schema_id("sqlite-table-xinfo-v1", &target.columns);
         assert_eq!(source, &schema(&super::V1));
         assert_eq!(landing, &schema_id("json-row-shape-v1", &LANDING_SHAPE));
         assert_ne!(source, landing);
-        assert_ne!(source, target);
-        assert_ne!(landing, target);
-        assert_eq!(positive["source"]["snapshot"], blob_digest(super::ORIGINAL));
-        assert_eq!(positive["preview_row"], json!({"order_id":17,"units":2}));
-        println!("Exact passive schema/lineage evidence: {positive}");
+        assert_ne!(source, &target_schema);
+        assert_ne!(landing, &target_schema);
+        assert_eq!(positive.source.snapshot_pin, blob_digest(super::ORIGINAL));
+        assert_eq!(positive.preview, Some((17, 2)));
+        assert_eq!(transform.digest, blob_digest(TRANSFORM));
 
         let batch = store.capture_batches(STREAM, 3, 2, 1).unwrap().batches;
-        let id = batch[0].materializations[0].id.clone();
-        let correction = select(
-            store,
-            &request(
-                3,
-                2,
-                std::slice::from_ref(&id),
-                &corrected.capture.schema,
-                corrected_reader,
-            ),
+        let id = &batch[0].materializations[0].id;
+        let corrected_commit = &batch[0].commit;
+        let correction_request = request(
+            3,
+            2,
+            std::slice::from_ref(id),
+            &corrected.capture.schema,
+            corrected_reader,
         );
-        let corrected_batch = &correction.batches()[0].batch;
+        let correction = select(store, &correction_request, corrected_commit);
+        let corrected_batch = &correction.plan.batches()[0].batch;
         assert_eq!(corrected_batch.capture, corrected.capture);
         assert_ne!(corrected_batch.capture.schema, *source);
-        assert_ne!(id, positive["landing"]["materialization"]);
-        let refused = self.inspect(&correction, corrected, artifacts, || {
-            panic!("an unbound correction cannot request target evidence")
-        });
-        assert_eq!(refused, Err(Refusal::WrongSelection));
-        println!(
-            "Corrected commit={} materialization={} schema={} selection={} refused: {:?}",
-            corrected_batch.commit,
-            id,
-            corrected_batch.capture.schema,
-            correction.digest(),
-            refused.unwrap_err()
-        );
+        let original_id = &selected.plan.batches()[0].batch.materializations[0].id;
+        assert_ne!(id, original_id);
+        let run = &selected.receipt.completion.fence.invocation.run;
+        assert!(matches!(
+            store.read_catalog_export_with_capture(
+                run,
+                &selected.deployment,
+                &correction_request,
+                commit
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
         assert_eq!(
-            self.inspect(&selected, corrected, artifacts, || {
-                panic!("a mismatched observation cannot request target evidence")
-            }),
-            Err(Refusal::WrongObservation)
+            inspect(&correction, &self.source, &self.target, TRANSFORM).err(),
+            Some(Refusal::WrongSelection)
         );
-        // Missing target evidence cannot be filled in from source or landing.
-        let missing = self
-            .inspect(&selected, original, artifacts, || {
-                self.observe_target(&self.target.with_file_name("missing-warehouse.sqlite"))
-            })
-            .unwrap();
-        for field in ["target_observation", "preview_row", "declared_lineage"] {
-            assert_eq!(missing[field], Value::Null);
-        }
-        let original_id = positive["landing"]["materialization"].as_str().unwrap();
-        let present = catalog::project(&selected, original_id, &positive).unwrap();
-        let unknown = catalog::project(&selected, original_id, &missing).unwrap();
-        assert_eq!(present[..2], unknown[..2]); // same original source and landing
-        assert_eq!(present[2]["id"], unknown[2]["id"]);
-        assert_eq!(
-            catalog::project(&selected, &id, &positive),
-            Err(Refusal::WrongSelection)
+
+        // Cut 2 still contains the very same materialization and receipt.
+        // They do not make the original cut-1 observation rebindable.
+        let later_request = request(
+            2,
+            0,
+            std::slice::from_ref(original_id),
+            source,
+            &selected.plan.batches()[0].reader,
         );
+        let later = select(store, &later_request, commit);
+        assert_eq!(later.receipt, selected.receipt);
+        assert_eq!(later.plan.batches(), selected.plan.batches());
+        assert_ne!(later.digest(), selected.digest());
         assert_eq!(
-            catalog::project(&correction, &id, &positive),
-            Err(Refusal::WrongSelection)
+            inspect(&later, &self.source, &self.target, TRANSFORM).err(),
+            Some(Refusal::WrongSelection)
         );
+        let mixed_source = self.source.with_file_name("mixed-source.json");
+        fs::write(&mixed_source, super::CORRECTION).unwrap();
         assert_eq!(
-            catalog::project(&correction, &id, &missing),
+            inspect(&selected, &mixed_source, &self.target, TRANSFORM).err(),
+            Some(Refusal::WrongObservation)
+        );
+
+        // A second valid declaration even with identical lineage is not the
+        // original policy's exact bytes.
+        let mut newer: Value = serde_json::from_slice(TRANSFORM).unwrap();
+        newer["eventTime"] = json!("2026-12-05T01:00:00Z");
+        let newer = serde_json::to_vec(&newer).unwrap();
+        assert_eq!(read_declaration(&newer).unwrap(), transform.lineage);
+        assert_eq!(
+            self.inspect(&selected, &self.source, artifacts, &self.target, &newer)
+                .err(),
+            Some(Refusal::WrongTransform)
+        );
+        let missing_path = self.target.with_file_name("missing-warehouse.sqlite");
+        let missing = inspect(&selected, &self.source, &missing_path, TRANSFORM).unwrap();
+        assert!(missing.target.is_none() && missing.preview.is_none());
+        let present = catalog::project(original_id, &positive).unwrap();
+        let unknown = catalog::project(original_id, &missing).unwrap();
+        assert_eq!(
+            catalog::project(id, &positive),
             Err(Refusal::WrongSelection)
         );
         // Same target schema does not make a different target snapshot exact.
@@ -396,77 +505,73 @@ impl Original {
             "INSERT INTO orders (order_id, units) VALUES (99, 1);",
         );
         assert!(result.status.success(), "{:?}", result.stderr);
-        let other_version = self.observe_target(&other).unwrap();
+        let other_schema = sqlite(
+            &self.sqlite,
+            &other,
+            &["-readonly", "-json"],
+            "PRAGMA main.table_xinfo('orders');",
+        );
+        assert!(other_schema.status.success());
         assert_eq!(
-            schema_id("sqlite-table-xinfo-v1", &other_version.columns),
-            *target
+            serde_json::from_slice::<Vec<Column>>(&other_schema.stdout).unwrap(),
+            target.columns
         );
         assert_eq!(
-            self.inspect(&selected, original, artifacts, || Ok(other_version)),
-            Err(Refusal::WrongTargetVersion)
+            inspect(&selected, &self.source, &other, TRANSFORM).err(),
+            Some(Refusal::WrongTargetVersion)
         );
-        for materialization in [
-            positive["landing"]["materialization"].as_str().unwrap(),
-            &id,
-        ] {
+        for materialization in [original_id, id] {
             assert!(
                 store
-                    .consumed_input(selected.scope(), materialization)
+                    .consumed_input(selected.plan.scope(), materialization)
                     .unwrap()
                     .is_none()
             );
         }
         assert_eq!(durable_database_bytes(&self.target), unchanged_target);
         println!(
+            "Refused correction, same-materialization cut 2, mixed source/target and later declaration"
+        );
+        println!(
             "CATALOG_TRANSFORM_HANDOFF {}",
             json!({
-                "deployment":store.deployment(),
-                "selection":selected.digest(),
-                "present":present, "unknown":unknown, "refused_materialization":id
+                "present":present, "unknown":unknown, "refused_materialization":id,
+                "refused_native_cut":later.digest(),
             })
         );
     }
 }
 
-fn declared_lineage() -> Value {
+fn checked_transform(bytes: &[u8]) -> Result<DeclaredTransform, Refusal> {
+    if bytes != TRANSFORM {
+        return Err(Refusal::WrongTransform);
+    }
+    Ok(DeclaredTransform {
+        digest: blob_digest(bytes),
+        lineage: read_declaration(bytes)?,
+    })
+}
+
+fn read_declaration(bytes: &[u8]) -> Result<Value, Refusal> {
     // JobEvent, not RunEvent/COMPLETE: this says how the adapter maps fields,
     // not that it wrote the observed target version or proved row causality.
-    const PRODUCER: &str = "urn:rustflow:test:schema-lineage";
-    let input = |field, subtype| {
-        json!({"namespace":LANDING_DATASET[0],"name":LANDING_DATASET[1],"field":field,
-            "transformations":[{"type":"DIRECT","subtype":subtype}]})
-    };
-    let fields = json!({
-        "order_id":{"inputFields":[input("order", "TRANSFORMATION")]},
-        "units":{"inputFields":[input("quantity", "IDENTITY")]}
-    });
-    let bytes = serde_json::to_vec(&json!({
-        "schemaURL":STANDARD_SCHEMA, "producer":PRODUCER, "eventTime":"2026-12-05T00:00:00Z",
-        "job":{"namespace":"fixture", "name":"normalize-orders-v1"},
-        "inputs":[{"namespace":LANDING_DATASET[0],"name":LANDING_DATASET[1]}],
-        "outputs":[{"namespace":TARGET_DATASET[0],"name":TARGET_DATASET[1],"facets":{"columnLineage":{
-            "_producer":PRODUCER,
-            "_schemaURL":"https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json#/$defs/ColumnLineageDatasetFacet",
-            "fields":fields
-        }}}],
-    }))
-    .unwrap();
     let profile = profile::parse(
         include_bytes!("../../../../../profiles/candidates/builder-linux.json"),
         true,
     )
     .unwrap();
     let mut budget = Budget::new(&profile).unwrap();
-    let event = parse_standard(&bytes, &mut budget).unwrap();
-    let summary = event.indexed_summary(&mut budget).unwrap();
-    assert_eq!(summary["standard_event"]["family"], "JobEvent");
-    assert_eq!(summary["standard_event"]["run"], Value::Null);
-    assert_eq!(summary["standard_event"]["event_type"], Value::Null);
-    let lineage = &summary["standard_event"]["lineage"];
-    assert_eq!(lineage["kind"], "declared");
-    assert_eq!(
-        lineage["legacy_columns"],
-        json!([{"dataset":TARGET_DATASET,"body":{"fields":fields},"effective":true}])
-    );
-    lineage.clone()
+    let event = parse_standard(bytes, &mut budget).map_err(|_| Refusal::WrongTransform)?;
+    let summary = event
+        .indexed_summary(&mut budget)
+        .map_err(|_| Refusal::WrongTransform)?;
+    let event = &summary["standard_event"];
+    if event["family"] != "JobEvent"
+        || !event["run"].is_null()
+        || !event["event_type"].is_null()
+        || event["lineage"]["kind"] != "declared"
+    {
+        return Err(Refusal::WrongTransform);
+    }
+    Ok(event["lineage"].clone())
 }
