@@ -92,6 +92,15 @@ impl SqliteTaskStore {
         tx: &rusqlite::Transaction<'_>,
         selection: &CatalogConsumptionSelection,
     ) -> Result<CatalogConsumptionPoint> {
+        self.read_catalog_consumption_plan_at(tx, selection)
+            .map(|(point, _)| point)
+    }
+
+    fn read_catalog_consumption_plan_at(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        selection: &CatalogConsumptionSelection,
+    ) -> Result<(CatalogConsumptionPoint, CaptureSelection)> {
         require(selection.consumer_invocation.is_valid() && valid_key(&selection.operation))?;
         let (plan, producer_receipt) = self.read_catalog_capture_at(
             tx,
@@ -138,13 +147,16 @@ impl SqliteTaskStore {
                 }))
             }
         };
-        Ok(CatalogConsumptionPoint {
-            requested: selection.clone(),
-            input_selection_digest: plan.digest().into(),
-            producer_receipt,
-            materialization: materialization.clone(),
-            evidence,
-        })
+        Ok((
+            CatalogConsumptionPoint {
+                requested: selection.clone(),
+                input_selection_digest: plan.digest().into(),
+                producer_receipt,
+                materialization: materialization.clone(),
+                evidence,
+            },
+            plan,
+        ))
     }
 
     pub(super) fn read_catalog_capture_at(
@@ -185,5 +197,5 @@ impl SqliteTaskStore {
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, target_os = "linux"))]
-mod reconciled_sensor_fixture;
+#[cfg(any(test, feature = "sqlite-sensor-settled-reader-fixture"))]
+pub mod settled_sensor_fixture;

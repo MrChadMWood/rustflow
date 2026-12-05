@@ -3,9 +3,9 @@
 
 use super::*;
 use crate::native_task::{
-    CatalogCaptureWindowCheckSelection, CatalogCaptureWindowSelection, CatalogConsumptionEvidence,
-    CatalogConsumptionSelection, CatalogExactCheckSelection, FORMAT_VERSION, Fence, InvocationId,
-    LossPolicy, read_invocation,
+    CatalogCaptureWindowCheckSelection, CatalogCaptureWindowSelection, CatalogConsumptionSelection,
+    CatalogExactCheckSelection, FORMAT_VERSION, Fence, InvocationId, LossPolicy, read_invocation,
+    settled_sensor_fixture::{self, CompletedEmptyEvidence, ExactEvidenceMiss},
     trigger::{
         journey::selected::pinned_load::atomic_handoff::{exact_version, fresh_writer},
         sensor_fixture::{
@@ -16,7 +16,6 @@ use crate::native_task::{
 };
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
-    check::Verdict,
     native_consumption::{
         ConsumptionReconciliationHistory, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
         protected_admission,
@@ -24,7 +23,7 @@ use flow_model::{
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
     protected_admission::{StableKey, WriteScope},
 };
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64, os::unix::fs::PermissionsExt};
 
 const SENSOR: &str = "select-scheduled-orders";
 const POLL: &str = "select-orders-original";
@@ -702,85 +701,25 @@ fn exercise(reconcile: bool) {
     let invocations = std::slice::from_ref(&root.id);
     let check_slot = required_check.as_ref().unwrap();
     let independent_consumer = "independent-orders-loader";
-    let inspect = |evaluation| {
-        reader.read_reconciled_sensor_cut_fixture(
-            &chosen,
-            check_slot,
-            evaluation,
-            &corrected_recipe,
-            CORRECTION,
-            independent_consumer,
-        )
-    };
-    let cut = inspect(exact_version::PASS).unwrap();
-    assert!(is_conflict(inspect("not-the-attached-evaluation")));
-    let point = cut.capture;
-    let [load_task] = cut.run.tasks.as_slice() else {
-        panic!("expected one reconciled load task");
-    };
-    let load_point = cut.invocation;
-    assert_eq!(cut.run.deployment, deployment);
-    assert_eq!(load_point.captured_at, cut.run.captured_at);
-    assert_eq!(cut.audit, record);
-    assert_eq!(load_task.attempts.len(), 1);
-    assert_eq!(load_task.receipt, record.result.receipt);
-    assert_eq!(load_point.accepted.as_ref(), Some(&record.result.receipt));
-    assert!(load_point.recovery_hold.is_none());
-    assert_eq!(point.producer_receipt, receipt);
-    assert_eq!(point.materialization, *original);
-    assert_eq!(point.input_selection_digest, selection.digest());
-    let CatalogConsumptionEvidence::Confirmed(confirmed) = point.evidence else {
-        panic!("expected confirmed original input");
-    };
-    assert_eq!(confirmed.consumer_receipt, record.result.receipt);
-    assert_eq!(confirmed.confirmation, record.confirmation);
-    assert_eq!(record.confirmation.applied(), original_ids);
-    assert_eq!(record.confirmation.changed_rows(), 0);
-
-    let (materialization, Some((evaluation, verdicts))) = cut.check else {
-        panic!("expected original materialization and attached evaluator");
-    };
-    assert_eq!(&materialization, original);
-    assert_eq!(evaluation.completion.commit, exact_version::PASS);
-    let [pass] = verdicts.as_slice() else {
-        panic!("expected one original verdict");
-    };
-    assert_eq!(pass.verdict, Verdict::Pass);
-    assert_eq!(pass.subject, original.check_subject());
-    assert_eq!(pass.contract, check_slot.contract);
-    let (corrected, Some((corrected_evaluation, verdicts))) = cut.correction else {
-        panic!("expected later materialization at the original evaluator pin");
-    };
-    assert_eq!(corrected.id, corrected_ids[0]);
-    assert_eq!(corrected.artifact, original.artifact);
-    assert_eq!(corrected_evaluation, evaluation);
-    assert!(verdicts.is_empty(), "correction check must be Unknown");
-    assert_eq!(cut.corrected_capture.materialization, corrected);
-    assert_eq!(
-        cut.corrected_capture.input_selection_digest,
-        corrected_selection.digest()
-    );
-    assert_eq!(
-        cut.corrected_capture.evidence,
-        CatalogConsumptionEvidence::Unknown
-    );
-    assert!(cut.consumed_pending.selection.batches().is_empty());
-    let unrelated = cut.independent_pending.selection;
-    assert_ne!(unrelated.scope(), intent.scope());
-    assert_eq!(unrelated.batches(), selection.batches());
-    assert_eq!(
-        cut.correction_pending.selection.batches(),
-        corrected_selection.batches()
-    );
-
-    // The installed capture/check projector has no variant for this real cut.
-    // Its v1 exact input cut must equal a later completed-empty revision.
-    // Try reusing the actual successful timer receipt: format-valid pins,
-    // but that revision is the original nonempty batch, not completion-empty.
     let independent_request = CaptureSelectionRequest {
         consumer: independent_consumer,
         ..pending_scan
     };
+    let unrelated = reader
+        .plan_pending_capture_inputs(&independent_request)
+        .unwrap();
+    assert_ne!(unrelated.scope(), intent.scope());
+    assert_eq!(unrelated.batches(), selection.batches());
+    let evaluation = reader.lookup(exact_version::PASS).unwrap().unwrap();
+    let evaluator = read_invocation(&reader.conn, &evaluation.completion.fence.invocation)
+        .unwrap()
+        .unwrap()
+        .invocation;
+    assert_ne!(evaluator.id.run, run);
+    assert_ne!(evaluator.inputs, selection.digest());
+
+    // Existing v1 needs a later completed-empty receipt. The actual timer
+    // receipt belongs to a nonempty batch; it must still be refused.
     let window = CatalogCaptureWindowSelection {
         deployment: &deployment,
         original: &chosen.capture,
@@ -810,15 +749,9 @@ fn exercise(reconcile: bool) {
         )
     ));
 
-    // Direct exact check is readable but the joined reader also requires its
-    // evaluator to be a task of the producer run with the selection as inputs.
-    let evaluator = read_invocation(&reader.conn, &evaluation.completion.fence.invocation).unwrap();
-    let evaluator = evaluator.unwrap().invocation;
-    assert_ne!(evaluator.id.run, run);
-    assert_ne!(evaluator.inputs, selection.digest());
     let crossed = CatalogConsumptionSelection {
         consumer_invocation: timer_root.id.clone(),
-        ..chosen
+        ..chosen.clone()
     };
     assert!(is_conflict(reader.read_catalog_export_with_consumption(
         &root.id.run,
@@ -827,7 +760,199 @@ fn exercise(reconcile: bool) {
         invocations,
         &crossed,
     )));
+    let equal_plan_recipe = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+        limit: request.limit + 1,
+        ..request
+    })
+    .unwrap();
+    assert_eq!(
+        reader
+            .plan_capture_inputs(&equal_plan_recipe.as_request())
+            .unwrap()
+            .digest(),
+        selection.digest()
+    );
     drop(reader);
+    drop(cas);
+    fs::remove_file(&source).unwrap();
+    fs::remove_dir_all(scratch.path().join(NS)).unwrap();
+
+    let pins = settled_sensor_fixture::Selection {
+        original: &chosen,
+        required_check: check_slot,
+        evaluation_commit: exact_version::PASS,
+        confirmation_commit: &record.result.receipt.completion.commit,
+        correction: &corrected_recipe,
+        correction_commit: CORRECTION,
+        independent_consumer,
+    };
+    let read =
+        |pins: &settled_sensor_fixture::Selection<'_>| settled_sensor_fixture::read(&path, pins);
+    let checked = read(&pins).unwrap();
+    let display = checked.evidence();
+    assert!(display.captured_ms > 0);
+    assert_eq!(display.deployment, deployment);
+    assert_eq!(display.original.producer, timer_root.id);
+    assert_eq!(display.original.commit, receipt.completion.commit);
+    assert_eq!(display.original.outcome_digest, receipt.completion.outcome);
+    assert_eq!(display.original.source, SOURCE);
+    assert_eq!(display.original.cut, request.cut);
+    assert_eq!(display.original.revision, 1);
+    assert_eq!(display.original.window, capture_pin.window);
+    assert_eq!(display.original.source_schema, capture_pin.schema);
+    assert_eq!(display.original.reader, batch.reader);
+    assert_eq!(display.original.materialization, original.id);
+    assert_eq!(display.original.result, original.check_subject().result_id);
+    assert_eq!(display.original.selection_digest, selection.digest());
+    assert_eq!(display.completed_empty, CompletedEmptyEvidence::NotSelected);
+    assert_eq!(display.attached_pass.evaluator, evaluator.id);
+    assert_eq!(display.attached_pass.evaluation_commit, exact_version::PASS);
+    assert_eq!(display.attached_pass.contract, check_slot.contract);
+    let settled = &display.reconciliation;
+    assert_eq!(settled.invocation, root.id);
+    assert_eq!(settled.commit, record.result.receipt.completion.commit);
+    assert_eq!(
+        settled.outcome_digest,
+        record.result.receipt.completion.outcome
+    );
+    assert_eq!(settled.receipt_digest, record.confirmation.receipt_digest());
+    assert_eq!(settled.consumer, request.consumer);
+    assert_eq!(settled.scope_digest, intent.scope_digest());
+    assert_eq!(
+        settled.original_attempt,
+        record.original.hold.summary.attempt
+    );
+    assert_eq!(
+        settled.hold_generation,
+        record.original.hold.summary.generation
+    );
+    assert_eq!(
+        settled.resolution_generation,
+        record.result.resolution_generation
+    );
+    assert_eq!(settled.changed_rows, 0);
+    assert_eq!(record.confirmation.applied(), original_ids);
+    assert_eq!(display.independent_pending.consumer, independent_consumer);
+    assert_eq!(
+        display.independent_pending.scope_digest,
+        unrelated.scope().digest()
+    );
+    assert_eq!(display.independent_pending.materialization, original.id);
+    assert_eq!(
+        display.independent_pending.selection_digest,
+        unrelated.digest()
+    );
+    assert_eq!(display.independent_pending.policy_digest, request.policy);
+    assert_eq!(
+        display.independent_pending.next_after,
+        unrelated.next_after()
+    );
+    assert_eq!(display.correction.capture.commit, CORRECTION);
+    assert_eq!(display.correction.capture.materialization, corrected_ids[0]);
+    assert_eq!(display.correction.capture.cut, 2);
+    assert_ne!(
+        display.correction.capture.source_schema,
+        display.original.source_schema
+    );
+    assert_eq!(
+        display.correction.capture.selection_digest,
+        corrected_selection.digest()
+    );
+    assert_eq!(display.correction.check, ExactEvidenceMiss::Unknown);
+    assert_eq!(display.correction.consumption, ExactEvidenceMiss::Unknown);
+
+    // Exact recipe equality is stronger than selection digest equality.
+    let repinned = CatalogConsumptionSelection {
+        capture: equal_plan_recipe,
+        ..chosen.clone()
+    };
+    for altered in [
+        settled_sensor_fixture::Selection {
+            evaluation_commit: "not-the-attached-evaluation",
+            ..pins
+        },
+        settled_sensor_fixture::Selection {
+            evaluation_commit: exact_version::OTHER_PASS,
+            ..pins
+        },
+        settled_sensor_fixture::Selection {
+            confirmation_commit: &completion.commit,
+            ..pins
+        },
+        settled_sensor_fixture::Selection {
+            original: &crossed,
+            ..pins
+        },
+        settled_sensor_fixture::Selection {
+            original: &repinned,
+            ..pins
+        },
+        settled_sensor_fixture::Selection {
+            correction_commit: &completion.commit,
+            ..pins
+        },
+    ] {
+        assert!(is_conflict(read(&altered)));
+    }
+    assert!(
+        read(&settled_sensor_fixture::Selection {
+            independent_consumer: request.consumer,
+            ..pins
+        })
+        .is_err()
+    );
+    let stale = CatalogConsumptionSelection {
+        deployment: Deployment {
+            incarnation: "not-this-deployment".into(),
+            ..deployment.clone()
+        },
+        ..chosen.clone()
+    };
+    assert!(matches!(
+        read(&settled_sensor_fixture::Selection {
+            original: &stale,
+            ..pins
+        }),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
+    assert!(matches!(
+        SqliteTaskStore::open_read_only(&path),
+        Err(CommandError::Format)
+    ));
+    let stock = scratch.path().join("stock.sqlite");
+    drop(SqliteTaskStore::initialize(&stock, NS).unwrap());
+    assert!(matches!(
+        settled_sensor_fixture::read(&stock, &pins),
+        Err(CommandError::Format)
+    ));
+    let alias = scratch.path().join("alias.sqlite");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    assert!(settled_sensor_fixture::read(&alias, &pins).is_err());
+    fs::remove_file(&alias).unwrap();
+    fs::hard_link(&path, &alias).unwrap();
+    assert!(read(&pins).is_err());
+    fs::remove_file(&alias).unwrap();
+    for (file, wide, private) in [(&*path, 0o640, 0o600), (scratch.path(), 0o750, 0o700)] {
+        fs::set_permissions(file, fs::Permissions::from_mode(wide)).unwrap();
+        assert!(read(&pins).is_err());
+        fs::set_permissions(file, fs::Permissions::from_mode(private)).unwrap();
+    }
+    // Positive allowlist: serialized operand names are exact and have no
+    // worker credentials, actor, destination locator/target or raw receipts.
+    let encoded = serde_json::to_value(&checked).unwrap();
+    assert_eq!(encoded["completed_empty"], "not_selected");
+    assert_eq!(encoded["correction"]["check"], "unknown");
+    assert_eq!(encoded["correction"]["consumption"], "unknown");
+    assert!(encoded["reconciliation"]["target_materialization"].is_null());
+    let expected_fields = "changed_rows,commit,consumer,hold_generation,invocation,original_attempt,outcome_digest,receipt_digest,resolution_generation,scope_digest,target_materialization";
+    let fields = encoded["reconciliation"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(fields, expected_fields);
     assert_eq!(database_digest(), before);
     println!(
         "FRESH_FORMAT77_TIMER_SENSOR_RECONCILED producer={} input={} result={} check={} sensor={} selection={} load={} receipt={} passive_exact=true single_snapshot=true correction=unknown independent_consumer=pending capture_window=refused",
@@ -839,5 +964,8 @@ fn exercise(reconcile: bool) {
         selection.digest(),
         record.result.receipt.completion.commit,
         record.confirmation.receipt_digest(),
+    );
+    println!(
+        "FRESH_FORMAT77_SETTLED_DISPLAY owner_only=true source_removed=true typed_only=true completed_empty=not_selected reconciled_noop=true"
     );
 }

@@ -147,6 +147,12 @@ mod restore;
     any(test, feature = "sqlite-sensor-held-reader-fixture")
 ))]
 mod sensor_held_reader;
+#[cfg(all(
+    target_os = "linux",
+    any(test, feature = "sqlite-sensor-settled-reader-fixture")
+))]
+#[doc(hidden)]
+pub use catalog_read::settled_sensor_fixture;
 #[cfg(all(target_os = "linux", feature = "sqlite-sensor-held-reader-fixture"))]
 #[doc(hidden)]
 pub use sensor_held_reader::{SensorHeldPin, SensorPassPin, check_sensor_held_pin};
@@ -208,7 +214,11 @@ enum NativeSchema {
     FreshnessFixture,
     #[cfg(all(
         target_os = "linux",
-        any(test, feature = "sqlite-sensor-held-reader-fixture")
+        any(
+            test,
+            feature = "sqlite-sensor-held-reader-fixture",
+            feature = "sqlite-sensor-settled-reader-fixture"
+        )
     ))]
     SensorFixture,
 }
@@ -223,12 +233,20 @@ impl NativeSchema {
             Self::FreshnessFixture => Err(CommandError::Format),
             #[cfg(all(
                 target_os = "linux",
-                any(test, feature = "sqlite-sensor-held-reader-fixture")
+                any(
+                    test,
+                    feature = "sqlite-sensor-held-reader-fixture",
+                    feature = "sqlite-sensor-settled-reader-fixture"
+                )
             ))]
             Self::SensorFixture if FORMAT_VERSION == 70 => Ok(77),
             #[cfg(all(
                 target_os = "linux",
-                any(test, feature = "sqlite-sensor-held-reader-fixture")
+                any(
+                    test,
+                    feature = "sqlite-sensor-held-reader-fixture",
+                    feature = "sqlite-sensor-settled-reader-fixture"
+                )
             ))]
             Self::SensorFixture => Err(CommandError::Format),
         }
@@ -239,7 +257,11 @@ impl NativeSchema {
         install_schema(conn)?;
         #[cfg(all(
             target_os = "linux",
-            any(test, feature = "sqlite-sensor-held-reader-fixture")
+            any(
+                test,
+                feature = "sqlite-sensor-held-reader-fixture",
+                feature = "sqlite-sensor-settled-reader-fixture"
+            )
         ))]
         match self {
             Self::Configured => (),

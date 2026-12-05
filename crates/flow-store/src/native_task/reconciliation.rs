@@ -278,7 +278,10 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     Ok(())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(
+    target_os = "linux",
+    any(test, feature = "sqlite-sensor-settled-reader-fixture")
+))]
 pub(super) fn read_fixture_audit_at(
     tx: &rusqlite::Transaction<'_>,
     namespace: &str,
@@ -287,7 +290,11 @@ pub(super) fn read_fixture_audit_at(
     let mut stmt = tx.prepare(&format!("{AUDIT} WHERE q.commit_id = ?1"))?;
     let mut rows = stmt.query([commit])?;
     let row = rows.next()?.ok_or(CommandError::Format)?;
-    require(row.get::<_, Option<String>>(11)?.is_none())?;
+    require(
+        row.get::<_, Option<String>>(11)?.is_none()
+            && row.get::<_, Option<Vec<u8>>>(12)?.is_none()
+            && row.get::<_, Option<String>>(13)?.is_none(),
+    )?;
     let (request, receipt) = decode_audit(tx, row, namespace)?;
     Ok(ConsumptionReconciliationRecord::from_retained(
         request, receipt,

@@ -576,6 +576,7 @@ mkdir "$TMPDIR"
 cargo build --offline --locked -j1 -p flow-runtime --example sensor_fresh_writer \
   --features sensor-fresh-writer-fixture
 cargo test --offline --locked -j1 -p flow-store --lib --no-run \
+  --features sqlite-sensor-settled-reader-fixture \
   --message-format=json >"$scratch/test-build.json"
 fixture=$(python3 -c \
   'import json,sys; [path]=[x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable") and x["target"]["name"]=="flow_store"]; print(path)' \
@@ -603,45 +604,72 @@ checkpoint stay distinct and unchanged by the load. An independent consumer
 still sees the original input pending at the same cut. Exact reconciliation
 replay does not invoke the destination again or append a second outbox entry.
 
-#### Exact gap to stopped browser inspection
+#### Owner-only settled sensor handoff
 
-This is passive **native** inspection after the writer and operator processes
-stop, not a static publication. The fixture checks `capture_window=refused` on
-the same database: the existing joined capture/check input requires a later
-completed-empty receipt at the exact selection cut. Here revision 1 is the
-nonempty timer batch, and revision 2 is a correction, not an empty poll.
-Moving the cut would change the selection bound to the actual load. The joined
-reader also requires the evaluator to be a task of the producer run with the
-selection digest as its invocation input, and the existing exact-check
-projector requires the subject and evaluator receipts on the selected run.
-That is not this sensor's check authority: the original root has an exact
-retained attachment to the selected cross-run evaluation and exact
-materialization/result/contract. The standalone static
-consumption point is useful but insufficient: it shows a retained confirmation
-commit and outcome digest, not the linked reconciliation audit or no-op count,
-and has no shared native read with the capture/check projection.
+On Linux, the nondefault `flow-store` feature
+`sqlite-sensor-settled-reader-fixture` exposes the private
+`native_task::settled_sensor_fixture::read(path, &Selection)` function. Its
+caller is the trusted fixture owner, not a CLI, deployed operator or web
+client. Pass the exact original recipe, deployment, invocation and operation,
+accepted confirmation commit, attached check slot and evaluator commit, later
+correction recipe/commit and independent consumer. The input is not an
+accepted receipt, a caller-constructed display, discovery by latest, or proof
+of external authority. The absolute canonical database must be a singly
+linked regular `0600` file in an effective-owner `0700` directory; untrusted
+ancestors, unsafe SQLite sidecars and nonempty WAL/journal are refused. This is
+for a stopped, private local fixture (the owner must not race changes).
+SQLite may use empty WAL/shared-memory coordination files. Stock reads
+still refuse format 77; this entry refuses stock format 70. The distinct
+`sqlite-sensor-held-reader-fixture` still verifies a live hold, not settled
+inspection.
 
-The missing handoff is a format-77 **read-only**, deployment-checked operator
-input to the existing publisher. It needs one typed selected snapshot joining
-the original capture and schema/reader at the load's pinned cut, the scoped
-pending page, the root's exact check attachment/verdict, and the accepted
-consumer invocation/confirmation and audit. The projection needs to represent
-the original capture and pending page **without claiming a completed-empty
-poll**, and distinguish a reconciled zero-row confirmation from ordinary
-confirmation or a target materialization. Allowlist only the exact IDs,
-digests and bounded audit facts needed to explain the result (original attempt,
-hold and resolution generations, and changed-row count); do not serialize
-native receipts, actor credentials or destination information. An exact miss
-for the selected correction stays Unknown, not inherited PASS/Confirmed.
-Once those typed operands can be projected, reuse the existing generation
-publisher and detached Chromium GET-only check; no write route or new
-publication protocol is needed.
+After the existing native format check, one deployment-checked transaction
+verifies the original protected recipe and committed sensor request, the
+retained cross-run attachment and its PASS for the exact subject, the
+confirmation and decoded scoped audit, the independent pending singleton,
+and the corrected version's exact misses. A matching selection digest alone
+does not permit repinning the admitted recipe. The result is an immutable
+typed display value, constructible only by the checked reader: exact
+capture/cut/schema/reader/materialization/result,
+evaluator identity/commit/contract, scoped no-op confirmation commit and
+digests, original attempt and hold/resolution generations, zero changed rows
+and no target materialization **for that load**. It carries no store handle,
+raw native or destination receipt, actor, credentials, destination locator,
+or writer API. Pending and confirmed scopes are separate; an exact miss
+for the same-byte correction stays Unknown at the selected evaluator and
+consumer scope. Unsupported page shapes or retention gaps refuse instead of
+being silently dropped. `CompletedEmptyEvidence::NotSelected` does not say
+that no empty polls exist. The new `FRESH_FORMAT77_SETTLED_DISPLAY` marker
+comes after the writer, receipt and operator fixture processes stop and
+the sample source and CAS are removed, and only after the positive and
+refusal checks, unchanged database bytes and absence of WAL frames.
 
-The current exact capture/check and consumption operators use the stock
-read-only opener. `sqlite-sensor-held-reader-fixture` exposes
-`check_sensor_held_pin`, which verifies a live hold, not a settled catalog
-selection; it is not a packaging substitute. A separately built reader
-artifact would need its own exact verification on this origin and must return
-only read/projection operands, not a store handle or a writer. Do not use the
-stock exporter for this database, retag it, or package it. No installed or
-production route, browser generation, or release qualification is shown here.
+#### Remaining static projection
+
+The existing joined v1 read still refuses the real cut: revision 1 is
+nonempty, revision 2 is a correction, and the cross-run evaluator's inputs
+are not the load's selection digest. No alternate or fabricated empty receipt
+can represent this journey. The standalone consumption detail does not join
+the capture/attachment or explain the audited zero-row reconciliation.
+
+The minimal shared change is one optional, versioned run detail
+(`reconciled_sensor`, on the consumer run) projected from this typed handoff.
+Use the selected deployment and captured time in the native root, seal the
+whole detail into the selected-cut digest, and validate the detail against the
+root and selected consumer invocation in the existing frontend. Display the
+referenced producer and cross-run evaluator with their exact IDs, the
+independent pending input with its own scope, the audit with zero changed
+rows and no materialization, the correction's two Unknowns, and
+“completed-empty evidence not selected”. Keep native coverage partial, with
+no archive/observation join or claim of independent destination finality.
+Use the existing page seals, generation preparation and atomic root switch.
+The current `export_selected_with_invocations` expects a `CatalogAcceptedRun`
+containing native receipts; share its lower publication stage after typed
+projection instead of forging run receipts or adding a parallel publisher.
+For the detached check, remove the original database/sidecars and remaining
+source files after export, then reuse the static Chromium GET-only harness
+to navigate one pinned generation. Invalid selectors or projection errors
+must leave the last published generation untouched. This change requires
+coordination with the shared publisher/frontend owners; no shared schema,
+CLI, browser generation, installed/production route or qualification is
+provided by the native handoff.

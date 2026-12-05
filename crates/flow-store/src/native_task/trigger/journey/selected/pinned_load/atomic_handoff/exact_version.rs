@@ -13,7 +13,7 @@ use flow_model::{
 };
 
 pub(in crate::native_task::trigger) const PASS: &str = "original-pass";
-pub(super) const OTHER_PASS: &str = "original-other-pass";
+pub(in crate::native_task::trigger) const OTHER_PASS: &str = "original-other-pass";
 pub(super) const FAIL: &str = "original-fail";
 pub(super) const WRONG_CONTRACT: &str = "original-pass-wrong-contract";
 pub(super) const CORRECTED_PASS: &str = "corrected-pass";

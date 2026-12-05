@@ -24,7 +24,11 @@ pub use sensor::{SensorEvaluationOrigin, sensor_output_contract};
 pub(super) mod sensor_fixture;
 #[cfg(all(
     target_os = "linux",
-    any(test, feature = "sqlite-sensor-held-reader-fixture")
+    any(
+        test,
+        feature = "sqlite-sensor-held-reader-fixture",
+        feature = "sqlite-sensor-settled-reader-fixture"
+    )
 ))]
 pub(super) mod sensor_request;
 
