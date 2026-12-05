@@ -631,6 +631,44 @@ storage contract described below. This adds no separate registry, active
 restore, rebind, installed or serving route, power-loss qualification,
 or reclamation.
 
+#### Retained packed reader after a later switch (private example, R32-P19)
+
+A pin acquired from the completed packed generation is usable even when it
+is no longer the serving head. The fixture publishes an ordinary
+predecessor, switches to a packed generation over two exact ACKs, then
+uses the same owner to switch to a third generation that selects only a
+different batch. The current-head packed reader refuses that ordinary
+head. Independently, the retained reader reopens the original completed
+root and its generation-local pages and ACK copies, then checks its
+layout and Parquet against the independently retained native batches.
+Both original row groups still match exactly. It takes no long-lived
+destination lock, does not resolve a new pin from the mutable head, and
+does not fall back to the original files or to projected rows if the
+packed layout or data is missing or replaced. The static projection
+alone remains a separate file-only read, not evidence the archive
+objects are still present.
+
+The protection here is the existing **append-only owner lifecycle**.
+The later switch replaces only the serving pointer, leaving completed
+facts and immutable generation-local files in place. The archive
+installer never replaces published object names and removes only its
+temporary staging link. The test checks the ordinary predecessor's root,
+pages and ACK copies, the unchanged native ACKs, and the original
+manifest/Parquet and packed layout/data pins at the same archive inodes.
+The reader is not a lease. Its root pin is trusted from the original
+completion, and its archive pins bind content, not individual file
+inodes. This neither extends the inactive seal's exact two-generation
+custody check to a later cut nor grants activation or serving authority.
+
+The stock retention report still refuses format 5. Before permitting
+any reclamation, the existing history owner would need a supported
+retirement decision that preserves every still-authorized reader/export
+and inactive restore chain, including the layout's data pin and the
+original ACK, archive and generation-local evidence. The latest head,
+surviving static projections, and readable pins cannot prove those
+references are no longer needed. Retain the chain; no additional reader
+registry or schema is introduced by this test.
+
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
   cargo test --offline --locked -j1 -p flow-store --lib \

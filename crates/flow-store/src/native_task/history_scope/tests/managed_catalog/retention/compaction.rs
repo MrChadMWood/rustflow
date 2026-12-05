@@ -5,6 +5,8 @@ use catalog::packed::{ROOT_FORMAT, inactive_fixture, read_head, static_fixture};
 use restore_handoff::packed_seal::CopyPaths;
 use std::{io::Read, os::unix::fs::MetadataExt};
 
+mod reachability;
+
 fn copies(generation: &str, manifests: &[Vec<u8>]) -> serde_json::Value {
     json!(
         manifests
