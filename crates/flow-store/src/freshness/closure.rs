@@ -15,6 +15,8 @@ use flow_model::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
 
+#[path = "capture_attestation.rs"]
+mod capture_attestation;
 #[path = "custody.rs"]
 mod custody;
 pub(crate) use custody::Prepared;
@@ -269,33 +271,44 @@ impl Reference {
             return Err(NOT_BOUND);
         }
         let policy: Policy = decode(policy_bytes)?;
-        if policy.format != POLICY
-            || policy.deployment != accepted.fence.deployment
-            || policy.producer != accepted.fence.invocation
-            || policy.coordinate != self.coordinate
-            || policy.binding != self.binding
-            || !valid_digest(&policy.snapshot)
-            || policy.required_before >= policy.expires_at
-            || [policy.observed_at, policy.expires_at, policy.evaluated_at]
+        policy.check_target(accepted, output)?;
+        let evidence = self.source.read(workspace)?;
+        policy.evaluate(evidence.claim().ok_or(NOT_BOUND)?)
+    }
+}
+
+impl Policy {
+    fn check_target(&self, accepted: &Completion, output: &NativeMaterialization) -> Result<()> {
+        if self.format != POLICY
+            || self.deployment != accepted.fence.deployment
+            || self.producer != accepted.fence.invocation
+            || self.coordinate != output.coordinate
+            || self.binding != output.binding
+            || !valid_digest(&self.snapshot)
+            || self.required_before >= self.expires_at
+            || [self.observed_at, self.expires_at, self.evaluated_at]
                 .iter()
                 .any(|n| *n > super::super::super::MAX_UNIX_SECOND)
         {
             return Err(NOT_BOUND);
         }
-        let evidence = self.source.read(workspace)?;
-        let claim = evidence.claim().ok_or(NOT_BOUND)?;
-        if claim.observed_at != policy.observed_at
-            || claim.coordinate != policy.coordinate
-            || claim.snapshot != policy.snapshot
+        Ok(())
+    }
+
+    fn evaluate(&self, claim: Claim<'_>) -> Result<Value> {
+        if claim.observed_at != self.observed_at
+            || claim.coordinate != self.coordinate
+            || claim.snapshot != self.snapshot
+            || claim.complete_before > claim.observed_at
         {
             return Err(NOT_BOUND);
         }
         Ok(
             match assess_prefix(
                 &claim,
-                policy.required_before,
-                policy.expires_at,
-                policy.evaluated_at,
+                self.required_before,
+                self.expires_at,
+                self.evaluated_at,
             ) {
                 Ok((status, reaches_horizon)) => {
                     object!({"status":status,"reaches_horizon":reaches_horizon})
