@@ -1196,6 +1196,9 @@ mod declared_expansion_controls;
 
 #[path = "sparse_port_planner_tests.rs"]
 mod sparse_port_planner_tests;
+pub(super) use sparse_port_planner_tests::mapped_plan_record::{
+    FIELDS as TEST_MAPPED_ATTACHMENT_FIELDS, OPERATION as TEST_MAPPED_ATTACHMENT_OPERATION,
+};
 #[path = "weekly_planner_tests.rs"]
 mod weekly_planner_tests;
 

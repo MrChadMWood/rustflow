@@ -453,21 +453,30 @@ anchor list changes the pins, and reading before materialization registration
 does not issue evidence. The stock writer refuses the attachment before any
 metadata changes.
 
-The prepared private persistence code uses the downstream child as the fact
-entity and a separate deterministic issuance intent. It commits the fact,
-identical receipt and workspace head together, and reopens by the
-workflow/child/attachment identities without taking a rule or cut from the
-reader. The durable fixture is not enabled: the existing manifest validator
-refuses the new required test-only capability, and the closed receipt decoder
-has no entry for the new operation. Those two shared admission/decoding
-changes need coordination before the durable, rollback and byte-preserving
-conflict assertions can run. Nothing is backfilled or emitted into a stock
-workspace. The fixture is not an archive, a general coverage authority, or a
-source of dispatch permission.
+The private durable fixture uses the downstream command reserved by
+`WORKFLOW_INTENDED` as the fact entity and a separate deterministic issuance
+intent. The child has not been claimed. One fenced SQLite transaction commits
+the fact, identical receipt and workspace head. A fresh read-only connection
+after membership discovery and writer closure reopens by workflow/child/
+attachment identities, without taking a rule or cut from the reader. It
+compares the fact and receipt and rederives the selection at the original cut
+before exposing the private readback. Exact retry returns the original receipt;
+a different rename or anchor order refuses without changing database or WAL
+bytes. An injected intent-insert failure rolls back the fact and leaves the
+same bytes. A separately checksummed competing receipt cannot override the
+fact.
+
+This uses a fresh-only Linux unit-test manifest and two test-only decoder
+entries; the linked stock library refuses that required capability. Existing
+stock workspaces cannot be reinitialized into the candidate. No schema or
+stock format changes, backfill, archive/restore, general coverage authority,
+PostgreSQL support or dispatch are enabled.
 
 ```sh
 cargo test --locked --offline -j1 -p flow-store --lib \
   sparse_port_planner_ -- --test-threads=1
+cargo test --locked --offline -j1 -p flow-store \
+  --test mapped_attachment_manifest_boundary -- --test-threads=1
 ```
 
 ### Read-only condition on mapped prerequisites (bounded R32-S15)

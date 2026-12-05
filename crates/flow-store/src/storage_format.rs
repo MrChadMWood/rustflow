@@ -51,6 +51,8 @@ pub const MONTHLY_CALENDAR_WINDOWS: &str = "monthly-calendar-windows";
 /// Independent bounded schema evidence; selected only at fresh explicit initialization.
 pub const OUTPUT_SCHEMA_CHECKS: &str = "output-schema-checks";
 pub const EVENT_TIME_FRESHNESS: &str = "event-time-freshness-grant";
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) const TEST_WORKFLOW_MAPPED_SELECTION: &str = "test-workflow-mapped-selection";
 
 #[cfg(test)]
 #[test]
@@ -209,6 +211,18 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
     }
     let mut supported = self::manifest()?;
+    // Only the exact sealed unit-test manifest can add this required marker.
+    // Continue through the same base and required-contract admission below.
+    #[cfg(all(test, target_os = "linux"))]
+    if manifest["required_contracts"]
+        .get(TEST_WORKFLOW_MAPPED_SELECTION)
+        .is_some()
+    {
+        if *manifest != test_mapped_selection_manifest()? {
+            return Err(Error("UNSUPPORTED_STORE_CONTRACT"));
+        }
+        supported["required_contracts"][TEST_WORKFLOW_MAPPED_SELECTION] = serde_json::json!(1);
+    }
     supported["required_contracts"][PREPARED_MODULE_IDENTITY] = serde_json::json!(1);
     supported["required_contracts"][flow_model::prepared_identity::LAYOUT_CAPABILITY] =
         serde_json::json!(1);
@@ -501,6 +515,14 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_mapped_selection_manifest() -> Result<Value, Error> {
+    let mut contracts = manifest()?;
+    contracts["required_contracts"][TEST_WORKFLOW_MAPPED_SELECTION] = serde_json::json!(1);
+    Ok(contracts)
+}
+
 pub fn digest(manifest: &Value) -> Result<String, Error> {
     validate_manifest(manifest)?;
     Ok(identity::blob_digest(&identity::canonical(

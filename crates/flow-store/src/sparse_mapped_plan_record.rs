@@ -3,7 +3,6 @@ use super::record_text as text;
 use super::*;
 use ports::{Evidence, Requirements, pins::SubmissionPins};
 
-pub(in crate::workspace) const CAPABILITY: &str = "test-workflow-mapped-selection";
 pub(in crate::workspace) const OPERATION: &str = "attach_test_workflow_mapped_selection";
 const FACT: &str = "TEST_WORKFLOW_MAPPED_SELECTION_V1";
 const CONTRACT: &str = "rustflow/test-mapped-selection/civil-day-region-rename/v1";
@@ -88,16 +87,10 @@ impl SparsePolicy {
 }
 
 fn enabled(header: &Value) -> Result<(), Error> {
-    if header["record_contracts"] != candidate_contracts()? {
+    if header["record_contracts"] != crate::storage_format::test_mapped_selection_manifest()? {
         return Err(Error("MAPPED_RECORD_UNSUPPORTED"));
     }
     Ok(())
-}
-
-fn candidate_contracts() -> Result<Value, Error> {
-    let mut contracts = crate::storage_format::manifest()?;
-    contracts["required_contracts"][CAPABILITY] = object!(1);
-    Ok(contracts)
 }
 
 fn intent_id(child: &str) -> String {
@@ -430,14 +423,13 @@ pub(in crate::workspace::dependency_tests) fn initialize_fixture(
         path,
         &event("command", 1),
         p,
-        Some(candidate_contracts()?),
+        Some(crate::storage_format::test_mapped_selection_manifest()?),
     )?;
     initializer.commit()?;
     initializer.finish()
 }
 
 #[test]
-#[ignore = "requires approval and registration of the private manifest and receipt decoder"]
 fn sparse_port_planner_reopens_durable_mapped_attachment() {
     exercise(PartitionPlannerFixture::SparseRecordAuthority { durable: true });
 }
@@ -445,6 +437,35 @@ fn sparse_port_planner_reopens_durable_mapped_attachment() {
 #[test]
 fn sparse_port_planner_prepares_mapped_attachment_with_fenced_predecessor() {
     exercise(PartitionPlannerFixture::SparseRecordAuthority { durable: false });
+}
+
+#[test]
+fn sparse_port_planner_mapped_attachment_admits_only_the_exact_candidate_manifest() {
+    use crate::storage_format::{self, OUTPUT_SCHEMA_CHECKS, TEST_WORKFLOW_MAPPED_SELECTION};
+
+    let candidate = storage_format::test_mapped_selection_manifest().unwrap();
+    storage_format::validate_manifest(&candidate).unwrap();
+    for wrong in [object!(2), object!("1"), Value::Null] {
+        let mut changed = candidate.clone();
+        changed["required_contracts"][TEST_WORKFLOW_MAPPED_SELECTION] = wrong;
+        assert_eq!(
+            storage_format::validate_manifest(&changed),
+            Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+        );
+    }
+    let mut combined = candidate;
+    combined["required_contracts"][OUTPUT_SCHEMA_CHECKS] = object!(1);
+    assert_eq!(
+        storage_format::validate_manifest(&combined),
+        Err(Error("UNSUPPORTED_STORE_CONTRACT"))
+    );
+    let mut stock = storage_format::manifest().unwrap();
+    stock["optional_contracts"][TEST_WORKFLOW_MAPPED_SELECTION] = object!(1);
+    storage_format::validate_manifest(&stock).unwrap();
+    assert_eq!(
+        enabled(&object!({"record_contracts":stock})),
+        Err(Error("MAPPED_RECORD_UNSUPPORTED"))
+    );
 }
 
 #[test]
@@ -475,6 +496,22 @@ fn sparse_port_planner_mapped_attachment_refuses_stock_workspace() {
         Err(Error("MAPPED_RECORD_UNSUPPORTED"))
     );
     assert_eq!(cancellation_controls::image(&store.connection), before);
+    drop(store);
+    let bytes = |name| fs::read(path.join(name)).unwrap();
+    let before = ["format.json", "init-request.json", "metadata.sqlite"].map(bytes);
+    assert_eq!(
+        initialize_fixture(&path, &profile),
+        Err(Error("INTENT_COLLISION"))
+    );
+    assert_eq!(
+        ["format.json", "init-request.json", "metadata.sqlite"].map(bytes),
+        before
+    );
+    let reader = Snapshot::open(&path, &profile).unwrap();
+    assert_eq!(
+        reader.read_mapped_attachment("", "", "", |_, _| panic!("stock reader")),
+        Err::<(), _>(Error("MAPPED_RECORD_UNSUPPORTED"))
+    );
 }
 
 impl Sparse {
@@ -631,12 +668,18 @@ impl Sparse {
              WHEN NEW.operation='{OPERATION}' BEGIN SELECT RAISE(ABORT,'fixture'); END"
             ))
             .unwrap();
+        let files = || {
+            ["metadata.sqlite", "metadata.sqlite-wal"]
+                .map(|name| fs::read(path.join(name)).unwrap())
+        };
+        let rollback_bytes = files();
         let before = cancellation_controls::image(&store.connection);
         assert_eq!(
             store.issue_mapped_attachment(&owner, &scope, &original),
             Err(Error("STORAGE_IO")),
         );
         assert_eq!(cancellation_controls::image(&store.connection), before);
+        assert_eq!(files(), rollback_bytes);
         store
             .connection
             .execute_batch("DROP TRIGGER fail_mapped_attach")
@@ -656,12 +699,21 @@ impl Sparse {
         );
         drop(predecessor);
         assert_eq!(issued["selection"]["evidence_scope"], EVIDENCE_SCOPE);
+        let intent = text(&issued["intent_id"]).unwrap();
+        assert_ne!(intent, child);
+        workflows::check_namespace(&store.connection, profile, &child, Some(workflow)).unwrap();
+        assert!(
+            !store
+                .connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM intents WHERE intent_id=?1)",
+                    [&child],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        );
 
         let image = cancellation_controls::image(&store.connection);
-        let files = || {
-            ["metadata.sqlite", "metadata.sqlite-wal"]
-                .map(|name| fs::read(path.join(name)).unwrap())
-        };
         let before = files();
         for changed in [&renamed, &reordered] {
             assert_eq!(
@@ -674,10 +726,43 @@ impl Sparse {
         let competing_id = digest(&alternative, profile).unwrap();
         assert_ne!(id, competing_id);
         let (successor, _, _) = self.discover_north(&mut store);
+        let before = files();
         assert_eq!(
             store.issue_mapped_attachment(&owner, &scope, &original),
             Ok(issued.clone())
         );
+        assert_eq!(files(), before);
+
+        // A separately checksummed receipt must not override the committed
+        // fact, even when the alternative selection has identical pins.
+        let mut other_receipt = issued.clone();
+        other_receipt["selection"] = alternative;
+        other_receipt["selection_id"] = object!(competing_id);
+        {
+            let tx = store.connection.transaction().unwrap();
+            let bytes = canonical(&other_receipt, profile).unwrap();
+            let corrupt_digest = identity::blob_digest(&bytes);
+            assert_eq!(
+                tx.execute(
+                    "UPDATE intents SET receipt_body=?1,receipt_digest=?2 WHERE intent_id=?3",
+                    params![bytes, corrupt_digest, intent],
+                )
+                .unwrap(),
+                1
+            );
+            let cut = publication::cut(&tx).unwrap();
+            let op = read_operation::Operation::begin_at_root(
+                &tx,
+                profile,
+                &store.root,
+                std::time::Instant::now(),
+            )
+            .unwrap();
+            let result = envelope(&tx, profile, &child, cut);
+            assert_eq!(op.finish(&tx, result), Err(Error("CORRUPT_STORE")));
+            tx.rollback().unwrap();
+        }
+        assert_eq!(files(), before);
         drop(store);
 
         // A fresh read-only connection receives only workflow/child/selection
