@@ -63,6 +63,7 @@ install -m 0755 "$helper" "$evidence/operator/seed-test"
 (
   cd "$evidence"
   "$BROWSER_PYTHON" -B "$FIXTURE" --commit "$cut" \
+    --wheel-sha256 "$(awk '$2 ~ /\.whl$/ {print $1}' "$evidence/artifacts/SHA256SUMS")" \
     --wheel "${wheel[0]}" --source-archive "$archive" \
     --operator-flow "$evidence/operator/bin/flow" --helper "$evidence/operator/seed-test" \
     --out "$evidence/installed" 2>&1 | tee "$evidence/installed.log"
@@ -93,9 +94,15 @@ manifests with any reported result.
   against the existing publication, comparing the whole output tree for
   changes.
 - The browser fixture verifies the published root, run shard, exact point
-  and selected native cut digest. It installs matching frontend bytes from
-  the exact source archive and copies only sealed data for a **Confirmed**
+  and selected native cut digest. The standalone frontend installer
+  authenticates the matching wheel using the trusted build manifest, verifies
+  the companion archive and matches its four frontend files to the exporter
+  output. It installs only those files in each fresh detached tree. The fixture
+  then copies only sealed data for a **Confirmed**
   view and a **same-byte sibling Unknown** control, each with one generation.
+  A same-name modified source archive refuses before creating fresh output or
+  changing the completed detached publication. A substituted reader file in
+  the native export also refuses without changing the detached publication.
   The native database, CAS, inbox, selection file and wheel venv are gone
   before the single loopback static HTTP server starts. Chromium uses the
   unmodified Python static handler. Its requests are restricted and checked
@@ -106,8 +113,10 @@ This proves a local source install and a detached static file deploy on the
 tested host, not a portable binary distribution. The wheel is an ordinary
 task package; Cargo's workspace path install needs the full source (including
 the embedded frontend) and a compatible toolchain and host. There is no
-supported separately distributed native/static artifact with a verified
-compatibility and installation matrix. The served snapshot is read-only:
+supported separately distributed native package with a verified
+compatibility and installation matrix. The detached frontend installer
+is a local staging tool; it is not a release artifact or a publication step.
+The served snapshot is read-only:
 **Confirmed** is retained native acceptance, not independent destination
 finality; **Unknown** authorizes neither redispatch nor retry. Coverage here
 excludes capture-schema projection, archive/observation joins, PostgreSQL,
