@@ -290,7 +290,8 @@ asset port, relation revision and ordered anchors. It returns the existing
 typed `Requirements`: an empty mapping is `NoDependencies`, whereas each
 required tuple retains its own evidence, including `Missing`. It does not
 decode retained bytes as evidence, fall back to sibling ports, or resolve a
-new cut if the expected one is unavailable.
+new cut if the expected one is unavailable. `submission_pins` borrows the
+already-compared canonical handoff without re-encoding the plan.
 
 The fixture exercises this handoff on a new read-only connection at the
 original sequence after discovery. It resolves exactly three evidence
@@ -352,8 +353,19 @@ future evidence.
 
 `sparse_port_planner_prepares_exact_mapped_execution` varies the sparse
 fixture so `x` selects one accepted hour and `y` legitimately has no
-dependencies. It compares retained `SubmissionPins` bytes against a fresh,
-exact workspace replay of the same cut. The private `ExactMappedExecution`
+dependencies. The private producer consumes `RetainedMappedInputs` at a cut
+captured independently from authenticated workspace metadata, never selected
+from the pin payload. The authenticated Definition binds both inputs to
+`up.other` and its registered mapping revision. The registry is read at the
+original acceptance cut for that revision, its endpoints and time bindings,
+and the actual producer binding, materialization and named completion.
+The fixture independently re-derives the registered pairs from the pinned
+windows and static rename. `x` has one anchor, member 0 from the retained
+workflow assignment for `down`; `y` has member 1 from the controller's fixture
+policy. The Definition does not provide arbitrary ordered per-port anchors,
+nor does equality with retained bytes authenticate their provenance.
+
+The private `ExactMappedExecution`
 carries the unchanged Definition-owned downstream executable selection,
 workspace invocation and Plan identities, target partition, both mapped port
 bindings, the exact selected materialization, the cut and pins, and a
@@ -370,10 +382,18 @@ evidence. This fixture uses controller-synthetic builder/worker observations.
 
 The selected input must bind the exact downstream target as its single
 anchor; another port may have its own anchors. Missing or merely planned
-materializations are not executable input. Substituted evidence at the same
-cut, a replay at a different cut, a sibling input, a different target, an
-environment mismatch, and a construction from a superseded owner generation
-refuse. Historical pins still read identically after the generation fence.
+materializations are not executable input. After membership adds a matching
+north tuple, the same executable producer succeeds on a newly opened
+read-only connection at the original cut, with the same accepted `x` and
+empty `y`. A current-cut replay, a slice in the replacement space, substituted
+evidence, rule or anchors, duplicate or sibling input, a different target,
+an environment mismatch, and a superseded owner generation refuse.
+Historical pins still read identically after the generation fence. The
+independent CPython/SQLite handoff below uses the same producer with the export
+workspace still at the original cut, because the CLI fixture opens the
+current cut. Neither test provides a production historical reader, general
+persisted anchor authority, or dispatch.
+
 The destination declaration
 is one whole-resource exclusion key, independent of revision, run and
 partition index. It is supplied by trusted fixture configuration, not

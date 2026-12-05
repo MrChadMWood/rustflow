@@ -244,6 +244,34 @@ impl Sparse {
         binding
     }
 
+    fn discover_north(&self, store: &mut Store<'_>) -> (String, String, String) {
+        let owner = store.stamp();
+        let successor = asset_record(
+            store,
+            &owner,
+            329,
+            "partition_membership",
+            membership(Some(&self.regions), &["a-east", "b-west", "c-north"]),
+        );
+        let mut expanded = self.source.to_vec();
+        expanded.insert(3, (273600, "c-north"));
+        let new_space = asset_record(
+            store,
+            &owner,
+            330,
+            "partition_space",
+            space(&expanded, Some(&successor)),
+        );
+        let new_time = asset_record(
+            store,
+            &owner,
+            331,
+            "partition_time_axis",
+            time_axis(&new_space),
+        );
+        (successor, new_space, new_time)
+    }
+
     pub(super) fn check(
         &self,
         store: &mut Store<'_>,
@@ -272,11 +300,11 @@ impl Sparse {
             mapped_execution::check(
                 self,
                 store,
-                [&before_acceptance, &original],
+                path,
+                [before_acceptance, original],
                 workflow,
-                binding,
-                id,
-                native_environment.map(|observation| (path, observation)),
+                (binding, id),
+                native_environment,
             );
             return;
         }
@@ -350,29 +378,7 @@ impl Sparse {
 
         // Commit discovery after capturing the cut, while the read handle
         // stays open. The candidate would populate y's previously empty day.
-        let successor = asset_record(
-            store,
-            &owner,
-            329,
-            "partition_membership",
-            membership(Some(&self.regions), &["a-east", "b-west", "c-north"]),
-        );
-        let mut expanded = self.source.to_vec();
-        expanded.insert(3, (273600, "c-north"));
-        let new_space = asset_record(
-            store,
-            &owner,
-            330,
-            "partition_space",
-            space(&expanded, Some(&successor)),
-        );
-        let new_time = asset_record(
-            store,
-            &owner,
-            331,
-            "partition_time_axis",
-            time_axis(&new_space),
-        );
+        let (successor, new_space, new_time) = self.discover_north(store);
         assert_eq!(
             original.asset_record(&successor),
             Err(Error("CONTEXT_NOT_AT_CUT"))
