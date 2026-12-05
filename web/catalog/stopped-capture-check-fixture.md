@@ -55,14 +55,57 @@ snapshot or consumer watermark; revision 3 is already retained when both
 exports run. The two `read_cut` digests are not meant to match, and neither is
 a reusable historical snapshot identifier.
 
-A same-generation product join would need a native selector that co-reads
-both points in one transaction, verifies the exact original capture identity
-against the check subject (including its Result ID), and binds both verified
-projections under one published generation and cut. Do not merge static pages,
-reuse an evaluator receipt for a same-byte substitute, or infer action
-authority from either selector or any displayed evidence. This verifies only
-the stopped SQLite handoff, not destination finality, scheduling/gating,
-stock activation, or all of R32-J.
+## One native snapshot, pending shared exporter review
+
+`read_catalog_export_with_capture_window_check` now reads the accepted run,
+capture window (with its independent pending page), and exact check through
+one active-deployment-checked SQLite read transaction. The trusted caller
+supplies the original and pending selection digests along with the exact
+producer commit, materialization, Result ID and evaluator commit. These pins
+identify operands; they are not authentication credentials. The native join
+requires the check reader's materialization to equal the original capture
+materialization and an accepted evaluator to be in the selected run and
+deployment with its invocation inputs pinned to the original selection digest.
+This last requirement is specific to the joined selector: a valid PASS for
+the same subject at another capture cut cannot stand in for the selected cut.
+The separate selectors' policies are unchanged.
+
+If the exact subject is proved but the evaluator receipt is absent, the
+native snapshot returns exact **Unknown**, retaining the requested evaluator
+commit. An accepted evaluator without an applicable verdict also means
+**Unknown** but retains its receipt. A missing or contradictory original
+subject is not Unknown. The native fixture exercises both Unknown cases,
+the exact original PASS, refusal of a same-byte correction and a mixed
+materialization/Result ID, a real earlier-cut PASS, and wrong capture or
+pending pins. It reads with CAS removed and compares the durable DB/WAL
+before and after the joined reads. The fixture also feeds the returned
+original and check to the existing exact-check detail projector in memory:
+missing evaluator yields null checks; an accepted evaluator without a
+matching verdict yields an empty list and retains the attempt.
+
+**Projection prerequisite (proposed; no shared CLI edits):** Add an explicit
+Linux native joined selection mode (for example,
+`--exact-capture-window-check PINS`). Review an owner-private, strictly parsed
+pins variant that extends the existing capture-window pins with `result_id`
+and `evaluation_commit`, with no optional fallback to either separate mode.
+Derive the exact-check subject commit and materialization from those same
+capture pins. Open once, invoke the joined native read once, and close before
+projection. Extract the capture projector from its current reader wrapper;
+reuse `exact_check::project` with the exact native binding/coordinate and the
+retained evaluator key. Call `export_selected_with_invocations` once with
+both `Details.capture_window` and `Details.exact_check`, preserving both
+projectors' validation and adding a combined coverage note. Its existing
+selection digest includes both run detail (capture, empty and pending) and
+the exact-check evidence and asset detail. No new member kind or frontend
+schema is needed. Test a single generation and read-cut digest, exact Unknown
+and prior-root preservation on native/projector refusal, then check the
+detached browser using the separately installed exporter.
+
+Do not merge static pages or infer action authority from displayed evidence.
+The existing browser driver still exercises **separate** publications; the
+joined proof is native-only until a matching exporter is reviewed and tested.
+No destination finality, scheduling/gating, stock activation or all-of-R32-J
+qualification is claimed.
 
 ## Reproduce offline
 
@@ -81,6 +124,11 @@ export CARGO_TARGET_DIR=/absolute/private/cargo-target
 cargo test --offline --locked -j1 -p flow-cli --test stopped_capture_check \
   --no-run --message-format=json
 ```
+
+To exercise only the native join (no publication or browser), set
+`STOPPED_CAPTURE_CHECK_ROOT` to a fresh private directory and
+`STOPPED_CAPTURE_CHECK_ENGINE` to the verified installed `flow-local`.
+Run `"$TEST_EXECUTABLE" --ignored --exact seed_stopped_capture_check`.
 
 From a fresh working directory outside the source checkout, use that executable,
 the wheel's installed `flow-local`, and the native operator's installed `flow`:

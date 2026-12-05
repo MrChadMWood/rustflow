@@ -2,6 +2,7 @@
 use super::*;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
+    asset::content_ref,
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
     native_task::EmptyCapture,
 };
@@ -32,6 +33,29 @@ pub struct CatalogCaptureWindow {
     pub pending: PendingCapturePage,
 }
 
+/// Additional pins from the trusted owner of a joined selection, not proof of
+/// that owner's authority. The evaluator invocation must have selected the
+/// original input at this exact capture cut, not just the same subject.
+#[doc(hidden)]
+pub struct CatalogCaptureWindowCheckSelection<'a> {
+    pub check: &'a CatalogExactCheckSelection,
+    pub result_id: &'a str,
+    pub original_selection_digest: &'a str,
+    pub pending_selection_digest: &'a str,
+}
+
+/// Metadata from one transaction, not a reusable cut or dispatch authority.
+#[doc(hidden)]
+pub struct CatalogCaptureWindowCheck {
+    pub capture: CatalogCaptureWindow,
+    /// Retained even on an exact miss; a publisher must bind the selected
+    /// evaluator commit, not just the presence/absence of a verdict.
+    pub evaluation_commit: String,
+    /// The original subject is required. No accepted evaluator, or an accepted
+    /// evaluator without a verdict for this subject, means exact Unknown.
+    pub check: CatalogVersionCheckEvidence,
+}
+
 impl SqliteTaskStore {
     /// Read one capture window under the existing deployment-checked catalog
     /// transaction. Scope, reader and policy come from the independent pending
@@ -45,68 +69,144 @@ impl SqliteTaskStore {
         pending: &CaptureSelectionRequest<'_>,
     ) -> Result<(CatalogAcceptedRun, CatalogCaptureWindow)> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
-        let original = pins.original.as_request();
-        require(
-            pending.is_valid()
-                && pending.exact_inputs.is_none()
-                && valid_key(pins.empty.commit)
-                && pins.empty.revision > 0
-                && valid_digest(pins.empty_window),
-        )?;
-        if pending.source != original.source
-            || pending.cut != original.cut
-            || original.cut != pins.empty.revision
-        {
-            return Err(Rejection::Conflict.into());
-        }
+        validate_window(pins, pending)?;
         let (read, _, point) = self.read_catalog_run_selection(run, &[], &[], &[], |tx| {
-            let (original, producer_receipt) = self.read_catalog_capture_at(
-                tx,
-                pins.deployment,
-                pins.original,
-                pins.producer_commit,
-            )?;
-            let [batch] = original.batches() else {
+            self.read_catalog_capture_window_at(tx, pins, pending)
+        })?;
+        require_run_receipt(&read, &point.producer_receipt)?;
+        Ok((read, point))
+    }
+
+    /// Join the exact original capture and its selected evaluator on one
+    /// read-only cut. The pending page keeps its independent scope and pins.
+    /// Never substitute a correction, even if its landing bytes are identical.
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_capture_window_check(
+        &self,
+        run: &str,
+        pins: &CatalogCaptureWindowSelection<'_>,
+        pending: &CaptureSelectionRequest<'_>,
+        joined: &CatalogCaptureWindowCheckSelection<'_>,
+    ) -> Result<(CatalogAcceptedRun, CatalogCaptureWindowCheck)> {
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        validate_window(pins, pending)?;
+        joined.check.validate()?;
+        require(
+            content_ref(joined.result_id, "result").is_ok()
+                && valid_digest(joined.original_selection_digest)
+                && valid_digest(joined.pending_selection_digest),
+        )?;
+        let (read, _, point) = self.read_catalog_run_selection(run, &[], &[], &[], |tx| {
+            let capture = self.read_catalog_capture_window_at(tx, pins, pending)?;
+            let [batch] = capture.original.batches() else {
                 return Err(CommandError::Format);
             };
-            if batch.batch.capture.revision().ok_or(CommandError::Format)? >= pins.empty.revision {
+            let [original] = batch.batch.materializations.as_slice() else {
+                return Err(CommandError::Format);
+            };
+            if capture.original.digest() != joined.original_selection_digest
+                || capture.pending.selection.digest() != joined.pending_selection_digest
+                || original.commit != joined.check.subject_commit
+                || original.id != joined.check.materialization_id
+                || original.check_subject().result_id != joined.result_id
+            {
                 return Err(Rejection::Conflict.into());
             }
-            let source = &batch.batch.capture.source;
-            let namespace = &self.deployment.namespace;
-            let empty_receipt = capture_order::completed_empty(
-                tx,
-                namespace,
-                source,
-                pins.empty,
-                pins.empty_window,
-            )?
-            .ok_or(Rejection::Conflict)?;
-            if empty_receipt.completion.fence.deployment != self.deployment {
-                return Err(Rejection::Stale.into());
+            let check = self
+                .read_catalog_version_check_at(tx, joined.check)?
+                .ok_or(CommandError::Format)?;
+            if &check.0 != original {
+                return Err(CommandError::Format);
             }
-            // `completed_empty` has already verified this immutable envelope's
-            // digest against the successful receipt, with no bundle or batch.
-            let completed_empty =
-                checkpoint::lookup_capture(tx, pins.empty.commit)?.ok_or(CommandError::Format)?;
-            Ok(CatalogCaptureWindow {
-                original,
-                producer_receipt,
-                completed_empty,
-                empty_receipt,
-                pending_after: pending.after,
-                pending_limit: pending.limit,
-                pending_policy: pending.policy.into(),
-                pending: self.read_pending_capture_page_at(tx, pending, true)?,
+            if let Some((receipt, _)) = &check.1 {
+                let fence = &receipt.completion.fence;
+                if fence.deployment != self.deployment {
+                    return Err(Rejection::Stale.into());
+                }
+                let evaluator =
+                    read_invocation(tx, &fence.invocation)?.ok_or(CommandError::Format)?;
+                if evaluator.invocation.inputs != capture.original.digest() {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
+            Ok(CatalogCaptureWindowCheck {
+                capture,
+                evaluation_commit: joined.check.evaluation_commit.clone(),
+                check,
             })
         })?;
-        if !read
-            .tasks
-            .iter()
-            .any(|task| task.receipt == point.producer_receipt)
-        {
-            return Err(Rejection::Conflict.into());
+        // Both receipts come from the same transaction as the accepted run;
+        // the separate exact-check native reader need not have this policy.
+        require_run_receipt(&read, &point.capture.producer_receipt)?;
+        if let Some((receipt, _)) = &point.check.1 {
+            require_run_receipt(&read, receipt)?;
         }
         Ok((read, point))
     }
+
+    fn read_catalog_capture_window_at(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        pins: &CatalogCaptureWindowSelection<'_>,
+        pending: &CaptureSelectionRequest<'_>,
+    ) -> Result<CatalogCaptureWindow> {
+        let (original, producer_receipt) =
+            self.read_catalog_capture_at(tx, pins.deployment, pins.original, pins.producer_commit)?;
+        let [batch] = original.batches() else {
+            return Err(CommandError::Format);
+        };
+        if batch.batch.capture.revision().ok_or(CommandError::Format)? >= pins.empty.revision {
+            return Err(Rejection::Conflict.into());
+        }
+        let source = &batch.batch.capture.source;
+        let namespace = &self.deployment.namespace;
+        let empty_receipt =
+            capture_order::completed_empty(tx, namespace, source, pins.empty, pins.empty_window)?
+                .ok_or(Rejection::Conflict)?;
+        if empty_receipt.completion.fence.deployment != self.deployment {
+            return Err(Rejection::Stale.into());
+        }
+        // `completed_empty` has already verified this immutable envelope's
+        // digest against the successful receipt, with no bundle or batch.
+        let completed_empty =
+            checkpoint::lookup_capture(tx, pins.empty.commit)?.ok_or(CommandError::Format)?;
+        Ok(CatalogCaptureWindow {
+            original,
+            producer_receipt,
+            completed_empty,
+            empty_receipt,
+            pending_after: pending.after,
+            pending_limit: pending.limit,
+            pending_policy: pending.policy.into(),
+            pending: self.read_pending_capture_page_at(tx, pending, true)?,
+        })
+    }
+}
+
+fn validate_window(
+    pins: &CatalogCaptureWindowSelection<'_>,
+    pending: &CaptureSelectionRequest<'_>,
+) -> Result<()> {
+    let original = pins.original.as_request();
+    require(
+        pending.is_valid()
+            && pending.exact_inputs.is_none()
+            && valid_key(pins.empty.commit)
+            && pins.empty.revision > 0
+            && valid_digest(pins.empty_window),
+    )?;
+    if pending.source != original.source
+        || pending.cut != original.cut
+        || original.cut != pins.empty.revision
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn require_run_receipt(read: &CatalogAcceptedRun, receipt: &Receipt) -> Result<()> {
+    if !read.tasks.iter().any(|task| &task.receipt == receipt) {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
