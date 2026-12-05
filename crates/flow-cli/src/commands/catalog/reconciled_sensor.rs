@@ -37,6 +37,11 @@ struct Pins {
 }
 
 impl Pins {
+    fn from_owner(path: &Path) -> Result<Self, Error> {
+        let uid = rustix::process::geteuid().as_raw();
+        read_private_config(path, uid, MAX_PINS).map_err(|_| INVALID)
+    }
+
     fn read(&self, db: &Path) -> Result<native::Display, Error> {
         let original = CatalogConsumptionSelection {
             deployment: Deployment {
@@ -177,6 +182,81 @@ fn fixture_path(key: &str) -> PathBuf {
 }
 
 #[test]
+fn private_pins_refuse_missing_or_untrusted_input_before_publication() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+    let scratch = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(new_generation().unwrap());
+    fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
+    let destination = scratch.join("output");
+    fs::create_dir(&destination).unwrap();
+    let prior = destination.join("catalog-v1.json");
+    fs::write(&prior, b"prior output").unwrap();
+    let db = scratch.join("no-source.sqlite");
+    let pins = scratch.join("pins.json");
+    let assert_refused = |path: &Path| {
+        assert!(matches!(
+            Pins::from_owner(path).and_then(|p| export(&db, &destination, &p)),
+            Err(INVALID),
+        ));
+        assert_eq!(fs::read(&prior).unwrap(), b"prior output");
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+        assert!(!db.exists());
+    };
+    assert_refused(&pins);
+    // These operands intentionally have no valid recipe. Exercise the private
+    // file parser separately so a schema error cannot hide behind recipe rejection.
+    let input = json!({
+        "workspace": "workspace", "incarnation": "incarnation", "consumer_run": "run",
+        "consumer_revision": "rev", "consumer_task": "load", "operation": "apply",
+        "original_recipe": "not-a-canonical-recipe", "producer_commit": "capture",
+        "required_check": {
+            "contract": "contract", "subject_commit": "capture",
+            "subject": {"materialization_id": "materialization", "result_id": "result"},
+        },
+        "evaluation_commit": "evaluation", "confirmation_commit": "settled",
+        "correction_recipe": "not-a-canonical-recipe", "correction_commit": "correction",
+        "independent_consumer": "other",
+    });
+    let bytes = serde_json::to_vec(&input).unwrap();
+    create_file(&pins, &bytes).unwrap();
+    fs::set_permissions(&pins, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(Pins::from_owner(&pins).is_ok());
+    assert_refused(&pins);
+    let alias = scratch.join("linked.json");
+    symlink(&pins, &alias).unwrap();
+    assert!(matches!(Pins::from_owner(&alias), Err(INVALID)));
+    assert_refused(&alias);
+    fs::set_permissions(&pins, fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(matches!(Pins::from_owner(&pins), Err(INVALID)));
+    assert_refused(&pins);
+    fs::set_permissions(&pins, fs::Permissions::from_mode(0o600)).unwrap();
+    for field in ["display", "receipt", "credential", "completed_empty"] {
+        let mut mixed = input.clone();
+        mixed[field] = Value::Null;
+        fs::write(&pins, serde_json::to_vec(&mixed).unwrap()).unwrap();
+        assert!(matches!(Pins::from_owner(&pins), Err(INVALID)));
+        assert_refused(&pins);
+    }
+    let duplicate = [
+        "{\"evaluation_commit\":\"crossed\",",
+        &std::str::from_utf8(&bytes).unwrap()[1..],
+    ]
+    .concat();
+    fs::write(&pins, duplicate).unwrap();
+    assert!(matches!(Pins::from_owner(&pins), Err(INVALID)));
+    assert_refused(&pins);
+    let mut missing = input;
+    missing.as_object_mut().unwrap().remove("evaluation_commit");
+    fs::write(&pins, serde_json::to_vec(&missing).unwrap()).unwrap();
+    assert!(matches!(Pins::from_owner(&pins), Err(INVALID)));
+    assert_refused(&pins);
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
 #[ignore = "requires owner-provisioned stopped same-store reconciled sensor fixture"]
 fn reconciled_sensor_static_browser_fixture() {
     let db = fixture_path("CATALOG_TEST_RECONCILED_DB");
@@ -187,8 +267,7 @@ fn reconciled_sensor_static_browser_fixture() {
     assert!(!file.starts_with(&destination));
     assert!(fs::read_dir(&destination).unwrap().next().is_none());
 
-    let uid = rustix::process::geteuid().as_raw();
-    let pins: Pins = read_private_config(&file, uid, MAX_PINS).unwrap();
+    let pins = Pins::from_owner(&file).unwrap();
     let before = fs::read(&db).unwrap();
     let accepted = export(&db, &destination, &pins).unwrap();
     let tree = |dir: &Path| {
