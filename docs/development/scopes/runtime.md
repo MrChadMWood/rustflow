@@ -604,6 +604,47 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
   poll_observation::wheel_installed_observed_source_capture_and_backlog -- --ignored --exact
 ```
 
+#### Private capture checkpoint race (R32-J / W08 / P24)
+
+The [checkpoint-race fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/checkpoint_race.rs)
+uses two independently pinned, sealed source files to observe `(0, 1]` and
+`(0, 3]` at the same checkpoint. A launch barrier releases two producer
+processes with different owner-only descriptors. The operator derives **one**
+invocation and commit key per source and expected revision, so the barrier does
+not establish two installed claims or choose which proposal wins. The process
+loser can meet the ingress checkpoint, submission conflict, or retained-receipt
+mismatch guard.
+
+To exercise the transactional checkpoint guard deterministically on the same
+store, the fixture also prepares an independently admitted native attempt for
+the longer observation before either process starts, holds it before
+completion, and submits it only after the installed winner commits. Its still
+active fence and verified bytes are not authority to advance the old
+checkpoint: completion returns native `Stale` without a receipt, outbox entry
+or landing. No production pause hook or schema change is involved.
+
+At the contested revision there is exactly one accepted receipt, outbox entry
+and landing. After removing the source files, the fixture reopens SQLite and
+reads the exact original receipt and capture with the CAS path absent. It
+restores the CAS path for installed replay: the original descriptor recovers
+the same reply, the losing descriptor and substituted bytes refuse. The
+winning landing must contain its complete interval. If the shorter interval
+wins, the longer file is re-observed from the actual winning cursor and only
+the remaining change is accepted at the next revision. This is private
+ordinary capture evidence, not scheduled admission, destination application
+or a guarantee that a losing attempt leaves no unreferenced CAS bytes.
+
+Use the same exact-wheel provenance procedure linked above, with the fixture
+checkout and wheel from the same full commit. Run in one private offline
+single-job lane:
+
+```sh
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::checkpoint_race::observed_source_checkpoint_race -- --exact
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact
+```
+
 #### Private ordinary-attempt capture fixture (R32-J)
 
 The [ordinary-attempt fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/ordinary_binding.rs)
