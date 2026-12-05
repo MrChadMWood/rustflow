@@ -419,13 +419,17 @@ def no_duplicates(pairs):
     return result
 
 
-def read_input(path):
+def read_local_file(path, *, limit):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source:
         require(stat.S_ISREG(os.fstat(source.fileno()).st_mode), "input must be a local regular file")
-        raw = source.read(65537)
-    require(len(raw) <= 65536, "input exceeds 64 KiB")
-    return json.loads(raw, object_pairs_hook=no_duplicates)
+        raw = source.read(limit + 1)
+    require(len(raw) <= limit, f"input exceeds {limit // 1024} KiB")
+    return raw
+
+
+def read_input(path):
+    return json.loads(read_local_file(path, limit=65536), object_pairs_hook=no_duplicates)
 
 
 if __name__ == "__main__":
