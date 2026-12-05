@@ -446,15 +446,11 @@ verdict for the sample. The sample's seal is a change-sequence bound, not an
 event-time complete-before assertion. The local raw-byte copy is not a
 source-owner-issued hold on authenticated event-time testimony. The original
 sample is left unchanged; the next fixture uses a separate, fresh source.
-The existing format-76 preparation consumes a held authenticated workspace
-source and separate policy; its atomic attachment path accepts standalone materialization
-completions, not capture completions that also advance a checkpoint. An
-authorized capture attachment would need a reviewed binding at that existing
-fenced acceptance boundary, not a second acceptance, a backfilled receipt, or
-inference from a check, cursor, or archive. Neither wall time nor archive ACK
-can settle custody. The separate standalone format-76 test above demonstrates
-the bounded evaluation and hold reconciliation **only for its authorized
-prepared-workspace operands**. No installed or public route changes.
+The standalone format-76 test above demonstrates bounded evaluation and hold
+reconciliation for its authorized prepared-workspace operands. The timestamped
+capture below uses a distinct owner-attested reference; the observed sample
+cannot use either attachment route. Neither wall time nor archive ACK can
+settle custody. No installed or public route changes.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
@@ -486,25 +482,35 @@ materialization/Result must all agree; the held snapshot reproduces the
 landing length and digest. The positive verdict is `FRESH` for that explicit
 evaluation time, not a rolling freshness verdict.
 
-The reader reopens those holds and the original version after cut 2 advances
-the same coordinate and the live source and CAS are removed. A sequence seal
-in place of testimony, a wrong source or policy pin, a later cut or subject,
-and even an independently pinned policy naming the wrong invocation revision
-refuse. Acknowledging the exact original manifest and Parquet batch does not
-satisfy custody, even if one of the holds is unavailable. The original
-format-76 receipt has no attachment and the disposition is `Retain`.
+Only verified owner operands can prepare this capture reference. It binds both
+digests, the original fenced command, exact capture (source, ending cursor,
+window, schema and preceding revision), and one local materialization/Result.
+Its canonical bytes and commitment occupy the existing format-76 fields;
+only that fixture's check excluding captured rows changes. The native
+`complete_with` transaction reuses the original capture-bound outcome,
+checkpoint advance, accepted row/outbox append and attempt transition. There
+is no second acceptance, backfill or additional table. A wrong schema, bare
+bundle digest, or independently prepared stale fence refuses. An injected
+failure after the checkpoint insert rolls back the receipt, attachment, outbox
+and checkpoint together, with the original claim still live.
 
-**Remaining transaction gap:** `complete_local_capture_batch` verifies the
-capture-bound outcome and calls `complete_prepared` with the capture (and no
-freshness operand). Format-76 `complete_freshness` expects the bare standalone
-bundle digest, supplies no capture, and accepts `Prepared` only from the
-authenticated workspace-source custody path. It cannot commit these two
-capture-owner operands together with the original result, checkpoint
-advance and outbox row. A shared change would need to authorize these exact
-operands for that single fenced transaction and reconcile its attachment by the
-original commit. This fixture does not retrofit a receipt, use a second
-acceptance, transfer custody or release either hold. No stock format, installed
-route or public dispatch changes.
+After a lost acknowledgment, readback starts with the trusted deployment and
+original commit plus the independent owner pins and hold locations. It checks
+the accepted fence, exact bundle and original checkpoint in one native read
+transaction, then reopens both holds outside SQL. An exact attachment with both
+holds transfers the obligation, **without releasing either hold**. Absence is
+`Retain`, not proof of final non-acceptance. Readback still finds the original
+after a nonfresh cut 2 advances the same coordinate and the live source and CAS
+are removed. A sequence seal in place of testimony, crossed pins, a later cut
+or subject, or a different policy refuses. Metadata replay works without CAS or
+the holds but cannot first-accept, add or omit an attachment, or satisfy custody.
+Acknowledging the exact original manifest and Parquet batch cannot replace
+either hold or authorize release.
+
+This fixture only admits the first nonempty window of its test source. It does
+not designate production source or policy owners, publish a retention or
+reclamation interface, or enable a stock, installed, scheduled or shared
+capture freshness route.
 
 ```sh
 FRESHNESS_KEEP_CAPTURE_ATTESTATION=1 cargo test --offline --locked -j1 -p flow-store --lib \

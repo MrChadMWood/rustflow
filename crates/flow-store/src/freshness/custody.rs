@@ -28,16 +28,6 @@ pub(super) struct Custody<'a> {
     commitment: String,
 }
 
-/// A fresh mint requires the durable pending record and both owner holds.
-/// Native SQL only sees this already authenticated, immutable projection.
-pub(crate) struct Prepared(Attachment);
-
-impl Prepared {
-    pub(crate) fn attachment(&self) -> &Attachment {
-        &self.0
-    }
-}
-
 fn original_key(deployment: &Deployment, commit: &str) -> Result<String> {
     Ok(blob_digest(&encode(&(deployment, commit))?))
 }
@@ -234,13 +224,15 @@ impl<'a> Custody<'a> {
         Attachment::parse(bytes)
     }
 
+    /// A fresh mint requires the durable pending record and both owner holds.
+    /// Native SQL only sees this already authenticated, immutable projection.
     pub(super) fn prepare_native(
         &self,
         independent_policy_pin: &str,
         output: &NativeMaterialization,
     ) -> Result<Prepared> {
         let attachment = self.attachment()?;
-        attachment.check(&self.reference.accepted, output)?;
+        attachment.check(&self.reference.accepted, output, None)?;
         self.reference.assess(
             independent_policy_pin,
             &read(&self.policy_path(), "policy.json")?,
