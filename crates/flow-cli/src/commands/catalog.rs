@@ -35,6 +35,12 @@ mod observed;
 mod postgres;
 #[cfg(test)]
 mod postgres_fixture;
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "sqlite-reconciled-sensor-static-fixture"
+))]
+mod reconciled_sensor;
 
 #[derive(Clone, Copy)]
 enum NativeBackend {
@@ -224,11 +230,7 @@ fn export_selected_with_invocations(
     if archive_root.is_some() == read.archives.is_empty() {
         return Err(ARCHIVE_UNAVAILABLE);
     }
-    let mut nonce = [0; 16];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut nonce))
-        .map_err(|_| Error("ENTROPY_FAILED"))?;
-    let generation = format!("native-{}", identity::hex(&nonce));
+    let generation = new_generation()?;
     let archive = archive_root
         .map(HistoryArchive::open)
         .transpose()
@@ -243,11 +245,7 @@ fn export_selected_with_invocations(
             );
         }
     }
-    let Projection {
-        pages,
-        manifests,
-        root,
-    } = project_with_invocations(
+    let projection = project_with_invocations(
         backend,
         &generation,
         run,
@@ -256,14 +254,38 @@ fn export_selected_with_invocations(
         observation,
         details,
     )?;
-    let prepared = prepare_root(destination, &generation, &pages, &manifests, &root)?;
-    switch_root(
-        &prepared,
+    publish_projection(
+        destination,
+        &generation,
+        projection,
         archive
             .as_ref()
             .map(|archive| (archive, read.archives.as_slice())),
-        sync_dir,
-    )?;
+    )
+}
+
+fn new_generation() -> Result<String, Error> {
+    let mut nonce = [0; 16];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut nonce))
+        .map_err(|_| Error("ENTROPY_FAILED"))?;
+    Ok(format!("native-{}", identity::hex(&nonce)))
+}
+
+// Only typed, backend-specific projection happens above this boundary.
+// The byte checks, durable staging and root switch are shared.
+fn publish_projection(
+    destination: &Path,
+    generation: &str,
+    Projection {
+        pages,
+        manifests,
+        root,
+    }: Projection,
+    archive: Option<(&HistoryArchive, &[OutcomeBatch])>,
+) -> Result<Success, Error> {
+    let prepared = prepare_root(destination, generation, &pages, &manifests, &root)?;
+    switch_root(&prepared, archive, sync_dir)?;
     Ok(Success {
         data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
             "coverage":root["coverage"]}),
@@ -403,13 +425,7 @@ fn project_with_invocations(
         asset_rows.push(json!({"id":id, "label":id, "detail":detail}));
     }
     let asset_ranges = ranges(&mut pages, generation, PageKind::AssetIndex, asset_rows)?;
-    let detail = seal(&mut pages, generation, PageKind::RunDetail, run_detail)?;
-    let run_ranges = ranges(
-        &mut pages,
-        generation,
-        PageKind::RunIndex,
-        vec![json!({"id":run,"label":run,"detail":detail})],
-    )?;
+    let run_ranges = seal_run(&mut pages, generation, run, run_detail)?;
     let (observation_cut, observed_ranges) = match observation {
         Some(capture) => capture.seal(&mut pages, generation)?,
         None => (Value::Null, Vec::new()),
@@ -472,6 +488,21 @@ fn project_with_invocations(
 }
 
 type Pages = Vec<(PageKind, Vec<u8>, Value)>;
+
+fn seal_run(
+    pages: &mut Pages,
+    generation: &str,
+    run: &str,
+    run_detail: Value,
+) -> Result<Vec<Value>, Error> {
+    let detail = seal(pages, generation, PageKind::RunDetail, run_detail)?;
+    ranges(
+        pages,
+        generation,
+        PageKind::RunIndex,
+        vec![json!({"id":run,"label":run,"detail":detail})],
+    )
+}
 
 fn seal(pages: &mut Pages, generation: &str, kind: PageKind, data: Value) -> Result<Value, Error> {
     let (bytes, reference) = catalog::encode_page(generation, kind, data)?;

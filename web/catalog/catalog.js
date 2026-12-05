@@ -111,6 +111,54 @@ function showConsumption(parent, point) {
     add(section, "p", "Retained native evidence only; independent destination finality was not checked.");
 }
 
+function showReconciledSensor(parent, v) {
+    const section = add(parent, "section", "");
+    section.setAttribute("aria-label", "Reconciled sensor snapshot");
+    add(section, "h3", "Reconciled sensor snapshot");
+    const invocation = i => `${i.run} / ${i.revision} / ${i.task}`;
+    const fields = (title, pairs) => {
+        add(section, "h4", title);
+        const dl = add(section, "dl", "");
+        for (const [label, value] of pairs) field(dl, label, value);
+    };
+    const capture = c => [
+        ["Producer invocation", invocation(c.producer)], ["Capture commit", c.commit],
+        ["Capture outcome digest", c.outcome_digest], ["Capture source", c.source],
+        ["Source revision cut", c.cut], ["Accepted revision", c.revision], ["Capture window digest", c.window],
+        ["Observed source schema", c.source_schema], ["Reader contract digest", c.reader],
+        ["Exact input selection digest", c.selection_digest], ["Input materialization", c.materialization],
+        ["Input Result ID", c.result],
+    ];
+    const {original, attached_pass: pass, reconciliation: a, independent_pending: p, correction: c} = v;
+    fields("Original accepted capture", capture(original));
+    fields("Attached cross-run check", [
+        ["Exact original check", "PASS"], ["Evaluator invocation", invocation(pass.evaluator)],
+        ["Evaluation commit", pass.evaluation_commit], ["Check contract", pass.contract],
+    ]);
+    fields("Scoped reconciliation audit", [
+        ["Retained native confirmation", "Reconciled no-op"],
+        ["Consumer invocation", invocation(a.invocation)], ["Consumer", a.consumer],
+        ["Confirmed scope digest", a.scope_digest], ["Confirmation commit", a.commit],
+        ["Accepted outcome digest", a.outcome_digest], ["Retained receipt digest", a.receipt_digest],
+        ["Original attempt", a.original_attempt], ["Hold generation", a.hold_generation],
+        ["Resolution generation", a.resolution_generation], ["Changed rows", a.changed_rows],
+        ["Target materialization", "None for this load"],
+    ]);
+    fields("Independent pending selection", [
+        ["Pending state", "Original input pending for this scope"], ["Independent consumer", p.consumer],
+        ["Pending scope digest", p.scope_digest], ["Pending policy digest", p.policy_digest],
+        ["Pending selection digest", p.selection_digest], ["Pending input materialization", p.materialization],
+        ["Pending page after", p.after], ["Pending page limit", p.limit],
+        ["Pending continuation", p.next_after ?? "None in this page"],
+    ]);
+    fields("Later corrected capture", [
+        ...capture(c.capture), ["Corrected exact check", "Unknown"], ["Corrected exact consumption", "Unknown"],
+    ]);
+    add(section, "p", "Completed-empty evidence not selected.");
+    add(section, "p", "The correction’s exact evidence misses do not prove non-consumption or permit retry.");
+    add(section, "p", "Retained evidence is limited to these scopes and this cut. Independent destination finality was not checked.");
+}
+
 function showCaptureWindow(parent, point) {
     const title = "Exact source capture window";
     const section = add(parent, "section", "");
@@ -257,10 +305,13 @@ async function start() {
             field(info, "Checks", p.checks === null ? null : p.checks.join("; ") || "None reported");
         });
         else if (kind === "run") {
-            list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
-            showInvocations(detail, v.invocation_evidence);
-            if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
-            showCaptureWindow(detail, v.capture_window);
+            if (v.reconciled_sensor) showReconciledSensor(detail, v.reconciled_sensor);
+            else {
+                list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
+                showInvocations(detail, v.invocation_evidence);
+                if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
+                showCaptureWindow(detail, v.capture_window);
+            }
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
         list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
