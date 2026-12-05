@@ -1,12 +1,18 @@
-//! Test-only inspection of one accepted batch. No destination operation is issued.
+//! Test-only declaration custody and inspection of one accepted batch. No destination operation is issued.
 #[path = "schema_lineage/catalog.rs"]
 mod catalog;
+#[path = "schema_lineage/consumer_definition.rs"]
+mod consumer_definition;
 
-use super::{Completed, LIMIT, STREAM, durable_database_bytes, journey, observe, schema, window};
+use self::consumer_definition::{ConsumerDefinition, policy};
+use super::{
+    Completed, LIMIT, NAMESPACE, STREAM, durable_database_bytes, journey, observe, schema, window,
+};
 use flow_model::{
+    artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
-    native_task::{Checkpoint, Deployment, Receipt, Rejection, TaskCommands},
+    native_task::{Checkpoint, Deployment, InvocationId, Receipt, Rejection, TaskCommands},
     observation::{Budget, event::parse_standard},
     profile,
     result_bundle::ProposedOutcome,
@@ -31,8 +37,6 @@ const TARGET: &str = "sample-warehouse";
 const INCARNATION: &str = "sample-warehouse-1";
 const LANDING_DATASET: [&str; 2] = ["fixture-landing", "orders"];
 const TARGET_DATASET: [&str; 2] = ["fixture-target", "orders"];
-const NORMALIZATION: &str =
-    "sample-orders/v1: order A-<canonical positive decimal i64> to order_id; quantity u32 to units";
 const TRANSFORM: &[u8] = include_bytes!("schema_lineage/original_transform.json");
 const LANDING_SHAPE: [[&str; 2]; 3] = [
     ["order", "string"],
@@ -51,8 +55,11 @@ fn exact_observed_schema_lineage_and_refusal() {
 }
 
 pub(super) struct Original {
-    request: ExactCaptureRequest,
     native: NativePoint,
+    definition: ConsumerDefinition,
+    declaration: ArtifactRef,
+    later_definition: ConsumerDefinition,
+    later_declaration: ArtifactRef,
     source: PathBuf,
     source_version: String,
     sqlite: PathBuf,
@@ -64,6 +71,7 @@ pub(super) struct Original {
 struct NativePoint {
     deployment: Deployment,
     cut: i64,
+    request: ExactCaptureRequest,
     plan: CaptureSelection,
     receipt: Receipt,
 }
@@ -88,7 +96,8 @@ struct Checked<'a> {
     native: &'a NativePoint,
     source: Completed,
     landing_schema: String,
-    target: Option<(TargetObservation, DeclaredTransform)>,
+    declaration: DeclaredTransform,
+    target: Option<TargetObservation>,
     preview: Option<(i64, u32)>,
 }
 
@@ -102,6 +111,10 @@ enum Refusal {
     WrongSelection,
     WrongObservation,
     WrongTransform,
+    UnboundDefinition,
+    UnavailableNativeEvidence,
+    UnavailableDefinition,
+    UnavailableDeclaration,
     UnavailableLanding,
     IncompatibleLanding,
     UnavailableTarget,
@@ -141,26 +154,20 @@ fn schema_id<T: Serialize>(encoding: &str, description: &T) -> String {
     blob_digest(&serde_json::to_vec(&(encoding, description)).unwrap())
 }
 
-fn normalization_policy(declaration: &[u8]) -> String {
-    schema_id(
-        "sample-orders-normalization-policy-v1",
-        &(NORMALIZATION, blob_digest(declaration)),
-    )
-}
-
 fn request(
     cut: i64,
     after: i64,
     ids: &[String],
     schema_pin: &str,
     reader: &str,
+    policy: &str,
 ) -> ExactCaptureRequest {
     ExactCaptureRequest::from_request(&CaptureSelectionRequest {
         consumer: "inspect-normalization",
         target: TARGET,
         target_incarnation: INCARNATION,
         generation: NonZeroU64::MIN,
-        policy: &normalization_policy(TRANSFORM),
+        policy,
         source: STREAM,
         cut,
         after,
@@ -185,6 +192,7 @@ fn select(store: &SqliteTaskStore, request: &ExactCaptureRequest, commit: &str) 
     NativePoint {
         deployment: read.deployment,
         cut: request.as_request().cut,
+        request: request.clone(),
         plan,
         receipt,
     }
@@ -194,9 +202,8 @@ fn select(store: &SqliteTaskStore, request: &ExactCaptureRequest, commit: &str) 
 /// not which transform declaration an inspector may attach to it.
 fn check_unbound_policy(
     store: &SqliteTaskStore,
-    request: &ExactCaptureRequest,
     selected: &NativePoint,
-    substituted_declaration: &[u8],
+    substituted_declaration: &ArtifactRef,
 ) -> NativePoint {
     let completion = &selected.receipt.completion;
     let fence = &completion.fence;
@@ -237,8 +244,8 @@ fn check_unbound_policy(
     // at the exact cut under both requests; it does not authenticate either
     // caller's transform claim. Even a content-addressed object for either
     // event would not supply the missing link.
-    let original = request.as_request();
-    let policy = normalization_policy(substituted_declaration);
+    let original = selected.request.as_request();
+    let policy = policy(substituted_declaration.blob_digest());
     assert_ne!(original.policy, policy);
     let substituted = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
         policy: &policy,
@@ -270,7 +277,14 @@ fn target_version(path: &Path) -> Result<String, Refusal> {
 }
 
 impl Original {
-    pub(super) fn retain(sqlite3: &Path, root: &Path, db: &Path, reader: &str) -> Self {
+    pub(super) fn retain(
+        sqlite3: &Path,
+        root: &Path,
+        db: &Path,
+        writer: &mut SqliteTaskStore,
+        artifacts: &LocalArtifacts,
+        reader: &str,
+    ) -> Self {
         let store = SqliteTaskStore::open_read_only(db).unwrap();
         // Discovery just nominates keys. The checked catalog transaction
         // resolves them against the exact accepted producer and cut.
@@ -281,14 +295,30 @@ impl Original {
         let [landing] = batch.materializations.as_slice() else {
             panic!("expected one original landing materialization");
         };
+        let invocation = InvocationId {
+            run: "sample-orders-consumer".into(),
+            revision: "original".into(),
+            task: "normalize".into(),
+        };
+        let (definition, declaration) =
+            ConsumerDefinition::stage(artifacts, invocation.clone(), TRANSFORM);
         let request = request(
             1,
             0,
             std::slice::from_ref(&landing.id),
             &batch.capture.schema,
             reader,
+            &policy(declaration.blob_digest()),
         );
         let native = select(&store, &request, &batch.commit);
+        drop(store);
+        definition.submit(writer, artifacts, &native);
+        // Stage an independently valid later event and its Definition, but
+        // do not authorize them under the original invocation.
+        let mut newer: Value = serde_json::from_slice(TRANSFORM).unwrap();
+        newer["eventTime"] = json!("2026-12-05T01:00:00Z");
+        let (later_definition, later_declaration) =
+            ConsumerDefinition::stage(artifacts, invocation, &serde_json::to_vec(&newer).unwrap());
         // Fixture-local immutable source export, independent of moving source
         // metadata. At inspection this still has to match the native window.
         let source = root.join("original-source.json");
@@ -310,8 +340,11 @@ impl Original {
         assert!(result.status.success(), "{:?}", result.stderr);
         let target_version = target_version(&target).unwrap();
         Self {
-            request,
             native,
+            definition,
+            declaration,
+            later_definition,
+            later_declaration,
             source,
             source_version,
             sqlite: sqlite3.into(),
@@ -346,17 +379,13 @@ impl Original {
 
     fn inspect<'a>(
         &self,
+        store: &SqliteTaskStore,
         native: &'a NativePoint,
         source_path: &Path,
         artifacts: &LocalArtifacts,
         target_path: &Path,
-        transform: &[u8],
     ) -> Result<Checked<'a>, Refusal> {
-        // This local handoff deliberately covers only the original accepted
-        // occurrence. Reader compatibility alone cannot attest another one.
-        if native != &self.native {
-            return Err(Refusal::WrongSelection);
-        }
+        let declaration = self.definition.resolve(store, artifacts, native)?;
         let [selected] = native.plan.batches() else {
             return Err(Refusal::WrongSelection);
         };
@@ -427,14 +456,15 @@ impl Original {
             native,
             source,
             landing_schema: schema_id("json-row-shape-v1", &shape),
+            declaration,
             target: None,
             preview: None,
         };
-        let lineage = checked_transform(transform)?;
         let target = match self.observe_target(target_path) {
             Ok(observation) => observation,
             // The original source and landing have been verified independently.
-            // There is no exact target point to attach the declaration to.
+            // The declaration remains checked. There is no observed target
+            // version to present alongside it.
             Err(Refusal::UnavailableTarget) => return Ok(evidence),
             Err(refusal) => return Err(refusal),
         };
@@ -457,7 +487,7 @@ impl Original {
         if target.columns != declared {
             return Err(Refusal::IncompatibleTarget);
         }
-        evidence.target = Some((target, lineage));
+        evidence.target = Some(target);
         evidence.preview = Some((order_id, units));
         Ok(evidence)
     }
@@ -466,19 +496,20 @@ impl Original {
         &self,
         store: &SqliteTaskStore,
         artifacts: &LocalArtifacts,
+        cas: &Path,
         corrected: &Completed,
         corrected_reader: &str,
     ) {
         let unchanged_target = durable_database_bytes(&self.target);
         let commit = &self.native.receipt.completion.commit;
-        let selected = select(store, &self.request, commit);
-        let inspect = |point, source, target, transform| {
-            self.inspect(point, source, artifacts, target, transform)
-        };
-        let positive = inspect(&selected, &self.source, &self.target, TRANSFORM).unwrap();
+        let selected = select(store, &self.native.request, commit);
+        assert!(selected == self.native);
+        let inspect = |point, source, target| self.inspect(store, point, source, artifacts, target);
+        let positive = inspect(&selected, &self.source, &self.target).unwrap();
         let source = &positive.source.capture.schema;
         let landing = &positive.landing_schema;
-        let (target, transform) = positive.target.as_ref().unwrap();
+        let target = positive.target.as_ref().unwrap();
+        let transform = &positive.declaration;
         let target_schema = schema_id("sqlite-table-xinfo-v1", &target.columns);
         assert_eq!(source, &schema(&super::V1));
         assert_eq!(landing, &schema_id("json-row-shape-v1", &LANDING_SHAPE));
@@ -498,6 +529,7 @@ impl Original {
             std::slice::from_ref(id),
             &corrected.capture.schema,
             corrected_reader,
+            selected.request.as_request().policy,
         );
         let correction = select(store, &correction_request, corrected_commit);
         let corrected_batch = &correction.plan.batches()[0].batch;
@@ -516,8 +548,8 @@ impl Original {
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
         assert_eq!(
-            inspect(&correction, &self.source, &self.target, TRANSFORM).err(),
-            Some(Refusal::WrongSelection)
+            inspect(&correction, &self.source, &self.target).err(),
+            Some(Refusal::UnboundDefinition)
         );
 
         // Cut 2 still contains the very same materialization and receipt.
@@ -528,41 +560,62 @@ impl Original {
             std::slice::from_ref(original_id),
             source,
             &selected.plan.batches()[0].reader,
+            selected.request.as_request().policy,
         );
         let later = select(store, &later_request, commit);
         assert_eq!(later.receipt, selected.receipt);
         assert_eq!(later.plan.batches(), selected.plan.batches());
         assert_ne!(later.digest(), selected.digest());
         assert_eq!(
-            inspect(&later, &self.source, &self.target, TRANSFORM).err(),
-            Some(Refusal::WrongSelection)
+            inspect(&later, &self.source, &self.target).err(),
+            Some(Refusal::UnboundDefinition)
         );
         let mixed_source = self.source.with_file_name("mixed-source.json");
         fs::write(&mixed_source, super::CORRECTION).unwrap();
         assert_eq!(
-            inspect(&selected, &mixed_source, &self.target, TRANSFORM).err(),
+            inspect(&selected, &mixed_source, &self.target).err(),
             Some(Refusal::WrongObservation)
         );
 
         // A second valid declaration even with identical lineage is not the
         // original policy's exact bytes.
-        let mut newer: Value = serde_json::from_slice(TRANSFORM).unwrap();
-        newer["eventTime"] = json!("2026-12-05T01:00:00Z");
-        let newer = serde_json::to_vec(&newer).unwrap();
+        let newer = artifacts
+            .read_verified(
+                &self.later_declaration,
+                LIMIT,
+                Instant::now() + Duration::from_secs(10),
+            )
+            .unwrap();
+        assert_ne!(self.later_declaration.blob_digest(), transform.digest);
         assert_eq!(read_declaration(&newer).unwrap(), transform.lineage);
         assert_eq!(
-            self.inspect(&selected, &self.source, artifacts, &self.target, &newer)
+            self.later_definition
+                .resolve(store, artifacts, &selected)
                 .err(),
-            Some(Refusal::WrongTransform)
+            Some(Refusal::UnboundDefinition)
         );
-        let unbound = check_unbound_policy(store, &self.request, &selected, &newer);
+        // Even the genuine Definition object is insufficient without its
+        // retained invocation record.
+        let unstored = ConsumerDefinition {
+            invocation: InvocationId {
+                revision: "not-submitted".into(),
+                ..self.definition.invocation.clone()
+            },
+            object: self.definition.object.clone(),
+        };
         assert_eq!(
-            inspect(&unbound, &self.source, &self.target, &newer).err(),
-            Some(Refusal::WrongSelection)
+            unstored.resolve(store, artifacts, &selected).err(),
+            Some(Refusal::UnboundDefinition)
+        );
+        let unbound = check_unbound_policy(store, &selected, &self.later_declaration);
+        assert_eq!(
+            inspect(&unbound, &self.source, &self.target).err(),
+            Some(Refusal::UnboundDefinition)
         );
         let missing_path = self.target.with_file_name("missing-warehouse.sqlite");
-        let missing = inspect(&selected, &self.source, &missing_path, TRANSFORM).unwrap();
+        let missing = inspect(&selected, &self.source, &missing_path).unwrap();
         assert!(missing.target.is_none() && missing.preview.is_none());
+        assert_eq!(missing.declaration.digest, transform.digest);
         let present = catalog::project(original_id, &positive).unwrap();
         let unknown = catalog::project(original_id, &missing).unwrap();
         assert_eq!(
@@ -591,9 +644,36 @@ impl Original {
             target.columns
         );
         assert_eq!(
-            inspect(&selected, &self.source, &other, TRANSFORM).err(),
+            inspect(&selected, &self.source, &other).err(),
             Some(Refusal::WrongTargetVersion)
         );
+        // The original object is absent even though the original Definition
+        // and the later compatible event remain in the CAS. Nothing may
+        // fall back to the checked-in declaration or that newer event.
+        let remove = |reference: &ArtifactRef| {
+            fs::remove_file(
+                cas.join(reference.workspace_id())
+                    .join(reference.local_blob_name().unwrap()),
+            )
+            .unwrap();
+        };
+        remove(&self.declaration);
+        let reopened = LocalArtifacts::open(cas, NAMESPACE).unwrap();
+        assert_eq!(
+            self.inspect(store, &selected, &self.source, &reopened, &self.target)
+                .err(),
+            Some(Refusal::UnavailableDeclaration)
+        );
+        remove(&self.definition.object);
+        assert_eq!(
+            self.definition.resolve(store, &reopened, &selected).err(),
+            Some(Refusal::UnavailableDefinition)
+        );
+        let consumer = store
+            .read_catalog_invocation(&self.definition.invocation)
+            .unwrap()
+            .unwrap();
+        assert!(consumer.accepted.is_none() && consumer.recovery_hold.is_none());
         for materialization in [original_id, id] {
             assert!(
                 store
@@ -604,7 +684,7 @@ impl Original {
         }
         assert_eq!(durable_database_bytes(&self.target), unchanged_target);
         println!(
-            "Refused correction, same-materialization cut 2, mixed source/target, later declaration and unbound policy"
+            "Reopened exact consumer Definition; refused correction, same-materialization cut 2, mixed source/target, substituted Definition, unbound policy and missing declaration/Definition"
         );
         println!(
             "CATALOG_TRANSFORM_HANDOFF {}",
@@ -614,18 +694,6 @@ impl Original {
             })
         );
     }
-}
-
-fn checked_transform(bytes: &[u8]) -> Result<DeclaredTransform, Refusal> {
-    // This fixture pin is deliberately not represented as durable native
-    // custody. See check_unbound_policy for the retained-record boundary.
-    if bytes != TRANSFORM {
-        return Err(Refusal::WrongTransform);
-    }
-    Ok(DeclaredTransform {
-        digest: blob_digest(bytes),
-        lineage: read_declaration(bytes)?,
-    })
 }
 
 fn read_declaration(bytes: &[u8]) -> Result<Value, Refusal> {
