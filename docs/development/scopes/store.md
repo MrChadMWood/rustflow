@@ -1291,6 +1291,10 @@ and one apply call are unchanged. This is local split-role recovery only:
 it is not a crash-during-commit, stock/public activation, ordered dispatch,
 or multi-host provisioning result.
 
+The [sensor handoff below](#private-sensor-to-protected-load-handoff) exercises
+the same native planned-route preflight, not this executable or its receipt
+authority.
+
 ### Native trigger acceptance
 
 `SqliteTaskStore` reads a trigger cursor before evaluation and compares its
@@ -1648,6 +1652,51 @@ installed/public route, PostgreSQL, or power-loss qualification.
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
   native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_reopens_exact_capture_and_refuses_substitution \
+  -- --exact --test-threads=1
+```
+
+#### Private sensor-to-protected load handoff
+
+In the same Linux format-77 fixture, a second case publishes a catalog task
+cut whose input and output pins are the exact capture selection and its
+protected consumption contract, respectively. Its preselected destination
+pin names one materialization's application key, the full consumer/target
+scope and one fixture write resource. A private protected plan is provisioned
+as a test input before sensor acceptance using the existing
+`submit_planned_gated_consumption`. After loss of the logical-run reply,
+the read-only handoff joins the original trigger/occurrence/request/root and
+verified CAS recipe to that exact pre-existing protected plan. It preserves
+both identities rather than relabeling the protected invocation as the
+sensor root. The existing protected submit rejects the original trigger
+run ID, which is reserved for native trigger planning.
+
+On a new read-only SQLite connection, `recover_planned_gated_consumption`
+(the native preflight used by the private merge runner) checks the stored
+operation, scope and write set and replans the stored exact recipe. The
+handoff compares that recipe to the freshly verified owner bytes and matches
+the stored protected invocation and original catalog root to their pins. Source `orders`,
+cut 2, original materialization, reader and intent stay fixed even though
+the checkpoint has advanced to 3. A same-byte correction, a destination
+incarnation mismatch with the same input, and an absent owner request refuse
+on reopen. An alternate recipe that happens to
+give the same selection also fails the stored recipe comparison. The case
+leaves no attempt, hold, reconciliation or consumption receipt; the pending
+trigger intent and capture backlog are unchanged and the root stays absent.
+Merely recovering these
+pins is not permission to dispatch or evidence of a zero-row merge.
+
+This is a trusted handoff, not an installed sensor-to-destination journey.
+Two existing boundaries prevent direct activation: the merge executable's
+normal native opener refuses the test-only sensor format, and native
+protected submission does not admit the reserved trigger root. No format
+conversion, adapter invocation or receipt endpoint is used. The separate
+same-UID zero-row result does not prove a merge for this sensor request.
+Provisioned owner/receipt authority, independent roles, destination finality
+and public dispatch remain unverified here.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_joins_original_protected_destination_preflight \
   -- --exact --test-threads=1
 ```
 
