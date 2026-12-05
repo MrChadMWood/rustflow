@@ -307,8 +307,8 @@ pub(super) fn check(fixture: Fixture<'_>) {
             &wrong_destination,
             &wrong_writes,
         );
-    } else if version_check.is_some() {
-        exact_version::reserve(path, &root.id, key, load);
+    } else if let Some((_, cas)) = version_check {
+        exact_version::check_fresh_fence(path, root, key, load, cas);
     }
     if let Some(binary) = merge_sidecar {
         split_role_entry::check(binary, path, root, load);

@@ -1,9 +1,14 @@
 use super::*;
-use crate::native_task::{dispatch_gate::gate, trigger::sensor_fixture::version_check::ExactPass};
+use crate::native_task::{
+    dispatch_gate::gate,
+    sensor_held_reader::{SensorHeldPin, SensorPassPin, check_sensor_held_pin},
+    trigger::sensor_fixture::version_check::ExactPass,
+};
 use flow_model::{
     check::Verdict,
     native_consumption::{GatedConsumptionCommands as Gate, ProtectedConsumptionCommands},
     native_dispatch_gate::DispatchGate,
+    native_task::Cancellation,
     result_bundle::{CheckedOutputContract, NativeMaterialization, ProposedCheck},
 };
 
@@ -187,8 +192,15 @@ fn evaluate(
     assert_eq!(store.checks(commit).unwrap(), [check]);
 }
 
-pub(super) fn reserve(path: &Path, id: &InvocationId, key: &str, load: Load<'_>) {
+pub(super) fn check_fresh_fence(
+    path: &Path,
+    root: &Invocation,
+    key: &str,
+    load: Load<'_>,
+    cas: &LocalArtifacts,
+) {
     let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
+    let id = &root.id;
     let slot = load.required_check.unwrap();
     let attachment: (String, String, String, String, String) = store
         .conn
@@ -227,6 +239,18 @@ pub(super) fn reserve(path: &Path, id: &InvocationId, key: &str, load: Load<'_>)
     let other = store
         .register_worker("crossed-checked-load-worker")
         .unwrap();
+    let selected = store
+        .plan_protected_inputs(&load.recipe.as_request())
+        .unwrap();
+    let pin = DestinationPin::for_fixture(&selected);
+    assert_eq!(&pin.intent, load.intent);
+    assert_eq!(&pin.admission, load.admission);
+    let input = &selected.batches()[0].batch.materializations[0];
+    assert_eq!(
+        cas.read_verified(&input.artifact, BATCH_BYTES.len() as u64, deadline())
+            .unwrap(),
+        BATCH_BYTES
+    );
     assert!(store.claim(id, &worker, 60_000).unwrap().is_none());
     assert!(
         store
@@ -246,6 +270,7 @@ pub(super) fn reserve(path: &Path, id: &InvocationId, key: &str, load: Load<'_>)
     .expect("fresh reservation of the original checked root");
     assert_eq!(&fence.invocation, id);
     assert_eq!(&fence.deployment, load.deployment);
+    assert_eq!(fence.worker_incarnation, worker);
     assert_eq!(fence.epoch, 1);
     assert!(matches!(
         Gate::authorize_gated_dispatch(
@@ -271,8 +296,6 @@ pub(super) fn reserve(path: &Path, id: &InvocationId, key: &str, load: Load<'_>)
         store.complete_bundle(&unconfirmed, &bundle),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    drop(store);
-
     let reader = SqliteTaskStore::open_sensor_fixture(path, true).unwrap();
     assert_eq!(counts(&reader, id), (1, 1, 1, 1));
     assert_eq!(attachments(&reader), 1);
@@ -291,5 +314,78 @@ pub(super) fn reserve(path: &Path, id: &InvocationId, key: &str, load: Load<'_>)
     println!(
         "SENSOR_EXACT_PASS run={} capture={} materialization={} evaluation={PASS} epoch={} gate=reserved sensor_runs=1 destination_calls=0",
         id.run, slot.subject_commit, slot.subject.materialization_id, fence.epoch,
+    );
+    drop(reader);
+
+    // Consume the actual fresh command ACK in this test only. There is no
+    // reviewed writer entry for this root, so stop before any destination I/O.
+    assert!(Gate::authorize_gated_dispatch(&mut store, &fence).unwrap());
+    drop(store);
+    let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
+    assert!(!Gate::authorize_gated_dispatch(&mut store, &fence).unwrap());
+    assert!(
+        Gate::reserve_gated_consumption(
+            &mut store,
+            id,
+            &worker,
+            60_000,
+            load.admission,
+            load.intent
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(store.cancel(id).unwrap(), Cancellation::HeldForRecovery);
+    drop(store);
+
+    let reader = SqliteTaskStore::open_sensor_fixture(path, true).unwrap();
+    let held = reader.inspect_held_consumption(id).unwrap().unwrap();
+    let pass = SensorPassPin {
+        slot: slot.clone(),
+        evaluation_commit: PASS.into(),
+    };
+    let mut pin = SensorHeldPin {
+        deployment: &fence.deployment,
+        invocation: root,
+        recipe: load.recipe,
+        intent: load.intent,
+        writes: load.admission.writes(),
+        attempt: &fence.attempt,
+        epoch: fence.epoch,
+        hold_generation: held.hold.summary.generation,
+        required_pass: Some(&pass),
+    };
+    check_sensor_held_pin(path, &pin).unwrap();
+    pin.hold_generation += 1;
+    assert!(matches!(
+        check_sensor_held_pin(path, &pin),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    pin.hold_generation -= 1;
+    pin.required_pass = None;
+    assert!(matches!(
+        check_sensor_held_pin(path, &pin),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(counts(&reader, id), (1, 1, 1, 1));
+    assert_eq!(
+        gate(&reader.conn, &fence.attempt).unwrap(),
+        Some(DispatchGate::Authorized)
+    );
+    assert_eq!(reader.lookup_consumption_reconciliation(id).unwrap(), None);
+    assert_eq!(
+        reader
+            .consumed_input(load.intent.scope(), &load.intent.inputs()[0])
+            .unwrap(),
+        None
+    );
+    println!(
+        "SENSOR_FRESH_FENCE run={} definition={} operation={} attempt={} epoch={} hold={} grant=acknowledged replay=false destination_calls=0",
+        id.run,
+        root.definition,
+        load.intent.operation(),
+        fence.attempt,
+        fence.epoch,
+        held.hold.summary.generation,
     );
 }

@@ -2082,6 +2082,47 @@ genuine, atomically persisted original destination evidence (or a separately
 reviewed resolution of non-start), not a new dispatch or a synthetic reply.
 No writer or reconciliation entry is added here.
 
+###### Missing first-apply entry for the checked root
+
+The fresh checked-root test uses the same native reserve/authorize command
+port as `dispatch_gated`. It verifies the original input bytes, rejects a
+crossed worker, receives one committed authorization on the original epoch-one
+fence, then stops before any destination I/O. Reopen does not grant authorization
+again or reserve a second attempt. After cancellation the original hold and
+exact PASS verify with the passive native reader; a changed hold generation or
+missing PASS does not. Nothing consumes the input. This is not a destination
+test, and the held reader cannot recover a dispatch grant.
+
+The missing entry is a **single-use handoff from the native owner to the
+designated writer**. A bounded implementation must:
+
+1. Authenticate the live owner and writer Unix peers and compare the owner's
+   exact provision before any destination contact. Pin the active deployment,
+   original catalog invocation and Definition, retained recipe/cut and exact
+   PASS slot/evaluation, exact capture/artifact, intent and operation, full
+   writes, and the adapter's target identity and receipt role. The catalog
+   Definition and destination binding are separate pins.
+2. Use the existing protected dispatcher to reserve that root and receive a
+   fresh, committed authorization for the same invocation, attempt, worker,
+   epoch and deployment. Only that live, acknowledged command may enter the
+   writer, once, with the verified payload and exact adapter binding. A
+   retained `Authorized` row, hold, digest, or receipt cannot supply the ACK.
+   Bind it to the authenticated session, not to a replayable file or a
+   caller-selected operation. Reject stale, crossed or unbound commands before
+   opening the target or querying its receipt service; ambiguous grants stop
+   without either call. The bounded fixture owner must serialize authority
+   changes against this synchronous handoff and must not start an apply after
+   the fence's lease deadline. Check these refusals before the dispatcher can
+   reach either its apply or fallback lookup path.
+3. Use the existing SQLite writer transaction: check the binding, perform the
+   exact operation, and commit the result and original receipt together. A
+   test must start with matching target bytes and no receipt for that
+   operation, lose the reply after the first commit, and verify one genuine
+   zero-row receipt through the independently mapped read-only role. If the
+   inline confirmation is unavailable, keep the original hold; a later
+   receipt-only observation is not native acceptance, reconciliation or
+   authority for another attempt.
+
 Reuse the non-root mapped namespace and private paths above. Build the
 stock sidecar without either proof feature, in the same offline lane:
 
