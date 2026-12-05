@@ -204,8 +204,36 @@ or destination/consumption effects.
 
 ## Matching-wheel prerequisite for a nonempty scheduled batch
 
+`installed_batch_handoff::wheel_retains_exact_reserved_batch_occurrence_without_admitting_it`
+exercises the **reserved** native batch definition and input-pin format below,
+not an ordinary cut that merely resembles a batch. The fixture binds the
+deployment incarnation and original run/task to a genuine sealed one-row
+observation, its initial source checkpoint, whole-asset output contract and
+exact verified CAS object. The installed timer durably retains the evaluation
+and exact selected occurrence, then returns `DAILY_OPERATOR_ADMISSION_UNCONFIRMED`.
+The ordinary native admission entry refuses this same occurrence with
+`Conflict`; standalone batch submission refuses the reserved run ID. After
+source and CAS removal, fresh installed resolution still reports retained
+evaluation and inconclusive admission, with the original request pending.
+Inspection returns the exact registered cut, but no logical run, invocation,
+claimable work, source advance or outbox entry exists. No task is claimed to
+produce this evidence.
+
+The positive admission counterpart is the [private native test](#private-native-nonempty-batch).
+The missing installed authority is an approved, non-stock path to checked
+typed batch admission and resolution: registration and the retained
+occurrence supply identity, but only a trusted provisioner may bind the
+predecessor, source/window/schema, exact output proposal and write declaration
+to that occurrence in the native admission transaction. Deployment and
+declaration must match before claim; launch must recheck the real observation
+and artifact against the pins; resolution must recover the same original
+receipt without reopening source or CAS, claiming again or using the ordinary
+resolver as a substitute. Neither a private file alone nor these tests grant
+that authority. The wheel does not expose the native unit-test provisioner.
+
 `installed_batch_handoff::wheel_scheduled_batch_requires_native_admission_binding`
-uses one wheel-timer-admitted root for a sealed `(0, 1]` `sample-orders-v1`
+is the separate raw-cut control. It uses one wheel-timer-admitted ordinary
+catalog root for a sealed `(0, 1]` `sample-orders-v1`
 snapshot with one order. Before admission the trusted test fixture binds the
 original run/task, initial source checkpoint, snapshot, schema, window and
 cursor to the exact batch outcome (including the local CAS reference) and a
@@ -238,6 +266,9 @@ With the verified wheel and environment above, run the matching-wheel
 prerequisite and the independent existing ordinary native acceptance regression:
 
 ```sh
+cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+  installed_batch_handoff::wheel_retains_exact_reserved_batch_occurrence_without_admitting_it \
+  -- --ignored --exact --test-threads=1
 cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
   installed_batch_handoff::wheel_scheduled_batch_requires_native_admission_binding \
   -- --ignored --exact --test-threads=1
