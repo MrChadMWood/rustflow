@@ -7,7 +7,10 @@ use flow_model::{
 };
 
 mod capture_window;
-pub use capture_window::{CatalogCaptureWindow, CatalogCaptureWindowSelection};
+pub use capture_window::{
+    CatalogCaptureWindow, CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
+    CatalogCaptureWindowSelection,
+};
 mod exact_check;
 pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
 #[cfg(test)]

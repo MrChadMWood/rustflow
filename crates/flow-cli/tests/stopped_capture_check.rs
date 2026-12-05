@@ -9,7 +9,7 @@ use flow_model::{
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     native_task::{
         Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, Receipt,
-        TaskCommands,
+        Rejection, TaskCommands,
     },
     result_bundle::{
         CheckSlot, CheckedOutputContract, Coverage, EmptyOutputSlot, MaterializedOutputContract,
@@ -19,8 +19,8 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CatalogCaptureWindowSelection, CatalogExactCheckSelection, SqliteTaskStore,
-        local_preview::NAMESPACE,
+        CatalogCaptureWindowCheckSelection, CatalogCaptureWindowSelection,
+        CatalogExactCheckSelection, CommandError, SqliteTaskStore, local_preview::NAMESPACE,
     },
 };
 use serde_json::{Value, json};
@@ -38,6 +38,8 @@ const SOURCE: &str = "sample-stopped-orders";
 const CUT: i64 = 2;
 const LANDED: &str = r#"{"order":"A17","quantity":2}"#;
 const EVALUATION: &str = "evaluate-original";
+const EARLIER_EVALUATION: &str = "evaluate-original-at-earlier-cut";
+const NO_VERDICT: &str = "accepted-without-check";
 const MISSING: &str = "missing-evaluation";
 const LIMIT: u64 = 4096;
 const LIMITS: Limits = Limits {
@@ -63,6 +65,7 @@ fn evaluate_original(
     run: &str,
     original: &NativeMaterialization,
     selection_digest: &str,
+    evaluation_commit: &str,
 ) -> (Receipt, ProposedCheck) {
     let contract = CheckContract {
         kind: CONTRACT_KIND.into(),
@@ -95,7 +98,7 @@ fn evaluate_original(
         id: InvocationId {
             run: run.into(),
             revision: "fixture-check-v1".into(),
-            task: EVALUATION.into(),
+            task: evaluation_commit.into(),
         },
         definition: blob_digest(implementation.as_bytes()),
         inputs: selection_digest.into(),
@@ -163,7 +166,7 @@ fn evaluate_original(
     .unwrap();
     let completion = Completion {
         fence: claim.fence,
-        commit: EVALUATION.into(),
+        commit: evaluation_commit.into(),
         status: OutcomeStatus::Succeeded,
         outcome: bundle.outcome_digest(),
     };
@@ -172,6 +175,38 @@ fn evaluate_original(
         .unwrap();
     assert_eq!(receipt.completion, completion);
     (receipt, evidence)
+}
+
+fn accept_without_verdict(
+    store: &mut SqliteTaskStore,
+    run: &str,
+    selection_digest: &str,
+) -> Receipt {
+    let invocation = Invocation {
+        id: InvocationId {
+            run: run.into(),
+            revision: "fixture-check-v1".into(),
+            task: NO_VERDICT.into(),
+        },
+        definition: blob_digest(b"fixture accepted task without a check"),
+        inputs: selection_digest.into(),
+        output_contract: blob_digest(b"no check or output"),
+        loss_policy: LossPolicy::Hold,
+    };
+    let worker = store.register_worker("fixture-without-verdict").unwrap();
+    store.submit(&invocation).unwrap();
+    let claim = store
+        .claim(&invocation.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    store
+        .complete(&Completion {
+            fence: claim.fence,
+            commit: NO_VERDICT.into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: blob_digest(b"successful task without a verdict"),
+        })
+        .unwrap()
 }
 
 fn selection_pins(request: &CaptureSelectionRequest<'_>, digest: &str) -> Value {
@@ -291,8 +326,26 @@ fn seed_stopped_capture_check() {
         original_plan.batches()[0].batch.materializations.as_slice(),
         std::slice::from_ref(original)
     );
-    let (evaluation, evidence) =
-        evaluate_original(&mut writer, &cas, run, original, original_plan.digest());
+    let (evaluation, evidence) = evaluate_original(
+        &mut writer,
+        &cas,
+        run,
+        original,
+        original_plan.digest(),
+        EVALUATION,
+    );
+    let earlier_recipe = CaptureSelectionRequest { cut: 1, ..exact };
+    let earlier = writer.plan_capture_inputs(&earlier_recipe).unwrap();
+    let (earlier_evaluation, earlier_evidence) = evaluate_original(
+        &mut writer,
+        &cas,
+        run,
+        original,
+        earlier.digest(),
+        EARLIER_EVALUATION,
+    );
+    assert_eq!(earlier_evidence, evidence);
+    let no_verdict = accept_without_verdict(&mut writer, run, original_plan.digest());
     let (_, correction, landings) = poll(&writer, 3, &newer_schema, true);
     let [corrected] = landings.as_slice() else {
         panic!("expected a single corrected materialization");
@@ -345,9 +398,7 @@ fn seed_stopped_capture_check() {
             .unwrap(),
         None
     );
-    let earlier = store
-        .plan_capture_inputs(&CaptureSelectionRequest { cut: 1, ..exact })
-        .unwrap();
+    assert_eq!(store.plan_capture_inputs(&earlier_recipe).unwrap(), earlier);
     assert_eq!(earlier.batches(), original_plan.batches());
     assert_ne!(earlier.digest(), original_plan.digest());
     let later = store
@@ -356,8 +407,15 @@ fn seed_stopped_capture_check() {
     assert_eq!(later.selection.batches().len(), 2);
     assert_ne!(later.selection.digest(), page.selection.digest());
 
-    let mut receipts =
-        [&producer, &empty_receipt, &correction, &evaluation].map(|r| r.completion.clone());
+    let mut receipts = [
+        &producer,
+        &empty_receipt,
+        &correction,
+        &evaluation,
+        &earlier_evaluation,
+        &no_verdict,
+    ]
+    .map(|r| r.completion.clone());
     receipts.sort_by(|a, b| a.fence.invocation.cmp(&b.fence.invocation));
     let receipt_rows = |read: &flow_store::native_task::CatalogAcceptedRun| {
         read.tasks
@@ -375,6 +433,11 @@ fn seed_stopped_capture_check() {
         ),
         (corrected, EVALUATION, Some((evaluation.clone(), vec![]))),
         (original, MISSING, None),
+        (
+            original,
+            EARLIER_EVALUATION,
+            Some((earlier_evaluation.clone(), vec![evidence.clone()])),
+        ),
     ] {
         let (read, _, point) = store
             .read_catalog_export_with_exact_check(
@@ -393,6 +456,138 @@ fn seed_stopped_capture_check() {
         assert_eq!(receipt_rows(&read), receipts);
         assert_eq!(point, Some((materialization.clone(), expected_eval)));
     }
+
+    let selection = |eval: &str, m: &NativeMaterialization| CatalogExactCheckSelection {
+        subject_commit: m.commit.clone(),
+        materialization_id: m.id.clone(),
+        evaluation_commit: eval.into(),
+    };
+    let native_files = || {
+        [db.clone(), source_dir.join("run.sqlite-wal")].map(|file| match fs::read(file) {
+            Ok(bytes) => Some(blob_digest(&bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{error}"),
+        })
+    };
+    let frozen = native_files();
+    let original_subject = original.check_subject();
+    let selected = selection(EVALUATION, original);
+    let joined = CatalogCaptureWindowCheckSelection {
+        check: &selected,
+        result_id: &original_subject.result_id,
+        original_selection_digest: original_plan.digest(),
+        pending_selection_digest: page.selection.digest(),
+    };
+    for (eval, expected_eval) in [
+        (
+            EVALUATION,
+            Some((evaluation.clone(), vec![evidence.clone()])),
+        ),
+        (NO_VERDICT, Some((no_verdict, vec![]))),
+        (MISSING, None),
+    ] {
+        let (read, point) = store
+            .read_catalog_export_with_capture_window_check(
+                run,
+                &pins,
+                &pending,
+                &CatalogCaptureWindowCheckSelection {
+                    check: &selection(eval, original),
+                    ..joined
+                },
+            )
+            .unwrap();
+        assert_eq!(read.deployment, deployment);
+        assert_eq!(receipt_rows(&read), receipts);
+        assert_eq!(point.capture, capture);
+        assert_eq!(point.evaluation_commit, eval);
+        assert_eq!(point.check, (original.clone(), expected_eval));
+        // Feed the existing passive projector only the joined native operands.
+        // Check its exact Unknown distinction without sealing or publishing.
+        let (subject, accepted) = &point.check;
+        let projected = flow_inspect::catalog::version_check_detail(
+            subject,
+            &point.evaluation_commit,
+            accepted.as_ref().map(|(r, checks)| (r, checks.as_slice())),
+        )
+        .unwrap();
+        assert_eq!(projected["subject"], json!(original_subject));
+        assert_eq!(projected["evaluation_commit"], eval);
+        assert_eq!(
+            projected["checks"],
+            match eval {
+                EVALUATION => json!([{"contract":evidence.contract,"verdict":Verdict::Pass}]),
+                NO_VERDICT => json!([]),
+                MISSING => Value::Null,
+                _ => unreachable!(),
+            }
+        );
+        assert_eq!(projected["evaluation_attempt"].is_null(), eval == MISSING);
+    }
+    let refuse = |window: &CatalogCaptureWindowSelection<'_>,
+                  pending: &CaptureSelectionRequest<'_>,
+                  selection: &CatalogCaptureWindowCheckSelection<'_>| {
+        assert!(matches!(
+            store.read_catalog_export_with_capture_window_check(run, window, pending, selection),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    };
+    for wrong in [
+        CatalogCaptureWindowCheckSelection {
+            check: &selection(EVALUATION, corrected),
+            ..joined
+        },
+        CatalogCaptureWindowCheckSelection {
+            check: &CatalogExactCheckSelection {
+                materialization_id: corrected.id.clone(),
+                ..selected.clone()
+            },
+            ..joined
+        },
+        CatalogCaptureWindowCheckSelection {
+            result_id: &corrected.check_subject().result_id,
+            ..joined
+        },
+        // A real PASS for the original subject is insufficient if accepted
+        // against a different source cut.
+        CatalogCaptureWindowCheckSelection {
+            check: &selection(EARLIER_EVALUATION, original),
+            ..joined
+        },
+        CatalogCaptureWindowCheckSelection {
+            original_selection_digest: earlier.digest(),
+            ..joined
+        },
+        CatalogCaptureWindowCheckSelection {
+            pending_selection_digest: later.selection.digest(),
+            ..joined
+        },
+    ] {
+        refuse(&pins, &pending, &wrong);
+    }
+    let earlier_exact = ExactCaptureRequest::from_request(&earlier_recipe).unwrap();
+    refuse(
+        &CatalogCaptureWindowSelection {
+            original: &earlier_exact,
+            ..pins
+        },
+        &pending,
+        &joined,
+    );
+    refuse(
+        &pins,
+        &CaptureSelectionRequest { cut: 3, ..pending },
+        &joined,
+    );
+    refuse(
+        &pins,
+        &CaptureSelectionRequest {
+            target_incarnation: "another-target",
+            ..pending
+        },
+        &joined,
+    );
+    assert_eq!(native_files(), frozen);
     drop(store);
 
     let original_batch = json!({
