@@ -50,6 +50,8 @@ mod ordered_consumption;
 pub use ordered_consumption::OrderedCaptureBoundary;
 #[cfg(target_os = "linux")]
 mod catalog_read;
+#[cfg(test)]
+pub(crate) use catalog_read::daily_predecessor_fixture;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod history_scope;
