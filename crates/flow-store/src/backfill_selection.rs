@@ -6,6 +6,8 @@ use flow_model::partition::{membership::AxisDefinition, time::utc_value, window:
 #[cfg(target_os = "linux")]
 #[path = "backfill_admission.rs"]
 mod admission;
+#[cfg(target_os = "linux")]
+pub(crate) use admission::observe_backfill_runtime;
 
 pub(crate) const BACKFILL_SOURCE: &str = r#"from flow_sdk import Output, task
 
@@ -27,7 +29,7 @@ pub(super) struct Rules {
     membership: String,
     predecessor: String,
     #[cfg(target_os = "linux")]
-    admission: bool,
+    admission: Option<bool>,
 }
 
 fn day(utc: i64) -> Value {
@@ -57,10 +59,10 @@ fn time(space: &str, axis: &str) -> Value {
 pub(crate) fn register_backfill(
     store: &mut Store<'_>,
     owner: &OwnerStamp,
-    admission: bool,
+    admission: Option<bool>,
 ) -> Weekly {
     #[cfg(not(target_os = "linux"))]
-    assert!(!admission);
+    assert!(admission.is_none());
     let mut add = |id, kind, payload| asset_record(store, owner, id, kind, payload);
     let membership = add(333, "partition_membership", membership(None, &MEMBERS, &[]));
     let daily = add(334, "partition_space", space(&membership, &MEMBERS));
@@ -622,7 +624,7 @@ impl Rules {
         assert_eq!(reopened.connection.total_changes(), 0);
         assert_eq!(store.connection.total_changes(), changes);
         #[cfg(target_os = "linux")]
-        if self.admission {
+        if let Some(execute) = self.admission {
             admission::check(
                 admission::FixedSelection {
                     rules: self,
@@ -636,7 +638,21 @@ impl Rules {
                 },
                 [&daily(1), &daily(2)],
                 &pin,
+                execute,
             );
+            // Inspect current history as well as the frozen report: neither
+            // the execution proposal nor the native hold created coverage.
+            let newest = Snapshot::open(path, profile).unwrap();
+            let fresh = self.prepare(&newest, weekly, &now, request).unwrap();
+            assert_eq!(
+                json::parse(&fresh, limits).unwrap()["requested"],
+                report["requested"]
+            );
+            let mut historical = Snapshot::open(path, profile).unwrap();
+            historical.cut = original.cut;
+            self.verify(&historical, weekly, &cut, request, &retained)
+                .unwrap();
+            assert_eq!(historical.connection.total_changes(), 0);
             assert_eq!(reopened.connection.total_changes(), 0);
             assert_eq!(store.connection.total_changes(), changes);
         }

@@ -657,6 +657,80 @@ check coverage.
 cargo test --locked --offline -j1 -p flow-store --lib bounded_backfill_ -- --test-threads=1
 ```
 
+#### One original attempt to the ordinary executor
+
+The opt-in Linux fixture carries the eligible `342000` UTC-start slice to
+one subprocess running the existing ordinary Python task executor
+(`rustflow_worker/task.py`). It uses the single protected claim above, not an
+ordinary re-submission of `up`. It keeps the same native invocation, fence and
+asset/UTC-start reservation. The worker context uses the authored `up` path
+and the original run and attempt, and resolves the exact selected TIME-bound
+partition at the retained cut. The predecessor's partition and process are not
+reused as launch authority.
+
+The fixture records and rechecks its CPython executable, ABI, checkout SDK
+inventory and worker bytes. It supplies the retained source record,
+implementation fingerprint, decorated callable and output declarations from
+the predecessor admission; the real executor checks the source/AST and
+resolves and calls `up.__wrapped__`. The separate fixture mode measures the
+environment/AST before it builds the historical workspace records; historical
+process evidence is still synthetic. The private broker supplies the exact
+runtime context and captures the worker proposal; it does not exercise the
+production supervisor, bootstrap transport, sealed SDK loader, or cancellation
+racing frame delivery. The checkout and interpreter are trusted, stable
+fixture inputs.
+
+The worker proposes both declared JSON slots. The parent stages only the
+selected `up.other` bytes in the disposable local CAS and verifies the
+artifact under the original source workspace, associating it with the exact
+registered asset binding and coordinate for the attempted slice.
+`complete_local_materializations` refuses the proposal **while the original
+fence is live**: the protected admission's private native namespace is not
+the artifact workspace. The invocation also has only an opaque output
+digest, not an authenticated native required-output binding. The fixture
+neither changes the invocation nor writes a generic success receipt. The
+staged bytes and worker success are not a receipt, a materialization or check
+coverage.
+
+The fixture then expires that attempt's lease with a test-only deadline fault.
+After reopen, native `recover_expired` reports `Held`; another reopen reports
+the same invocation, epoch, attempt, reason and unreleased write set. A fresh
+worker cannot claim it, and neither stale-fence completion nor replay of the
+original materialization proposal creates a receipt. The blocked successor
+never has an invocation or reservation; separately, pre-claim cancellation
+remains cancelled on reopen and produces neither. Both original-cut
+verification and fresh workspace history preserve the same requested
+coverage: no slice gains credit from the proposal, hold or cancellation. The
+lease fault is not a claim of process loss or proof of physical non-start.
+
+**Native interface needed:** Before dispatch, the protected submitter must bind
+the deployment to the recognized artifact workspace. At the existing protected
+submission boundary, retain a trusted association from the original invocation,
+output contract and input commitment to the executable's declared `up.other`
+port, exact binding and coordinate, full TIME selection and stable write scope.
+The fixture constructs the corresponding sliced `MaterializedOutputContract`
+and checks that its output and write scope match, but it is not a native pin.
+The current `submit_protected_materialized_outputs` explicitly refuses sliced
+contracts; the standalone sliced submit does not carry this protected
+operation and is not a way to retrofit the already admitted invocation.
+Neither namespace rebinding nor a fresh attempt can repair this held fixture. At the
+common fenced acceptance transaction, require the matching retained association,
+original attempt/reservation, and verified artifact for that exact output.
+A digest-only completion must not bypass the required output or release scope.
+Return the original receipt on exact acceptance replay and otherwise preserve
+uncertainty without redispatch. Coverage needs an authoritative read of that
+receipt and its exact port/slice materialization at a new checked cut; the
+independent workspace reader cannot infer it from native task success or CAS contents.
+No such submission/acceptance/read bridge is enabled here.
+
+```sh
+RF_BACKFILL_PYTHON=/usr/bin/python3.14 cargo test --locked --offline -j1 \
+  -p flow-store --lib bounded_backfill_ -- --include-ignored --test-threads=1 --nocapture
+```
+
+Use an absolute CPython 3.13+ path, Linux `/usr/bin/timeout` and a private
+temporary directory on a filesystem supporting the native local CAS.
+
 ### Stable partition write scope
 
 `partition::stable_write::bind_partition_write` derives a stable write scope

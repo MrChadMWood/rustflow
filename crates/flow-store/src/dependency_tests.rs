@@ -1264,6 +1264,8 @@ enum PartitionPlannerFixture {
     BackfillDaily,
     #[cfg(target_os = "linux")]
     BackfillAdmission,
+    #[cfg(target_os = "linux")]
+    BackfillExecution,
     SparseRegions {
         executable: bool,
     },
@@ -1742,21 +1744,36 @@ fn genuine_fixture_with_lineage(
         #[cfg(target_os = "linux")]
         let backfill_admission = matches!(
             partition_planner,
-            Some(PartitionPlannerFixture::BackfillAdmission)
+            Some(
+                PartitionPlannerFixture::BackfillAdmission
+                    | PartitionPlannerFixture::BackfillExecution
+            )
         );
         #[cfg(not(target_os = "linux"))]
         let backfill_admission = false;
+        #[cfg(target_os = "linux")]
+        let backfill_runtime = matches!(
+            partition_planner,
+            Some(PartitionPlannerFixture::BackfillExecution)
+        )
+        .then(weekly_planner_tests::observe_backfill_runtime);
+        #[cfg(not(target_os = "linux"))]
+        let backfill_runtime: Option<Value> = None;
         let native_environment = native_mapped.then(sparse_port_planner_tests::observe_interpreter);
         let weekly = match partition_planner {
             Some(PartitionPlannerFixture::Weekly) => {
                 Some(weekly_planner_tests::register(&mut store, &owner))
             }
             Some(PartitionPlannerFixture::BackfillDaily) => Some(
-                weekly_planner_tests::register_backfill(&mut store, &owner, false),
+                weekly_planner_tests::register_backfill(&mut store, &owner, None),
             ),
             #[cfg(target_os = "linux")]
             Some(PartitionPlannerFixture::BackfillAdmission) => Some(
-                weekly_planner_tests::register_backfill(&mut store, &owner, true),
+                weekly_planner_tests::register_backfill(&mut store, &owner, Some(false)),
+            ),
+            #[cfg(target_os = "linux")]
+            Some(PartitionPlannerFixture::BackfillExecution) => Some(
+                weekly_planner_tests::register_backfill(&mut store, &owner, Some(true)),
             ),
             _ => None,
         };
@@ -1848,24 +1865,32 @@ def down(payload): return payload + 22
         capture.commit().unwrap();
         let interpreter = identity::content_id(
             "fingerprint",
-            &native_environment
-                .clone()
+            &backfill_runtime
+                .as_ref()
+                .or(native_environment.as_ref())
+                .cloned()
                 .unwrap_or_else(|| object!({"fixture":"native interpreter observation"})),
             p.limits,
         )
         .unwrap();
-        let interpreter_digest = native_environment.as_ref().map_or_else(
-            || identity::blob_digest(b"native fixture interpreter"),
-            |observed| observed["image"].as_str().unwrap().to_owned(),
-        );
-        let abi = native_environment.as_ref().map_or(
-            if port_origin {
-                "cpython-313-fixture"
-            } else {
-                "fixture-abi"
-            },
-            |observed| observed["abi"].as_str().unwrap(),
-        );
+        let interpreter_digest = backfill_runtime
+            .as_ref()
+            .or(native_environment.as_ref())
+            .map_or_else(
+                || identity::blob_digest(b"native fixture interpreter"),
+                |observed| observed["image"].as_str().unwrap().to_owned(),
+            );
+        let abi = backfill_runtime
+            .as_ref()
+            .or(native_environment.as_ref())
+            .map_or(
+                if port_origin {
+                    "cpython-313-fixture"
+                } else {
+                    "fixture-abi"
+                },
+                |observed| observed["abi"].as_str().unwrap(),
+            );
         let bootstrap = include_bytes!("../../../python/rustflow_worker/bootstrap.py");
         let executor = [
             include_bytes!("../../../python/rustflow_worker/values.py").as_slice(),
@@ -1884,6 +1909,14 @@ def down(payload): return payload + 22
             environment_payload["dependency_files"].as_array_mut().unwrap().push(
                 object!({"path":"builtin:flow_sdk/authoring.py","digest":identity::blob_digest(authoring),
                     "size_bytes":authoring.len().to_string(),"role":"TRUSTED_BOOTSTRAP"}));
+        }
+        if let Some(observed) = &backfill_runtime {
+            environment_payload["dependency_files"].as_array_mut().unwrap().push(
+                object!({"path":"builtin:private-backfill/checkout-sdk","digest":observed["sdk"],
+                    "size_bytes":observed["sdk_bytes"],"role":"TRUSTED_BOOTSTRAP"}));
+            environment_payload["dependency_files"].as_array_mut().unwrap().push(
+                object!({"path":"builtin:rustflow_worker/framing.py","digest":observed["framing"],
+                    "size_bytes":observed["framing_bytes"],"role":"TRUSTED_BOOTSTRAP"}));
         }
         let environment = record("environment", environment_payload, &p);
         store
@@ -1961,7 +1994,12 @@ def down(payload): return payload + 22
         let exit = store
             .record_launch_exit(&launch, &process, Some(0), None)
             .unwrap();
-        let descriptor = object!({"kind":"PYTHON_AST_V1","interpreter_identity":interpreter,"ast_digest":identity::blob_digest(b"fixture AST")});
+        let ast = backfill_runtime.as_ref().map_or_else(
+            || identity::blob_digest(b"fixture AST"),
+            |observed| observed["ast"].as_str().unwrap().to_owned(),
+        );
+        let descriptor =
+            object!({"kind":"PYTHON_AST_V1","interpreter_identity":interpreter,"ast_digest":ast});
         let implementation = identity::content_id("fingerprint", &descriptor, p.limits).unwrap();
         let resources = object!({"workers":"1","cpu_units":"1","memory_bytes":p.limit("memory_reservation_bytes").unwrap().to_string(),"staging_bytes":"0","log_bytes":p.limit("log_memory_bytes").unwrap().to_string(),"external":{}});
         let external = object!({"key":{"namespace":"fixture","path":["source"]},"scope":{"name":["local"],"account_scope":"local","resource_scope":"local"},"partition":null,
