@@ -1,27 +1,55 @@
 # RustFlow
 
-RustFlow is being developed as a finite, resumable task and data-platform engine.
-The initial-release target supports ordinary tasks and assets, local SQLite or
-shared PostgreSQL coordination, compatible workers, retained results and useful
-inspection while the engine is stopped.
+RustFlow is a local-first workflow orchestration engine. Workflows can be
+defined in Python and are coordinated by a native Rust engine. You can run
+Python workflows locally with SQLite, retain task results, and inspect runs
+after execution stops.
 
-**The design has been adopted; the runtime is being corrected toward it.** Start
-with the [documentation](docs/index.md), [current scope](docs/architecture/initial-release.md),
-and [implementation status](STATUS.md). The November 2026 source snapshot still
-has candidate restrictions that the new development plan removes. Proposed
-commands in the review are not a claim that those commands already exist.
+The initial-release goal is lightweight orchestration for data platforms:
+durable execution, asset materialization, partition-aware scheduling,
+distributed workers, incremental processing, and explainable recovery.
+Local workflows do not require an always-running orchestration service.
 
-For development, read [CONTRIBUTING.md](CONTRIBUTING.md). Build the current native
-CLI using the toolchain in `rust-toolchain.toml` and locked Cargo dependencies:
+## Project principles
+
+- **Local-first:** Develop, test, and run workflows locally without provisioning infrastructure.
+- **Ephemeral by design:** Compute can come and go while execution state remains durable.
+- **Recoverable:** Resume interrupted workflows and reuse completed work where safe.
+- **Auditable:** Make execution decisions, outcomes, and recovery operations traceable.
+- **Portable:** Avoid unnecessary infrastructure dependencies and vendor-specific execution models.
+- **Scalable:** Support paths from local execution to coordinated, distributed workers.
+- **Interoperable:** Work alongside existing data tools.
+
+## Development status — Alpha Preview
+
+RustFlow is under active development and is intended for evaluation only. It is
+not recommended for production use. Features may be incomplete or experimental.
+APIs, configuration, execution semantics, and storage formats may change
+without notice. The [initial-release scope](docs/architecture/initial-release.md)
+describes the target; [implementation status](STATUS.md) and the
+[current implementation reference](docs/reference/current-implementation.md)
+provide context on what exists today.
+
+## AI disclosure
+
+AI has been used extensively in developing RustFlow's code, architecture, tests,
+and documentation under human direction. AI use does not establish correctness,
+security, reliability, or production readiness.
+
+Issues, independent reviews, reproducible benchmarks, and contributions are welcome.
+
+## Development
+
+Start with the [documentation](docs/index.md) and
+[contribution guide](CONTRIBUTING.md). To build the native CLI from source, use
+the toolchain pinned in `rust-toolchain.toml` and the locked Cargo dependencies:
 
 ```sh
 cargo build --locked -p flow-cli
 target/debug/flow version
 ```
 
-Use `--offline` when the locked inputs are already available. The contributor
-toolchain and current build prerequisites are separate from the planned ordinary
-installation experience. This document update does not install or qualify the SDK.
+Use `--offline` when the locked dependencies are already available locally.
 
-Original-code licensing and vendored attribution remain in [LICENSE](LICENSE)
-and [NOTICE.md](NOTICE.md).
+See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for licensing and vendored
+attribution.
