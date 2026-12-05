@@ -617,6 +617,48 @@ old occurrence. Only accepted source progress supplies a `pending` cut;
 trigger progress, backlog selection and destination-confirmed progress remain
 separate. The fixture does not wire automation or grant delivery.
 
+#### Read-only schema and normalization evidence for one observed batch
+
+The [schema-lineage fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/schema_lineage.rs)
+reuses the observed source journey. Before the empty poll and correction it
+retains the exact cut-1 capture request and selection digest from the original
+receipt. After native reopen at head 3 its read-only consumer checks three
+different schema identities:
+
+| Boundary | Consumed evidence |
+| --- | --- |
+| Source | Column declaration from the sealed snapshot read in `(0, 1]`, with its exact snapshot digest and accepted capture window. |
+| Landing | The original accepted commit, materialization and verified CAS reference. The stored JSON row has an observed string and two integer fields; its encoding does not declare the source's integer widths. |
+| Target | The independently provisioned SQLite snapshot's byte version and `PRAGMA table_xinfo` column metadata, read with a separate read-only connection. The target describes `order_id`, `units`, and `warehouse_note`, not the source or landing field names. |
+
+The pinned fixture policy converts `A-17` to integer `order_id = 17` and
+copies `quantity = 2` to `units`. It produces only an in-memory preview and
+passive OpenLineage `JobEvent` column lineage declaring the transformation
+and the identity mapping. It does not report that a native run wrote the
+observed target version. The accepted correction for `A-17` has its own
+materialization, capture schema and reader. Neither its real cut-3 selection
+nor its observation substituted into the original selection can borrow the
+old evidence. Missing target metadata and a different target snapshot with
+the same schema also refuse. No consumer confirmation is recorded.
+
+With a private absolute Cargo target and TMPDIR and an explicit absolute
+path to `sqlite3` (with JSON CLI output), run the Linux source-built fixture:
+
+```sh
+export RUSTFLOW_TEST_SCHEMA_SQLITE3="$(command -v sqlite3)"
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::schema_lineage::exact_observed_schema_lineage_and_refusal \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+This is bounded R32-J/R32-W07 evidence, not an installed path, catalog export
+or target receipt. The test owns its disposable target file and grants no
+DDL authority. A deployed path still needs an authenticated exact target
+incarnation/version reader and a trusted binding of independent schema and
+transform evidence to the accepted materialization. Applying a preview and
+recording consumption would separately need the destination authority and
+exact effect receipt; neither follows from this inspection.
+
 #### Private shared ordered S3 handoff
 
 The Linux Rust embedding `capture_inbox::ordered_s3` is separate from the
