@@ -5,10 +5,8 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
-
-from browser_test import UNAVAILABLE, server
-from playwright.sync_api import expect, sync_playwright
 
 
 def encode(value):
@@ -20,19 +18,43 @@ def sha(data):
 
 
 def verify(directory):
-    raw = (directory / "catalog-v1.json").read_bytes()
+    # Also used by the mapped launcher, before allowing any file out of its
+    # scratch. Read only regular, single-link members at canonical paths.
+    directory = directory.absolute()
+    assert directory.resolve(strict=True) == directory
+
+    def member_path(name):
+        path = directory / name
+        assert path.resolve(strict=True) == path
+        assert stat.S_ISREG(path.lstat().st_mode)
+        return path
+
+    def read(name):
+        path = member_path(name)
+        assert path.lstat().st_nlink == 1
+        return path.read_bytes()
+
+    active_path = member_path("catalog-v1.json")
+    raw = active_path.read_bytes()
     root = json.loads(raw)
     gen = root["generation"]
+    assert re.fullmatch(r"native-[0-9a-f]{32}", gen)
     sealed = f"generations/{gen}/root.json"
-    assert (directory / sealed).read_bytes() == raw
+    sealed_path = member_path(sealed)
+    # The atomic publisher uses exactly this hard-link pair; the detached
+    # copies are separate files. No link to another inode name is allowed.
+    root_links = 2 if active_path.samefile(sealed_path) else 1
+    assert active_path.stat().st_nlink == sealed_path.stat().st_nlink == root_links
+    assert sealed_path.read_bytes() == raw
     assert root["coverage"]["native"] == "partial"
     assert root["coverage"]["archive"] == root["coverage"]["observed"] == "unknown"
     assert root["archives"] == root["indexes"]["asset"] == root["indexes"]["observed"] == []
     assert root["observation"] is None
 
     def member(ref, kind):
+        assert re.fullmatch(r"[0-9a-f]{64}", ref["sha256"])
         assert ref["path"] == f"generations/{gen}/pages/{ref['sha256']}.json"
-        data = (directory / ref["path"]).read_bytes()
+        data = read(ref["path"])
         assert sha(data) == ref["sha256"] and len(data) == ref["size"]
         page = json.loads(data)
         assert page == dict(format=root["format"], generation=gen, type=kind, kind="run", data=page["data"])
@@ -66,13 +88,21 @@ def verify(directory):
     assert correction["capture"]["materialization"] != original["materialization"]
     assert correction["check"] == correction["consumption"] == "unknown"
     assert v["completed_empty"] == "not_selected"
-    files = {"index.html", "catalog.js", "source.js", "catalog.css", ".rustflow-history.lock",
-             "catalog-v1.json", sealed, range_["ref"]["path"], row["detail"]["path"]}
-    assert {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()} == files
-    return root, index, detail
+    frontend = {"index.html", "catalog.js", "source.js", "catalog.css"}
+    for name in frontend:
+        assert read(name) == Path(__file__).with_name(name).read_bytes()
+    assert read(".rustflow-history.lock") == b""
+    files = frontend | {".rustflow-history.lock", "catalog-v1.json", sealed,
+                        range_["ref"]["path"], row["detail"]["path"]}
+    dirs = {"generations", f"generations/{gen}", f"generations/{gen}/pages"}
+    assert {p.relative_to(directory).as_posix() for p in directory.rglob("*")} == files | dirs
+    return root, index, detail, files
 
 
 def browse(browser, url, root, index, detail, fault=None):
+    from browser_test import UNAVAILABLE
+    from playwright.sync_api import expect
+
     page = browser.new_page()
     [range_] = root["indexes"]["run"]
     [row] = index["data"]
@@ -187,6 +217,9 @@ def browse(browser, url, root, index, detail, fault=None):
 
 
 def main():
+    from browser_test import server
+    from playwright.sync_api import sync_playwright
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", type=Path, help="dedicated host containing only the detached catalog/")
     parser.add_argument("--removed-source", type=Path, required=True,
@@ -195,7 +228,7 @@ def main():
     assert args.removed_source.is_absolute() and not os.path.lexists(args.removed_source)
     [directory] = args.host.iterdir()
     assert directory.name == "catalog"
-    root, index, detail = verify(directory)
+    root, index, detail, _ = verify(directory)
     with server(args.host) as url, sync_playwright() as pw:
         with pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")) as browser:
             for fault in (None, "member", "cut", "deployment", "capture_time", "consumer"):

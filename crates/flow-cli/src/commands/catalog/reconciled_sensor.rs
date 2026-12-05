@@ -179,12 +179,18 @@ fn fixture_path(key: &str) -> PathBuf {
 #[test]
 #[ignore = "requires owner-provisioned stopped same-store reconciled sensor fixture"]
 fn reconciled_sensor_static_browser_fixture() {
+    use std::os::unix::fs::MetadataExt;
+
     let db = fixture_path("CATALOG_TEST_RECONCILED_DB");
     let file = fixture_path("CATALOG_TEST_RECONCILED_PINS");
     let destination = fixture_path("CATALOG_TEST_RECONCILED_OUTPUT");
     let source = db.parent().unwrap();
     assert!(!destination.starts_with(source) && !source.starts_with(&destination));
-    assert!(!file.starts_with(&destination));
+    assert_eq!(file.parent(), Some(source));
+    let input = fs::symlink_metadata(&file).unwrap();
+    assert!(input.is_file());
+    assert_eq!(input.mode() & 0o7777, 0o600);
+    assert_eq!(input.nlink(), 1);
     assert!(fs::read_dir(&destination).unwrap().next().is_none());
 
     let uid = rustix::process::geteuid().as_raw();
