@@ -1,14 +1,13 @@
 //! One trusted operator invocation, no clock discovery, scheduler or worker.
-use crate::private_operator_config::{read_private_config, validate_private_database};
+#[path = "schedule_profile.rs"]
+mod schedule_profile;
 use flow_core::schedule::{
-    DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, ScheduleAdmission,
-    ScheduleWake,
+    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, ScheduleAdmission, ScheduleWake,
 };
 use flow_model::{
-    Error, Limits,
-    calendar::PinnedCalendar,
-    native_task::{Deployment, InvocationId, TaskCommands, valid_key},
-    native_trigger::{CatalogTaskCut, MAX_TRIGGER_REQUESTS},
+    Error,
+    native_task::{InvocationId, TaskCommands, valid_key},
+    native_trigger::MAX_TRIGGER_REQUESTS,
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
@@ -18,57 +17,11 @@ use flow_store::{
     },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
-use serde::Deserialize;
+use schedule_profile::{Config, INVALID};
 use serde_json::{Value, json};
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, path::Path};
 
-const INVALID: Error = Error("INVALID_DAILY_OPERATOR_CONFIG");
 const INSPECTION_FAILED: Error = Error("DAILY_OPERATOR_INSPECTION_FAILED");
-const MAX_CONFIG: u64 = 64 * 1024;
-const LIMITS: Limits = Limits {
-    bytes: 16 * 1024,
-    depth: 32,
-    nodes: 4096,
-    integer_digits: 64,
-};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    version: u8,
-    native_db: PathBuf,
-    commands_dir: PathBuf,
-    namespace: String,
-    incarnation: String,
-    trigger: String,
-    first_day: i64,
-    last_day: i64,
-    second_of_day: u32,
-    max_lateness_seconds: u32,
-    tzif: Vec<u8>,
-    horizon_start_utc: i64,
-    horizon_end_utc: i64,
-    task: String,
-    definition: String,
-    inputs: String,
-    output_contract: String,
-    wake: Option<Wake>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Wake {
-    observed_utc: i64,
-    page_days: usize,
-    after_revision: i64,
-    evaluation_limit: u32,
-    // Optional for manual callers; a one-shot owner pins the revision at
-    // designation time. This narrows the manual command, not its authority.
-    expected_cursor_revision: Option<i64>,
-}
 
 enum Operation<'a> {
     Wake,
@@ -125,60 +78,28 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
 fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake);
     let uid = rustix::process::geteuid().as_raw();
-    let config: Config = read_private_config(path, uid, MAX_CONFIG).map_err(|_| INVALID)?;
-    if config.version != 1
-        || !valid_key(&config.namespace)
-        || !valid_key(&config.incarnation)
-        || (wake && config.wake.is_none())
-        || config.tzif.len() > LIMITS.bytes
-        || (wake
-            && config.wake.as_ref().is_some_and(|wake| {
-                !(1..=MAX_TRIGGER_REQUESTS).contains(&wake.page_days)
-                    || wake.after_revision < 0
-                    || !(1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&wake.evaluation_limit)
-                    || wake
-                        .expected_cursor_revision
-                        .is_some_and(|revision| revision < 0)
-            }))
+    let config = Config::read(path, uid)?;
+    if wake
+        && !config.wake.as_ref().is_some_and(|wake| {
+            (1..=MAX_TRIGGER_REQUESTS).contains(&wake.page_days)
+                && wake.after_revision >= 0
+                && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&wake.evaluation_limit)
+                && wake
+                    .expected_cursor_revision
+                    .is_none_or(|revision| revision >= 0)
+        })
     {
         return Err(INVALID);
     }
-    let deployment = Deployment {
-        namespace: config.namespace,
-        incarnation: config.incarnation,
-    };
+    let deployment = config.deployment();
     let mut budget = 1_000_000usize;
     let mut meter = |n| {
         budget = budget.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
         Ok(())
     };
-    let calendar = PinnedCalendar::from_tzif(
-        &config.tzif,
-        config.horizon_start_utc,
-        config.horizon_end_utc,
-        LIMITS,
-        &mut meter,
-    )?;
-    let schedule = DailyCivilSchedule::new(
-        &config.trigger,
-        DailyCivilSpec {
-            first_day: config.first_day,
-            last_day: config.last_day,
-            second_of_day: config.second_of_day,
-            max_lateness_seconds: config.max_lateness_seconds,
-        },
-        &calendar,
-        &CatalogTaskCut {
-            task: config.task,
-            definition: config.definition,
-            inputs: config.inputs,
-            output_contract: config.output_contract,
-        },
-        LIMITS,
-        &mut meter,
-    )?;
-
-    validate_private_database(&config.native_db, uid).map_err(|_| INVALID)?;
+    let calendar = config.calendar(&mut meter)?;
+    let schedule = config.schedule(&calendar, &mut meter)?;
+    config.validate_database(uid)?;
     if let Operation::Inspect {
         evaluation_id,
         request_key,

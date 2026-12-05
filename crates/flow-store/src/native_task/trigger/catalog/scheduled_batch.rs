@@ -1,7 +1,9 @@
-//! Unit-test-only provisioner for one sealed local batch on the original root.
+//! Typed declaration for one sealed local batch on the original root.
 
 use super::*;
 use crate::native_task::{Deployment, checkpoint, coverage, materialization, write_scope};
+#[cfg(feature = "operator-scheduled-batch")]
+use crate::schedule_wake::BatchOperands;
 use flow_model::{
     native_task::{Checkpoint, EmptyCapture, valid_digest},
     protected_admission::WriteSet,
@@ -9,6 +11,59 @@ use flow_model::{
 };
 
 pub(super) const MAX_BYTES: u64 = 4096;
+
+#[cfg(feature = "operator-scheduled-batch")]
+impl BatchOperands<'_> {
+    fn bind<'a>(&'a self, deployment: &'a Deployment) -> Binding<'a> {
+        Binding {
+            deployment,
+            predecessor: self.predecessor,
+            capture: self.capture,
+            outputs: self.outputs,
+            bundle: self.bundle,
+        }
+    }
+}
+
+#[cfg(feature = "operator-scheduled-batch")]
+impl SqliteTaskStore {
+    pub(crate) fn admit_retained_scheduled_batch(
+        &mut self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        batch: &BatchOperands<'_>,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission> {
+        self.admit_occurrence(
+            schedule,
+            &occurrence.evaluation_id,
+            &occurrence.request.key,
+            OccurrenceRoot::Batch {
+                binding: &batch.bind(deployment),
+                allow_replay: false,
+            },
+            charge,
+        )
+    }
+
+    pub(crate) fn lookup_retained_scheduled_batch(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        batch: &BatchOperands<'_>,
+    ) -> Result<Option<flow_model::native_task::InvocationId>> {
+        self.lookup_occurrence_admission(
+            schedule,
+            occurrence,
+            OccurrenceRoot::Batch {
+                binding: &batch.bind(deployment),
+                allow_replay: false,
+            },
+        )
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Binding<'a> {

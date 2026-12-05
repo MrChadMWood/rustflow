@@ -1,0 +1,118 @@
+//! Shared parser for the unchanged owner-private v1 schedule profile.
+use super::private_operator_config::{read_private_config, validate_private_database};
+use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec};
+use flow_model::{
+    Error, Limits,
+    calendar::PinnedCalendar,
+    native_task::{Deployment, valid_key},
+    native_trigger::CatalogTaskCut,
+};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+pub(super) const INVALID: Error = Error("INVALID_DAILY_OPERATOR_CONFIG");
+const MAX_CONFIG: u64 = 64 * 1024;
+const LIMITS: Limits = Limits {
+    bytes: 16 * 1024,
+    depth: 32,
+    nodes: 4096,
+    integer_digits: 64,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Config {
+    version: u8,
+    pub(super) native_db: PathBuf,
+    pub(super) commands_dir: PathBuf,
+    namespace: String,
+    incarnation: String,
+    trigger: String,
+    first_day: i64,
+    last_day: i64,
+    second_of_day: u32,
+    max_lateness_seconds: u32,
+    tzif: Vec<u8>,
+    horizon_start_utc: i64,
+    horizon_end_utc: i64,
+    task: String,
+    definition: String,
+    inputs: String,
+    output_contract: String,
+    pub(super) wake: Option<Wake>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Wake {
+    pub(super) observed_utc: i64,
+    pub(super) page_days: usize,
+    pub(super) after_revision: i64,
+    pub(super) evaluation_limit: u32,
+    // Optional for manual callers; a one-shot owner pins the revision at
+    // designation time. This narrows the manual command, not its authority.
+    pub(super) expected_cursor_revision: Option<i64>,
+}
+
+impl Config {
+    pub(super) fn read(path: &Path, uid: u32) -> Result<Self, Error> {
+        let config: Self = read_private_config(path, uid, MAX_CONFIG).map_err(|_| INVALID)?;
+        if config.version != 1
+            || !valid_key(&config.namespace)
+            || !valid_key(&config.incarnation)
+            || config.tzif.len() > LIMITS.bytes
+        {
+            return Err(INVALID);
+        }
+        Ok(config)
+    }
+
+    pub(super) fn validate_database(&self, uid: u32) -> Result<(), Error> {
+        validate_private_database(&self.native_db, uid).map_err(|_| INVALID)
+    }
+
+    pub(super) fn deployment(&self) -> Deployment {
+        Deployment {
+            namespace: self.namespace.clone(),
+            incarnation: self.incarnation.clone(),
+        }
+    }
+
+    pub(super) fn calendar(
+        &self,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<PinnedCalendar, Error> {
+        PinnedCalendar::from_tzif(
+            &self.tzif,
+            self.horizon_start_utc,
+            self.horizon_end_utc,
+            LIMITS,
+            charge,
+        )
+    }
+
+    pub(super) fn schedule<'a>(
+        &'a self,
+        calendar: &'a PinnedCalendar,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<DailyCivilSchedule<'a>, Error> {
+        DailyCivilSchedule::new(
+            &self.trigger,
+            DailyCivilSpec {
+                first_day: self.first_day,
+                last_day: self.last_day,
+                second_of_day: self.second_of_day,
+                max_lateness_seconds: self.max_lateness_seconds,
+            },
+            calendar,
+            &CatalogTaskCut {
+                task: self.task.clone(),
+                definition: self.definition.clone(),
+                inputs: self.inputs.clone(),
+                output_contract: self.output_contract.clone(),
+            },
+            LIMITS,
+            charge,
+        )
+    }
+}
