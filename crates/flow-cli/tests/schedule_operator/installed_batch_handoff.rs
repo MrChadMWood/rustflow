@@ -1,0 +1,339 @@
+//! Checked enabling boundary, not an installed nonempty capture route.
+use super::*;
+use flow_core::capture_order::InitialBoundary;
+use flow_model::{
+    Error,
+    artifact_ref::ArtifactRef,
+    native_task::{Checkpoint, EmptyCapture, Rejection, trigger_run_id},
+    result_bundle::{
+        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
+        ResultBundle, ReturnValue,
+    },
+};
+use flow_store::{native_artifacts::LocalArtifacts, native_task::CommandError};
+use scheduled_capture::sample_orders::{
+    LIMIT, READER, Refusal, STREAM, V1, cursor, input_pin, observe, schema, window,
+};
+use std::time::{Duration, Instant};
+
+const NAMESPACE: &str = "workspace:r128:921aff948744423cb1710b8034272dee";
+const KEY: &str = "schedule-tick-v1:86400";
+const TASK: &str = "poll-orders";
+const SNAPSHOT: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":1,
+"columns":[["seq","uint64"],["order","string"],["quantity","uint32"]],
+"changes":[{"seq":1,"order":"A-17","quantity":2}]}"#;
+const ROWS: &[u8] = br#"[{"seq":1,"order":"A-17","quantity":2}]"#;
+
+#[test]
+#[ignore = "requires matching RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL with RF_M405_TIMER_PYTHON"]
+fn wheel_scheduled_batch_requires_native_admission_binding() {
+    let flow = installed_flow();
+    let binary = installed_binary();
+    assert_eq!(flow.ancestors().nth(2), binary.ancestors().nth(6));
+
+    // Trusted pre-admission fixture operands. Pin the existing source head,
+    // source bytes, intended batch metadata and exact local output. A catalog
+    // digest can retain equality to this intent, but cannot authorize it.
+    let head = Checkpoint::default();
+    let snapshot_pin = blob_digest(SNAPSHOT);
+    let run_id = trigger_run_id(NAMESPACE, "daily", KEY).unwrap();
+    let capture = EmptyCapture {
+        source: STREAM.into(),
+        expected_revision: head.revision,
+        next_cursor: cursor(1),
+        window: window(0, 1, &snapshot_pin),
+        schema: schema(&V1),
+    };
+    let slot = EmptyOutputSlot {
+        asset: "scheduled-order-landing".into(),
+        coordinate: format!(
+            "asset_coordinate:{}",
+            blob_digest(b"scheduled-order-landing")
+        ),
+        binding: format!("asset_binding:{}", blob_digest(READER)),
+    };
+    let outputs = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
+    let reference = ArtifactRef::local(NAMESPACE, &blob_digest(ROWS), ROWS.len() as u64).unwrap();
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks: vec![],
+            outputs: vec![OutputEvidence {
+                coordinate: slot.coordinate,
+                binding: slot.binding,
+                coverage: Coverage::Materialized(reference.clone()),
+            }],
+        },
+    )
+    .unwrap();
+    assert!(outputs.matches(&bundle));
+    let batch_outcome = capture
+        .batch_outcome_digest(&bundle.outcome_digest())
+        .unwrap();
+    let cut = CatalogTaskCut {
+        task: TASK.into(),
+        definition: blob_digest(READER),
+        inputs: blob_digest(
+            &serde_json::to_vec(&(
+                "private-scheduled-batch-intent-v1",
+                input_pin(&(&run_id, TASK), &head, 0, 1, &snapshot_pin),
+                &batch_outcome,
+            ))
+            .unwrap(),
+        ),
+        output_contract: outputs.digest(),
+    };
+    let expected = cut.invocation(&run_id).unwrap();
+    let fixture = initialize_fixture(
+        scratch(),
+        NAMESPACE,
+        DailyCivilSpec {
+            last_day: 1,
+            ..SPEC
+        },
+        utc_tzif(),
+        cut,
+    );
+    let deployment = fixture.store.deployment().clone();
+    let source = fixture.scratch.0.join("sample-orders.json");
+    write_private(&source, SNAPSHOT);
+    let cas = fixture.scratch.0.join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&cas).unwrap();
+    let artifacts = LocalArtifacts::initialize(&cas, NAMESPACE).unwrap();
+    let (owner, handoff) = designate_timer(
+        &fixture,
+        &flow,
+        "batch-handoff",
+        DAY,
+        json!({"page_days":1,"after_revision":0,"evaluation_limit":2,"expected_cursor_revision":0}),
+    );
+    let profile = owner.join("wake.json");
+    let Fixture {
+        db, store, scratch, ..
+    } = fixture;
+    assert!(store.ready(None, 2).unwrap().ready.is_empty());
+    assert_eq!(store.checkpoint(STREAM).unwrap(), head);
+    assert_eq!(store.trigger_cursor("daily").unwrap().revision, 0);
+    drop(store);
+    // Drop the wheel timer response; select the original retained occurrence.
+    let wake = notify_timer(&owner, DAY, "wake");
+    assert!(wake.status.success(), "{wake:?}");
+    let resolve = || run(&flow, "schedule", "resolve", &profile, &[], true);
+    let selected = resolve();
+    assert_eq!(selected["acceptance"]["status"], "retained");
+    assert_eq!(selected["admission"]["status"], "retained");
+    let admitted = &selected["admission"]["result"];
+    assert_eq!(
+        admitted["evaluation_id"],
+        selected["acceptance"]["result"]["id"]
+    );
+    assert_eq!(admitted["request_key"], KEY);
+    assert_eq!(admitted["invocation"], json!(expected.id));
+    let commands =
+        || ["wake.command", "occurrence.command"].map(|n| fs::read(handoff.join(n)).unwrap());
+    let retained_commands = commands();
+    let bytes = || scheduled_capture::durable_bytes(&scratch.0);
+    let mut writer = SqliteTaskStore::open(&db).unwrap();
+    let prior = bytes();
+    assert_eq!(
+        writer.lookup_trigger_run("daily", KEY).unwrap().unwrap().id,
+        run_id
+    );
+    assert_eq!(writer.trigger_cursor("daily").unwrap().revision, 1);
+    assert_eq!(writer.checkpoint(STREAM).unwrap(), head);
+    assert_eq!(
+        writer.ready(None, 2).unwrap().ready,
+        std::slice::from_ref(&expected.id)
+    );
+    for (action, field, input) in [
+        ("launch", "retained_inputs", json!({"prior":-47})),
+        (
+            "launch-empty",
+            "poll",
+            json!({"version":1,"snapshot_digest":snapshot_pin}),
+        ),
+    ] {
+        let input_path = scratch.0.join(format!("{action}-input.json"));
+        write_private(&input_path, &serde_json::to_vec(&input).unwrap());
+        let binding = scratch.0.join(format!("{action}-binding.json"));
+        write_private(
+            &binding,
+            &serde_json::to_vec(&json!({
+                "version":1, "schedule_profile":profile, (field):input_path,
+                "evaluation_id":admitted["evaluation_id"], "request_key":KEY,
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            run(
+                &binary,
+                "__daily_root_wheel_fixture",
+                action,
+                &binding,
+                &[],
+                false
+            ),
+            "flow-local: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
+        );
+    }
+    assert!(!scratch.0.join("scheduled-root.entered").exists());
+    // The existing trusted batch planner cannot attach the contract to the
+    // reserved trigger root. Do not submit another invocation or patch rows.
+    assert!(matches!(
+        writer.submit_capture_batch(&expected, &outputs, STREAM, head.revision),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(bytes(), prior);
+
+    // The test alone claims the exact installed timer root to probe native
+    // acceptance. No shipped batch launcher is being exercised or enabled.
+    let worker = writer.register_worker("scheduled-batch-probe").unwrap();
+    let claim = writer
+        .claim(&expected.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.invocation, expected);
+    assert_eq!(claim.fence.deployment, deployment);
+    assert_eq!(claim.fence.invocation, expected.id);
+    assert_eq!(claim.fence.worker_incarnation, worker);
+    assert_eq!(claim.fence.epoch, 1);
+    assert!(claim.predecessors.is_empty());
+    let prior = bytes();
+    fs::write(&source, [SNAPSHOT, b"\n"].concat()).unwrap();
+    let read = || observe(&source, &snapshot_pin, &head, 0, 1);
+    assert_eq!(read().err(), Some(Refusal::SnapshotSubstitution));
+    assert_eq!(bytes(), prior);
+    fs::write(&source, SNAPSHOT).unwrap();
+    let observed = read().unwrap();
+    assert_eq!(observed.capture, capture);
+    let rows = observed.rows.as_deref().unwrap().as_bytes();
+    assert_eq!(rows, ROWS);
+
+    let completion = Completion {
+        commit: format!("local:{}", claim.fence.attempt),
+        fence: claim.fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: batch_outcome,
+    };
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let mut accept_batch = || {
+        writer.complete_local_capture_batch(
+            &completion,
+            &bundle,
+            &observed.capture,
+            &artifacts,
+            LIMIT,
+            deadline(),
+        )
+    };
+    assert!(matches!(
+        accept_batch(),
+        Err(CommandError::Artifact(Error("ARTIFACT_UNAVAILABLE")))
+    ));
+    assert_eq!(
+        artifacts.install(rows, LIMIT, deadline()).unwrap(),
+        reference
+    );
+    assert_eq!(
+        artifacts
+            .read_verified(&reference, LIMIT, deadline())
+            .unwrap(),
+        ROWS
+    );
+    // With the exact object present this now reaches the atomic acceptance
+    // guard. Matching the digest is not enough to supply required_outputs,
+    // the write set or capture_contract in the scheduled invocation row.
+    assert!(matches!(
+        accept_batch(),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let empty = Completion {
+        outcome: capture.outcome_digest().unwrap(),
+        ..completion.clone()
+    };
+    assert!(matches!(
+        writer.complete_empty_capture(&empty, &capture),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(bytes(), prior);
+    assert!(writer.lookup(&completion.commit).unwrap().is_none());
+    assert!(writer.lookup_bundle(&completion.commit).unwrap().is_none());
+    assert!(writer.pending_outcomes(2).unwrap().is_empty());
+    assert_eq!(writer.checkpoint(STREAM).unwrap(), head);
+
+    // Negative control: the same raw catalog root still permits scalar
+    // acceptance by a trusted native writer. This is NOT batch success or
+    // fallback execution. Drop this reply and recover the scalar as such.
+    let scalar_bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let scalar = Completion {
+        outcome: scalar_bundle.outcome_digest(),
+        ..completion.clone()
+    };
+    writer.complete_bundle(&scalar, &scalar_bundle).unwrap();
+    drop(writer);
+    fs::remove_file(&source).unwrap();
+    fs::remove_dir_all(&cas).unwrap();
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    let prior = bytes();
+    assert_eq!(resolve(), selected);
+    assert_eq!(commands(), retained_commands);
+    let receipt = reader
+        .read_catalog_invocation(&expected.id)
+        .unwrap()
+        .unwrap()
+        .accepted
+        .unwrap();
+    assert_eq!(receipt.completion, scalar);
+    assert_eq!(
+        reader.lookup(&scalar.commit).unwrap(),
+        Some(receipt.clone())
+    );
+    assert_eq!(
+        reader.lookup_bundle(&scalar.commit).unwrap(),
+        Some(scalar_bundle)
+    );
+    assert_eq!(
+        reader.pending_outcomes(2).unwrap(),
+        std::slice::from_ref(&scalar.commit)
+    );
+    assert!(reader.materializations(&scalar.commit).unwrap().is_empty());
+    assert_eq!(
+        reader
+            .read_completed_empty_capture(
+                STREAM,
+                InitialBoundary {
+                    revision: 1,
+                    commit: &scalar.commit
+                },
+                &capture.window,
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(reader.checkpoint(STREAM).unwrap(), head);
+    assert!(
+        reader
+            .capture_batches(STREAM, 0, 0, 2)
+            .unwrap()
+            .batches
+            .is_empty()
+    );
+    let run = reader.read_accepted_catalog_run(&run_id, &[]).unwrap();
+    let [task] = run.tasks.as_slice() else {
+        panic!("expected one scheduled task")
+    };
+    assert_eq!(task.receipt, receipt);
+    assert_eq!(task.attempts.len(), 1);
+    assert!(reader.ready(None, 2).unwrap().ready.is_empty());
+    assert_eq!(bytes(), prior);
+    timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
+}

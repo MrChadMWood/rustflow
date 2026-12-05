@@ -201,3 +201,61 @@ This is an owner-provisioned SQLite fixture, not public capture or an installed
 timer service. It does not cover arbitrary source windows, nonempty output,
 Python worker-output authority, production provisioning, loss during commit,
 or destination/consumption effects.
+
+## Matching-wheel prerequisite for a nonempty scheduled batch
+
+`installed_batch_handoff::wheel_scheduled_batch_requires_native_admission_binding`
+uses one wheel-timer-admitted root for a sealed `(0, 1]` `sample-orders-v1`
+snapshot with one order. Before admission the trusted test fixture binds the
+original run/task, initial source checkpoint, snapshot, schema, window and
+cursor to the exact batch outcome (including the local CAS reference) and a
+declared `MaterializedOutputContract`. The existing installed scalar and empty
+launch actions both refuse this cut before claim. There is no installed batch
+launch action.
+
+The test submits no other run. On the selected epoch-one root, the native test
+worker refuses different snapshot bytes, derives the exact rows from the
+original file and prepares the batch on the original fence. With no object the
+native batch command returns `ARTIFACT_UNAVAILABLE`; after installing and
+verifying those exact bytes it returns `Conflict`, not a capture receipt.
+Attempting to use the empty completion command also returns `Conflict`.
+Neither refusal adds an acceptance, an outbox entry, coverage or source progress.
+An explicit native scalar control, not fallback dispatch, demonstrates the
+remaining raw-root behavior: after its reply is discarded and the source and
+CAS removed, the original scalar receipt is recovered on passive reopen, with
+one task and attempt and no capture evidence.
+
+The shared writer seam is SQLite
+`native_task::trigger::catalog::SqliteTaskStore::admit_occurrence`. In the same
+transaction as `insert_run` and occurrence acknowledgment it currently calls
+raw `insert_task`, which retains the cut's opaque digests, not `required_outputs`,
+the declared write set or `capture_contract`. `submit_capture_batch` installs
+these for a standalone invocation, but its `placement::prepare_bound_submission`
+refuses the reserved trigger-run ID (`Invalid`). Using that API on a second run
+or attaching rows after admission cannot authorize the original root. A shared
+change must have the trusted provisioner supply and verify the typed bindings
+against the registered cut, retain them on that original root before making it
+claimable, and check them in exact admission replay/overlap and stopped/restore
+history validation (`check_planned` and `validate_schedule_history`, which
+currently requires zero scopes). Keep the existing `bundle::complete_with`
+coverage and checkpoint guards; the observed batch conflict is already reached
+at required-output validation, before the separate capture-pin/source CAS check.
+Do not substitute the catalog digest for either guard.
+
+With the verified wheel and environment above, run the matching-wheel
+prerequisite and the independent existing ordinary native acceptance regression:
+
+```sh
+cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+  installed_batch_handoff::wheel_scheduled_batch_requires_native_admission_binding \
+  -- --ignored --exact --test-threads=1
+cargo test --locked --offline -j 1 -p flow-cli --test local_capture_inbox \
+  poll_observation::ordinary_binding::admitted_ordinary_attempt_accepts_exact_observation \
+  -- --exact --test-threads=1
+```
+
+The ordinary regression checks real accepted local batch bytes, source
+progress, an exact original receipt after reopen, and stale/changed-evidence
+refusals for the native route with a trusted pre-claim binding. Its receipt is
+not evidence for the scheduled root. Neither test activates stock dispatch or
+qualifies installed nonempty capture, sensor load, or destination effects.

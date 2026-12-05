@@ -742,6 +742,9 @@ trusted output issuance and a fail-closed completion selector; the raw cut's
 opaque output digest does not guard other native writers. A nonempty batch
 would additionally need native admission to retain the exact materialized-output
 contract, source-revision pin and write scopes on the scheduled root.
+The [matching-wheel prerequisite](../trigger-launch-binding.md#matching-wheel-prerequisite-for-a-nonempty-scheduled-batch)
+exercises this gap with one original admitted root and verified nonempty bytes:
+native completion refuses the raw root even with the exact CAS object present.
 Neither fixture retains a prepared envelope across process death before
 acceptance, exercises loss during commit, or qualifies sensor/load,
 destination, or independent schema evidence.
