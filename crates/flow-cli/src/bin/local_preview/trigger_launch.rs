@@ -1,8 +1,9 @@
 //! Private SQLite composition: one admitted daily root, no submission path.
 
+pub(crate) use super::Scalar;
 use super::{
-    AttemptResult, Entry, Error, Graph, Plan, Preparation, Result, Scalar, WireValue, child,
-    execute, failed_outcome, output_contract,
+    AttemptResult, Entry, Error, Graph, Plan, Preparation, Result, WireValue, child, execute,
+    failed_outcome, output_contract,
 };
 use flow_core::schedule::DailyCivilSchedule;
 use flow_model::{
@@ -17,11 +18,11 @@ use flow_model::{
 use flow_store::{native_task::SqliteTaskStore, schedule_wake::OccurrenceCommand};
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
-const MAX_RETAINED_BYTES: usize = 1024;
+pub(crate) const MAX_RETAINED_BYTES: usize = 1024;
 
 /// Checked producer owned by the deployment, not by the trigger payload. Keep
 /// the parsed code, resolved input values and interpreter together with the cut.
-struct PreparedRoot<'a> {
+pub(crate) struct PreparedRoot<'a> {
     plan: Plan,
     task: usize,
     retained: BTreeMap<String, Scalar>,
@@ -30,14 +31,24 @@ struct PreparedRoot<'a> {
 }
 
 impl<'a> PreparedRoot<'a> {
-    fn prepare(
+    pub(crate) fn prepare(
         python: &'a Path,
         ordinary_plan: &[u8],
         task: &str,
         retained_inputs: &[u8],
     ) -> Result<Self> {
-        if !python.is_absolute() || !python.is_file() || retained_inputs.len() > MAX_RETAINED_BYTES
-        {
+        let prepared = Self::parse(python, ordinary_plan, task, retained_inputs)?;
+        prepared.verify_declarations()?;
+        Ok(prepared)
+    }
+
+    pub(crate) fn parse(
+        python: &'a Path,
+        ordinary_plan: &[u8],
+        task: &str,
+        retained_inputs: &[u8],
+    ) -> Result<Self> {
+        if !python.is_absolute() || retained_inputs.len() > MAX_RETAINED_BYTES {
             return Err(Error::Contract);
         }
         let plan = Plan::read(ordinary_plan)?;
@@ -68,7 +79,6 @@ impl<'a> PreparedRoot<'a> {
         {
             return Err(Error::Contract);
         }
-        child::verify_declarations(python, &plan)?;
         let mut input_pin = b"rustflow/daily-root/retained-inline/v1\0".to_vec();
         input_pin.extend_from_slice(retained_inputs);
         let cut = CatalogTaskCut {
@@ -92,13 +102,17 @@ impl<'a> PreparedRoot<'a> {
         })
     }
 
-    fn catalog_cut(&self) -> &CatalogTaskCut {
+    pub(crate) fn verify_declarations(&self) -> Result<()> {
+        child::verify_declarations(self.python, &self.plan)
+    }
+
+    pub(crate) fn catalog_cut(&self) -> &CatalogTaskCut {
         &self.cut
     }
 
     /// Check independently retained provision and native admission, never the
     /// ready list, current cursor or an operator's printed ID alone.
-    fn resolve<'p>(
+    pub(crate) fn resolve<'p>(
         &'p self,
         store: &SqliteTaskStore,
         deployment: &Deployment,
@@ -143,14 +157,14 @@ impl<'a> PreparedRoot<'a> {
 
 /// Resolution does not give dispatch authority; only the existing native
 /// claim against this exact deployment and invocation can open the body.
-struct ResolvedRoot<'p, 'a> {
+pub(crate) struct ResolvedRoot<'p, 'a> {
     prepared: &'p PreparedRoot<'a>,
     deployment: Deployment,
     invocation: Invocation,
 }
 
 impl ResolvedRoot<'_, '_> {
-    fn prepare_attempt(
+    pub(crate) fn prepare_attempt(
         &self,
         store: &mut SqliteTaskStore,
         worker: &str,
@@ -165,6 +179,8 @@ impl ResolvedRoot<'_, '_> {
         if claim.fence.deployment != self.deployment
             || claim.fence.worker_incarnation != worker
             || claim.fence.epoch != 1
+            || claim.invocation != self.invocation
+            || !claim.predecessors.is_empty()
         {
             return Err(Error::Native);
         }
@@ -224,13 +240,13 @@ impl ResolvedRoot<'_, '_> {
 
 /// Kept separate from dispatch so loss of an acceptance reply does not
 /// discard the original envelope or send the caller back through claim.
-struct PreparedAcceptance {
+pub(crate) struct PreparedAcceptance {
     completion: Completion,
     bundle: Option<ResultBundle>,
 }
 
 impl PreparedAcceptance {
-    fn accept(&self, store: &mut SqliteTaskStore) -> Result<Receipt> {
+    pub(crate) fn accept(&self, store: &mut SqliteTaskStore) -> Result<Receipt> {
         if store.deployment() != &self.completion.fence.deployment {
             return Err(Error::Contract);
         }
@@ -248,5 +264,6 @@ impl PreparedAcceptance {
     }
 }
 
+#[cfg(test)]
 #[path = "trigger_launch_fixture.rs"]
 mod tests;

@@ -1,5 +1,6 @@
 //! One trusted operator invocation, no clock discovery, scheduler or worker.
 use crate::private_operator_config::{read_private_config, validate_private_database};
+use crate::trigger_launch_wheel as wheel;
 use flow_core::schedule::{
     DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, ScheduleAdmission,
     ScheduleWake,
@@ -75,6 +76,27 @@ enum Operation<'a> {
         evaluation_id: &'a str,
         request_key: &'a str,
     },
+    RootFixture {
+        binding: &'a wheel::Binding,
+        launch: bool,
+    },
+}
+
+pub(crate) fn root_fixture(args: &[OsString]) -> Result<Value, Error> {
+    match args {
+        [mode, path] if mode == "cut" => wheel::cut(Path::new(path)),
+        [mode, path] if mode == "launch" || mode == "resolve" => {
+            let binding = wheel::Binding::read(Path::new(path))?;
+            execute_operation(
+                &binding.schedule_profile,
+                Operation::RootFixture {
+                    binding: &binding,
+                    launch: mode == "launch",
+                },
+            )
+        }
+        _ => Err(Error("INVALID_ARGUMENTS")),
+    }
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
@@ -100,10 +122,13 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         }
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
+    execute_operation(Path::new(path), operation)
+}
+
+fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake);
     let uid = rustix::process::geteuid().as_raw();
-    let config: Config =
-        read_private_config(Path::new(path), uid, MAX_CONFIG).map_err(|_| INVALID)?;
+    let config: Config = read_private_config(path, uid, MAX_CONFIG).map_err(|_| INVALID)?;
     if config.version != 1
         || !valid_key(&config.namespace)
         || !valid_key(&config.incarnation)
@@ -210,6 +235,20 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
     if store.deployment() != &deployment {
         return Err(INVALID);
+    }
+    if let Operation::RootFixture { binding, launch } = operation {
+        let admitted = files
+            .resolve_admission(&deployment, &schedule, &store, &mut meter)
+            .map_err(wake_error)?
+            .ok_or(Error("DAILY_ROOT_FIXTURE_NO_ADMISSION"))?;
+        return wheel::run(
+            binding,
+            launch,
+            &config.native_db,
+            &store,
+            &schedule,
+            admitted,
+        );
     }
     let data = if !wake {
         let accepted = files
