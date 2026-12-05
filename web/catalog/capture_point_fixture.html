@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Private capture point fixture</title>
+<h1>Private capture point fixture</h1>
+<p id="status" role="status">Loading</p>
+<dl id="evidence"></dl>
+<script type="module">
+const format = "rustflow.fixture-capture-point/1";
+const hex = v => v.length === 64 && !/[^a-f0-9]/.test(v);
+const digest = v => typeof v === "string" && v.startsWith("sha256:") && hex(v.slice(7));
+const key = v => typeof v === "string" && v.length > 0 && v.length <= 128 && !/[^a-zA-Z0-9_.:-]/.test(v);
+const revision = v => Number.isSafeInteger(v) && v > 0;
+const fail = () => { throw new Error("Invalid capture point"); };
+const require = v => { if (!v) fail(); };
+const shape = (v, ...keys) => v !== null && typeof v === "object"
+    && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
+const capture = v => shape(v, "revision", "commit", "window", "source_schema")
+    && revision(v.revision) && key(v.commit) && digest(v.window) && digest(v.source_schema);
+
+async function fetchLocal(path, maxBytes) {
+    const res = await fetch(path, {redirect: "error", mode: "same-origin"});
+    require(res.ok);
+    const bytes = await res.arrayBuffer();
+    require(bytes.byteLength <= maxBytes);
+    return bytes;
+}
+const decode = bytes => JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
+const hash = async bytes => "sha256:" + Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    b => b.toString(16).padStart(2, "0")).join("");
+
+const status = document.querySelector("#status");
+const detail = document.querySelector("#evidence");
+function field(name, value) {
+    const dt = document.createElement("dt");
+    const dd = document.createElement("dd");
+    dt.textContent = name;
+    dd.textContent = value;
+    detail.append(dt, dd);
+}
+
+try {
+    const name = new URLSearchParams(location.search).get("case");
+    require(["pending", "confirmed", "omitted", "mixed"].includes(name));
+    const root = decode(await fetchLocal(`${name}.json`, 1024));
+    if (shape(root, "format", "read_cut") && root.format === format && root.read_cut === null) {
+        status.textContent = "Capture and consumption evidence: Unknown";
+    } else {
+        require(shape(root, "format", "read_cut", "point") && root.format === format && digest(root.read_cut));
+        const ref = root.point;
+        require(shape(ref, "path", "size") && typeof ref.path === "string" && ref.path.endsWith(".json")
+            && hex(ref.path.slice(0, -5)) && revision(ref.size) && ref.size <= 4096);
+        const bytes = await fetchLocal(ref.path, ref.size);
+        const actual = await hash(bytes);
+        require(bytes.byteLength === ref.size && actual === `sha256:${ref.path.slice(0, -5)}`
+            && actual === root.read_cut);
+        const p = decode(bytes);
+        require(shape(p, "format", "deployment", "source", "scope", "scope_digest", "batch", "completed_empty", "backlog", "confirmation")
+            && p.format === format && shape(p.deployment, "namespace", "incarnation")
+            && key(p.deployment.namespace) && key(p.deployment.incarnation) && key(p.source) && digest(p.scope_digest)
+            && shape(p.scope, "namespace", "consumer", "target", "target_incarnation", "generation")
+            && p.scope.namespace === p.deployment.namespace && key(p.scope.consumer) && key(p.scope.target)
+            && key(p.scope.target_incarnation) && revision(p.scope.generation));
+        const {batch, completed_empty: empty, backlog, confirmation} = p;
+        require(shape(batch, "capture", "materialization", "reader") && capture(batch.capture)
+            && typeof batch.materialization === "string" && batch.materialization.startsWith("materialization:")
+            && digest(batch.materialization.slice("materialization:".length)) && digest(batch.reader)
+            && capture(empty) && batch.capture.revision < empty.revision && batch.capture.commit !== empty.commit
+            && shape(backlog, "source_cut", "pending_selection", "includes_original")
+            && backlog.source_cut === empty.revision && digest(backlog.pending_selection)
+            && typeof backlog.includes_original === "boolean");
+        require(confirmation === null || (shape(confirmation, "commit", "operation", "input_selection", "destination_receipt", "changed_rows")
+            && key(confirmation.commit) && key(confirmation.operation) && digest(confirmation.input_selection)
+            && digest(confirmation.destination_receipt)
+            && Number.isSafeInteger(confirmation.changed_rows) && confirmation.changed_rows >= 0
+            && !backlog.includes_original));
+
+        status.textContent = "Retained point evidence (read-only)";
+        field("Read cut", root.read_cut);
+        field("Source revision cut", backlog.source_cut);
+        field("Source", p.source);
+        field("Consumer scope", p.scope_digest);
+        field("Consumer", p.scope.consumer);
+        field("Target incarnation", p.scope.target_incarnation);
+        field("Original capture commit", batch.capture.commit);
+        field("Original capture revision", batch.capture.revision);
+        field("Original materialization", batch.materialization);
+        field("Original source schema", batch.capture.source_schema);
+        field("Selected reader contract", batch.reader);
+        field("Completed-empty commit", empty.commit);
+        field("Completed-empty source schema", empty.source_schema);
+        field("Landing output of empty poll", "None (completed empty)");
+        field("Original in scoped backlog", backlog.includes_original ? "Present" : "Not selected");
+        field("Consumption confirmation", confirmation ? confirmation.commit : "Unknown");
+        if (confirmation) {
+            field("Destination operation", confirmation.operation);
+            field("Exact input selection", confirmation.input_selection);
+            field("Destination receipt", confirmation.destination_receipt);
+            field("Destination changed rows", confirmation.changed_rows);
+        }
+    }
+} catch {
+    detail.replaceChildren();
+    status.textContent = "Capture point invalid or unavailable";
+}
+</script>
+</html>

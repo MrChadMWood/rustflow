@@ -677,6 +677,10 @@ M5 task.
 
 ## Focused checks
 
+- [Private stopped-service capture point](capture-point-fixture.md) checks a
+  retained original batch, a later completed-empty poll with scoped backlog,
+  and exact destination confirmation in a separate GET-only Chromium fixture.
+  It does not add a `catalog export-sqlite` option or a stock UI field.
 - `cargo test --offline --locked -j 1 -p flow-cli --bin flow -- commands::catalog::checked::exact_version_check_uses_only_the_selected_acceptance --exact`
   creates a private native SQLite fixture with two accepted versions of one
   asset, prepares and accepts a real evaluation of the older version, and
