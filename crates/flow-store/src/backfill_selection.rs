@@ -37,7 +37,7 @@ pub(in crate::workspace::dependency_tests) enum Handoff {
     #[cfg(target_os = "linux")]
     Uncertain,
     #[cfg(target_os = "linux")]
-    SlicedAcceptance,
+    SlicedAcceptance { protected: bool },
 }
 
 pub(super) struct Rules {
@@ -78,7 +78,7 @@ pub(crate) fn register_backfill(
     handoff: Option<Handoff>,
 ) -> Weekly {
     #[cfg(target_os = "linux")]
-    let members = if matches!(handoff, Some(Handoff::SlicedAcceptance)) {
+    let members = if matches!(handoff, Some(Handoff::SlicedAcceptance { .. })) {
         ACCEPTANCE_MEMBERS
     } else {
         MEMBERS

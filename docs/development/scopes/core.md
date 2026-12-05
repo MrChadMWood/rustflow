@@ -817,7 +817,8 @@ Return the original receipt on exact acceptance replay and otherwise preserve
 uncertainty without redispatch. Coverage needs an authoritative read of that
 receipt and its exact port/slice materialization at a new checked cut; the
 independent workspace reader cannot infer it from native task success or CAS contents.
-No such submission/acceptance/read bridge is enabled here.
+No stock submission/acceptance/read bridge is enabled. The separate candidate
+below exercises a fresh admission, not repair of this attempt.
 
 ```sh
 RF_BACKFILL_PYTHON=/usr/bin/python3.14 cargo test --locked --offline -j1 \
@@ -859,21 +860,48 @@ credit. This is native standalone materialization evidence only: the
 independent workspace planner still reports the same missing/eligible slice
 and blocked successor at its own cut. The old protected hold is unchanged.
 
-Joining these paths requires a trusted pre-dispatch association of the
-protected operation and canonical required outputs on **one** invocation
-under the genuine namespace. Removing the submit guard alone would not
-suffice: native sliced required-output validation also requires a standalone
-row (`protected_binding IS NULL`). The retained association must be accepted
-and validated by both the shared admission and completion/reopen paths, with
-no digest-only bypass and no release of uncertain original reservations.
-The workspace coverage reader would separately need an authoritative exact
-receipt-to-port/slice read. No shared API, schema, public route or stock
-activation is changed here.
-
 ```sh
 RF_BACKFILL_PYTHON=/usr/bin/python3.14 cargo test --locked --offline -j1 \
   -p flow-store --lib bounded_backfill_sliced_acceptance_requires_a_retained_protected_output_association \
   -- --ignored --test-threads=1 --nocapture
+```
+
+#### Protected sliced native association candidate
+
+The Linux unit-test candidate reuses the fresh `1551600` selection and the
+same executor in a separate scratch deployment. It joins the canonical sliced
+required outputs, original input digest, protected operation and declared
+stable UTC-start write scope in **one** existing native submit transaction.
+A fault at the scope write leaves no invocation to claim. Reopening the valid
+submission retains both pins and the scope before any dispatch; a changed
+operation, ordinary claim and attempts to replace either pin by submitting
+only the other half are refused. The one protected claim retains its operation
+key on the original attempt and reserves the slice under the original fence.
+
+The shared completion path checks the exact materialized bundle and the
+claim's retained operation keys before committing the receipt and releasing
+the reservation. A crossed real binding or coordinate, missing artifact,
+stale fence or digest-only success neither publishes nor releases the scope.
+A reopened native store reads the exact original receipt and materialization;
+exact replay needs no artifact I/O, acquires no new attempt and does not erase
+the operation key. The independent workspace planner still grants no coverage
+credit. The separate `342000` fixture still ends held with its reservation
+unreleased.
+
+No schema, public API or stock eligibility changes. The stock protected
+materialized submit still refuses slices. The test's fixed selection is its
+trusted planner input, not production authority. A deployed owner would
+need authority to resolve the retained workspace plan, executable port and
+TIME-bound slice to the same stable write identity across all participating
+writers, and to authorize launch under the resulting protected fence. A
+separate coverage consumer would need an authoritative receipt-to-port/slice
+read into workspace evidence. This candidate neither publishes that
+projection nor qualifies a destination effect, restore, or dispatch outside
+the fixture.
+
+```sh
+RF_BACKFILL_PYTHON=/usr/bin/python3.14 cargo test --locked --offline -j1 \
+  -p flow-store --lib bounded_backfill_ -- --include-ignored --test-threads=1 --nocapture
 ```
 
 ### Stable partition write scope

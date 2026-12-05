@@ -1748,7 +1748,7 @@ fn genuine_fixture_with_lineage(
             partition_planner,
             Some(PartitionPlannerFixture::Backfill(Some(
                 weekly_planner_tests::Handoff::Uncertain
-                    | weekly_planner_tests::Handoff::SlicedAcceptance
+                    | weekly_planner_tests::Handoff::SlicedAcceptance { .. }
             )))
         )
         .then(weekly_planner_tests::observe_backfill_runtime);
