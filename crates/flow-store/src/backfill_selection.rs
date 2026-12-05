@@ -3,6 +3,22 @@ use super::*;
 use flow_core::partition::{ports::pins::SubmissionPins, predecessor::PredecessorRange};
 use flow_model::partition::{membership::AxisDefinition, time::utc_value, window::LocalGrain};
 
+#[cfg(target_os = "linux")]
+#[path = "backfill_admission.rs"]
+mod admission;
+
+pub(crate) const BACKFILL_SOURCE: &str = r#"from flow_sdk import Output, task
+
+@task(outputs={"other": Output(codec="json"), "result": Output(codec="json")})
+def up(): return {"other": 20, "result": 20}
+
+@task(outputs={"other": Output(codec="json"), "result": Output(codec="json")})
+def unused(): return {"other": 1, "result": 1}
+
+@task
+def down(x, y): return x + y
+"#;
+
 const MEMBERS: [i64; 4] = [259200, 342000, 428400, 514800];
 pub(super) const MAX_REQUESTED: usize = 4;
 const INVENTORY_ROWS: usize = 24;
@@ -10,6 +26,8 @@ const INVENTORY_ROWS: usize = 24;
 pub(super) struct Rules {
     membership: String,
     predecessor: String,
+    #[cfg(target_os = "linux")]
+    admission: bool,
 }
 
 fn day(utc: i64) -> Value {
@@ -36,7 +54,13 @@ fn time(space: &str, axis: &str) -> Value {
         "start_utc":"-86400","end_utc":"2300000"})
 }
 
-pub(crate) fn register_backfill(store: &mut Store<'_>, owner: &OwnerStamp) -> Weekly {
+pub(crate) fn register_backfill(
+    store: &mut Store<'_>,
+    owner: &OwnerStamp,
+    admission: bool,
+) -> Weekly {
+    #[cfg(not(target_os = "linux"))]
+    assert!(!admission);
     let mut add = |id, kind, payload| asset_record(store, owner, id, kind, payload);
     let membership = add(333, "partition_membership", membership(None, &MEMBERS, &[]));
     let daily = add(334, "partition_space", space(&membership, &MEMBERS));
@@ -64,6 +88,8 @@ pub(crate) fn register_backfill(store: &mut Store<'_>, owner: &OwnerStamp) -> We
         backfill: Some(Rules {
             membership,
             predecessor,
+            #[cfg(target_os = "linux")]
+            admission,
         }),
         daily,
         daily_time,
@@ -581,7 +607,7 @@ impl Rules {
             );
         }
         let mut changed = report.clone();
-        changed["requested"][3]["materialization"] = pin;
+        changed["requested"][3]["materialization"] = pin.clone();
         changed["requested"][3]["decision"] = "already_covered".into();
         assert_eq!(
             self.verify(
@@ -595,11 +621,34 @@ impl Rules {
         );
         assert_eq!(reopened.connection.total_changes(), 0);
         assert_eq!(store.connection.total_changes(), changes);
+        #[cfg(target_os = "linux")]
+        if self.admission {
+            admission::check(
+                admission::FixedSelection {
+                    rules: self,
+                    weekly,
+                    workspace: path,
+                    profile,
+                    sequence: original.cut,
+                    cut: &cut,
+                    request,
+                    retained: &retained,
+                },
+                [&daily(1), &daily(2)],
+                &pin,
+            );
+            assert_eq!(reopened.connection.total_changes(), 0);
+            assert_eq!(store.connection.total_changes(), changes);
+        }
     }
 }
 
 #[test]
 fn bounded_backfill_selection_reopens_only_the_original_sparse_daily_cut() {
+    fixture(PartitionPlannerFixture::BackfillDaily);
+}
+
+fn fixture(mode: PartitionPlannerFixture) {
     genuine_fixture_mode(
         FixtureSettings {
             pure: false,
@@ -617,6 +666,6 @@ fn bounded_backfill_selection_reopens_only_the_original_sparse_daily_cut() {
         },
         TASK_CANDIDATE_PROFILE,
         None,
-        Some(PartitionPlannerFixture::BackfillDaily),
+        Some(mode),
     );
 }

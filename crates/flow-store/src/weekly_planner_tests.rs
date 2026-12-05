@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 #[path = "backfill_selection.rs"]
 mod backfill_selection;
-pub(super) use backfill_selection::register_backfill;
+pub(super) use backfill_selection::{BACKFILL_SOURCE, register_backfill};
 
 pub(super) struct Weekly {
     backfill: Option<backfill_selection::Rules>,
