@@ -348,22 +348,45 @@ commits. This is not a stopped-service install or a PostgreSQL/restore/archive
 check. The reader does not handle unassigned anchors, window groups, expansion
 definitions, cross-workflow producer selection, or arbitrary evidence cuts.
 
-**Persistence gap for mapped admission:** the workspace records authenticate a
-finite pair and named task assignments, not the fixture's civil-window and
-static-rename derivation or ordered independent port anchors. For example,
-they do not authorize the fixture's additional west anchor for `x` or north
-anchor for `y`; they cannot certify the full sparse candidate order, which
-required slices were missing, or that `y` had no dependencies. A trusted
-selection owner must commit or reference, with the original workflow/selection
-identity and deployment, an immutable cut that reopens (1) each exact input and
-upstream port, source/target membership and calendar revisions, rule identity
-and rule operands, and **ordered** per-port anchors, and (2) the exact
-acceptance selection at that cut, including materialization/commit identity
-per accepted slice and authoritative missing vs empty coverage. The reader
-must resolve those facts together, not infer them from current membership,
-caller arrays, or stored output bytes. Format 73 retains checked bytes only
-after that trust boundary; it cannot be its own source of authentication.
-No persistence surface or registry is added here.
+**Exact retention gap:** the immutable workspace Plan binds the workflow
+request, Definition, baseline and planned units. The checked
+`WORKFLOW_INTENDED` receipt recovers the task assignments and the Definition
+binds each named DATA edge to its registered finite relation. None binds the
+civil-window/static-rename operands, the ordered independent port anchors,
+or the full selection's later acceptance cut and coverage. The checked pair
+above is real positive evidence: `y` can read the same accepted east pair
+under the workspace assignment, but asking for the fixture's north anchor on
+`y` refuses with `MAPPED_HISTORY_ANCHOR_MISMATCH`. That refusal is not a
+`NoDependencies` result.
+
+The sparse replay test demonstrates the gap using the same authenticated
+workflow command, Run/Plan, construction and child commands at the same
+original cut. First it substitutes a different **registered** static rename
+that omits the unreachable north pair. Independent lowering still matches
+the Definition's finite relation, and `SubmissionPins` are byte-identical.
+Even authenticating those exact bytes could not identify the original
+derivation operand. Next it reverses `x`'s two anchors and anchors `y` to the
+assigned east member. The same workspace records permit that fixture plan:
+`x` retains its original accepted and two missing slices, but `y` has the
+accepted east hour and a required-but-missing hour instead of no dependencies.
+Exact comparison with the original pins refuses (`PORT_PINS_MISMATCH`).
+The missing entries are scoped to the fixture's evidence lookup, not a
+workspace-issued absence or coverage receipt. Neither test writes on reopen.
+
+The opt-in format-73 admission row immutably binds an operation, deployment
+and guarded invocation to its exact **already checked** input bytes. Those
+bytes include the workspace Plan reference, a digest of the canonical pins
+and the pins themselves. The record binds exact replay **of that admission**;
+it does not select the rule operands or authenticate an originating full
+workspace selection. The existing private producer supplies these choices
+from fixture policy before the loader and native writer see the bytes.
+A trusted producer still needs to bind the original workflow/selection and
+deployment to the rule operands, ordered per-port anchors and an exact
+acceptance read (including accepted materialization/commit identities and
+missing vs empty evidence) so the reader can independently resolve the cut
+and compare the existing `SubmissionPins`. Do not promote caller arrays,
+latest membership, or output bytes to that authority. No persistence surface
+or registry is added here.
 
 ### Read-only condition on mapped prerequisites (bounded R32-S15)
 

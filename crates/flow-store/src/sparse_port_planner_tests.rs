@@ -56,8 +56,16 @@ pub(super) struct Sparse {
     days_time: String,
     regions: String,
     rename: String,
+    unselected_rename: Option<String>,
     pub(super) mapping: String,
     pub(super) excluded: String,
+}
+
+#[derive(Clone, Copy)]
+enum FixtureSelection {
+    Original,
+    OtherRename,
+    OtherAnchors,
 }
 
 #[test]
@@ -191,6 +199,14 @@ pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp, executable: bo
         "partition_mapping",
         object!({"source_space_revision_id":hours,"target_space_revision_id":days,"pairs":[]}),
     );
+    let unselected_rename = (!executable).then(|| {
+        add(
+            332,
+            "partition_mapping",
+            object!({"source_space_revision_id":raw_days,"target_space_revision_id":days,
+                "pairs":[[0,0],[1,2],[3,3]]}),
+        )
+    });
     Sparse {
         executable,
         source,
@@ -201,6 +217,7 @@ pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp, executable: bo
         days_time,
         regions,
         rename,
+        unselected_rename,
         mapping,
         excluded,
     }
@@ -544,6 +561,89 @@ impl Sparse {
         );
         assert_eq!(reader.read_workflow_mapped_pair(query), Ok(exact));
         assert_eq!(reader.connection.total_changes(), 0);
+
+        let reader = Snapshot::open(path, profile).unwrap();
+        let y = TaskPort::input(input.owner(), "y", profile.limits).unwrap();
+        // The Definition binds both names to this edge. The workspace's
+        // assignment proves the east pair for either name, not the fixture's
+        // empty north selection for y.
+        assert_eq!(
+            reader
+                .read_workflow_mapped_pair(MappedPairQuery { input: &y, ..query })
+                .unwrap()
+                .accepted,
+            MaterializationPin::new(command, id).unwrap()
+        );
+        let north =
+            PartitionSelection::parse(&selection(&self.days, &self.days_time, 1), profile.limits)
+                .unwrap();
+        assert_eq!(
+            reader.read_workflow_mapped_pair(MappedPairQuery {
+                input: &y,
+                anchor: &north,
+                ..query
+            }),
+            Err(Error("MAPPED_HISTORY_ANCHOR_MISMATCH"))
+        );
+        assert_eq!(reader.connection.total_changes(), 0);
+
+        // Reuse the very same immutable workspace records and original
+        // acceptance cut for independently valid but uncommitted policies.
+        // The pinned Plan/request cannot tell the reader which one was used.
+        for variant in [
+            FixtureSelection::OtherRename,
+            FixtureSelection::OtherAnchors,
+        ] {
+            let mut alternate = Snapshot::open(path, profile).unwrap();
+            alternate.cut = reopened.cut; // fixture-only historical plan replay
+            self.with_plan_using(
+                &alternate,
+                workflow,
+                binding,
+                id,
+                variant,
+                |plan, authority, cut| {
+                    assert_eq!(cut, expected_cut);
+                    for field in ["command", "records", "construction", "task_commands"] {
+                        assert_eq!(authority[field], initial[field]);
+                    }
+                    let pins = ports::pins::SubmissionPins::prepare(plan, profile.limits)?;
+                    match variant {
+                        FixtureSelection::OtherRename => {
+                            // Both registered static operands lower to the same
+                            // relation; the changed north pair is unreachable at
+                            // this membership cut. Even exact pins cannot tell.
+                            pins.verify_retained(&retained)?;
+                        }
+                        FixtureSelection::OtherAnchors => {
+                            assert_eq!(
+                                pins.verify_retained(&retained),
+                                Err(Error("PORT_PINS_MISMATCH"))
+                            );
+                            let other =
+                                flow_model::json::parse(pins.canonical_bytes(), profile.limits)?;
+                            let other_ports = &other["invocations"][0]["asset_inputs"];
+                            assert_eq!(
+                                other_ports[0]["mapping"]["anchors"],
+                                object!([anchor, other_anchor])
+                            );
+                            assert_eq!(other_ports[0]["selection"], inputs[0]["selection"]);
+                            assert_eq!(other_ports[1]["mapping"]["anchors"], object!([anchor]));
+                            assert_eq!(
+                                other_ports[1]["selection"],
+                                object!({
+                                    "state":"required", "slices":[&slices[0], &slices[1]]
+                                })
+                            );
+                        }
+                        FixtureSelection::Original => unreachable!(),
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(alternate.connection.total_changes(), 0);
+        }
     }
 
     fn check_replayed_inputs(
@@ -873,10 +973,11 @@ impl Sparse {
         hours: &PinnedSpace,
         middle: &PinnedSpace,
         days: &PinnedSpace,
+        rename_id: &str,
         limits: flow_model::Limits,
     ) -> Result<MappingRelation, Error> {
         let mut charge = |n| read_operation::step(&reader.connection, n);
-        let rename = reader.asset_record(&self.rename)?;
+        let rename = reader.asset_record(rename_id)?;
         let AssetPayload::Mapping(rename) =
             flow_model::asset::parse_record(&rename["record"], limits)?
         else {
@@ -928,6 +1029,29 @@ impl Sparse {
         workflow: &str,
         binding: &str,
         materialization: &str,
+        consume: impl FnOnce(
+            &ports::PortPlan<'_>,
+            &WorkflowInitialView,
+            PortCut<'_>,
+        ) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.with_plan_using(
+            reader,
+            workflow,
+            binding,
+            materialization,
+            FixtureSelection::Original,
+            consume,
+        )
+    }
+
+    fn with_plan_using<T>(
+        &self,
+        reader: &Snapshot<'_>,
+        workflow: &str,
+        binding: &str,
+        materialization: &str,
+        variant: FixtureSelection,
         consume: impl FnOnce(
             &ports::PortPlan<'_>,
             &WorkflowInitialView,
@@ -1001,18 +1125,31 @@ impl Sparse {
                 bytes: p.limits.bytes.min(8192),
                 ..p.limits
             };
-            let derived = self.derive(reader, &hours, &middle, &days, limits)?;
+            let rename = match variant {
+                FixtureSelection::OtherRename => {
+                    let other = self.unselected_rename.as_deref().unwrap();
+                    assert_ne!(other, self.rename);
+                    other
+                }
+                _ => &self.rename,
+            };
+            let derived = self.derive(reader, &hours, &middle, &days, rename, limits)?;
             if record["record"]["payload"] != serde_json::to_value(derived).unwrap() {
                 return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
             }
 
             let anchor =
                 |index| PartitionSelection::for_member(&days, index, day_bound.time_axis());
-            let populated = [
-                anchor(3)?,
-                PartitionSelection::parse(&assigned["down"], p.limits)?,
-            ];
-            let empty = [anchor(1)?];
+            let assigned = PartitionSelection::parse(&assigned["down"], p.limits)?;
+            let x_anchors = match variant {
+                _ if self.executable => vec![assigned.clone()],
+                FixtureSelection::OtherAnchors => vec![assigned.clone(), anchor(3)?],
+                _ => vec![anchor(3)?, assigned.clone()],
+            };
+            let y_anchors = [match variant {
+                FixtureSelection::OtherAnchors => assigned,
+                _ => anchor(1)?,
+            }];
             let select = |input, anchors| {
                 ports::select_mapped(
                     MappedPortInput {
@@ -1042,15 +1179,8 @@ impl Sparse {
                     &mut |n| read_operation::step(c, n),
                 )
             };
-            let x_slices = select(
-                &x,
-                if self.executable {
-                    &populated[1..]
-                } else {
-                    &populated
-                },
-            )?;
-            let y_slices = select(&y, &empty)?;
+            let x_slices = select(&x, &x_anchors)?;
+            let y_slices = select(&y, &y_anchors)?;
             let inputs = [
                 InputBinding {
                     input: &x,
@@ -1098,10 +1228,10 @@ impl Sparse {
             )?;
             assert_eq!(
                 lookups.as_slice(),
-                if self.executable {
-                    &[0][..]
-                } else {
-                    &[0, 2, 4]
+                match variant {
+                    _ if self.executable => &[0][..],
+                    FixtureSelection::OtherAnchors => &[0, 2, 4, 0, 2],
+                    _ => &[0, 2, 4],
                 }
             );
             consume(&plan, &initial, cut)
