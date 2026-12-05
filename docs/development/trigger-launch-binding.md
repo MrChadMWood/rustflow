@@ -428,7 +428,7 @@ format-77 retained sensor preflight test uses its own native fixture capture
 installed format-70 receipt. On that fixture, the native accepted intent and
 original owner-retained recipe can be checked before any load claim.
 
-The smallest coherent same-root extension needs a reviewed, explicitly
+The smallest coherent installed same-root extension needs a reviewed, explicitly
 provisioned **common fresh format** with both the typed scheduled batch
 route and the fenced sensor acceptance and gated-root attachments (today
 private to format 77). For that entry only, the timer and separate
@@ -455,3 +455,49 @@ cargo test --locked --offline -j1 -p flow-store --lib \
   native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_reopens_exact_capture_and_refuses_substitution \
   -- --exact --test-threads=1
 ```
+
+### Fresh common-store native fixture (Linux only)
+
+The follow-on fixture initializes one new format-77 SQLite file with the
+existing unit-test initializer. It feeds a retained native daily occurrence
+through typed batch admission and accepts the resulting capture on that root's
+fence. No format-70 store is used as input. After reopen, typed admission
+lookup and the original accepted task receipt identify the same root,
+checkpoint and materialization. The fixture owner binds the timer occurrence,
+receipt and source checkpoint to a single bounded exact selection at cut 1,
+with the original materialization, schema and reader. A separate fixture
+evaluator offers the request; native evaluation acceptance checks the
+owner-approved request and catalog cut. The owner then admits the gated load
+root through the existing sensor transition.
+
+The timer and sensor have distinct trigger cursors. Source progress advances
+again on a later accepted correction, while the consumer still sees the
+original input pending at its frozen cut. The correction has identical CAS
+bytes and coordinate, but a distinct materialization. Its valid selection and
+matching destination operands cannot replace the original recipe on the
+accepted request. Reopen recovers the original sensor receipt, root and recipe,
+and exact replay does not create another root. The load stays at epoch zero:
+no load claim, reservation, dispatch, or consumption advance. The stock
+reader still refuses the file.
+
+**Packaging input, not an install profile.** Use a clean exact source checkout
+and the default-feature Linux `flow-store` **unit-test executable**, not a
+wheel or a format-77 database artifact. With one isolated `CARGO_TARGET_DIR`
+and one offline build job:
+
+```sh
+cargo test --locked --offline -j1 -p flow-store --lib \
+  native_task::trigger::catalog::scheduled_batch::tests::sensor_handoff::fresh_format77_timer_capture_admits_only_original_sensor_root \
+  -- --exact --nocapture --test-threads=1
+```
+
+Retain the exact source revision, the executable's SHA-256 and the transcript
+with one passing test and the `FRESH_FORMAT77_CAPTURE_SENSOR` line. The test
+creates its own private source, CAS and SQLite file; do not put those files in
+any package. This is native evidence only, not a rerun of the installed
+format-70 producer. Format 77 has no installed writer or initializer; its
+existing opt-in passive reader does not supply either. The fixture's owner is
+in-process, not an installed authentication path. Any installed same-store
+successor still needs a reviewed common provisioning and authority boundary
+and its own exact installed check. Do not route the stock or private installed
+scheduler to format 77 based on this test.

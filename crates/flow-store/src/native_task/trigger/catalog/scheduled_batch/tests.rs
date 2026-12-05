@@ -35,6 +35,8 @@ const LIMITS: Limits = Limits {
     integer_digits: 20,
 };
 
+mod sensor_handoff;
+
 fn calendar() -> PinnedCalendar {
     let mut tzif = b"TZif\0".to_vec();
     tzif.extend_from_slice(&[0; 15]);
