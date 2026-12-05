@@ -867,8 +867,9 @@ python3 -B web/catalog/native_transform_browser_test.py /path/to/local_capture_i
 The fixture resolves the exact accepted producer and original capture selection
 in one read-only SQLite catalog transaction (source cut 1, reopened at head 3).
 It opens the retained sealed source export, verifies the accepted landing bytes,
-and checks the independently provisioned target schema snapshot. The selection
-policy pins the original OpenLineage `JobEvent` bytes. After the fixture exits
+and checks the independently provisioned target schema snapshot. The fixture
+pins the original OpenLineage `JobEvent` bytes; the native producer record
+does not authenticate that declaration. After the fixture exits
 and removes all native sources, the existing fixture publisher stages ordinary
 v1 pages from the checked projection, which binds the native cut to those page
 details. Chromium shows that native cut and follows the reported declaration
@@ -879,11 +880,18 @@ is a schema observation of a sealed file, not an accepted target materialization
 There is no destination write, inferred row causality or consumption finality.
 
 A wrong materialization, the valid later correction and a different cut for
-the same accepted receipt cannot borrow the original projection. The publisher
+the same accepted receipt cannot borrow the original projection. A valid
+substituted declaration can yield a different caller-selected policy for the
+same cut, receipt and batch. That native read does not authenticate the
+policy-to-declaration association, and the fixture refuses it before projection.
+The publisher
 refuses a mixed-cut handoff without changing files, and the browser's correction
 lookup finds no entry. The missing-target view keeps the same native cut,
 original landing identity and source evidence, but its target version, schema,
 checks and attached transform display Unknown. In both views the browser
 uses only bounded static GETs. This is a private fixture handoff, not a deployed
 exporter, installed native selection path, durable lineage attachment,
-or evidence for shared storage, archives or restore.
+or evidence for shared storage, archives or restore. Durable custody would
+require a retained definition or attempt linking the exact selection to the
+immutable declaration object; it would not replace an authorized historical
+target reader.

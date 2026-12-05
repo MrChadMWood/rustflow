@@ -9,6 +9,7 @@ use flow_model::{
     native_task::{Checkpoint, Deployment, Receipt, Rejection, TaskCommands},
     observation::{Budget, event::parse_standard},
     profile,
+    result_bundle::ProposedOutcome,
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -140,6 +141,13 @@ fn schema_id<T: Serialize>(encoding: &str, description: &T) -> String {
     blob_digest(&serde_json::to_vec(&(encoding, description)).unwrap())
 }
 
+fn normalization_policy(declaration: &[u8]) -> String {
+    schema_id(
+        "sample-orders-normalization-policy-v1",
+        &(NORMALIZATION, blob_digest(declaration)),
+    )
+}
+
 fn request(
     cut: i64,
     after: i64,
@@ -152,10 +160,7 @@ fn request(
         target: TARGET,
         target_incarnation: INCARNATION,
         generation: NonZeroU64::MIN,
-        policy: &schema_id(
-            "sample-orders-normalization-policy-v1",
-            &(NORMALIZATION, blob_digest(TRANSFORM)),
-        ),
+        policy: &normalization_policy(TRANSFORM),
         source: STREAM,
         cut,
         after,
@@ -183,6 +188,70 @@ fn select(store: &SqliteTaskStore, request: &ExactCaptureRequest, commit: &str) 
         plan,
         receipt,
     }
+}
+
+/// Boundary probe, not a resolver: the inbox capture record attests landing,
+/// not which transform declaration an inspector may attach to it.
+fn check_unbound_policy(
+    store: &SqliteTaskStore,
+    request: &ExactCaptureRequest,
+    selected: &NativePoint,
+    substituted_declaration: &[u8],
+) -> NativePoint {
+    let completion = &selected.receipt.completion;
+    let fence = &completion.fence;
+    let producer = store
+        .explain_retained_placement(&fence.invocation, &fence.worker_incarnation)
+        .unwrap()
+        .unwrap();
+    assert_eq!(producer.deployment, selected.deployment);
+    assert_eq!(producer.invocation, fence.invocation);
+    // Read the original invocation's immutable definition digest, not a
+    // placement policy head or a user-supplied definition.
+    assert_eq!(
+        producer.definition,
+        blob_digest(b"local-preview-inbox-capture-v1")
+    );
+    let bundle = store.lookup_bundle(&completion.commit).unwrap().unwrap();
+    let [batch] = selected.plan.batches() else {
+        panic!("expected one accepted batch");
+    };
+    assert!(matches!(
+        bundle.proposal(),
+        ProposedOutcome::Succeeded {
+            returned: None,
+            checks,
+            outputs,
+        } if checks.is_empty() && outputs.len() == 1
+    ));
+    assert_eq!(
+        batch
+            .batch
+            .capture
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .as_deref(),
+        Some(completion.outcome.as_str())
+    );
+
+    // Only the policy changes. The native read authenticates the *producer*
+    // at the exact cut under both requests; it does not authenticate either
+    // caller's transform claim. Even a content-addressed object for either
+    // event would not supply the missing link.
+    let original = request.as_request();
+    let policy = normalization_policy(substituted_declaration);
+    assert_ne!(original.policy, policy);
+    let substituted = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+        policy: &policy,
+        ..original
+    })
+    .unwrap();
+    let unbound = select(store, &substituted, &completion.commit);
+    assert_eq!(unbound.cut, selected.cut);
+    assert_eq!(unbound.deployment, selected.deployment);
+    assert_eq!(unbound.receipt, selected.receipt);
+    assert_eq!(unbound.plan.batches(), selected.plan.batches());
+    assert_ne!(unbound.plan.digest(), selected.plan.digest());
+    unbound
 }
 
 fn target_version(path: &Path) -> Result<String, Refusal> {
@@ -486,6 +555,11 @@ impl Original {
                 .err(),
             Some(Refusal::WrongTransform)
         );
+        let unbound = check_unbound_policy(store, &self.request, &selected, &newer);
+        assert_eq!(
+            inspect(&unbound, &self.source, &self.target, &newer).err(),
+            Some(Refusal::WrongSelection)
+        );
         let missing_path = self.target.with_file_name("missing-warehouse.sqlite");
         let missing = inspect(&selected, &self.source, &missing_path, TRANSFORM).unwrap();
         assert!(missing.target.is_none() && missing.preview.is_none());
@@ -530,7 +604,7 @@ impl Original {
         }
         assert_eq!(durable_database_bytes(&self.target), unchanged_target);
         println!(
-            "Refused correction, same-materialization cut 2, mixed source/target and later declaration"
+            "Refused correction, same-materialization cut 2, mixed source/target, later declaration and unbound policy"
         );
         println!(
             "CATALOG_TRANSFORM_HANDOFF {}",
@@ -543,6 +617,8 @@ impl Original {
 }
 
 fn checked_transform(bytes: &[u8]) -> Result<DeclaredTransform, Refusal> {
+    // This fixture pin is deliberately not represented as durable native
+    // custody. See check_unbound_policy for the retained-record boundary.
     if bytes != TRANSFORM {
         return Err(Refusal::WrongTransform);
     }
