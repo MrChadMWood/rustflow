@@ -244,6 +244,14 @@ pub(super) fn check(
         .unwrap()
         .parse::<i64>()
         .unwrap();
+    if asset_controls_requested() {
+        // Finish the collector's native writes and same-intent corruption
+        // probe before unrelated read-only campaigns spend the original
+        // owner's invocation lifetime. The family reads below stay pinned to
+        // its committed cut, even though the collector has since completed.
+        collector_entry_controls(store, &command, &initial);
+        asset_controls::check(store, &command, &initial);
+    }
     let before = image(&store.connection);
     let header = fs::read(store.root.path("format.json")).unwrap();
     let materialized = data_inputs::materialize(
@@ -690,9 +698,8 @@ pub(super) fn check(
         assert_eq!(image(&store.connection), before);
     }
     assert_eq!(fs::read(store.root.path("format.json")).unwrap(), header);
-    collector_entry_controls(store, &command, &initial);
-    if asset_controls_requested() {
-        asset_controls::check(store, &command, &initial);
+    if !asset_controls_requested() {
+        collector_entry_controls(store, &command, &initial);
     }
 }
 
