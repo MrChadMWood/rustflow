@@ -13,6 +13,8 @@ use flow_model::{identity::blob_digest, result_bundle::ResultBundle};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{path::Path, time::Instant};
 
+pub(super) mod selection;
+
 pub(in crate::native_task) struct Evidence<'a> {
     origin: &'a SensorEvaluationOrigin<'a>,
     invocation: &'a Invocation,
@@ -46,6 +48,20 @@ impl SqliteTaskStore {
         cas: &LocalArtifacts,
         deadline: Instant,
     ) -> Result<Receipt> {
+        let evidence =
+            self.prepare_sensor_result(origin, invocation, completion, bundle, cas, deadline)?;
+        self.complete_with(completion, Some(bundle), None, None, evidence, None, None)
+    }
+
+    fn prepare_sensor_result<'a>(
+        &self,
+        origin: &'a SensorEvaluationOrigin<'a>,
+        invocation: &'a Invocation,
+        completion: &'a Completion,
+        bundle: &'a ResultBundle,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Evidence<'a>> {
         let mut evidence = self.sensor_evidence(origin, invocation, completion, bundle)?;
         // No filesystem work in the writer. Preserve ordinary local artifact
         // durability and decode only bytes that independently match the ref.
@@ -53,7 +69,7 @@ impl SqliteTaskStore {
         cas.verify_durable(reference, sensor::WIRE.bytes as u64, deadline)
             .map_err(CommandError::Artifact)?;
         evidence.prepared = Some(origin.read_result(reference, cas, deadline)?);
-        self.complete_with(completion, Some(bundle), None, None, evidence, None, None)
+        Ok(evidence)
     }
 
     /// Metadata-only completion retry, never permission to accept afresh.

@@ -290,7 +290,8 @@ asset port, relation revision and ordered anchors. It returns the existing
 typed `Requirements`: an empty mapping is `NoDependencies`, whereas each
 required tuple retains its own evidence, including `Missing`. It does not
 decode retained bytes as evidence, fall back to sibling ports, or resolve a
-new cut if the expected one is unavailable.
+new cut if the expected one is unavailable. `submission_pins` borrows the
+already-compared canonical handoff without re-encoding the plan.
 
 The fixture exercises this handoff on a new read-only connection at the
 original sequence after discovery. It resolves exactly three evidence
@@ -352,8 +353,19 @@ future evidence.
 
 `sparse_port_planner_prepares_exact_mapped_execution` varies the sparse
 fixture so `x` selects one accepted hour and `y` legitimately has no
-dependencies. It compares retained `SubmissionPins` bytes against a fresh,
-exact workspace replay of the same cut. The private `ExactMappedExecution`
+dependencies. The private producer consumes `RetainedMappedInputs` at a cut
+captured independently from authenticated workspace metadata, never selected
+from the pin payload. The authenticated Definition binds both inputs to
+`up.other` and its registered mapping revision. The registry is read at the
+original acceptance cut for that revision, its endpoints and time bindings,
+and the actual producer binding, materialization and named completion.
+The fixture independently re-derives the registered pairs from the pinned
+windows and static rename. `x` has one anchor, member 0 from the retained
+workflow assignment for `down`; `y` has member 1 from the controller's fixture
+policy. The Definition does not provide arbitrary ordered per-port anchors,
+nor does equality with retained bytes authenticate their provenance.
+
+The private `ExactMappedExecution`
 carries the unchanged Definition-owned downstream executable selection,
 workspace invocation and Plan identities, target partition, both mapped port
 bindings, the exact selected materialization, the cut and pins, and a
@@ -370,10 +382,18 @@ evidence. This fixture uses controller-synthetic builder/worker observations.
 
 The selected input must bind the exact downstream target as its single
 anchor; another port may have its own anchors. Missing or merely planned
-materializations are not executable input. Substituted evidence at the same
-cut, a replay at a different cut, a sibling input, a different target, an
-environment mismatch, and a construction from a superseded owner generation
-refuse. Historical pins still read identically after the generation fence.
+materializations are not executable input. After membership adds a matching
+north tuple, the same executable producer succeeds on a newly opened
+read-only connection at the original cut, with the same accepted `x` and
+empty `y`. A current-cut replay, a slice in the replacement space, substituted
+evidence, rule or anchors, duplicate or sibling input, a different target,
+an environment mismatch, and a superseded owner generation refuse.
+Historical pins still read identically after the generation fence. The
+independent CPython/SQLite handoff below uses the same producer with the export
+workspace still at the original cut, because the CLI fixture opens the
+current cut. Neither test provides a production historical reader, general
+persisted anchor authority, or dispatch.
+
 The destination declaration
 is one whole-resource exclusion key, independent of revision, run and
 partition index. It is supplied by trusted fixture configuration, not
@@ -490,6 +510,69 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   mapped_native_storage_checks_guard_and_request_run_rollback -- --ignored
 cargo test --offline --locked -j1 -p flow-store \
   --features sqlite-mapped-admission-candidate --lib mapped_admission::binding::tests -- --include-ignored
+```
+
+### Private bounded backfill selection (R32-E / R32-J)
+
+The SQLite offline fixture requests up to four **explicit daily slices** of
+one registered producer output at one authenticated workspace cut. It uses the
+existing sparse daily-to-weekly port plan to bound the candidate set and the
+existing civil `Day` predecessor preview to confirm the registered one-day-lag
+rule. It does not expand a date range into work, use the weekly consumer as the
+producer, or treat a planned task as a successful predecessor. The original
+workspace Plan identifies the observed producer unit; it does not contain
+`EXECUTE` units for the other requested days.
+
+This trial implements only missing-materialization selection and orders by
+resolved UTC day start, independent of request order. At the same cut, a
+complete bounded registry read and the exact producer/binding/partition and
+acceptance receipt distinguish:
+
+- **Already covered:** an exact historical materialization; it is not work
+  completed by the proposed campaign and it carries no check verdict.
+- **Eligible for selection:** bound scope, no materialization, and an exact
+  accepted materialization for the required preceding civil day. Neither
+  ordinary task success nor membership proves this condition. An unresolved
+  predecessor blocks selection; a boundary seed requirement is not seed
+  authority.
+- **Unknown:** no exact coverage binding. A point miss, a sparse mapping, or
+  success on another day does not prove absence. A truncated inventory or
+  ambiguous same-slice evidence refuses the bounded selection.
+
+The comparison bytes pin the workspace/cut, membership, producer binding and
+port, original workspace Plan, exact mapped port pins, predecessor rule, and
+all requested rows with their evidence. Reopen from the independently pinned
+original cut and recompute before comparing bytes. A successor membership can
+retire an original day, add another and give a different day the old index
+without rewriting the retained selection. A fresh cut, changed mapping or
+producer, substituted slice set, and fabricated coverage are not replays.
+The fixture chooses the historical sequence explicitly on a fresh read-only
+connection; there is no durable campaign/restart service or public command.
+
+**Remaining admission and cancellation seam.** Selection eligibility is not
+claim eligibility. The native consumer must bind a stable operation/request
+identity and the exact selected slice to the authenticated executable
+revision, ordinary native selected task plan, and stable output/write scope.
+Matching a task path or copying a workspace Plan ID into a native invocation
+does not do this. Native same-run task-success predecessors are not this
+cross-run materialization gate. Before effects, common native admission must
+recheck the required accepted predecessor, current permission, capacity,
+cancellation and overlapping/held/once-only scope under its transaction and
+fences. No new run, retry, restart or regroup can bypass a hold. A later
+predecessor repair needs an explicit new decision with retained evidence;
+it must not rewrite the original read.
+
+Cancellation must close future admission for the exact campaign/request
+identity and arbitrate against claim/dispatch. It cannot undo accepted
+coverage, release an uncertain in-flight write, or infer no start. Actual
+execution, materialization, and checks need separately accepted native
+receipts bound to the same slice; never advance coverage from selection,
+cancellation, or task success alone. Durable paging, progress, concurrency,
+cancellation and recovery, PostgreSQL, and installed activation remain
+unqualified by this fixture.
+
+```sh
+cargo test --locked --offline -j1 -p flow-store --lib bounded_backfill_selection -- --test-threads=1
 ```
 
 ### Stable partition write scope

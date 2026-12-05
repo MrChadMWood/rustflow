@@ -17,7 +17,12 @@ use flow_model::{
 };
 use std::collections::BTreeSet;
 
+#[path = "backfill_selection.rs"]
+mod backfill_selection;
+pub(super) use backfill_selection::register_backfill;
+
 pub(super) struct Weekly {
+    backfill: Option<backfill_selection::Rules>,
     daily: String,
     daily_time: String,
     weekly: String,
@@ -115,6 +120,7 @@ pub(super) fn register(store: &mut Store<'_>, owner: &OwnerStamp) -> Weekly {
         relation(object!([])),
     );
     Weekly {
+        backfill: None,
         daily,
         daily_time,
         weekly,
@@ -139,13 +145,22 @@ impl Weekly {
         definition: &Value,
         environment: &Value,
     ) {
-        let binding = register_producer(
-            store,
-            definition,
-            environment,
-            &self.daily,
-            object!({"day":{"tag":"int","decimal":"428400"}}),
-        );
+        let binding = match &self.backfill {
+            Some(_) => backfill_selection::register_coverage(
+                store,
+                path,
+                definition,
+                environment,
+                &self.daily,
+            ),
+            None => register_producer(
+                store,
+                definition,
+                environment,
+                &self.daily,
+                object!({"day":{"tag":"int","decimal":"428400"}}),
+            ),
+        };
         let owner = &store.stamp();
         let command = completed["command"]["command_id"].as_str().unwrap();
         let p = store.profile;
@@ -161,6 +176,16 @@ impl Weekly {
             .unwrap();
         let id = materialized["record"]["record_id"].as_str().unwrap();
         let original = Snapshot::open(path, p).unwrap();
+        if let Some(rules) = &self.backfill {
+            rules.check(
+                self,
+                store,
+                path,
+                [&before_acceptance, &original],
+                (workflow, &binding, command, id),
+            );
+            return;
+        }
         let plan = |reader: &Snapshot<'_>, relation: &str, anchor: Option<&Value>| {
             plan_week(reader, workflow, relation, anchor, &binding, id)
         };
@@ -334,6 +359,44 @@ fn plan_week(
     asset_binding: &str,
     materialization: &str,
 ) -> Result<Observed, Error> {
+    with_week_plan(
+        reader,
+        workflow,
+        mapping,
+        alternate_anchor,
+        asset_binding,
+        |port, slice, days| {
+            read_acceptance(reader, materialization, asset_binding, port, slice, days)
+        },
+        |plan, _, _, _| match &plan.inputs()[0][0].requirements {
+            Requirements::Required(required) => match required.as_slice() {
+                [(_, Evidence::Accepted(pin))] => Ok(Observed::Accepted(pin.clone())),
+                [(_, Evidence::Missing)] => Ok(Observed::Missing),
+                _ => panic!("unexpected weekly requirements: {required:?}"),
+            },
+            Requirements::NoDependencies => Ok(Observed::Empty),
+        },
+    )
+}
+
+fn with_week_plan<T>(
+    reader: &Snapshot<'_>,
+    workflow: &str,
+    mapping: &str,
+    alternate_anchor: Option<&Value>,
+    asset_binding: &str,
+    mut lookup: impl FnMut(
+        &TaskPort,
+        &AssetSlice,
+        &PinnedSpace,
+    ) -> Result<Option<MaterializationPin>, Error>,
+    consume: impl FnOnce(
+        &ports::PortPlan<'_>,
+        &WorkflowInitialView,
+        PortCut<'_>,
+        &PinnedSpace,
+    ) -> Result<T, Error>,
+) -> Result<T, Error> {
     let operation = reader.read_operation()?;
     let result = (|| {
         let p = reader.profile;
@@ -476,21 +539,14 @@ fn plan_week(
             &batch,
             &BTreeSet::from([upstream.clone()]),
             cut,
-            4,
+            3 + backfill_selection::MAX_REQUESTED,
             &mut |requested, port, slice| {
                 assert_eq!(requested, cut);
                 assert_eq!(port, &upstream);
-                read_acceptance(reader, materialization, asset_binding, port, slice, &days)
+                lookup(port, slice, &days)
             },
         )?;
-        match &plan.inputs()[0][0].requirements {
-            Requirements::Required(required) => match required.as_slice() {
-                [(_, Evidence::Accepted(pin))] => Ok(Observed::Accepted(pin.clone())),
-                [(_, Evidence::Missing)] => Ok(Observed::Missing),
-                _ => panic!("unexpected weekly requirements: {required:?}"),
-            },
-            Requirements::NoDependencies => Ok(Observed::Empty),
-        }
+        consume(&plan, &initial, cut, &days)
     })();
     operation.finish(&reader.connection, result)
 }
