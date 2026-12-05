@@ -1539,11 +1539,19 @@ verified evaluator may return only the allowed `(key, catalog cut digest)`.
 After the logical-run WAL commit reply is lost, a fresh process opens the
 database read-only. It checks the retained evaluation's request against the
 original logical run and follows the request's digest to the retained catalog
-plan. With the original canonical record supplied externally, preflight parses
-one `ExactCaptureRequest`, runs the native exact planner over accepted history,
-and compares the selection digest to the plan's `inputs`. It returns the
-original typed request, one exact materialization, and the projected root
-identity without inserting a runnable root.
+plan. The fixture supplies one trusted operator-retained value pairing the
+deployment (including incarnation), trigger, occurrence, request key and
+logical root ID with a managed local `ArtifactRef` for the original recipe.
+Preflight compares that binding to the independently selected native intent
+and root, and checks the reference against an independently configured owner
+CAS namespace. The fixture uses a separate private CAS root from the capture
+artifacts. `LocalArtifacts::install` retains the original canonical bytes;
+`LocalArtifacts::read_verified` reopens those exact bytes without returning
+a path or searching for alternatives. Only then does preflight parse one
+`ExactCaptureRequest`, run the native exact planner over accepted history and
+compare the selection digest to the plan's `inputs`. It returns the original
+typed request, one exact materialization and projected root metadata without
+inserting an invocation.
 
 A later correction uses the same coordinate and artifact bytes but has a
 different materialization and schema. Neither that correction, a newer cut
@@ -1554,29 +1562,33 @@ policy, materialization, artifact reference, schema and selected reader. It
 does **not** bind all recipe fields: a different page limit can produce the same
 selection, as can changing unused reader entries.
 
-For exact record identity the trusted fixture publisher separately provisions
-the original cut digest and a digest of the canonical recipe bytes for this
-deployment, trigger, occurrence and request key. The record comes through a
-separate, untrusted input. The byte digest checks equality to the independently
-provisioned pin; it does not establish issuer identity or grant authority.
-Preflight refuses missing, malformed and changed records (including the
-equivalent page limit) without planning, claiming, acknowledging, or consuming
-anything. The original pending trigger intent and capture backlog are
-unchanged. The existing test then plans and acknowledges the verified root
-separately; that acknowledgement is for **trigger delivery**, not load success.
+An equal-byte object in a different owner namespace, wrong-root or
+wrong-occurrence binding, absent object, malformed recipe, and same-length
+equal-selection substitution at the original object location all refuse.
+Neither the equal-selection alternate stored in the selected namespace nor
+the other owner's equal bytes serve as fallback for an absent original.
+Successful and refused reopen leave the root absent, no work ready, and the
+pending trigger intent and capture backlog unchanged. The existing explicit
+planning step subsequently plans and acknowledges the root; that ACK is for
+**trigger delivery**, not load success.
 
-The native catalog, intent and run retain the original plan reference and
-selection identity, not the typed request, a digest of its canonical bytes,
-or a locator for those bytes. A scratch file and independently provisioned
-pins demonstrate the checked handoff, not production custody. The missing
-owner is the trusted load-plan/catalog issuer with authority to durably retain
-the exact typed request (or publish a resolvable immutable reference) under the
-accepted request and original plan, and to provision its expected identity at
-restart. No current generic trigger planner enforces this preflight. The check
-covers one request, one exact materialization, one bounded capture page and
-record parsing bounded by `ExactCaptureRequest::MAX_BYTES`. It adds no
-production storage, reader execution, destination write, installed/public
-route, PostgreSQL, or power-loss qualification.
+`trigger_request_intent.payload` pins a `catalog_task_cut.digest`, whose
+`inputs` is the selection digest. `trigger_evaluation_request` and
+`trigger_logical_run` link to the intent. None retain the typed request, its
+byte digest, its artifact reference, or its custodian. The existing CAS makes
+the bytes durable and checks exact identity, but neither a native digest nor
+an `ArtifactRef` authenticates an issuer. The fixture trusts the whole
+operator-retained binding (including the exact reference); if an authorized
+issuer replaced that reference with an equal-selection recipe, native history
+alone could not detect it. Both test namespaces run under the same Linux UID.
+The subprocess transport is fixture-only, not authenticated provisioning or a
+new retained format. Deployment still needs an authenticated catalog/load-plan
+owner and durable retrieval of its original binding, with retention of the
+referenced object. No generic trigger planner enforces this preflight. The
+proof covers one request, one exact materialization, one bounded capture page,
+and both reading and parsing bounded by `ExactCaptureRequest::MAX_BYTES`.
+It adds no production storage, reader execution, destination write,
+installed/public route, PostgreSQL, or power-loss qualification.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
