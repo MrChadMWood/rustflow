@@ -1,0 +1,226 @@
+"""Exercise public --config run/resume with a matching installed stock wheel."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from local_preview import ROOT, check_report, command, db_snapshot, require
+from ordinary_rerun import facts
+from ordinary_typed_config import CONSUMER, VALUES, attempts, blob_for, install
+
+SCHEMA = {"enabled": "bool", "count": "int", "label": "str"}
+SENTINEL = b"OFFERED_CONFIG_MUST_NOT_LEAK"
+
+
+def encoded(values=VALUES, schema=SCHEMA):
+    return json.dumps({"schema": schema, "values": values}, ensure_ascii=True).encode()
+
+
+def refuse(flow, cwd, env, args, reason):
+    result = subprocess.run(
+        [flow, *args], cwd=cwd, env=env, capture_output=True, timeout=120, check=False,
+    )
+    require(SENTINEL not in result.stderr + result.stdout, "refusal echoed rejected input")
+    require(
+        result.returncode == 2 and not result.stdout and reason in result.stderr
+        and b"Traceback" not in result.stderr,
+        f"expected refusal at {reason!r}, got {result.returncode}: {result.stderr!r}",
+    )
+
+
+def preflight(cwd, flow, env):
+    cwd.mkdir()
+    config = cwd / "config.json"
+    cas = cwd / "cas"
+    cas.mkdir(mode=0o700)
+    config.touch()
+    fifo = cwd / "pipe"
+    os.mkfifo(fifo)
+    original_paths = set(cwd.iterdir())
+    # Missing source is deliberate: CLI option and input refusals precede source reads.
+    source = "absent.py"
+    sqlite = ["--db", "never.sqlite", "--artifact-root", cas]
+    use_config = ["--config", config]
+
+    for raw, reason in (
+        (encoded(dict(VALUES, count=True)), b"configuration field count requires int"),
+        (encoded(dict(VALUES, count=float("nan"))), b"configuration field count requires int"),
+        (encoded(dict(VALUES, count=2**63)), b"signed 64-bit integer"),
+        (encoded(dict(VALUES, label="\u00e9" * 129)), b"exceeds 256 UTF-8 bytes"),
+        (encoded(dict(VALUES, label="\ud800")), b"requires strict UTF-8"),
+        (encoded(dict(VALUES, label={"env": SENTINEL.decode()})), b"label requires str"),
+        (encoded({"other": 1}, {"count": "int"}), b"fields do not match the schema"),
+        (encoded(schema=dict(SCHEMA, count=SENTINEL.decode())), b"configuration schema"),
+        (b'{"schema":{},"schema":{},"values":{}}', b"without duplicate members"),
+        (br'{"schema":{"x":"int","\u0078":"int"},"values":{"x":1}}',
+         b"without duplicate members"),
+        (br'{"schema":{"x":"int"},"values":{"x":1,"\u0078":2}}', b"without duplicate members"),
+        (b'{"schema":{},"values":{},"extra":0}', b"requires exactly schema and values"),
+        (b'{"schema":{},"values":' + SENTINEL + b"}", b"must be UTF-8 JSON"),
+        (b"\xff", b"must be UTF-8 JSON"),
+        (b"[" * 2000, b"must be UTF-8 JSON"),
+        (b" " * (48 * 1024 + 1), b"exceeds 48 KiB"),
+    ):
+        config.write_bytes(raw)
+        refuse(flow, cwd, env, ["run", source, *sqlite, *use_config], reason)
+        require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
+                "input refusal changed local state")
+
+    scope = b"--config requires ordinary Python SQLite"
+    for verb in ("run", "resume"):
+        for options, reason in (
+            ([*sqlite, *use_config, "--config", "absent.json"], b"specify --config only once"),
+            (["--postgres", "--artifact-root", cas, *use_config], scope),
+            (["--db", "never.sqlite", *use_config], scope),
+            ([*sqlite, *use_config, "--yaml", "absent.yaml"], scope),
+            ([*sqlite, *use_config, "--placement", "absent.json"], scope),
+            ([*sqlite, *use_config, "--deferral"], scope),
+            ([*sqlite, "--config", fifo], b"must be a regular file"),
+            ([*sqlite, "--config", "absent.json"], b"cannot read configuration snapshot"),
+        ):
+            refuse(flow, cwd, env, [verb, source, *options], reason)
+            require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
+                    "route refusal changed local state")
+    for args in (
+        ["run", "--retained", "absent", *use_config],
+        ["inspect", "--db", "never.sqlite", *use_config],
+        ["resume-linked", source, *sqlite, *use_config],
+    ):
+        refuse(flow, cwd, env, args, b"invalid command arguments")
+        require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
+                "alternate command changed local state")
+    print("Ambiguous, malformed, unsupported and nonregular inputs refused before effects.", flush=True)
+
+
+def journey(cwd, flow, env):
+    cwd.mkdir()
+    source, config, db, cas, effect = (
+        cwd / name for name in ("dag.py", "config.json", "run.sqlite", "cas", "consume.effect")
+    )
+    source.write_text(CONSUMER, encoding="utf-8")
+    config.write_bytes(encoded())
+    cas.mkdir(mode=0o700)
+    storage = ["--db", db, "--artifact-root", cas]
+    run = [flow, "run", source, *storage, "--config", config, "--max-attempts", "1"]
+    cut = json.loads(command("CLI one-attempt cut", run, cwd, env, code=1))
+    producer = cut["tasks"]["configuration"]
+    blob = blob_for(producer, cas)
+    data = blob.read_bytes()
+    artifact = producer["object"]["artifact"]
+    expected = json.dumps(VALUES, sort_keys=True)
+    deployment, run_id, revision, receipts = facts(db)
+    require(
+        cut["version"] == 1 and cut["tasks"].keys() == {"configuration", "consume"}
+        and cut["tasks"]["consume"] == {"status": "pending"} and not effect.exists()
+        and producer["status"] == "succeeded"
+        and producer["object"]["codec"] == {"id": "json", "version": 1, "max_bytes": 16777216}
+        and artifact["blob_digest"] == f"sha256:{hashlib.sha256(data).hexdigest()}"
+        and artifact["byte_count"] == str(len(data))
+        and json.dumps(json.loads(data), sort_keys=True) == expected
+        and receipts.keys() == {"configuration"} and attempts(db) == [("configuration", 1)],
+        "did not retain the exact typed producer and pending consumer",
+    )
+    resume = ["resume", source, *storage]
+    before = db_snapshot(db, ignore_empty_wal=True)
+    cas_paths = set(cas.rglob("*"))
+    refuse(flow, cwd, env, resume, b"input refers to an unknown upstream task")
+    require(db_snapshot(db, ignore_empty_wal=True) == before and not effect.exists(),
+            "omitting the required snapshot wrote state or ran the consumer")
+    for raw, reason in (
+        (encoded(dict(VALUES, count=VALUES["count"] + 1)), b"local engine exited with status 2"),
+        (encoded(dict(VALUES, count=str(VALUES["count"])), dict(SCHEMA, count="str")),
+         b"local engine exited with status 2"),
+        (br'{"schema":{"x":"str"},"values":{"x":"a","\u0078":"b"}}', b"without duplicate members"),
+    ):
+        config.write_bytes(raw)
+        refuse(flow, cwd, env, [*resume, "--config", config], reason)
+        require(
+            db_snapshot(db, ignore_empty_wal=True) == before
+            and set(cas.rglob("*")) == cas_paths and blob.read_bytes() == data
+            and not effect.exists() and source.read_bytes() == CONSUMER.encode(),
+            "refused resume changed durable state or ran the consumer",
+        )
+
+    # An equivalent snapshot may live at a different path with different key order and encoding.
+    config.unlink()
+    alternate = cwd / "equivalent.json"
+    alternate.write_text(json.dumps({
+        "values": dict(reversed(list(VALUES.items()))),
+        "schema": dict(reversed(list(SCHEMA.items()))),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    final = json.loads(command(
+        "CLI exact resume", [flow, *resume, "--config", alternate], cwd, env,
+    ))
+    consumer = final["tasks"]["consume"]
+    end_deployment, end_run, end_revision, end_receipts = facts(db)
+    effect_bytes = (expected + "\n").encode()
+    require(
+        final["tasks"]["configuration"] == producer and consumer["status"] == "succeeded"
+        and type(consumer["value"]) is int and consumer["value"] == VALUES["count"]
+        and effect.read_bytes() == effect_bytes
+        and (end_deployment, end_run, end_revision) == (deployment, run_id, revision)
+        and end_receipts.keys() == {"configuration", "consume"}
+        and end_receipts["configuration"] == receipts["configuration"]
+        and attempts(db) == [("configuration", 1), ("consume", 1)]
+        and blob.read_bytes() == data and source.read_bytes() == CONSUMER.encode(),
+        "continuation changed the original identity or did not consume the pinned object once",
+    )
+    source.unlink()
+    alternate.unlink()
+    cas.rename(cwd / "cas-disconnected")
+    before = db_snapshot(db, ignore_empty_wal=True)
+    require(
+        json.loads(command("CLI passive reopen", [flow, "inspect", "--db", db], cwd, env)) == final
+        and db_snapshot(db, ignore_empty_wal=True) == before and effect.read_bytes() == effect_bytes,
+        "passive reopen changed state or required authored files/CAS",
+    )
+    print(f"Pinned {deployment} / {run_id} / {revision}, "
+          f"receipt {receipts['configuration']}, blob {artifact['blob_digest']}; "
+          "one attempt per task and source/config/CAS-free inspect.", flush=True)
+
+
+def omitted(cwd, flow, env):
+    cwd.mkdir()
+    (cwd / "config.json").write_text("not JSON; never read implicitly", encoding="utf-8")
+    source, db = cwd / "dag.py", cwd / "run.sqlite"
+    source.write_bytes(
+        b"from flow_sdk.local import task\r\n"
+        b"@task\r\n"
+        b"def ordinary():\r\n"
+        b"    return False"
+    )
+    original = command("unconfigured CLI run", [flow, "run", source, "--db", db], cwd, env)
+    check_report(original, {"ordinary": ("succeeded", False)})
+    before = facts(db)
+    resumed = command("unconfigured CLI resume", [flow, "resume", source, "--db", db], cwd, env)
+    require(
+        json.loads(original) == json.loads(resumed)
+        and facts(db) == before and attempts(db) == [("ordinary", 1)],
+        "omitting --config altered ordinary continuation or repeated an attempt",
+    )
+    print("Omitted --config: plain False success, identical receipt on resume.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path, help="matching stock wheel outside the checkout")
+    wheel = parser.parse_args().wheel.resolve()
+    if not wheel.is_file() or wheel.suffix != ".whl" or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing wheel outside this checkout")
+    with tempfile.TemporaryDirectory(prefix="rf-cli-config-") as tmp:
+        root = Path(tmp).resolve()
+        require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+        env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
+        flow = install(root, wheel, env)
+        preflight(root / "preflight", flow, env)
+        journey(root / "journey", flow, env)
+        omitted(root / "omitted", flow, env)
+    print(f"PASS installed ordinary typed configuration CLI (SQLite): {wheel}")
+
+
+if __name__ == "__main__":
+    main()

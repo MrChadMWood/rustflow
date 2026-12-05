@@ -67,7 +67,9 @@ env/bin/python -c 'import flow_sdk.local; print(flow_sdk.local.__file__)'
 
 Keep this venv separate from source-tree SDK experiments and other installations
 which provide a package called `flow_sdk` or a command named `flow`. The wheel
-runs static ordinary Python DAGs. The SQLite path uses a fresh local file; the
+runs static ordinary Python DAGs. The SQLite path uses a fresh local file for
+`run` and supports [nonsecret typed configuration](ordinary-typed-config.md)
+on `run` and `resume`; the
 PostgreSQL path uses a dedicated database over a local Unix socket. Protected
 operations, retry beyond one explicitly classified ordinary failure, remote continuation, general reprocessing or
 selection, automation, asset publication and cross-host PostgreSQL are not part

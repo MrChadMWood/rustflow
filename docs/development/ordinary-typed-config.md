@@ -1,9 +1,43 @@
 # Ordinary nonsecret typed configuration on SQLite
 
-The [M2-02](../../contracts/work-items.json) SDK accepts a checked nonsecret
-snapshot on `flow_sdk.local.run` and `resume`. It uses the
+The [M2-02](../../contracts/work-items.json) CLI and SDK accept a checked
+nonsecret snapshot on `run` and `resume`. Both use the
 [ordinary task lifecycle](../architecture/r3.2/REVISED-PLAN.md#61-one-task-lifecycle),
 not a configuration service or a separate scheduler.
+
+## CLI usage
+
+Write `config.json` as a UTF-8 JSON file containing exactly these two
+objects:
+
+```json
+{
+  "schema": {"enabled": "bool", "count": "int", "label": "str"},
+  "values": {"enabled": false, "count": -9007199254740993, "label": "Café"}
+}
+```
+
+Use the trusted `dag.py` shown below, with a task input from `configuration`:
+
+```sh
+mkdir -m 700 cas
+flow run dag.py --db run.sqlite --artifact-root cas --config config.json --max-attempts 1
+flow resume dag.py --db run.sqlite --artifact-root cas --config config.json
+flow inspect --db run.sqlite
+```
+
+`--max-attempts 1` is optional; here it makes the first command exit 1 with
+only the configuration producer accepted. The CLI reads one regular file of
+at most 48 KiB. Duplicate members, repeated `--config`, unknown schema type
+names and values that fail the SDK checks below are refused. Use only
+intentionally nonsecret literals. A string is taken literally, not expanded
+or treated as an environment reference.
+
+Keep the original Python source, database, private artifact store, and
+semantic snapshot for resume. The JSON file path, whitespace, key order and
+equivalent JSON escapes do not affect the pin. A changed typed value does
+not resume the run. `inspect` needs only the database. Omitting `--config`
+does not discover a configuration file or change the ordinary execution path.
 
 ## SDK usage
 
@@ -70,10 +104,9 @@ existing staging check records a durable `input_read` failure without
 invoking the consumer or accepting a consumer receipt.
 
 This cut is for unconfigured Python SQLite `run` and exact `resume` only.
-YAML, PostgreSQL, placement, deferral and linked execution do not accept the
-option. Ordinary object-plan restrictions still apply, including no assets,
-deadlines or `all_done`. A future CLI flag would pass a checked snapshot
-through the same execution-request seam. Definition/factory integration,
+YAML, PostgreSQL, placement, deferral, retained launch and linked execution
+do not accept the option. Ordinary object-plan restrictions still apply,
+including no assets, deadlines or `all_done`. Definition/factory integration,
 first-class graph literal dispatch, and environment/secret references remain
 separate work.
 
@@ -163,6 +196,8 @@ python3 -B tools/project.py test-tools --module test_local_typed_config.py
 python3 -B -m unittest discover -v -s tests/installed -p test_ordinary_typed_config.py
 
 # Verify the matching wheel/source manifest first. Use its stock CPython ABI.
+TMPDIR=/tmp/opencode /path/to/python -E -s -B \
+  tests/installed/ordinary_typed_config_cli.py /absolute/path/to/preview.whl
 TMPDIR=/tmp/opencode /path/to/python -E -s -B \
   tests/installed/ordinary_typed_config_sdk.py /absolute/path/to/preview.whl
 TMPDIR=/tmp/opencode /path/to/python -E -s -B \
