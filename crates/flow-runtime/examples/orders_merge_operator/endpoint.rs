@@ -210,27 +210,31 @@ mod tests {
             "operation": scope.application_digest(&input).unwrap(),
         }))
         .unwrap();
-        let mut binding = BindingConfig {
-            version: 2,
-            namespace: "test".into(),
-            incarnation: "test-deployment".into(),
-            run: "run".into(),
-            revision: "rev".into(),
-            task: "load".into(),
-            intent: intent.canonical_json(),
-            destination: json!({
-                "adapter": destination::ADAPTER, "destination_scope": scope.digest(),
-                "resource": "orders"
-            })
-            .to_string(),
-            roles: Roles {
-                operator_uid: uid,
-                receipt_uid: foreign,
-                receipt_socket: root.0.join("receipt.sock"),
-            },
-        }
-        .bind()
-        .unwrap();
+        let bind = |operator_uid, receipt_uid| {
+            BindingConfig {
+                version: 2,
+                namespace: "test".into(),
+                incarnation: "test-deployment".into(),
+                run: "run".into(),
+                revision: "rev".into(),
+                task: "load".into(),
+                intent: intent.canonical_json(),
+                destination: json!({
+                    "adapter": destination::ADAPTER, "destination_scope": scope.digest(),
+                    "resource": "orders"
+                })
+                .to_string(),
+                roles: Roles {
+                    operator_uid,
+                    receipt_uid,
+                    receipt_socket: root.0.join("receipt.sock"),
+                },
+            }
+            .bind()
+            .unwrap()
+        };
+        let binding = bind(uid, foreign);
+        let client_control = bind(foreign, uid);
         let db = root.0.join("orders.db");
         let conn = Connection::open(&db).unwrap();
         fs::set_permissions(&db, fs::Permissions::from_mode(0o640)).unwrap();
@@ -269,13 +273,11 @@ mod tests {
         assert_eq!(request_original(client, &binding), Err(UNCONFIRMED));
 
         let (mut client, server) = UnixStream::pair().unwrap();
-        write(&mut client, binding.identity.as_bytes()).unwrap();
-        binding.roles.operator_uid = foreign;
+        write(&mut client, client_control.identity.as_bytes()).unwrap();
         assert_eq!(
-            serve_connection(server, &binding, &reader),
+            serve_connection(server, &client_control, &reader),
             Err(UNCONFIRMED)
         );
-        binding.roles.operator_uid = uid;
 
         let (mut client, server) = UnixStream::pair().unwrap();
         write(&mut client, blob_digest(b"foreign binding").as_bytes()).unwrap();
@@ -289,15 +291,23 @@ mod tests {
         serve_connection(server, &binding, &reader).unwrap();
         assert_eq!(read_reply(&mut client, &binding).unwrap(), exact);
 
+        // Complementary client-only positive: the real UID is now the
+        // configured receipt peer and the exact bytes came from the reader
+        // above. No attempt to run the configured operator UID in this pair.
+        let (client, mut receipt_peer) = UnixStream::pair().unwrap();
+        write(&mut receipt_peer, exact.canonical_json().as_bytes()).unwrap();
+        assert_eq!(request_original(client, &client_control).unwrap(), exact);
+        check_request(&mut receipt_peer, &client_control.identity).unwrap();
+
         let assertion = ConsumptionConfirmation::for_intent(
             &intent,
             &blob_digest(b"substituted destination receipt"),
             0,
         )
         .unwrap();
-        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let (client, mut server) = UnixStream::pair().unwrap();
         write(&mut server, assertion.canonical_json().as_bytes()).unwrap();
-        assert_eq!(read_reply(&mut client, &binding), Err(UNCONFIRMED));
+        assert_eq!(request_original(client, &client_control), Err(UNCONFIRMED));
         assert_eq!(fs::read(&db).unwrap(), unchanged);
     }
 }

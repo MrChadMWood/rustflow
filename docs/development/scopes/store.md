@@ -1241,9 +1241,10 @@ cargo test --offline --locked -j1 -p flow-runtime --test local_merge_binding -- 
 ```
 
 The example test checks the exact request and committed zero-row reply through
-the real peer-UID check and read-only reader, and rejects a foreign UID,
-foreign binding and substituted receipt. It tests components under one UID,
-not an independently provisioned two-UID service. The subprocess test seeds
+the read-only reader and separately exercises each end's real peer-UID check.
+It rejects a foreign UID, foreign binding and substituted receipt. It tests
+components under one UID, not an independently provisioned two-UID service.
+The subprocess test seeds
 native capture and a subsequent empty poll, then commits one real zero-row
 merge and reopens the hold. It rejects the writer posing as the receipt
 listener or asserting the exact saved confirmation and rejects role/address
