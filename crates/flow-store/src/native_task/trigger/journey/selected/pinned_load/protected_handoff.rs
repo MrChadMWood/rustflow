@@ -1,17 +1,19 @@
-//! One trusted, fixture-only handoff to the native preflight used by the private
-//! merge operator. No destination, reservation, or dispatch is opened here.
+//! Check the sensor side of admission on one existing native root. An ordinary
+//! catalog root can match every pin and still lack the protected declaration.
 
 use super::*;
+use crate::native_task::{require_active, trigger::sensor_fixture};
 use flow_model::{
     native_consumption::{
         ConsumptionReconciliationHistory, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
+        protected_admission,
     },
-    protected_admission::{StableKey, WriteScope, WriteSet},
+    protected_admission::{ProtectedAdmission, StableKey, WriteScope, WriteSet},
 };
 
 pub(super) struct DestinationPin {
     intent: ProtectedConsumptionIntent,
-    writes: WriteSet,
+    admission: ProtectedAdmission,
 }
 
 impl DestinationPin {
@@ -23,16 +25,17 @@ impl DestinationPin {
             panic!("expected one input");
         };
         let operation = selection.scope().application_digest(&input.id).unwrap();
-        // Fixed provisioned resource, not inferred from the evaluator or
-        // the materialization. This test does not provision a destination.
         let key = |text| StableKey::new(text).unwrap();
+        // Provisioned independently of the evaluator. A resource name in the
+        // capture recipe doesn't declare the destination's complete writes.
+        let writes = WriteSet::new(
+            key(RESTART_WORKSPACE),
+            &[WriteScope::Resource(key("warehouse"))],
+        )
+        .unwrap();
         Self {
             intent: ProtectedConsumptionIntent::for_selection(selection, &operation).unwrap(),
-            writes: WriteSet::new(
-                key(RESTART_WORKSPACE),
-                &[WriteScope::Resource(key("warehouse"))],
-            )
-            .unwrap(),
+            admission: protected_admission(selection, &operation, writes).unwrap(),
         }
     }
 
@@ -40,72 +43,106 @@ impl DestinationPin {
         self.intent.contract_digest()
     }
 
-    fn provisioned(&self) -> Invocation {
-        Invocation {
-            id: InvocationId {
-                run: "fixture-private-orders-operation".into(),
-                revision: "protected-original-v1".into(),
-                task: "load-orders".into(),
-            },
-            definition: blob_digest(b"fixture private orders protected plan"),
-            inputs: self.intent.selection_digest().into(),
-            output_contract: self.contract(),
-            loss_policy: LossPolicy::Hold,
+    pub(super) fn bind(self, original: &RetainedLoad) -> ProtectedLoadDeclaration {
+        ProtectedLoadDeclaration {
+            original: original.clone(),
+            destination: self,
         }
     }
+}
 
-    pub(super) fn stage(&self, store: &mut SqliteTaskStore, recipe: &ExactCaptureRequest) {
-        let provisioned = self.provisioned();
-        let submitted = store
-            .submit_planned_gated_consumption(
-                provisioned.id,
-                provisioned.definition,
-                &[],
-                &recipe.as_request(),
-                self.intent.operation(),
-                &self.writes,
-            )
-            .unwrap();
-        assert_eq!(&submitted, recipe);
-    }
+/// One trusted provision, including the exact owner reference and typed
+/// destination declaration. Neither the trigger payload nor the offered
+/// record can construct authority from matching catalog pins.
+pub(super) struct ProtectedLoadDeclaration {
+    original: RetainedLoad,
+    destination: DestinationPin,
+}
 
-    fn preflight(
+#[derive(Debug, PartialEq, Eq)]
+struct CheckedPrerequisite {
+    deployment: Deployment,
+    root: Invocation,
+    recipe: ExactCaptureRequest,
+    intent: ProtectedConsumptionIntent,
+    admission: ProtectedAdmission,
+}
+
+impl ProtectedLoadDeclaration {
+    fn check_admitted_root(
         &self,
         store: &SqliteTaskStore,
         owner: OwnerCustody<'_>,
-        retained: Option<&RetainedLoad>,
-    ) -> Result<(Invocation, ExactCaptureRequest, Invocation)> {
-        let (root, recipe, selection) = load_preflight(store, LOAD, owner, retained)?;
-        let [input] = self.intent.inputs() else {
-            return Err(Rejection::Invalid.into());
-        };
-        if recipe.as_request().exact_inputs != Some(self.intent.inputs())
-            || selection.scope().application_digest(input).ok().as_deref()
-                != Some(self.intent.operation())
-            || ProtectedConsumptionIntent::for_selection(&selection, self.intent.operation())
-                .map_err(CommandError::Selection)?
-                != self.intent
-            || root.output_contract != self.contract()
+        offered: Option<&RetainedLoad>,
+    ) -> Result<CheckedPrerequisite> {
+        let offered = offered.ok_or(Rejection::Stale)?;
+        if offered.binding != self.original.binding || offered.recipe != self.original.recipe {
+            return Err(Rejection::Conflict.into());
+        }
+        let tx = store.conn.unchecked_transaction()?;
+        require_active(&tx, store.deployment())?;
+        let binding = &self.original.binding;
+        sensor_fixture::require_sensor_acceptance(&tx, &binding.trigger, &binding.occurrence)?;
+        let (root, recipe, selection) = load_preflight(
+            store,
+            LoadIntent {
+                trigger: &binding.trigger,
+                occurrence: &binding.occurrence,
+                key: &binding.key,
+            },
+            owner,
+            Some(offered),
+        )?;
+        let run = store
+            .lookup_trigger_run(&binding.trigger, &binding.key)?
+            .ok_or(Rejection::Stale)?;
+        let pin = run.request.catalog_cut()?.ok_or(Rejection::Invalid)?;
+        catalog::require_planned(&tx, &run, pin)?;
+        let destination = &self.destination;
+        let operation = destination.intent.operation();
+        let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
+            .map_err(CommandError::Selection)?;
+        let admission = protected_admission(
+            &selection,
+            operation,
+            destination.admission.writes().clone(),
+        )
+        .map_err(CommandError::Selection)?;
+        if recipe.as_request().exact_inputs != Some(intent.inputs())
+            || intent != destination.intent
+            || admission != destination.admission
+            || root.output_contract != intent.contract_digest()
         {
             return Err(Rejection::Conflict.into());
         }
-        // Same read-only native entry used by the private merge operator
-        // before its run can proceed. It revalidates the retained selection,
-        // intent and write set. Even an equivalent recipe is not a replay.
-        let provisioned = self.provisioned();
-        let saved = store.recover_planned_gated_consumption(
-            &provisioned.id,
-            self.intent.operation(),
-            &self.intent.scope_digest(),
-            &self.writes,
-        )?;
-        let stored = read_invocation(&store.conn, &provisioned.id)?.ok_or(Rejection::Stale)?;
-        if saved.as_ref() != Some(&recipe) || stored.invocation != provisioned {
+        tx.commit()?;
+        Ok(CheckedPrerequisite {
+            deployment: binding.deployment.clone(),
+            root,
+            recipe,
+            intent,
+            admission,
+        })
+    }
+}
+
+impl CheckedPrerequisite {
+    /// Even the checked sensor join is not a planned protected route. Only
+    /// the native gated preflight for this *same* ID may recover that recipe.
+    fn require_native_declaration(&self, store: &SqliteTaskStore) -> Result<()> {
+        if store.deployment() != &self.deployment {
             return Err(Rejection::Conflict.into());
         }
-        // Keep both identities distinct. Matching the selection does not
-        // make the protected invocation an admitted sensor root.
-        Ok((root, recipe, provisioned))
+        let saved = store.recover_planned_gated_consumption(
+            &self.root.id,
+            self.intent.operation(),
+            &self.intent.scope_digest(),
+            self.admission.writes(),
+        )?;
+        if saved.as_ref() != Some(&self.recipe) {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
     }
 }
 
@@ -114,121 +151,193 @@ pub(super) fn check(
     owner: OwnerCustody<'_>,
     retained: &RetainedLoad,
     root: &Invocation,
-    destination: &DestinationPin,
+    declaration: &ProtectedLoadDeclaration,
     correction: &CaptureSelectionRequest<'_>,
     equivalent: ArtifactRef,
 ) {
-    // Format 77 cannot be consumed by the installed operator's native opener.
-    // Exercise the actual gated store seam, not a format conversion or shim.
     assert!(matches!(
         SqliteTaskStore::open(path),
         Err(CommandError::Format)
     ));
-    let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
-    let (projection, recipe, provisioned) = destination
-        .preflight(&store, owner, Some(retained))
+    let mut writer = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
+    let run = writer
+        .lookup_trigger_run(LOAD.trigger, LOAD.key)
+        .unwrap()
         .unwrap();
-    assert_eq!(&projection, root);
-    assert_ne!(projection.id, provisioned.id);
-    assert_eq!(recipe.as_request().source, SOURCE);
-    assert_eq!(recipe.as_request().cut, 2);
-    assert_eq!(root.inputs, destination.intent.selection_digest());
-    let cas = LocalArtifacts::open(owner.root, owner.namespace).unwrap();
-    let corrected = RetainedLoad {
-        recipe: retain_recipe(
-            &cas,
-            &ExactCaptureRequest::from_request(correction)
-                .unwrap()
-                .canonical_json(),
-        ),
-        ..retained.clone()
+    let intent = &declaration.destination.intent;
+    let writes = declaration.destination.admission.writes();
+    // The reserved run exists, but the catalog projection is not enough.
+    assert!(matches!(
+        declaration.check_admitted_root(&writer, owner, Some(retained)),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let (_, recipe, _) = load_preflight(&writer, LOAD, owner, Some(retained)).unwrap();
+    let generic_protected_submit = |writer: &mut SqliteTaskStore| {
+        assert!(matches!(
+            writer.submit_planned_gated_consumption(
+                root.id.clone(),
+                root.definition.clone(),
+                &[],
+                &recipe.as_request(),
+                intent.operation(),
+                writes,
+            ),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
     };
-    // Same exact source, cut, input and reader; a different destination
-    // incarnation still yields a valid but ineligible protected scope.
+    generic_protected_submit(&mut writer);
+    assert!(read_invocation(&writer.conn, &root.id).unwrap().is_none());
+
+    // Deliberately exercise the existing ordinary root lane as a lookalike:
+    // it inserts the exact invocation but cannot express a gated declaration.
+    // No trigger ACK or worker call follows.
+    assert!(matches!(
+        writer.submit(root),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert_eq!(
+        writer.plan_catalog_trigger_task(&run).unwrap().as_ref(),
+        Some(root)
+    );
+    generic_protected_submit(&mut writer);
+    assert_eq!(
+        writer.ready(None, 1).unwrap().ready,
+        std::slice::from_ref(&root.id)
+    );
+    let detached = TriggerEvaluation {
+        trigger: run.trigger.clone(),
+        id: "detached-load-replay".into(),
+        expected_revision: 1,
+        next_cursor: b"detached".to_vec(),
+        requests: vec![run.request.clone()],
+    };
+    writer.accept_trigger_evaluation(&detached).unwrap();
+    drop(writer);
+
+    let reader = SqliteTaskStore::open_sensor_fixture(path, true).unwrap();
+    let checked = declaration
+        .check_admitted_root(&reader, owner, Some(retained))
+        .unwrap();
+    assert_eq!(&checked.deployment, reader.deployment());
+    assert_eq!(&checked.root, root);
+    assert_eq!(checked.recipe, recipe);
+    assert_eq!(checked.recipe.as_request().source, SOURCE);
+    assert_eq!(checked.recipe.as_request().cut, 2);
+    assert_eq!(&checked.intent, intent);
+    assert_eq!(&checked.admission, &declaration.destination.admission);
+    assert_eq!(checked.admission.writes(), writes);
+    assert_eq!(checked.admission.applications().len(), 1);
+    assert_eq!(
+        reader
+            .recover_planned_gated_consumption(
+                &root.id,
+                intent.operation(),
+                &intent.scope_digest(),
+                writes,
+            )
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        checked.require_native_declaration(&reader),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    assert!(matches!(
+        declaration.check_admitted_root(&reader, owner, None),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    let mut wrong_root = retained.clone();
+    wrong_root.binding.root.run =
+        trigger_run_id(&reader.deployment().namespace, LOAD.trigger, "unadmitted").unwrap();
+    assert!(matches!(
+        declaration.check_admitted_root(&reader, owner, Some(&wrong_root)),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let cas = LocalArtifacts::open(owner.root, owner.namespace).unwrap();
+    let corrected = retain_recipe(
+        &cas,
+        &ExactCaptureRequest::from_request(correction)
+            .unwrap()
+            .canonical_json(),
+    );
+    for reference in [corrected, equivalent] {
+        assert_ne!(reference, retained.recipe);
+        assert!(matches!(
+            declaration.check_admitted_root(
+                &reader,
+                owner,
+                Some(&RetainedLoad {
+                    recipe: reference,
+                    ..retained.clone()
+                })
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
     let wrong_scope = CaptureSelectionRequest {
         target_incarnation: "warehouse-other",
         ..recipe.as_request()
     };
-    let wrong = DestinationPin::for_fixture(&store.plan_capture_inputs(&wrong_scope).unwrap());
-    assert_ne!(
-        wrong.intent.scope_digest(),
-        destination.intent.scope_digest()
-    );
-    assert_eq!(wrong.intent.inputs(), destination.intent.inputs());
-    // The existing native route reserves derived trigger run IDs. Prove the
-    // protected submission API cannot silently adopt the original root.
+    let wrong = DestinationPin::for_fixture(&reader.plan_capture_inputs(&wrong_scope).unwrap());
+    assert_eq!(wrong.intent.inputs(), intent.inputs());
+    assert_ne!(wrong.intent.scope_digest(), intent.scope_digest());
     assert!(matches!(
-        store.submit_planned_gated_consumption(
-            root.id.clone(),
-            root.definition.clone(),
-            &[],
-            &recipe.as_request(),
-            destination.intent.operation(),
-            &destination.writes,
-        ),
-        Err(CommandError::Rejected(Rejection::Invalid))
+        wrong
+            .bind(retained)
+            .check_admitted_root(&reader, owner, Some(retained)),
+        Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    drop(store);
-    let reader = SqliteTaskStore::open_sensor_fixture(path, true).unwrap();
-    let (recovered, recovered_recipe, recovered_plan) = destination
-        .preflight(&reader, owner, Some(retained))
-        .unwrap();
-    assert_eq!(recovered_plan, provisioned);
-    assert_eq!(&recovered, root);
-    assert_eq!(recovered_recipe, recipe);
-    assert!(read_invocation(&reader.conn, &root.id).unwrap().is_none());
-    let stored = read_invocation(&reader.conn, &provisioned.id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.epoch, 0);
+
+    // The same run really is linked from the detached evaluation. Even a
+    // provision and offer agreeing on that occurrence cannot make it a
+    // fenced sensor acceptance.
+    let mut other = retained.clone();
+    other.binding.occurrence.clone_from(&detached.id);
+    let other_intent = LoadIntent {
+        occurrence: &detached.id,
+        ..LOAD
+    };
+    assert_eq!(
+        load_preflight(&reader, other_intent, owner, Some(&other))
+            .unwrap()
+            .0,
+        *root
+    );
+    let wrong_occurrence = ProtectedLoadDeclaration {
+        original: other.clone(),
+        destination: DestinationPin {
+            intent: checked.intent,
+            admission: checked.admission,
+        },
+    };
     assert!(matches!(
-        destination.preflight(&reader, owner, None),
+        wrong_occurrence.check_admitted_root(&reader, owner, Some(&other)),
         Err(CommandError::Rejected(Rejection::Stale))
     ));
-    assert!(matches!(
-        destination.preflight(&reader, owner, Some(&corrected)),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    assert!(matches!(
-        wrong.preflight(&reader, owner, Some(retained)),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    assert!(matches!(
-        destination.preflight(
-            &reader,
-            owner,
-            Some(&RetainedLoad {
-                recipe: equivalent,
-                ..retained.clone()
-            }),
-        ),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    assert_not_dispatched(&reader, root, &destination.intent);
-    assert_not_dispatched(&reader, &provisioned, &destination.intent);
-}
 
-fn assert_not_dispatched(
-    store: &SqliteTaskStore,
-    root: &Invocation,
-    intent: &ProtectedConsumptionIntent,
-) {
-    let attempts: i64 = store
-        .conn
-        .query_row(
-            "SELECT count(*) FROM attempt WHERE (run, revision, task) = (?1, ?2, ?3)",
-            [&root.id.run, &root.id.revision, &root.id.task],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(attempts, 0);
-    assert_eq!(store.ready(None, 1).unwrap().scanned, 0);
-    assert_eq!(store.inspect_held_consumption(&root.id).unwrap(), None);
+    let counts: (i64, i64, i64, i64) = reader.conn.query_row(
+        "SELECT (SELECT count(*) FROM trigger_logical_run),
+                (SELECT count(*) FROM invocation WHERE run = ?1),
+                (SELECT count(*) FROM attempt WHERE run = ?1),
+                (SELECT count(*) FROM invocation WHERE gated_dispatch OR protected_binding IS NOT NULL)",
+        [&root.id.run],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).unwrap();
+    assert_eq!(counts, (1, 1, 0, 0));
     assert_eq!(
-        store.lookup_consumption_reconciliation(&root.id).unwrap(),
+        read_invocation(&reader.conn, &root.id)
+            .unwrap()
+            .unwrap()
+            .epoch,
+        0
+    );
+    assert_eq!(reader.inspect_held_consumption(&root.id).unwrap(), None);
+    assert_eq!(
+        reader.lookup_consumption_reconciliation(&root.id).unwrap(),
         None
     );
     for input in intent.inputs() {
-        assert_eq!(store.consumed_input(intent.scope(), input).unwrap(), None);
+        assert_eq!(reader.consumed_input(intent.scope(), input).unwrap(), None);
     }
 }

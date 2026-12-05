@@ -1291,9 +1291,9 @@ and one apply call are unchanged. This is local split-role recovery only:
 it is not a crash-during-commit, stock/public activation, ordered dispatch,
 or multi-host provisioning result.
 
-The [sensor handoff below](#private-sensor-to-protected-load-handoff) exercises
-the same native planned-route preflight, not this executable or its receipt
-authority.
+The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
+typed prerequisite and exercises refusal at the same native planned-route
+preflight, not this executable or its receipt authority.
 
 ### Native trigger acceptance
 
@@ -1657,46 +1657,49 @@ cargo test --offline --locked -j1 -p flow-store --lib \
 
 #### Private sensor-to-protected load handoff
 
-In the same Linux format-77 fixture, a second case publishes a catalog task
-cut whose input and output pins are the exact capture selection and its
-protected consumption contract, respectively. Its preselected destination
-pin names one materialization's application key, the full consumer/target
-scope and one fixture write resource. A private protected plan is provisioned
-as a test input before sensor acceptance using the existing
-`submit_planned_gated_consumption`. After loss of the logical-run reply,
-the read-only handoff joins the original trigger/occurrence/request/root and
-verified CAS recipe to that exact pre-existing protected plan. It preserves
-both identities rather than relabeling the protected invocation as the
-sensor root. The existing protected submit rejects the original trigger
-run ID, which is reserved for native trigger planning.
+The Linux format-77 fixture checks a typed prerequisite on **one** native
+sensor root. Before evaluation, trusted fixture provisioning retains the
+original deployment/occurrence/request/root and exact owner `ArtifactRef`
+together with a `ProtectedConsumptionIntent` and `ProtectedAdmission`
+(operation, exact application binding and declared writes). The evaluator
+gets only the allowed request envelope. After loss of the logical-run reply,
+neither a projected catalog cut nor a logical run is enough: the checker
+requires the exact invocation inserted by the native catalog root lane.
+The test deliberately inserts the ordinary root to prove that it is not a
+protected declaration. It does not claim or acknowledge that root.
 
-On a new read-only SQLite connection, `recover_planned_gated_consumption`
-(the native preflight used by the private merge runner) checks the stored
-operation, scope and write set and replans the stored exact recipe. The
-handoff compares that recipe to the freshly verified owner bytes and matches
-the stored protected invocation and original catalog root to their pins. Source `orders`,
-cut 2, original materialization, reader and intent stay fixed even though
-the checkpoint has advanced to 3. A same-byte correction, a destination
-incarnation mismatch with the same input, and an absent owner request refuse
-on reopen. An alternate recipe that happens to
-give the same selection also fails the stored recipe comparison. The case
-leaves no attempt, hold, reconciliation or consumption receipt; the pending
-trigger intent and capture backlog are unchanged and the root stays absent.
-Merely recovering these
-pins is not permission to dispatch or evidence of a zero-row merge.
+On a fresh read-only connection, the checker verifies fenced sensor
+acceptance, the exact request/run binding, and the stored native root in one
+SQLite snapshot. It verifies the original CAS reference before parsing the
+recipe, then replans source `orders` at cut 2 (not head 3) and compares the
+typed operation, scope, application binding and writes. A same-byte correction,
+a destination incarnation mismatch, an absent request, and a replacement
+recipe yielding an equal selection refuse. A later detached evaluation
+really links the same deduplicated request and root but cannot stand in for
+the fenced evaluation.
 
-This is a trusted handoff, not an installed sensor-to-destination journey.
-Two existing boundaries prevent direct activation: the merge executable's
-normal native opener refuses the test-only sensor format, and native
-protected submission does not admit the reserved trigger root. No format
-conversion, adapter invocation or receipt endpoint is used. The separate
-same-UID zero-row result does not prove a merge for this sensor request.
-Provisioned owner/receipt authority, independent roles, destination finality
-and public dispatch remain unverified here.
+The result is an admission **prerequisite**, not protected execution identity.
+The admitted ordinary row matches both catalog pins, but native
+`recover_planned_gated_consumption` finds no gated declaration on that ID.
+Both plain submission and planned gated submission still refuse the reserved
+run ID; the latter refuses before and after the ordinary row exists. No
+second run is staged. There is no attempt, reservation, hold, reconciliation
+or consumption receipt, and the trigger delivery and capture backlog stay
+pending.
+
+The missing writer boundary is a trusted trigger-root admission that
+atomically inserts the native typed gated declaration (including the
+original exact recipe and write set) on the reserved root and prevents
+ordinary planning of that protected target. An ordinary row cannot be
+promoted by matching digests or by attaching the declaration after the
+root becomes ready. Durable authenticated owner provisioning is also still
+required. The installed merge opener rejects format 77. This fixture uses
+no destination adapter or receipt endpoint and proves no destination effect,
+installed activation or public dispatch.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
-  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_joins_original_protected_destination_preflight \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_checks_typed_same_root_protected_admission_prerequisite \
   -- --exact --test-threads=1
 ```
 
