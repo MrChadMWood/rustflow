@@ -1261,6 +1261,7 @@ enum PortOriginFixture {
 #[derive(Clone, Copy)]
 enum PartitionPlannerFixture {
     Weekly,
+    BackfillDaily,
     SparseRegions { executable: bool },
     MappedNativeOrigin,
 }
@@ -1735,8 +1736,15 @@ fn genuine_fixture_with_lineage(
             Some(PartitionPlannerFixture::MappedNativeOrigin)
         );
         let native_environment = native_mapped.then(sparse_port_planner_tests::observe_interpreter);
-        let weekly = matches!(partition_planner, Some(PartitionPlannerFixture::Weekly))
-            .then(|| weekly_planner_tests::register(&mut store, &owner));
+        let weekly = match partition_planner {
+            Some(PartitionPlannerFixture::Weekly) => {
+                Some(weekly_planner_tests::register(&mut store, &owner))
+            }
+            Some(PartitionPlannerFixture::BackfillDaily) => {
+                Some(weekly_planner_tests::register_backfill(&mut store, &owner))
+            }
+            _ => None,
+        };
         let sparse = match partition_planner {
             Some(PartitionPlannerFixture::SparseRegions { executable }) => Some(
                 sparse_port_planner_tests::register(&mut store, &owner, executable),
