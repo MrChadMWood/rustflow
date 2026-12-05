@@ -1,12 +1,121 @@
-# Ordinary nonsecret typed configuration: installed SQLite example
+# Ordinary nonsecret typed configuration on SQLite
 
-This isolated [M2-02](../../contracts/work-items.json) example uses the
-[ordinary task lifecycle](../architecture/r3.2/REVISED-PLAN.md#61-one-task-lifecycle)
-to pass immutable configuration data. It is not a new SDK API, a CLI/YAML
-config option, a registry, or complete definition-generation acceptance.
-The lowerer lives with the installed fixture, not in the wheel.
+The [M2-02](../../contracts/work-items.json) CLI and SDK accept a checked
+nonsecret snapshot on `run` and `resume`. Both use the
+[ordinary task lifecycle](../architecture/r3.2/REVISED-PLAN.md#61-one-task-lifecycle),
+not a configuration service or a separate scheduler.
 
-The author explicitly supplies nonsecret literals in a Python text file:
+## CLI usage
+
+Write `config.json` as a UTF-8 JSON file containing exactly these two
+objects:
+
+```json
+{
+  "schema": {"enabled": "bool", "count": "int", "label": "str"},
+  "values": {"enabled": false, "count": -9007199254740993, "label": "Café"}
+}
+```
+
+Use the trusted `dag.py` shown below, with a task input from `configuration`:
+
+```sh
+mkdir -m 700 cas
+flow run dag.py --db run.sqlite --artifact-root cas --config config.json --max-attempts 1
+flow resume dag.py --db run.sqlite --artifact-root cas --config config.json
+flow inspect --db run.sqlite
+```
+
+`--max-attempts 1` is optional; here it makes the first command exit 1 with
+only the configuration producer accepted. The CLI reads one regular file of
+at most 48 KiB. Duplicate members, repeated `--config`, unknown schema type
+names and values that fail the SDK checks below are refused. Use only
+intentionally nonsecret literals. A string is taken literally, not expanded
+or treated as an environment reference.
+
+Keep the original Python source, database, private artifact store, and
+semantic snapshot for resume. The JSON file path, whitespace, key order and
+equivalent JSON escapes do not affect the pin. A changed typed value does
+not resume the run. `inspect` needs only the database. Omitting `--config`
+does not discover a configuration file or change the ordinary execution path.
+
+## SDK usage
+
+In the launcher, construct and pass the exact snapshot:
+
+```python
+from flow_sdk.local import LocalRunIncomplete, run
+from flow_sdk.local_config import ConfigSnapshot
+
+snapshot = ConfigSnapshot(
+    {"enabled": False, "count": -9007199254740993, "label": "Café"},
+    schema={"enabled": bool, "count": int, "label": str},
+)
+try:
+    run("dag.py", "run.sqlite", config=snapshot, artifact_root="cas", max_attempts=1)
+except LocalRunIncomplete as cut:
+    assert cut.report["tasks"]["consume"]["status"] == "pending"
+```
+
+Use an existing owner-only (`0700`) directory on persistent local storage as
+`artifact_root`. In the trusted DAG source, use the normal task input syntax:
+
+```python
+from flow_sdk.local import task
+
+@task(inputs={"config": "configuration"})
+def consume(config):
+    if config["enabled"] is False and config["label"]:
+        return config["count"]
+    return 0
+```
+
+In a later process, reconstruct the same semantic snapshot and call
+`resume("dag.py", "run.sqlite", config=snapshot, artifact_root="cas")`. Reuse
+the same original DAG source and CAS. Use the usual `inspect("run.sqlite")`
+without the snapshot, source, or CAS for passive report reads.
+
+`ConfigSnapshot` copies plain schema and value dictionaries with the same
+1–16 keys. Keys are ASCII identifiers of at most 64 characters; the example
+keys are not reserved. Schema entries must be exactly `bool`, `int` or `str`.
+Integers must be signed 64-bit; strings must be strict UTF-8 and at most 256
+bytes, with no Unicode normalization. There is no coercion: `False` does not
+match `int`, and `"1"` is not converted to `1`. The checked values are immutable
+and key order does not affect their identity. `snapshot.identity` is `sha256:`
+plus SHA-256 over `rustflow/local/config-snapshot/v1\0` (NUL terminated) followed
+by compact sorted-key UTF-8 JSON without ASCII escaping. It is not the native
+plan or blob digest.
+
+**Supply only intentionally nonsecret values.** Configuration values are
+retained in generated source and the accepted JSON object; the SDK cannot
+tell whether a valid string was copied from a secret. There is no environment
+lookup, default resolution, interpolation, or secret injection.
+
+The SDK appends an ordinary JSON v1 task named `configuration` in memory
+before validating the complete module. Do not define or import another
+`configuration` binding. The normal source (64 KiB), plan frame (512 KiB),
+task (64) and graph constraints apply including the generated task. No second
+plan file or native config field is written. Omitting `config` leaves the
+ordinary source and request unchanged. Native exact resume refuses different
+checked values before claims; equivalent snapshots recreate the exact lowered
+plan. The pending consumer reads the original accepted receipt's object, not
+new caller values. Under SQLite, if the pinned bytes are substituted, the
+existing staging check records a durable `input_read` failure without
+invoking the consumer or accepting a consumer receipt.
+
+This cut is for unconfigured Python SQLite `run` and exact `resume` only.
+YAML, PostgreSQL, placement, deferral, retained launch and linked execution
+do not accept the option. Ordinary object-plan restrictions still apply,
+including no assets, deadlines or `all_done`. Definition/factory integration,
+first-class graph literal dispatch, and environment/secret references remain
+separate work.
+
+## Earlier standalone CLI fixture
+
+The fixture-only lowerer is retained for the installed CLI example. It uses
+the same ordinary task/result path but is not a CLI configuration option or
+input to `ConfigSnapshot`. The author explicitly supplies literals in a Python
+text file:
 
 ```python
 CONFIG = {"enabled": False, "count": -9007199254740993, "label": "Café"}
@@ -80,47 +189,21 @@ same-size changed JSON at the pinned CAS locator fails at `input_read` before
 the consumer body; that is a durable failed stage, **not** a source preflight
 refusal or a retry grant.
 
-## Follow-up integration seam
-
-The public `flow_sdk.local.run` and `resume` accept a source path, not a typed
-snapshot. A narrow first-class SDK seam, to settle with the local Python
-execution authoring owner, is:
-
-- Add an optional keyword-only `config` to both functions, taking a checked
-  immutable nonsecret snapshot, not a dictionary of unresolved references.
-  A config-specific module owns checking and deterministic lowering; the three
-  fixture fields are an example schema, not reserved RustFlow config keys.
-- Forward the snapshot through `_run_request` to `_execution_request`. Refuse
-  unsupported combinations there before invoking native code: this first cut
-  is Python `run`/exact `resume` with unconfigured SQLite and an explicit
-  private `artifact_root` only. Also reject `config` plus `deferral` at the
-  public entry points before selecting the sidecar.
-- Lower in memory between `_read_source` and `_plan` in the Python
-  `_execution_plan` path. Apply the existing source/frame limits to the
-  **complete lowered source** and run the same task, collision, object and route
-  checks as today. Do not generate a second plan file or add a config field to
-  the native plan. When `config` is absent, pass the original source unchanged.
-- Keep the consumer binding and the producer's JSON v1 contract in the
-  ordinary graph. Equivalent snapshots and unchanged consumer source must
-  yield the same plan bytes on `run` and `resume`; different snapshots must
-  hit the existing native exact-plan refusal. Do not read any ambient fallback
-  on resume or substitute live config for an accepted receipt.
-
-A future CLI flag would parse a snapshot and forward it through the same
-`_run_request` in `_local_cli.py`; it is not required for the SDK cut. YAML,
-first-class graph literal dispatch, linked execution, environment/secret
-references and native lifecycle changes are outside this seam.
-
 ## Focused checks
 
 ```sh
+python3 -B tools/project.py test-tools --module test_local_typed_config.py
 python3 -B -m unittest discover -v -s tests/installed -p test_ordinary_typed_config.py
 
 # Verify the matching wheel/source manifest first. Use its stock CPython ABI.
 TMPDIR=/tmp/opencode /path/to/python -E -s -B \
+  tests/installed/ordinary_typed_config_cli.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode /path/to/python -E -s -B \
+  tests/installed/ordinary_typed_config_sdk.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode /path/to/python -E -s -B \
   tests/installed/ordinary_typed_config.py /absolute/path/to/preview.whl
 ```
 
-The installed check creates a clean venv with no network or source SDK imports.
-It exercises only ordinary unconfigured SQLite with the existing local CAS
-and fixed JSON v1 codec. It does not add a maintained qualification target.
+The installed checks use clean venvs with no network or source SDK imports.
+They exercise only ordinary unconfigured SQLite with the existing local CAS
+and fixed JSON v1 codec. They do not add a maintained qualification target.

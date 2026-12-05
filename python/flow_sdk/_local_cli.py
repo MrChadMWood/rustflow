@@ -5,6 +5,10 @@ import json
 import sys
 
 from . import local
+from .local_config import ConfigSnapshot
+
+_CONFIG_FILE_LIMIT = 48 * 1024
+_CONFIG_TYPES = {"bool": bool, "int": int, "str": str}
 
 _RECOVERY_HELP = {
     "recovery-status": "read the deployment namespace, incarnation and active state",
@@ -49,6 +53,56 @@ def _add_deferral(parser):
         "--deferral", action="store_true",
         help="explicit opt-in to the deferral72 package (unconfigured scalar SQLite only)",
     )
+
+
+def _read_config(path):
+    try:
+        data = local._read_regular_file(path, _CONFIG_FILE_LIMIT, "configuration snapshot")
+    except OSError:
+        raise ValueError("cannot read configuration snapshot") from None
+    try:
+        document = json.loads(data.decode("utf-8"), object_pairs_hook=local._unique_object)
+    except (ValueError, RecursionError):
+        raise ValueError("configuration snapshot must be UTF-8 JSON without duplicate members") from None
+    if type(document) is not dict or document.keys() != {"schema", "values"}:
+        raise ValueError("configuration snapshot requires exactly schema and values")
+    schema = document["schema"]
+    if type(schema) is not dict or any(
+        type(kind) is not str or kind not in _CONFIG_TYPES for kind in schema.values()
+    ):
+        raise ValueError("configuration schema must be an object of bool, int, or str type names")
+    return ConfigSnapshot(
+        document["values"], schema={name: _CONFIG_TYPES[kind] for name, kind in schema.items()}
+    )
+
+
+def _configured_execution(options):
+    if len(options.config) != 1:
+        raise ValueError("specify --config only once")
+    if (
+        options.db is None
+        or options.artifact_root is None
+        or options.yaml is not None
+        or options.placement is not None
+        or options.deferral
+    ):
+        raise ValueError("--config requires ordinary Python SQLite run or resume with --artifact-root")
+    config = _read_config(options.config[0])
+    operation = local.run if options.command == "run" else local.resume
+    try:
+        report = operation(
+            options.source,
+            options.db,
+            config=config,
+            artifact_root=options.artifact_root,
+            workers=options.workers if options.workers is not None else 1,
+            max_attempts=options.max_attempts,
+        )
+        status = 0
+    except local.LocalRunIncomplete as exc:
+        report, status = exc.report, exc.returncode
+    print(json.dumps(report, separators=(",", ":")))
+    return status
 
 
 def _print_task_summary(report, heading):
@@ -238,6 +292,10 @@ def main(argv=None):
             )
         _add_artifact_root(command)
         _add_deferral(command)
+        command.add_argument(
+            "--config", metavar="FILE", action="append",
+            help="nonsecret UTF-8 JSON snapshot (schema and values; Python SQLite with --artifact-root)",
+        )
         command.add_argument(
             "--max-attempts", type=int, choices=(1,),
             help="stop after one attempt (SQLite object plans with one worker)",
@@ -436,7 +494,9 @@ def main(argv=None):
                 run.error("ordinary run requires SOURCE")
         elif len(options.retained) != 1 or any(
             getattr(options, option) is not None
-            for option in ("source", "yaml", "workers", "placement", "artifact_root", "max_attempts")
+            for option in (
+                "source", "yaml", "workers", "placement", "artifact_root", "max_attempts", "config",
+            )
         ):
             run.error("retained run requires exactly one name without ordinary run options")
     if options.command == "plan" and options.yaml is None and options.json:
@@ -483,6 +543,8 @@ def main(argv=None):
             2, "flow rerun: requires at least one task or asset seed (--task or --asset)\n"
         )
     try:
+        if getattr(options, "config", None) is not None:
+            return _configured_execution(options)
         if getattr(options, "deferral", False):
             # Refuse before reading alternate-route inputs or launching anything.
             if any(getattr(options, name, None) is not None for name in (

@@ -27,7 +27,10 @@ from pathlib import Path
 DIST = "rustflow_local_preview"
 TARGET = "x86_64-unknown-linux-gnu"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-PYTHON_MODULES = ("local.py", "_local_cli.py", "_local_worker.py", "_local_repair.py", "_local_object.py")
+PYTHON_MODULES = (
+    "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
+    "_local_repair.py", "_local_object.py",
+)
 NATIVE = "flow_sdk/_bin/flow-local"
 DEFERRAL_NATIVE = "flow_sdk/_bin/flow-local-deferral"
 DEFERRAL_FEATURE = "sqlite-deferral-package-candidate"
