@@ -74,7 +74,7 @@ def check_generation(directory, pins, case):
     return root, point, paths
 
 
-def browse(browser, url, run, root, point, paths, *, mixed=False):
+def browse(browser, url, run, root, point, paths, *, mixed=False, credential_probe=True):
     page = browser.new_page()
     reads = []
     allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths)}
@@ -90,7 +90,8 @@ def browse(browser, url, run, root, point, paths, *, mixed=False):
     page.route("**/*", allow_get)
     # A same-origin cookie is available to page navigation; catalog JSON
     # fetches must still omit it. This is a dummy value, not an actual secret.
-    page.context.add_cookies([dict(name="catalog-test", value="dummy", url=url)])
+    if credential_probe:
+        page.context.add_cookies([dict(name="catalog-test", value="dummy", url=url)])
     try:
         page.goto(url)
         expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
@@ -134,10 +135,11 @@ def browse(browser, url, run, root, point, paths, *, mixed=False):
         assert [target for _, target, _ in reads if "/pages/" in target] == [url + p for p in paths]
         assert sum(target == url + "catalog-v1.json" for _, target, _ in reads) == 1
         assert all(method == "GET" and target in allowed for method, target, _ in reads)
-        assert any(target == url and "catalog-test=dummy" in headers.get("cookie", "")
-                   for _, target, headers in reads)
+        if credential_probe:
+            assert any(target == url and "catalog-test=dummy" in headers.get("cookie", "")
+                       for _, target, headers in reads)
         assert all("cookie" not in headers and "authorization" not in headers
-                   for _, target, headers in reads if target.endswith(".json"))
+                   for _, target, headers in reads if not credential_probe or target.endswith(".json"))
     finally:
         page.close()
 

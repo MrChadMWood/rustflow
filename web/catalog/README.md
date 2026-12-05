@@ -46,11 +46,31 @@ PostgreSQL, inactive restores, or past as-of reads.
 
 ### Export one exact native consumption point
 
-On Linux, use the same exporter with a local operator-provisioned selection:
+On Linux, install the native `flow` from the **full exact RustFlow source
+tree** in a separate operator prefix, using a prepared pinned toolchain and
+locked offline Cargo inputs. The ordinary `rustflow-local-preview` wheel's
+`flow` is a different entry point and does not implement `catalog`:
+
+```sh
+cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
+  --bin flow --root "$OPERATOR_INSTALL"
+```
+
+Keep the two prefixes distinct and invoke the native executable by absolute
+path. This is a source-based local install, not a published Cargo crate or
+portable native release package. The native CLI embeds the four exact
+`web/catalog` frontend files; export stages them automatically, or checks
+that any preinstalled files are byte-identical. The ordinary wheel includes
+neither this exporter nor these static files. There is no maintained,
+redistributable native-operator/static-site package with target/library
+compatibility guarantees; the local native package smoke is a separate
+diagnostic and does not exercise this catalog route.
+
+Use the installed exporter with a local operator-provisioned selection:
 
 ```sh
 mkdir snapshot
-flow catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
+"$OPERATOR_INSTALL/bin/flow" catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
   --exact-consumption selection.json --json
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
@@ -102,6 +122,12 @@ artifact bytes, and the browser reads only the sealed GET-only generation.
 The input source revision and the root's selected native cut digest are
 different identities; neither is a global as-of query. Review the exported
 metadata before sharing a snapshot; static hosting supplies no access control.
+If separating export and hosting, copy the matching `index.html`,
+`catalog.js`, `source.js`, and `catalog.css`, the published `catalog-v1.json`,
+and the complete selected generation under `generations/`. Preserve all
+referenced relative paths and bytes. Do not serve the exporter, SQLite files,
+pin file, publisher lock, or any other operator inputs. No RustFlow process
+or wheel is needed on the static host.
 
 ### Read checks for one exact native version
 
@@ -175,35 +201,6 @@ Chromium uses only GETs from static HTTP after the DB and all fixture
 RustFlow processes are gone. Schema and lineage remain **Unknown**. The
 export reads metadata only: it does not find a latest version or verdict,
 read artifact data, or grant gate, execution, or recovery authority.
-
-### Private stopped-service consumption point
-
-There is no public consumption selector, configuration key or installed
-export route. The Linux source-built test harness owns the trusted pins for
-one input: deployment, accepted producer commit, materialization, output
-binding and coordinate, exact capture scope and source revision cut, and
-expected consumer invocation and operation. There is no discovery, latest
-fallback, or user-supplied config. `read_catalog_export_with_consumption`
-reads the selected run and input point together in one read-only SQLite
-transaction. The source revision bounds capture input selection; it is
-neither a consumer watermark nor a reusable catalog snapshot ID.
-
-The harness uses the normal SQLite static publisher and run page, not a
-separate page or detached evidence read. The test-only point is included in
-the run detail and therefore in `selected-native-sha256`. **Confirmed** means
-the native store retained a matching acceptance for that exact scoped input,
-selection and operation. **Unknown** means no exact scoped link was visible;
-it does not mean the input was unconsumed, pending, or safe to retry. An
-inconsistent point is refused, not rendered as Unknown. The publisher refuses
-a wrong binding or substitute cut before changing the destination.
-
-Only logical identities and digests are rendered, including the accepted
-consumer commit and outcome digest when confirmed. No destination receipt,
-changed-row count, artifact locator, configuration, or credentials are
-published. This is not an independent destination finality check and grants no
-write, dispatch, or recovery authority. The private projection is not a
-supported wire format. The fixture does not join backlog, empty/schema
-evidence, checks, archive, observations, or PostgreSQL.
 
 ### Read recovery evidence for one exact native invocation
 
@@ -766,6 +763,9 @@ M5 task.
 
 ## Focused checks
 
+- [Installed exact-consumption inspection](installed-consumption-fixture.md)
+  checks the separately installed native exporter and matching static files,
+  with a stock-wheel refusal control and no native source on the HTTP side.
 - [Private stopped-service capture point](capture-point-fixture.md) checks a
   retained original batch, a later completed-empty poll with scoped backlog,
   and exact destination confirmation in a separate GET-only Chromium fixture.
