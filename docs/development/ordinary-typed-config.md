@@ -106,9 +106,44 @@ invoking the consumer or accepting a consumer receipt.
 This cut is for unconfigured Python SQLite `run` and exact `resume` only.
 YAML, PostgreSQL, placement, deferral, retained launch and linked execution
 do not accept the option. Ordinary object-plan restrictions still apply,
-including no assets, deadlines or `all_done`. Definition/factory integration,
-first-class graph literal dispatch, and environment/secret references remain
-separate work.
+including no assets, deadlines or `all_done`. First-class graph literal dispatch
+and environment/secret references remain separate work.
+
+## Checked Definition/factory example (development only)
+
+[`ordinary_typed_config_definition.py`](../../tests/installed/ordinary_typed_config_definition.py)
+is a source-side example of a trusted factory, not a new config API. It builds
+a `DAG.definition` proposal for one `configuration.result → consume.config`
+edge. The factory takes the same checked `ConfigSnapshot` as the SDK. It uses
+the SDK's existing literal producer lowering against one fixed fixture module,
+validates the whole resulting source, and declares the two functions without
+running either body. It checks the Definition's tagged snapshot identity,
+producer/consumer bindings and lowered-source hash against the ordinary plan.
+Reordering the input fields yields the same proposal and plan. A proposal
+paired with different checked values is refused at the factory handoff.
+
+The installed process uses only the original, unmodified `dag.py` and the
+checked snapshot via `local.run`. The first invocation stops after accepting
+the JSON v1 producer. The CLI refuses a changed valid snapshot without changing
+the database or CAS or running the consumer. A fresh installed SDK process
+reconstructs the equivalent snapshot and exact lowered plan and resumes without
+the factory or Definition. The original run revision, JSON bytes and producer
+receipt are preserved. A second resume performs no additional attempt and
+passive `inspect` works after removing the source and disconnecting the CAS.
+
+The interface gap is at submission, not config validation: `DAG.definition`
+names Python implementations by module and qualified name and declares tagged
+bindings, ports and output contracts. Stock `local.run` accepts a path to a
+statically checked source module, not that Definition or a factory. The wheel
+does not ship `flow_sdk.authoring`. The example checks one matching edge and
+source pin; it does not translate the whole Definition (even the consumer's
+output is declared JSON in the proposal but returned inline in the local run).
+The proposal's source hash is not a retained native Definition identity. A
+supported bridge needs a checked lowering of implementations, bindings and
+output contracts with retained generated Definition/source provenance; resume
+must select original retained evidence, not run a current factory. General
+Definition execution, merge conflicts/source locations (R32-S19), resources,
+YAML, PostgreSQL and secret/environment lookups are not covered here.
 
 ## Earlier standalone CLI fixture
 
@@ -202,6 +237,10 @@ TMPDIR=/tmp/opencode /path/to/python -E -s -B \
   tests/installed/ordinary_typed_config_sdk.py /absolute/path/to/preview.whl
 TMPDIR=/tmp/opencode /path/to/python -E -s -B \
   tests/installed/ordinary_typed_config.py /absolute/path/to/preview.whl
+# The Definition example intentionally uses this checkout for authoring only.
+# Its fresh installed subprocesses use -I and never import that SDK.
+TMPDIR=/tmp/opencode PYTHONPATH="$PWD/python" /path/to/python -s -B \
+  tests/installed/ordinary_typed_config_definition.py /absolute/path/to/preview.whl
 ```
 
 The installed checks use clean venvs with no network or source SDK imports.
