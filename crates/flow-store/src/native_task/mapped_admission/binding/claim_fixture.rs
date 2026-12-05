@@ -261,7 +261,7 @@ fn laboratory(path: &Path) -> SqliteTaskStore {
          BEGIN SELECT RAISE(ABORT, 'invalid mapped lifecycle'); END;"
     ))
     .unwrap();
-    SqliteTaskStore::load(conn).unwrap()
+    SqliteTaskStore::load(conn, NativeSchema::Configured).unwrap()
 }
 
 fn empty_attempt(store: &SqliteTaskStore, id: &InvocationId) {
