@@ -2,9 +2,14 @@
 
 import argparse
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic_ns
 
 from tools import cross_host_fixture as fixture
+from tools.deployment_assignment import AssignmentPlan, LaunchAssignment, _key
+from tools.deployment_maintenance import ServiceRun
 
 
 # These reviews identify independently supplied capabilities. None is an
@@ -71,29 +76,21 @@ def restart_handoff(data, inputs, *, expected_source, plan_bytes):
             "restart_inputs": {"epochs": budgets, "reviews": dict(reviews)}, "no_redial": True}
 
 
-def check_replay(handoff, original, replayed, *, durable_binding, fresh_run):
-    """Compare sanitized snapshots before the fixture may exercise B's consumer.
+RECEIPT_KEYS = ("binding", "invocation", "object", "bundle_sha256", "receipt_sha256")
 
-    `durable_binding` comes from the old assignment store; `fresh_run` comes
-    from the completed maintenance barrier. The snapshots come independently
-    from the original native commit and the bounded native replay, respectively.
-    No receipt, route or version supplied here grants access or certifies a stop.
-    """
-    from tools.deployment_maintenance import ServiceRun
 
-    keys = ("binding", "invocation", "object", "bundle_sha256", "receipt_sha256")
-    fixture.fields(original, ("server_run", *keys), "original acceptance")
-    fixture.fields(replayed, ("server_run", "sql_starts", "object_requests", *keys), "native replay")
+def _check_original(handoff, original, durable_binding, fresh_run):
+    fixture.fields(original, ("server_run", *RECEIPT_KEYS), "original acceptance")
     scopes = handoff["producer"]["assignment_plan"]["scope_refs"]
     fixture.require(type(original["binding"]) is list and type(durable_binding) is tuple
                     and len(durable_binding) == 4 and tuple(original["binding"]) == durable_binding
+                    and all(_key(key) for key in durable_binding)
                     and durable_binding[:2] == (scopes["namespace"], scopes["incarnation"]),
                     "original binding differs from durable old assignment")
     pg = handoff["shared"]["postgres_refs"]
     generation = handoff["recovery"]["assignment_plan"]["scope_refs"]["server_run"]
-    fixture.require(fresh_run == ServiceRun(pg["allocation"], pg["cluster"], generation)
-                    and original["server_run"] == scopes["server_run"]
-                    and replayed["server_run"] == generation != original["server_run"],
+    fixture.require(type(fresh_run) is ServiceRun and fresh_run == ServiceRun(pg["allocation"], pg["cluster"], generation)
+                    and original["server_run"] == scopes["server_run"] != generation,
                     "replay did not observe the confirmed fresh service generation")
     pin = fixture.fields(original["object"], ("bucket", "key", "version", "bytes", "sha256"), "original object")
     fixture.require(pin["bucket"] == handoff["shared"]["object_refs"]["bucket"],
@@ -105,11 +102,116 @@ def check_replay(handoff, original, replayed, *, durable_binding, fresh_run):
         fixture.digest(value, "original native identity")
     fixture.require(original["invocation"] == handoff["producer"]["invocation"],
                     "replay must name the original producer invocation")
-    fixture.require(all(replayed[k] == original[k] for k in keys) and type(replayed["object"]["bytes"]) is int,
+    return generation
+
+
+def check_replay(handoff, original, replayed, *, durable_binding, fresh_run):
+    """Compare independently retained and freshly replayed native snapshots.
+
+    `durable_binding` comes from the old assignment store; `fresh_run` comes
+    from the completed maintenance barrier. No snapshot grants access or
+    certifies a stop.
+    """
+    generation = _check_original(handoff, original, durable_binding, fresh_run)
+    fixture.fields(replayed, ("server_run", "sql_starts", "object_requests", *RECEIPT_KEYS), "native replay")
+    fixture.require(replayed["server_run"] == generation, "replay did not observe the confirmed fresh service generation")
+    fixture.require(all(replayed[k] == original[k] for k in RECEIPT_KEYS) and type(replayed["object"]["bytes"]) is int,
                     "replay did not confirm the original invocation, commit, receipt, bundle and version pin")
     starts = fixture.fields(replayed["sql_starts"], ("discovery", "replay"), "recovery starts")
     fixture.require(all(type(v) is int and v == 1 for v in starts.values()) and replayed["object_requests"] == [],
                     "recovery must be metadata-only with exactly one start per owner; no redial")
+
+
+@dataclass(frozen=True)
+class ConfiguredRecovery:
+    """B's operator-owned identity and fixed adapter, never decoded from input."""
+
+    identity: dict
+    replay_original: Callable[[int, tuple[str, str, str, str]], dict | None]
+
+
+def select_replacement(data, inputs, *, expected_source, plan_bytes, expected_plan, expected_revision,
+                       decision_bytes, configured_decision_pin, configured_caller,
+                       original, durable_binding, fresh_run, recovery):
+    """Join the B-local decision to one fresh recovery; return metadata only.
+
+    Trusted operator inputs are separate from the candidate plan/decision:
+    source, lowered identity, exact byte pins, B-local recovery adapter and
+    its configured identity, old durable binding/receipt and confirmed epoch.
+    The synchronous adapter must use the original lookup and the debit's
+    absolute cutoff, with one discovery and one replay start, no redial.
+    This fixture verifies the adapter's report; it is not the SQL adapter,
+    the registration issuer, an authentication mechanism or a launch API.
+    """
+    handoff = restart_handoff(data, inputs, expected_source=expected_source, plan_bytes=plan_bytes)
+    fixture.require((handoff["shared"]["plan"], handoff["shared"]["revision"]) == (expected_plan, expected_revision),
+                    "retained plan differs from the independently expected plan identity")
+    generation = _check_original(handoff, original, durable_binding, fresh_run)
+    # Snapshot the checked prior evidence before calling out to recovery.
+    original = json.loads(json.dumps(original))
+    pin = fixture.digest(configured_decision_pin, "configured B decision pin")
+    fixture.require(type(decision_bytes) is bytes and 0 < len(decision_bytes) <= 4096
+                    and fixture.sha256_id(decision_bytes) == pin, "B decision differs from the configured pin")
+    try:
+        decision = json.loads(decision_bytes, object_pairs_hook=fixture.no_duplicates)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid B decision record") from None
+
+    consumer, reader = handoff["consumer"], handoff["recovery"]
+    scopes = consumer["assignment_plan"]["scope_refs"]
+    pg = handoff["shared"]["postgres_refs"]
+    expected_caller = {"host": reader["host"], "bindings": reader["bindings"],
+                       "route_review": reader["route_reviews"]["recovery-postgres"],
+                       "caller_review": handoff["restart_inputs"]["reviews"]["replacement-receipt-caller"]}
+    fixture.require(type(configured_caller) is ConfiguredRecovery and configured_caller.identity == expected_caller
+                    and callable(configured_caller.replay_original),
+                    "no matching configured B recovery caller")
+    selection = {
+        "plan_sha256": expected_plan, "invocation": consumer["invocation"],
+        "predecessors": consumer["predecessors"], "decoder_sha256": consumer["installation"]["decoder_origin"],
+    }
+    fixture.fields(decision, ("source", "host", "scope", "sdk", "install_review", "selection", "recovery_caller",
+                              "original_binding", "original_receipt_sha256", "registration_review"), "B decision")
+    registration = fixture.fields(decision["selection"], (*selection, "worker"), "B registration selection")
+    scope = decision["scope"]
+    fixture.require(type(scope) is dict and scope == {
+        **scopes, "allocation": pg["allocation"], "cluster": pg["cluster"], "database": pg["database"],
+        "system_identifier": handoff["db_host_owner"]["system_identifier"],
+        "database_oid": handoff["db_host_owner"]["database_oid"],
+    } and type(scope["system_identifier"]) is int and type(scope["database_oid"]) is int,
+                    "B decision differs from the confirmed fresh service scope")
+    fixture.require(decision["source"] == expected_source and decision["host"] == consumer["host"]
+                    and decision["sdk"] == handoff["shared"]["sdk"]
+                    and decision["install_review"] == consumer["installation"]["install_review"]
+                    and decision["registration_review"] == handoff["restart_inputs"]["reviews"]["retained-plan-selection"]
+                    and all(registration[k] == v for k, v in selection.items())
+                    and type(registration["predecessors"]) is int and _key(registration["worker"]),
+                    "B registration differs from the reviewed retained selection")
+    fixture.require(decision["recovery_caller"] == expected_caller, "B decision names a different recovery caller")
+    fixture.require(decision["original_binding"] == original["binding"]
+                    and decision["original_receipt_sha256"] == original["receipt_sha256"],
+                    "B decision does not bind the original accepted receipt")
+
+    params = reader["assignment_plan"].copy()
+    plan = AssignmentPlan(**params.pop("scope_refs"), **params)
+    # Fixture-side admission check, not a new debit or reusable recovery API.
+    # The epoch gate must still hold when the existing one-shot caller starts.
+    fixture.require(type(recovery) is LaunchAssignment and recovery._store._plan == plan
+                    and recovery._store._epoch_guard is not None and recovery.slot == reader["slot"]
+                    and recovery.commit != durable_binding[-1], "require the distinct fresh B recovery debit")
+
+    def replay():
+        recovery._store._require_debit(recovery)
+        return configured_caller.replay_original(recovery.cutoff_ns, durable_binding)
+
+    replayed = recovery.start_caller(replay)
+    fixture.require(monotonic_ns() < recovery.cutoff_ns, "B recovery evidence arrived after the cutoff")
+    check_replay(handoff, original, replayed, durable_binding=durable_binding, fresh_run=fresh_run)
+    return {
+        "live_ready": False, "launch_permitted": False, "host": consumer["host"], "server_run": generation,
+        "decision_sha256": pin, "slot": consumer["slot"], "selection": registration,
+        "original": original,
+    }
 
 
 def example_inputs(data):

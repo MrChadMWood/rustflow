@@ -83,17 +83,50 @@ that confirmation. The current `SqlEpochAdmission` reuses one template across
 epochs; the projected heterogeneous stage plans are **not** templates to
 install in that root, nor permission to create ungated local grants.
 
-For the positive restart case, use the old `read_binding` and the observed
-fresh `ServiceRun` (instance = PostgreSQL allocation) to supply `check_replay`
-with independent original and replayed native snapshots. Compare the same invocation, attempt, commit,
-bucket/key/version, byte count, digest, canonical bundle and receipt digests.
-Capture all startup attempts and object operations, not just successful
-exchanges: one discovery and one replay start, zero object requests in
-recovery. Only a confirmed exact replay can proceed to the separate consumer
-case. Missing receipt or a mismatch stops the fixture without a producer
-repeat, a resend, a recovery redial, a latest GET or a fresh acceptance. No
-digest or snapshot replaces the native receipt lookup, the live barrier, or
-B's exact-version wire observation before the consumer body.
+### Checked replacement selection (no launch)
+
+`tools.cross_host_restart.select_replacement` is an in-process fixture check,
+not a CLI command. It joins these separately supplied inputs:
+
+| Input | Custody and check |
+| --- | --- |
+| Restart preflight inputs, retained plan bytes, independently expected source, raw plan digest and lowered revision | Repeat preflight and compare both plan identities. Rehashing a substituted plan and rewriting its metadata cannot change the independent expectation. |
+| B's decision bytes and SHA-256 pin from trusted B-local configuration | The exact JSON record has `source`, `host`, `scope`, `sdk`, `install_review`, `selection`, `recovery_caller`, `original_binding`, `original_receipt_sha256` and `registration_review`. `scope` is allocation, cluster, database name/OID, system identifier, deployment namespace/incarnation and fresh server run. `selection` is `plan_sha256`, `invocation`, acknowledged `worker`, `predecessors` and `decoder_sha256`. The pin must come from an authorized decision about this exact retained selection and receipt, never from hashing a request at admission. A forwarded A registration ACK is not a B decision. |
+| `ConfiguredRecovery`, fresh `ServiceRun` and distinct fresh slot-2 recovery debit | The trusted adapter and its B-local identity are configured together. The identity is the B host, the three recovery binding references (launcher, discovery, replay), the recovery PostgreSQL route review and caller review. A matching label in the decision does not select an adapter. The service owner supplies the generation; the debit must be live under the corresponding epoch gate. |
+| Original typed durable binding and prior acceptance snapshot | Read the old assignment's `(namespace, incarnation, attempt, commit)` using `read_binding`; obtain the prior native acceptance independently of the decision and recovery. The snapshot has `server_run`, `binding`, `invocation`, `object` (`bucket`, `key`, `version`, `bytes`, `sha256`), `bundle_sha256` and `receipt_sha256`. |
+
+After these checks, the existing one-shot admission calls only the configured
+adapter with the old binding and the original B-local monotonic cutoff. The
+adapter returns the same snapshot shape with the observed fresh generation
+and trace fields `sql_starts` (`discovery: 1, replay: 1`) and
+`object_requests` (empty). Count all startup attempts, not just successful
+connections; use `inventory::reopen` and `PreparedOrdinary::replay` on the
+original operation. The recovery debit's own commit is not a lookup key.
+`check_replay` compares all original identities. Missing, late, stale or
+different evidence cannot yield a selection, repeat the producer, redial,
+resend acceptance or fall back to a latest GET.
+
+Success returns B's host, fresh server run, slot **1**, decision digest,
+checked selection and exact original snapshot, with both `live_ready` and
+`launch_permitted` false. It carries no worker debit, credentials, ports or
+registration authority. A pin verifies bytes against trusted configuration;
+it cannot prove how the issuer obtained the decision, how the adapter measured
+its report, or that the live epoch remains open after the check.
+
+Run the focused offline positive and refusals:
+
+```sh
+python3 -B -m unittest -v tools.tests.test_cross_host_restart.ReplacementSelection
+```
+
+The example plan and identities, prior receipt, B decision and replay report
+are disposable synthetic inputs. The tests use real local durable bindings,
+the epoch/debit gate with scripted owner observations, a one-use recovery
+callback, and `start_preselected` with an in-process receiver that checks the
+durable selection and queued private frame. No worker, native registration,
+network recovery, database, provider or live maintenance operation occurs in
+these tests. The handoff is checked before the inert worker boundary, not a
+qualification of the host or adapter.
 
 The disposable PostgreSQL peer observer can check the native restart portion
 locally using the container-compatible `flow-local` test binary and the
@@ -102,8 +135,14 @@ That uses a test byte source and local peers. The installed HTTPS fixture
 checks decoy/latest versus original-version selection separately. Neither
 establishes independent-host recovery or their joined behavior. A real run
 still needs the independent host allocations, route/role and installation
-evidence, reviewed B-local recovery and retained-selection bindings, and
-authorized service/publisher lifecycle control.
+evidence, B's reviewed bounded TLS recovery adapter, a registration issuer
+authorized to verify the native retained graph/codec pins and acknowledge
+B's exact worker without reinstalling the plan, and authorized
+service/publisher lifecycle control. The checked fixture does not supply
+those actors. Budget any issuer or registration-verification SQL starts
+separately from the projected recovery, consumer and A allowances; do not
+borrow those starts. Keep both the epoch gate and B's exact-version wire
+observation before the actual consumer body.
 
 ## Inputs and scope
 
@@ -257,4 +296,4 @@ separate host provisioning and runtime origin, cross-machine routes and trust
 to the same PostgreSQL, versioned storage and publication endpoint, and B's
 recovery/consumption after A is unavailable without shared producer mounts or
 credentials. A same-host Compose run cannot establish those claims. This
-handoff was exercised offline only.
+replacement-selection handoff was exercised offline only.
