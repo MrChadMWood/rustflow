@@ -26,7 +26,7 @@ use std::{
 #[cfg(target_os = "linux")]
 mod atomic;
 #[cfg(target_os = "linux")]
-mod selected;
+pub(super) mod selected;
 
 // Use the same name for the sensor and source: the two revisions are still
 // independent. The fixture is a trusted in-process evaluator, not a runner.

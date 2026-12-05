@@ -1,16 +1,24 @@
 //! Join the native typed timer producer and independently issued sensor
-//! selection on one fresh store. No load claim or dispatch.
+//! selection on one fresh store, optionally through mapped reconciliation.
 
 use super::*;
 use crate::native_task::{
+    CatalogConsumptionEvidence, CatalogConsumptionSelection, CatalogExactCheckSelection,
     FORMAT_VERSION, Fence, InvocationId, LossPolicy, read_invocation,
-    trigger::sensor_fixture::{
-        gated_root::Load,
-        selection::{ObservationWindow, SelectedEvaluator, SelectionInput, authority},
+    trigger::{
+        journey::selected::pinned_load::atomic_handoff::{exact_version, fresh_writer},
+        sensor_fixture::{
+            gated_root::Load,
+            selection::{ObservationWindow, SelectedEvaluator, SelectionInput, authority},
+        },
     },
 };
 use flow_model::{
-    native_consumption::{ProtectedConsumptionIntent, protected_admission},
+    check::Verdict,
+    native_consumption::{
+        ConsumptionReconciliationHistory, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
+        protected_admission,
+    },
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
     protected_admission::{StableKey, WriteScope},
 };
@@ -80,6 +88,22 @@ fn offer(
 
 #[test]
 fn fresh_format77_timer_capture_admits_only_original_sensor_root() {
+    exercise(false);
+}
+
+#[test]
+#[ignore = "run with the mapped orders_merge_split_roles launcher in sensor-timer-reconcile mode"]
+fn fresh_format77_timer_capture_reconciles_original_checked_load() {
+    assert_eq!(rustix::process::geteuid().as_raw(), 0);
+    assert_eq!(
+        fs::read_to_string("/merge-fixture").unwrap(),
+        "sensor fresh writer\n"
+    );
+    assert!(std::env::var_os("RUSTFLOW_TEST_SENSOR_RECONCILE").is_some());
+    exercise(true);
+}
+
+fn exercise(reconcile: bool) {
     assert_eq!(FORMAT_VERSION, 70);
     let scratch = Scratch::new("fresh-capture-sensor");
     let path = scratch.path().join("native.sqlite");
@@ -298,6 +322,8 @@ fn fresh_format77_timer_capture_admits_only_original_sensor_root() {
     )
     .unwrap();
     let (intent, admission) = load_operands(&selection, &writes);
+    let required_check = reconcile.then(|| exact_version::required_check(original));
+    let pass = reconcile.then_some(exact_version::PASS);
     let load = Load {
         deployment: &deployment,
         trigger: SENSOR,
@@ -305,7 +331,7 @@ fn fresh_format77_timer_capture_admits_only_original_sensor_root() {
         recipe: &recipe,
         intent: &intent,
         admission: &admission,
-        required_check: None,
+        required_check: required_check.as_ref(),
     };
     let cut = CatalogTaskCut {
         task: "load-original-orders".into(),
@@ -481,22 +507,43 @@ fn fresh_format77_timer_capture_admits_only_original_sensor_root() {
         .unwrap();
     assert_ne!(corrected_selection.digest(), selection.digest());
     let (corrected_intent, corrected_admission) = load_operands(&corrected_selection, &writes);
+    let corrected_check = reconcile.then(|| {
+        exact_version::required_check(&corrected_selection.batches()[0].batch.materializations[0])
+    });
     let substitute = Load {
         recipe: &corrected_recipe,
         intent: &corrected_intent,
         admission: &corrected_admission,
+        required_check: corrected_check.as_ref(),
         ..load
     };
-    assert!(is_conflict(substitute.admit(&mut store, &key)));
+    if reconcile {
+        exact_version::prepare(
+            &mut store,
+            &cas,
+            &root.id,
+            &key,
+            load,
+            &corrected_recipe.as_request(),
+        );
+    }
+    assert!(is_conflict(
+        substitute.admit_with_check(&mut store, &key, pass)
+    ));
     assert!(store.lookup_trigger_run(SENSOR, &key).unwrap().is_none());
     assert!(read_invocation(&store.conn, &root.id).unwrap().is_none());
-    assert_eq!(load.admit(&mut store, &key).unwrap(), root.id);
+    assert_eq!(
+        load.admit_with_check(&mut store, &key, pass).unwrap(),
+        root.id
+    );
     drop(store);
 
-    assert!(matches!(
-        SqliteTaskStore::open_read_only(&path),
-        Err(CommandError::Format)
-    ));
+    if !reconcile {
+        assert!(matches!(
+            SqliteTaskStore::open_read_only(&path),
+            Err(CommandError::Format)
+        ));
+    }
     let reader = SqliteTaskStore::open_sensor_fixture(&path, true).unwrap();
     assert_original(&reader);
     assert_eq!(
@@ -563,8 +610,15 @@ fn fresh_format77_timer_capture_admits_only_original_sensor_root() {
         .unwrap(),
         sensor_receipt
     );
-    assert!(is_conflict(substitute.admit(&mut replay, &key)));
-    assert_eq!(load.admit(&mut replay, &key).unwrap(), root.id);
+    assert!(is_conflict(substitute.admit_with_check(
+        &mut replay,
+        &key,
+        pass
+    )));
+    assert_eq!(
+        load.admit_with_check(&mut replay, &key, pass).unwrap(),
+        root.id
+    );
     assert_unconsumed(&replay);
     let counts: (i64, i64, i64, i64, i64, i64) = replay
         .conn
@@ -588,7 +642,7 @@ fn fresh_format77_timer_capture_admits_only_original_sensor_root() {
             },
         )
         .unwrap();
-    assert_eq!(counts, (1, 1, 2, 3, 0, 0));
+    assert_eq!(counts, (1, 1, 2, if reconcile { 8 } else { 3 }, 0, 0));
     println!(
         "FRESH_FORMAT77_CAPTURE_SENSOR occurrence={} commit={} source={} cut={} member={} schema={} reader={} selection={} request={} root={} load_attempts=0",
         occurrence.evaluation_id,
@@ -601,5 +655,153 @@ fn fresh_format77_timer_capture_admits_only_original_sensor_root() {
         selection.digest(),
         key,
         root.id.run,
+    );
+    drop(replay);
+    if !reconcile {
+        return;
+    }
+
+    let record = fresh_writer::check(&path, &root, &key, load, &cas, ROWS).unwrap();
+    // All native writers, the destination writer and the independent peers
+    // have exited/dropped. Inspect the same file, not a restored or relabelled DB.
+    let database_digest = || {
+        // A read-only SQLite open can create an empty WAL for coordination.
+        // The last writer already checkpointed, so require no WAL frames.
+        match fs::metadata(path.with_extension("sqlite-wal")) {
+            Ok(wal) => assert_eq!(wal.len(), 0),
+            Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
+        }
+        blob_digest(&fs::read(&path).unwrap())
+    };
+    let before = database_digest();
+    let reader = SqliteTaskStore::open_sensor_fixture(&path, true).unwrap();
+    assert_original(&reader);
+    assert_eq!(reader.lookup(SENSOR_COMMIT).unwrap(), Some(sensor_receipt));
+    assert_eq!(reader.trigger_cursor(TRIGGER).unwrap(), timer_cursor);
+    assert_eq!(reader.trigger_cursor(SENSOR).unwrap(), sensor_head);
+    assert_eq!(reader.checkpoint(SOURCE).unwrap(), corrected_head);
+    assert_eq!(
+        reader
+            .lookup_consumption_reconciliation(&root.id)
+            .unwrap()
+            .as_ref(),
+        Some(&record)
+    );
+    assert_eq!(reader.inspect_held_consumption(&root.id).unwrap(), None);
+    assert_eq!(record.original.intent, intent);
+    assert_eq!(record.original.hold.writes, writes);
+    let chosen = CatalogConsumptionSelection {
+        deployment: deployment.clone(),
+        capture: recipe,
+        producer_commit: completion.commit.clone(),
+        consumer_invocation: root.id.clone(),
+        operation: intent.operation().into(),
+    };
+    let invocations = std::slice::from_ref(&root.id);
+    let (load_run, points, point) = reader
+        .read_catalog_export_with_consumption(&root.id.run, &[], &[], invocations, &chosen)
+        .unwrap();
+    let [load_task] = load_run.tasks.as_slice() else {
+        panic!("expected one reconciled load task");
+    };
+    let [Some(load_point)] = points.as_slice() else {
+        panic!("expected exact reconciled invocation evidence");
+    };
+    assert_eq!(load_task.attempts.len(), 1);
+    assert_eq!(load_task.receipt, record.result.receipt);
+    assert_eq!(load_point.accepted.as_ref(), Some(&record.result.receipt));
+    assert!(load_point.recovery_hold.is_none());
+    assert_eq!(point.producer_receipt, receipt);
+    assert_eq!(point.materialization, *original);
+    assert_eq!(point.input_selection_digest, selection.digest());
+    let CatalogConsumptionEvidence::Confirmed(confirmed) = point.evidence else {
+        panic!("expected confirmed original input");
+    };
+    assert_eq!(confirmed.consumer_receipt, record.result.receipt);
+    assert_eq!(confirmed.confirmation, record.confirmation);
+    assert_eq!(record.confirmation.applied(), original_ids);
+    assert_eq!(record.confirmation.changed_rows(), 0);
+    let crossed = CatalogConsumptionSelection {
+        consumer_invocation: timer_root.id.clone(),
+        ..chosen
+    };
+    assert!(is_conflict(reader.read_catalog_export_with_consumption(
+        &root.id.run,
+        &[],
+        &[],
+        invocations,
+        &crossed,
+    )));
+
+    for (subject_commit, member, verdict) in [
+        (
+            completion.commit.as_str(),
+            &original.id,
+            Some(Verdict::Pass),
+        ),
+        (CORRECTION, &corrected_ids[0], None),
+    ] {
+        let (_, _, check) = reader
+            .read_catalog_export_with_exact_check(
+                &root.id.run,
+                &[],
+                &[],
+                invocations,
+                &CatalogExactCheckSelection {
+                    subject_commit: subject_commit.into(),
+                    materialization_id: member.clone(),
+                    evaluation_commit: exact_version::PASS.into(),
+                },
+            )
+            .unwrap();
+        let (materialization, Some((evaluation, checks))) = check.unwrap() else {
+            panic!("expected selected materialization and original evaluator");
+        };
+        assert_eq!(&materialization.id, member);
+        assert_eq!(evaluation.completion.commit, exact_version::PASS);
+        assert_eq!(checks.len(), usize::from(verdict.is_some()));
+        if let Some(verdict) = verdict {
+            assert_eq!(checks[0].verdict, verdict);
+            assert_eq!(checks[0].subject, original.check_subject());
+            assert_eq!(
+                checks[0].contract,
+                required_check.as_ref().unwrap().contract
+            );
+        }
+    }
+    assert!(
+        reader
+            .plan_pending_capture_inputs(&pending_scan)
+            .unwrap()
+            .batches()
+            .is_empty()
+    );
+    let unrelated = reader
+        .plan_pending_capture_inputs(&CaptureSelectionRequest {
+            consumer: "independent-orders-loader",
+            ..pending_scan
+        })
+        .unwrap();
+    assert_ne!(unrelated.scope(), intent.scope());
+    assert_eq!(unrelated.batches(), selection.batches());
+    let pending_correction = reader
+        .plan_pending_capture_inputs(&CaptureSelectionRequest {
+            exact_inputs: None,
+            ..corrected_recipe.as_request()
+        })
+        .unwrap();
+    assert_eq!(pending_correction.batches(), corrected_selection.batches());
+    drop(reader);
+    assert_eq!(database_digest(), before);
+    println!(
+        "FRESH_FORMAT77_TIMER_SENSOR_RECONCILED producer={} input={} result={} check={} sensor={} selection={} load={} receipt={} passive_exact=true correction=unknown independent_consumer=pending",
+        completion.commit,
+        original.id,
+        original.check_subject().result_id,
+        exact_version::PASS,
+        SENSOR_COMMIT,
+        selection.digest(),
+        record.result.receipt.completion.commit,
+        record.confirmation.receipt_digest(),
     );
 }

@@ -501,3 +501,57 @@ in-process, not an installed authentication path. Any installed same-store
 successor still needs a reviewed common provisioning and authority boundary
 and its own exact installed check. Do not route the stock or private installed
 scheduler to format 77 based on this test.
+
+### Fresh same-store checked load and reconciliation (mapped Linux fixture)
+
+The `--sensor-timer-reconcile` fixture runs the same typed-timer producer and
+owner-selected sensor builder with an exact PASS requirement. It then hands
+that store, admitted root, retained recipe, and original CAS to the existing
+[mapped writer and reconciliation fixture](scopes/store.md#scoped-reconciliation-of-the-fresh-sensor-no-op).
+It does not copy an input from the installed timer or take an old hold,
+database, or receipt. The later correction is accepted with identical bytes
+but a different materialization and schema. Its exact recipe cannot replace the
+original, and the original evaluation has no verdict for the corrected result.
+
+Run as a non-root Linux user with subordinate UID/GID mappings, from the
+source checkout. Use one isolated offline build lane and a short private
+`TMPDIR`:
+
+```sh
+scratch=$(mktemp -d /tmp/opencode/rf-timer-load.XXXXXX)
+export CARGO_TARGET_DIR="$scratch/target" TMPDIR="$scratch/tmp"
+mkdir "$TMPDIR"
+cargo build --offline --locked -j1 -p flow-runtime --example sensor_fresh_writer \
+  --features sensor-fresh-writer-fixture
+cargo test --offline --locked -j1 -p flow-store --lib --no-run \
+  --message-format=json >"$scratch/test-build.json"
+fixture=$(python3 -c \
+  'import json,sys; [path]=[x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable") and x["target"]["name"]=="flow_store"]; print(path)' \
+  <"$scratch/test-build.json")
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-timer-reconcile \
+  "$CARGO_TARGET_DIR/debug/examples/sensor_fresh_writer"
+```
+
+Retain the source revision, the staged executable hashes and the test
+transcript. `FRESH_FORMAT77_CAPTURE_SENSOR` is the pre-dispatch check;
+`SENSOR_FRESH_ZERO_ROW` and `SENSOR_ORIGINAL_RECONCILED` show the lost reply and
+original recovery. `FRESH_FORMAT77_TIMER_SENSOR_RECONCILED` is emitted only
+after reopening the same file read-only. The native exact catalog readers
+compare the original timer receipt, materialization/result, evaluation and
+selection with the confirmed load; the native history reader compares the
+original reconciliation record. The main database bytes must stay unchanged
+and there must be no WAL frames (SQLite can create an empty WAL on read-only
+open). The timer cursor, sensor cursor and source
+checkpoint stay distinct and unchanged by the load. An independent consumer
+still sees the original input pending at the same cut. Exact reconciliation
+replay does not invoke the destination again or append a second outbox entry.
+
+This is passive **native** inspection after the writer and operator processes
+stop, not a static publication. The exact capture/check and exact consumption
+exporter commands use the stock read-only opener; they have no format-77 entry.
+The opt-in format-77 held reader is a live-hold pin check, not a stopped
+catalog exporter. Do not open this database with the stock exporter or package
+it. No installed or production route, browser generation, or release
+qualification is demonstrated here.

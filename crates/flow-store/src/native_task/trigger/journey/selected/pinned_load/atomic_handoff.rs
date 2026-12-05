@@ -8,8 +8,8 @@ use flow_model::{
     result_bundle::CheckSlot,
 };
 
-mod exact_version;
-mod fresh_writer;
+pub(in crate::native_task::trigger) mod exact_version;
+pub(in crate::native_task::trigger) mod fresh_writer;
 mod gated_worker;
 mod role_association;
 mod split_role_entry;
@@ -312,7 +312,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
         );
     } else if let Some((_, cas)) = version_check {
         if fresh_writer {
-            fresh_writer::check(path, root, key, load, cas);
+            let _ = fresh_writer::check(path, root, key, load, cas, BATCH_BYTES);
         } else {
             exact_version::check_fresh_fence(path, root, key, load, cas);
         }
@@ -329,7 +329,7 @@ fn counts(store: &SqliteTaskStore, root: &InvocationId) -> (i64, i64, i64, i64) 
     store
         .conn
         .query_row(
-            "SELECT (SELECT count(*) FROM trigger_logical_run),
+            "SELECT (SELECT count(*) FROM trigger_logical_run WHERE run_id = ?1),
                 (SELECT count(*) FROM invocation WHERE run = ?1),
                 (SELECT count(*) FROM declared_write WHERE run = ?1),
                 (SELECT count(*) FROM attempt WHERE run = ?1)",
