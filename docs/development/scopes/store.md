@@ -1379,19 +1379,58 @@ original occurrence. Reopen resolves the original receipt without CAS or a
 second evaluation, and a consumer that loses the first logical-run ACK resumes
 from the same ordered durable intents.
 
-This is private prepared-result and transaction evidence, not installed
-execution: the fixture supplies the definition and observation pins rather than
-authenticating an installation or reading a production feed. The lower-level
-format-77 tests are not a deployment authority. Before exposing a fresh sensor
-writer, decide which deployment-scoped principal can issue and retain the exact
-evaluator definition/invocation, historical feed windows and full cursor, and
-request allowance; how native admission verifies that principal and fences old
-selection authority on a definition or policy change; and how original
-selection evidence and artifact custody survive an uncertain completion.
-Fresh success must require that checked attachment and prevent detached
-acceptance from bypassing it for a managed sensor. Historical replay must
-resolve the original commitment without consulting current policy. No installed,
-public, or PostgreSQL sensor acceptance is enabled.
+The private lifecycle fixture models a single native admission owner for one
+`(namespace, deployment incarnation, trigger)`. The candidate issuer is the
+trusted local deployment owner, the role that already selects the producer and
+owns the trigger slot in the [private outcome hook](../native-task-commands.md#private-sqlite-outcome-hook).
+That hook does not grant sensor authority. A deployment must explicitly
+authorize the owner and give its native process exclusive control of managed
+sensor admission. Neither a worker registration, a live attempt fence, a
+published catalog cut, nor possession of historical evidence grants that role.
+
+The fixture's enabling contract is one current grant or an explicitly vacant
+head, with a monotonic issuance generation included in the invocation's input
+commitment. Issue a checked selection only into a vacant head; revoke by
+comparing the exact current invocation. Changing the definition or policy
+requires revoking the exact prior grant before issuing its replacement. A
+delayed revoke cannot revoke the replacement. The worker supplies a fenced
+invocation and result, not the authority head or policy. Keep the head stable
+from selection comparison until the native completion transaction commits;
+checking it and then releasing the owner before the write would permit a
+revocation race. Revocation refuses fresh acceptance, not just new claims. It
+does not cancel code, invalidate an already committed receipt, or establish
+that external effects did not occur.
+
+For deployment, the owner must durably retain each immutable issue record
+(generation and the full original checked selection inputs) before
+publishing that grant, and persist the exact current head or vacancy and its
+generation high-water mark before acknowledging the transition. Serialize
+issue, revoke, and completion across the entire native write and exclude any
+previous owner before admitting a successor. On startup, missing, ambiguous,
+or unauthenticated head evidence is not an initial vacancy. Keep the historical
+records and any necessary artifact custody through uncertain completion; do
+not infer safe retry from a revocation. Resolve an original receipt with the
+historical issuance, exact original command and canonical bundle, never with
+current policy. The managed entry must not expose raw store access, the
+lower-level format-77 completion fixture, or detached trigger acceptance as
+alternate write paths.
+
+`revoked_sensor_binding_cannot_accept_but_original_receipt_replays` exercises
+this interface in one process. Generation 1 is accepted at revision 0.
+Generation 2's live fence and still-current revision-1 cursor do not authorize
+a write after revocation, including after SQLite reopen. Generation 3 uses a
+replacement evaluator definition at that same cursor and occurrence. Its
+published-but-unapproved request and an ordinary completion without the
+attachment are refused; the checked request advances to revision 2 and adds
+exactly one intent and outbox event. The old receipt resolves with the original
+generation after removal of its result object. A substituted generation
+conflicts; replay adds no attempts, cursor updates, intents or events.
+
+Only the native acceptance evidence survives the SQLite reopen in this test;
+the trusted fixture retains the authority state and historical inputs in
+process. It does not authenticate an installed evaluator or implement durable
+authority publication, startup fencing or a production feed. No installed,
+public, multi-owner, restore, or PostgreSQL sensor acceptance is enabled.
 
 These delivery primitives do not run a sensor or dispatcher, establish execution
 or external-effect success, or implement reset or retention. They do not activate the legacy
