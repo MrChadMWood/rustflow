@@ -850,3 +850,35 @@ M5 task.
   writer only to prepare the disposable database and archive; the export path
   is read-only. This verifies reader pinning while the generation files remain
   available; it establishes no retention window or compaction authority.
+
+### Private stopped schema and transform fixture
+
+Build the Linux capture fixture into a private Cargo target, then pass its
+test executable (the `local_capture_inbox-…` path printed by Cargo) to the
+browser check:
+
+```sh
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox --no-run
+RUSTFLOW_TEST_SCHEMA_SQLITE3=/absolute/path/to/sqlite3 \
+PLAYWRIGHT_CHROMIUM_EXECUTABLE=/absolute/path/to/prepared/chromium \
+python3 -B web/catalog/native_transform_browser_test.py /path/to/local_capture_inbox-…
+```
+
+The harness consumes a trusted in-process fixture projection of the original
+accepted batch (source cut 1, reopened at head 3). It stages ordinary v1 asset
+pages with the existing fixture publisher after the disposable native SQLite,
+CAS, source export and warehouse snapshot are gone. Chromium follows the
+reported OpenLineage `JobEvent` declaration from the target schema point to
+the exact landing materialization, then follows the supplied capture window
+to the source snapshot. Each has its own verified schema ID. The target version
+is a schema observation of a sealed file, not an accepted target materialization.
+There is no destination write, inferred row causality or consumption finality.
+
+A wrong materialization and the valid later correction cannot borrow the
+original projection. The browser's correction lookup finds no entry and
+changes no published bytes. The missing-target view keeps the same cut,
+original landing identity and source evidence, but its target version, schema,
+checks and attached transform display Unknown. In both views the browser
+uses only bounded static GETs. This is a private fixture handoff, not a deployed
+exporter, installed native selection path, durable lineage attachment,
+or evidence for shared storage, archives or restore.
