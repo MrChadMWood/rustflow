@@ -1,6 +1,6 @@
 [package]
 name = "flow-cli"
-version = "0.0.0"
+version = "0.0.1-alpha.1"
 default-run = "flow"
 edition.workspace = true
 rust-version.workspace = true

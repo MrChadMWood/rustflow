@@ -37,7 +37,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
                 "\nflow init --bound-plans --workspace DIR --profile FILE --candidate-profile --intent COMMAND_ID\nflow plan SOURCE --workspace DIR --profile FILE --candidate-profile --interpreter PATH --trust-project --intent COMMAND_ID --plan-intent WORKFLOW_ID --save-intent SAVE_ID [--json]\nflow plan-inspect WORKFLOW_ID --workspace DIR --profile FILE --candidate-profile [--json]\nflow apply WORKFLOW_ID --workspace DIR --profile FILE --candidate-profile --interpreter PATH --trust-project [--json]\nSaved-plan development subset: explicit new-workspace contract, no task dispatch during planning, passive CLI inspection, fresh native admission on apply. HTTP plan pages remain ordinary-workflow archives, not saved-plan inspection. See docs/formats/bound-workflow-plans.md."
             )
         }
-        "version" => "Rustflow development 0.0.0 (identity lf/1; unqualified)",
+        "version" => concat!("RustFlow ", env!("CARGO_PKG_VERSION"), " (identity lf/1)"),
         _ => return Err(Error("UNSUPPORTED_COMMAND")),
     };
     Ok(Success {

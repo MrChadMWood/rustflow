@@ -91,7 +91,9 @@ def _validate_primary(row):
     """Check complete command-specific terminal semantics, in addition to EOF/reap."""
     raw = bytes.fromhex(row['stdout_hex'])
     if row['operation'] == '--version':
-        if raw != b'Rustflow development 0.0.0 (identity lf/1; unqualified)\n':
+        historical = b'Rustflow development 0.0.0 (identity lf/1; unqualified)\n'
+        alpha = rb'RustFlow [0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+ \(identity lf/1\)\n'
+        if raw != historical and not re.fullmatch(alpha, raw):
             raise ValueError('INVALID_PRIMARY_VERSION')
     else:
         # These required public sections and the final complete sentence distinguish

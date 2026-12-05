@@ -250,6 +250,12 @@ def main():
                 "--disable-pip-version-check",
             ]
             command("install wheel", [*pip, "install", "--no-index", wheel], root, env)
+            expected_version = f"RustFlow {wheel.name.split('-', 2)[1]}\n"
+            for flag in ("--version", "version"):
+                require(
+                    command(f"installed flow {flag}", [flow, flag], root, env) == expected_version,
+                    "installed CLI version does not match the wheel",
+                )
             help_text = command("installed flow help", [flow, "--help"], root, env)
             require(
                 {"run", "inspect"} <= set(re.findall(r"\w+", help_text)),

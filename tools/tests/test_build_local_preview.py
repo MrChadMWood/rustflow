@@ -229,16 +229,16 @@ class LocalPreviewPackage(unittest.TestCase):
 
     def test_explicit_cli_selection_and_offline_requirement(self):
         out = self.root / "output"
-        for extra, deferral, semantic in (([], False, False),
-                                          (["--deferral72"], True, False),
-                                          (["--semantic-yield"], False, True)):
+        for extra in ([], ["--deferral72"], ["--semantic-yield"], ["--release"]):
             with mock.patch.object(sys, "argv", ["builder", "--out-dir", str(out), "--offline", *extra]), \
                     mock.patch.object(preview, "build", return_value=out / "fixture.whl") as build, \
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(preview.main(), 0)
                 self.assertEqual(build.call_args.kwargs,
-                                 {"offline": True, "jobs": None, "deferral72": deferral,
-                                  "semantic_yield": semantic})
+                                  {"offline": True, "jobs": None,
+                                   "deferral72": "--deferral72" in extra,
+                                   "semantic_yield": "--semantic-yield" in extra,
+                                   "release": "--release" in extra})
         with self.assertRaisesRegex(ValueError, "--deferral72 requires --offline"):
             preview.build(self.root, out, offline=False, jobs=1, deferral72=True)
         for offline, jobs in ((False, 1), (True, None), (True, 2)):
@@ -246,6 +246,8 @@ class LocalPreviewPackage(unittest.TestCase):
                 preview.build(self.root, out, offline=offline, jobs=jobs, semantic_yield=True)
         with self.assertRaisesRegex(ValueError, "mutually exclusive"):
             preview.build(self.root, out, offline=True, jobs=1, deferral72=True, semantic_yield=True)
+        with self.assertRaisesRegex(ValueError, "cannot include private preview features"):
+            preview.build(self.root, out, offline=True, jobs=1, deferral72=True, release=True)
         self.assertFalse(out.exists())
 
     def test_deferral_wheel_plan_and_default_isolation_from_fixture_bytes(self):
@@ -258,11 +260,12 @@ class LocalPreviewPackage(unittest.TestCase):
         native = "flow_sdk/_bin/flow-local"
         sidecar = "flow_sdk/_bin/flow-local-deferral"
         feature = "sqlite-deferral-package-candidate"
-        lock = '[[package]]\nname = "flow-cli"\nversion = "0.0.0"\n'
+        manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
+        lock = '[[package]]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
         for name, data in {
             **{f"python/flow_sdk/{name}": f"# fixture {name}\n" for name in (*normal, *extra, "client.py")},
             **{name: "fixture license\n" for name in preview.REPO_NOTICES},
-            "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": "", "sidecar/Cargo.toml": "",
+            "Cargo.lock": lock, "crates/flow-cli/Cargo.toml": manifest, "sidecar/Cargo.toml": "",
         }.items():
             path = repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -306,11 +309,13 @@ class LocalPreviewPackage(unittest.TestCase):
             _, _, real_pin = preview.deferral_interpreter()
         except (OSError, ValueError):
             install_tag = None
-        for minor, selected in ((13, True), (14, True), (13, False), (14, False)):
-            with self.subTest(minor=minor, selected=selected):
+        for minor, mode in ((13, "deferral"), (14, "deferral"), (13, "dev"), (14, "dev"),
+                            (13, "release"), (14, "release")):
+            with self.subTest(minor=minor, mode=mode):
+                selected = mode == "deferral"
                 calls.clear()
                 tag = f"cp3{minor}-none-linux_x86_64"
-                out = self.root / f"wheel-{minor}-{selected}"
+                out = self.root / f"wheel-{minor}-{mode}"
                 pin = real_pin if tag == install_tag else hashlib.sha256(str(minor).encode()).hexdigest()
                 with mock.patch.object(preview, "platform_policy", return_value=(tag, ">=3.13", "glibc fixture")), \
                         mock.patch.object(preview, "deferral_interpreter",
@@ -318,7 +323,8 @@ class LocalPreviewPackage(unittest.TestCase):
                         mock.patch.object(subprocess, "run", side_effect=fixture_run), \
                         mock.patch.dict(os.environ, CARGO_HOME=str(self.root / "empty-cargo-home")), \
                         mock.patch.object(preview, "native_notices", wraps=preview.native_notices) as notices:
-                    wheel = preview.build(repo, out, offline=True, jobs=1, deferral72=selected)
+                    wheel = preview.build(repo, out, offline=True, jobs=1, deferral72=selected,
+                                          release=mode == "release")
                 self.assertEqual(interpreter.call_count, int(selected))
                 self.assertEqual(len(calls), 1 + int(selected))
                 baseline, source, baseline_env = calls[0]
@@ -338,6 +344,10 @@ class LocalPreviewPackage(unittest.TestCase):
                 self.assertEqual(notices.call_args.args[2], manifests)
 
                 version = f"0.1.0.dev0+g{commit}" + (".deferral72" if selected else "")
+                source_version = commit
+                if mode == "release":
+                    version = "0.0.1a1"
+                    source_version = "0.0.1-alpha.1"
                 info = f"rustflow_local_preview-{version}.dist-info"
                 self.assertEqual(wheel.name, f"rustflow_local_preview-{version}-{tag}.whl")
                 with zipfile.ZipFile(wheel) as archive:
@@ -357,7 +367,7 @@ class LocalPreviewPackage(unittest.TestCase):
                     self.assertEqual(prov["rustc"], f"fixture rustc\nhost: {preview.TARGET}")
                     self.assertEqual(prov["cargo_lock_sha256"], hashlib.sha256(lock.encode()).hexdigest())
                     self.assertEqual(prov["native_sha256"], hashlib.sha256(default_bytes).hexdigest())
-                    self.assertEqual(prov["source_archive"], f"rustflow-source-{commit}.tar.gz")
+                    self.assertEqual(prov["source_archive"], f"rustflow-source-{source_version}.tar.gz")
                     self.assertEqual(prov["source_archive_sha256"],
                                      hashlib.sha256((out / prov["source_archive"]).read_bytes()).hexdigest())
                     if selected:

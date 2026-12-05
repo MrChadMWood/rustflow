@@ -23,7 +23,7 @@ class BlockLogic(unittest.TestCase):
         samples = []
         for index, slot in enumerate(fixed['slots']):
             for command in slot['commands']:
-                raw = (b'Rustflow development 0.0.0 (identity lf/1; unqualified)\n'
+                raw = (b'RustFlow 0.0.1-alpha.1 (identity lf/1)\n'
                        if command == '--version' else
                        b'Rustflow development build\nflow init --workspace DIR\nflow run|compile SOURCE\n'
                        b'flow help|version --json --startup-observation\ncurrent health NOT_EVALUATED.\n')

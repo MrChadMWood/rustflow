@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a local-only RustFlow preview wheel from an exact committed source cut."""
+"""Build a RustFlow preview or alpha release wheel from an exact committed source cut."""
 
 from __future__ import annotations
 
@@ -57,6 +57,18 @@ REPO_NOTICES = (
 def git(repo: Path, *args: str) -> str:
     env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
     return subprocess.check_output(["git", *args], cwd=repo, env=env, text=True).strip()
+
+
+def release_versions(repo: Path, commit: str) -> tuple[str, str]:
+    manifest = tomllib.loads(git(repo, "show", f"{commit}:crates/flow-cli/Cargo.toml"))
+    version = manifest["package"]["version"]
+    match = re.fullmatch(
+        r"((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})-alpha\.([1-9][0-9]*)",
+        version,
+    )
+    if match is None:
+        raise ValueError("release builds require a Cargo version of the form X.Y.Z-alpha.N")
+    return version, f"{match[1]}a{match[2]}"
 
 
 def platform_policy() -> tuple[str, str, str]:
@@ -250,7 +262,9 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
 
 
 def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72: bool = False,
-          semantic_yield: bool = False) -> Path:
+          semantic_yield: bool = False, release: bool = False) -> Path:
+    if release and (deferral72 or semantic_yield):
+        raise ValueError("release builds cannot include private preview features")
     if deferral72 and not offline:
         raise ValueError("--deferral72 requires --offline")
     if semantic_yield:
@@ -265,12 +279,16 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
     if git(repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("source checkout must be clean (including untracked files)")
     tree = git(repo, "rev-parse", f"{commit}^{{tree}}")
-    version = f"0.1.0.dev0+g{commit}" + (
-        ".deferral72" if deferral72 else ".semantic.yield" if semantic_yield else ""
-    )
+    if release:
+        source_version, version = release_versions(repo, commit)
+    else:
+        source_version = commit
+        version = f"0.1.0.dev0+g{commit}" + (
+            ".deferral72" if deferral72 else ".semantic.yield" if semantic_yield else ""
+        )
     info = f"{DIST}-{version}.dist-info"
     wheel_name = f"{DIST}-{version}-{tag}.whl"
-    archive_name = f"rustflow-source-{commit}.tar.gz"
+    archive_name = f"rustflow-source-{source_version}.tar.gz"
     out.mkdir(parents=True, exist_ok=True)
     if any(os.path.lexists(out / name) for name in (wheel_name, archive_name)):
         raise ValueError("output already exists; use a fresh --out-dir")
@@ -359,6 +377,8 @@ def main() -> int:
     parser.add_argument("--offline", action="store_true", help="require locally cached locked Cargo inputs")
     parser.add_argument("--jobs", type=int, help="limit Cargo job count")
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--release", action="store_true",
+                           help="build versioned public alpha artifacts from the clean source cut")
     selection.add_argument("--deferral72", action="store_true",
                            help="select the private format-72 companion candidate (requires --offline)")
     selection.add_argument("--semantic-yield", action="store_true",
@@ -369,7 +389,7 @@ def main() -> int:
     try:
         wheel = build(Path(__file__).resolve().parents[1], args.out_dir.resolve(),
                       offline=args.offline, jobs=args.jobs, deferral72=args.deferral72,
-                      semantic_yield=args.semantic_yield)
+                      semantic_yield=args.semantic_yield, release=args.release)
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"local preview build failed: {error}", file=sys.stderr)
         return 1

@@ -147,6 +147,9 @@ def _recover(options):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv in (["--version"], ["version"]):
+        print(f"RustFlow {local._distribution_version()}")
+        return 0
     if argv[:2] == ["local", "materialize"]:
         argv = argv[1:]
     parser = _ArgumentParser(
@@ -156,6 +159,7 @@ def main(argv=None):
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
             "recover a local deployment, or operate a provisioned SQLite schedule."
         ),
+        epilog="Use 'flow --version' to show the installed package version.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)

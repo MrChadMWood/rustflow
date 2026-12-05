@@ -18,7 +18,7 @@ class QualificationTests(unittest.TestCase):
         self.root = Path(root)
         self.cut = "a" * 40
         self.gate = qualify.Gate(
-            SimpleNamespace(installed_jobs=2, commit=self.cut, tmp_dir=self.root,
+            SimpleNamespace(installed_jobs=2, commit=self.cut, tmp_dir=self.root, release=False,
                             pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
             self.root,
             {},
@@ -261,6 +261,29 @@ class QualificationTests(unittest.TestCase):
             patch.object(self.gate, "installed", side_effect=mutate),
         ):
             with self.assertRaisesRegex(ValueError, "artifact changed"):
+                self.gate.wheel_lane("3.13", "/mock/cpython")
+
+    def test_release_wheel_rejects_mismatched_metadata(self):
+        self.gate.args.release = True
+
+        def build_release(argv, log):
+            self.assertIn("--release", argv)
+            lane = argv[-1]
+            archive = lane / "rustflow-source-0.0.1-alpha.1.tar.gz"
+            archive.write_bytes(b"tracked source")
+            wheel = lane / "rustflow_local_preview-0.0.1a1-cp313-none-linux_x86_64.whl"
+            with zipfile.ZipFile(wheel, "w") as file:
+                file.writestr("preview.dist-info/METADATA",
+                              "Requires-Python: >=3.13\nVersion: 0.0.1a2\n\n")
+                file.writestr("preview.dist-info/local-preview-source.json", "{}")
+
+        with (
+            patch.object(qualify, "clean_cut"),
+            patch.object(qualify.build_local_preview, "release_versions",
+                         return_value=("0.0.1-alpha.1", "0.0.1a1")),
+            patch.object(self.gate, "command", side_effect=build_release),
+        ):
+            with self.assertRaisesRegex(ValueError, "Python release version"):
                 self.gate.wheel_lane("3.13", "/mock/cpython")
 
     def test_restore_commands_and_fixture_cleanup_on_failed_check(self):

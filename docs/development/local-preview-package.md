@@ -109,12 +109,27 @@ It is not a PEP 517 setting, an ordinary install option or approval to build or
 publish that candidate. Omitting the selector keeps the ordinary payload and
 version above.
 
+## Alpha release artifacts
+
+Use the direct builder's `--release` option from a clean, committed release
+candidate. For `v0.0.1-alpha.1`, the native CLI reports `0.0.1-alpha.1` and the
+installed `flow --version` reports the Python package version `0.0.1a1`.
+`--release` produces `rustflow_local_preview-0.0.1a1-<tag>.whl` and
+`rustflow-source-0.0.1-alpha.1.tar.gz`. It cannot be combined with a private
+candidate selector. This builds artifacts locally; it does not create a tag or
+publish anything.
+
+Use `tools/qualify_local_preview.py --release` with the usual exact-cut arguments
+to build and exercise the release-named artifacts. Keep the wheel, source
+archive, and qualification manifest together; the release filenames do not
+identify a Git commit.
+
 ## Source identity and verification
 
 For the complete composed-cut check on both interpreters, use the maintained
 [exact-cut qualification gate](build-and-test.md#exact-cut-local-preview-qualification).
 
-The wheel version includes the full commit. Keep the companion
+For default development builds, the wheel version includes the full commit. Keep the companion
 `rustflow-source-<commit>.tar.gz` with the wheel. This is the tracked Git source
 used for the build, not a vendored bundle of the registry. The wheel's
 `.dist-info/local-preview-source.json` records the commit, tree, Cargo.lock,

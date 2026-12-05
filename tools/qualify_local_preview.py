@@ -18,6 +18,11 @@ from dataclasses import dataclass
 from email.parser import BytesParser
 from pathlib import Path
 
+if __package__:
+    from . import build_local_preview
+else:
+    import build_local_preview
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED = ROOT / "tests/installed"
 sys.path.insert(0, str(INSTALLED))
@@ -711,6 +716,10 @@ class Gate:
         lane.mkdir()
         log = lane / "build.log"
         clean_cut(self.args.commit)
+        release = (
+            build_local_preview.release_versions(ROOT, self.args.commit)
+            if self.args.release else None
+        )
         with timed(f"{lane.name}/build ({log})"):
             self.command(
                 (
@@ -722,12 +731,13 @@ class Gate:
                     "--offline",
                     "--jobs",
                     "2",
+                    *(("--release",) if release else ()),
                     "--out-dir",
                     lane,
                 ),
                 log,
             )
-        wheel, archive = wheel_artifacts(lane, self.args.commit, minor)
+        wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
         with timed(f"{lane.name}/hash-before"):
             expected = [(path, sha256(path)) for path in (wheel, archive)]
             with zipfile.ZipFile(wheel) as package:
@@ -742,6 +752,15 @@ class Gate:
                 )
             require(metadata.get_all("Requires-Python") == [">=3.13"],
                     "wheel metadata does not declare the Python target floor")
+            if release:
+                require(metadata.get_all("Version") == [release[1]],
+                        "wheel metadata does not match the Python release version")
+                require(
+                    provenance["tree"] == build_local_preview.git(
+                        ROOT, "rev-parse", f"{self.args.commit}^{{tree}}"
+                    ),
+                    "release wheel provenance does not match the exact source tree",
+                )
             print(f"{lane.name}: Requires-Python={metadata['Requires-Python']}; wheel={wheel.name}", flush=True)
             require(
                 provenance["commit"] == self.args.commit
@@ -793,18 +812,21 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def wheel_artifacts(lane, cut, minor):
+def wheel_artifacts(lane, cut, minor, release=None):
     # A fresh lane cannot pick up a wheel left by another run or interpreter.
     wheels = list(lane.glob("*.whl"))
     require(len(wheels) == 1, f"expected exactly one built wheel in {lane}")
     wheel = wheels[0]
-    require(
-        wheel.name.endswith(
-            f"+g{cut}-cp{minor.replace('.', '')}-none-linux_x86_64.whl"
-        ),
-        f"wheel does not match the exact cut and interpreter: {wheel}",
-    )
-    archive = lane / f"rustflow-source-{cut}.tar.gz"
+    tag = f"cp{minor.replace('.', '')}-none-linux_x86_64"
+    if release:
+        source_version, version = release
+        require(wheel.name == f"{build_local_preview.DIST}-{version}-{tag}.whl",
+                f"wheel does not match the release version and interpreter: {wheel}")
+    else:
+        source_version = cut
+        require(wheel.name.endswith(f"+g{cut}-{tag}.whl"),
+                f"wheel does not match the exact cut and interpreter: {wheel}")
+    archive = lane / f"rustflow-source-{source_version}.tar.gz"
     require(
         all(path.is_file() and not path.is_symlink() for path in (wheel, archive)),
         "missing or non-regular build artifact",
@@ -899,6 +921,8 @@ def main(argv=None):
     )
     parser.add_argument("--python313", default=os.environ.get("RUSTFLOW_QUALIFY_PY313"))
     parser.add_argument("--python314", default=shutil.which("python3.14"))
+    parser.add_argument("--release", action="store_true",
+                        help="build and qualify the versioned alpha release artifacts")
     parser.add_argument("--pg-image", default=POSTGRES_IMAGE, help="cached PostgreSQL fixture image")
     parser.add_argument("--pg-major", type=int, default=POSTGRES_MAJOR, help="required server major")
     parser.add_argument(

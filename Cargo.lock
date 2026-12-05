@@ -284,7 +284,7 @@ checksum = "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe"
 
 [[package]]
 name = "flow-cli"
-version = "0.0.0"
+version = "0.0.1-alpha.1"
 dependencies = [
  "flow-core",
  "flow-frontends",
