@@ -398,6 +398,14 @@ impl Sparse {
         // Even a fresh evidence cut doesn't substitute new membership for
         // the explicitly retained workflow and mapping endpoints.
         assert_eq!(at_new_cut["invocations"], readback["invocations"]);
+        // Exercise the existing condition reads before the independent replay
+        // trial so the trial does not consume these readers' finite lifetime.
+        self.check_condition(
+            [active, &before_acceptance, &original, &fresh],
+            workflow,
+            binding,
+            id,
+        );
         let namespace = original.summary_fields().unwrap();
         let expected_cut = PortCut {
             namespace: namespace["workspace_id"].as_str().unwrap(),
@@ -429,12 +437,6 @@ impl Sparse {
             (binding, command, id),
             expected_cut,
             &retained,
-        );
-        self.check_condition(
-            [active, &before_acceptance, &reopened, &fresh],
-            workflow,
-            binding,
-            id,
         );
         assert_eq!(reopened.connection.total_changes(), 0);
     }
