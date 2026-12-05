@@ -205,7 +205,7 @@ fn is_peer(stream: &UnixStream, expected: u32) -> bool {
     socket_peercred(stream).is_ok_and(|cred| cred.uid.as_raw() == expected)
 }
 
-fn accept(listener: &UnixListener) -> UnixStream {
+pub(super) fn accept(listener: &UnixListener) -> UnixStream {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let mut ready = [PollFd::new(listener, PollFlags::IN)];
     assert_eq!(
@@ -225,14 +225,14 @@ fn accept(listener: &UnixListener) -> UnixStream {
     stream
 }
 
-fn bind(path: &Path) -> UnixListener {
+pub(super) fn bind(path: &Path) -> UnixListener {
     let listener = UnixListener::bind(path).unwrap();
     // setgid parent gives the existing split-role shared group.
     fs::set_permissions(path, fs::Permissions::from_mode(0o660)).unwrap();
     listener
 }
 
-fn endpoint_dir(path: &Path, uid: u32) {
+pub(super) fn endpoint_dir(path: &Path, uid: u32) {
     let dir = path.parent().unwrap();
     if !dir.exists() {
         DirBuilder::new().mode(0o700).create(dir).unwrap();

@@ -9,6 +9,7 @@ use flow_model::{
 };
 
 mod exact_version;
+mod fresh_writer;
 mod gated_worker;
 mod role_association;
 mod split_role_entry;
@@ -46,6 +47,7 @@ pub(super) struct Fixture<'a> {
     pub version_check: Option<(&'a CheckSlot, &'a LocalArtifacts)>,
     pub merge_sidecar: Option<&'a Path>,
     pub owner_role_association: bool,
+    pub fresh_writer: bool,
 }
 
 pub(super) fn check(fixture: Fixture<'_>) {
@@ -63,6 +65,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
         version_check,
         merge_sidecar,
         owner_role_association,
+        fresh_writer,
     } = fixture;
     let expected = TriggerRun {
         id: root.id.run.clone(),
@@ -308,7 +311,11 @@ pub(super) fn check(fixture: Fixture<'_>) {
             &wrong_writes,
         );
     } else if let Some((_, cas)) = version_check {
-        exact_version::check_fresh_fence(path, root, key, load, cas);
+        if fresh_writer {
+            fresh_writer::check(path, root, key, load, cas);
+        } else {
+            exact_version::check_fresh_fence(path, root, key, load, cas);
+        }
     }
     if let Some(binary) = merge_sidecar {
         split_role_entry::check(binary, path, root, load);

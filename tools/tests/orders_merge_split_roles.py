@@ -47,17 +47,19 @@ def stage(root, source, name):
 
 
 def main():
+    fresh = len(sys.argv) == 4 and sys.argv[2] == "--sensor-fresh-writer"
     checked = len(sys.argv) == 5 and sys.argv[2] == "--sensor-pass-runtime"
     runtime = checked or (len(sys.argv) == 5 and sys.argv[2] == "--sensor-runtime")
     sparse = len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
     check(
-        len(sys.argv) == 3 or sparse or runtime,
+        len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated], "
         "or the built flow_store unit test and --sensor-association "
-        "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP",
+        "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
+        "or the built flow_store unit test and --sensor-fresh-writer FRESH_WRITER",
     )
-    association = runtime or sys.argv[2] == "--sensor-association"
+    association = runtime or fresh or sys.argv[2] == "--sensor-association"
     check(not (association and sparse), "sensor association and sparse are separate modes")
     check_namespace()
     check(os.getpid() == 1, "launch with private PID and mount namespaces; see store.md")
@@ -92,15 +94,24 @@ def main():
             device.touch()
             mount(device, "--bind", f"/dev/{name}")
         stage(root, Path(sys.argv[1]), "fixture")
-        if runtime:
+        if fresh:
+            stage(root, Path(sys.argv[3]), "sensor-fresh-writer")
+        elif runtime:
             stage(root, Path(sys.argv[3]), "sidecar")
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
         (root / "merge-fixture").write_text(
-            "sensor association\n" if association else "split roles\n"
+            "sensor fresh writer\n"
+            if fresh
+            else ("sensor association\n" if association else "split roles\n")
         )
-        if association:
+        if fresh:
+            test = (
+                "native_task::trigger::journey::selected::pinned_load::"
+                "sensor_pinned_load_recovers_fresh_original_zero_row_receipt"
+            )
+        elif association:
             test = (
                 "native_task::trigger::journey::selected::pinned_load::"
                 + (

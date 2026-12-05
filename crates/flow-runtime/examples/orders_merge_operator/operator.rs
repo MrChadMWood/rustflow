@@ -35,6 +35,13 @@ use std::{
 mod destination;
 #[path = "endpoint.rs"]
 pub(crate) mod endpoint;
+#[cfg(feature = "sensor-fresh-writer-fixture")]
+#[path = "../../private/sensor_fresh_writer/entry.rs"]
+#[allow(
+    dead_code,
+    reason = "the stock example never routes to the fixture entry"
+)]
+pub(crate) mod fresh_fixture;
 #[path = "target_manifest.rs"]
 mod target_manifest;
 
@@ -203,19 +210,22 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         Some("submit" | "run") => run(load(config, uid)?, uid, mode == "submit"),
         Some("serve-receipt") => {
             let cfg: ReceiptConfig = load(config, uid)?;
-            let binding = cfg.binding.bind()?;
-            if uid != binding.roles.receipt_uid {
-                return Err(CONFIG);
-            }
-            let association = association(cfg.target_manifest.as_deref(), &binding)?;
-            let receipt =
-                destination::OriginalReader::open(&cfg.merge_db, &binding, association.as_ref())?;
-            endpoint::serve(&binding, &receipt)?;
+            serve_receipt(cfg, uid)?;
             Ok(json!({"version":1,"status":"served"}))
         }
         Some("reconcile") => recover(load(config, uid)?, uid),
         _ => Err(CONFIG),
     }
+}
+
+fn serve_receipt(cfg: ReceiptConfig, uid: u32) -> Result<(), Error> {
+    let binding = cfg.binding.bind()?;
+    if uid != binding.roles.receipt_uid {
+        return Err(CONFIG);
+    }
+    let association = association(cfg.target_manifest.as_deref(), &binding)?;
+    let receipt = destination::OriginalReader::open(&cfg.merge_db, &binding, association.as_ref())?;
+    endpoint::serve(&binding, &receipt)
 }
 
 fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
@@ -495,7 +505,7 @@ impl ProtectedDestination for Merge<'_> {
         let binding = self.receipt.binding;
         if intent == &binding.intent && writes == &binding.writes {
             binding.selected_input(selection)?;
-            let _ambiguous = self.writer.apply(binding, &self.payload);
+            let _ambiguous = self.writer.apply(binding, &self.payload, || true);
         }
         // Never use the writer's reply as evidence. The native runner
         // consults only the independently opened original-receipt endpoint.

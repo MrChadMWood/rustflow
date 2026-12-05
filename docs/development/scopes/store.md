@@ -2080,9 +2080,9 @@ input to the specifically authorized target/operation, preserving the
 catalog Definition and separate receipt role. An already held attempt needs
 genuine, atomically persisted original destination evidence (or a separately
 reviewed resolution of non-start), not a new dispatch or a synthetic reply.
-No writer or reconciliation entry is added here.
+The held reader itself has no writer or reconciliation entry.
 
-###### Missing first-apply entry for the checked root
+###### Disposable fresh first apply for the checked root
 
 The fresh checked-root test uses the same native reserve/authorize command
 port as `dispatch_gated`. It verifies the original input bytes, rejects a
@@ -2093,8 +2093,8 @@ exact PASS verify with the passive native reader; a changed hold generation or
 missing PASS does not. Nothing consumes the input. This is not a destination
 test, and the held reader cannot recover a dispatch grant.
 
-The missing entry is a **single-use handoff from the native owner to the
-designated writer**. A bounded implementation must:
+The separate `sensor_fresh_writer` fixture exercises a **single-use handoff
+from the native owner to the designated writer**. The boundary is:
 
 1. Authenticate the live owner and writer Unix peers and compare the owner's
    exact provision before any destination contact. Pin the active deployment,
@@ -2123,8 +2123,50 @@ designated writer**. A bounded implementation must:
    receipt-only observation is not native acceptance, reconciliation or
    authority for another attempt.
 
+The mapped owner keeps the v77 handle inside the existing unit fixture. It
+compiles the same `dispatch_gated` source in that test rather than exporting
+an opener or adding a reverse dependency on the runtime crate. The fixture
+command decorator forwards the actual reserve and authorize operations; only
+a fresh affirmative native return can create the one-shot in-memory grant.
+It reads the exact live lease for that fence, not a grant from a database
+row. The owner compares the static provision digest on the UID-checked Unix
+session before dispatch. Both sides also check their expected parent or
+child process. The writer returns a per-connection nonce with its provision
+commitment. The writer must
+receive that nonce, the fresh fence, the native expiration and the verified
+payload on the same socket. The static provision carries no ACK or fence.
+The writer refuses malformed, crossed or expired handoffs before opening the
+target, and rechecks time before DML after acquiring the SQLite transaction.
+The owner serializes authority changes until the synchronous writer exits.
+
+The fixture first refuses a substituted PASS provision and an expired frame
+with no receipt contact. The accepted provision starts with the original
+payload already present and no receipt. The existing merge transaction
+executes once, changes zero rows and persists its original receipt; the
+writer closes without sending reply bytes. The inline dispatch adapter has
+no receipt capability and returns uncertain. After the original attempt is
+held, the separate mapped read-only receipt service returns the exact
+receipt. The apply probe and receipt count stay at one, and the original
+hold and consumption frontier are unchanged. This is a disposable mapped
+Linux proof, not an installed writer, an independent host, a finality check,
+or native reconciliation. No stock command selects the fixture.
+
+```sh
+cargo build --offline --locked -j1 -p flow-runtime --example sensor_fresh_writer \
+  --features sensor-fresh-writer-fixture
+fixture=$(cargo test --offline --locked -j1 -p flow-store --lib --no-run \
+  --message-format=json | python3 -B -c \
+  'import json,sys; [path]=[x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable") and x["target"]["name"]=="flow_store"]; print(path)')
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-fresh-writer \
+  "$CARGO_TARGET_DIR/debug/examples/sensor_fresh_writer"
+```
+
+###### Held lookup regressions
+
 Reuse the non-root mapped namespace and private paths above. Build the
-stock sidecar without either proof feature, in the same offline lane:
+stock sidecar without proof features, in the same offline lane:
 
 ```sh
 cargo build --offline --locked -j1 -p flow-runtime --example orders_merge_operator
@@ -2142,8 +2184,7 @@ unshare --user --map-root-user --map-auto --mount --propagation private \
 
 Use `--sensor-runtime` instead for the unchecked held lookup control, and
 the unchanged split-role modes for the genuine stock-format P26 receipt and
-sparse sequence controls. Neither control supplies the missing v77 writer
-authority.
+sparse sequence controls. Neither control supplies fresh v77 writer authority.
 
 Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
