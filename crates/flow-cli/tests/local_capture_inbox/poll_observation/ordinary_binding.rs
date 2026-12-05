@@ -1,4 +1,7 @@
 //! Trusted fixture caller of the ordinary native claim and capture completion.
+#[path = "exact_version_check.rs"]
+mod exact_version_check;
+
 use super::*;
 use flow_model::{
     native_task::{

@@ -413,6 +413,55 @@ cargo test --locked --offline -j 1 -p flow-store-postgres --test version_check_g
 The fixture uses the native SQL and acceptance commands with an in-memory
 exact-object reader; it does not verify a live S3 transport.
 
+#### Sample capture to an exact quality prerequisite (R32-J)
+
+The [Linux SQLite fixture](../../crates/flow-cli/tests/local_capture_inbox/poll_observation/exact_version_check.rs)
+uses the checked `sample-orders-v1` reader on admitted ordinary attempts.
+It accepts the original order at cut 1, an empty schema-change poll at cut 2,
+and a later re-emission of the order at cut 3. Its explicit landing projection
+keeps `order` and `quantity`, not the source sequence or optional currency.
+The two materializations therefore have the same coordinate, binding, and CAS
+reference, but different capture receipts, schema/reader pins, materialization
+and result identities, and exact selection digests.
+
+For each fixed-cut selection, the trusted fixture binds the accepted
+materialization/result pair into a checked-output contract. The evaluator reads
+and verifies that exact local artifact, evaluates `quantity == 2` with the
+native deterministic check evaluator, and accepts the verdict and report on
+that evaluator's ordinary attempt. The report records the selection digest
+and evaluator identity; it is audit material, not an alternate gate. The
+planner passes the same selection digest and required check slot to
+`submit_after_exact_check`. Each successful claim carries the bound input
+digest and the exact evaluator task, commit, and outcome as a required-success
+predecessor. The trusted planner joins the selection to the check slot; the
+gate does not interpret the input digest as a destination scope or authorize
+an application there.
+
+The original PASS cannot authorize the same-byte version at cut 3. An absent
+evaluation has no receipt; the old evaluation has a receipt but no verdict
+for the new subject. Neither supplies applicable evidence. Mixing subject
+commit, materialization, result, or contract does not qualify. A completed
+empty predecessor is observable only at its configured source/window; its
+success (like capture success itself) is not a version check. Even a correct
+PASS cannot gate a downstream task in another run or revision. The refusals
+leave the durable SQLite bytes unchanged. Only a separately accepted exact
+PASS admits the cut-3 selection.
+
+After reopen without the source snapshots or CAS, read-only metadata still
+reports the same exact selections and accepted verdicts; the landing bytes
+are no longer readable. Historical PASS is not proof of current reachability,
+freshness, or destination finality. The fixture stops at standalone native
+claim, with neither version consumed. It does not wire a gate into scheduled,
+trigger-led, or protected destination work, provide production retention or
+verify an installed route. It changes neither the capture schema nor catalog
+state, and does not cover daily wait/skip/fail policy.
+
+```sh
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::ordinary_binding::exact_version_check::exact_sample_capture_quality_gate \
+  -- --exact --test-threads=1
+```
+
 ### Reserved slices and late-reported history
 
 Native standalone producers can pin an exact asset scope for each required
