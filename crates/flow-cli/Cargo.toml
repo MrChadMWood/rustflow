@@ -26,6 +26,11 @@ name = "flow-observation-reader"
 path = "src/bin/flow-observation-reader.rs"
 required-features = ["operator-observation-reader"]
 
+[[bin]]
+name = "flow-scheduled-batch-provisioner"
+path = "src/bin/flow-scheduled-batch-provisioner.rs"
+required-features = ["operator-scheduled-batch"]
+
 [dependencies]
 flow-model = { path = "../flow-model" }
 flow-core = { path = "../flow-core" }
@@ -62,6 +67,8 @@ operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/rem
 operator-observation-reader = ["flow-runtime/operator-observation-reader"]
 # Source-built Linux static export using an owner-provisioned local PostgreSQL reader.
 operator-postgres-static-catalog = []
+# Private source-built operator; never bundled with the stock wheel.
+operator-scheduled-batch = ["flow-store/operator-scheduled-batch"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }

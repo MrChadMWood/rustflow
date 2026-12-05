@@ -10,6 +10,9 @@ use flow_model::{
 };
 use std::path::Path;
 
+#[cfg(feature = "operator-scheduled-batch")]
+pub(super) mod scheduled_batch;
+
 const WAKE: &str = "wake.command";
 const OCCURRENCE: &str = "occurrence.command";
 const PREFIX: &[u8] = b"rustflow/daily-caller-command/v1\0";
@@ -169,15 +172,12 @@ impl CallerCommandFiles {
         store: &S,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Option<RetainedWakeAdmission>, WakeError<S::Error>> {
-        let Some(bytes) = self
-            .0
-            .read(OCCURRENCE, MAX_BYTES)
+        let Some(command) = self
+            .read_occurrence(deployment, schedule, charge)
             .map_err(WakeError::Retention)?
         else {
             return Ok(None);
         };
-        let command = decode_occurrence(&bytes, deployment, schedule, charge)
-            .map_err(WakeError::Retention)?;
         let occurrence = command.occurrence();
         Ok(command
             .resolve_admission(store, schedule)?
@@ -186,6 +186,18 @@ impl CallerCommandFiles {
                 request_key: occurrence.request.key.clone(),
                 invocation,
             }))
+    }
+
+    fn read_occurrence(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Option<OccurrenceCommand>, Error> {
+        self.0
+            .read(OCCURRENCE, MAX_BYTES)?
+            .map(|bytes| decode_occurrence(&bytes, deployment, schedule, charge))
+            .transpose()
     }
 }
 

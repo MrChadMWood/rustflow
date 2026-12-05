@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 mod caller_files;
+#[cfg(all(target_os = "linux", feature = "operator-scheduled-batch"))]
+pub use caller_files::scheduled_batch::{BatchOperands, RetainedBatchOccurrence};
 #[cfg(target_os = "linux")]
 pub use caller_files::{CallerCommandFiles, RetainedWakeAdmission, RetainedWakeEvaluation};
 

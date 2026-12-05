@@ -219,9 +219,9 @@ Inspection returns the exact registered cut, but no logical run, invocation,
 claimable work, source advance or outbox entry exists. No task is claimed to
 produce this evidence.
 
-The positive admission counterpart is the [private native test](#private-native-nonempty-batch).
-The missing installed authority is an approved, non-stock path to checked
-typed batch admission and resolution: registration and the retained
+The positive counterparts are the [private native test](#private-native-nonempty-batch)
+and the [separately installed provisioner](#separately-installed-private-typed-batch-provisioner).
+Stock still has no authority for typed batch admission or resolution: registration and the retained
 occurrence supply identity, but only a trusted provisioner may bind the
 predecessor, source/window/schema, exact output proposal and write declaration
 to that occurrence in the native admission transaction. Deployment and
@@ -260,7 +260,8 @@ ID (`Invalid`). Using it on a second run or attaching rows after admission
 cannot authorize the original root. The observed conflict reaches required
 output validation before the capture-pin/source CAS check. The separate
 [private native test](#private-native-nonempty-batch) exercises the typed
-admission prerequisite; it is not available to the wheel's command.
+admission prerequisite; it is not available to the wheel's command. The
+separate provisioner does not use or change this raw-root path.
 
 With the verified wheel and environment above, run the matching-wheel
 prerequisite and the independent existing ordinary native acceptance regression:
@@ -317,8 +318,87 @@ cargo test --locked --offline -j1 -p flow-store --lib \
   -- --exact --test-threads=1
 ```
 
-No wheel or installed batch authority, generic scheduler, stock schema
-change, inactive restore of this private batch history, or destination
-confirmation is included. Stock schedule resolution and restore do not
-interpret this private binding as ordinary scalar history. The matching-wheel
-scalar and completed-empty handoffs above keep their separate scope.
+The unit test alone grants no installed authority. Stock schedule resolution
+and restore do not interpret this private binding as ordinary scalar history.
+The matching-wheel scalar and completed-empty handoffs keep their separate scope.
+
+## Separately installed private typed batch provisioner
+
+`flow-scheduled-batch-provisioner` is a separate, non-setuid Linux executable
+requiring `-p flow-cli --bin flow-scheduled-batch-provisioner --features
+operator-scheduled-batch`. Neither `flow-local` nor the stock wheel installs a
+command for this writer. Enroll a dedicated nonroot local UID at build time
+with `RUSTFLOW_SCHEDULED_BATCH_OWNER_UID`. The operator checks both real and
+effective UID before opening anything, and refuses an unset/malformed build
+pin. A runtime environment override, CLI action, task digest or retained timer
+reply does not enroll an operator. Keep the executable and its inputs under
+trusted local custody; numeric UID and filesystem DAC do not authenticate
+other processes of that UID or substitute for production role provisioning.
+
+The trusted owner prepares a disposable private SQLite database with the
+existing published reserved cut and schedule registration (see the
+`installed_batch_handoff` fixture's independent `reserved_cut`), then uses the
+unchanged wheel/timer handoff for `daily` at UTC tick `86400`. It retains the
+evaluation and selection even though stock admission refuses. Under that
+same owner, provision an absolute regular owner-only v1 JSON binding:
+`version`, `schedule_profile` (absolute path to the existing v1 profile),
+`evaluation_id` (independently designated, not taken from stdout),
+`snapshot_digest`, `member_digest`, and `member_length`. No field names an
+executable, source path, arbitrary reader, output scope, worker or new run.
+The database lives in a mode-0700 owned directory; its fixed sibling
+`sample-orders.json` holds the snapshot and `cas/` holds the already-installed
+workspace member. This operator cannot install a member or bootstrap a database.
+
+Run `accept BINDING` once. The owner handoff lock serializes the process with
+other users of that directory. Both immutable caller slots, the retained
+evaluation, exact schedule, active deployment, declaration and source
+predecessor are checked. The reader only accepts the initial `(0, 1]`
+`sample-orders-v1` window: the exact sealed snapshot, compiled v1 columns
+and one row at sequence 1, whose canonical row array must match the sole
+verified local CAS member. The source and member are verified before native
+admission; the native completion further checks the member and live fence
+on the single original epoch-one claim. Admission uses the typed transaction
+described above. An already-admitted root is not fresh authority, even if
+another caller won admission after the preflight read. No raw row is updated
+into a typed one.
+
+After a lost or inconclusive reply, use `resolve BINDING`, not another
+`accept`. Read-only resolution rechecks the owner binding and typed
+declaration and joins the exact original invocation's receipt, successful
+bundle, source revision, cursor, window, schema and materialized member.
+It does not reopen source or CAS, claim, execute, retry or report a missing
+receipt as success. If admission committed but acceptance did not, this
+fixture does not recover the queued or held root. Restrict the disposable
+store to the enrolled owner and do not attach unrelated workers or writers.
+
+Verify the exact stock wheel using the
+[wheel procedure](schedule-preparation.md#exact-wheel-checks-for-schedule-restart-manual-wakes-and-ordered-inboxes)
+with one offline job and a copied CPython 3.14 venv. With the documented
+`RF_M405_INSTALLED_FLOW`, `RF_M405_INSTALLED_FLOW_LOCAL` and
+`RF_M405_TIMER_PYTHON`, use a short private fixture `TMPDIR`, an isolated
+`CARGO_TARGET_DIR`, and the same clean exact source for the separate binary:
+
+```sh
+RUSTFLOW_SCHEDULED_BATCH_OWNER_UID="$(id -u)" \
+  cargo build --locked --offline -j1 -p flow-cli \
+    --features operator-scheduled-batch --bin flow-scheduled-batch-provisioner
+install -m 0700 "$CARGO_TARGET_DIR/debug/flow-scheduled-batch-provisioner" \
+  "$SCRATCH/flow-scheduled-batch-provisioner"
+RF_M405_PRIVATE_BATCH_PROVISIONER="$SCRATCH/flow-scheduled-batch-provisioner" \
+  cargo test --locked --offline -j1 -p flow-cli --test schedule_operator \
+    installed_batch_handoff::wheel_timer_and_private_provisioner_accept_original_batch_once \
+    -- --ignored --exact --test-threads=1
+```
+
+The fixture verifies source and member independently, checks stock and
+wrong-owner/config refusals before effects, and recovers the same nonempty
+receipt after source/CAS removal with one source advance, one task, one
+attempt and unchanged caller slots. The wrong-owner case uses a Linux user
+namespace to change the invoking UID as seen by the executable. This is
+discarded-reply evidence, not an injected storage failure. Production still
+needs independently issued and revocable provisioner/reader access,
+trusted source and artifact issuance and custody, exclusion of unrelated
+dispatchers on these roots, and a reviewed queued/held recovery path. This
+does not enable public nonempty capture, deployed timer service, general
+schedule launches, PostgreSQL, restore, consumer progress or destination
+effects.

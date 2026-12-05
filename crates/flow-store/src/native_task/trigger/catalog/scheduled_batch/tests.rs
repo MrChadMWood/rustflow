@@ -197,14 +197,20 @@ fn atomically_admits_and_accepts_one_exact_nonempty_scheduled_batch() {
         &mut |_| Ok(()),
     )
     .unwrap();
-    let admit = |store: &mut SqliteTaskStore, binding: &Binding<'_>| {
+    let admit_with_policy = |store: &mut SqliteTaskStore, binding: &Binding<'_>, allow_replay| {
         store.admit_occurrence(
             &schedule,
             &page.evaluation.id,
             KEY,
-            OccurrenceRoot::Batch(binding),
+            OccurrenceRoot::Batch {
+                binding,
+                allow_replay,
+            },
             &mut |_| Ok(()),
         )
+    };
+    let admit = |store: &mut SqliteTaskStore, binding: &Binding<'_>| {
+        admit_with_policy(store, binding, true)
     };
     assert!(matches!(
         admit(&mut store, &binding),
@@ -285,9 +291,15 @@ fn atomically_admits_and_accepts_one_exact_nonempty_scheduled_batch() {
 
     let mut store = SqliteTaskStore::open(&path).unwrap();
     let expected_admission = ScheduleAdmission::Admitted(root.id.clone());
-    assert_eq!(admit(&mut store, &binding).unwrap(), expected_admission);
+    assert_eq!(
+        admit_with_policy(&mut store, &binding, false).unwrap(),
+        expected_admission
+    );
     drop(store);
     let mut store = SqliteTaskStore::open(&path).unwrap();
+    // A second provisioner that raced the initial read must not treat the
+    // already-admitted but still-unclaimed root as a fresh writer result.
+    assert!(is_conflict(admit_with_policy(&mut store, &binding, false)));
     assert_eq!(admit(&mut store, &binding).unwrap(), expected_admission);
     assert!(is_conflict(admit(&mut store, &changed_binding)));
     let changed_predecessor = Checkpoint {

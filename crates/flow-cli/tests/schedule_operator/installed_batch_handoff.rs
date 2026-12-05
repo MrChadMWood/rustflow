@@ -1,4 +1,4 @@
-//! Checked enabling boundary, not an installed nonempty capture route.
+//! Stock admission refusals and the separate private typed provisioner.
 use super::*;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
@@ -96,6 +96,286 @@ fn reserved_cut(
         ),
         output_contract: outputs.digest(),
     }
+}
+
+#[test]
+#[ignore = "requires a matching stock wheel, separately installed typed provisioner, and Linux user namespaces"]
+fn wheel_timer_and_private_provisioner_accept_original_batch_once() {
+    const PREFIX: &str = "flow-scheduled-batch-provisioner: ";
+    let flow = installed_flow();
+    let stock = installed_binary();
+    let provisioner = PathBuf::from(
+        std::env::var_os("RF_M405_PRIVATE_BATCH_PROVISIONER").expect("separate installed binary"),
+    );
+    assert!(provisioner.is_absolute() && provisioner.is_file());
+    assert_ne!(
+        stock.canonicalize().unwrap(),
+        provisioner.canonicalize().unwrap()
+    );
+    assert!(
+        !stock
+            .with_file_name("flow-scheduled-batch-provisioner")
+            .exists(),
+        "stock wheel must not install the provisioner"
+    );
+    let scratch = scratch();
+    let source = scratch.0.join("sample-orders.json");
+    let cas = scratch.0.join("cas");
+    let binding_path = scratch.0.join("owner-binding.json");
+    write_private(&source, SNAPSHOT);
+    fs::DirBuilder::new().mode(0o700).create(&cas).unwrap();
+    let artifacts = LocalArtifacts::initialize(&cas, NAMESPACE).unwrap();
+    let head = Checkpoint::default();
+    let snapshot_pin = blob_digest(SNAPSHOT);
+    let (capture, outputs, bundle, reference) = batch_operands(&snapshot_pin);
+    let run_id = trigger_run_id(NAMESPACE, "daily", KEY).unwrap();
+    let spec = DailyCivilSpec {
+        last_day: 1,
+        ..SPEC
+    };
+    let fixture = initialize_fixture_with_cut(scratch, NAMESPACE, spec, utc_tzif(), |deployment| {
+        reserved_cut(deployment, &run_id, &head, &capture, &outputs, &bundle)
+    });
+    let schedule = DailyCivilSchedule::new(
+        "daily",
+        spec,
+        &fixture.calendar,
+        &fixture.cut,
+        LIMITS,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let ScheduleWake::Prepared(page) = schedule
+        .prepare(&TriggerCursor::default(), DAY, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("fixture did not independently prepare the designated evaluation");
+    };
+    let evaluation = page.evaluation;
+    let expected = fixture.cut.invocation(&run_id).unwrap();
+    let (owner, handoff) = designate_timer(
+        &fixture,
+        &flow,
+        "batch",
+        DAY,
+        json!({"page_days":1,"after_revision":0,"evaluation_limit":2,"expected_cursor_revision":0}),
+    );
+    let profile = owner.join("wake.json");
+    let binding = json!({
+        "version":1,
+        "schedule_profile":profile,
+        "evaluation_id":evaluation.id,
+        "snapshot_digest":snapshot_pin,
+        "member_digest":blob_digest(ROWS),
+        "member_length":ROWS.len(),
+    });
+    write_private(&binding_path, &serde_json::to_vec(&binding).unwrap());
+    let write_binding =
+        |data: &Value| fs::write(&binding_path, serde_json::to_vec(data).unwrap()).unwrap();
+    let run_private = |action: &str| {
+        Command::new(&provisioner)
+            .arg(action)
+            .arg(&binding_path)
+            .current_dir(&fixture.scratch.0)
+            .env_remove("RUSTFLOW_SCHEDULED_BATCH_OWNER_UID")
+            .output()
+            .unwrap()
+    };
+    let assert_refused = |output: Output, error: &str| {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim(),
+            format!("{PREFIX}{error}")
+        );
+    };
+    let decode = |output: Output| -> Value {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let deployment = fixture.store.deployment().clone();
+    drop(fixture.store);
+    timer_refused(
+        &owner,
+        DAY,
+        "wake",
+        "flow-local: DAILY_OPERATOR_ADMISSION_UNCONFIRMED",
+    );
+    let durable = || {
+        scheduled_capture::durable_bytes(&fixture.scratch.0).map(|f| f.filter(|b| !b.is_empty()))
+    };
+    let commands =
+        || ["wake.command", "occurrence.command"].map(|n| fs::read(handoff.join(n)).unwrap());
+    let retained_commands = commands();
+    let before = durable();
+    let stock_resolve = |ok| run(&flow, "schedule", "resolve", &profile, &[], ok);
+    assert_eq!(stock_resolve(true)["admission"]["status"], "inconclusive");
+    assert_eq!(
+        decode(run_private("resolve")),
+        json!({"status":"inconclusive","receipt":null})
+    );
+    assert_refused(
+        Command::new("unshare")
+            .args(["--user", "--map-root-user", "--"])
+            .arg(&provisioner)
+            .arg("accept")
+            .arg(&binding_path)
+            .env("RUSTFLOW_SCHEDULED_BATCH_OWNER_UID", "0")
+            .output()
+            .unwrap(),
+        "SCHEDULED_BATCH_WRONG_OWNER",
+    );
+    fs::set_permissions(&binding_path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_refused(run_private("accept"), "INVALID_SCHEDULED_BATCH_CONFIG");
+    fs::set_permissions(&binding_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut crossed = binding.clone();
+    crossed["evaluation_id"] = json!(format!(
+        "{SCHEDULE_EVALUATION_ID_PREFIX}{}",
+        blob_digest(b"crossed evaluation")
+    ));
+    write_binding(&crossed);
+    assert_refused(run_private("accept"), "SCHEDULED_BATCH_HANDOFF_REFUSED");
+    let mut rebound = binding.clone();
+    rebound["member_digest"] = json!(blob_digest(b"other output bytes"));
+    write_binding(&rebound);
+    assert_refused(run_private("accept"), "SCHEDULED_BATCH_BINDING_MISMATCH");
+    let stale_profile = fixture.scratch.0.join("stale-profile.json");
+    let mut stale: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    stale["incarnation"] = json!("old-incarnation");
+    write_private(&stale_profile, &serde_json::to_vec(&stale).unwrap());
+    rebound = binding.clone();
+    rebound["schedule_profile"] = json!(stale_profile);
+    write_binding(&rebound);
+    assert_refused(run_private("accept"), "SCHEDULED_BATCH_BINDING_MISMATCH");
+    write_binding(&binding);
+    fs::write(&source, [SNAPSHOT, b"\n"].concat()).unwrap();
+    assert_refused(run_private("accept"), "SCHEDULED_BATCH_OBSERVATION_REFUSED");
+    fs::write(&source, SNAPSHOT).unwrap();
+    assert_refused(run_private("accept"), "SCHEDULED_BATCH_MEMBER_REFUSED");
+    assert_eq!(durable(), before);
+    {
+        let reader = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+        assert!(reader.lookup_trigger_run("daily", KEY).unwrap().is_none());
+        assert!(
+            reader
+                .read_catalog_invocation(&expected.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reader.checkpoint(STREAM).unwrap(), head);
+        assert!(reader.pending_outcomes(2).unwrap().is_empty());
+    }
+
+    let observed = observe(&source, &snapshot_pin, &head, 0, 1).unwrap();
+    assert_eq!(observed.capture, capture);
+    let rows = observed.rows.as_deref().unwrap().as_bytes();
+    assert_eq!(rows, ROWS);
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        artifacts.install(rows, LIMIT, deadline()).unwrap(),
+        reference
+    );
+    assert_eq!(
+        artifacts
+            .read_verified(&reference, LIMIT, deadline())
+            .unwrap(),
+        ROWS
+    );
+    drop(artifacts);
+    let launched = decode(run_private("accept"));
+    assert_eq!(launched["status"], "retained");
+    // Drop the first caller's reply as an authority input and independently
+    // recover durable acceptance after removing both the source and the CAS.
+    fs::remove_file(&source).unwrap();
+    fs::remove_dir_all(&cas).unwrap();
+    let after = durable();
+    let replay = decode(run_private("resolve"));
+    assert_eq!(replay, launched);
+    assert_eq!(decode(run_private("resolve")), replay);
+    assert_refused(run_private("accept"), "SCHEDULED_BATCH_RESOLVE_ONLY");
+    assert_eq!(
+        stock_resolve(false),
+        "flow-local: DAILY_OPERATOR_RESOLUTION_FAILED"
+    );
+    timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
+
+    let reader = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
+    let receipt: Receipt = serde_json::from_value(replay["receipt"].clone()).unwrap();
+    let completion = &receipt.completion;
+    assert_eq!(completion.fence.invocation, expected.id);
+    assert_eq!(completion.fence.deployment, deployment);
+    assert_eq!(completion.fence.epoch, 1);
+    assert_eq!(completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(
+        completion.commit,
+        format!("local:{}", completion.fence.attempt)
+    );
+    assert_eq!(
+        completion.outcome,
+        capture
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .unwrap()
+    );
+    assert_eq!(replay["evaluation_id"], evaluation.id);
+    assert_eq!(replay["request_key"], KEY);
+    assert_eq!(
+        replay["capture"],
+        json!({
+            "source":STREAM, "revision":1, "cursor":capture.next_cursor,
+        "window":capture.window, "schema":capture.schema, "member":reference.to_value()
+        })
+    );
+    assert_eq!(
+        reader.lookup_trigger_run("daily", KEY).unwrap().unwrap().id,
+        run_id
+    );
+    assert_eq!(
+        reader
+            .lookup_trigger_evaluation("daily", &evaluation.id)
+            .unwrap(),
+        Some(evaluation)
+    );
+    assert_eq!(reader.trigger_cursor("daily").unwrap().revision, 1);
+    assert_eq!(
+        reader.checkpoint(STREAM).unwrap(),
+        Checkpoint {
+            revision: 1,
+            cursor: Some(capture.next_cursor.clone())
+        }
+    );
+    assert_eq!(
+        reader.lookup(&completion.commit).unwrap(),
+        Some(receipt.clone())
+    );
+    assert_eq!(
+        reader.lookup_bundle(&completion.commit).unwrap(),
+        Some(bundle)
+    );
+    let history = reader.capture_batches(STREAM, 1, 0, 2).unwrap();
+    let [batch] = history.batches.as_slice() else {
+        panic!("expected exactly one accepted batch")
+    };
+    assert_eq!(batch.commit, completion.commit);
+    assert_eq!(batch.capture, capture);
+    assert_eq!(
+        batch.materializations,
+        reader.materializations(&completion.commit).unwrap()
+    );
+    assert_eq!(batch.materializations.len(), 1);
+    assert_eq!(
+        reader.pending_outcomes(2).unwrap(),
+        std::slice::from_ref(&completion.commit)
+    );
+    let accepted = reader.read_accepted_catalog_run(&run_id, &[]).unwrap();
+    let [task] = accepted.tasks.as_slice() else {
+        panic!("expected one original task")
+    };
+    assert_eq!(task.receipt, receipt);
+    assert_eq!(task.attempts.len(), 1);
+    assert!(reader.ready(None, 2).unwrap().ready.is_empty());
+    assert_eq!(commands(), retained_commands);
+    assert_eq!(durable(), after);
 }
 
 #[test]

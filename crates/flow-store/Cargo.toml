@@ -31,6 +31,8 @@ sqlite-mapped-claim-candidate = []
 sqlite-mapped-result-candidate = ["sqlite-mapped-claim-candidate"]
 # Explicit passive format-77 pin verification for the private held lookup proof.
 sqlite-sensor-held-reader-fixture = []
+# Only the separate Linux provisioner consumes this typed caller-file boundary.
+operator-scheduled-batch = []
 
 [lints]
 workspace = true
