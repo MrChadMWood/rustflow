@@ -1772,6 +1772,39 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   -- --exact --test-threads=1
 ```
 
+##### Native worker prerequisite on the original sensor root
+
+A separate format-77 fixture reopens the admitted root, recovers its exact
+recipe against the trusted operation, target scope and writes, and verifies
+the original capture artifact. The same native command port used by
+`dispatch_gated` refuses a same-byte correction, another target
+incarnation, another operation and different writes before creating any
+reservation. Ordinary and ungated consumption claims cannot take the root.
+
+A registered worker then gets one epoch-one reservation and one fresh
+dispatch authorization on that exact root. Another worker cannot authorize
+that fence. Reopen does not grant authorization again or allow another
+attempt. The fixture stops before destination I/O; cancelling the authorized
+attempt retains its original intent and write exclusion across another
+reopen. No acceptance or consumption is recorded.
+
+This does not run the split-role merge or recover a destination receipt.
+Both `run` and `reconcile` in `orders_merge_operator` use the stock opener,
+which refuses the unit-test-only format 77. They also require
+`invocation.definition` to be the operator binding identity, which commits
+to the scoped adapter and independently authenticated receipt role/address.
+The sensor root instead has the catalog task definition. The missing handoff
+is a trusted entry to the exact private store and an authenticated binding
+from the original catalog-defined root to that operator/receipt configuration.
+Skipping either check, changing the root definition, or treating the native
+grant as a destination receipt would not establish that handoff.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_authorizes_only_original_gated_attempt \
+  -- --exact --test-threads=1
+```
+
 Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.

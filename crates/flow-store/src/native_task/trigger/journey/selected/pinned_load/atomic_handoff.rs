@@ -7,6 +7,8 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
 
+mod gated_worker;
+
 pub(super) fn provision<'a>(
     deployment: &'a Deployment,
     recipe: &'a ExactCaptureRequest,
@@ -32,6 +34,7 @@ pub(super) struct Fixture<'a> {
     pub worker: &'a str,
     pub destination: &'a DestinationPin,
     pub correction: &'a CaptureSelectionRequest<'a>,
+    pub worker_cas: Option<&'a LocalArtifacts>,
 }
 
 pub(super) fn check(fixture: Fixture<'_>) {
@@ -45,6 +48,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
         worker,
         destination,
         correction,
+        worker_cas,
     } = fixture;
     let expected = TriggerRun {
         id: root.id.run.clone(),
@@ -249,6 +253,18 @@ pub(super) fn check(fixture: Fixture<'_>) {
         recipe.as_request().source,
         recipe.as_request().cut,
     );
+    drop(replay);
+    if let Some(cas) = worker_cas {
+        gated_worker::check(
+            path,
+            cas,
+            root,
+            load,
+            correction,
+            &wrong_destination,
+            &wrong_writes,
+        );
+    }
 }
 
 fn counts(store: &SqliteTaskStore, root: &InvocationId) -> (i64, i64, i64, i64) {
