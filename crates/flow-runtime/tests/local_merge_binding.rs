@@ -9,7 +9,7 @@ use flow_model::{
     native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     native_task::{
         Cancellation, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, TaskCommands,
+        OutcomeStatus, Receipt, TaskCommands,
     },
     result_bundle::{
         Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
@@ -40,6 +40,8 @@ use std::{
 
 #[path = "fixtures/local_merge_regroup.rs"]
 mod regroup;
+#[path = "fixtures/local_merge_sparse_sequence.rs"]
+mod sparse_sequence;
 
 const ADAPTER: &str = "rustflow/private-orders-merge/v1";
 const BODY: &str = r#"{"order":1}"#;
@@ -81,12 +83,23 @@ fn capture_batch(
     body: &str,
     capture: &EmptyCapture,
 ) -> Invocation {
-    let worker = store.register_worker("fixture-extract").unwrap();
     let slot = EmptyOutputSlot {
         coordinate: format!("asset_coordinate:sha256:{}", "a".repeat(64)),
         binding: format!("asset_binding:sha256:{}", "b".repeat(64)),
         asset: "orders".into(),
     };
+    capture_slot(store, artifacts, commit, body, capture, slot)
+}
+
+fn capture_slot(
+    store: &mut SqliteTaskStore,
+    artifacts: &LocalArtifacts,
+    commit: &str,
+    body: &str,
+    capture: &EmptyCapture,
+    slot: EmptyOutputSlot,
+) -> Invocation {
+    let worker = store.register_worker("fixture-extract").unwrap();
     let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
     let limit = body.len() as u64;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -150,13 +163,23 @@ fn capture(store: &mut SqliteTaskStore, artifacts: &LocalArtifacts, schema: &str
         window: blob_digest(b"first source window"),
         schema: schema.into(),
     };
-    let mut invocation = capture_batch(store, artifacts, commit, BODY, &capture);
-    let worker = store.register_worker("fixture-extract").unwrap();
-    invocation.id.run = "extract-empty".into();
-    invocation.inputs = blob_digest(b"second source window");
+    let invocation = capture_batch(store, artifacts, commit, BODY, &capture);
     capture.expected_revision = 1;
     capture.next_cursor = blob_digest(b"second");
-    capture.window = invocation.inputs.clone();
+    capture.window = blob_digest(b"second source window");
+    finish_empty(store, invocation, &capture);
+    assert_eq!(store.checkpoint("orders").unwrap().revision, 2);
+    commit
+}
+
+fn finish_empty(
+    store: &mut SqliteTaskStore,
+    mut invocation: Invocation,
+    capture: &EmptyCapture,
+) -> Receipt {
+    let worker = store.register_worker("fixture-extract").unwrap();
+    invocation.id.run = "extract-empty".into();
+    invocation.inputs = capture.window.clone();
     invocation.output_contract = capture.contract_digest().unwrap();
     store.submit(&invocation).unwrap();
     let empty = Completion {
@@ -169,10 +192,9 @@ fn capture(store: &mut SqliteTaskStore, artifacts: &LocalArtifacts, schema: &str
             .fence,
         outcome: capture.outcome_digest().unwrap(),
     };
-    store.complete_empty_capture(&empty, &capture).unwrap();
+    let receipt = store.complete_empty_capture(&empty, capture).unwrap();
     assert!(store.materializations(&empty.commit).unwrap().is_empty());
-    assert_eq!(store.checkpoint("orders").unwrap().revision, 2);
-    commit
+    receipt
 }
 
 #[test]
@@ -184,12 +206,23 @@ fn writer_receipt_assertion_cannot_settle_the_original_hold() {
 #[test]
 #[ignore = "run with the isolated orders_merge_split_roles fixture launcher"]
 fn distinct_uid_reader_recovers_the_original_hold() {
+    require_split_roles();
+    check_original_hold(true);
+}
+
+#[test]
+#[ignore = "run with the isolated orders_merge_split_roles fixture launcher --sparse"]
+fn sparse_same_target_successor_requires_destination_authority() {
+    require_split_roles();
+    sparse_sequence::check();
+}
+
+fn require_split_roles() {
     assert_eq!(
         fs::read_to_string("/merge-fixture").unwrap(),
         "split roles\n"
     );
     assert_eq!(rustix::process::geteuid().as_raw(), 0);
-    check_original_hold(true);
 }
 
 fn assign_role(path: &Path, uid: u32) {

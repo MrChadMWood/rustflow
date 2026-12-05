@@ -47,7 +47,15 @@ def stage(root, source, name):
 
 
 def main():
-    check(len(sys.argv) == 3, "supply the built local_merge_binding test and installed sidecar")
+    check(
+        len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] == "--sparse"),
+        "supply the built local_merge_binding test and installed sidecar [--sparse]",
+    )
+    case = (
+        "sparse_same_target_successor_requires_destination_authority"
+        if len(sys.argv) == 4
+        else "distinct_uid_reader_recovers_the_original_hold"
+    )
     check_namespace()
     check(os.getpid() == 1, "launch with private PID and mount namespaces; see store.md")
     check(
@@ -93,7 +101,7 @@ def main():
         subprocess.run(
             [
                 "/fixture", "--ignored", "--exact",
-                "distinct_uid_reader_recovers_the_original_hold", "--nocapture",
+                case, "--nocapture",
             ],
             env={
                 "TMPDIR": "/tmp",
