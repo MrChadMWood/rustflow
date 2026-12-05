@@ -117,6 +117,35 @@ RustFlow processes are gone. Schema and lineage remain **Unknown**. The
 export reads metadata only: it does not find a latest version or verdict,
 read artifact data, or grant gate, execution, or recovery authority.
 
+### Private stopped-service consumption point
+
+There is no public consumption selector, configuration key or installed
+export route. The Linux source-built test harness owns the trusted pins for
+one input: deployment, accepted producer commit, materialization, output
+binding and coordinate, exact capture scope and source revision cut, and
+expected consumer invocation and operation. There is no discovery, latest
+fallback, or user-supplied config. `read_catalog_export_with_consumption`
+reads the selected run and input point together in one read-only SQLite
+transaction. The source revision bounds capture input selection; it is
+neither a consumer watermark nor a reusable catalog snapshot ID.
+
+The harness uses the normal SQLite static publisher and run page, not a
+separate page or detached evidence read. The test-only point is included in
+the run detail and therefore in `selected-native-sha256`. **Confirmed** means
+the native store retained a matching acceptance for that exact scoped input,
+selection and operation. **Unknown** means no exact scoped link was visible;
+it does not mean the input was unconsumed, pending, or safe to retry. An
+inconsistent point is refused, not rendered as Unknown. The publisher refuses
+a wrong binding or substitute cut before changing the destination.
+
+Only logical identities and digests are rendered, including the accepted
+consumer commit and outcome digest when confirmed. No destination receipt,
+changed-row count, artifact locator, configuration, or credentials are
+published. This is not an independent destination finality check and grants no
+write, dispatch, or recovery authority. The private projection is not a
+supported wire format. The fixture does not join backlog, empty/schema
+evidence, checks, archive, observations, or PostgreSQL.
+
 ### Read recovery evidence for one exact native invocation
 
 With the engine stopped, use a trusted native SQLite database whose deployment
@@ -497,9 +526,10 @@ and identity-bearing (including its namespace); not a display label or URL.
     that incarnation (synthetic in the fixture). `selected-native-sha256` is
     64 lowercase hex digits: the SHA-256 of the domain-tagged bounded selection
     (deployment, projected run including any exact invocation points and
-    their capture time, exact accepted receipt identities, named materialization
-    identities, any selected archive pins, or the explicitly selected
-    exact-check point and asset detail as applicable) taken under one native read transaction. It
+    their capture time or the test-only consumption point, exact accepted
+    receipt identities, named materialization identities, any selected
+    archive pins, and the explicitly selected exact-check point and asset
+    detail as applicable) taken under one native read transaction. It
     identifies these read results, not a global sequence, snapshot signature,
     resumable as-of token, or coverage claim about unselected state. Neither
     kind is a wall clock or an object modification sequence.
@@ -681,6 +711,16 @@ M5 task.
   retained original batch, a later completed-empty poll with scoped backlog,
   and exact destination confirmation in a separate GET-only Chromium fixture.
   It does not add a `catalog export-sqlite` option or a stock UI field.
+- For the separate exact native consumption point, build the Linux fixture
+  helper in a private target with
+  `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run` and run
+  `python3 -B web/catalog/native_consumption_browser_test.py PATH_TO_FLOW_TEST_EXE`
+  with prepared Playwright and Chromium. It recomputes three native cut digests
+  and checks **Confirmed**, **Unknown** before acceptance and **Unknown** for a
+  same-byte sibling after acceptance. A valid earlier source cut containing
+  the original input and wrong bindings/operation leave both an empty and a
+  published directory unchanged. The browser uses only pinned GETs after
+  writer/helper exit and source removal, and rejects cross-generation bytes.
 - `cargo test --offline --locked -j 1 -p flow-cli --bin flow -- commands::catalog::checked::exact_version_check_uses_only_the_selected_acceptance --exact`
   creates a private native SQLite fixture with two accepted versions of one
   asset, prepares and accepts a real evaluation of the older version, and

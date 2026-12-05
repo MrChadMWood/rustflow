@@ -1,0 +1,188 @@
+"""Check stock publisher output and read it with native SQLite and CAS gone."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from browser_test import UNAVAILABLE, server
+from playwright.sync_api import expect, sync_playwright
+
+FIXTURE = "commands::catalog::fixture_consumption::browser_fixture::exact_consumption_static_browser_fixture"
+POINT = "Exact consumption evidence (private fixture)"
+FRONTEND = {"index.html", "catalog.js", "source.js", "catalog.css"}
+
+
+def check_generation(directory, pins, case):
+    root_bytes = (directory / "catalog-v1.json").read_bytes()
+    root = json.loads(root_bytes)
+    generation = root["generation"]
+    assert root_bytes == (directory / "generations" / generation / "root.json").read_bytes()
+    assert root["mode"] == "export"
+    assert root["observation"] is None and not root["archives"]
+    assert root["indexes"]["asset"] == root["indexes"]["observed"] == []
+    assert [root["coverage"][key] for key in ("native", "archive", "observed")] == [
+        "partial", "unknown", "unknown",
+    ]
+
+    def member(reference, kind):
+        path = reference["path"]
+        data = (directory / path).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        assert path == f"generations/{generation}/pages/{digest}.json"
+        assert len(data) == reference["size"] and digest == reference["sha256"]
+        page = json.loads(data)
+        assert page["generation"] == generation and page["format"] == root["format"]
+        assert page["kind"] == "run" and page["type"] == kind
+        return page["data"]
+
+    [shard] = root["indexes"]["run"]
+    [run] = member(shard["ref"], "index")
+    detail = member(run["detail"], "detail")
+    assert shard["first"] == shard["last"] == run["id"] == detail["id"] == pins["run"]
+    assert detail["source_url"] is None and detail["lineage"] is None
+    paths = [shard["ref"]["path"], run["detail"]["path"]]
+    assert {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()} == (
+        FRONTEND | {"catalog-v1.json", ".rustflow-history.lock", f"generations/{generation}/root.json", *paths}
+    )
+    assert (directory / ".rustflow-history.lock").stat().st_size == 0
+
+    original, sibling, accepted = pins["receipts"]
+    different = case == "sibling"
+    consumer_receipt = dict(commit=accepted[2], outcome_digest=accepted[3]) if case == "confirmed" else None
+    point = dict(
+        format="rustflow.fixture-catalog-consumption/1",
+        source=pins["source"], source_revision_cut=pins["cut"], scope_digest=pins["scope_digest"],
+        input_selection_digest=pins["sibling_selection_digest" if different else "selection_digest"],
+        producer_commit=(sibling if different else original)[2],
+        materialization=pins["sibling" if different else "original"],
+        binding=pins["binding"], coordinate=pins["coordinate"], consumer_invocation=pins["consumer"],
+        operation=pins["operation"], retained_confirmation=consumer_receipt,
+    )
+    assert detail["fixture_consumption"] == point
+    receipts = pins["receipts"][:2] if case == "before" else pins["receipts"]
+    selection = ["rustflow.sqlite-accepted-catalog/1", pins["deployment"], detail, receipts, [], []]
+    encoded = json.dumps(selection, sort_keys=True, separators=(",", ":")).encode()
+    assert root["native"] == dict(
+        workspace=pins["deployment"]["namespace"], incarnation=pins["deployment"]["incarnation"],
+        read_cut=hashlib.sha256(encoded).hexdigest(), cut_kind="selected-native-sha256",
+    )
+    return root, point, paths
+
+
+def browse(browser, url, run, root, point, paths, *, mixed=False):
+    page = browser.new_page()
+    reads = []
+    allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths)}
+
+    def allow_get(route):
+        request = route.request
+        reads.append((request.method, request.url, request.all_headers()))
+        if request.method == "GET" and request.url in allowed:
+            route.continue_()
+        else:
+            route.abort()
+
+    page.route("**/*", allow_get)
+    # A same-origin cookie is available to page navigation; catalog JSON
+    # fetches must still omit it. This is a dummy value, not an actual secret.
+    page.context.add_cookies([dict(name="catalog-test", value="dummy", url=url)])
+    try:
+        page.goto(url)
+        expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
+        page.get_by_label("Collection").select_option("run")
+        page.get_by_label("Exact ID").fill(run)
+        page.get_by_role("button", name="Find").click()
+        page.get_by_role("button", name=f"{run} — {run}", exact=True).click()
+        evidence = page.get_by_role("region", name=POINT)
+        if mixed:
+            expect(page.locator("#status")).to_have_text(UNAVAILABLE)
+            expect(evidence).to_have_count(0)
+        else:
+            expect(page.locator("#status")).to_have_text(f'Showing run {run} in generation {root["generation"]}.')
+            expect(evidence.get_by_role("button")).to_have_count(0)
+            expect(evidence).to_contain_text("Retained native evidence only; independent destination finality was not checked.")
+
+            def field(label):
+                return evidence.locator(f"dt:text-is('{label}') + dd")
+
+            for label, key in (
+                ("Capture source", "source"), ("Source revision cut", "source_revision_cut"),
+                ("Consumption scope digest", "scope_digest"), ("Exact input selection digest", "input_selection_digest"),
+                ("Producer commit", "producer_commit"), ("Input materialization", "materialization"),
+                ("Asset binding", "binding"), ("Asset coordinate", "coordinate"), ("Selected operation", "operation"),
+            ):
+                expect(field(label)).to_have_text(point[key])
+            consumer = point["consumer_invocation"]
+            expect(field("Selected consumer invocation")).to_have_text(
+                f'{consumer["run"]} / {consumer["revision"]} / {consumer["task"]}',
+            )
+            receipt = point["retained_confirmation"]
+            expect(field("Native consumption")).to_have_text("Confirmed" if receipt else "Unknown")
+            if receipt:
+                expect(field("Accepted consumer commit")).to_have_text(receipt["commit"])
+                expect(field("Accepted outcome digest")).to_have_text(receipt["outcome_digest"])
+            else:
+                expect(field("Accepted consumer commit")).to_have_count(0)
+                expect(field("Accepted outcome digest")).to_have_count(0)
+                expect(evidence).to_contain_text("This does not prove non-consumption or permission to retry.")
+
+        assert [target for _, target, _ in reads if "/pages/" in target] == [url + p for p in paths]
+        assert sum(target == url + "catalog-v1.json" for _, target, _ in reads) == 1
+        assert all(method == "GET" and target in allowed for method, target, _ in reads)
+        assert any(target == url and "catalog-test=dummy" in headers.get("cookie", "")
+                   for _, target, headers in reads)
+        assert all("cookie" not in headers and "authorization" not in headers
+                   for _, target, headers in reads if target.endswith(".json"))
+    finally:
+        page.close()
+
+
+def main():
+    helper = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="rf-static-consumption-") as temp:
+        work = Path(temp)
+        output = subprocess.check_output(
+            [helper, "--exact", "--ignored", "--nocapture", FIXTURE],
+            env=dict(os.environ, CATALOG_TEST_CONSUMPTION_ROOT=str(work)), text=True, timeout=30,
+        )
+        pins = json.loads(output.split("CATALOG_CONSUMPTION_PINS ", 1)[1].splitlines()[0])
+        # The helper exited after removing the SQLite source, CAS and inbox;
+        # no RustFlow process or source files are needed by the HTTP view.
+        assert not (work / "source").exists()
+        assert list((work / "refused").iterdir()) == []
+        host = work / "http"
+        exports = {
+            case: check_generation(host / case / "catalog", pins, case)
+            for case in ("before", "confirmed", "sibling")
+        }
+        assert pins["original"] != pins["sibling"]
+        assert pins["selection_digest"] != pins["sibling_selection_digest"]
+        assert len({root["native"]["read_cut"] for root, _, _ in exports.values()}) == len(exports)
+        assert len({root["generation"] for root, _, _ in exports.values()}) == len(exports)
+        # Try to serve genuine confirmed bytes at the before-view's pinned
+        # path. That page must fail verification, not display either result.
+        mixed = host / "mixed" / "catalog"
+        shutil.copytree(host / "before" / "catalog", mixed)
+        shutil.copyfile(
+            host / "confirmed" / "catalog" / exports["confirmed"][2][-1], mixed / exports["before"][2][-1],
+        )
+        with sync_playwright() as pw, server(host) as url:
+            browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+            try:
+                base = url.removesuffix("catalog/")
+                for case, (root, point, paths) in exports.items():
+                    browse(browser, f"{base}{case}/catalog/", pins["run"], root, point, paths)
+                browse(browser, f"{base}mixed/catalog/", pins["run"], *exports["before"], mixed=True)
+            finally:
+                browser.close()
+    print("SQLite static consumption: exact native confirmation and two Unknowns over stopped GET-only HTTP;"
+          " sealed cut digests verified and bad cuts/bindings refused with unchanged publication.")
+
+
+if __name__ == "__main__":
+    main()
