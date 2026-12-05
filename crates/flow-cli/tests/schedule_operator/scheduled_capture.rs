@@ -1,6 +1,6 @@
 //! Source-built timer admission and native empty capture on the same attempt.
 #[path = "../fixtures/sample_orders.rs"]
-mod sample_orders;
+pub(super) mod sample_orders;
 
 use super::*;
 use flow_core::capture_order::InitialBoundary;
@@ -279,7 +279,7 @@ fn journey(after: u64) {
     timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
 }
 
-fn durable_bytes(root: &Path) -> [Option<Vec<u8>>; 3] {
+pub(super) fn durable_bytes(root: &Path) -> [Option<Vec<u8>>; 3] {
     [
         "native.sqlite",
         "native.sqlite-wal",

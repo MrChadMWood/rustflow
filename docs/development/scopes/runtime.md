@@ -722,20 +722,20 @@ RF_M405_TIMER_PYTHON=/absolute/path/to/python3.14 \
   scheduled_capture::timer_admitted_attempt_accepts_exact_empty_capture -- --ignored --exact
 ```
 
-This is a combined **native fixture**, not matching-wheel capture evidence.
-The installed daily-root bridge only validates and accepts scalar returns.
-Matching-wheel execution needs a trusted provision binding the retained
-timer admission to the same source plan and capture completion contract,
-plus a checked worker-output handoff that prepares explicit empty evidence
-on that claim and resolves the exact accepted receipt after loss. The raw
-catalog root's opaque output digest is not such a guard: the selected
-capture contract must fail closed rather than settle via scalar acceptance.
-A nonempty batch also needs native admission to retain the exact
-materialized-output contract, source-revision pin and write scopes on the
-scheduled root; submitting a separate capture invocation is not a bridge.
-The fixture does not retain a prepared envelope across process death,
-exercise loss during commit, or enable an installed capture route,
-sensor/load, destination, or independent schema evidence.
+This source-built regression is not matching-wheel evidence. The separate
+[matching-wheel completed-empty handoff](../trigger-launch-binding.md#matching-wheel-completed-empty-handoff)
+uses the existing private installed fixture and the same retained admission,
+with a fixed initial source poll instead of executing the scalar Python body.
+Its owning test verifies that the original receipt still resolves after
+source removal and that a scalar receipt cannot stand in for capture.
+No public capture is enabled. A general Python-worker handoff still needs
+trusted output issuance and a fail-closed completion selector; the raw cut's
+opaque output digest does not guard other native writers. A nonempty batch
+would additionally need native admission to retain the exact materialized-output
+contract, source-revision pin and write scopes on the scheduled root.
+Neither fixture retains a prepared envelope across process death before
+acceptance, exercises loss during commit, or qualifies sensor/load,
+destination, or independent schema evidence.
 
 #### Private shared ordered S3 handoff
 
