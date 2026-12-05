@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "observed_sample.rs"]
+mod observed_sample;
 #[path = "source_binding.rs"]
 pub(super) mod source_binding;
 

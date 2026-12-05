@@ -417,3 +417,49 @@ cargo test --offline --locked -j1 -p flow-store --lib \
 cargo test --offline --locked -j1 -p flow-store --lib \
   freshness_fixture_schema_isolated_from_configured_native_formats
 ```
+
+### R32-M4-02: historical input for the observed order sample
+
+The private Linux test
+[`observed_sample_freshness_reopens_exact_historical_input_without_issuing_hold`](../../crates/flow-store/src/freshness/observed_sample.rs)
+uses the [R32-J sample reader](../development/scopes/runtime.md#private-observed-source-fixture-r32-j)
+and the byte-exact original and correction snapshots. It accepts the original
+order batch at native cut 1 in the isolated format-76 store, without a
+freshness attachment. The test operator publishes a bounded, no-replace copy
+of the observed source export, independently pinned by digest. Using the
+original request's fence and commit rather than the completion reply, the
+reader joins the accepted capture window, schema, cursor, and exact
+materialization/Result subject to the retained snapshot. It reproduces the
+landing digest and length from the original `(0, 1]` observation and checks
+the original outbox membership and SQL-acknowledged manifest/Parquet pins.
+
+The reader gets the same historical input after accepting a later correction
+on the same landing and reopening read-only without the live source or CAS.
+The correction's commit or subject cannot select the original. A missing or
+substituted source export or missing pinned Parquet object also refuses, even
+though the original receipt and archive ACK remain. A historical read does
+not report the landing artifact reachable. Neither the read nor the ACK
+releases the retained export.
+
+This is a checked **historical-input contract**, not a positive freshness
+verdict for the sample. The sample's seal is a change-sequence bound, not an
+event-time complete-before assertion. The local raw-byte copy is not a
+source-owner-issued hold on authenticated event-time testimony. To qualify the
+sample, the authorized source owner must issue a durable locator for the
+original cut with explicit event-time testimony, and the independent policy
+owner must issue the exact held policy and trusted digest. The existing
+format-76 preparation consumes a held authenticated workspace source and
+separate policy; its atomic attachment path accepts standalone materialization
+completions, not capture completions that also advance a checkpoint. An
+authorized capture attachment would need a reviewed binding at that existing
+fenced acceptance boundary, not a second acceptance, a backfilled receipt, or
+inference from a check, cursor, or archive. Neither wall time nor archive ACK
+can settle custody. The separate standalone format-76 test above demonstrates
+the bounded evaluation and hold reconciliation **only for its authorized
+prepared-workspace operands**. No installed or public route changes.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  workspace::freshness::native_point::observed_sample::observed_sample_freshness_reopens_exact_historical_input_without_issuing_hold \
+  -- --exact --test-threads=1
+```
