@@ -41,6 +41,8 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 
 pub(super) enum ClaimRoute<'a> {
     Regular,
+    #[cfg(test)]
+    DailyFixture(&'a super::daily_predecessor_fixture::Reservation),
     #[cfg(all(
         test,
         target_os = "linux",
@@ -173,7 +175,18 @@ impl SqliteTaskStore {
                 && valid_key(worker_incarnation)
                 && (1..=MAX_LEASE_MS).contains(&lease_ms),
         )?;
-        self.write(|tx, deployment| {
+        #[cfg(test)]
+        let writer = super::daily_predecessor_fixture::ClaimWriter {
+            store: self,
+            id,
+            binding: match &route {
+                ClaimRoute::DailyFixture(binding) => Some(*binding),
+                _ => None,
+            },
+        };
+        #[cfg(not(test))]
+        let writer = self;
+        writer.write(|tx, deployment| {
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
             let Some(stored) = read_invocation(tx, id)? else {
                 return Ok(None);

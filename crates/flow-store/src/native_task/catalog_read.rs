@@ -11,7 +11,7 @@ pub use capture_window::{CatalogCaptureWindow, CatalogCaptureWindowSelection};
 mod exact_check;
 pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
 #[cfg(test)]
-mod daily_predecessor_fixture;
+pub(crate) mod daily_predecessor_fixture;
 mod exact_consumption;
 pub use exact_consumption::{
     CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
@@ -288,7 +288,16 @@ impl SqliteTaskStore {
 
     fn read_catalog_invocation_at(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &Connection,
+        id: &InvocationId,
+        captured_at: u64,
+    ) -> Result<Option<CatalogInvocationEvidence>> {
+        Self::read_catalog_invocation_on(tx, &self.deployment.namespace, id, captured_at)
+    }
+
+    fn read_catalog_invocation_on(
+        tx: &Connection,
+        namespace: &str,
         id: &InvocationId,
         captured_at: u64,
     ) -> Result<Option<CatalogInvocationEvidence>> {
@@ -330,8 +339,7 @@ impl SqliteTaskStore {
             if !valid_key(commit) {
                 return Err(CommandError::Format);
             }
-            let receipt =
-                lookup(tx, &self.deployment.namespace, commit)?.ok_or(CommandError::Format)?;
+            let receipt = lookup(tx, namespace, commit)?.ok_or(CommandError::Format)?;
             let fence = &receipt.completion.fence;
             if &fence.invocation != id
                 || fence.epoch != epoch
@@ -365,8 +373,7 @@ impl SqliteTaskStore {
             return Err(CommandError::Format);
         }
         let recovery_hold = if released == Some(false) && state != "claimed" {
-            let hold = hold::read_details(tx, id, &self.deployment.namespace, false)?
-                .ok_or(CommandError::Format)?;
+            let hold = hold::read_details(tx, id, namespace, false)?.ok_or(CommandError::Format)?;
             if hold.summary.invocation != *id
                 || Some(hold.summary.attempt.as_str()) != attempt.as_deref()
                 || hold.summary.epoch != epoch

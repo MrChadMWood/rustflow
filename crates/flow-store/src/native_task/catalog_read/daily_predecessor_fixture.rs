@@ -1,9 +1,117 @@
-//! Test-only read join for a reviewed daily producer. No selector proves
-//! historical membership, absence, or repair authority.
+//! Test-only recheck of the native witnesses for a reviewed daily repair.
+//! The workspace controller supplies historical membership and repair authority.
 use super::*;
-use flow_model::result_bundle::{MaterializedOutputContract, NativeMaterialization};
+use flow_model::{
+    protected_admission::WriteSet,
+    result_bundle::{MaterializedOutputContract, NativeMaterialization},
+};
+
+pub(crate) struct ProducerPoint {
+    pub(crate) invocation: Invocation,
+    pub(crate) outputs: MaterializedOutputContract,
+    pub(crate) receipt: Receipt,
+}
+
+/// Handoff from the trusted workspace fixture controller, not a request API.
+/// Consumer inputs pin the checked condition, original and repaired cuts.
+pub(crate) struct Reservation {
+    pub(crate) deployment: Deployment,
+    pub(crate) consumer: Invocation,
+    pub(crate) writes: WriteSet,
+    pub(crate) failed: ProducerPoint,
+    pub(crate) repair: ProducerPoint,
+    pub(crate) materialization: String,
+}
+
+impl Reservation {
+    fn stage(&self, tx: &Connection, deployment: &Deployment, id: &InvocationId) -> Result<()> {
+        if &self.deployment != deployment
+            || &self.consumer.id != id
+            || self.failed.invocation.id.run == self.repair.invocation.id.run
+            || self.failed.invocation.definition != self.repair.invocation.definition
+            || self.failed.invocation.id.revision != id.revision
+            || self.repair.invocation.id.revision != id.revision
+            || self.failed.invocation.id.task != self.repair.invocation.id.task
+            || [&self.failed, &self.repair]
+                .iter()
+                .any(|point| point.invocation.id.run == id.run)
+            || self.failed.outputs.digest() != self.repair.outputs.digest()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let read = |point: &ProducerPoint| {
+            read_point(
+                tx,
+                deployment,
+                &point.invocation,
+                &point.outputs,
+                Some(&point.receipt),
+            )?
+            .ok_or(CommandError::Rejected(Rejection::Conflict))
+        };
+        let (failed, absent) = read(&self.failed)?;
+        let (repaired, output) = read(&self.repair)?;
+        if failed.completion.status != OutcomeStatus::Failed
+            || absent.is_some()
+            || repaired.completion.status != OutcomeStatus::Succeeded
+            || output.as_ref().map(|out| &out.id) != Some(&self.materialization)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        SqliteTaskStore::prepare_bound_submission(
+            &self.consumer,
+            None,
+            &[],
+            Some(&self.writes),
+            None,
+            None,
+        )?(tx, deployment)
+    }
+}
+
+pub(in crate::native_task) struct ClaimWriter<'a> {
+    pub(in crate::native_task) store: &'a mut SqliteTaskStore,
+    pub(in crate::native_task) id: &'a InvocationId,
+    pub(in crate::native_task) binding: Option<&'a Reservation>,
+}
+
+impl ClaimWriter<'_> {
+    pub(in crate::native_task) fn write(
+        self,
+        reserve: impl FnOnce(&Connection, &Deployment) -> Result<Option<Admission>>,
+    ) -> Result<Option<Admission>> {
+        let Some(binding) = self.binding else {
+            return self.store.write(reserve);
+        };
+        self.store.write(|tx, deployment| {
+            if read_invocation(tx, self.id)?.is_some() {
+                return Ok(None);
+            }
+            binding.stage(tx, deployment, self.id)?;
+            // Never commit a ready fixture invocation. Even a normal
+            // no-claim (e.g. an overlapping scope) must undo staging.
+            let admission = reserve(tx, deployment)?.ok_or(Rejection::Conflict)?;
+            Ok(Some(admission))
+        })
+    }
+}
 
 impl SqliteTaskStore {
+    pub(crate) fn reserve_daily_predecessor_fixture(
+        &mut self,
+        binding: &Reservation,
+        worker: &str,
+    ) -> Result<Option<Admission>> {
+        self.claim_inner(
+            &binding.consumer.id,
+            worker,
+            60_000,
+            None,
+            None,
+            protected::ClaimRoute::DailyFixture(binding),
+        )
+    }
+
     pub(crate) fn read_daily_predecessor_fixture(
         &self,
         deployment: &Deployment,
@@ -11,59 +119,66 @@ impl SqliteTaskStore {
         outputs: &MaterializedOutputContract,
         pinned: Option<&Receipt>,
     ) -> Result<Option<(Receipt, Option<NativeMaterialization>)>> {
-        require(
-            self.conn.is_readonly(rusqlite::MAIN_DB)?
-                && deployment == &self.deployment
-                && expected.is_valid()
-                && expected.id.run != preview_materialization::RUN
-                && expected.output_contract == outputs.digest(),
-        )?;
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)? && deployment == &self.deployment)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, deployment)?;
-        let stored = read_invocation(&tx, &expected.id)?;
-        if stored
-            .as_ref()
-            .is_some_and(|row| &row.invocation != expected)
-        {
-            return Err(Rejection::Conflict.into());
-        }
-        let settled = self
-            .read_catalog_invocation_at(&tx, &expected.id, 0)?
-            .filter(|point| point.recovery_hold.is_none())
-            .and_then(|point| point.accepted);
-        if pinned.is_some_and(|receipt| settled.as_ref() != Some(receipt)) {
-            return Err(Rejection::Conflict.into());
-        }
-        let result = if let Some(receipt) = settled {
-            let completion = &receipt.completion;
-            if &completion.fence.deployment != deployment || stored.is_none() {
-                return Err(CommandError::Format);
-            }
-            let output = if completion.status == OutcomeStatus::Succeeded {
-                // materializations(commit) alone conflates missing bundle with
-                // a complete empty output view. Never take that shortcut here.
-                let bundle = self
-                    .read_bundle(&tx, &completion.commit)?
-                    .ok_or(CommandError::Format)?;
-                if bundle.status() != completion.status
-                    || bundle.outcome_digest() != completion.outcome
-                    || !outputs.matches(&bundle)
-                {
-                    return Err(CommandError::Format);
-                }
-                let [output] =
-                    NativeMaterialization::from_accepted_bundle(&completion.commit, &bundle)
-                        .try_into()
-                        .map_err(|_| CommandError::Format)?;
-                Some(output)
-            } else {
-                None
-            };
-            Some((receipt, output))
-        } else {
-            None
-        };
+        let result = read_point(&tx, deployment, expected, outputs, pinned)?;
         tx.commit()?;
         Ok(result)
     }
+}
+
+fn read_point(
+    tx: &Connection,
+    deployment: &Deployment,
+    expected: &Invocation,
+    outputs: &MaterializedOutputContract,
+    pinned: Option<&Receipt>,
+) -> Result<Option<(Receipt, Option<NativeMaterialization>)>> {
+    require(
+        expected.is_valid()
+            && expected.id.run != preview_materialization::RUN
+            && expected.output_contract == outputs.digest(),
+    )?;
+    let stored = read_invocation(tx, &expected.id)?;
+    if stored
+        .as_ref()
+        .is_some_and(|row| &row.invocation != expected)
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    let settled =
+        SqliteTaskStore::read_catalog_invocation_on(tx, &deployment.namespace, &expected.id, 0)?
+            .filter(|point| point.recovery_hold.is_none())
+            .and_then(|point| point.accepted);
+    if pinned.is_some_and(|receipt| settled.as_ref() != Some(receipt)) {
+        return Err(Rejection::Conflict.into());
+    }
+    let Some(receipt) = settled else {
+        return Ok(None);
+    };
+    let completion = &receipt.completion;
+    if &completion.fence.deployment != deployment || stored.is_none() {
+        return Err(CommandError::Format);
+    }
+    let output = if completion.status == OutcomeStatus::Succeeded {
+        // materializations(commit) alone conflates missing bundle with
+        // a complete empty output view. Never take that shortcut here.
+        let bundle =
+            SqliteTaskStore::read_bundle_at(tx, &deployment.namespace, &completion.commit)?
+                .ok_or(CommandError::Format)?;
+        if bundle.status() != completion.status
+            || bundle.outcome_digest() != completion.outcome
+            || !outputs.matches(&bundle)
+        {
+            return Err(CommandError::Format);
+        }
+        let [output] = NativeMaterialization::from_accepted_bundle(&completion.commit, &bundle)
+            .try_into()
+            .map_err(|_| CommandError::Format)?;
+        Some(output)
+    } else {
+        None
+    };
+    Ok(Some((receipt, output)))
 }

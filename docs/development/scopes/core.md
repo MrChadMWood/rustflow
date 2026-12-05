@@ -1032,8 +1032,22 @@ task. It separates four authorities:
   native declaration commits to the original failure point and the same
   producer Definition and required coordinate/output. Naming an already
   accepted, unbound run as a repair cannot supply that declaration. Reopen
-  checks the original failure and the exact accepted repair; the original
-  cut and its configured action stay unchanged.
+  checks the original failure and the exact accepted repair at a strictly
+  newer workspace cut; the original cut and its configured action stay unchanged.
+
+The private controller can hand that exact repaired point to one native
+consumer reservation. The consumer's input pin binds the retained condition,
+the original and repair point revisions, the materialization ID and the
+consumer's resource scope. The existing SQLite IMMEDIATE writer transaction
+reopens both native declarations and exact settled receipts, and verifies the
+repair's complete accepted bundle and materialization ID before staging the
+scoped declaration. The ordinary native arbitration then inserts the first
+attempt and reserves its write scope in the same transaction. Refusal rolls
+back staging; there is no committed ready consumer for an ordinary stock claim.
+A same-slot, same-byte receipt from another run and a genuine receipt with a
+missing outcome bundle both refuse without an attempt or write reservation.
+Two simultaneous exact claims produce one fenced attempt and one reservation.
+This path does not dispatch a worker or record skip/failure as an executed outcome.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
@@ -1044,12 +1058,13 @@ The controller is a trusted test harness, not a stock policy/repair issuer
 or a durable cut owner. It supplies the producer proposals without running
 a worker process. Workspace and native SQLite reads are distinct;
 there is no cross-database transaction, authoritative missing-point closure,
-durable grant issuance or arbitration, archive/restore reader, artifact
-availability guarantee, PostgreSQL, or installed route. Production still
-needs deployment-owned condition/repair issuance and retention, an
-authoritative exact historical outcome view, and verification at the
-existing reservation boundary. This fixture never submits the consumer or
-records a skip/failure as an executed outcome.
+durable grant issuance, archive/restore reader, artifact availability
+guarantee, PostgreSQL, or installed route. The native recheck protects the
+producer evidence and writes in its own database; it does not validate a
+mutable workspace policy or release any retention hold. Production still
+needs deployment-owned condition/repair issuance and retention, a durable
+exact historical reader spanning the supported custody boundary, and admitted
+launcher wiring with recovery of the original reservation after an uncertain reply.
 
 ### Sparse accepted-capture ordering (R32-M4-04)
 

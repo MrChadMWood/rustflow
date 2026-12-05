@@ -1,8 +1,14 @@
 //! Checked local enabling contract: fixture-controller authority over one
 //! daily materialization condition, with real workflow and native evidence.
-//! This does not attach a policy to a stock workflow or reserve a consumer.
+//! This does not attach a policy to a stock workflow.
 use super::*;
-use crate::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
+use crate::{
+    native_artifacts::LocalArtifacts,
+    native_task::{
+        SqliteTaskStore,
+        daily_predecessor_fixture::{ProducerPoint, Reservation},
+    },
+};
 use flow_core::{
     capture_order::UnsatisfiedAction,
     partition::predecessor::condition::{
@@ -17,7 +23,7 @@ use flow_model::{
         TaskCommands, valid_key,
     },
     partition::{PartitionSelection, time::InvocationTimePin},
-    protected_admission::StableKey,
+    protected_admission::{StableKey, WriteScope, WriteSet},
     release::AssetCoordinate,
     result_bundle::{
         AssetWriteScope, Coverage, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
@@ -278,7 +284,7 @@ fn revision(
     digest(
         &object!({
             "contract":"rustflow/test-daily-evidence-point/v1",
-        "workspace_cut":selection.workspace_cut, "producer_run":selection.run,
+            "workspace_cut":selection.workspace_cut, "producer_run":selection.run,
             "condition":bound.condition_pin, "declaration":bound.invocation,
             "settled_receipt":receipt,
             "repairs":repair.map(|grant| grant.failed.revision.as_str())
@@ -296,7 +302,7 @@ fn verify_selection(
     if selection.run != wanted
         || repair.is_some_and(|grant| {
             selection.run == policy.original_run
-                || selection.workspace_cut < grant.failed.selection.workspace_cut
+                || selection.workspace_cut <= grant.failed.selection.workspace_cut
         })
     {
         return Err(Error("DAILY_CUSTODY_UNBOUND_PRODUCER"));
@@ -443,6 +449,63 @@ fn authorize_repair<'a>(
     Ok(Repair {
         failed,
         replacement: reviewed_replacement,
+    })
+}
+
+fn prepare_reservation(
+    reader: &Snapshot<'_>,
+    native: &SqliteTaskStore,
+    policy: &Policy<'_>,
+    point: &Retained<'_>,
+    repair: &Repair<'_>,
+    writes: &WriteSet,
+) -> Result<Option<Reservation>, Error> {
+    let (decision, materialization) = reopen(reader, native, policy, point, Some(repair))?;
+    if decision != Decision::Satisfied {
+        return Ok(None);
+    }
+    let materialization = materialization.ok_or(Error("DAILY_CUSTODY_NATIVE_VIEW"))?;
+    let [WriteScope::Resource(resource)] = writes.scopes() else {
+        return Err(Error("DAILY_CUSTODY_CONSUMER_SCOPE"));
+    };
+    let producer = |bound: &Bound<'_>, point: &Retained<'_>| {
+        Ok(ProducerPoint {
+            invocation: bound.invocation.clone(),
+            outputs: contract(&bound.slot)?,
+            receipt: point
+                .receipt
+                .clone()
+                .ok_or(Error("DAILY_CUSTODY_NATIVE_VIEW"))?,
+        })
+    };
+    let failed = with_bound(reader, policy, repair.failed.selection, None, |bound| {
+        producer(&bound, repair.failed)
+    })?;
+    with_bound(reader, policy, point.selection, Some(repair), |bound| {
+        let repaired = producer(&bound, point)?;
+        let inputs = digest(
+            &object!({
+                "contract":"rustflow/test-daily-consumer-reservation/v1",
+                "deployment":policy.deployment, "condition":bound.condition_pin,
+                "original":repair.failed.revision, "repair":point.revision,
+                "materialization":materialization, "resource":resource.as_str(),
+            }),
+            reader.profile,
+        )?;
+        Ok(Some(Reservation {
+            deployment: policy.deployment.clone(),
+            consumer: Invocation {
+                id: bound.consumer,
+                definition: bound.invocation.definition,
+                inputs,
+                output_contract: identity::blob_digest(b"test-daily-consumer"),
+                loss_policy: LossPolicy::Hold,
+            },
+            writes: writes.clone(),
+            failed,
+            repair: repaired,
+            materialization,
+        }))
     })
 }
 
@@ -711,17 +774,6 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
         ));
         let preexisting =
             authorize_repair(&fresh(), &native, &configured, &failed[0], rogue).unwrap();
-        assert!(matches!(
-            capture(
-                &fresh(),
-                &native,
-                &configured,
-                rogue_selection,
-                Some(&preexisting)
-            ),
-            Err(Error("DAILY_CUSTODY_NATIVE_VIEW"))
-        ));
-
         let replacement = "day-10-authorized-repair";
         let grant =
             authorize_repair(&fresh(), &native, &configured, &failed[0], replacement).unwrap();
@@ -737,6 +789,19 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
             run: replacement,
         };
         assert!(repaired_selection.workspace_cut > initial.workspace_cut);
+        assert!(matches!(
+            capture(
+                &fresh(),
+                &native,
+                &configured,
+                Selection {
+                    run: rogue,
+                    ..repaired_selection
+                },
+                Some(&preexisting)
+            ),
+            Err(Error("DAILY_CUSTODY_NATIVE_VIEW"))
+        ));
         let pending_repair = capture(
             &fresh(),
             &native,
@@ -785,7 +850,7 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
         assert_eq!(rogue_output.binding, output.binding);
         assert_ne!(rogue_output.id, output.id);
         let crossed = Retained {
-            receipt: Some(rogue_receipt),
+            receipt: Some(rogue_receipt.clone()),
             ..repaired.clone()
         };
         assert_eq!(
@@ -801,7 +866,7 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
         };
         assert_eq!(
             reopen(&fresh(), &native, &configured, &crossed_cut, Some(&grant)),
-            Err(Error("DAILY_CUSTODY_POINT_MISMATCH"))
+            Err(Error("DAILY_CUSTODY_UNBOUND_PRODUCER"))
         );
         drop(native);
         drop(writer);
@@ -812,7 +877,7 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
         let reopened = fresh();
         assert_eq!(
             reopen(&reopened, &native, &configured, &repaired, Some(&grant)),
-            Ok((Satisfied, Some(output.id)))
+            Ok((Satisfied, Some(output.id.clone())))
         );
         assert_eq!(
             reopen(&fresh(), &native, &configured, &repaired, None),
@@ -848,21 +913,104 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
         );
         assert_eq!(reopened.connection.total_changes(), 0);
 
+        let writes = WriteSet::new(
+            StableKey::new(workspace).unwrap(),
+            &[WriteScope::Resource(
+                StableKey::new("downstream-sink").unwrap(),
+            )],
+        )
+        .unwrap();
+        assert!(
+            prepare_reservation(
+                &reopened,
+                &native,
+                &configured,
+                &pending_repair,
+                &grant,
+                &writes
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(matches!(
+            prepare_reservation(&reopened, &native, &configured, &crossed, &grant, &writes),
+            Err(Error("DAILY_CUSTODY_POINT_MISMATCH"))
+        ));
+        let mut reservation =
+            prepare_reservation(&reopened, &native, &configured, &repaired, &grant, &writes)
+                .unwrap()
+                .unwrap();
+        assert_eq!(reservation.consumer.id, consumer_id);
+        let mut writer = SqliteTaskStore::open(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let highwater = || -> i64 {
+            db.query_row("SELECT highwater FROM write_generation", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = highwater();
+        let consumer_state = || -> (i64, i64, i64) {
+            db.query_row(
+                "SELECT
+                    (SELECT count(*) FROM invocation WHERE (run,revision,task) = (?1,?2,?3)),
+                    (SELECT count(*) FROM attempt WHERE (run,revision,task) = (?1,?2,?3)),
+                    (SELECT count(*) FROM write_reservation WHERE (run,revision,task) = (?1,?2,?3))",
+                params![consumer_id.run, consumer_id.revision, consumer_id.task],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        let no_reservation = || {
+            assert_eq!(consumer_state(), (0, 0, 0));
+            assert_eq!(highwater(), before);
+        };
+        assert!(
+            writer
+                .claim(&consumer_id, &worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        // Corrupt only the handoff's receipt witness. The other producer's
+        // real success proves the same coordinate and bytes but not authority.
+        reservation.repair.receipt = rogue_receipt;
+        assert!(matches!(
+            writer.reserve_daily_predecessor_fixture(&reservation, &worker),
+            Err(crate::native_task::CommandError::Rejected(
+                flow_model::native_task::Rejection::Conflict
+            ))
+        ));
+        no_reservation();
+        reservation.repair.receipt = repaired_receipt.clone();
+
         // The genuine receipt still reopens, but the deliberately damaged
-        // accepted outcome view can no longer prove this materialization.
-        let damage = Connection::open(&path).unwrap();
+        // accepted outcome view can no longer prove this materialization,
+        // including with an exact handoff prepared before the change.
+        let bundle: Vec<u8> = db
+            .query_row(
+                "SELECT bundle FROM accepted WHERE commit_id=?1",
+                ["authorized-success"],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(
-            damage
-                .execute(
-                    "UPDATE accepted SET bundle=NULL, bundled=0 WHERE commit_id=?1",
-                    ["authorized-success"],
-                )
-                .unwrap(),
+            db.execute(
+                "UPDATE accepted SET bundle=NULL, bundled=0 WHERE commit_id=?1",
+                ["authorized-success"],
+            )
+            .unwrap(),
             1
         );
         assert_eq!(
             native.lookup("authorized-success").unwrap(),
-            Some(repaired_receipt)
+            Some(repaired_receipt.clone())
+        );
+        assert!(matches!(
+            writer.reserve_daily_predecessor_fixture(&reservation, &worker),
+            Err(crate::native_task::CommandError::Format)
+        ));
+        no_reservation();
+        assert_eq!(
+            reopen(&reopened, &native, &configured, &failed[0], None),
+            Ok((Unsatisfied(WaitForRepair), None))
         );
         assert_eq!(
             reopen(&fresh(), &native, &configured, &repaired, Some(&grant)),
@@ -884,5 +1032,85 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
                 .unwrap()
                 .is_none()
         );
+        assert_eq!(
+            db.execute(
+                "UPDATE accepted SET bundle=?1, bundled=1 WHERE commit_id=?2",
+                params![bundle, repaired_receipt.completion.commit],
+            )
+            .unwrap(),
+            1
+        );
+
+        // Refusal from the ordinary overlap check is an Ok(None) internally.
+        // It must roll back private staging rather than leave a ready task.
+        let blocker = Invocation {
+            id: InvocationId {
+                run: "scope-blocker".into(),
+                ..consumer_id.clone()
+            },
+            ..reservation.consumer.clone()
+        };
+        writer.submit_scoped(&blocker, &writes).unwrap();
+        let scope_attempt = writer.claim(&blocker.id, &worker, 60_000).unwrap().unwrap();
+        let blocked_highwater = highwater();
+        assert_eq!(blocked_highwater, before + 1);
+        assert!(matches!(
+            writer.reserve_daily_predecessor_fixture(&reservation, &worker),
+            Err(crate::native_task::CommandError::Rejected(
+                flow_model::native_task::Rejection::Conflict
+            ))
+        ));
+        assert_eq!(consumer_state(), (0, 0, 0));
+        assert_eq!(highwater(), blocked_highwater);
+        assert!(
+            writer
+                .claim(&consumer_id, &worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        writer
+            .complete(&Completion {
+                fence: scope_attempt.fence,
+                commit: "scope-blocker-completed".into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: identity::blob_digest(b"scope-blocker-completed"),
+            })
+            .unwrap();
+
+        let mut peer = SqliteTaskStore::open(&path).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let admission = std::thread::scope(|scope| {
+            let peer = scope.spawn(|| {
+                barrier.wait();
+                peer.reserve_daily_predecessor_fixture(&reservation, &worker)
+                    .unwrap()
+            });
+            barrier.wait();
+            let admission = writer
+                .reserve_daily_predecessor_fixture(&reservation, &worker)
+                .unwrap();
+            match (admission, peer.join().unwrap()) {
+                (Some(one), None) | (None, Some(one)) => one,
+                _ => panic!("exactly one consumer reservation must win"),
+            }
+        });
+        assert_eq!(admission.invocation, reservation.consumer);
+        assert_eq!(admission.fence.invocation, consumer_id);
+        assert_eq!(admission.fence.epoch, 1);
+        assert!(admission.predecessors.is_empty()); // not a generic same-run edge
+        assert_eq!(consumer_state(), (1, 1, 1));
+        assert_eq!(highwater(), blocked_highwater + 1);
+        assert!(
+            writer
+                .claim(&consumer_id, &worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        for (action, retained) in actions.into_iter().zip(&failed) {
+            assert_eq!(
+                reopen(&reopened, &native, &policy(action), retained, None),
+                Ok((Unsatisfied(action), None))
+            );
+        }
     });
 }
