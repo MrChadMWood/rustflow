@@ -459,7 +459,7 @@ unconfirmed response is not permission to retry or replace. `observe` and
 `run` use the same native pre-read;
 only `run` can proceed to fresh reservation and dispatch. Grouped ordered
 delivery, transfers and ordered restore remain unsupported. This integration
-does not alter the capture builder or select any public activation path.
+does not select any public activation path.
 See the [exact-wheel operator checks](../schedule-preparation.md#exact-wheel-checks-for-the-schedule-and-ordered-inbox-operators)
 for the independent SQLite fixture and read-only resolution controls.
 
@@ -469,7 +469,61 @@ contents. Deployment configuration pins one destination scope (including target
 incarnation) and one complete write set to a dedicated database. The worker
 passes its admitted write set to the adapter. The inbox commits the delivery
 rows and terminal record together and refuses conflicting operations. An exact
-duplicate reads the original receipt without adding delivery rows.
+duplicate reads the original receipt without adding delivery rows. This
+replay is **not** a new no-op consumption. The inbox has no zero-change merge
+outcome and refuses caller-supplied `changed_rows` or success evidence.
+
+#### Private completed-poll handoff
+
+`flow-local operator-inbox-delivery capture CONFIG` is the producer entry
+for the local inbox. Run it only as the deployment account on a dedicated
+capture SQLite store. It accepts a poll that a trusted producer has already
+observed; it does not execute a query, authenticate a source's cursor or
+schema, infer an empty interval, provision storage, or run a Python/DAG task.
+The producer is responsible for complete source intervals and truthful schema
+observation. Keep credentials and secrets out of the config and landing data.
+
+The owner-only version-1 JSON file (absolute path, at most 96 KiB) takes the
+pre-existing `native_db` absolute path, its `namespace` and `incarnation`,
+the `source` key, integer `expected_revision` (initially zero), SHA-256
+identities `next_cursor`, `window`, and `schema` (as `sha256:` plus 64
+lowercase hex digits), and exactly one of:
+
+```json
+{"poll":{"kind":"empty"}}
+```
+
+```json
+{"poll":{"kind":"batch","artifact_root":"/absolute/provisioned/cas","utf8":"{\"order\":1}"}}
+```
+
+`batch` takes 1–65536 UTF-8 bytes after JSON decoding and retains those exact
+bytes as one local materialization. The CAS and namespace must already exist;
+the deployment must keep using its custodied root. `empty` does not open a
+CAS and accepts no payload. The native fenced acceptance commits the cursor,
+window, schema and exact outcome together. The response reports `commit`,
+accepted `revision`, `schema` and `materializations` (empty or singleton).
+The source and expected revision derive a stable invocation and commit.
+Keep the original descriptor to recover a lost acknowledgement: an exact
+replay returns the original result even if the checkpoint has advanced.
+Batch replay still opens the configured CAS namespace but does not reinstall
+bytes. Changed evidence and stale fresh proposals refuse. An unconfirmed
+in-flight attempt is not proof of non-acceptance; this route supplies no
+hold release. CAS installation can leave an unreferenced object if native
+acceptance fails.
+
+For delivery, the deployment planner reads native accepted batches at a
+fixed cut and produces the existing exact `selection` for `submit`. The
+capture response describes source progress, not consumer progress or an
+application grant. Pending discovery is still a native planner call, not an
+installed command. The missing handoff for confirmed no-ops is a trusted
+merge destination with an atomic apply/deduplicate receipt for the fixed
+destination scope and exact `ProtectedConsumptionIntent` (including input
+IDs and the complete write set), plus independent lookup/verification of
+that original receipt after acknowledgement loss. That adapter may confirm
+`changed_rows == 0` in `ConsumptionConfirmation`; native acceptance then
+records exact consumption without inventing a target materialization. Do
+not map generic task success or an absent receipt onto this interface.
 
 #### Private shared ordered S3 handoff
 
@@ -520,9 +574,10 @@ fixture](../../../crates/flow-store-postgres/tests/support/ordered-s3-handoff-fi
 #### Worked example: an accepted capture and its selected consumer
 
 The [ordered inbox fixture](../../../crates/flow-cli/tests/local_capture_inbox.rs)
-uses `orders` and an unpartitioned `warehouse`. The producer calls the native
-`complete_local_capture_batch` or `complete_empty_capture`; the private operator
-does not run the producer. These are the acknowledged source records:
+uses `orders` and an unpartitioned `warehouse`. It hands completed observations
+to `capture`, which uses native `complete_local_capture_batch` or
+`complete_empty_capture`. The table uses `capture-N` as names for returned
+commit keys; callers retain the actual keys, not these aliases.
 
 | Commit | Expected → accepted checkpoint revision | Landing output |
 | --- | --- | --- |
@@ -534,11 +589,12 @@ does not run the producer. These are the acknowledged source records:
 
 `M1`, `M3`, and `M4` stand for the exact IDs read from accepted batch metadata,
 not task names or payload digests. `M1` and `M3` have the same stored bytes
-but are different materializations. The `capture-2` receipt names the original
-fence and outcome; its acceptance transaction binds cursor, window, schema,
-and `M3`. Replaying that exact completion at head 5 returns the original
-receipt and leaves the head unchanged. A *new* completion expecting revision
-2 at head 5 is stale; the native compare is not relaxed by historical replay
+but are different materializations with different pinned schemas. The
+`capture-2` receipt names the original fence and outcome; its acceptance
+transaction binds cursor, window, schema, and `M3`. Replaying that exact
+completion at head 5 returns the original receipt and leaves the head
+unchanged. A *new* completion expecting revision 2 at head 5 is stale; the
+native compare is not relaxed by historical replay
 (see the [checkpoint race fixture](../../../crates/flow-store/src/native_task/checkpoint/tests.rs)).
 
 For **R32-P25**, the fixture records a pending scan at cut 4, then accepts
@@ -562,9 +618,9 @@ substituting cut 5 is refused even though it can select the same input.
 The `next-run/deliver` invocation uses `ExactCaptureRequest` with source
 `orders`, cut `4`, exclusive `after: 1`, limit `1`, and `exact_inputs: [M3]`.
 It pins consumer `ordered`, target `warehouse`, target incarnation
-`warehouse-v1`, generation `1`, `blob_digest(b"policy")`, and the mapping from
-the accepted schema digest `blob_digest(b"schema")` to reader digest
-`blob_digest(b"reader")`. The caller sends `ExactCaptureRequest::canonical_json()`
+`warehouse-v1`, generation `1`, `blob_digest(b"policy")`, and the accepted
+schema-to-reader mapping for the first and second schemas. The caller sends
+`ExactCaptureRequest::canonical_json()`
 as the config's `selection` string. The separate `order` object is:
 
 ```json
@@ -580,8 +636,9 @@ in the `ordered` scope. The native transaction checks that scoped predecessor
 and reserves the successor together. The first admitted `next-run` attempt
 is epoch 1, and its consumer receipt is the recorded consumption of `M3`.
 
-An unknown prior commit or an omitted `prior` field refuses ordered
-submission. A real but stale predecessor is also refused: `capture-0` cannot
+An unknown prior commit, omitted `prior` field, or missing reader for the
+selected batch's pinned schema refuses ordered submission. A real but stale
+predecessor is also refused: `capture-0` cannot
 be used as the predecessor of `capture-3` because it skips `capture-2`.
 Dropping `order` cannot recover an existing ordered invocation as unordered.
 With the original pins, both `resolve` and `run` return the accepted
