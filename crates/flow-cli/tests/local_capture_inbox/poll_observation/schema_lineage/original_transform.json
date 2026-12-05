@@ -1,0 +1,23 @@
+{
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json",
+  "producer": "urn:rustflow:test:schema-lineage",
+  "eventTime": "2026-12-05T00:00:00Z",
+  "job": {"namespace": "fixture", "name": "normalize-orders-v1"},
+  "inputs": [{"namespace": "fixture-landing", "name": "orders"}],
+  "outputs": [{
+    "namespace": "fixture-target",
+    "name": "orders",
+    "facets": {
+      "columnLineage": {
+        "_producer": "urn:rustflow:test:schema-lineage",
+        "_schemaURL": "https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json#/$defs/ColumnLineageDatasetFacet",
+        "fields": {
+          "order_id":{"inputFields":[{"namespace":"fixture-landing","name":"orders","field":"order",
+            "transformations":[{"type":"DIRECT","subtype":"TRANSFORMATION"}]}]},
+          "units":{"inputFields":[{"namespace":"fixture-landing","name":"orders","field":"quantity",
+            "transformations":[{"type":"DIRECT","subtype":"IDENTITY"}]}]}
+        }
+      }
+    }
+  }]
+}

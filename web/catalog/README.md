@@ -864,19 +864,24 @@ PLAYWRIGHT_CHROMIUM_EXECUTABLE=/absolute/path/to/prepared/chromium \
 python3 -B web/catalog/native_transform_browser_test.py /path/to/local_capture_inbox-…
 ```
 
-The harness consumes a trusted in-process fixture projection of the original
-accepted batch (source cut 1, reopened at head 3). It stages ordinary v1 asset
-pages with the existing fixture publisher after the disposable native SQLite,
-CAS, source export and warehouse snapshot are gone. Chromium follows the
-reported OpenLineage `JobEvent` declaration from the target schema point to
+The fixture resolves the exact accepted producer and original capture selection
+in one read-only SQLite catalog transaction (source cut 1, reopened at head 3).
+It opens the retained sealed source export, verifies the accepted landing bytes,
+and checks the independently provisioned target schema snapshot. The selection
+policy pins the original OpenLineage `JobEvent` bytes. After the fixture exits
+and removes all native sources, the existing fixture publisher stages ordinary
+v1 pages from the checked projection, which binds the native cut to those page
+details. Chromium shows that native cut and follows the reported declaration
+from the target schema point to
 the exact landing materialization, then follows the supplied capture window
 to the source snapshot. Each has its own verified schema ID. The target version
 is a schema observation of a sealed file, not an accepted target materialization.
 There is no destination write, inferred row causality or consumption finality.
 
-A wrong materialization and the valid later correction cannot borrow the
-original projection. The browser's correction lookup finds no entry and
-changes no published bytes. The missing-target view keeps the same cut,
+A wrong materialization, the valid later correction and a different cut for
+the same accepted receipt cannot borrow the original projection. The publisher
+refuses a mixed-cut handoff without changing files, and the browser's correction
+lookup finds no entry. The missing-target view keeps the same native cut,
 original landing identity and source evidence, but its target version, schema,
 checks and attached transform display Unknown. In both views the browser
 uses only bounded static GETs. This is a private fixture handoff, not a deployed
