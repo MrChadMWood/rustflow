@@ -36,6 +36,48 @@ A verified scan with no entries is distinct from Unknown; neither grants retry p
 proves consumption. An explicitly selected wrong, mixed or unavailable cut
 fails closed, without republishing an Unknown or borrowed point.
 
+### Owner-provisioned selector prerequisite
+
+The selector adapter reuses the existing native private operator file reader
+and exact-selection handoff. It accepts one UTF-8 JSON object at an absolute
+path in a trusted directory chain. Use a regular file owned by the invoking
+effective UID with no group or other access (for example, mode `0600`); do not
+use symlinks or serve the selector. The maximum is 48 KiB. The intended source
+is a trusted owner with the exact capture and pending plan pins, not a browser,
+untrusted download, or lookup from display labels. The file contains logical
+keys and digests only; there are no database locations or credentials.
+
+Supply all of these top-level fields, with no extras:
+
+| Fields | Meaning |
+| --- | --- |
+| `format` | `rustflow.catalog-capture-window-pins/1` |
+| `workspace`, `incarnation`, `run` | Exact deployment and producer run; `run` must equal the requested run. |
+| `source`, `source_revision_cut` | Exact capture source and positive integer revision. Both selections and the observed empty use this common cut. |
+| `producer_commit`, `materialization` | Original accepted commit and singleton `materialization:sha256:…` ID. |
+| `empty_commit`, `empty_window` | Exact later completed-empty receipt commit and window digest, not a schema-change guess. |
+| `original`, `pending` | Two separately supplied selection objects with the fields below. |
+
+Each selection has `consumer`, `target`, `target_incarnation`,
+positive integer `generation`, `policy_digest`, integer `after` and `limit`,
+`readers` (an array of `[schema_digest, reader_digest]` pairs without duplicate
+schemas), and `selection_digest`. Use the native versioned scopes, page bounds
+and reader contracts, not credential material. Digests are `sha256:` plus 64
+lowercase hex digits. Use the original native exact singleton selection digest
+and the separate native **pending** selection digest, not the file hash, a
+whole-page digest, or a previously exported detail. These are equality
+commitments, not credentials or signatures.
+
+The publisher reconstructs both selections and verifies the successful empty
+envelope in its one existing read transaction. An independently valid pending
+scope with the same input IDs still cannot satisfy another scope's digest.
+Movement of pending entries may also make a previously issued selector
+unavailable. Gap annotations are obtained from that read, not from the input
+file or the pending digest. Malformed or non-private inputs, deployment
+mismatches and unavailable commitments fail before publication staging. If
+exact pins are unavailable, no adapter guesses a replacement; ordinary export
+without the point still displays **Unknown**.
+
 ### Verify with stopped sources
 
 Install the independently verified Linux CPython 3.14 producer wheel from
@@ -57,9 +99,13 @@ The fixture accepts a nonempty batch, a distinct-schema completed-empty poll,
 and a later correction whose schema matches the empty observation. It removes
 CAS and closes writers before export at source cut 2. At this cut both
 loaders retain the original backlog; only one scope has the recorded gap.
-A separate bounded scan after revision 1 has no entries. Genuine cut-1
-original and cut-3 pending selectors, a wrong empty window, wrong producer,
-and wrong incarnation refuse with the entire prior published tree intact.
+A separate bounded scan after revision 1 has no entries. The owner fixture
+issues genuine original and pending digests, writes a private selector, and
+checks it at the read boundary. Genuine cut-1 original and cut-3 pending
+selectors, a wrong empty window, wrong producer and wrong incarnation refuse.
+A different valid pending scope with the same entries, a missing or symlinked
+file, a non-private file and an incompatible option also refuse. The whole
+previous publication and SQLite data file stay byte-identical.
 The test recomputes the exported native cut digests and checks them and the
 exact values displayed by detached Chromium. The helper exits and removes
 all native sources before the static server starts. Chromium uses only the

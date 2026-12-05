@@ -1,11 +1,11 @@
 """Drive the normal GET catalog with a stopped, wheel-produced SQLite source."""
 
+import argparse
 import hashlib
 import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -19,6 +19,7 @@ FIXTURE = (
 )
 TITLE = "Exact source capture window"
 FRONTEND = ("", "catalog.js", "source.js", "catalog.css", "catalog-v1.json")
+FRONTEND_FILES = ("index.html", "catalog.js", "source.js", "catalog.css")
 
 
 def generation(directory, expected):
@@ -194,15 +195,33 @@ def browse(browser, url, run, root, paths, *, point=None, invalid=False):
 
 
 def main():
-    (helper,) = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("helper", type=Path)
+    args.add_argument("--operator-flow", type=Path, help="separately installed native flow")
+    options = args.parse_args()
+    helper = options.helper.resolve(strict=True)
+    flow = options.operator_flow and options.operator_flow.resolve(strict=True)
+    # For exact installed evidence, run this script from the verified source
+    # archive used to build the operator. Compare the bytes, not its version text.
+    frontend = {
+        name: Path(__file__).resolve().with_name(name).read_bytes() for name in FRONTEND_FILES
+    }
     with tempfile.TemporaryDirectory(prefix="rf-capture-window-") as temp:
         work = Path(temp)
-        output = subprocess.check_output(
+        env = dict(os.environ, CATALOG_TEST_CAPTURE_WINDOW_ROOT=temp)
+        if flow:
+            env["CATALOG_TEST_CAPTURE_WINDOW_FLOW"] = str(flow)
+        else:
+            env.pop("CATALOG_TEST_CAPTURE_WINDOW_FLOW", None)
+        result = subprocess.run(
             [helper, "--exact", "--ignored", "--nocapture", FIXTURE],
-            env=dict(os.environ, CATALOG_TEST_CAPTURE_WINDOW_ROOT=temp), text=True, timeout=60,
+            env=env, cwd=work, capture_output=True, text=True, timeout=60,
         )
+        print(result.stdout, end="", flush=True)
+        if result.returncode:
+            raise RuntimeError(f"capture-window fixture failed: {result.stderr}")
         [expected] = [json.loads(line.removeprefix("CAPTURE_WINDOW_EXPECTED "))
-                      for line in output.splitlines() if line.startswith("CAPTURE_WINDOW_EXPECTED ")]
+                      for line in result.stdout.splitlines() if line.startswith("CAPTURE_WINDOW_EXPECTED ")]
         # The producer, publisher, source database and CAS are gone. Only the
         # HTTP tree (with the normal catalog frontend) will be mounted.
         assert set(work.iterdir()) == {work / "http"}
@@ -210,6 +229,12 @@ def main():
         run = expected["run"]
         cases = ["selected", "independent", "bounded-miss", "unknown"]
         views = {case: generation(host / case / "catalog", expected) for case in cases}
+        for case, (root, _, _, _) in views.items():
+            export = host / case / "catalog"
+            assert all((export / name).read_bytes() == data for name, data in frontend.items())
+            print(f"{case}: generation={root['generation']} read_cut={root['native']['read_cut']}")
+        for name, data in frontend.items():
+            print(f"frontend {hashlib.sha256(data).hexdigest()}  {name}")
         assert len({view[0]["native"]["read_cut"] for view in views.values()}) == len(cases)
         assert len({view[0]["generation"] for view in views.values()}) == len(cases)
         for case in cases[:-1]:

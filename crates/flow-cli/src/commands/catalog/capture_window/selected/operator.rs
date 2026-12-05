@@ -1,0 +1,151 @@
+//! An owner-provisioned selection, not an input receipt or a pending page.
+
+use super::{CaptureSelectionRequest, CatalogCaptureWindowSelection, Error, Expected, Success};
+use crate::private_operator_config::read_private_config;
+use flow_core::capture_order::InitialBoundary;
+use flow_model::{
+    native_selection::ExactCaptureRequest,
+    native_task::{Deployment, valid_digest, valid_key},
+};
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
+    num::NonZeroU64,
+    path::Path,
+};
+
+const INVALID: Error = Error("INVALID_CATALOG_CAPTURE_WINDOW_PINS");
+const FORMAT: &str = "rustflow.catalog-capture-window-pins/1";
+const MAX_BYTES: u64 = 48 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pins {
+    format: String,
+    workspace: String,
+    incarnation: String,
+    run: String,
+    source: String,
+    source_revision_cut: i64,
+    producer_commit: String,
+    materialization: String,
+    empty_commit: String,
+    empty_window: String,
+    original: Selection,
+    pending: Selection,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    consumer: String,
+    target: String,
+    target_incarnation: String,
+    generation: NonZeroU64,
+    policy_digest: String,
+    after: i64,
+    limit: u32,
+    readers: Vec<(String, String)>,
+    selection_digest: String,
+}
+
+impl Selection {
+    fn readers(&self) -> Result<BTreeMap<String, String>, Error> {
+        let readers: BTreeMap<_, _> = self.readers.iter().cloned().collect();
+        if readers.len() != self.readers.len() || !valid_digest(&self.selection_digest) {
+            return Err(INVALID);
+        }
+        Ok(readers)
+    }
+
+    fn request<'a>(
+        &'a self,
+        source: &'a str,
+        cut: i64,
+        readers: &'a BTreeMap<String, String>,
+    ) -> CaptureSelectionRequest<'a> {
+        CaptureSelectionRequest {
+            consumer: &self.consumer,
+            target: &self.target,
+            target_incarnation: &self.target_incarnation,
+            generation: self.generation,
+            policy: &self.policy_digest,
+            source,
+            cut,
+            after: self.after,
+            limit: self.limit,
+            readers,
+            exact_inputs: None,
+        }
+    }
+}
+
+pub(in crate::commands::catalog) fn execute(
+    db: &Path,
+    destination: &Path,
+    run: &OsStr,
+    args: &[OsString],
+) -> Result<Success, Error> {
+    let [flag, path] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    if flag != "--exact-capture-window" {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
+    let run = run.to_str().filter(|s| valid_key(s)).ok_or(INVALID)?;
+    let uid = rustix::process::geteuid().as_raw();
+    let pins: Pins = read_private_config(Path::new(path), uid, MAX_BYTES).map_err(|_| INVALID)?;
+    if pins.format != FORMAT
+        || pins.run != run
+        || pins.source_revision_cut <= 0
+        || ![
+            &pins.workspace,
+            &pins.incarnation,
+            &pins.producer_commit,
+            &pins.empty_commit,
+        ]
+        .into_iter()
+        .all(|key| valid_key(key))
+        || !valid_digest(&pins.empty_window)
+    {
+        return Err(INVALID);
+    }
+
+    let cut = pins.source_revision_cut;
+    let original_readers = pins.original.readers()?;
+    let pending_readers = pins.pending.readers()?;
+    // The native exact request verifies the type and identity of this singleton.
+    let original = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+        exact_inputs: Some(std::slice::from_ref(&pins.materialization)),
+        ..pins.original.request(&pins.source, cut, &original_readers)
+    })
+    .map_err(|_| INVALID)?;
+    let pending = pins.pending.request(&pins.source, cut, &pending_readers);
+    if !pending.is_valid() {
+        return Err(INVALID);
+    }
+    super::export(
+        db,
+        destination,
+        run,
+        &CatalogCaptureWindowSelection {
+            deployment: &Deployment {
+                namespace: pins.workspace,
+                incarnation: pins.incarnation,
+            },
+            original: &original,
+            producer_commit: &pins.producer_commit,
+            empty: InitialBoundary {
+                commit: &pins.empty_commit,
+                revision: cut,
+            },
+            empty_window: &pins.empty_window,
+        },
+        &pending,
+        Expected {
+            original: &pins.original.selection_digest,
+            pending: &pins.pending.selection_digest,
+        },
+    )
+}

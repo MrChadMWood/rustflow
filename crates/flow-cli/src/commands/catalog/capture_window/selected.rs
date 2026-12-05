@@ -39,6 +39,7 @@ fn export(
     run: &str,
     pins: &CatalogCaptureWindowSelection<'_>,
     pending: &CaptureSelectionRequest<'_>,
+    expected: Expected<'_>,
 ) -> Result<Success, Error> {
     let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
     let (read, point) = store
@@ -57,7 +58,9 @@ fn export(
         pending.target_incarnation,
         pending.generation,
     )?;
-    if page.scope() != &scope
+    if point.original.digest() != expected.original
+        || page.digest() != expected.pending
+        || page.scope() != &scope
         || page
             .batches()
             .iter()
@@ -126,4 +129,13 @@ fn export(
     )
 }
 
+struct Expected<'a> {
+    original: &'a str,
+    pending: &'a str,
+}
+
+mod operator;
+pub(in crate::commands::catalog) use operator::execute;
+
+#[cfg(test)]
 mod browser_fixture;

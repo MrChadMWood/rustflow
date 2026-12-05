@@ -1,4 +1,4 @@
-use super::{UNAVAILABLE, export};
+use super::{Expected, UNAVAILABLE, execute, export};
 use crate::commands::catalog::{Details, NativeBackend, export_selected_with_invocations};
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
@@ -18,12 +18,53 @@ use std::{
     fs,
     io::Write,
     num::NonZeroU64,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
 };
 
 const SOURCE: &str = "sample-orders-window";
+const FLAG: &str = "--exact-capture-window";
+const INVALID: &str = "INVALID_CATALOG_CAPTURE_WINDOW_PINS";
+
+fn selector(request: &CaptureSelectionRequest<'_>, digest: &str) -> Value {
+    json!({
+        "consumer":request.consumer,"target":request.target,
+        "target_incarnation":request.target_incarnation,"generation":request.generation,
+        "policy_digest":request.policy,"after":request.after,"limit":request.limit,
+        "readers":request.readers.iter().collect::<Vec<_>>(),"selection_digest":digest,
+    })
+}
+
+fn cli(
+    flow: &Path,
+    cwd: &Path,
+    db: &Path,
+    dest: &Path,
+    run: &str,
+    args: &[&Path],
+) -> Option<String> {
+    let output = Command::new(flow)
+        .args(["catalog", "export-sqlite"])
+        .arg(db)
+        .arg(dest)
+        .arg(run)
+        .args(args)
+        .arg("--json")
+        .current_dir(cwd)
+        .env_clear()
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
+    if output.status.success() {
+        assert!(frame["data"]["generation"].is_string(), "{frame}");
+        None
+    } else {
+        Some(frame["error"]["code"].as_str().unwrap().to_owned())
+    }
+}
 
 fn files(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     fn visit(root: &Path, dir: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
@@ -248,12 +289,103 @@ fn capture_window_static_browser_fixture() {
         directory
     };
     let selected = destination("selected");
-    export(&db, &selected, run, &pins, &pending).unwrap();
+    let cli_path = std::env::var_os("CATALOG_TEST_CAPTURE_WINDOW_FLOW").map(PathBuf::from);
+    if let Some(path) = &cli_path {
+        assert!(path.is_absolute() && path.file_name().unwrap() == "flow");
+    }
+    let config = source.join("selection.json");
+    let invoke = |dest: &Path, args: &[&Path]| {
+        if let Some(path) = &cli_path {
+            cli(path, &source, &db, dest, run, args)
+        } else {
+            let args: Vec<_> = args.iter().map(|p| p.as_os_str().to_owned()).collect();
+            execute(&db, dest, run.as_ref(), &args)
+                .err()
+                .map(|error| error.0.to_owned())
+        }
+    };
+    let command = |dest: &Path, path: &Path| invoke(dest, &[Path::new(FLAG), path]);
+    let write = |pins: &Value| {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&config)
+            .unwrap();
+        serde_json::to_writer(&mut file, pins).unwrap();
+    };
+    let selected_pins = json!({
+        "format":"rustflow.catalog-capture-window-pins/1",
+        "workspace":deployment.namespace,"incarnation":deployment.incarnation,"run":run,
+        "source":SOURCE,"source_revision_cut":2,
+        "producer_commit":pins.producer_commit,"materialization":input[0],
+        "empty_commit":pins.empty.commit,"empty_window":pins.empty_window,
+        "original":selector(&at_2.as_request(),original_plan.digest()),
+        "pending":selector(&pending,pending_with_gap.selection.digest()),
+    });
+    write(&selected_pins);
+    assert_eq!(command(&selected, &config), None);
     let published = files(&selected);
+    let refuse = |actual: Option<String>, expected: &str| {
+        assert_eq!(actual.as_deref(), Some(expected));
+        assert_eq!(files(&selected), published);
+        assert_eq!(fs::read(&db).unwrap(), durable);
+    };
+    let bad = |field: &str, value: Value, expected: &str| {
+        let mut altered = selected_pins.clone();
+        altered[field] = value;
+        write(&altered);
+        refuse(command(&selected, &config), expected);
+    };
+    bad("source_revision_cut", json!(1), UNAVAILABLE.0);
+    bad(
+        "producer_commit",
+        json!(correction_receipt.completion.commit),
+        UNAVAILABLE.0,
+    );
+    bad("empty_window", json!(correction.window), UNAVAILABLE.0);
+    bad("incarnation", json!("wrong-incarnation"), UNAVAILABLE.0);
+    bad("run", json!("another-run"), INVALID);
+    bad(
+        "pending",
+        selector(&independent, pending_with_gap.selection.digest()),
+        UNAVAILABLE.0,
+    );
+    bad(
+        "original",
+        selector(&at_2.as_request(), earlier.digest()),
+        UNAVAILABLE.0,
+    );
+    let mut missing = selected_pins.clone();
+    missing.as_object_mut().unwrap().remove("empty_commit");
+    write(&missing);
+    refuse(command(&selected, &config), INVALID);
+    write(&selected_pins);
+    let linked = source.join("symlink.json");
+    symlink(&config, &linked).unwrap();
+    refuse(command(&selected, &linked), INVALID);
+    refuse(command(&selected, &source.join("missing.json")), INVALID);
+    refuse(invoke(&selected, &[Path::new(FLAG)]), "INVALID_ARGUMENTS");
+    refuse(
+        invoke(
+            &selected,
+            &[Path::new(FLAG), &config, Path::new("--exact-check")],
+        ),
+        "INVALID_ARGUMENTS",
+    );
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+    refuse(command(&selected, &config), INVALID);
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let expected = Expected {
+        original: original_plan.digest(),
+        pending: pending_with_gap.selection.digest(),
+    };
     let rejected = |pins: &CatalogCaptureWindowSelection<'_>,
                     pending: &CaptureSelectionRequest<'_>| {
         assert_eq!(
-            export(&db, &selected, run, pins, pending).err(),
+            export(&db, &selected, run, pins, pending, Expected { ..expected }).err(),
             Some(UNAVAILABLE)
         );
         assert_eq!(files(&selected), published);
@@ -290,29 +422,43 @@ fn capture_window_static_browser_fixture() {
         },
         &pending,
     );
-    export(&db, &destination("independent"), run, &pins, &independent).unwrap();
-    export(
-        &db,
-        &destination("bounded-miss"),
-        run,
-        &pins,
-        &after_original,
-    )
-    .unwrap();
-
-    let store = SqliteTaskStore::open_read_only(&db).unwrap();
-    let (read, _) = store.read_catalog_export(run, &[], &[], &[]).unwrap();
-    drop(store);
-    export_selected_with_invocations(
-        NativeBackend::Sqlite,
-        &destination("unknown"),
-        run,
-        read,
-        None,
-        None,
-        Details::default(),
-    )
-    .unwrap();
+    let mut pins = selected_pins;
+    for (case, request, digest) in [
+        (
+            "independent",
+            &independent,
+            independent_page.selection.digest(),
+        ),
+        (
+            "bounded-miss",
+            &after_original,
+            empty_page.selection.digest(),
+        ),
+    ] {
+        pins["pending"] = selector(request, digest);
+        write(&pins);
+        assert_eq!(command(&destination(case), &config), None);
+    }
+    if let Some(path) = &cli_path {
+        assert_eq!(
+            cli(path, &source, &db, &destination("unknown"), run, &[]),
+            None
+        );
+    } else {
+        let store = SqliteTaskStore::open_read_only(&db).unwrap();
+        let (read, _) = store.read_catalog_export(run, &[], &[], &[]).unwrap();
+        drop(store);
+        export_selected_with_invocations(
+            NativeBackend::Sqlite,
+            &destination("unknown"),
+            run,
+            read,
+            None,
+            None,
+            Details::default(),
+        )
+        .unwrap();
+    }
     assert_eq!(fs::read(&db).unwrap(), durable);
     fs::remove_dir_all(&source).unwrap();
     let mut receipts = [&first_receipt, &empty_receipt, &correction_receipt];
