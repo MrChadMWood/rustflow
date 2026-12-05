@@ -12,6 +12,8 @@ use flow_model::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU64, os::unix::fs::PermissionsExt};
 
+mod protected_handoff;
+
 const SOURCE: &str = "orders";
 const LOAD_KEY: &str = "load-original";
 const BATCH_BYTES: &[u8] = b"fixture orders payload";
@@ -116,12 +118,12 @@ fn capture(
         .unwrap();
 }
 
-fn load_cut(selection: &CaptureSelection) -> CatalogTaskCut {
+fn load_cut(selection: &CaptureSelection, output_contract: String) -> CatalogTaskCut {
     CatalogTaskCut {
         task: "load-orders".into(),
         definition: blob_digest(b"fixture singleton ordinary load-orders v1"),
         inputs: selection.digest().into(),
-        output_contract: blob_digest(b"fixture load result"),
+        output_contract,
     }
 }
 
@@ -156,6 +158,7 @@ struct RetainedLoad {
     recipe: ArtifactRef,
 }
 
+#[derive(Clone, Copy)]
 struct OwnerCustody<'a> {
     namespace: &'a str,
     root: &'a Path,
@@ -316,6 +319,15 @@ fn retain_recipe(cas: &LocalArtifacts, raw: &str) -> ArtifactRef {
 
 #[test]
 fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
+    exercise_sensor_load(false);
+}
+
+#[test]
+fn sensor_pinned_load_joins_original_protected_destination_preflight() {
+    exercise_sensor_load(true);
+}
+
+fn exercise_sensor_load(protected: bool) {
     // Unlike the older format-specific cases, a skipped run must not be
     // mistaken for positive evidence here.
     assert_eq!(FORMAT_VERSION, 70);
@@ -383,7 +395,15 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
     let frozen = store.plan_capture_inputs(&exact).unwrap();
     assert_eq!(frozen.batches(), backlog.batches());
     assert_eq!(frozen.scope(), backlog.scope());
-    let cut = load_cut(&frozen);
+    let destination = protected.then(|| protected_handoff::DestinationPin::for_fixture(&frozen));
+    let ordinary_contract = || blob_digest(b"fixture load result");
+    let cut = load_cut(
+        &frozen,
+        destination.as_ref().map_or_else(
+            ordinary_contract,
+            protected_handoff::DestinationPin::contract,
+        ),
+    );
     store.publish_catalog_task_cut(&cut).unwrap();
     let allowed = [TriggerRequest::for_catalog_task(LOAD_KEY, &cut).unwrap()];
     // The catalog issuer pre-binds one exact recipe to the root. The logical
@@ -404,6 +424,11 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         },
         recipe: retain_recipe(&owner_cas, &original_record),
     };
+    if let Some(destination) = &destination {
+        // Independent private fixture provisioning, before the evaluator has
+        // produced any intent. The handoff may only read this existing plan.
+        destination.stage(&mut store, &recipe);
+    }
     drop(owner_cas);
 
     let cursor = store.trigger_cursor(RESTART_TRIGGER).unwrap();
@@ -475,7 +500,15 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         exact_inputs: Some(&corrected_ids),
         ..newer
     };
-    let alternate_cut = load_cut(&store.plan_capture_inputs(&corrected_exact).unwrap());
+    let corrected_selection = store.plan_capture_inputs(&corrected_exact).unwrap();
+    let alternate_cut = load_cut(
+        &corrected_selection,
+        if protected {
+            protected_handoff::DestinationPin::for_fixture(&corrected_selection).contract()
+        } else {
+            ordinary_contract()
+        },
+    );
     store.publish_catalog_task_cut(&alternate_cut).unwrap();
     drop(store);
 
@@ -571,12 +604,12 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
     let changed_reader =
         BTreeMap::from([(original_schema.clone(), blob_digest(b"substitute reader"))]);
     for substitute in [
-        corrected_exact,
-        CaptureSelectionRequest {
+        &corrected_exact,
+        &CaptureSelectionRequest {
             cut: head.revision,
             ..exact
         },
-        CaptureSelectionRequest {
+        &CaptureSelectionRequest {
             readers: &changed_reader,
             ..exact
         },
@@ -584,10 +617,10 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         // Each substitute can resolve valid native history; a frozen intent
         // still cannot adopt it (even an identical artifact or same old ID).
         assert_ne!(
-            reader.plan_capture_inputs(&substitute).unwrap().digest(),
+            reader.plan_capture_inputs(substitute).unwrap().digest(),
             frozen.digest()
         );
-        let raw = ExactCaptureRequest::from_request(&substitute)
+        let raw = ExactCaptureRequest::from_request(substitute)
             .unwrap()
             .canonical_json();
         // Even a hypothetical issuer mistake (an actual stored object pinned
@@ -656,6 +689,33 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         Some(run.clone())
     );
     drop(reader);
+
+    if let Some(destination) = destination {
+        protected_handoff::check(
+            &path,
+            OwnerCustody {
+                namespace: OWNER,
+                root: owner_root,
+            },
+            &retained,
+            &root,
+            &destination,
+            &corrected_exact,
+            alternate,
+        );
+        let reader = SqliteTaskStore::open_sensor_fixture(&path, true).unwrap();
+        assert_eq!(reader.pending_trigger_requests(1).unwrap(), pending);
+        assert_eq!(
+            reader.plan_pending_capture_inputs(&discovery).unwrap(),
+            backlog
+        );
+        assert_eq!(reader.checkpoint(SOURCE).unwrap(), head);
+        assert_eq!(
+            reader.lookup_trigger_run(LOAD.trigger, LOAD.key).unwrap(),
+            Some(run)
+        );
+        return;
+    }
 
     let mut store = SqliteTaskStore::open_sensor_fixture(&path, false).unwrap();
     let substitute = TriggerRequest::for_catalog_task(LOAD_KEY, &alternate_cut).unwrap();
