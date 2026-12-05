@@ -192,6 +192,51 @@ implementation, and applicable runtime provenance to retained execution
 evidence. Do not derive those from caller labels or re-run the factory on
 resume.
 
+### Private original-attempt provenance fixture
+
+The native `exact_definition_worker_and_original_receipt` fixture joins one
+checked two-task Definition projection to the original `configuration`
+attempt. Its trusted source-side setup retains the canonical proposal and exact
+ordinary plan frame. The private launcher measures the approved ordinary
+JSON worker SDK code in a fresh owner-controlled CPython 3.14 venv, separately
+from the proposal's synthetic environment and policy labels. The owner
+registers the worker for that runtime. Before calling the ordinary runner's
+worker exchange, the fixture requires the exact frame, verifies the native
+retained graph and object contract, checks the registered worker incarnation,
+and uses native renewal to check the complete live fence. Changed worker code,
+a different worker incarnation, and a substituted attempt refuse. The same
+ordinary executor and acceptance code then commit the exact JSON output.
+
+The fixture retains the Definition digest, exact plan-frame digest, checked
+worker identity and full native fence in a private scratch file written before
+dispatch. It is owner evidence, not a new SQL record. After reopening the
+database, independently valid changed implementation and config plans (and
+unmarked source) fail both the frame comparison and native plan verification.
+The passive read joins the owner record to the original native receipt by
+attempt and compares the whole fence. It works after removal of the venv,
+proposal, plan files and CAS. The consumer remains pending and no work is
+repeated. Removing the artifacts does not establish their continued availability.
+
+The fixture trusts its private scratch, source checkout and system Python
+installation. It does not authenticate caller-supplied Definition JSON, protect
+a same-UID deployment from hostile code, or attest the full interpreter
+environment. Stock SQLite still does not admit a common native Definition or
+retain per-attempt Definition/runtime provenance. A supported installed path
+needs an authenticated builder and launch owner, a checked mapping from the
+common Definition and approved environment/implementation to the ordinary
+plan, and a native store contract that records the attribution under the
+exact live fence before dispatch and carries it through receipt replay and
+restore. A missing or uncertain attribution write must not permit dispatch.
+The fixture's private file is not that store contract. The stock wheel and
+CLI/SDK remain unchanged.
+
+Run the source-only harness with cached Cargo inputs. It does not add a
+default test target or installed command:
+
+```sh
+TMPDIR=/tmp/opencode bash tests/installed/ordinary_definition_native_provenance.sh
+```
+
 ## Earlier standalone CLI fixture
 
 The fixture-only lowerer is retained for the installed CLI example. It uses
