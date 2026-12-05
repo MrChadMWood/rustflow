@@ -162,9 +162,8 @@ fn journey(engine: &Path, inspect_schema_with: Option<&Path>) {
     );
     let head1 = store.checkpoint(STREAM).unwrap();
     assert_eq!(head1.cursor.as_deref(), Some(cursor(1).as_str()));
-    let lineage = inspect_schema_with.map(|sqlite| {
-        schema_lineage::Original::retain(sqlite, &root.0, &db, &mut store, &artifacts, &reader1)
-    });
+    let lineage = inspect_schema_with
+        .map(|sqlite| schema_lineage::Original::retain(sqlite, &root.0, &db, &mut store, &reader1));
 
     let schema_change_pin = blob_digest(SCHEMA_CHANGE);
     let unchanged = durable_database_bytes(&db);
@@ -301,7 +300,7 @@ fn journey(engine: &Path, inspect_schema_with: Option<&Path>) {
     assert_eq!(durable_database_bytes(&db), unchanged);
     if let Some(lineage) = lineage {
         let unchanged = durable_database_bytes(&db);
-        lineage.check(&store, &artifacts, &cas, &corrected, &reader2);
+        lineage.check(&store, &artifacts, &corrected, &reader2);
         assert_eq!(store.checkpoint(STREAM).unwrap().revision, 3);
         assert_eq!(durable_database_bytes(&db), unchanged);
     }

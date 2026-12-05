@@ -24,7 +24,7 @@ pub(super) fn policy(declaration_digest: &str) -> String {
     )
 }
 
-fn deadline() -> Instant {
+pub(super) fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
@@ -32,9 +32,7 @@ fn encode(declaration: &ArtifactRef) -> Vec<u8> {
     serde_json::to_vec(&(FORMAT, NORMALIZATION, declaration.to_value())).unwrap()
 }
 
-/// Exact owner-supplied lookup keys, not a "latest Definition" lookup or
-/// authority on their own. Neither the Definition nor the declaration bytes
-/// are carried across reopen.
+/// Exact consumer lookup keys, not authority on their own.
 pub(super) struct ConsumerDefinition {
     pub(super) invocation: InvocationId,
     pub(super) object: ArtifactRef,
@@ -92,6 +90,7 @@ impl ConsumerDefinition {
         store: &SqliteTaskStore,
         artifacts: &LocalArtifacts,
         selected: &NativePoint,
+        retained_declaration: &ArtifactRef,
     ) -> Result<DeclaredTransform, Refusal> {
         // NativePoint comes from the exact catalog read, not JSON supplied by
         // the inspector. Before opening either CAS object, check that this
@@ -115,7 +114,9 @@ impl ConsumerDefinition {
             return Err(Refusal::UnboundDefinition);
         }
         let declaration = self.declaration_ref(artifacts)?;
-        if selected.request.as_request().policy != policy(declaration.blob_digest()) {
+        if &declaration != retained_declaration
+            || selected.request.as_request().policy != policy(declaration.blob_digest())
+        {
             return Err(Refusal::WrongTransform);
         }
         let bytes = artifacts
