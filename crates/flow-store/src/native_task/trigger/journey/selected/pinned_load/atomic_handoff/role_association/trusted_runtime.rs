@@ -54,6 +54,124 @@ fn changed_copy(db: &Path, scratch: &Path, name: &str, change: &str) -> PathBuf 
     copy
 }
 
+fn change_attachment(path: &Path, trigger: &str, update: impl FnOnce(&rusqlite::Connection)) {
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    let tx = conn.transaction().unwrap();
+    let ddl: String = tx
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = ?1",
+            [trigger],
+            |r| r.get(0),
+        )
+        .unwrap();
+    tx.execute_batch(&format!("DROP TRIGGER {trigger}"))
+        .unwrap();
+    update(&tx);
+    // Restore the exact schema on this disposable copy: the reader must
+    // refuse the evidence itself, not a missing schema object.
+    tx.execute_batch(&ddl).unwrap();
+    tx.commit().unwrap();
+}
+
+fn refuse_check_evidence(
+    db: &Path,
+    records: &Path,
+    issued: &Path,
+    approved: &Association,
+    refuse: impl Fn(&Path, &Path, &Association, u32),
+) {
+    let Some(pass) = &approved.original.required_pass else {
+        return;
+    };
+    let check_hold = |path: &Path| {
+        let reader = SqliteTaskStore::open_sensor_fixture(path, true).unwrap();
+        let hold = reader
+            .inspect_held_consumption(&approved.original.invocation.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hold.hold.summary.attempt, approved.original.attempt);
+        assert_eq!(
+            hold.hold.summary.generation,
+            approved.original.hold_generation
+        );
+    };
+    let substitute = |commit: &str| {
+        let mut different = approved.clone();
+        different
+            .original
+            .required_pass
+            .as_mut()
+            .unwrap()
+            .evaluation_commit = commit.into();
+        different
+    };
+    // Even an applicable PASS for the same slot cannot replace the original.
+    let alternate = substitute(exact_version::OTHER_PASS);
+    refuse(db, issued, &alternate, OPERATOR_UID);
+    Slot(records)
+        .persist(&Record::Active(alternate.clone()), true)
+        .unwrap();
+    refuse(db, records, &alternate, OPERATOR_UID);
+
+    let missing = changed_copy(db, issued, "missing-check-bundle", "");
+    let conn = rusqlite::Connection::open(&missing).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE accepted SET bundle = NULL, bundled = 0 WHERE commit_id = ?1",
+            [&pass.evaluation_commit],
+        )
+        .unwrap(),
+        1
+    );
+    drop(conn);
+    check_hold(&missing);
+    refuse(&missing, issued, approved, OPERATOR_UID);
+
+    let unattached = changed_copy(db, issued, "missing-check-attachment", "");
+    change_attachment(&unattached, "sensor_root_check_no_delete", |conn| {
+        assert_eq!(
+            conn.execute("DELETE FROM sensor_root_check", []).unwrap(),
+            1
+        );
+    });
+    check_hold(&unattached);
+    refuse(&unattached, issued, approved, OPERATOR_UID);
+    let mut omitted = approved.clone();
+    omitted.original.required_pass = None;
+    Slot(records)
+        .persist(&Record::Active(omitted.clone()), true)
+        .unwrap();
+    // A missing row plus an apparently unchecked association cannot strip
+    // the CHECK policy committed in the original accepted request key.
+    refuse(&unattached, records, &omitted, OPERATOR_UID);
+
+    for commit in [
+        exact_version::FAIL,
+        exact_version::WRONG_CONTRACT,
+        exact_version::CORRECTED_PASS,
+    ] {
+        // Even the same modified attachment and association do not turn an
+        // accepted wrong verdict/contract/version into evidence for this slot.
+        let changed = changed_copy(db, issued, commit, "");
+        change_attachment(&changed, "sensor_root_check_no_update", |conn| {
+            assert_eq!(
+                conn.execute(
+                    "UPDATE sensor_root_check SET evaluation_commit = ?1",
+                    [commit]
+                )
+                .unwrap(),
+                1
+            );
+        });
+        check_hold(&changed);
+        let altered = substitute(commit);
+        Slot(records)
+            .persist(&Record::Active(altered.clone()), true)
+            .unwrap();
+        refuse(&changed, records, &altered, OPERATOR_UID);
+    }
+}
+
 pub(super) fn check(
     db: &Path,
     slot: &Path,
@@ -179,6 +297,7 @@ pub(super) fn check(
         .persist(&Record::Active(wrong.clone()), true)
         .unwrap();
     refuse(db, &separate, &wrong, OPERATOR_UID);
+    refuse_check_evidence(db, &separate, slot, approved, refuse);
     let mut wrong_role = approved.clone();
     wrong_role.operator_uid = OTHER_UID;
     refuse(db, slot, &wrong_role, OTHER_UID);
@@ -251,6 +370,9 @@ pub(super) fn check(
         ))
         .unwrap(),
     );
+    // The stock sidecar's independent native binding check would not accept
+    // the catalog Definition even if its stock-format opener were bypassed.
+    assert_ne!(original.invocation.definition, identity);
     let dir = scratch.join("merge");
     DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let merge = dir.join("orders.db");
@@ -333,8 +455,14 @@ pub(super) fn check(
     assert_eq!(fs::read(db).unwrap(), native_before);
     assert_eq!(fs::read(&merge).unwrap(), merge_before);
     println!(
-        "SENSOR_HELD_RUNTIME exact_definition={} attempt={} generation={} synthetic_receipt=observed authority_refusals=no_receipt_dial wrong_receipt_uid=no_payload native_and_destination_db=unchanged",
-        original.invocation.definition, original.attempt, original.hold_generation,
+        "SENSOR_HELD_RUNTIME exact_definition={} attempt={} generation={} original_pass={} real_receipt=absent synthetic_receipt=observed authority_refusals=no_receipt_dial wrong_receipt_uid=no_payload native_and_destination_db=unchanged",
+        original.invocation.definition,
+        original.attempt,
+        original.hold_generation,
+        original
+            .required_pass
+            .as_ref()
+            .map_or("not-required", |pass| pass.evaluation_commit.as_str()),
     );
 }
 

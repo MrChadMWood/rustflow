@@ -1,9 +1,21 @@
 //! Narrow, read-only native entry for the separately built format-77 proof.
 use super::*;
 use flow_model::{
-    native_consumption::ProtectedConsumptionIntent, native_selection::ExactCaptureRequest,
+    check::CheckSubject,
+    native_consumption::{ProtectedConsumptionIntent, protected_admission},
+    native_selection::ExactCaptureRequest,
     protected_admission::WriteSet,
+    result_bundle::CheckSlot,
 };
+use serde::{Deserialize, Serialize};
+
+/// The exact slot and evaluation from the owner's original checked admission.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SensorPassPin {
+    pub slot: CheckSlot,
+    pub evaluation_commit: String,
+}
 
 /// Exact owner-selected native operands; equality is not peer authentication.
 pub struct SensorHeldPin<'a> {
@@ -15,6 +27,7 @@ pub struct SensorHeldPin<'a> {
     pub attempt: &'a str,
     pub epoch: i64,
     pub hold_generation: i64,
+    pub required_pass: Option<&'a SensorPassPin>,
 }
 
 /// Match the original authorized gated hold on one active incarnation.
@@ -57,6 +70,64 @@ pub fn check_sensor_held_pin(path: &Path, pin: &SensorHeldPin<'_>) -> Result<()>
     if recipe.as_ref() != Some(pin.recipe) {
         return Err(Rejection::Conflict.into());
     }
+    verify_check(&tx, pin)?;
     tx.commit()?;
+    Ok(())
+}
+
+fn verify_check(tx: &Connection, pin: &SensorHeldPin<'_>) -> Result<()> {
+    use trigger::sensor_request::{Load, read_committed_request};
+    let id = &pin.invocation.id;
+    let namespace = &pin.deployment.namespace;
+    let attachment = tx
+        .query_row(
+            "SELECT contract, subject_commit, materialization, result_id, evaluation_commit
+             FROM sensor_root_check WHERE (run, revision, task) = (?1, ?2, ?3)",
+            params![id.run, id.revision, id.task],
+            |r| {
+                Ok(SensorPassPin {
+                    slot: CheckSlot {
+                        contract: r.get(0)?,
+                        subject_commit: r.get(1)?,
+                        subject: CheckSubject {
+                            materialization_id: r.get(2)?,
+                            result_id: r.get(3)?,
+                        },
+                    },
+                    evaluation_commit: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    if attachment.as_ref() != pin.required_pass {
+        return Err(Rejection::Conflict.into());
+    }
+    // Even if the retained row were unavailable and the owner supplied no
+    // pin, a checked request must never fall back to the unchecked policy.
+    let committed = read_committed_request(tx, pin.invocation, pin.deployment)?;
+    let selection = checkpoint::plan_capture_inputs(tx, namespace, &pin.recipe.as_request())?;
+    let admission = protected_admission(&selection, pin.intent.operation(), pin.writes.clone())
+        .map_err(CommandError::Selection)?;
+    let load = Load {
+        deployment: pin.deployment,
+        trigger: &committed.trigger,
+        occurrence: &committed.occurrence,
+        recipe: pin.recipe,
+        intent: pin.intent,
+        admission: &admission,
+        required_check: pin.required_pass.map(|pass| &pass.slot),
+    };
+    if load.request_key(&committed.cut)? != committed.key {
+        return Err(Rejection::Conflict.into());
+    }
+    if let Some(pass) = pin.required_pass {
+        materialization::version_check_gate::require_capture_pass(
+            tx,
+            pin.deployment,
+            &selection,
+            &pass.slot,
+            &pass.evaluation_commit,
+        )?;
+    }
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! One protected deployment's association slot, not a runtime entry point.
 use super::*;
+use crate::native_task::sensor_held_reader::{SensorHeldPin, SensorPassPin, check_sensor_held_pin};
 use rustix::{
     fs::OFlags,
     net::sockopt::socket_peercred,
@@ -41,10 +42,11 @@ struct Original {
     attempt: String,
     epoch: i64,
     hold_generation: i64,
+    required_pass: Option<SensorPassPin>,
 }
 
 impl Original {
-    fn read(path: &Path, id: &InvocationId) -> Self {
+    fn read(path: &Path, id: &InvocationId, required_pass: Option<SensorPassPin>) -> Self {
         let reader = SqliteTaskStore::open_sensor_fixture(path, true).unwrap();
         let invocation = read_invocation(&reader.conn, id)
             .unwrap()
@@ -75,6 +77,7 @@ impl Original {
             attempt: held.hold.summary.attempt,
             epoch: held.hold.summary.epoch,
             hold_generation: held.hold.summary.generation,
+            required_pass,
         }
     }
 }
@@ -279,8 +282,9 @@ fn peer_process() {
             // The fixed native invocation is selected independently of the
             // offer. Both inputs use test-only subprocess transport.
             let id = serde_json::from_str(&std::env::var("SENSOR_ROLE_ROOT").unwrap()).unwrap();
+            let pass = serde_json::from_str(&std::env::var("SENSOR_ROLE_PASS").unwrap()).unwrap();
             let offer = serde_json::from_str(&std::env::var("SENSOR_ROLE_OFFER").unwrap()).unwrap();
-            let allow = Slot(&retained).permits(&conn, &Original::read(&db, &id), &offer);
+            let allow = Slot(&retained).permits(&conn, &Original::read(&db, &id, pass), &offer);
             conn.write_all(&[u8::from(allow)]).unwrap();
         } else {
             assert!(is_peer(&conn, OPERATOR_UID));
@@ -387,7 +391,13 @@ pub(super) fn check(
     load: Load<'_>,
     correction: &ExactCaptureRequest,
 ) {
-    let original = Original::read(db, &root.id);
+    // Independent owner input from the exact original admission, not a
+    // caller offer or whatever evidence is present at the time of lookup.
+    let pass = load.required_check.map(|slot| SensorPassPin {
+        slot: slot.clone(),
+        evaluation_commit: exact_version::PASS.into(),
+    });
+    let original = Original::read(db, &root.id, pass.clone());
     assert_eq!(&original.invocation, root);
     assert_eq!(&original.deployment, load.deployment);
     assert_eq!(original.recipe, load.recipe.canonical_json());
@@ -397,7 +407,6 @@ pub(super) fn check(
     let held = initial.inspect_held_consumption(&root.id).unwrap().unwrap();
     assert_eq!(counts(&initial, &root.id), (1, 1, 1, 1));
     drop(initial);
-    use crate::native_task::sensor_held_reader::{SensorHeldPin, check_sensor_held_pin};
     let mut pin = SensorHeldPin {
         deployment: load.deployment,
         invocation: root,
@@ -407,6 +416,7 @@ pub(super) fn check(
         attempt: &original.attempt,
         epoch: original.epoch,
         hold_generation: original.hold_generation,
+        required_pass: pass.as_ref(),
     };
     assert!(check_sensor_held_pin(db, &pin).is_ok());
     pin.recipe = correction;
@@ -449,6 +459,7 @@ pub(super) fn check(
             .env("SENSOR_ROLE_DB", db)
             .env("SENSOR_ROLE_CONFIG", &retained)
             .env("SENSOR_ROLE_ROOT", serde_json::to_string(&root.id).unwrap())
+            .env("SENSOR_ROLE_PASS", serde_json::to_string(&pass).unwrap())
             .env("SENSOR_ROLE_OFFER", serde_json::to_string(offer).unwrap());
         let owner = RunningPeer::start(owner);
         check_peer_report(
@@ -532,7 +543,7 @@ pub(super) fn check(
     run(&approved, OPERATOR_UID, "association-refused");
 
     let reopened = SqliteTaskStore::open_sensor_fixture(db, true).unwrap();
-    assert_eq!(Original::read(db, &root.id), original);
+    assert_eq!(Original::read(db, &root.id, pass), original);
     assert_eq!(counts(&reopened, &root.id), (1, 1, 1, 1));
     assert_eq!(
         reopened.inspect_held_consumption(&root.id).unwrap(),

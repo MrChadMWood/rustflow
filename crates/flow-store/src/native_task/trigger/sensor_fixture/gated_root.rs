@@ -2,60 +2,19 @@
 //! planned gated consumption route. Admission is not reservation or dispatch.
 
 use super::{super::dispatch, version_check::ExactPass, *};
-use crate::native_task::{InvocationId, checkpoint, placement::CompletionPin, write_scope};
+use crate::native_task::{InvocationId, checkpoint, placement::CompletionPin};
 use flow_model::{
     native_consumption::{ProtectedConsumptionIntent, protected_admission},
-    native_selection::ExactCaptureRequest,
     native_task::trigger_run_id,
-    protected_admission::ProtectedAdmission,
-    result_bundle::CheckSlot,
 };
 
-pub(in crate::native_task::trigger) const PREFIX: &str = "sensor-gated-v1:";
+pub(in crate::native_task::trigger) use super::super::sensor_request::{Load, PREFIX};
 
 pub(in crate::native_task::trigger) fn reserves(request: &super::super::TriggerRequest) -> bool {
     request.key.starts_with(PREFIX)
 }
 
-/// Provisioned by the exclusive owner, not the evaluator. Its commitment in
-/// the already-supported request key pins even operands not in the catalog
-/// cut (such as the full write set and an equal-selection alternate recipe).
-/// A commitment alone does not authenticate a provision or accept a request.
-#[derive(Clone, Copy)]
-pub(in crate::native_task::trigger) struct Load<'a> {
-    pub deployment: &'a Deployment,
-    pub trigger: &'a str,
-    pub occurrence: &'a str,
-    pub recipe: &'a ExactCaptureRequest,
-    pub intent: &'a ProtectedConsumptionIntent,
-    pub admission: &'a ProtectedAdmission,
-    pub required_check: Option<&'a CheckSlot>,
-}
-
 impl Load<'_> {
-    pub fn request_key(&self, cut: &str) -> Result<String> {
-        let mut operands = serde_json::to_vec(&(
-            &self.deployment.namespace,
-            &self.deployment.incarnation,
-            self.trigger,
-            self.occurrence,
-            cut,
-            self.recipe.canonical_json(),
-            self.intent.canonical_json(),
-            self.admission.binding_pin(),
-            self.admission.writes().namespace().as_str(),
-            write_scope::keys(self.admission.writes()),
-        ))
-        .map_err(|_| Rejection::Invalid)?;
-        if let Some(slot) = self.required_check {
-            // A checked owner offer has a distinct commitment. The unchecked
-            // admission path cannot acknowledge that same accepted request.
-            operands.extend_from_slice(b"\0rustflow/sensor-required-check/v1\0");
-            serde_json::to_writer(&mut operands, slot).map_err(|_| Rejection::Invalid)?;
-        }
-        Ok(format!("{PREFIX}{}", blob_digest(&operands)))
-    }
-
     /// Bind the accepted request, catalog root, recipe and native declaration
     /// in one writer, then acknowledge *admission*, not delivery to the target.
     pub fn admit(&self, store: &mut SqliteTaskStore, key: &str) -> Result<InvocationId> {

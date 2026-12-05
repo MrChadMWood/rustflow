@@ -148,7 +148,7 @@ mod restore;
 mod sensor_held_reader;
 #[cfg(all(target_os = "linux", feature = "sqlite-sensor-held-reader-fixture"))]
 #[doc(hidden)]
-pub use sensor_held_reader::{SensorHeldPin, check_sensor_held_pin};
+pub use sensor_held_reader::{SensorHeldPin, SensorPassPin, check_sensor_held_pin};
 mod trigger;
 mod worker_checkpoint;
 mod write_scope;

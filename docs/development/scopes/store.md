@@ -2008,15 +2008,15 @@ version directions. It ends at one epoch-one **reservation**; a crossed
 worker and unconfirmed completion are refused. No destination dispatch,
 receipt, reconciliation or consumption is recorded.
 
-This does not authenticate the owner or receipt peer, enable a stock v77
-opener, or qualify an installed or PostgreSQL path. Integrating it with the
-separate owner-issued operator/receipt association and destination recovery
-still requires the trusted entry and both independent authority checks.
+This reservation-only case does not authenticate the owner or receipt peer.
+The separate read-only composition below does, without a stock v77 opener or
+an installed or PostgreSQL path.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
   native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_requires_exact_capture_pass_before_reservation \
   -- --exact --test-threads=1
+```
 
 ##### Private runtime entry for a held lookup
 
@@ -2030,17 +2030,32 @@ original format-77 SQLite file through the native application ID, format,
 WAL and schema checks. In a single read snapshot, the deployment must be
 active, and the original gated recipe, catalog invocation, intent, writes,
 original attempt's deployment and epoch, and live hold generation must match
-the issued record. No native handle or writer crosses that boundary.
+the issued record. The native read also matches the accepted sensor request's
+catalog cut and recomputes its original gate commitment from the retained
+recipe and declared check policy. A checked root cannot fall back to unchecked
+lookup. For a checked root the exact slot and evaluation commit must match the
+admission attachment and the shared native exact-version predicate must still
+find PASS in the canonical accepted bundle for the original selected capture.
+No native handle or writer crosses that boundary.
 
 The operator authenticates the owner before sending its offer. Only after
 the owner confirms the same offer and native hold does the operator consult
 the existing original-receipt port, which pins the receipt Unix address,
 filesystem and kernel peer UID, and adapter binding. The receipt peer checks
 the operator's kernel UID as before. The test distinguishes no receipt dial
-on authority refusal from no payload to a connected wrong-UID peer. It uses
-one synthetic receipt in a disposable destination fixture to check that the
-trusted port returns the exact confirmation, not to assert a historical
-effect or authorize a resolution. Both databases remain unchanged.
+on authority refusal from no payload to a connected wrong-UID peer. The
+checked case authorizes one original epoch-one fence, stops before destination
+apply, and retains the same hold across reopen. A second applicable PASS, a
+wrong-contract or failed CHECK, a PASS for the corrected materialization with
+identical artifact bytes, and a missing CHECK attachment or canonical bundle
+all refuse before any receipt dial. A dropped attachment plus an unchecked
+offer is refused by the original request commitment.
+
+With the real receipt role and an empty receipt table, the lookup is
+unconfirmed. A separate, explicitly simulated row in the disposable fixture
+then exercises the exact reply path; **no genuine zero-row receipt was
+committed or accepted**. Neither lookup changes either database. The original
+hold remains unresolved and its input remains unconsumed.
 
 This proof does not attach format 77 to the stock native opener or select a
 different default Cargo format. Only the explicit nondefault
@@ -2054,6 +2069,19 @@ provisioned receipt service, implement live revocation or rollback
 protection, or qualify an actual destination receipt, effect, finality,
 hold release or installed deployment.
 
+The existing private merge writer cannot take over this hold. Its stock
+native opener refuses v77; its run entry independently expects a
+sidecar-binding digest as the native Definition, not the original catalog
+Definition. The reviewed dispatcher permits apply only after a fresh,
+acknowledged grant for the exact fence. Neither a PASS, an association, nor
+the recovered Authorized hold is such a grant. Real apply requires a
+reviewed owner-to-writer handoff of that fresh fence and exact verified
+input to the specifically authorized target/operation, preserving the
+catalog Definition and separate receipt role. An already held attempt needs
+genuine, atomically persisted original destination evidence (or a separately
+reviewed resolution of non-start), not a new dispatch or a synthetic reply.
+No writer or reconciliation entry is added here.
+
 Reuse the non-root mapped namespace and private paths above. Build the
 stock sidecar without either proof feature, in the same offline lane:
 
@@ -2066,10 +2094,15 @@ fixture=$(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f \
   -executable -name 'flow_store-*')
 unshare --user --map-root-user --map-auto --mount --propagation private \
   --pid --fork --kill-child --net -- \
-  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-runtime \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-pass-runtime \
   "$CARGO_TARGET_DIR/debug/examples/orders_merge_operator" \
   "$CARGO_TARGET_DIR/debug/examples/sensor_held_lookup"
 ```
+
+Use `--sensor-runtime` instead for the unchecked held lookup control, and
+the unchanged split-role modes for the genuine stock-format P26 receipt and
+sparse sequence controls. Neither control supplies the missing v77 writer
+authority.
 
 Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource

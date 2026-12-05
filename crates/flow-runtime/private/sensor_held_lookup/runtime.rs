@@ -11,7 +11,7 @@ use flow_model::{
 use flow_runtime::{
     operator_recovery::unix_inbox::endpoint_mode, protected_consumption::DestinationLookup,
 };
-use flow_store::native_task::{SensorHeldPin, check_sensor_held_pin};
+use flow_store::native_task::{SensorHeldPin, SensorPassPin, check_sensor_held_pin};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,6 +46,7 @@ struct Original {
     attempt: String,
     epoch: i64,
     hold_generation: i64,
+    required_pass: Option<SensorPassPin>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -244,6 +245,7 @@ fn verify_native(
             attempt: &original.attempt,
             epoch: original.epoch,
             hold_generation: original.hold_generation,
+            required_pass: original.required_pass.as_ref(),
         },
     )
     .map_err(|_| REFUSED)
