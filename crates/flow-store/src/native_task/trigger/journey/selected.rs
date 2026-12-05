@@ -6,6 +6,7 @@ use crate::native_task::{
     },
 };
 
+mod installed_capture;
 mod pinned_load;
 
 fn deadline() -> Instant {

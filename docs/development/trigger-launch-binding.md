@@ -402,3 +402,56 @@ dispatchers on these roots, and a reviewed queued/held recovery path. This
 does not enable public nonempty capture, deployed timer service, general
 schedule launches, PostgreSQL, restore, consumer progress or destination
 effects.
+
+### Read-only handoff to exact sensor selection
+
+The Linux installed composition can read the original format-70 capture into
+the private sensor selector without importing any native history. After the
+wheel timer and separately installed provisioner accept the batch above, the
+probe opens **that same database path** read-only. It checks the original
+schedule admission's evaluation ID, the published capture invocation and its
+full durable receipt against independently retained fixture pins. It reopens
+the one materialization with its original schema and configured reader at
+source revision 1, and uses that exact selection, receipt and occurrence as
+the observation evidence for an evaluator selection. An unknown occurrence,
+substituted receipt, changed reader and cut beyond the source head refuse.
+The source/CAS have already been removed in this test: this is selection of
+accepted metadata, not proof that the inputs can still be read or processed.
+The test passes only pins into the probe, not a reconstructed store, and
+checks that durable SQLite bytes and timer caller slots are unchanged.
+
+This does **not** accept a sensor evaluation, publish its load cut, create a
+load root, claim, reserve, or advance consumption. The format-77 fixture
+opener rejects the installed format-70 database. The separate Linux
+format-77 retained sensor preflight test uses its own native fixture capture
+(including an empty poll and a same-byte correction); it does not consume an
+installed format-70 receipt. On that fixture, the native accepted intent and
+original owner-retained recipe can be checked before any load claim.
+
+The smallest coherent same-root extension needs a reviewed, explicitly
+provisioned **common fresh format** with both the typed scheduled batch
+route and the fenced sensor acceptance and gated-root attachments (today
+private to format 77). For that entry only, the timer and separate
+provisioner must agree on the exact format, deployment and owner-selected
+profile for both writes and resolution. Sensor evaluation/recipe issuance
+still needs independent, authenticated owner authority bound to that same
+deployment and exact source cut; schedule ownership and a selection digest
+do not grant it. Keep stock format 70 and its refusal unchanged. Do not
+copy accepted rows, relabel a database, or attach a legacy receipt to the
+fresh store; prove a new capture through the installed producer in the same
+store the sensor will read. Destination authority is separate.
+
+To exercise the boundary, use the installed artifacts and environment above
+and compile `flow-store`'s unit test executable with default features. Use the
+executable path printed by `cargo test --no-run`:
+
+```sh
+cargo test --locked --offline -j1 -p flow-store --lib --no-run
+export RF_M405_INSTALLED_CAPTURE_SENSOR_PROBE=/absolute/path/to/flow_store-test-executable
+cargo test --locked --offline -j1 -p flow-cli --test schedule_operator \
+  installed_batch_handoff::wheel_timer_original_batch_reaches_read_only_sensor_selection \
+  -- --ignored --exact --nocapture --test-threads=1
+cargo test --locked --offline -j1 -p flow-store --lib \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_reopens_exact_capture_and_refuses_substitution \
+  -- --exact --test-threads=1
+```
